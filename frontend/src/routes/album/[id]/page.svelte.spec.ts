@@ -758,11 +758,13 @@ describe('choosing the edition to request', () => {
 		editions();
 		await renderPage();
 
-		await page.getByRole('button', { name: /^To get: Remaster\./ }).click();
+		await page
+			.getByRole('button', { name: 'Any edition. Best available copy. Change edition' })
+			.click();
 		const sheet = page.getByRole('dialog');
 		await sheet.getByRole('button', { name: /Deluxe/ }).click();
 		await expect.element(sheet.getByText('Circumambient')).toBeVisible();
-		await sheet.getByRole('button', { name: 'Choose this edition' }).first().click();
+		await sheet.getByRole('button', { name: 'Pin this edition' }).first().click();
 		await expect.element(sheet).not.toBeInTheDocument();
 		await page.getByRole('button', { name: 'Add to Library' }).click();
 
@@ -778,7 +780,12 @@ describe('choosing the edition to request', () => {
 		editions();
 		await renderPage();
 
-		await expect.element(page.getByRole('button', { name: /^To get: Remaster\./ })).toBeVisible();
+		await expect
+			.element(
+				page.getByRole('button', { name: 'Any edition. Best available copy. Change edition' })
+			)
+			.toBeVisible();
+		expect(api.calls('GET /api/v3/albums/{album_id}/editions')).toHaveLength(0);
 		await page.getByRole('button', { name: 'Add to Library' }).click();
 
 		await vi.waitFor(() => expect(api.calls(requestRoute)).toHaveLength(1));
@@ -790,11 +797,13 @@ describe('choosing the edition to request', () => {
 		editions();
 		await renderPage();
 
-		await page.getByRole('button', { name: /^To get: Remaster\./ }).click();
+		await page
+			.getByRole('button', { name: 'Any edition. Best available copy. Change edition' })
+			.click();
 		const sheet = page.getByRole('dialog');
 		await sheet.getByRole('button', { name: /Remaster/ }).click();
 		await expect.element(sheet.getByText('Circumambient')).toBeVisible();
-		await sheet.getByRole('button', { name: 'Choose this edition' }).first().click();
+		await sheet.getByRole('button', { name: 'Pin this edition' }).first().click();
 		await expect.element(sheet).not.toBeInTheDocument();
 		await page.getByRole('button', { name: 'Add to Library' }).click();
 
@@ -845,7 +854,10 @@ describe('choosing the edition to request', () => {
 		await renderPage();
 
 		await expect.element(page.getByRole('button', { name: 'Add to Library' })).toBeVisible();
-		await expect.element(page.getByRole('button', { name: /^To get:/ })).not.toBeInTheDocument();
+		await expect.element(page.getByRole('button', { name: /Any edition/ })).not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('button', { name: /^Pinned edition:/ }))
+			.not.toBeInTheDocument();
 		await page.getByRole('button', { name: 'Add to Library' }).click();
 
 		await vi.waitFor(() => expect(api.calls(requestRoute)).toHaveLength(1));
@@ -905,12 +917,15 @@ describe('choosing the edition to request', () => {
 		);
 		await vi.waitFor(() => expect(view.client.isFetching()).toBe(0));
 
-		await expect.element(page.getByRole('button', { name: /^To get: Remaster\./ })).toBeVisible();
+		const anyPlate = page.getByRole('button', {
+			name: 'Any edition. Best available copy. Change edition'
+		});
+		await expect.element(anyPlate).toBeVisible();
 		await expect.element(page.getByRole('button', { name: /^Edition:/ })).not.toBeInTheDocument();
 		expect(api.calls(planRoute)).toHaveLength(0);
 		expect(api.calls(editionRoute)).toHaveLength(0);
 
-		await page.getByRole('button', { name: /^To get: Remaster\./ }).click();
+		await anyPlate.click();
 		const sheet = page.getByRole('dialog');
 		await expect.element(sheet.getByRole('button', { name: /Deluxe/ })).toBeVisible();
 		await expect.element(sheet.getByText('Yours now')).not.toBeInTheDocument();

@@ -1,5 +1,5 @@
 import { page } from 'vitest/browser';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
@@ -108,5 +108,63 @@ describe('picking a source by hand', () => {
 		await expect
 			.poll(() => api.calls('POST /api/v3/downloads/search/{job_id}/pick').map((c) => c.body))
 			.toEqual([{ candidate_index: 1, confirm_policy_break: true }]);
+	});
+
+	it('shows unpinned any-edition summary and renders minor_length_drift in muted text', async () => {
+		fakeApi({
+			'GET /api/v3/downloads/search/{job_id}': {
+				...job,
+				edition_pinned: false,
+				candidates: [
+					candidate(0, {
+						tier: 'recommended',
+						note: {
+							code: 'minor_length_drift',
+							text: 'Holds all 11 tracks; 1 track length differs slightly.'
+						}
+					})
+				]
+			},
+			'GET /api/v3/plugins/sources': { sources: [] }
+		});
+		await renderWithQuery(ManualSearch, { jobId: 'job-1' });
+
+		await expect
+			.element(
+				page.getByText(
+					'1 candidate · Best match (any edition). Picking is safe: every file is checked before it reaches your library.'
+				)
+			)
+			.toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Search any edition' }))
+			.not.toBeInTheDocument();
+
+		const note = page.getByTestId('candidate-note');
+		await expect
+			.element(note)
+			.toHaveTextContent('Holds all 11 tracks; 1 track length differs slightly.');
+		await expect.element(note).toHaveClass(/text-muted/);
+		await expect.element(note).not.toHaveClass(/text-success/);
+		await expect.element(note).not.toHaveClass(/text-warning/);
+	});
+
+	it('shows pinned summary with track count and Search any edition action', async () => {
+		const onSearchAnyEdition = vi.fn();
+		fakeApi({
+			'GET /api/v3/downloads/search/{job_id}': {
+				...job,
+				edition_pinned: true,
+				tracks_total: 11
+			},
+			'GET /api/v3/plugins/sources': { sources: [] }
+		});
+		await renderWithQuery(ManualSearch, { jobId: 'job-1', onSearchAnyEdition });
+
+		await expect.element(page.getByText('2 candidates · Pinned edition · 11 tracks')).toBeVisible();
+		const broaden = page.getByRole('button', { name: 'Search any edition' });
+		await expect.element(broaden).toBeVisible();
+		await broaden.click();
+		expect(onSearchAnyEdition).toHaveBeenCalledTimes(1);
 	});
 });

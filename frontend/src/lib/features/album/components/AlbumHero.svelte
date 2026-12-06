@@ -244,6 +244,18 @@
 		margin-top: 1.125rem;
 	}
 
+	@media (max-width: 639px) {
+		.dn-album-hero__actions {
+			width: 100%;
+		}
+		.dn-album-hero__actions :global(.btn) {
+			min-height: 2.75rem;
+		}
+		.dn-album-hero__actions :global(.btn-square) {
+			min-width: 2.75rem;
+		}
+	}
+
 	.dn-album-hero__status {
 		width: 100%;
 		max-width: 40rem;

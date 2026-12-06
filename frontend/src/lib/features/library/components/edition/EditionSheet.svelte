@@ -20,6 +20,7 @@
 	import Button from '$lib/ui/Button.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
@@ -180,7 +181,9 @@
 		actionError = null;
 		noneRight = { done: null, error: null };
 		tracks = null;
-		if (request) selected = request.release;
+		if (request) {
+			selected = request.picked || request.requested ? request.release : null;
+		}
 	}
 
 	const copy = $derived(copies.find((item) => item.id === copyId) ?? copies[0]);
@@ -348,6 +351,7 @@
 	$effect(() => {
 		void copyId;
 		untrack(() => {
+			if (request) return;
 			if (skipCopyReset) {
 				skipCopyReset = false;
 				return;
@@ -416,28 +420,36 @@
 		};
 	}
 
-	// An album the library does not hold: every edition, the one the
-	// request gets first.
+	// An album the library does not hold: editions in server preference order,
+	// with a pinned edition floated to the top when one is set.
 	const requestGroups = $derived.by((): EditionGroup[] => {
 		const pick = request;
 		if (!pick) return [];
-		const rows: EditionRow[] = [...editions]
-			.sort((a, b) => (a.date ?? '').localeCompare(b.date ?? ''))
-			.map((item) => {
-				const facts = factsOf(item.release_mbid) ?? {};
-				return {
-					key: item.release_mbid,
-					release: item.release_mbid,
-					name: editionName(facts),
-					facts: editionFactsLine(facts),
-					extraFacts: editionExtraDetails(facts),
-					fit: null,
-					current: item.release_mbid === pick.release,
-					bestGuess: false
-				};
-			});
-		rows.sort((a, b) => Number(b.current) - Number(a.current));
+		const rows: EditionRow[] = editions.map((item) => {
+			const facts = factsOf(item.release_mbid) ?? {};
+			return {
+				key: item.release_mbid,
+				release: item.release_mbid,
+				name: editionName(facts),
+				facts: editionFactsLine(facts),
+				extraFacts: editionExtraDetails(facts),
+				fit: null,
+				current: Boolean(pick.picked && item.release_mbid === pick.release),
+				bestGuess: false
+			};
+		});
+		if (pick.picked) {
+			rows.sort((a, b) => Number(b.current) - Number(a.current));
+		}
 		return [{ id: 'editions', label: 'Editions of this album', rows }];
+	});
+
+	// For a pending live request with no pinned release yet, start on the first
+	// preference-sorted edition once the list arrives.
+	$effect(() => {
+		if (open && request?.requested && !selected && editions.length > 0) {
+			selected = editions[0].release_mbid;
+		}
 	});
 
 	const libraryGroups = $derived.by((): EditionGroup[] => {
@@ -916,6 +928,28 @@
 			request && !request.locked && selected && (selected !== request.release || !request.picked)
 		)
 	);
+	const canUseAnyEdition = $derived(
+		Boolean(
+			request &&
+			!request.locked &&
+			!request.requested &&
+			(selected === null || (request.picked && selected === request.release && request.clear))
+		)
+	);
+	const showRequestAction = $derived(canPick || canUseAnyEdition);
+
+	function selectAnyEdition(): void {
+		selected = null;
+		actionError = null;
+		view = 'compare';
+		step = 'detail';
+		void focusDetail();
+	}
+
+	function useAnyEdition(): void {
+		request?.clear?.();
+		finish();
+	}
 
 	async function pickEdition(): Promise<void> {
 		const release = selected;
@@ -935,7 +969,9 @@
 	bind:open
 	size="sheet"
 	title="Edition of {request?.albumTitle ?? copy?.title ?? 'this album'}"
-	description={request ? 'Pick the release to get.' : SHEET_DESCRIPTION}
+	description={request
+		? 'Automatic matching picks the best copy. Pin only for a specific tracklist or remaster.'
+		: SHEET_DESCRIPTION}
 	onclose={finish}
 >
 	{#if request}
@@ -1152,7 +1188,7 @@
 		{#if request}
 			<div class="flex items-center gap-2">
 				<div class="flex min-w-0 flex-1 flex-wrap items-center gap-2 md:hidden">
-					{#if step === 'detail' && canPick}
+					{#if step === 'detail' && showRequestAction}
 						{@render pickAction()}
 					{/if}
 				</div>
@@ -1176,7 +1212,7 @@
 
 {#snippet requestBody(pick: EditionRequestPick)}
 	<div
-		class="grid flex-1 md:h-full md:min-h-0 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] md:divide-x md:divide-base-content/10"
+		class="grid flex-1 md:h-full md:min-h-0 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] md:divide-x md:divide-line"
 	>
 		<div
 			class="flex-col gap-4 px-4 py-4 md:flex md:overflow-y-auto md:px-6 {step === 'detail'
@@ -1185,6 +1221,25 @@
 			aria-label="Editions"
 			role="region"
 		>
+			{#if !pick.requested}
+				<button
+					type="button"
+					class="w-full rounded-box text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus motion-reduce:transition-none {selected ===
+					null
+						? 'border-2 border-primary bg-selected p-[11px]'
+						: 'border border-line bg-base-200 p-3 hover:border-edge'}"
+					aria-pressed={selected === null}
+					onclick={selectAnyEdition}
+				>
+					<span class="flex flex-wrap items-center justify-between gap-2">
+						<span class="text-sm font-semibold">Any edition (best match)</span>
+						{#if selected === null}
+							<StatusChip tone="action" size="xs">Default</StatusChip>
+						{/if}
+					</span>
+					<span class="mt-0.5 block text-xs text-muted">Best official copy of this album</span>
+				</button>
+			{/if}
 			<QueryBoundary query={editionsQuery} what="this album's editions">
 				{#snippet loading()}<EditionListSkeleton />{/snippet}
 				<EditionList
@@ -1193,17 +1248,19 @@
 					bind:filter
 					showFilter={allRows.length > 6}
 					onselect={select}
-					currentLabel={pick.requested ? 'Requested' : 'Getting'}
+					currentLabel={pick.requested ? 'Requested' : 'Pinned'}
 				/>
 			</QueryBoundary>
 		</div>
 
 		<div
+			id="edition-selected"
 			class="flex-col gap-4 px-4 py-4 md:flex md:overflow-y-auto md:px-6 {step === 'list'
 				? 'hidden'
 				: 'flex'}"
 			aria-label="Selected edition"
 			role="region"
+			tabindex="-1"
 		>
 			<Button
 				variant="ghost"
@@ -1214,7 +1271,26 @@
 			>
 				All editions
 			</Button>
-			{#if selected}
+			{#if selected === null && !pick.requested}
+				<header class="space-y-1">
+					<h3 id="edition-detail-title" class="text-lg font-bold" tabindex="-1">
+						Any edition (best match)
+					</h3>
+					<p class="font-mono text-xs text-muted">
+						Default<span aria-hidden="true">&nbsp;·&nbsp;</span>All official editions of
+						{pick.albumTitle}
+					</p>
+				</header>
+				<p class="text-sm text-muted">
+					DroppedNeedle searches across official releases and picks the highest-quality complete
+					copy matching your download settings.
+				</p>
+				{#if showRequestAction}
+					<div class="hidden flex-wrap items-center gap-3 md:flex">
+						{@render pickAction()}
+					</div>
+				{/if}
+			{:else if selected}
 				{@const facts = factsOf(selected)}
 				{@const link = outsideLink(`https://musicbrainz.org/release/${selected}`)}
 				<header class="flex items-start gap-4">
@@ -1226,9 +1302,11 @@
 						retryOnError={false}
 					/>
 					<div class="min-w-0">
-						<h3 class="text-lg font-bold">{editionName(facts ?? {})}</h3>
+						<h3 id="edition-detail-title" class="text-lg font-bold" tabindex="-1">
+							{editionName(facts ?? {})}
+						</h3>
 						{#if facts}
-							<p class="text-sm text-muted">{editionFactsLine(facts)}</p>
+							<p class="font-mono text-xs text-muted tabular-nums">{editionFactsLine(facts)}</p>
 						{/if}
 						{#if link}
 							<a
@@ -1248,12 +1326,12 @@
 						{@const discs = new Set(info.tracks.map((track) => track.disc_number)).size}
 						<ol class="flex flex-col text-sm" aria-label="Tracks">
 							{#each info.tracks as track (`${track.disc_number}-${track.position}`)}
-								<li class="flex items-baseline gap-3 border-b border-base-content/5 py-1.5">
-									<span class="w-8 shrink-0 text-right text-muted tabular-nums">
+								<li class="flex items-baseline gap-3 border-b border-line py-1.5">
+									<span class="w-8 shrink-0 text-right font-mono text-muted tabular-nums">
 										{discs > 1 ? `${track.disc_number}-${track.position}` : track.position}
 									</span>
 									<span class="min-w-0 flex-1 truncate">{track.title}</span>
-									<span class="shrink-0 text-muted tabular-nums">
+									<span class="shrink-0 font-mono text-muted tabular-nums">
 										{formatDuration(track.length)}
 									</span>
 								</li>
@@ -1261,7 +1339,7 @@
 						</ol>
 					{/snippet}
 				</QueryBoundary>
-				{#if canPick}
+				{#if showRequestAction}
 					<div class="hidden flex-wrap items-center gap-3 md:flex">
 						{@render pickAction()}
 					</div>
@@ -1273,9 +1351,15 @@
 {/snippet}
 
 {#snippet pickAction()}
-	<AsyncButton variant="primary" size="sm" onclick={pickEdition}>
-		{request?.requested ? 'Switch to this edition' : 'Choose this edition'}
-	</AsyncButton>
+	{#if selected === null && request && !request.requested}
+		<Button variant="primary" size="sm" onclick={useAnyEdition}>Use any edition</Button>
+	{:else if canPick}
+		<AsyncButton variant="primary" size="sm" onclick={pickEdition}>
+			{request?.requested ? 'Switch to this edition' : 'Pin this edition'}
+		</AsyncButton>
+	{:else if canUseAnyEdition}
+		<Button variant="outline" size="sm" onclick={useAnyEdition}>Use any edition</Button>
+	{/if}
 {/snippet}
 
 {#snippet primaryAction()}

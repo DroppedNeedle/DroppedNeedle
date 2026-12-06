@@ -250,9 +250,10 @@
 		upgradeQueued = false;
 	});
 
-	// The edition plate stays while its sheet is open, even when a choice
-	// moved the copy off this page.
-	const showPlate = $derived(localCopies.length > 0 || editionSheet.open || !!editionPick);
+	// The edition plate shows for owned copies, while its sheet is open, or for
+	// trusted users on unowned albums (showing "Any edition" lazily until pinned).
+	const requestPick = $derived(authStore.isTrusted ? editionPick : null);
+	const showPlate = $derived(localCopies.length > 0 || editionSheet.open || !!requestPick);
 
 	const owned = $derived(inLibrary || libraryInLibrary);
 	// A copy of this name with no MusicBrainz match may be this album: point
@@ -426,7 +427,7 @@
 			<EditionPlate
 				copies={localCopies}
 				groupMbid={releaseGroupMbid || album.musicbrainz_id}
-				request={editionPick ?? undefined}
+				request={requestPick ?? undefined}
 				{oncopychange}
 				onmerge={onorganize && localCopies.length > 1 ? () => onorganize('merge') : undefined}
 				onorganizefiles={onmanagefiles ? (targetId) => onmanagefiles(targetId) : undefined}
@@ -468,8 +469,10 @@
 		{:else}
 			<Button
 				variant={onplay || unlinkedCopies.length > 0 ? 'outline' : 'primary'}
+				size="md"
 				icon={Plus}
 				loading={requesting}
+				class={onplay || unlinkedCopies.length > 0 ? undefined : 'max-sm:w-full'}
 				onclick={() => onrequest()}
 			>
 				{requesting ? 'Requesting...' : 'Add to Library'}
@@ -478,6 +481,7 @@
 		{#if !inLibrary}
 			<Button
 				variant="outline"
+				size="md"
 				active={headerSampling}
 				onclick={toggleHeaderSample}
 				title="Hear 30-second samples of this album before you grab it"
@@ -495,6 +499,7 @@
 		{#if onlater && !owned}
 			<Button
 				variant="outline"
+				size="md"
 				icon={later ? Check : Clock}
 				active={later}
 				aria-pressed={later}

@@ -7,10 +7,12 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import type { AlbumBasicInfo } from '$lib/features/album/queries/types';
+import type { EditionRequestPick } from '$lib/features/library/components/edition/editionSheetState.svelte';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$lib/features/player/playback/launchRadio', () => ({ startRadio: vi.fn() }));
 
+import '../../../../app.css';
 import AlbumHeader from './AlbumHeader.svelte';
 
 const RG_MBID = 'b1392450-e666-3926-a536-22c65f834433';
@@ -61,7 +63,8 @@ function defaultProps() {
 	};
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+	await page.viewport(1280, 900);
 	clearCoverRefresh();
 	signIn('admin');
 });
@@ -219,5 +222,155 @@ describe('AlbumHeader cover refresh', () => {
 		await expect
 			.element(page.getByRole('menuitem', { name: 'Refresh cover' }))
 			.not.toBeInTheDocument();
+	});
+});
+
+describe('AlbumHeader unowned edition picker', () => {
+	const RELEASE_DIGITAL = '11111111-1111-4111-8111-111111111111';
+	const RELEASE_VINYL = '22222222-2222-4222-8222-222222222222';
+
+	const editionsResponse: RouteData<'GET /api/v3/albums/{album_id}/editions'> = {
+		items: [
+			{
+				release_mbid: RELEASE_DIGITAL,
+				title: 'OK Computer',
+				disambiguation: '2017 Remaster',
+				date: '2017-06-23',
+				country: 'XW',
+				media_formats: ['Digital Media'],
+				track_count: 12,
+				is_owned: false,
+				is_pinned: false
+			},
+			{
+				release_mbid: RELEASE_VINYL,
+				title: 'OK Computer',
+				disambiguation: null,
+				date: '1997-05-21',
+				country: 'GB',
+				media_formats: ['12" Vinyl'],
+				track_count: 12,
+				is_owned: false,
+				is_pinned: false
+			}
+		],
+		selected_release_mbid: RELEASE_DIGITAL,
+		selected_basis: 'preferred'
+	};
+
+	const releaseTracksResponse: RouteData<'GET /api/v3/albums/{album_id}/editions/{release_mbid}/tracks'> =
+		{
+			tracks: [
+				{
+					disc_number: 1,
+					position: 1,
+					title: 'Airbag',
+					length: 284000,
+					media_format: 'Digital Media',
+					recording_id: 'rec-1',
+					release_track_id: 'rt-1'
+				}
+			],
+			total_tracks: 12,
+			video_discs: [],
+			total_length: 284000,
+			selected_release_mbid: RELEASE_DIGITAL
+		};
+
+	it('preserves existing unowned controls, makes 0 /editions calls on mount, and pins + clears lazily', async () => {
+		signIn('trusted');
+		const api = fakeApi({
+			'GET /api/v3/discover/found': { items: [] },
+			'GET /api/v3/albums/{album_id}/editions': editionsResponse,
+			'GET /api/v3/albums/{album_id}/editions/{release_mbid}/tracks': releaseTracksResponse
+		});
+
+		let pickedRelease: string | null = null;
+		const makePick = (): EditionRequestPick => ({
+			release: pickedRelease ?? RELEASE_DIGITAL,
+			picked: pickedRelease != null,
+			requested: false,
+			locked: false,
+			albumTitle: baseAlbum.title,
+			pick: async (release) => {
+				pickedRelease = release;
+				await view.rerender({ editionPick: makePick() });
+			},
+			clear: () => {
+				pickedRelease = null;
+				void view.rerender({ editionPick: makePick() });
+			}
+		});
+
+		const view = await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			onlater: vi.fn(),
+			editionPick: makePick()
+		});
+
+		await expect.element(page.getByRole('button', { name: 'Add to Library' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Sample' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Later' })).toBeVisible();
+		await expect.element(page.getByLabelText('More album actions')).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Choose edition' }))
+			.not.toBeInTheDocument();
+		const anyPlate = page.getByRole('button', {
+			name: 'Any edition. Best available copy. Change edition'
+		});
+		await expect.element(anyPlate).toBeVisible();
+		await expect.element(anyPlate.getByText('Any edition', { exact: true })).toBeVisible();
+		await expect.element(anyPlate.getByText('Best available copy', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('Pinned', { exact: true })).not.toBeInTheDocument();
+		expect(api.calls('GET /api/v3/albums/{album_id}/editions')).toHaveLength(0);
+
+		await anyPlate.click();
+		const sheet = page.getByRole('dialog', { name: 'Edition of OK Computer' });
+		await expect.element(sheet).toBeVisible();
+		await vi.waitFor(() =>
+			expect(api.calls('GET /api/v3/albums/{album_id}/editions')).toHaveLength(1)
+		);
+
+		await sheet.getByRole('button', { name: /2017 Remaster/ }).click();
+		await sheet.getByRole('button', { name: 'Pin this edition' }).click();
+		await expect.element(sheet).not.toBeInTheDocument();
+
+		const plate = page.getByRole('button', {
+			name: /Pinned edition: 2017 Remaster\. Change edition/
+		});
+		await expect.element(plate).toBeVisible();
+		await expect.element(plate.getByText('Pinned', { exact: true })).toBeVisible();
+
+		await page.getByRole('button', { name: 'Clear edition pin' }).click();
+		await expect.element(plate).not.toBeInTheDocument();
+		await expect.element(anyPlate).toBeVisible();
+	});
+
+	it('hides edition picking for non-trusted users and makes 0 /editions calls', async () => {
+		signIn('user');
+		const api = fakeApi({
+			'GET /api/v3/discover/found': { items: [] },
+			'GET /api/v3/albums/{album_id}/editions': editionsResponse
+		});
+
+		await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			onlater: vi.fn(),
+			editionPick: {
+				release: RELEASE_DIGITAL,
+				picked: false,
+				requested: false,
+				locked: false,
+				albumTitle: baseAlbum.title,
+				pick: vi.fn(),
+				clear: vi.fn()
+			}
+		});
+
+		await expect.element(page.getByRole('button', { name: 'Add to Library' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Sample' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Later' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: /Any edition/ })).not.toBeInTheDocument();
+		expect(api.calls('GET /api/v3/albums/{album_id}/editions')).toHaveLength(0);
 	});
 });
