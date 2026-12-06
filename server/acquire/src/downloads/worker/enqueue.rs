@@ -27,10 +27,14 @@ enum Journaled {
 }
 
 impl DownloadWorker {
-    /// Enqueue queued tasks while under the concurrency cap. With no
-    /// source on, the queue is held as it is. Answers how many tasks were
-    /// actually journaled as enqueued.
-    pub(super) async fn enqueue_pass(self: &Arc<Self>, pass: &Pass) -> usize {
+    /// Enqueue queued tasks while under the concurrency cap, skipping any
+    /// task whose ID is in `skip`. With no source on, the queue is held as it
+    /// is. Answers how many tasks were actually journaled as enqueued.
+    pub(super) async fn enqueue_pass(
+        self: &Arc<Self>,
+        pass: &Pass,
+        skip: &HashSet<String>,
+    ) -> usize {
         if pass.sources.is_empty() {
             // No source is on: queued tasks wait untouched, with no look,
             // no enqueue key and no backoff spent, so the first pass after
@@ -68,6 +72,9 @@ impl DownloadWorker {
         for task in queued {
             if budget == 0 {
                 break;
+            }
+            if skip.contains(&task.id) {
+                continue;
             }
             if self.enqueue_one(pass, &task).await {
                 budget -= 1;
