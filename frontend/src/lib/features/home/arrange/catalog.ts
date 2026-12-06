@@ -98,9 +98,19 @@ export function startingConfig(kind: CustomWidgetKind): CustomWidgetConfig {
 }
 
 /** The sheet's title over a card's own views. */
+/** After Open as code: where the new Code card is, and its Studio card when that was new too. */
+export function ejectedLine(title: string, house: boolean, made: boolean): string {
+	const where = house ? 'House cards' : 'My cards';
+	return made
+		? `Code card made from ${title}. Both are in ${where}.`
+		: `Code card made from ${title}. It's in ${where}.`;
+}
+
 export const CARD_TITLES = {
 	new: 'New code card',
 	edit: 'Edit code card',
+	studioNew: 'New studio card',
+	studioEdit: 'Edit studio card',
 	spot: 'Settings for this spot'
 } as const;
 

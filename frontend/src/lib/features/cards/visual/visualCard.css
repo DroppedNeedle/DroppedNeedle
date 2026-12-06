@@ -1,0 +1,463 @@
+/*
+  A Studio card and its blocks: the plate, its bands and columns, the
+  overset blocks kept measurable but unseen, the editing guides, and each
+  block's own look. Colours are the theme's tokens only.
+*/
+
+.dn-vc {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	overflow: hidden;
+	container-type: inline-size;
+}
+
+.dn-vc .dn-vc__stock {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow: hidden;
+}
+
+.dn-vc__pad {
+	position: relative;
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	min-height: 0;
+}
+
+.dn-vc__pad.is-padded {
+	padding: 1rem 1.125rem;
+}
+
+.dn-vc__body {
+	position: relative;
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	gap: var(--dn-vc-band-gap);
+	min-height: 0;
+}
+
+.dn-vc__band {
+	position: relative;
+	display: grid;
+	align-items: start;
+	gap: var(--dn-vc-band-gap) var(--dn-vc-column-gap);
+}
+
+.dn-vc__col {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	gap: var(--dn-vc-block-gap);
+	min-width: 0;
+}
+
+.dn-vc__block {
+	position: relative;
+	min-width: 0;
+}
+
+/* hidden by overset: out of the flow, still measured at the column's width */
+.dn-vc__block.is-over,
+.dn-vc__band.is-out {
+	position: absolute;
+	top: 0;
+	right: 0;
+	left: 0;
+	visibility: hidden;
+	pointer-events: none;
+}
+
+/* ---- editing ---- */
+
+.dn-vc__col.is-guide {
+	align-self: stretch;
+	outline: 1px dashed var(--dn-line);
+	outline-offset: 3px;
+	border-radius: 2px;
+}
+
+.dn-vc__band.is-edited .dn-vc__col.is-empty {
+	min-height: 2.75rem;
+}
+
+.dn-vc__block.is-edited {
+	cursor: pointer;
+	border-radius: 2px;
+}
+
+.dn-vc__block.is-edited:focus-visible {
+	outline: 2px solid var(--dn-focus);
+	outline-offset: 2px;
+}
+
+.dn-vc__block.is-selected {
+	outline: 2px solid var(--dn-focus);
+	outline-offset: 2px;
+}
+
+.dn-vc__block.is-lifted {
+	outline-style: dashed;
+}
+
+.dn-vc__block.is-insert::before,
+.dn-vc__col.is-insert-end::after {
+	content: '';
+	position: absolute;
+	right: 0;
+	left: 0;
+	z-index: 2;
+	height: 3px;
+	border-radius: 2px;
+	background: var(--dn-action);
+}
+
+.dn-vc__block.is-insert::before {
+	top: calc(-1 * var(--dn-vc-block-gap) / 2 - 1.5px);
+}
+
+.dn-vc__col.is-insert-end::after {
+	bottom: -4px;
+}
+
+/* ---- blocks ---- */
+
+.dn-vc-kicker {
+	margin: 0;
+	font-family: var(--font-mono);
+	font-size: 0.6875rem;
+	font-weight: 600;
+	letter-spacing: 0.14em;
+	line-height: 1.35;
+	text-transform: uppercase;
+	color: var(--dn-muted);
+	overflow-wrap: anywhere;
+}
+
+.dn-vc-headline {
+	margin: 0;
+	font-family: var(--font-display);
+	font-size: 2.25rem;
+	font-weight: 400;
+	line-height: 0.95;
+	text-transform: uppercase;
+	color: var(--dn-title, var(--color-base-content));
+	overflow-wrap: anywhere;
+	font-synthesis: none;
+}
+
+.dn-vc-headline[data-look='medium'] {
+	font-size: 1.875rem;
+}
+
+.dn-vc-headline[data-look='narrow'] {
+	font-size: 1.5rem;
+}
+
+.dn-vc-headline a {
+	color: inherit;
+	text-decoration: none;
+}
+
+.dn-vc-headline a:hover {
+	text-decoration: underline;
+	text-decoration-thickness: 2px;
+}
+
+.dn-vc-note {
+	margin: 0;
+	font-size: 0.875rem;
+	line-height: 1.4;
+	white-space: pre-line;
+	overflow-wrap: anywhere;
+}
+
+.dn-vc .dn-vc-note-tape {
+	max-width: 100%;
+	white-space: normal;
+}
+
+.dn-vc-figure {
+	display: flex;
+	align-items: baseline;
+	gap: 0.375rem;
+	margin: 0;
+}
+
+.dn-vc-figure b {
+	font-family: var(--font-display);
+	font-size: 2.5rem;
+	font-weight: 400;
+	line-height: 1;
+	color: var(--dn-title, var(--color-base-content));
+	font-variant-numeric: tabular-nums;
+}
+
+.dn-vc-figure span {
+	font-family: var(--font-mono);
+	font-size: 0.625rem;
+	font-weight: 700;
+	letter-spacing: 0.16em;
+	text-transform: uppercase;
+}
+
+.dn-vc .dn-vc-ticket {
+	margin: 0.375rem 0 0.25rem 0.25rem;
+}
+
+.dn-vc-meter {
+	display: grid;
+	gap: 0.375rem;
+}
+
+.dn-vc-meter__bar {
+	position: relative;
+	height: 0.5rem;
+	border: 1px solid var(--dn-line);
+	border-radius: 999px;
+	overflow: hidden;
+}
+
+.dn-vc-meter__bar i {
+	position: absolute;
+	inset: 0 auto 0 0;
+	background: var(--dn-title, var(--color-base-content));
+}
+
+.dn-vc-meter__line {
+	margin: 0;
+	font-family: var(--font-mono);
+	font-size: 0.6875rem;
+	letter-spacing: 0.06em;
+	font-variant-numeric: tabular-nums;
+	color: var(--dn-muted);
+}
+
+.dn-vc-tags {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.375rem;
+}
+
+.dn-vc-cover {
+	display: block;
+	width: min(100%, 7.5rem);
+	aspect-ratio: 1;
+}
+
+.dn-vc-cover[data-size='sm'] {
+	width: min(100%, 4.5rem);
+}
+
+.dn-vc-cover[data-size='lg'] {
+	width: min(100%, 11rem);
+}
+
+.dn-vc-cover--sleeve {
+	aspect-ratio: auto;
+}
+
+.dn-vc-cover--sleeve .dn-vc-cover__sleeve {
+	width: 100%;
+}
+
+.dn-vc-shelf {
+	display: grid;
+	gap: 0.125rem;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.dn-vc-covers {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(4rem, 1fr));
+	gap: 0.5rem;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.dn-vc-covers__art {
+	display: block;
+	aspect-ratio: 1;
+}
+
+.dn-vc-now {
+	display: flex;
+	align-items: center;
+	gap: 0.75rem;
+	min-width: 0;
+}
+
+.dn-vc-now__art {
+	width: 3.5rem;
+	flex-shrink: 0;
+	aspect-ratio: 1;
+}
+
+.dn-vc-now__title {
+	display: block;
+	font-weight: 700;
+	overflow-wrap: anywhere;
+}
+
+.dn-vc-now__by {
+	display: block;
+	font-size: 0.8125rem;
+	color: var(--dn-muted);
+}
+
+.dn-vc-gig {
+	display: flex;
+	align-items: stretch;
+	gap: 0.75rem;
+	padding: 0.5rem 0.75rem;
+	border: 1px solid var(--dn-line);
+	border-radius: var(--radius-box, 0.75rem);
+	color: inherit;
+	text-decoration: none;
+}
+
+.dn-vc-gig__date {
+	display: grid;
+	justify-items: center;
+	align-content: center;
+	min-width: 3rem;
+	padding-right: 0.75rem;
+	border-right: 1px dashed var(--dn-line);
+	font-family: var(--font-mono);
+	font-size: 0.625rem;
+	font-weight: 700;
+	letter-spacing: 0.14em;
+}
+
+.dn-vc-gig__date b {
+	font-family: var(--font-display);
+	font-size: 2rem;
+	font-weight: 400;
+	line-height: 1;
+	letter-spacing: 0;
+	color: var(--dn-title, var(--color-base-content));
+}
+
+.dn-vc-gig__what {
+	display: grid;
+	align-content: center;
+	gap: 0.125rem;
+	min-width: 0;
+}
+
+.dn-vc-gig__artist {
+	font-weight: 700;
+	overflow-wrap: anywhere;
+}
+
+.dn-vc-gig__venue {
+	font-size: 0.8125rem;
+	color: var(--dn-muted);
+	overflow-wrap: anywhere;
+}
+
+.dn-vc-buttons {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+}
+
+.dn-vc-rule {
+	margin: 0.25rem 0;
+	border: 0;
+	border-top: 1px solid var(--dn-line);
+}
+
+.dn-vc-rule--dotted {
+	border-top-style: dotted;
+	border-top-width: 2px;
+}
+
+.dn-vc .dn-vc-barcode {
+	width: min(100%, 9rem);
+}
+
+.dn-vc-wait {
+	height: 1rem;
+	border-radius: var(--radius-selector, 0.25rem);
+	background: color-mix(in oklab, var(--color-base-content) 8%, transparent);
+}
+
+.dn-vc-wait[data-kind='headline'] {
+	height: 2rem;
+	width: 80%;
+}
+
+.dn-vc-wait[data-kind='cover'] {
+	width: min(100%, 7.5rem);
+	height: auto;
+	aspect-ratio: 1;
+}
+
+.dn-vc-wait[data-kind='shelf'] {
+	height: 6rem;
+}
+
+.dn-vc-wait[data-kind='buttons'] {
+	height: 2rem;
+	width: 7rem;
+}
+
+.dn-vc-empty {
+	display: grid;
+	align-content: center;
+	gap: 0.375rem;
+	height: 100%;
+}
+
+.dn-vc-empty__line {
+	margin: 0;
+	font-family: var(--font-display);
+	font-size: 1.75rem;
+	font-weight: 400;
+	line-height: 1;
+	text-transform: uppercase;
+	color: var(--dn-title, var(--color-base-content));
+	overflow-wrap: anywhere;
+}
+
+.dn-vc-empty__why {
+	margin: 0;
+	font-size: 0.8125rem;
+	color: var(--dn-muted);
+}
+
+.dn-vc-failed {
+	position: absolute;
+	right: 0;
+	bottom: 0;
+	left: 0;
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	margin: 0;
+	padding: 0.25rem 0;
+	font-size: 0.75rem;
+	color: var(--dn-muted);
+	background: var(--color-base-100);
+}
+
+.dn-vc[data-stock='plain'] .dn-vc-failed {
+	background: transparent;
+}
+
+.dn-vc[data-stock='bordered'] .dn-vc-failed {
+	background: var(--color-base-200);
+}
+
+.dn-vc[data-stock='paper'] .dn-vc-failed,
+.dn-vc[data-stock='torn'] .dn-vc-failed {
+	background: var(--dn-paper);
+}

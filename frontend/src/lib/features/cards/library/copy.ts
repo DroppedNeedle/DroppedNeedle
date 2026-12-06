@@ -2,7 +2,11 @@
 // same way wherever they show.
 
 export const PASTED_NAME = 'Pasted card';
-export const ONLY_CODE_FILES = 'Only Code card files (.dncard.html) can be imported here.';
+export const CARD_FILES = 'Pick a card file: .dncard.html or .dncard.json.';
+export const IMPORT_HINT = 'Drop or choose a card file, or paste one.';
+
+/** Each kind of card in a word, as its row and its tape on the board say it. */
+export const KIND_WORDS = { code: 'Code card', visual: 'Studio card' } as const;
 
 /** The line under My cards, or Your cards while arranging the house layout. */
 export function libraryLede(house: boolean): string {

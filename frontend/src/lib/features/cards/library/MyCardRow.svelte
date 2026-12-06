@@ -13,6 +13,7 @@
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import Tape from '$lib/ui/Tape.svelte';
 	import type { CustomCardSummary } from '../queries/cards.svelte';
+	import { KIND_WORDS } from './copy';
 
 	interface Props {
 		card: CustomCardSummary;
@@ -62,7 +63,7 @@
 	<span class="dn-my-card__name">
 		<span class="dn-my-card__title">{card.title}</span>
 		<span class="dn-my-card__state">
-			<span class="dn-my-card__kind">{card.kind === 'code' ? 'Code' : 'Studio'}</span>
+			<span class="dn-my-card__kind">{KIND_WORDS[card.kind]}</span>
 			{#if card.scope === 'house'}
 				<Tape look="inverse" size="sm">House copy</Tape>
 			{/if}

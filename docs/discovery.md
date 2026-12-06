@@ -57,6 +57,22 @@ Admins choose how Home is laid out for everyone under **Settings > Personalizati
 
 **Edit house layout** there opens the house layout in Arrange mode. On Home, an admin's Customise is a menu under House default (**My Home** or **House layout**) and opens the house layout directly under Force. Any admin can edit it without touching their own Home. Smart playlists stay on people's own Homes, and only public playlists can be pinned on the house layout. A widget someone's role can't use (the drop zone, the download queue) is skipped for them and kept in the layout. Old links to Settings > Home open Customise on Home.
 
+#### Studio cards
+
+A Studio card is a card you build from blocks, with no code. Anyone can make one, whatever the Code card setting says. Make one under **Add widgets > Custom > Card Studio**: it starts from a template drawn with your own music (Pick of the day, Crate dig, Gap hunter, Lossless ticket, On repeat, Blank, and House notice on the house layout). Pick one and change it.
+
+The card sits on a proof of its real size on Home, beside three tabs:
+
+- **Add**: twelve blocks in four groups. Kicker, Headline and Note; Figure, Meter and Tags; Cover, Shelf, Now playing and Gig; Buttons and Rule. A click adds one under the selected block; dragging one onto the card drops it where the bar shows. Under them are each band's columns (one, two or three) and **Add band**, up to four bands.
+- **Edit**: the selected block. The source it reads, its words, the field it shows (an album's title, artist, year or format, for example), its look, the sizes it shows at (**Show at**), and Move up, Move down, Duplicate and Delete.
+- **Card**: its title, its stock (Plain, Bordered, Paper or Torn; Paper and Torn are off at full width), its sources and **Open as code**.
+
+A card reads up to three sources, each set as one sentence: "Show 1 album from my library · genre Jazz · rated 5 stars · order shuffled · changes each day". Every choice offered is one your library holds. A shuffle that changes each day or each week shows the same albums all that day or week. A source can be albums, songs or artists from your library, one artist's albums or the ones missing from them, your library's numbers, what you played lately, your top albums this month, your next Discover pick, your requests, gigs from artists you follow, what's playing, or a smart playlist. On the house layout each person sees their own music, and smart playlists can't be read. Sources read what DroppedNeedle already keeps and never ask an outside service.
+
+A card is a fixed height: blocks that don't fit drop whole from the end of each column, and the proof says how many ("2 blocks hidden at 1/4"). Three columns stack below three-quarter width, two at a quarter. A card whose sources hold nothing yet says so ("No 5-star jazz yet"). With the keyboard, Space picks up a block on the card, the arrow keys move it, Enter drops it and Escape puts it back. On a phone the blocks are a list under the proof, with **Add block** and **Card settings**.
+
+Studio cards go in **My cards** with Code cards, and are placed, edited, exported and deleted the same way. An export (`.dncard.json`) leaves out which artist or list a source read but keeps its name: importing it on another server picks the artist or smart playlist of that exact name, and asks you to pick the rest. **Open as code** makes a Code card copy, for when you want more than blocks; the Studio card stays as it is, and a new one is saved to My cards first. It is offered while you may make Code cards.
+
 #### Code cards
 
 A Code card is one small HTML file, with its own CSS and JS, that draws on Home inside a sealed frame. It has no network of its own and no access to your session: it reads your music and plays it only through the calls it declares in its manifest, and its actions run only when you click in it. Make one under **Add widgets > Custom > Code card**, in two ways:
@@ -66,7 +82,7 @@ A Code card is one small HTML file, with its own CSS and JS, that draws on Home 
 
 Either way the card runs beside the editor on a proof of its real size on Home, in each width, row count and theme. **Code** is the editor (**Run** with Cmd+Enter or Ctrl+Enter), **Trust** lists what the card reads and does and what it can never do, with **Copy for agent** to send the code, its errors and its size back to your agent, and **Console** shows what the card logged and every call it was refused. A card is at most 64 KB, and a board holds at most four Code cards.
 
-Saved cards live in **My cards**, up to 20, with **Place**, **Edit**, **Export** and **Delete**. Taking a card off Home keeps it there, one card can sit on Home in several spots, and a card that asks for settings (an artist, a genre, a playlist and so on) has its own settings in each spot. **Import a card** takes a `.dncard.html` file or a paste, and shows it running beside its receipt before it joins My cards. Deleting a card takes it off every spot, after saying how many. While an admin arranges the house layout, placing one of their cards puts a house copy there: everyone sees it, and later edits to their own card don't reach it.
+Saved cards live in **My cards**, up to 20, with **Place**, **Edit**, **Export** and **Delete**. Taking a card off Home keeps it there, one card can sit on Home in several spots, and a card that asks for settings (an artist, a genre, a playlist and so on) has its own settings in each spot. **Import a card** takes a `.dncard.html` or `.dncard.json` file or a paste, and shows it before it joins My cards: a Code card running beside its receipt, a Studio card drawn with your music. Deleting a card takes it off every spot, after saying how many. While an admin arranges the house layout, placing one of their cards puts a house copy there: everyone sees it, and later edits to their own card don't reach it.
 
 Admins decide who may make Code cards under **Settings > Personalization > Custom cards**: **Off** (none runs, house ones included), **Admins only** (the default: admins make them, and everyone sees the ones on the house layout) or **Everyone**. The section says how many are placed where, and what a narrower choice would stop before you save it. To recover a Home a card breaks, open it with `?nocustomcards=1`: Code cards then wait for **Start them**.
 

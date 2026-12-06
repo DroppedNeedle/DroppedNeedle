@@ -3,14 +3,14 @@
 	Show for a hidden one, On Home with Find it, or why it cannot show and
 	where that is put right), the year ticket's switch, and the custom
 	widgets: the ready-made kinds to make and the ones on this board with
-	Edit and Delete, a Code card to make from scratch, and the card library
-	(My cards, and the house's). Make, Edit, Place and Import a card push a
-	view into the same sheet, one dialog deep, with Back to widgets; the
-	card views load only when first opened. Everything changes the draft
+	Edit and Delete, a Studio card and a Code card to make from scratch, and
+	the card library (My cards, and the house's). Make, Edit, Place and
+	Import a card push a view into the same sheet, one dialog deep, with
+	Back to widgets; the card views load only when first opened. Everything changes the draft
 	only; a new widget lands at the first place in view.
 -->
 <script lang="ts">
-	import { Check, Code, Pencil, Plus, Trash2, Upload } from 'lucide-svelte';
+	import { Check, Code, LayoutPanelTop, Pencil, Plus, Trash2, Upload } from 'lucide-svelte';
 	import { ApiError } from '$lib/api/errors';
 	import { SheetBar } from '$lib/features/cards/state/sheetBar.svelte';
 	import {
@@ -50,6 +50,7 @@
 		CUSTOM_KINDS,
 		GALLERY_GROUPS,
 		WIDTH_SHORT,
+		ejectedLine,
 		startingConfig,
 		type GalleryGroup
 	} from './catalog';
@@ -61,7 +62,8 @@
 
 	/** A view pushed over the gallery for a card. */
 	type CardView =
-		| { kind: 'code'; cardId: string | null }
+		| { kind: 'code'; cardId: string | null; opened?: string }
+		| { kind: 'studio'; cardId: string | null }
 		| { kind: 'place'; card: SheetCard }
 		| { kind: 'spot'; card: SheetCard; spot: HomeBoardItem }
 		| { kind: 'import' };
@@ -117,7 +119,7 @@
 			if (session.spotHasSettings(entry)) {
 				push({ kind: 'spot', card: spotCard(editing), spot: editing });
 			} else {
-				push({ kind: 'code', cardId: entry.card_id });
+				push(editView(entry.card_kind ?? 'code', entry.card_id));
 			}
 			direct = true;
 		}
@@ -167,13 +169,14 @@
 	const codeOffered = $derived(codeCards.canAuthor || (isAdmin && codeCards.policy === 'off'));
 	// a full board still takes a new card into the library, so only the
 	// policy and a full library stop Make
-	const codeMakeBlocked = $derived.by(() => {
-		if (codeCards.policy === 'off') return 'Code cards are off.';
-		if (library.data && ownedCards.length >= cardLimit) {
-			return `${cardLimit} of ${cardLimit} cards. Delete one to make another.`;
-		}
-		return '';
-	});
+	const libraryFull = $derived(
+		library.data && ownedCards.length >= cardLimit
+			? `${cardLimit} of ${cardLimit} cards. Delete one to make another.`
+			: ''
+	);
+	const codeMakeBlocked = $derived(
+		codeCards.policy === 'off' ? 'Code cards are off.' : libraryFull
+	);
 	// work not saved in a card's view: leaving it asks first
 	let leaving = $state<(() => void) | null>(null);
 
@@ -184,6 +187,11 @@
 	const houseCardIds = $derived(
 		new Set(session.inherited.items.flatMap((entry) => (isCardSpot(entry) ? [entry.card_id] : [])))
 	);
+
+	/** The view that edits a card of a kind. */
+	function editView(kind: CustomCardSummary['kind'], cardId: string): CardView {
+		return kind === 'visual' ? { kind: 'studio', cardId } : { kind: 'code', cardId };
+	}
 
 	function push(view: CardView) {
 		bar = new SheetBar();
@@ -271,6 +279,14 @@
 			return;
 		}
 		placeCard(card);
+	}
+
+	/** Open as code made a Code card from a Studio card: its editor opens on it. */
+	function cardEjected(code: CustomCardDetail, studio: CustomCardDetail, made: boolean) {
+		if (!made) session.refreshCard(studio);
+		const line = ejectedLine(studio.title, house, made);
+		status = line;
+		push({ kind: 'code', cardId: code.id, opened: line });
 	}
 
 	function cardKept(card: CustomCardDetail) {
@@ -418,6 +434,9 @@
 			return `${editingId ? 'Edit' : 'New'} ${CUSTOM_RULES[draft.config.widget].title.toLowerCase()}`;
 		}
 		if (cardView?.kind === 'code') return cardView.cardId ? CARD_TITLES.edit : CARD_TITLES.new;
+		if (cardView?.kind === 'studio') {
+			return cardView.cardId ? CARD_TITLES.studioEdit : CARD_TITLES.studioNew;
+		}
 		if (cardView?.kind === 'spot') return CARD_TITLES.spot;
 		return 'Add widgets';
 	});
@@ -501,7 +520,26 @@
 							cspEnforced={codeCards.cspEnforced}
 							pluginRoutes={cardRoutes}
 							namedFeeds={cardFeeds}
+							opened={view.opened}
 							onsaved={cardSaved}
+						/>
+					{:catch}
+						{@render failedView()}
+					{/await}
+				{:else if cardView.kind === 'studio'}
+					{@const view = cardView}
+					{#await import('$lib/features/cards/studio/StudioView.svelte')}
+						{@render loadingView()}
+					{:then { default: StudioView }}
+						<StudioView
+							{bar}
+							cardId={view.cardId}
+							scope={house ? 'house' : 'personal'}
+							spots={view.cardId ? session.cardSpots(view.cardId) : 0}
+							placeBlocked={view.cardId ? '' : boardFull}
+							codeOn={codeCards.canAuthor && codeCards.policy !== 'off'}
+							onsaved={cardSaved}
+							onejected={cardEjected}
 						/>
 					{:catch}
 						{@render failedView()}
@@ -540,7 +578,7 @@
 								size="sm"
 								class="mt-4"
 								icon={Code}
-								onclick={() => push({ kind: 'code', cardId: view.card.id })}
+								onclick={() => push(editView(view.card.kind, view.card.id))}
 							>
 								Edit the card
 							</Button>
@@ -583,16 +621,14 @@
 									? 'the house layout'
 									: 'this Home'}
 							</p>
-							{#if codeCards.canAuthor}
-								<Button
-									variant="outline"
-									size="sm"
-									icon={Upload}
-									onclick={() => push({ kind: 'import' })}
-								>
-									Import a card
-								</Button>
-							{/if}
+							<Button
+								variant="outline"
+								size="sm"
+								icon={Upload}
+								onclick={() => push({ kind: 'import' })}
+							>
+								Import a card
+							</Button>
 						</div>
 						{#if capped}
 							<p class="text-sm">12 of 12 custom widgets. Delete one to make another.</p>
@@ -659,10 +695,34 @@
 								{/each}
 							</div>
 						</section>
-						{#if codeOffered}
-							<section class="space-y-3">
-								<h3 class="text-sm font-semibold">From scratch</h3>
-								<div class="dn-gallery__grid">
+						<section class="space-y-3">
+							<h3 class="text-sm font-semibold">From scratch</h3>
+							<div class="dn-gallery__grid">
+								<Card variant="index" size="sm" as="article">
+									<h3 class="dn-gallery__title">Card Studio</h3>
+									<p class="dn-gallery__line">
+										Build a card from blocks: covers, headlines, figures and shelves. No code.
+									</p>
+									<p class="dn-gallery__meta">1/4 - Full · 1-3 rows</p>
+									<div class="dn-gallery__foot">
+										{#if libraryFull}
+											<span class="dn-gallery__why">{libraryFull}</span>
+										{:else}
+											<span></span>
+										{/if}
+										<Button
+											variant="paper"
+											size="sm"
+											icon={LayoutPanelTop}
+											disabled={Boolean(libraryFull)}
+											aria-label="Make a Studio card"
+											onclick={() => push({ kind: 'studio', cardId: null })}
+										>
+											Make
+										</Button>
+									</div>
+								</Card>
+								{#if codeOffered}
 									<Card variant="index" size="sm" as="article">
 										<h3 class="dn-gallery__title">Code card</h3>
 										<p class="dn-gallery__line">
@@ -696,9 +756,9 @@
 											</Button>
 										</div>
 									</Card>
-								</div>
-							</section>
-						{/if}
+								{/if}
+							</div>
+						</section>
 						{#await import('$lib/features/cards/library/MyCards.svelte')}
 							{@render loadingView()}
 						{:then { default: MyCards }}
@@ -712,7 +772,7 @@
 								{houseCardIds}
 								placing={cloning}
 								onplace={placeCard}
-								onedit={(card) => push({ kind: 'code', cardId: card.id })}
+								onedit={(card) => push(editView(card.kind, card.id))}
 								ondeleted={cardDeleted}
 							/>
 						{:catch}
@@ -792,7 +852,7 @@
 		}
 	}
 	title="Discard this card?"
-	message="Its code isn't saved."
+	message={cardView?.kind === 'studio' ? "Its changes aren't saved." : "Its code isn't saved."}
 	confirmLabel="Discard"
 	cancelLabel="Keep editing"
 	tone="danger"

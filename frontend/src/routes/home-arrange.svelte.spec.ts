@@ -543,3 +543,147 @@ describe('cards from the library', () => {
 		await expect.element(page.getByText('My cards')).toBeVisible();
 	});
 });
+
+describe('Studio cards', () => {
+	const kindOfBlue = {
+		id: 'alb-7',
+		title: 'Kind of Blue',
+		artist_id: 'art-1',
+		artist_name: 'Miles Davis',
+		year: 1959,
+		format: 'flac',
+		track_count: 5,
+		art_missing: true,
+		cover_available: false,
+		favorite: false,
+		guess_contradicted: false,
+		identity_state: 'linked',
+		is_compilation: false,
+		total_duration_seconds: 2760,
+		total_size_bytes: 1
+	};
+	const library: FakeRoutes = {
+		'GET /api/v3/library/albums': { items: [kindOfBlue], total: 1 },
+		'GET /api/v3/library/artists': LOADING,
+		'GET /api/v3/library/genres': { items: [] },
+		'GET /api/v3/library/decades': { items: [] },
+		'GET /api/v3/library/albums/formats': { items: [] },
+		'GET /api/v3/smart-playlists': []
+	};
+	const pick = {
+		...deck,
+		id: 'vc_pick',
+		kind: 'visual' as const,
+		title: 'Pick of the day',
+		content_hash: 'p'.repeat(64),
+		revision: 2,
+		capabilities: {
+			reads: ['library.albums'],
+			sizes: ['quarter', 'half', 'three_quarter', 'full'] as (
+				'quarter' | 'half' | 'three_quarter' | 'full'
+			)[],
+			rows: [1, 2, 3]
+		}
+	};
+	const pickDetail = {
+		...pick,
+		definition: {
+			kind: 'visual' as const,
+			version: 1,
+			sources: [
+				{ id: 'a', read: 'library.albums', params: { limit: 1, sort: 'random', changes: 'day' } }
+			],
+			bands: [
+				{
+					id: 'band1',
+					ratio: '1' as const,
+					columns: [
+						{ blocks: [{ id: 'k1', kind: 'headline' as const, source: 'a', field: 'title' }] }
+					]
+				}
+			]
+		}
+	};
+	const pickSpot: ResolvedBoardItem = {
+		...deckSpot,
+		id: 'cs_pick',
+		card_id: pick.id,
+		card_kind: 'visual',
+		card_title: pick.title,
+		card_hash: pick.content_hash,
+		card_capabilities: pick.capabilities
+	};
+
+	it('lets anyone make one, with no say from the code card policy, and places it under its tape', async () => {
+		const api = routes(layout([builtin('your_music_card')]), {
+			...library,
+			'POST /api/v3/custom-cards': (request) => ({
+				...pickDetail,
+				...(request.body as object),
+				id: 'vc_new',
+				content_hash: 'n'.repeat(64)
+			}),
+			'GET /api/v3/custom-cards/{card_id}': {
+				...pickDetail,
+				id: 'vc_new',
+				content_hash: 'n'.repeat(64)
+			}
+		});
+		await renderWithQuery(Home, {}, { client: queryClient });
+		await openArranging();
+		await page.getByRole('button', { name: 'Add widgets' }).click();
+		await page.getByRole('tab', { name: /Custom/ }).click();
+
+		expect(page.getByRole('button', { name: 'Make a Code card' }).query()).toBeNull();
+		await page.getByRole('button', { name: 'Make a Studio card' }).click();
+		const sheet = page.getByRole('dialog', { name: 'New studio card' });
+		await sheet.getByRole('button', { name: /^Pick of the day/ }).click();
+		await sheet.getByRole('button', { name: 'Add to Home' }).click();
+
+		await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+		await expect.element(page.getByText(/^Studio card\s·\s1\/2\s·\s1R$/)).toBeVisible();
+		expect(api.calls('POST /api/v3/custom-cards')[0]?.body).toMatchObject({
+			kind: 'visual',
+			source_kind: 'authored'
+		});
+		await page.getByRole('button', { name: 'Done' }).click();
+		await expect.poll(() => api.calls('PUT /api/v3/me/layouts/{page}').length).toBe(1);
+		const body = api.calls('PUT /api/v3/me/layouts/{page}')[0]?.body as Saved;
+		expect(body.document.items.find((item) => item.kind === 'card')).toMatchObject({
+			card_id: 'vc_new'
+		});
+	});
+
+	it('opens a spot of one in the Studio from its Edit, and saves the card against its revision', async () => {
+		const api = routes(layout([builtin('your_music_card'), pickSpot]), {
+			...library,
+			'GET /api/v3/custom-cards': { ...NO_CARDS, items: [pick] },
+			'GET /api/v3/custom-cards/{card_id}': pickDetail,
+			'PUT /api/v3/custom-cards/{card_id}': (request) => ({
+				...pickDetail,
+				...(request.body as object),
+				revision: 3,
+				content_hash: 'q'.repeat(64)
+			})
+		});
+		await renderWithQuery(Home, {}, { client: queryClient });
+		await openArranging();
+
+		await page.getByRole('button', { name: 'Edit Pick of the day' }).click();
+		const sheet = page.getByRole('dialog', { name: 'Edit studio card' });
+		await expect.element(sheet.getByRole('heading', { name: 'Kind of Blue' })).toBeVisible();
+		await sheet.getByRole('tab', { name: 'Add' }).click();
+		await sheet.getByRole('button', { name: 'Rule', exact: true }).click();
+		await sheet.getByRole('button', { name: 'Save card' }).click();
+
+		await expect.poll(() => api.calls('PUT /api/v3/custom-cards/{card_id}').length).toBe(1);
+		const saved = api.calls('PUT /api/v3/custom-cards/{card_id}')[0]?.body as Record<
+			string,
+			unknown
+		>;
+		expect(saved.expected_revision).toBe(2);
+		expect(saved).not.toHaveProperty('kind');
+		expect(saved).not.toHaveProperty('source_kind');
+		await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+	});
+});

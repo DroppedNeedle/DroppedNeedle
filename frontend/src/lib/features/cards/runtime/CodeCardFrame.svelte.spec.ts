@@ -11,7 +11,11 @@ import { renderWithQuery } from '$lib/test/render';
 import type { CardCapabilities } from '../queries/cards.svelte';
 import { cardConsole } from '../console/log.svelte';
 import { resetCardFontCache } from '../bridge/fonts';
+import { openAsCode } from '../studio/openAsCode';
+import { templateById } from '../studio/templates';
+import { fnv1a32, dayKey } from '../visual/seed';
 import CodeCardFrame from './CodeCardFrame.svelte';
+import { parseCodeCardManifest } from './manifest';
 import CodeCardWidget from './CodeCardWidget.svelte';
 import { cardSafeStart } from './safeStart.svelte';
 import {
@@ -610,4 +614,49 @@ it('reloads a fresh iframe cleanly when the html prop changes', async () => {
 		)
 		.toBe(true);
 	expect(onready.mock.calls.length).toBeGreaterThanOrEqual(2);
+});
+
+it('boots a Studio card opened as code, reading its shuffle by the day and drawing its cover', async () => {
+	const html = openAsCode(templateById('pick').build({ artist: null }));
+	const parsed = parseCodeCardManifest(html);
+	if (!parsed.ok) throw new Error(parsed.message);
+	const album = {
+		id: 'alb-7',
+		title: 'Kind of Blue',
+		artist_name: 'Miles Davis',
+		year: 1959,
+		format: 'flac',
+		track_count: 5,
+		art_missing: false,
+		release_group_mbid: null,
+		guess_contradicted: false
+	};
+	const read = vi.fn(async () => ({ items: [album], total: 1 }));
+	const cover = vi.fn(async (_ref: unknown) => null);
+	const onready = vi.fn();
+	render(CodeCardFrame, {
+		cardId: 'ejected-pick',
+		spotId: 'spot-ejected',
+		title: parsed.manifest.name,
+		html,
+		stock: parsed.manifest.stock,
+		width: 'half',
+		rows: 1,
+		look: 'medium',
+		capabilities: parsed.manifest.capabilities,
+		settings: {},
+		eager: true,
+		bridgeDeps: { read, cover },
+		onready
+	});
+
+	await expect.poll(() => onready.mock.calls.length, { timeout: 10_000 }).toBe(1);
+	await expect.poll(() => cover.mock.calls.length, { timeout: 10_000 }).toBe(1);
+	expect(read).toHaveBeenCalledWith('library.albums', {
+		limit: 1,
+		sort: 'random',
+		seed: fnv1a32(dayKey(new Date()))
+	});
+	expect(cover.mock.calls[0]?.[0]).toMatchObject({ kind: 'album', id: 'alb-7' });
+	expect(cardConsole.lines('ejected-pick').filter((line) => line.level !== 'log')).toEqual([]);
 });

@@ -14,7 +14,8 @@
 		label: string;
 		/** The artist's id, or nothing. */
 		value: string;
-		onchange: (artistId: string) => void;
+		/** The artist picked, with their name as listed. */
+		onchange: (artistId: string, name: string) => void;
 	}
 
 	let { label, value, onchange }: Props = $props();
@@ -57,7 +58,10 @@
 		{label}
 		{options}
 		help="From your library."
-		bind:value={() => value, (next: string) => onchange(next)}
+		bind:value={
+			() => value,
+			(next: string) => onchange(next, options.find((option) => option.value === next)?.label ?? '')
+		}
 	/>
 </div>
 

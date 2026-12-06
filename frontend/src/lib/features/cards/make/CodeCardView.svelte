@@ -87,6 +87,8 @@
 		namedFeeds?: readonly SkillNamedFeed[];
 		/** The page's content-security policy is on; without it no card runs. */
 		cspEnforced?: boolean;
+		/** The status line an edit opens with, in place of the usual one. */
+		opened?: string;
 		/** A card was saved: new (`made`), or an edit. */
 		onsaved: (card: CustomCardDetail, made: boolean) => void;
 	}
@@ -100,6 +102,7 @@
 		pluginRoutes = [],
 		namedFeeds = [],
 		cspEnforced = false,
+		opened = '',
 		onsaved
 	}: Props = $props();
 
@@ -220,9 +223,10 @@
 					caps.rows
 				);
 				status =
-					spots > 1
+					opened ||
+					(spots > 1
 						? `Changes show in ${spots} spots.`
-						: `Editing ${loaded.title}. Run with Cmd+Enter.`;
+						: `Editing ${loaded.title}. Run with Cmd+Enter.`);
 			}
 		});
 	});
