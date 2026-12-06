@@ -13,6 +13,8 @@ use axum::{
 };
 
 use droppedneedle_auth::{Admin, Principal};
+use droppedneedle_kernel::runtime_config::Live;
+use droppedneedle_kernel::runtime_config::sections::{CodeCardsPolicy, CustomCards};
 
 use super::capabilities::routes::ROUTE_BODY_MAX_BYTES;
 use super::error::PluginError;
@@ -110,10 +112,31 @@ pub struct ExtCall<'a> {
     pub body: Body,
 }
 
+/// Header sent by the Code Card host bridge when calling `/api/v3/plugins/ext/...`.
+pub const CARD_REQUEST_HEADER: &str = "x-dn-card-request";
+
+/// Whether `settings` allow Code Cards to invoke `plugin_name:method:subpath`.
+fn card_route_allowed(
+    settings: &CustomCards,
+    plugin_name: &str,
+    method: RouteMethod,
+    subpath: &str,
+) -> bool {
+    if settings.code_cards_policy == CodeCardsPolicy::Off {
+        return false;
+    }
+    let key = format!("{plugin_name}:{}:{subpath}", method.as_str());
+    settings
+        .allowed_plugin_card_routes
+        .iter()
+        .any(|allowed| allowed == &key)
+}
+
 /// Serve one call to a plugin's declared route.
 pub async fn serve(
     host: &PluginHost,
     limiter: &ExtRateLimiter,
+    custom_cards: &Live<CustomCards>,
     call: ExtCall<'_>,
 ) -> Result<ExtAnswer, PluginError> {
     let ExtCall {
@@ -134,6 +157,17 @@ pub async fn serve(
             message: "Invalid plugin route".to_owned(),
         });
     }
+    let is_card_request = headers.contains_key(CARD_REQUEST_HEADER);
+    if is_card_request {
+        let allowed = custom_cards
+            .read()
+            .is_some_and(|settings| card_route_allowed(&settings, plugin_name, method, subpath));
+        if !allowed {
+            return Err(PluginError::Forbidden {
+                message: "This plugin route is not enabled for custom cards.".to_owned(),
+            });
+        }
+    }
     let plugin = match host.get(plugin_name) {
         Some(plugin) if plugin.serves(Capability::Publisher) => plugin,
         _ => return Err(PluginError::NotFound),
@@ -146,6 +180,11 @@ pub async fn serve(
     let Some(spec) = spec else {
         return Err(PluginError::NotFound);
     };
+    if is_card_request && !spec.cards {
+        return Err(PluginError::Forbidden {
+            message: "This plugin route is not enabled for custom cards.".to_owned(),
+        });
+    }
     if spec.auth == RouteAuth::Admin {
         Admin::try_from(caller.clone()).map_err(|refused| PluginError::Forbidden {
             message: refused.to_string(),
@@ -207,5 +246,37 @@ mod tests {
         assert_eq!(limiter.check("p", "u", "GET", "s", 1), None);
         assert!(limiter.check("p", "u", "GET", "s", 1).is_some());
         assert_eq!(limiter.check("p", "u", "GET", "other", 1), None);
+    }
+
+    #[test]
+    fn card_route_gate_enforces_policy_and_allowlist() {
+        let off = CustomCards {
+            code_cards_policy: CodeCardsPolicy::Off,
+            allowed_plugin_card_routes: vec!["toy:GET:stats".to_owned()],
+        };
+        assert!(!card_route_allowed(&off, "toy", RouteMethod::Get, "stats"));
+
+        let admins_only = CustomCards {
+            code_cards_policy: CodeCardsPolicy::AdminsOnly,
+            allowed_plugin_card_routes: vec!["toy:GET:stats".to_owned()],
+        };
+        assert!(card_route_allowed(
+            &admins_only,
+            "toy",
+            RouteMethod::Get,
+            "stats"
+        ));
+        assert!(!card_route_allowed(
+            &admins_only,
+            "toy",
+            RouteMethod::Post,
+            "stats"
+        ));
+        assert!(!card_route_allowed(
+            &admins_only,
+            "toy",
+            RouteMethod::Get,
+            "other"
+        ));
     }
 }

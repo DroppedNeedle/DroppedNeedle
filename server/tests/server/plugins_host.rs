@@ -127,6 +127,7 @@ fn deps_for(rig: &Rig, remote: &Arc<FakeGitHub>) -> PluginsDeps {
             TICK_CANCEL_GRACE,
         )),
         ext_limiter: Arc::new(ExtRateLimiter::new()),
+        custom_cards: rig.config.live(),
         clock: Arc::new(droppedneedle_kernel::clock::SystemClock),
     }
 }

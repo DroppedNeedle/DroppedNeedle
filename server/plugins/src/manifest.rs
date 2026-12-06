@@ -87,7 +87,8 @@ impl std::fmt::Display for Capability {
 }
 
 /// HTTP method of a plugin route.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "UPPERCASE")]
 pub enum RouteMethod {
     /// GET.
     Get,
@@ -109,7 +110,8 @@ impl RouteMethod {
 }
 
 /// Who may call a plugin route.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
 pub enum RouteAuth {
     /// Admins only.
     Admin,
@@ -117,8 +119,15 @@ pub enum RouteAuth {
     User,
 }
 
-/// Plugin and source name rule: `^[a-z0-9][a-z0-9-]{0,31}$`.
+/// Plugin names reserved for built-in `/api/v3/plugins/*` routes so a plugin
+/// can never shadow or collide with them.
+const RESERVED_PLUGIN_NAMES: &[&str] = &["card-routes", "sources", "install"];
+
+/// Plugin and source name rule: `^[a-z0-9][a-z0-9-]{0,31}$` and not reserved.
 pub fn valid_plugin_name(name: &str) -> bool {
+    if RESERVED_PLUGIN_NAMES.contains(&name) {
+        return false;
+    }
     let bytes = name.as_bytes();
     if bytes.is_empty() || bytes.len() > 32 {
         return false;
@@ -195,6 +204,9 @@ pub struct PluginScheduleConfig {
     pub run_on_load: bool,
 }
 
+/// Maximum length of a `[[route]]` description, in Unicode scalar values.
+pub const MAX_ROUTE_DESCRIPTION_CHARS: usize = 120;
+
 /// One `[[route]]` table: plugin HTTP served under `/ext/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginRouteSpec {
@@ -206,6 +218,11 @@ pub struct PluginRouteSpec {
     pub auth: RouteAuth,
     /// Per-minute request budget for one caller on this route.
     pub rate_limit_per_minute: i64,
+    /// Whether this route opts in to being callable from custom Home Code Cards
+    /// once an admin also enables it in `custom_cards.allowed_plugin_card_routes`.
+    pub cards: bool,
+    /// Plain-text summary shown to admins and card authors (up to 120 chars).
+    pub description: String,
 }
 
 /// A validated plugin manifest.
@@ -441,6 +458,10 @@ struct RawRoute {
     method: Option<String>,
     auth: Option<String>,
     rate_limit_per_minute: Option<i64>,
+    #[serde(default)]
+    cards: bool,
+    #[serde(default)]
+    description: String,
 }
 
 #[derive(Deserialize)]
@@ -748,6 +769,19 @@ fn validate_routes(
                 entry.path
             )));
         }
+        if entry.cards
+            && (entry.path.ends_with('/')
+                || entry.path.contains("//")
+                || entry
+                    .path
+                    .split('/')
+                    .any(|seg| seg.is_empty() || seg == "." || seg == ".."))
+        {
+            return Err(ManifestError(format!(
+                "{name}: [[route]] path '{}' with cards = true must not end with '/' or contain empty segments",
+                entry.path
+            )));
+        }
         let method = match entry.method.as_deref().unwrap_or("GET") {
             "GET" => RouteMethod::Get,
             "POST" => RouteMethod::Post,
@@ -773,11 +807,24 @@ fn validate_routes(
                 "{name}: [[route]] rate_limit_per_minute {rate} must be in [1, 600]"
             )));
         }
+        let description = entry.description.trim().to_owned();
+        if description.chars().any(char::is_control) {
+            return Err(ManifestError(format!(
+                "{name}: [[route]] description must not contain control characters"
+            )));
+        }
+        if description.chars().count() > MAX_ROUTE_DESCRIPTION_CHARS {
+            return Err(ManifestError(format!(
+                "{name}: [[route]] description must be at most {MAX_ROUTE_DESCRIPTION_CHARS} characters"
+            )));
+        }
         routes.push(PluginRouteSpec {
             path: entry.path,
             method,
             auth,
             rate_limit_per_minute: rate,
+            cards: entry.cards,
+            description,
         });
     }
     Ok(routes)
@@ -959,6 +1006,87 @@ mod tests {
                 serde_json::to_value(capability).unwrap(),
                 serde_json::Value::String(capability.as_str().to_owned())
             );
+        }
+    }
+
+    #[test]
+    fn route_cards_opt_in_and_description_validation() {
+        let manifest = parse(
+            "[plugin]\n\
+             name = \"toy\"\n\
+             api_version = 2\n\
+             entrypoint = \"plugin:Toy\"\n\
+             capabilities = [\"publisher\"]\n\
+             [[route]]\n\
+             path = \"stats/daily\"\n\
+             method = \"GET\"\n\
+             auth = \"user\"\n\
+             cards = true\n\
+             description = \"  Today's listening totals  \"\n\
+             [[route]]\n\
+             path = \"admin-only\"\n",
+        )
+        .unwrap();
+        assert_eq!(manifest.routes.len(), 2);
+        assert!(manifest.routes[0].cards);
+        assert_eq!(manifest.routes[0].description, "Today's listening totals");
+        assert!(!manifest.routes[1].cards);
+        assert_eq!(manifest.routes[1].description, "");
+
+        let too_long = "a".repeat(MAX_ROUTE_DESCRIPTION_CHARS + 1);
+        let err = parse(&format!(
+            "[plugin]\n\
+             name = \"toy\"\n\
+             api_version = 2\n\
+             entrypoint = \"plugin:Toy\"\n\
+             capabilities = [\"publisher\"]\n\
+             [[route]]\n\
+             path = \"stats\"\n\
+             cards = true\n\
+             description = \"{too_long}\"\n"
+        ))
+        .unwrap_err();
+        assert!(err.0.contains("description must be at most"), "{err}");
+
+        let err = parse(
+            "[plugin]\n\
+             name = \"toy\"\n\
+             api_version = 2\n\
+             entrypoint = \"plugin:Toy\"\n\
+             capabilities = [\"publisher\"]\n\
+             [[route]]\n\
+             path = \"stats\"\n\
+             cards = true\n\
+             description = \"bad\\nline\"\n",
+        )
+        .unwrap_err();
+        assert!(err.0.contains("control characters"), "{err}");
+
+        for reserved in ["card-routes", "sources", "install"] {
+            let err = parse(&format!(
+                "[plugin]\n\
+                 name = \"{reserved}\"\n\
+                 api_version = 2\n\
+                 entrypoint = \"plugin:Toy\"\n\
+                 capabilities = [\"publisher\"]\n"
+            ))
+            .unwrap_err();
+            assert!(err.0.contains("invalid plugin name"), "{reserved}: {err}");
+        }
+
+        for bad_card_path in ["stats/", "stats//daily"] {
+            let err = parse(&format!(
+                "[plugin]\n\
+                 name = \"toy\"\n\
+                 api_version = 2\n\
+                 entrypoint = \"plugin:Toy\"\n\
+                 capabilities = [\"publisher\"]\n\
+                 [[route]]\n\
+                 path = \"{bad_card_path}\"\n\
+                 cards = true\n"
+            ))
+            .unwrap_err();
+            assert!(err.0.contains("cards = true"), "{bad_card_path}: {err}");
         }
     }
 }

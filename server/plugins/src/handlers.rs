@@ -22,7 +22,8 @@ use droppedneedle_auth::{Admin, User};
 use droppedneedle_kernel::error::{ApiError, Unavailable};
 use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 use droppedneedle_kernel::mount::{Routes, routes};
-use droppedneedle_kernel::runtime_config::ConfigStore;
+use droppedneedle_kernel::runtime_config::sections::{CodeCardsPolicy, CustomCards};
+use droppedneedle_kernel::runtime_config::{ConfigStore, Live};
 
 use super::error::{PluginError, SourceFault};
 use super::ext::ExtCall;
@@ -31,11 +32,12 @@ use super::host::{PluginHost, UninstallError, UpdateError};
 use super::install::{
     InstallError, StagedPlugin, TRUST_WARNING, parse_source, resolve, resolve_pinned, stage,
 };
-use super::manifest::RouteMethod;
+use super::manifest::{Capability, RouteAuth, RouteMethod};
 use super::models::{
-    PluginInfo, PluginInstallInfo, PluginInstallPreview, PluginInstallRequest, PluginListResponse,
-    PluginRuntimeInfo, PluginSettingFieldInfo, PluginSourceUpdateRequest,
-    PluginSourceUpdateResponse, PluginSourcesResponse, PluginUpdateRequest, StatusMessage,
+    PluginCardRouteView, PluginCardRoutesResponse, PluginInfo, PluginInstallInfo,
+    PluginInstallPreview, PluginInstallRequest, PluginListResponse, PluginRuntimeInfo,
+    PluginSettingFieldInfo, PluginSourceUpdateRequest, PluginSourceUpdateResponse,
+    PluginSourcesResponse, PluginUpdateRequest, StatusMessage,
 };
 use super::ticks::PluginTickLoops;
 use super::{ext, panel};
@@ -53,6 +55,8 @@ pub struct PluginsDeps {
     pub tick_sync: Arc<PluginTickLoops>,
     /// `/ext/` rate limiter.
     pub ext_limiter: Arc<ExtRateLimiter>,
+    /// Live custom-card policy and plugin card-route allowlist.
+    pub custom_cards: Live<CustomCards>,
     /// Wall time, stamped on install records.
     pub clock: Arc<dyn droppedneedle_kernel::clock::Clock>,
 }
@@ -491,6 +495,64 @@ pub async fn list_plugin_sources(
     })
 }
 
+/// List enabled publisher plugin routes that opted in with `cards = true`.
+///
+/// Admins see every `cards = true` route across enabled publisher plugins with
+/// its current `allowed` flag for Settings toggles. Non-admins see only routes
+/// with `auth = "user"` that are also enabled in
+/// `custom_cards.allowed_plugin_card_routes` while `code_cards_policy != off`.
+#[utoipa::path(
+    get,
+    tag = "plugins",
+    path = "/api/v3/plugins/card-routes",
+    responses(
+        (status = 200, description = "Plugin routes visible to custom cards", body = PluginCardRoutesResponse),
+        (status = 401, description = "Not authenticated"),
+    )
+)]
+pub async fn list_plugin_card_routes(
+    State(deps): State<PluginsDeps>,
+    User(caller): User,
+) -> Json<PluginCardRoutesResponse> {
+    let Some(settings) = deps.custom_cards.read() else {
+        return Json(PluginCardRoutesResponse { routes: Vec::new() });
+    };
+    let is_admin = caller.is_admin();
+    if !is_admin && settings.code_cards_policy == CodeCardsPolicy::Off {
+        return Json(PluginCardRoutesResponse { routes: Vec::new() });
+    }
+    let mut routes = Vec::new();
+    for plugin in deps.host.serving(Capability::Publisher) {
+        let manifest = &plugin.manifest;
+        for spec in &manifest.routes {
+            if !spec.cards {
+                continue;
+            }
+            let key = format!("{}:{}:{}", manifest.name, spec.method.as_str(), spec.path);
+            let allowed = settings
+                .allowed_plugin_card_routes
+                .iter()
+                .any(|entry| entry == &key);
+            if !is_admin && (spec.auth != RouteAuth::User || !allowed) {
+                continue;
+            }
+            routes.push(PluginCardRouteView {
+                key,
+                plugin: manifest.name.clone(),
+                display_name: manifest.display_name.clone(),
+                method: spec.method,
+                path: spec.path.clone(),
+                description: spec.description.clone(),
+                auth: spec.auth,
+                rate_limit_per_minute: spec.rate_limit_per_minute,
+                allowed,
+            });
+        }
+    }
+    routes.sort_by(|left, right| left.key.cmp(&right.key));
+    Json(PluginCardRoutesResponse { routes })
+}
+
 // ---------------------------------------------------------------------------
 // Guarded plugin HTTP under /ext/
 // ---------------------------------------------------------------------------
@@ -529,7 +591,7 @@ pub async fn plugin_ext_get(
         headers: &headers,
         body,
     };
-    let answer = ext::serve(&deps.host, &deps.ext_limiter, call).await?;
+    let answer = ext::serve(&deps.host, &deps.ext_limiter, &deps.custom_cards, call).await?;
     Ok((answer.status, Json(answer.body)).into_response())
 }
 
@@ -568,7 +630,7 @@ pub async fn plugin_ext_post(
         headers: &headers,
         body,
     };
-    let answer = ext::serve(&deps.host, &deps.ext_limiter, call).await?;
+    let answer = ext::serve(&deps.host, &deps.ext_limiter, &deps.custom_cards, call).await?;
     Ok((answer.status, Json(answer.body)).into_response())
 }
 
@@ -606,7 +668,7 @@ pub async fn plugin_ext_delete(
         headers: &headers,
         body,
     };
-    let answer = ext::serve(&deps.host, &deps.ext_limiter, call).await?;
+    let answer = ext::serve(&deps.host, &deps.ext_limiter, &deps.custom_cards, call).await?;
     Ok((answer.status, Json(answer.body)).into_response())
 }
 
@@ -677,6 +739,7 @@ where
         .admin(routes!(preview_plugin_install))
         .admin(routes!(update_plugin_from_source))
         .user(routes!(list_plugin_sources))
+        .user(routes!(list_plugin_card_routes))
         .admin(routes!(update_plugin, uninstall_plugin))
         .admin(routes!(plugin_panel_page))
         .user_at(routes!(plugin_ext_get, plugin_ext_post, plugin_ext_delete))

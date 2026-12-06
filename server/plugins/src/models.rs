@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::manifest::Capability;
+use super::manifest::{Capability, RouteAuth, RouteMethod};
 
 /// One settings field a plugin declares.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -327,4 +327,35 @@ pub struct StatusMessage {
     pub status: String,
     /// Human detail.
     pub message: String,
+}
+
+/// One enabled publisher plugin `[[route]]` opted in with `cards = true`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PluginCardRouteView {
+    /// Canonical route key (`<plugin>:<METHOD>:<path>`).
+    pub key: String,
+    /// Owning plugin name.
+    pub plugin: String,
+    /// Owning plugin display name.
+    pub display_name: String,
+    /// HTTP method (`GET`, `POST`, or `DELETE`).
+    pub method: RouteMethod,
+    /// Declared route subpath below `/api/v3/plugins/ext/{plugin}/`.
+    pub path: String,
+    /// Short plain-text description from `plugin.toml`.
+    #[serde(default)]
+    pub description: String,
+    /// Who may call this route (`admin` or `user`).
+    pub auth: RouteAuth,
+    /// Per-minute per-caller rate limit declared by the plugin.
+    pub rate_limit_per_minute: i64,
+    /// Whether this route key is currently enabled in `custom_cards.allowed_plugin_card_routes`.
+    pub allowed: bool,
+}
+
+/// Plugin routes exposed to custom Home Code Cards.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PluginCardRoutesResponse {
+    /// Visible card-callable routes for the caller.
+    pub routes: Vec<PluginCardRouteView>,
 }

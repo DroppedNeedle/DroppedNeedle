@@ -15,6 +15,8 @@ mod auth_stores;
 mod auth_users;
 mod boot;
 mod caller_groups;
+mod card_feeds;
+mod card_plugins;
 mod card_runtime;
 mod config_secrets;
 mod contract;

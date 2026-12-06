@@ -3227,3 +3227,39 @@ async fn library_widget_filters_genres_gap_and_stats() {
     assert_eq!(cached_empty_gap["listed"], true, "{cached_empty_gap}");
     assert_eq!(cached_empty_gap["missing"], serde_json::json!([]));
 }
+
+/// `GET /api/v3/library/albums?sort=random&seed=N` keeps a deterministic
+/// shuffle for the same seed across repeated reads and cursor pagination, and
+/// varies the order across different seeds.
+#[tokio::test]
+async fn albums_random_seed_is_deterministic() {
+    let fixture = awkward_fixture().await;
+    let beside = AuthRig::new("reads-library-album-seed").await;
+    let app = || app(deps(&beside, fixture.runtime.db(), None), Some(ADA));
+
+    let first = walk_list(&app, "albums", "sort=random&seed=42").await;
+    let second = walk_list(&app, "albums", "sort=random&seed=42").await;
+    assert!(first.len() >= 4, "fixture needs enough albums to shuffle");
+    assert_eq!(
+        ids_of(&first),
+        ids_of(&second),
+        "same seed must produce identical album order across repeated calls"
+    );
+
+    let (status, page_a) = get(app(), "/api/v3/library/albums?sort=random&seed=42&limit=3").await;
+    assert_eq!(status, StatusCode::OK, "{page_a}");
+    let (status, page_b) = get(app(), "/api/v3/library/albums?sort=random&seed=42&limit=3").await;
+    assert_eq!(status, StatusCode::OK, "{page_b}");
+    let ids_a = ids_of(page_a["items"].as_array().expect("items"));
+    let ids_b = ids_of(page_b["items"].as_array().expect("items"));
+    assert_eq!(ids_a, ids_b);
+    assert_eq!(ids_a, ids_of(&first[..3]));
+
+    let other_seed = walk_list(&app, "albums", "sort=random&seed=4242").await;
+    assert_eq!(other_seed.len(), first.len());
+    assert_ne!(
+        ids_of(&first),
+        ids_of(&other_seed),
+        "different seeds should produce a different shuffle"
+    );
+}

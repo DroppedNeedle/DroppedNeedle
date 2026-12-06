@@ -736,6 +736,7 @@ dependencies = [
  "lofty",
  "md5",
  "percent-encoding",
+ "quick-xml",
  "regex",
  "reqwest",
  "ring",

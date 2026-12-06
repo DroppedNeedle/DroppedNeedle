@@ -1,9 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { api } from '$lib/api/client';
+import { ApiError } from '$lib/api/errors';
+import { queryClient } from '$lib/queries/QueryClient';
 import type { CardCapabilities } from '../queries/cards.svelte';
 import { cardConsole } from '../console/log.svelte';
 import { validateOpenPath } from './actions';
 import { resolveCoverRoute } from './covers';
+import { handleCardFeedRpc } from './feeds';
 import { CARD_BRIDGE_HOST_SENTINEL, createCardBridgeHost } from './host.svelte';
+import { handleCardPluginRpc } from './plugins';
 
 function makeCaps(overrides: Partial<CardCapabilities> = {}): CardCapabilities {
 	return {
@@ -288,6 +293,198 @@ describe('createCardBridgeHost', () => {
 		expect(resolveCoverRoute({ kind: 'album', id: '..' }, 250)).toBeNull();
 		expect(resolveCoverRoute({ kind: 'album', id: '.' }, 250)).toBeNull();
 		expect(resolveCoverRoute({ kind: 'album', id: '%2e%2e' }, 250)).toBeNull();
+	});
+
+	it('gates plugin.post and plugin.delete on user gesture while plugin.get stays read-only', async () => {
+		const pluginMock = vi.fn(async () => ({ ok: true }));
+		let recentGesture = false;
+		const host = createCardBridgeHost({
+			cardId: 'card-plugin-gesture',
+			capabilities: makeCaps({
+				plugins: [
+					{ plugin: 'toy', method: 'GET', path: 'stats' },
+					{ plugin: 'toy', method: 'POST', path: 'trigger' },
+					{ plugin: 'toy', method: 'DELETE', path: 'cache/item' }
+				]
+			}),
+			hasRecentHostGesture: () => recentGesture,
+			deps: { plugin: pluginMock }
+		});
+
+		// plugin.get works without a user gesture
+		const getRes = await host.dispatchRpc(1, 'plugin.get', {
+			plugin: 'toy',
+			path: 'stats',
+			query: { window: '7d' }
+		});
+		expect(getRes.response).toEqual({ type: 'dn:rpc:ok', id: 1, result: { ok: true } });
+
+		// plugin.post and plugin.delete require both frame + host gesture
+		const postDenied = await host.dispatchRpc(2, 'plugin.post', {
+			plugin: 'toy',
+			path: 'trigger',
+			body: { go: true },
+			user_gesture: true
+		});
+		expect(postDenied.response.type).toBe('dn:rpc:err');
+		if (postDenied.response.type === 'dn:rpc:err') {
+			expect(postDenied.response.error.code).toBe('needs_click');
+		}
+
+		recentGesture = true;
+		const postOk = await host.dispatchRpc(3, 'plugin.post', {
+			plugin: 'toy',
+			path: 'trigger',
+			body: { go: true },
+			user_gesture: true
+		});
+		expect(postOk.response.type).toBe('dn:rpc:ok');
+
+		const delOk = await host.dispatchRpc(4, 'plugin.delete', {
+			plugin: 'toy',
+			path: 'cache/item',
+			user_gesture: true
+		});
+		expect(delOk.response.type).toBe('dn:rpc:ok');
+		expect(pluginMock).toHaveBeenCalledTimes(3);
+	});
+});
+
+describe('handleCardPluginRpc and handleCardFeedRpc', () => {
+	beforeEach(() => {
+		queryClient.clear();
+		vi.restoreAllMocks();
+	});
+
+	it('sends X-DN-Card-Request: 1 on allowlisted plugin routes and hides 403/404 behind uniform unavailable', async () => {
+		const getSpy = vi.spyOn(api.v3, 'GET');
+		const postSpy = vi.spyOn(api.v3, 'POST');
+
+		getSpy.mockImplementation((async (url: string) => {
+			if (url.endsWith('/plugins/card-routes')) {
+				return {
+					routes: [
+						{
+							key: 'toy:GET:stats/daily',
+							plugin: 'toy',
+							display_name: 'Toy',
+							method: 'GET',
+							path: 'stats/daily',
+							description: 'Daily stats',
+							auth: 'user',
+							rate_limit_per_minute: 60,
+							allowed: true
+						},
+						{
+							key: 'toy:POST:trigger',
+							plugin: 'toy',
+							display_name: 'Toy',
+							method: 'POST',
+							path: 'trigger',
+							description: 'Trigger',
+							auth: 'user',
+							rate_limit_per_minute: 10,
+							allowed: true
+						},
+						{
+							key: 'toy:GET:off',
+							plugin: 'toy',
+							display_name: 'Toy',
+							method: 'GET',
+							path: 'off',
+							description: 'Not allowed',
+							auth: 'user',
+							rate_limit_per_minute: 60,
+							allowed: false
+						}
+					]
+				};
+			}
+			return { plays: 99 };
+		}) as unknown as typeof api.v3.GET);
+
+		postSpy.mockRejectedValueOnce(new ApiError(403, 'Admin role required', 'FORBIDDEN'));
+
+		// Multi-segment subpath keeps literal slashes and sends X-DN-Card-Request: 1
+		const data = await handleCardPluginRpc({
+			plugin: 'toy',
+			method: 'GET',
+			path: 'stats/daily',
+			query: { days: 7 }
+		});
+		expect(data).toEqual({ plays: 99 });
+		expect(getSpy).toHaveBeenLastCalledWith('/api/v3/plugins/ext/toy/stats/daily?days=7', {
+			headers: { 'X-DN-Card-Request': '1' }
+		});
+
+		// Unlisted and allowed=false routes both produce identical unavailable error (zero oracle)
+		await expect(
+			handleCardPluginRpc({ plugin: 'toy', method: 'GET', path: 'off' })
+		).rejects.toMatchObject({
+			code: 'unavailable',
+			message: 'This plugin route is not available.'
+		});
+		await expect(
+			handleCardPluginRpc({ plugin: 'ghost', method: 'GET', path: 'missing' })
+		).rejects.toMatchObject({
+			code: 'unavailable',
+			message: 'This plugin route is not available.'
+		});
+
+		// Upstream 403 maps to the exact same uniform unavailable error
+		await expect(
+			handleCardPluginRpc({ plugin: 'toy', method: 'POST', path: 'trigger', body: { ok: 1 } })
+		).rejects.toMatchObject({
+			code: 'unavailable',
+			message: 'This plugin route is not available.'
+		});
+		expect(postSpy).toHaveBeenCalledWith(
+			'/api/v3/plugins/ext/toy/trigger',
+			{ ok: 1 },
+			{ headers: { 'X-DN-Card-Request': '1' } }
+		);
+	});
+
+	it('fetches named feeds via TanStack Query and maps 404/403/502/422 cleanly', async () => {
+		const getSpy = vi.spyOn(api.v3, 'GET');
+		getSpy.mockResolvedValueOnce({
+			format: 'json',
+			data: { tracks: 12 },
+			fetched_at: 1_700_000_000_000
+		} as never);
+
+		const ok = await handleCardFeedRpc('vinyl-news');
+		expect(ok).toEqual({
+			format: 'json',
+			data: { tracks: 12 },
+			fetched_at: 1_700_000_000_000
+		});
+		expect(getSpy).toHaveBeenCalledWith('/api/v3/custom-cards/feeds/vinyl-news/data', {
+			signal: expect.any(AbortSignal)
+		});
+
+		getSpy.mockRejectedValueOnce(new ApiError(404, 'Not found', 'NOT_FOUND'));
+		await expect(handleCardFeedRpc('hidden-feed')).rejects.toMatchObject({
+			code: 'unavailable',
+			message: 'This feed is not available.'
+		});
+
+		getSpy.mockRejectedValueOnce(new ApiError(403, 'Code cards off', 'CODE_CARDS_FORBIDDEN'));
+		await expect(handleCardFeedRpc('policy-off-feed')).rejects.toMatchObject({
+			code: 'unavailable',
+			message: 'This feed is not available.'
+		});
+
+		getSpy.mockRejectedValueOnce(
+			new ApiError(
+				422,
+				'The configured feed exceeded the 256 KiB response size limit.',
+				'FEED_TOO_LARGE'
+			)
+		);
+		await expect(handleCardFeedRpc('huge-feed')).rejects.toMatchObject({
+			code: 'too_big'
+		});
 	});
 });
 

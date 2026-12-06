@@ -1054,6 +1054,367 @@
         ]
       }
     },
+    "/api/v3/admin/card-feeds": {
+      "get": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "List all admin-configured named card feeds, secrets masked.",
+        "operationId": "list_card_feeds",
+        "responses": {
+          "200": {
+            "description": "Configured named card feeds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CardFeedListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Create one named read-only external card feed.",
+        "operationId": "create_card_feed",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCardFeedRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Named feed created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CardFeedAdminView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid feed configuration or limit reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Feed slug already exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/admin/card-feeds/test": {
+      "post": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Probe a candidate or existing named feed without saving or caching it.",
+        "operationId": "test_card_feed",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestCardFeedRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Live feed probe outcome",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestCardFeedResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid feed URL or header configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Referenced feed slug not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/admin/card-feeds/{slug}": {
+      "put": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Update one configured named feed by slug. Sending `\"********\"` as\n`header_value` preserves the stored encrypted secret header when\n`header_name` is unchanged.",
+        "operationId": "update_card_feed",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Feed slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCardFeedRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Named feed updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CardFeedAdminView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid feed configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Feed not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Delete one configured named feed by slug.",
+        "operationId": "delete_card_feed",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Feed slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Named feed deleted"
+          },
+          "400": {
+            "description": "Invalid feed slug",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Feed not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/admin/custom-cards": {
       "post": {
         "tags": [
@@ -6059,6 +6420,123 @@
           },
           "503": {
             "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/custom-cards/feeds": {
+      "get": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "List named feeds visible to the signed-in caller (never includes URLs or secrets).",
+        "operationId": "list_viewer_card_feeds",
+        "responses": {
+          "200": {
+            "description": "Visible named card feeds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ViewerCardFeedListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/custom-cards/feeds/{slug}/data": {
+      "get": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Read the cached, parsed JSON or sanitized RSS payload of one named feed.",
+        "operationId": "get_card_feed_data",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Configured feed slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Parsed feed data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CardFeedDataResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Feed not found or not available to this user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Feed body too large or unparseable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream feed unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -32642,6 +33120,45 @@
         ]
       }
     },
+    "/api/v3/plugins/card-routes": {
+      "get": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "List enabled publisher plugin routes that opted in with `cards = true`.",
+        "description": "Admins see every `cards = true` route across enabled publisher plugins with\nits current `allowed` flag for Settings toggles. Non-admins see only routes\nwith `auth = \"user\"` that are also enabled in\n`custom_cards.allowed_plugin_card_routes` while `code_cards_policy != off`.",
+        "operationId": "list_plugin_card_routes",
+        "responses": {
+          "200": {
+            "description": "Plugin routes visible to custom cards",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginCardRoutesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/plugins/ext/{name}/{subpath}": {
       "get": {
         "tags": [
@@ -51204,6 +51721,244 @@
         ],
         "description": "Stored card definition discriminated by `kind`."
       },
+      "CardFeedAdminView": {
+        "type": "object",
+        "description": "Admin view of one configured named feed (`GET/POST/PUT /api/v3/admin/card-feeds`).",
+        "required": [
+          "slug",
+          "description",
+          "url",
+          "format",
+          "header_name",
+          "has_secret_header",
+          "header_value_masked",
+          "cache_ttl_seconds",
+          "allow_lan",
+          "allow_members",
+          "used_by_cards",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "allow_lan": {
+            "type": "boolean",
+            "description": "Whether loopback and LAN targets are permitted (same-host redirects only)."
+          },
+          "allow_members": {
+            "type": "boolean",
+            "description": "Whether non-admin members may read this feed."
+          },
+          "cache_age_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Age in seconds of the currently cached response, if warm.",
+            "minimum": 0
+          },
+          "cache_ttl_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Server-side cache TTL in seconds (`60..=86400`)."
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Creation timestamp (epoch ms)."
+          },
+          "description": {
+            "type": "string",
+            "description": "Short admin description shown to card authors."
+          },
+          "format": {
+            "$ref": "#/components/schemas/CardFeedFormat",
+            "description": "Upstream payload format (`json` or `rss`)."
+          },
+          "has_secret_header": {
+            "type": "boolean",
+            "description": "Whether an encrypted secret header value is stored for this feed."
+          },
+          "header_name": {
+            "type": "string",
+            "description": "Optional HTTP request header name, or empty when unused."
+          },
+          "header_value_masked": {
+            "type": "string",
+            "description": "`\"********\"` when a secret header is stored, else `\"\"`."
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Last safe error summary recorded in memory, if any."
+          },
+          "last_fetched_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Epoch milliseconds of the most recent fetch attempt in memory, if any."
+          },
+          "last_status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Most recent upstream HTTP status recorded in memory since boot, if any.",
+            "minimum": 0
+          },
+          "slug": {
+            "type": "string",
+            "description": "Feed slug (`^[a-z0-9][a-z0-9-]{0,47}$`)."
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Last update timestamp (epoch ms)."
+          },
+          "url": {
+            "type": "string",
+            "description": "Fixed upstream HTTP(S) URL."
+          },
+          "used_by_cards": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of saved custom cards whose capabilities reference this feed slug.",
+            "minimum": 0
+          }
+        }
+      },
+      "CardFeedDataResponse": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Structured JSON payload from a `format = \"json\"` feed.",
+            "required": [
+              "data",
+              "fetched_at",
+              "format"
+            ],
+            "properties": {
+              "data": {
+                "description": "Parsed JSON value (depth <= 32, raw body <= 256 KiB)."
+              },
+              "fetched_at": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Epoch milliseconds when this cached payload was fetched."
+              },
+              "format": {
+                "type": "string",
+                "enum": [
+                  "json"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Sanitized RSS 2.0 or Atom 1.0 items from a `format = \"rss\"` feed.",
+            "required": [
+              "feed_title",
+              "items",
+              "fetched_at",
+              "format"
+            ],
+            "properties": {
+              "feed_title": {
+                "type": "string",
+                "description": "Plain-text channel/feed title."
+              },
+              "fetched_at": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Epoch milliseconds when this cached payload was fetched."
+              },
+              "format": {
+                "type": "string",
+                "enum": [
+                  "rss"
+                ]
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/CardFeedRssItem"
+                },
+                "description": "Up to 50 sanitized items."
+              }
+            }
+          }
+        ],
+        "description": "Parsed payload returned by `GET /api/v3/custom-cards/feeds/{slug}/data`."
+      },
+      "CardFeedFormat": {
+        "type": "string",
+        "description": "Wire format of an admin-configured named read-only external feed (`app_card_feeds`).",
+        "enum": [
+          "json",
+          "rss"
+        ]
+      },
+      "CardFeedListResponse": {
+        "type": "object",
+        "description": "Admin listing of all configured named card feeds.",
+        "required": [
+          "feeds"
+        ],
+        "properties": {
+          "feeds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CardFeedAdminView"
+            },
+            "description": "Configured named feeds sorted by slug."
+          }
+        }
+      },
+      "CardFeedRssItem": {
+        "type": "object",
+        "description": "One HTML-stripped RSS 2.0 or Atom 1.0 feed item.",
+        "required": [
+          "title",
+          "summary"
+        ],
+        "properties": {
+          "image": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional `https://` image URL."
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional `http://` or `https://` item link."
+          },
+          "published": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional RFC 3339 timestamp string."
+          },
+          "summary": {
+            "type": "string",
+            "description": "Plain-text HTML-stripped summary."
+          },
+          "title": {
+            "type": "string",
+            "description": "Plain-text item title."
+          }
+        }
+      },
       "CardListScope": {
         "type": "string",
         "description": "Scope filter for `GET /api/v3/custom-cards`.",
@@ -52828,6 +53583,55 @@
           }
         }
       },
+      "CreateCardFeedRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v3/admin/card-feeds`.",
+        "required": [
+          "slug",
+          "url",
+          "format"
+        ],
+        "properties": {
+          "allow_lan": {
+            "type": "boolean",
+            "description": "Allow loopback and private LAN addresses (same-host redirects only)."
+          },
+          "allow_members": {
+            "type": "boolean",
+            "description": "Expose this feed to non-admin members (default `false`, admin-only)."
+          },
+          "cache_ttl_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cache TTL in seconds (`60..=86400`, default `300`)."
+          },
+          "description": {
+            "type": "string",
+            "description": "Optional short plain-text description (up to 200 characters)."
+          },
+          "format": {
+            "$ref": "#/components/schemas/CardFeedFormat",
+            "description": "Upstream payload format (`json` or `rss`)."
+          },
+          "header_name": {
+            "type": "string",
+            "description": "Optional HTTP request header name (e.g. `Authorization` or `X-Api-Key`)."
+          },
+          "header_value": {
+            "type": "string",
+            "description": "Optional secret header value, encrypted at rest and never returned."
+          },
+          "slug": {
+            "type": "string",
+            "description": "Unique feed slug (`^[a-z0-9][a-z0-9-]{0,47}$`)."
+          },
+          "url": {
+            "type": "string",
+            "description": "Fixed upstream HTTP(S) URL."
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateCardSource": {
         "type": "string",
         "description": "Client-selectable provenance when creating a card directly.",
@@ -53297,6 +54101,13 @@
         "type": "object",
         "description": "Admin custom-card settings (`custom_cards` section).",
         "properties": {
+          "allowed_plugin_card_routes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Admin-approved plugin route keys (`<plugin>:<GET|POST|DELETE>:<path>`)\nthat Code Cards may call when the plugin also declares `cards = true`."
+          },
           "code_cards_policy": {
             "$ref": "#/components/schemas/CodeCardsPolicy",
             "description": "Who may author and run sandboxed Code Cards."
@@ -74153,6 +74964,75 @@
           "library_writer"
         ]
       },
+      "PluginCardRouteView": {
+        "type": "object",
+        "description": "One enabled publisher plugin `[[route]]` opted in with `cards = true`.",
+        "required": [
+          "key",
+          "plugin",
+          "display_name",
+          "method",
+          "path",
+          "auth",
+          "rate_limit_per_minute",
+          "allowed"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean",
+            "description": "Whether this route key is currently enabled in `custom_cards.allowed_plugin_card_routes`."
+          },
+          "auth": {
+            "$ref": "#/components/schemas/RouteAuth",
+            "description": "Who may call this route (`admin` or `user`)."
+          },
+          "description": {
+            "type": "string",
+            "description": "Short plain-text description from `plugin.toml`."
+          },
+          "display_name": {
+            "type": "string",
+            "description": "Owning plugin display name."
+          },
+          "key": {
+            "type": "string",
+            "description": "Canonical route key (`<plugin>:<METHOD>:<path>`)."
+          },
+          "method": {
+            "$ref": "#/components/schemas/RouteMethod",
+            "description": "HTTP method (`GET`, `POST`, or `DELETE`)."
+          },
+          "path": {
+            "type": "string",
+            "description": "Declared route subpath below `/api/v3/plugins/ext/{plugin}/`."
+          },
+          "plugin": {
+            "type": "string",
+            "description": "Owning plugin name."
+          },
+          "rate_limit_per_minute": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Per-minute per-caller rate limit declared by the plugin."
+          }
+        }
+      },
+      "PluginCardRoutesResponse": {
+        "type": "object",
+        "description": "Plugin routes exposed to custom Home Code Cards.",
+        "required": [
+          "routes"
+        ],
+        "properties": {
+          "routes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PluginCardRouteView"
+            },
+            "description": "Visible card-callable routes for the caller."
+          }
+        }
+      },
       "PluginDetails": {
         "type": "object",
         "description": "`GET /albums/{album_id}/plugin-details`: what metadata plugins add\nabout an album. Each field is the first plugin's answer (plugins asked\nin name order); links and tags gather every plugin's, without repeats.\nThe page shows these below its own sources and only fills gaps.",
@@ -80256,6 +81136,23 @@
           }
         }
       },
+      "RouteAuth": {
+        "type": "string",
+        "description": "Who may call a plugin route.",
+        "enum": [
+          "admin",
+          "user"
+        ]
+      },
+      "RouteMethod": {
+        "type": "string",
+        "description": "HTTP method of a plugin route.",
+        "enum": [
+          "GET",
+          "POST",
+          "DELETE"
+        ]
+      },
       "RunDetailResponse": {
         "type": "object",
         "description": "Run detail: the run, its scopes, and its discovered files.",
@@ -86049,6 +86946,120 @@
           }
         }
       },
+      "TestCardFeedRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v3/admin/card-feeds/test`.",
+        "required": [
+          "url",
+          "format"
+        ],
+        "properties": {
+          "allow_lan": {
+            "type": "boolean",
+            "description": "Allow loopback and private LAN addresses during the test."
+          },
+          "format": {
+            "$ref": "#/components/schemas/CardFeedFormat",
+            "description": "Expected payload format (`json` or `rss`)."
+          },
+          "header_name": {
+            "type": "string",
+            "description": "Optional HTTP request header name."
+          },
+          "header_value": {
+            "type": "string",
+            "description": "Optional header value, or `\"********\"` with `slug` to reuse stored secret."
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Existing feed slug when testing an edit whose secret header is masked."
+          },
+          "url": {
+            "type": "string",
+            "description": "Upstream HTTP(S) URL to probe."
+          }
+        },
+        "additionalProperties": false
+      },
+      "TestCardFeedResponse": {
+        "type": "object",
+        "description": "Live probe result from `POST /api/v3/admin/card-feeds/test`.",
+        "required": [
+          "ok",
+          "format",
+          "duration_ms"
+        ],
+        "properties": {
+          "byte_length": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Upstream response body size in bytes, when read.",
+            "minimum": 0
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total probe duration in milliseconds.",
+            "minimum": 0
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Safe error summary when `ok == false`."
+          },
+          "feed_title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Sanitized RSS/Atom feed title, when `format == \"rss\"`."
+          },
+          "field_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Sample top-level field names detected in the parsed payload."
+          },
+          "format": {
+            "$ref": "#/components/schemas/CardFeedFormat",
+            "description": "Feed format that was tested."
+          },
+          "item_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Item count (RSS/Atom entries or JSON array length), when applicable.",
+            "minimum": 0
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "Whether the upstream answered 2xx and parsed cleanly under the feed caps."
+          },
+          "preview": {
+            "description": "Bounded preview of the sanitized parsed payload (never includes secrets)."
+          },
+          "status_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Upstream HTTP status code, when an HTTP answer arrived.",
+            "minimum": 0
+          }
+        }
+      },
       "TestConnectionResponse": {
         "type": "object",
         "description": "slskd test verdict: validity plus the reported version.",
@@ -87226,6 +88237,50 @@
             "minimum": 0
           }
         }
+      },
+      "UpdateCardFeedRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v3/admin/card-feeds/{slug}`.",
+        "required": [
+          "url",
+          "format"
+        ],
+        "properties": {
+          "allow_lan": {
+            "type": "boolean",
+            "description": "Allow loopback and private LAN addresses (same-host redirects only)."
+          },
+          "allow_members": {
+            "type": "boolean",
+            "description": "Expose this feed to non-admin members."
+          },
+          "cache_ttl_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cache TTL in seconds (`60..=86400`, default `300`)."
+          },
+          "description": {
+            "type": "string",
+            "description": "Optional short plain-text description (up to 200 characters)."
+          },
+          "format": {
+            "$ref": "#/components/schemas/CardFeedFormat",
+            "description": "Upstream payload format (`json` or `rss`)."
+          },
+          "header_name": {
+            "type": "string",
+            "description": "Optional HTTP request header name; empty clears any stored header."
+          },
+          "header_value": {
+            "type": "string",
+            "description": "Secret header value; send `\"********\"` to keep the stored value."
+          },
+          "url": {
+            "type": "string",
+            "description": "Fixed upstream HTTP(S) URL."
+          }
+        },
+        "additionalProperties": false
       },
       "UpdateCheckResponse": {
         "type": "object",
@@ -88508,6 +89563,51 @@
           "format": {
             "type": "string",
             "description": "Its format as MusicBrainz names it, such as `DVD-Video`."
+          }
+        }
+      },
+      "ViewerCardFeedItem": {
+        "type": "object",
+        "description": "Viewer-safe summary of one feed visible to the caller (`GET /api/v3/custom-cards/feeds`).\nNever includes the upstream URL or secret header metadata.",
+        "required": [
+          "slug",
+          "description",
+          "format",
+          "cache_ttl_seconds"
+        ],
+        "properties": {
+          "cache_ttl_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Server-side cache TTL in seconds."
+          },
+          "description": {
+            "type": "string",
+            "description": "Admin-authored plain-text description."
+          },
+          "format": {
+            "$ref": "#/components/schemas/CardFeedFormat",
+            "description": "Payload format (`json` or `rss`)."
+          },
+          "slug": {
+            "type": "string",
+            "description": "Feed slug passed to `dn.feed(slug)`."
+          }
+        }
+      },
+      "ViewerCardFeedListResponse": {
+        "type": "object",
+        "description": "Viewer listing of named feeds visible to the signed-in caller.",
+        "required": [
+          "feeds"
+        ],
+        "properties": {
+          "feeds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ViewerCardFeedItem"
+            },
+            "description": "Feeds visible to the caller, sorted by slug."
           }
         }
       },

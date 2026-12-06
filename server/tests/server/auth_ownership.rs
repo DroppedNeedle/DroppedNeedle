@@ -1042,6 +1042,11 @@ const EXACT_EXEMPTIONS: &[(&str, &str, &str)] = &[
     ),
     ("PUT", "/api/v3/youtube/link/{album_id}", SHARED_LINK),
     ("DELETE", "/api/v3/youtube/link/{album_id}", SHARED_LINK),
+    (
+        "GET",
+        "/api/v3/custom-cards/feeds/{slug}/data",
+        "an admin-configured shared feed; card_feeds tests that allow_members = 0 answers 404 to non-admins",
+    ),
 ];
 
 /// The document's user and curator operations, as (method, path).

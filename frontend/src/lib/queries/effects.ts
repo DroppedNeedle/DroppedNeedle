@@ -540,6 +540,9 @@ export const EFFECTS = {
 		{ everyScope: [LayoutQueryKeyFactory.feature] },
 		{ everyScope: [HomeQueryKeyFactory.feature, 'page'] },
 		{ everyScope: [CardQueryKeyFactory.feature, 'list'] },
+		{ everyScope: [CardQueryKeyFactory.feature, 'plugin-routes'] },
+		{ everyScope: [CardQueryKeyFactory.feature, 'feeds'] },
+		{ everyScope: [CardQueryKeyFactory.feature, 'feed-data'] },
 		{ key: CardQueryKeyFactory.settings() },
 		{ key: CardQueryKeyFactory.usage() }
 	],
@@ -558,6 +561,12 @@ export const EFFECTS = {
 	/** One card's caller-private KV state changed. */
 	cardStateChanged: (userId: UserId, cardId: string): Sweep[] => [
 		{ key: CardQueryKeyFactory.state(userId, cardId) }
+	],
+	/** Admin-configured named card feeds changed (created, updated, or deleted). */
+	cardFeedsChanged: (): Sweep[] => [
+		{ key: CardQueryKeyFactory.adminFeeds() },
+		{ everyScope: [CardQueryKeyFactory.feature, 'feeds'] },
+		{ everyScope: [CardQueryKeyFactory.feature, 'feed-data'] }
 	],
 	/** The caller's playlist list. */
 	playlistListChanged: (userId: UserId): Sweep[] => [{ key: PlaylistQueryKeyFactory.list(userId) }],
@@ -585,8 +594,11 @@ export const EFFECTS = {
 		{ key: PlaylistQueryKeyFactory.detail(userId, playlistId) },
 		{ key: PlaylistQueryKeyFactory.members(userId, playlistId) }
 	],
-	/** Installed plugins, in every scope. */
-	pluginsChanged: (): Sweep[] => [{ everyScope: [PluginQueryKeyFactory.feature] }],
+	/** Installed plugins, in every scope, and their card-callable routes. */
+	pluginsChanged: (): Sweep[] => [
+		{ everyScope: [PluginQueryKeyFactory.feature] },
+		{ everyScope: [CardQueryKeyFactory.feature, 'plugin-routes'] }
+	],
 	/** Files one plugin added. */
 	pluginFilesChanged: (name: string): Sweep[] => [{ key: PluginQueryKeyFactory.files(name) }],
 	/** One account's profile. */
@@ -824,6 +836,7 @@ export const personalizationChanged = fact('personalizationChanged');
 export const cardsChanged = fact('cardsChanged');
 export const houseCardsChanged = fact('houseCardsChanged');
 export const cardStateChanged = fact('cardStateChanged');
+export const cardFeedsChanged = fact('cardFeedsChanged');
 export const playlistListChanged = fact('playlistListChanged');
 export const playlistFoldersChanged = fact('playlistFoldersChanged');
 export const playlistRotationChanged = fact('playlistRotationChanged');

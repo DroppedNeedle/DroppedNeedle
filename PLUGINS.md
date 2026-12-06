@@ -183,6 +183,8 @@ path = "lookup"                     # served at /api/v3/plugins/ext/acme-music/l
 method = "GET"                      # GET, POST or DELETE
 auth = "user"                       # "admin" (default) or "user"
 rate_limit_per_minute = 60          # 1 to 600
+cards = false                       # optional: set true to opt this route in for custom Home cards
+description = "Look up metadata."   # optional plain text (up to 120 chars), shown in Settings and cards
 
 [plugin_ui]                         # optional settings panel
 entry = "ui/dist/panel.js"          # a script inside the plugin folder
@@ -314,6 +316,15 @@ else becomes 200, so a plugin cannot redirect people through your server.
 Answers over 1 MiB, and any failure, become a plain 502; the plugin's error
 text never reaches the browser. An undeclared path or a disabled plugin is
 404.
+
+Routes are not callable from custom Home Code Cards unless both the plugin and
+an admin opt in: set `cards = true` (and an optional plain-text `description`
+of up to 120 characters) on the `[[route]]`, and the admin enables that route
+under custom card settings (`allowed_plugin_card_routes`). Requests coming from
+a Code Card carry `X-DN-Card-Request: 1` and are refused with 403 unless code
+cards are enabled, `cards = true` is declared, the route is allowlisted, and
+the caller satisfies `auth`. Normal requests without `X-DN-Card-Request` are
+unaffected.
 
 **Publishing.** `await ctx.publish(kind, payload)` sends one of three hints:
 

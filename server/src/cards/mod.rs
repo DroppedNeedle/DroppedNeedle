@@ -2,6 +2,7 @@
 //! state (`app_custom_card_state`), validation, export/import, and admin house
 //! card management.
 
+pub mod feeds;
 pub mod handlers;
 pub mod models;
 pub mod runtime;
