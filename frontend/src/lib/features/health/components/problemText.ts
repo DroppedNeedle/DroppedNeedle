@@ -61,6 +61,7 @@ const SECTION_FIX: Record<string, string | null> = {
 	lastfm_settings: settingsPath('lastfm'),
 	listenbrainz_settings: settingsPath('listenbrainz'),
 	spotify_settings: settingsPath('spotify'),
+	notification_settings: settingsPath('notifications'),
 	events: settingsPath('live-events'),
 	get_it: settingsPath('buy-links'),
 	user_preferences: settingsPath('release-types'),

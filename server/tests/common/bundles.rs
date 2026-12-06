@@ -169,7 +169,11 @@ pub fn acquire_hosted(
         droppedneedle_kernel::db::cache::CacheDb::scratch(),
     ));
     let mb_source = providers.musicbrainz.live_source(platform.settings.live());
-    let ticks = Arc::new(FlowTicks::new(plugins.clone(), platform.events.clone()));
+    let ticks = Arc::new(FlowTicks::new(
+        plugins.clone(),
+        platform.events.clone(),
+        JobQueue::new(platform.db.clone(), platform.clock.clone()),
+    ));
     let catalog = offline_catalog(&platform.db, users.clone());
     AcquireSetup::build(
         platform,

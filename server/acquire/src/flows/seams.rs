@@ -6,8 +6,12 @@
 //! cause: provider detail stays in the log, never on the wire. Downloads
 //! start through the concrete [`crate::dispatch::DownloadDispatch`].
 
+use droppedneedle_kernel::db::DbError;
 use futures_util::future::BoxFuture;
+use rusqlite::Transaction;
 use serde::{Deserialize, Serialize};
+
+use crate::requests::settle::Fulfilled;
 
 /// One release row observed on a provider page for a followed artist.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,6 +65,26 @@ pub trait TickSink: Send + Sync {
     /// sink forwards it to the plugin host or the event stream.
     fn announce(&self, event: FlowEvent) {
         let _ = event;
+    }
+
+    /// Queue, in `tx`, what people are told about the requests a write
+    /// settled: `fulfilled` reached the library, and `failed` (stored keys)
+    /// failed. It runs before the write commits, so a notice is queued
+    /// exactly when its request moves. The default queues nothing; the
+    /// production sink queues each requester's notices
+    /// ([`crate::notifications::queue_settled`]).
+    ///
+    /// # Errors
+    ///
+    /// The database failed: the write rolls back.
+    fn queue_notices(
+        &self,
+        tx: &Transaction<'_>,
+        fulfilled: &[Fulfilled],
+        failed: &[String],
+    ) -> Result<(), DbError> {
+        let _ = (tx, fulfilled, failed);
+        Ok(())
     }
 }
 

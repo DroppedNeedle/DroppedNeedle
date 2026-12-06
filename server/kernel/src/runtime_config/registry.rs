@@ -133,6 +133,7 @@ section_list! {
         DownloadClients,
         ProwlarrConnection,
         LidarrImportConnection,
+        NotificationSettings,
     ],
 }
 

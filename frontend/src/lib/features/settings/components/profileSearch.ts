@@ -4,6 +4,7 @@
 import {
 	AudioLines,
 	AtSign,
+	Bell,
 	Eye,
 	History,
 	Radio,
@@ -161,6 +162,11 @@ const SEARCH: Record<ProfileBlockId, SearchBlock> = {
 		label: 'Spotify',
 		icon: SpotifyIcon,
 		words: 'playlists liked songs import sync account link'
+	},
+	'my-notifications': {
+		label: 'Notifications',
+		icon: Bell,
+		words: 'ntfy topic discord webhook phone push alert request ready failed test'
 	},
 	'my-app-passwords': {
 		label: 'App-passwords',

@@ -87,13 +87,16 @@ impl Journal {
         R: Send + 'static,
         F: for<'a, 'b> FnOnce(&'a DownloadStore<'b>) -> Result<R, StoreError> + Send + 'static,
     {
+        let ticks = Arc::clone(&self.ticks);
         let (result, fulfilled) = self
             .db
             .db()
             .write(lane, name, move |tx| {
                 let store = DownloadStore::new(tx);
                 let result = op(&store)?;
-                Ok::<_, StoreError>((result, store.take_fulfilled()))
+                let settled = store.take_settled();
+                ticks.queue_notices(tx, &settled.fulfilled, &settled.failed)?;
+                Ok::<_, StoreError>((result, settled.fulfilled))
             })
             .await?;
         announce_fulfilled(

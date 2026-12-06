@@ -1,6 +1,7 @@
 <!--
 	Profile > Linked accounts as folded rows: the person's own login on each
-	media server, so plays count as them, then Spotify. A person who is not an
+	media server, so plays count as them, then Spotify, then where their
+	notices go. A person who is not an
 	admin, on a server with no media server set up and no link left over,
 	gets one line in place of three rows they could do nothing with.
 -->
@@ -8,7 +9,9 @@
 	import { getRemoteConnectionQuery } from '$lib/features/remote-library/queries/RemoteQueries.svelte';
 	import { createProfileSection } from '$lib/features/settings/components/profileSection.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
+	import SettingsRow from '$lib/features/settings/components/SettingsRow.svelte';
 	import MediaServerRow from './MediaServerRow.svelte';
+	import NotificationsCard from './NotificationsCard.svelte';
 	import SpotifyRow from './SpotifyRow.svelte';
 
 	createProfileSection('accounts');
@@ -41,4 +44,7 @@
 
 <div class="dn-set-rows">
 	<SpotifyRow />
+	<SettingsRow block="my-notifications">
+		<NotificationsCard />
+	</SettingsRow>
 </div>

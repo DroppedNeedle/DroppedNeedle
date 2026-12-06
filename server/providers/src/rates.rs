@@ -283,6 +283,27 @@ pub const RATES: &[RateRow] = &[
         url: "",
     },
     RateRow {
+        source: "ntfy",
+        per_second: Rate::Fixed(0.2),
+        burst: 60,
+        max_in_flight: None,
+        verified_on: "2026-12-06",
+        basis: "A server's default: 60 requests at once, refilled one every 5 seconds; \
+                ntfy.sh also caps a visitor at 250 messages a day. A self-hosted server \
+                is paced the same.",
+        url: "https://docs.ntfy.sh/publish/#limitations",
+    },
+    RateRow {
+        source: "discord",
+        per_second: Rate::Fixed(1.0),
+        burst: 5,
+        max_in_flight: None,
+        verified_on: "2026-12-06",
+        basis: "50 requests per second in all; each webhook's own limit comes in its \
+                headers and a 429 names its wait. Kept at 1 per second, burst 5.",
+        url: "https://docs.discord.com/developers/topics/rate-limits",
+    },
+    RateRow {
         source: "ticketmaster",
         per_second: Rate::Fixed(2.0),
         burst: 1,

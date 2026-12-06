@@ -1,6 +1,7 @@
 <!--
 	Settings > Services as folded rows with one save for the page: the media
-	servers, the listening services, live events and Lidarr import. Each row
+	servers, the listening services, live events, Lidarr import and
+	notifications. Each row
 	says whether it is set up and on, from the settings the page reads anyway
 	(no outside call is made to say so); its body is drawn when it first
 	opens, setup first.
@@ -16,6 +17,7 @@
 		getEventsSettingsQuery,
 		getLastFmSettingsQuery,
 		getNavidromeSettingsQuery,
+		getNotificationSettingsQuery,
 		getPlexSettingsQuery,
 		getSpotifySettingsQuery,
 		getYouTubeSettingsQuery
@@ -25,6 +27,7 @@
 	import SettingsLastFmApp from './SettingsLastFmApp.svelte';
 	import SettingsLidarrImport from './SettingsLidarrImport.svelte';
 	import SettingsNavidrome from './SettingsNavidrome.svelte';
+	import SettingsNotifications from './SettingsNotifications.svelte';
 	import SettingsPageBar from './SettingsPageBar.svelte';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import SettingsPlex from './SettingsPlex.svelte';
@@ -44,6 +47,7 @@
 	const spotify = getSpotifySettingsQuery();
 	const events = getEventsSettingsQuery();
 	const lidarr = getLidarrImportConfigQuery();
+	const notifications = getNotificationSettingsQuery();
 
 	type Chip = { label: string; tone: 'success' | 'neutral' | 'error' };
 	const NOT_SET_UP: Chip = { label: 'Not set up', tone: 'neutral' };
@@ -208,6 +212,21 @@
 				)}
 			{/snippet}
 			<SettingsLidarrImport />
+		</SettingsRow>
+		<SettingsRow
+			block="notifications"
+			chip={notifications.data
+				? notifications.data.enabled
+					? ON
+					: OFF
+				: notifications.isError
+					? NOT_LOADED
+					: null}
+		>
+			{#snippet value()}
+				{@render line(notifications, 'Tells people when a request is ready or fails')}
+			{/snippet}
+			<SettingsNotifications />
 		</SettingsRow>
 	</div>
 
