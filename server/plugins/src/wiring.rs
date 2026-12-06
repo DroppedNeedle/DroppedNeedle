@@ -122,6 +122,7 @@ impl PluginsSetup {
             github,
             tick_sync: Arc::clone(&ticks),
             ext_limiter: Arc::new(ExtRateLimiter::new()),
+            custom_cards: platform.settings.live(),
             clock,
         };
         Self {

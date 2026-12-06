@@ -161,6 +161,7 @@ pub mod test_hooks {
             },
             "UPGRADE_REQUIRED" => Unavailable::UpgradeRequired,
             "DISK_FULL" => Unavailable::DiskFull,
+            "CARD_FEED_UNAVAILABLE" => Unavailable::CardFeed,
             _ => return ApiError::not_found(),
         };
         ApiError::unavailable(variant, leaky_cause())

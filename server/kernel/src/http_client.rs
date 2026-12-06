@@ -86,6 +86,8 @@ pub struct HttpClientFactory {
     no_redirect: Client,
     same_host: Client,
     public_no_redirect: Client,
+    card_feed_public: Client,
+    card_feed: Client,
     remote_audio: Client,
     direct: Client,
     lan_probe: Client,
@@ -124,6 +126,30 @@ impl HttpClientFactory {
             public_no_redirect: builder()
                 .redirect(Policy::none())
                 .dns_resolver(Arc::new(PublicResolver))
+                .build()?,
+            // Admin-configured named card feeds with `allow_lan = false`:
+            // direct (no proxy), redirects off, tight 5 s / 3 s timeouts, and
+            // `PublicResolver` so a configured proxy or DNS rebind cannot reach
+            // LAN or cloud metadata addresses.
+            card_feed_public: Client::builder()
+                .user_agent(settings.user_agent())
+                .timeout(CARD_FEED_TIMEOUT)
+                .connect_timeout(CARD_FEED_CONNECT_TIMEOUT)
+                .redirect(Policy::none())
+                .no_proxy()
+                .dns_resolver(Arc::new(PublicResolver))
+                .build()?,
+            // Admin-configured named card feeds with `allow_lan = true`:
+            // direct (no proxy), redirects off, tight timeouts, and a resolver
+            // that strips every always-blocked address (metadata, link-local,
+            // 0/8, ::, and 6to4/NAT64 embeddings thereof) on every lookup.
+            card_feed: Client::builder()
+                .user_agent(settings.user_agent())
+                .timeout(CARD_FEED_TIMEOUT)
+                .connect_timeout(CARD_FEED_CONNECT_TIMEOUT)
+                .redirect(Policy::none())
+                .no_proxy()
+                .dns_resolver(Arc::new(SafeFeedResolver))
                 .build()?,
             // Remote server audio: no total timeout (a long track streams
             // for minutes; the caller times the answer and each chunk), and
@@ -205,6 +231,20 @@ impl HttpClientFactory {
     pub fn public_no_redirect(&self) -> &Client {
         &self.public_no_redirect
     }
+
+    /// For admin-configured named card feeds with `allow_lan = false`:
+    /// redirects off, no proxy, tight 5 s total / 3 s connect timeouts, and
+    /// `PublicResolver` so names resolve only to globally routable addresses.
+    pub fn card_feed_public(&self) -> &Client {
+        &self.card_feed_public
+    }
+
+    /// For admin-configured named card feeds with `allow_lan = true`:
+    /// redirects off, no proxy, tight 5 s total / 3 s connect timeouts, and
+    /// DNS resolution filtered to drop every [`is_always_blocked_ip`] address.
+    pub fn card_feed(&self) -> &Client {
+        &self.card_feed
+    }
 }
 
 /// The whole of one [`HttpClientFactory::lan_probe`] request: lookup,
@@ -212,6 +252,12 @@ impl HttpClientFactory {
 pub const LAN_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// One name lookup for [`HttpClientFactory::lan_probe`].
 const LAN_LOOKUP_TIMEOUT: Duration = Duration::from_secs(1);
+/// Total request timeout for [`HttpClientFactory::card_feed`].
+pub const CARD_FEED_TIMEOUT: Duration = Duration::from_secs(5);
+/// TCP/TLS connect timeout for [`HttpClientFactory::card_feed`].
+pub const CARD_FEED_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+/// One DNS lookup timeout for [`HttpClientFactory::card_feed`].
+const CARD_FEED_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Whether the setup guide's client may connect to `address`: private
 /// (10/8, 172.16/12, 192.168/16), carrier-grade NAT (100.64/10), loopback
@@ -278,16 +324,55 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
 }
 
 /// Whether an address is never a legitimate service, LAN ones included:
-/// link-local (cloud metadata's 169.254.169.254 among them), unspecified,
-/// and the two metadata addresses those ranges hold. An IPv4 address
-/// written as IPv6 is judged as itself.
+/// `0.0.0.0/8`, link-local (`169.254.0.0/16` and `fe80::/10`, cloud metadata's
+/// `169.254.169.254` among them), unspecified (`::`), RFC 8215 local-use NAT64
+/// (`64:ff9b:1::/48`), and the two metadata addresses `100.100.100.200` and
+/// `fd00:ec2::254`. IPv4 addresses embedded in IPv4-mapped (`::ffff:0:0/96`),
+/// IPv4-compatible (`::/96`), 6to4 (`2002::/16`), or well-known NAT64
+/// (`64:ff9b::/96`) IPv6 prefixes are judged by the embedded IPv4 address.
 pub fn is_always_blocked_ip(ip: IpAddr) -> bool {
     const METADATA_V4: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 200);
     const METADATA_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
     match ip.to_canonical() {
-        IpAddr::V4(v4) => v4.is_link_local() || v4.is_unspecified() || v4 == METADATA_V4,
+        IpAddr::V4(v4) => {
+            v4.octets()[0] == 0 || v4.is_link_local() || v4.is_unspecified() || v4 == METADATA_V4
+        }
         IpAddr::V6(v6) => {
             let segments = v6.segments();
+            if segments[0] == 0x2002 {
+                // 6to4: the embedded IPv4 address sits in octets 2..6.
+                let [_, _, a, b, c, d, ..] = v6.octets();
+                if is_always_blocked_ip(IpAddr::V4(Ipv4Addr::new(a, b, c, d))) {
+                    return true;
+                }
+            }
+            if segments[0] == 0x0064 && segments[1] == 0xff9b {
+                // RFC 8215 local-use NAT64 (`64:ff9b:1::/48`): never a legitimate service.
+                if segments[2] == 0x0001 {
+                    return true;
+                }
+                // Well-known NAT64 (`64:ff9b::/96`): IPv4 sits in the low 32 bits.
+                if segments[2] == 0 && segments[3] == 0 && segments[4] == 0 && segments[5] == 0 {
+                    let oct = v6.octets();
+                    if is_always_blocked_ip(IpAddr::V4(Ipv4Addr::new(
+                        oct[12], oct[13], oct[14], oct[15],
+                    ))) {
+                        return true;
+                    }
+                }
+            }
+            if segments[0..6] == [0, 0, 0, 0, 0, 0]
+                && !v6.is_unspecified()
+                && v6 != Ipv6Addr::LOCALHOST
+            {
+                // Deprecated IPv4-compatible IPv6 (`::/96` excluding `::` and `::1`).
+                let oct = v6.octets();
+                if is_always_blocked_ip(IpAddr::V4(Ipv4Addr::new(
+                    oct[12], oct[13], oct[14], oct[15],
+                ))) {
+                    return true;
+                }
+            }
             v6.is_unspecified() || (segments[0] & 0xffc0) == 0xfe80 || v6 == METADATA_V6
         }
     }
@@ -383,6 +468,45 @@ impl Resolve for LanResolver {
                 };
             if found.is_empty() {
                 return Err(Box::new(LanLookupError) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            Ok(Box::new(found.into_iter()) as Addrs)
+        })
+    }
+}
+
+/// Why [`HttpClientFactory::card_feed`]'s lookup gave no allowed address.
+#[derive(Debug, Error)]
+#[error("the name resolves only to blocked addresses")]
+pub struct CardFeedLookupError;
+
+/// Whether a [`HttpClientFactory::card_feed`] failure came from the resolver
+/// dropping every resolved address as always-blocked.
+pub fn is_card_feed_lookup_error(error: &reqwest::Error) -> bool {
+    let first: &(dyn std::error::Error + 'static) = error;
+    std::iter::successors(Some(first), |inner| inner.source())
+        .any(|inner| inner.is::<CardFeedLookupError>())
+}
+
+/// Looks a name up as given, with a trailing dot so no search domain is
+/// added, and drops every address [`is_always_blocked_ip`] refuses.
+struct SafeFeedResolver;
+
+impl Resolve for SafeFeedResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().trim_end_matches('.').to_owned();
+        Box::pin(async move {
+            let lookup = tokio::net::lookup_host((format!("{host}."), 0));
+            let found: Vec<SocketAddr> =
+                match tokio::time::timeout(CARD_FEED_LOOKUP_TIMEOUT, lookup).await {
+                    Ok(Ok(addresses)) => addresses
+                        .filter(|address| !is_always_blocked_ip(address.ip()))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+            if found.is_empty() {
+                return Err(
+                    Box::new(CardFeedLookupError) as Box<dyn std::error::Error + Send + Sync>
+                );
             }
             Ok(Box::new(found.into_iter()) as Addrs)
         })
@@ -950,5 +1074,80 @@ mod tests {
             "user-agent: {}",
             settings.user_agent().to_lowercase()
         )));
+    }
+
+    #[test]
+    fn always_blocked_ip_covers_metadata_zero_net_and_ipv6_embeddings() {
+        for blocked in [
+            "0.0.0.0",
+            "0.1.2.3",
+            "169.254.169.254",
+            "169.254.0.1",
+            "100.100.100.200",
+            "::",
+            "fe80::1",
+            "febf::dead:beef",
+            "fd00:ec2::254",
+            "::ffff:169.254.169.254",
+            "::ffff:0.1.2.3",
+            "::ffff:100.100.100.200",
+            "2002:a9fe:a9fe::1",
+            "2002:0000:0001::1",
+            "2002:6464:64c8::1",
+            "64:ff9b::a9fe:a9fe",
+            "64:ff9b::0.0.0.1",
+            "64:ff9b::100.100.100.200",
+            "64:ff9b:1::1",
+            "64:ff9b:1::a9fe:a9fe",
+            "::169.254.169.254",
+            "::0.1.2.3",
+            "::100.100.100.200",
+        ] {
+            let ip: IpAddr = blocked.parse().unwrap();
+            assert!(is_always_blocked_ip(ip), "{blocked} must be always-blocked");
+            assert!(!is_public_ip(ip), "{blocked} must not be public");
+        }
+
+        for allowed in [
+            "127.0.0.1",
+            "10.0.0.5",
+            "192.168.1.50",
+            "1.1.1.1",
+            "::1",
+            "fd12:3456:789a::1",
+            "2606:4700:4700::1111",
+            "2002:0101:0101::1",
+            "64:ff9b::1.1.1.1",
+            "::1.1.1.1",
+        ] {
+            let ip: IpAddr = allowed.parse().unwrap();
+            assert!(
+                !is_always_blocked_ip(ip),
+                "{allowed} must not be always-blocked"
+            );
+        }
+        assert!(!is_public_ip("64:ff9b::1.1.1.1".parse().unwrap()));
+        assert!(!is_public_ip("::1.1.1.1".parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn card_feed_clients_enforce_redirect_and_public_resolver_policies() {
+        let factory = HttpClientFactory::new().unwrap();
+        let redirect: &[u8] = b"HTTP/1.1 302 Found\r\nlocation: http://169.254.169.254/latest/meta-data/\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+        let (_, status) = one_request(factory.card_feed().clone(), redirect).await;
+        assert_eq!(status, 302);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let err = factory
+            .card_feed_public()
+            .get(format!("http://localhost:{port}/"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(
+            is_public_lookup_error(&err),
+            "card_feed_public must refuse loopback lookup: {err}"
+        );
     }
 }

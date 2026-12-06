@@ -63,6 +63,8 @@ pub const DISK_FULL: &str = "DISK_FULL";
 /// An outside service needs a key or account first, or refused the one
 /// saved (409). `details.provider` names it.
 pub const PROVIDER_NOT_CONFIGURED: &str = "PROVIDER_NOT_CONFIGURED";
+/// An admin-configured named card feed did not answer or returned a non-2xx status (502).
+pub const CARD_FEED_UNAVAILABLE: &str = "CARD_FEED_UNAVAILABLE";
 
 /// User-facing 404 message, kept from v2.
 pub const NOT_FOUND_MESSAGE: &str = "Not found";
@@ -125,6 +127,8 @@ pub enum Unavailable {
     /// A fault met a data or temp disk that is full. The boundary picks it
     /// from the free space it reads, never from the error.
     DiskFull,
+    /// An admin-configured named card feed did not answer or returned a non-2xx status.
+    CardFeed,
 }
 
 /// What one [`Unavailable`] answers: everything the boundary writes.
@@ -212,6 +216,13 @@ impl Unavailable {
                 StatusCode::INSUFFICIENT_STORAGE,
                 DISK_FULL,
                 "The server's disk is full. An admin needs to free some space.",
+                None,
+                false,
+            ),
+            Self::CardFeed => (
+                StatusCode::BAD_GATEWAY,
+                CARD_FEED_UNAVAILABLE,
+                "The configured feed did not answer.",
                 None,
                 false,
             ),

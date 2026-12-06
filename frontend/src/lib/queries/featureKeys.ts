@@ -189,6 +189,10 @@ export const CardQueryKeyFactory = {
 		params === undefined
 			? key(userScope(userId), 'cards', 'read', feed)
 			: key(userScope(userId), 'cards', 'read', feed, params),
+	pluginRoutes: (userId: UserId) => key(userScope(userId), 'cards', 'plugin-routes'),
+	viewerFeeds: (userId: UserId) => key(userScope(userId), 'cards', 'feeds'),
+	feedData: (userId: UserId, slug: string) => key(userScope(userId), 'cards', 'feed-data', slug),
+	adminFeeds: () => key(ADMIN, 'cards', 'admin-feeds'),
 	settings: () => key(ADMIN, 'cards', 'settings'),
 	usage: () => key(ADMIN, 'cards', 'usage')
 };

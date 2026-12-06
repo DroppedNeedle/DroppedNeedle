@@ -214,6 +214,9 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		every('layouts'),
 		every('home', 'page'),
 		every('cards', 'list'),
+		every('cards', 'plugin-routes'),
+		every('cards', 'feeds'),
+		every('cards', 'feed-data'),
 		key('admin', 'cards', 'settings'),
 		key('admin', 'cards', 'usage')
 	],
@@ -224,6 +227,11 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	],
 	houseCardsChanged: [every('cards', 'list'), key('admin', 'cards', 'usage'), every('layouts')],
 	cardStateChanged: [key(U, 'cards', 'state', 'job')],
+	cardFeedsChanged: [
+		key('admin', 'cards', 'admin-feeds'),
+		every('cards', 'feeds'),
+		every('cards', 'feed-data')
+	],
 	playlistListChanged: [key(U, 'playlists', 'list')],
 	playlistFoldersChanged: [key(U, 'playlists', 'folders')],
 	playlistRotationChanged: [key(U, 'playlists', 'rotation'), key(U, 'playlists', 'list')],
@@ -234,7 +242,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	],
 	smartPlaylistRemoved: [key(U, 'playlists', 'smart-list')],
 	playlistChanged: [key(U, 'playlists', 'detail', 'job'), key(U, 'playlists', 'members', 'job')],
-	pluginsChanged: [every('plugins')],
+	pluginsChanged: [every('plugins'), every('cards', 'plugin-routes')],
 	pluginFilesChanged: [key('admin', 'plugins', 'files', 'u')],
 	profileChanged: [key(U, 'profile')],
 	ratingsChanged: [

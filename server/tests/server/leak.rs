@@ -152,6 +152,12 @@ fn golden(variant: &Unavailable) -> Golden {
             "The server's disk is full. An admin needs to free some space.",
             None,
         ),
+        Unavailable::CardFeed => (
+            "CARD_FEED_UNAVAILABLE",
+            502,
+            "The configured feed did not answer.",
+            None,
+        ),
     }
 }
 
@@ -173,6 +179,7 @@ async fn closed_list_answers_pass_the_boundary_with_their_sentence() {
         },
         Unavailable::UpgradeRequired,
         Unavailable::DiskFull,
+        Unavailable::CardFeed,
     ];
     for variant in &variants {
         let answer = variant.answer();

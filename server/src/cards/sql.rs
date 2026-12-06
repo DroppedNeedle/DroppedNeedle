@@ -4,7 +4,7 @@
 use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_kernel::layouts::PageKey;
 
-use super::models::{CardStock, CustomCardKind, CustomCardScope, CustomCardSource};
+use super::models::{CardFeedFormat, CardStock, CustomCardKind, CustomCardScope, CustomCardSource};
 use crate::layouts::models::WidgetWidth;
 
 droppedneedle_kernel::sql! {
@@ -209,6 +209,61 @@ droppedneedle_kernel::sql! {
     pub(super) DELETE_ALL_STATE = "DELETE FROM app_custom_card_state \
         WHERE user_id = ?1 AND card_id = ?2";
 
+    /// Columns of `app_card_feeds`.
+    fragment FEED_COLS = "slug, description, url, format, header_name, header_value_ciphertext, \
+        cache_ttl_seconds, allow_lan, allow_members, updated_by_user_id, created_at, updated_at";
+
+    /// Every admin-configured named card feed, sorted by slug.
+    pub(super) LIST_CARD_FEEDS = "SELECT " + FEED_COLS + " \
+        FROM app_card_feeds \
+        ORDER BY slug ASC";
+
+    /// One admin-configured named card feed by slug `?1`.
+    pub(super) GET_CARD_FEED = "SELECT " + FEED_COLS + " \
+        FROM app_card_feeds \
+        WHERE slug = ?1";
+
+    /// Total number of admin-configured named card feeds.
+    pub(super) COUNT_CARD_FEEDS = "SELECT COUNT(*) FROM app_card_feeds";
+
+    /// Insert a new admin-configured named card feed.
+    pub(super) INSERT_CARD_FEED = "INSERT INTO app_card_feeds (" + FEED_COLS + ") \
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)";
+
+    /// Update an existing admin-configured named card feed by slug `?1`.
+    pub(super) UPDATE_CARD_FEED = "UPDATE app_card_feeds \
+        SET description = ?2, url = ?3, format = ?4, header_name = ?5, \
+            header_value_ciphertext = ?6, cache_ttl_seconds = ?7, \
+            allow_lan = ?8, allow_members = ?9, updated_by_user_id = ?10, \
+            updated_at = ?11 \
+        WHERE slug = ?1";
+
+    /// Delete one admin-configured named card feed by slug `?1`.
+    pub(super) DELETE_CARD_FEED = "DELETE FROM app_card_feeds WHERE slug = ?1";
+
+    /// Viewer-safe metadata for all feeds (admins).
+    pub(super) LIST_VIEWER_CARD_FEEDS_ALL = "SELECT slug, description, format, cache_ttl_seconds \
+        FROM app_card_feeds \
+        ORDER BY slug ASC";
+
+    /// Viewer-safe metadata for member-visible feeds (`allow_members = 1`).
+    pub(super) LIST_VIEWER_CARD_FEEDS_MEMBERS = "SELECT slug, description, format, cache_ttl_seconds \
+        FROM app_card_feeds \
+        WHERE allow_members = 1 \
+        ORDER BY slug ASC";
+
+    /// How many saved cards declare each feed slug in `capabilities_json.feeds`.
+    pub(super) FEED_USED_BY_CARD_COUNTS = "SELECT j.value AS slug, COUNT(DISTINCT c.id) AS card_count \
+        FROM app_custom_cards c \
+        JOIN json_each(c.capabilities_json, '$.feeds') j \
+        GROUP BY j.value";
+
+    /// How many saved cards declare feed slug `?1` in `capabilities_json.feeds`.
+    pub(super) FEED_USED_BY_CARD_COUNT_ONE = "SELECT COUNT(DISTINCT c.id) \
+        FROM app_custom_cards c \
+        JOIN json_each(c.capabilities_json, '$.feeds') j \
+        WHERE j.value = ?1";
+
     /// Summary card row (without `definition_json`).
     pub(super) row SummaryRow for [LIST_PERSONAL_CARDS, LIST_HOUSE_CARDS, LIST_ALL_CARDS] {
         id: String,
@@ -294,5 +349,35 @@ droppedneedle_kernel::sql! {
     pub(super) row StateTotalsRow for [STATE_TOTALS] {
         key_count: i64,
         total_bytes: i64,
+    }
+
+    /// Full row from `app_card_feeds`.
+    pub(super) row CardFeedRow for [LIST_CARD_FEEDS, GET_CARD_FEED] {
+        slug: String,
+        description: String,
+        url: String,
+        format: CardFeedFormat,
+        header_name: String,
+        header_value_ciphertext: String,
+        cache_ttl_seconds: i64,
+        allow_lan: bool,
+        allow_members: bool,
+        updated_by_user_id: Option<String>,
+        created_at: Millis,
+        updated_at: Millis,
+    }
+
+    /// Viewer-safe metadata row from `app_card_feeds`.
+    pub(super) row ViewerCardFeedRow for [LIST_VIEWER_CARD_FEEDS_ALL, LIST_VIEWER_CARD_FEEDS_MEMBERS] {
+        slug: String,
+        description: String,
+        format: CardFeedFormat,
+        cache_ttl_seconds: i64,
+    }
+
+    /// Per-slug count of saved cards declaring the feed.
+    pub(super) row FeedUsageRow for [FEED_USED_BY_CARD_COUNTS] {
+        slug: String,
+        card_count: i64,
     }
 }
