@@ -1,12 +1,12 @@
 <!--
-	The Card Studio, pushed into the Add widgets sheet. New, it opens on
-	"Start from": tiles of starter cards drawn with the viewer's own music.
-	Then the card sits in the proof at its true size beside three tabs: Add
-	(the blocks), Edit (the selected block) and Card (title, stock, sources,
-	Open as code). A phone shows the proof on top and the blocks as slips,
-	with Add and Edit pushed in place. The sheet's bar carries the status
-	line and the one main button; a card changed elsewhere is never
-	overwritten, the bar offers Reload.
+	The Card Studio, pushed into the Add widgets sheet (almost fullscreen on
+	desktop). New, it opens on "Start from": uniform tiles of starter cards
+	drawn with the viewer's own music. Then the card sits large on a cutting
+	mat on the left with direct click-and-drag block moving, beside a right
+	Inspector rail with two tabs: Inspector (wide Add block button and
+	expandable top-to-bottom hierarchy) and Card (title, stock, bands,
+	sources, Open as code). A phone shows the proof on top and the blocks as
+	slips, with Add, Inspector and Card pushed in place.
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
@@ -42,10 +42,11 @@
 		visualCapabilities
 	} from '../visual/document';
 	import { breakpointOf } from '../visual/layout';
-	import AddTab from './AddTab.svelte';
+	import BlockPicker from './BlockPicker.svelte';
 	import CardTab from './CardTab.svelte';
 	import { createStudioChoices } from './choices.svelte';
 	import EditTab from './EditTab.svelte';
+	import InspectorTree from './InspectorTree.svelte';
 	import { openAsCode } from './openAsCode';
 	import StudioPlate from './StudioPlate.svelte';
 	import StudioSlips from './StudioSlips.svelte';
@@ -102,8 +103,9 @@
 	const wide = new MediaQuery('min-width: 1024px');
 
 	let stage = $state<'start' | 'opening' | 'live'>(untrack(() => cardId) ? 'opening' : 'start');
-	let tab = $state<StudioTab>('add');
-	let pushed = $state<StudioTab | null>(null);
+	let tab = $state<StudioTab>('edit');
+	let pushed = $state<'add' | StudioTab | null>(null);
+	let expandedId = $state<string | null>(null);
 	let stripOpen = $state(false);
 	let hidden = $state(0);
 	let stale = $state(false);
@@ -195,8 +197,11 @@
 		draft.open(chosen, false);
 		view = { ...view, width: chosen.width, rows: chosen.rows };
 		stage = 'live';
-		tab = 'add';
-		draft.status = `Started from ${label}. Pick a block to change it.`;
+		tab = 'edit';
+		expandedId = null;
+		draft.status = wide.current
+			? `Started from ${label}. Pick a block to inspect it, or drag to move.`
+			: `Started from ${label}. Tap a block below to edit it.`;
 	}
 
 	// An edit opens on the card as saved; a reload after a refused save
@@ -395,7 +400,7 @@
 	);
 </script>
 
-{#snippet plate(strip: boolean)}
+{#snippet plate(strip: boolean, fill: boolean)}
 	<StudioPlate
 		{draft}
 		{data}
@@ -403,18 +408,26 @@
 		bind:hidden
 		sizes={caps.sizes ?? []}
 		{strip}
+		{fill}
 		tools={wide.current}
 		onpick={() => {
-			if (wide.current) tab = 'edit';
+			if (wide.current) {
+				tab = 'edit';
+				expandedId = draft.selected;
+			}
 		}}
 	/>
 {/snippet}
 
-{#snippet pane(which: StudioTab)}
+{#snippet pane(which: 'add' | StudioTab)}
 	{#if which === 'add'}
-		<AddTab {draft} onadded={() => (pushed = null)} />
+		<BlockPicker {draft} onadded={() => (pushed = null)} />
 	{:else if which === 'edit'}
-		<EditTab {draft} {choices} {house} />
+		{#if wide.current}
+			<InspectorTree {draft} {choices} {house} {at} bind:expandedId />
+		{:else}
+			<EditTab {draft} {choices} {house} />
+		{/if}
 	{:else}
 		<CardTab
 			{draft}
@@ -458,7 +471,7 @@
 	</section>
 {:else if wide.current}
 	<div class="dn-studio-live">
-		<div class="dn-studio-live__proof">{@render plate(true)}</div>
+		<div class="dn-studio-live__proof">{@render plate(true, true)}</div>
 		<div class="dn-studio-live__pane">
 			<Tabs
 				tabs={STUDIO_TABS}
@@ -468,6 +481,7 @@
 				idPrefix="studio"
 				look="caps"
 				class="dn-studio-tabs"
+				panelClass="dn-studio-live__panel"
 			>
 				<div class="dn-studio-live__body">{@render pane(tab)}</div>
 			</Tabs>
@@ -491,11 +505,11 @@
 			>
 				{stripLine}
 			</Button>
-			{@render plate(stripOpen)}
+			{@render plate(stripOpen, false)}
 		</div>
 		<StudioSlips {draft} {at} onedit={() => (pushed = 'edit')} />
 		<div class="dn-studio-phone__acts">
-			<Button variant="outline" size="sm" icon={Plus} onclick={() => (pushed = 'add')}>
+			<Button variant="primary" size="sm" icon={Plus} onclick={() => (pushed = 'add')}>
 				Add block
 			</Button>
 			<Button variant="outline" size="sm" icon={Settings2} onclick={() => (pushed = 'settings')}>

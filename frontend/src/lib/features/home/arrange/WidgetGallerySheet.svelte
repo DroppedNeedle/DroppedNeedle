@@ -429,6 +429,8 @@
 		back();
 	}
 
+	const fullSheet = $derived(cardView?.kind === 'studio' || cardView?.kind === 'code');
+
 	const title = $derived.by(() => {
 		if (draft) {
 			return `${editingId ? 'Edit' : 'New'} ${CUSTOM_RULES[draft.config.widget].title.toLowerCase()}`;
@@ -488,8 +490,13 @@
 	</p>
 {/snippet}
 
-<Modal {open} {title} size="sheet" onrequestclose={() => leaveCard(onclose)}>
-	<div class="h-full overflow-y-auto p-4 md:p-6">
+<Modal {open} {title} size={fullSheet ? 'full' : 'sheet'} onrequestclose={() => leaveCard(onclose)}>
+	<div
+		class={[
+			'h-full overflow-y-auto p-4 md:p-6',
+			fullSheet && 'lg:flex lg:flex-col lg:overflow-hidden lg:p-5'
+		]}
+	>
 		{#if !open}
 			<!-- a closed sheet holds no builder or lists, so nothing in it reads -->
 		{:else if draft}
@@ -500,11 +507,16 @@
 				<WidgetBuilder bind:draft {house} why={reason} />
 			</div>
 		{:else if cardView}
-			<div in:fly={{ x: 24, duration: 180 }}>
+			<div
+				class={fullSheet ? 'flex min-h-0 min-w-0 flex-1 flex-col' : ''}
+				in:fly={{ x: 24, duration: 180 }}
+			>
 				{#if !direct}
-					<Button variant="caps" size="sm" class="mb-4" onclick={() => leaveCard(back)}>
-						Back to widgets
-					</Button>
+					<div class="mb-3 shrink-0">
+						<Button variant="caps" size="sm" onclick={() => leaveCard(back)}>
+							Back to widgets
+						</Button>
+					</div>
 				{/if}
 				{#if cardView.kind === 'code'}
 					{@const view = cardView}

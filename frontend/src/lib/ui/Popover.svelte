@@ -129,15 +129,18 @@
 			if (root && !root.contains(event.target as Node)) open = false;
 		};
 		const escape = (event: KeyboardEvent) => {
-			if (event.key === 'Escape') close();
+			if (event.key !== 'Escape') return;
+			event.preventDefault();
+			event.stopPropagation();
+			close();
 		};
 		document.addEventListener('pointerdown', away);
-		document.addEventListener('keydown', escape);
+		document.addEventListener('keydown', escape, true);
 		window.addEventListener('resize', place);
 		return () => {
 			observer.disconnect();
 			document.removeEventListener('pointerdown', away);
-			document.removeEventListener('keydown', escape);
+			document.removeEventListener('keydown', escape, true);
 			window.removeEventListener('resize', place);
 		};
 	});

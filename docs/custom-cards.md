@@ -23,11 +23,10 @@ Make one under **Card Studio > Make**. It opens on templates drawn with your own
 | House notice    | A note for everyone (admins, on the house layout) |
 | Blank           | One empty band to build on                        |
 
-Pick one, then change it. The card sits on a proof of its real size on Home. Pick its width (or Phone), rows and theme above the proof. Beside it are three tabs:
+Pick one, then change it. The card sits large on a cutting mat at its real size on Home. Pick its width (or Phone), rows and theme above the mat. Beside it sits the right-hand rail with two tabs:
 
-- **Add**: the blocks, and each band's columns.
-- **Edit**: the selected block.
-- **Card**: the title, the stock, the sources and **Open as code**.
+- **Inspector**: the wide **Add block** button at the top, followed by the card's full top-to-bottom hierarchy (bands, columns and blocks). Click any block row to expand its settings in place, or drag rows to reorder them.
+- **Card**: the title, the stock, bands and columns, the sources and **Open as code**.
 
 The status line under the sheet says what each change did. Nothing is saved until **Add to Home** (or **Save card** for a card you are editing).
 
@@ -39,7 +38,7 @@ A card is up to four **bands**, stacked top to bottom. A band is one, two or thr
 - **Show at** on a block (1/4, 1/2, 3/4, Full, Phone, all on at first) leaves it out at the sizes you turn off.
 - A card never grows. Blocks that don't fit drop whole from the end of each column, and the proof says how many ("2 blocks hidden at 1/4").
 
-Click a block on the proof to select it. Under the proof its tape has Move up, Move down and Delete. With the keyboard, Space picks a block up, the arrow keys move it (up and down in reading order, left and right to the next column), Enter drops it and Escape puts it back. A click on a block in **Add** puts it under the selected block; dragging one onto the card drops it where the acid bar shows. On a phone the blocks are a list of slips under the proof, with **Add block** and **Card settings**.
+Click a block on the card (or in the **Hierarchy** list on the right) to expand its settings in place, or click and drag it anywhere on the card: between blocks, across columns, onto a band's left or right edge to place blocks side by side, or onto the drop strip below to start a new band. You can also drag rows directly inside the right-hand **Hierarchy** list to reorder them across bands and columns. Press Escape mid-drag to cancel. Band column layouts, the wide **Add block** button, and each expanded block's Move up, Move down, Duplicate and Delete actions all sit in the right-hand **Inspector** rail. With the keyboard, Space picks a block up on the card, the arrow keys move it (up and down in reading order, left and right to the next column), Enter drops it and Escape puts it back. On a phone the blocks are a list of slips under the proof, with **Add block** and **Card settings**.
 
 ### The blocks
 

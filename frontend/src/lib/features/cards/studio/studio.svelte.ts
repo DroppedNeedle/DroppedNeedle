@@ -75,9 +75,6 @@ const ADDS: Partial<Record<VisualBlockKind, SourceKind>> = {
 /** The kind of source a new source for a block reads: one the block can draw. */
 export const sourceKindFor = (kind: VisualBlockKind): SourceKind => ADDS[kind] ?? 'albums';
 
-/** The drag a block from the Add tab carries: its kind. */
-export const BLOCK_DRAG = 'application/x-dn-studio-block';
-
 export const RATIO_LABELS: Record<VisualBandRatio, string> = {
 	'1': 'One column',
 	'1:1': 'Two even columns',
@@ -366,6 +363,72 @@ export class StudioDraft {
 			const now = placeOf(this.definition, id);
 			this.status = now ? `${this.label(block)} moved: ${placeLine(now)}.` : '';
 		}
+	}
+
+	/**
+	 * Moves a dragged block to a visual insertion slot (measured before the
+	 * block leaves its current slot). No-ops cleanly if dropped in place.
+	 */
+	dropMove(id: string, place: BlockPlace): boolean {
+		const from = placeOf(this.definition, id);
+		if (!from) return false;
+		const sameCol = from.band === place.band && from.column === place.column;
+		if (sameCol && (place.index === from.index || place.index === from.index + 1)) {
+			return false;
+		}
+		const targetIndex = sameCol && from.index < place.index ? place.index - 1 : place.index;
+		const block = blockById(this.definition, id);
+		if (!moveBlockTo(this.definition, id, { ...place, index: targetIndex })) {
+			this.status = `That column holds ${VISUAL_LIMITS.blocksPerColumn} blocks.`;
+			return false;
+		}
+		this.selected = id;
+		const now = placeOf(this.definition, id);
+		this.status = now ? `${this.label(block)} moved: ${placeLine(now)}.` : '';
+		return true;
+	}
+
+	/**
+	 * Drops a dragged block onto the left or right edge of a band, adding a
+	 * side-by-side column (1 -> 1:1, 2 cols -> 1:1:1) and placing it there.
+	 */
+	splitDrop(id: string, bandIndex: number, side: 'left' | 'right'): boolean {
+		const targetBand = this.definition.bands[bandIndex];
+		const from = placeOf(this.definition, id);
+		if (!targetBand || !from) return false;
+		if (targetBand.columns.length >= 3) return false;
+		if (from.band === bandIndex) {
+			const sourceCol = targetBand.columns[from.column];
+			if (!sourceCol || sourceCol.blocks.length <= 1) return false;
+		}
+		const block = removeBlock(this.definition, id);
+		if (!block) return false;
+		if (side === 'left') targetBand.columns.unshift({ blocks: [block] });
+		else targetBand.columns.push({ blocks: [block] });
+		targetBand.ratio = targetBand.columns.length === 2 ? '1:1' : '1:1:1';
+		this.selected = id;
+		const now = placeOf(this.definition, id);
+		this.status = now
+			? `${this.label(block)} placed side by side: ${placeLine(now)}.`
+			: `${this.label(block)} placed side by side.`;
+		return true;
+	}
+
+	/** Drops a dragged block into a brand-new single-column band at the bottom. */
+	dropInNewBand(id: string): boolean {
+		if (this.definition.bands.length >= VISUAL_LIMITS.bands) {
+			this.status = `A card holds ${VISUAL_LIMITS.bands} bands.`;
+			return false;
+		}
+		const block = blockById(this.definition, id);
+		if (!block) return false;
+		const added = addBand(this.definition, '1');
+		if (!added) return false;
+		const bandIndex = this.definition.bands.length - 1;
+		if (!moveBlockTo(this.definition, id, { band: bandIndex, column: 0, index: 0 })) return false;
+		this.selected = id;
+		this.status = `${this.label(block)} moved to band ${bandIndex + 1}.`;
+		return true;
 	}
 
 	update(id: string, patch: Partial<Omit<VisualBlock, 'id' | 'kind'>>) {

@@ -1,10 +1,10 @@
 <!--
-	The proof: a card's plate at its true size on Home, on a mat ruled with
-	the board's tracks, the space beside it hatched as its neighbour, scaled
-	down to fit with the scale in its readout. The strip above picks the
-	width (or the phone), the rows and the theme; the theme is set on the
-	proof alone, never the page. `plate` draws the card into a box of the
-	plate's exact pixels and is handed that box, its look and the view.
+	The proof: a card's plate at its true size on Home, centred on a cutting
+	mat and scaled down only when the card itself is wider than the stage.
+	The strip above picks the width (or the phone), the rows and the theme;
+	the theme is set on the proof alone, never the page. `plate` draws the
+	card into a box of the plate's exact pixels and is handed that box, its
+	look and the view.
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
@@ -22,6 +22,8 @@
 		foot?: Snippet<[ProofBox]>;
 		/** Hides the strip, for a proof whose size is chosen elsewhere. */
 		strip?: boolean;
+		/** Stretch the mat to fill a full-height workspace pane on desktop. */
+		fill?: boolean;
 		/** Layout only. */
 		class?: string;
 	}
@@ -33,59 +35,34 @@
 		plate,
 		foot,
 		strip = true,
+		fill = false,
 		class: className = ''
 	}: Props = $props();
 
 	let available = $state(0);
 	const box = $derived(proofBox(view));
-	const scale = $derived(available > 0 ? Math.min(1, available / box.board) : 1);
-	const neighbourAt = $derived(box.w + box.gap);
-	const readout = $derived(proofReadout(view, scale));
-	const tracks = $derived(
-		Array.from({ length: box.tracks }, (_, index) => index * (box.track + box.gap))
-	);
+	const scale = $derived(available > 0 ? Math.min(1, available / box.w) : 1);
+	const readout = $derived(`${proofReadout(view, scale)} · ${box.w}×${box.h}`);
+	const scaledW = $derived(Math.ceil(box.w * scale));
+	const scaledH = $derived(Math.ceil(box.h * scale));
 </script>
 
-<div class="dn-proof {className}">
-	<p class="dn-proof__readout" aria-live="polite">{readout}</p>
+<div class="dn-proof {className}" class:is-fill={fill}>
 	{#if strip}
-		<ProofStrip bind:view {sizes} {rows} />
+		<div class="dn-proof__bar">
+			<ProofStrip bind:view {sizes} {rows} />
+			<p class="dn-proof__readout" aria-live="polite">{readout}</p>
+		</div>
 	{/if}
 	<div class="dn-proof__mat" data-theme={view.theme}>
-		<div
-			class="dn-proof__fit"
-			bind:clientWidth={available}
-			style:height="{Math.ceil(box.h * scale)}px"
-		>
-			<div
-				class="dn-proof__ruler"
-				style:width="{box.board}px"
-				style:height="{box.h}px"
-				style:transform="scale({scale})"
-			>
-				{#each tracks as left (left)}
-					<i
-						class="dn-proof__track"
-						aria-hidden="true"
-						style:left="{left}px"
-						style:width="{box.track}px"
-					></i>
-				{/each}
-				{#if neighbourAt < box.board}
-					<div
-						class="dn-proof__neighbour"
-						aria-hidden="true"
-						style:left="{neighbourAt}px"
-						style:width="{box.board - neighbourAt}px"
-					>
-						<span>Neighbour</span>
-					</div>
-				{/if}
+		<div class="dn-proof__stage" bind:clientWidth={available}>
+			<div class="dn-proof__fit" style:width="{scaledW}px" style:height="{scaledH}px">
 				<div
 					class="dn-proof__plate"
 					data-look={box.look}
 					style:width="{box.w}px"
 					style:height="{box.h}px"
+					style:transform="scale({scale})"
 					style:--dn-board-row-gap={view.phone ? '1.5rem' : '2rem'}
 				>
 					{@render plate(box, view)}
@@ -100,12 +77,24 @@
 
 <style>
 	.dn-proof {
-		display: grid;
+		display: flex;
+		flex-direction: column;
 		gap: 0.625rem;
 		min-width: 0;
 	}
+	.dn-proof.is-fill {
+		min-height: 0;
+		height: 100%;
+	}
+	.dn-proof__bar {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem 0.75rem;
+	}
 	.dn-proof__readout {
-		margin: 0;
+		margin: 0 0 0 auto;
 		font-family: var(--font-mono);
 		font-size: 0.6875rem;
 		font-weight: 600;
@@ -115,64 +104,55 @@
 		color: var(--dn-muted);
 	}
 	.dn-proof__mat {
-		padding: 0.625rem;
+		display: flex;
+		flex-direction: column;
+		padding: 1rem;
 		border: 1px solid var(--dn-line);
 		border-radius: var(--radius-box, 0.75rem);
 		background: var(--dn-mat);
 		color: var(--color-base-content);
 	}
+	@media (min-width: 1024px) {
+		.dn-proof__mat {
+			padding: 1.5rem;
+		}
+		.dn-proof.is-fill .dn-proof__mat {
+			flex: 1 1 auto;
+			min-height: 0;
+			overflow-y: auto;
+		}
+	}
+	.dn-proof__stage {
+		display: flex;
+		flex: 1 1 auto;
+		align-items: center;
+		justify-content: center;
+		width: 100%;
+		min-width: 0;
+	}
 	.dn-proof__fit {
 		position: relative;
-		width: 100%;
-		overflow: hidden;
-	}
-	.dn-proof__ruler {
-		position: absolute;
-		top: 0;
-		left: 0;
-		transform-origin: 0 0;
-	}
-	.dn-proof__track {
-		position: absolute;
-		top: 0;
-		bottom: 0;
-		background: var(--dn-mat-hi);
-	}
-	.dn-proof__neighbour {
-		position: absolute;
-		top: 0;
-		bottom: 0;
-		display: grid;
-		place-items: center;
-		border: 1px dashed var(--dn-line);
-		border-radius: 0.75rem;
-		background: repeating-linear-gradient(135deg, transparent 0 13px, var(--dn-line) 13px 14px);
-	}
-	.dn-proof__neighbour span {
-		padding: 0.25rem 0.75rem;
-		background: var(--dn-mat);
-		font-family: var(--font-mono);
-		font-size: 1.375rem;
-		letter-spacing: 0.12em;
-		text-transform: uppercase;
-		color: var(--dn-muted);
+		flex-shrink: 0;
 	}
 	.dn-proof__plate {
 		position: absolute;
 		top: 0;
 		left: 0;
+		transform-origin: 0 0;
 		overflow: hidden;
 		border-radius: var(--radius-box, 0.75rem);
-		outline: 1px dashed var(--dn-line);
+		outline: 1px solid var(--dn-edge);
 		background: var(--color-base-100);
 	}
 	.dn-proof__foot {
-		min-height: 1.5rem;
 		font-family: var(--font-mono);
 		font-size: 0.6875rem;
 		font-variant-numeric: tabular-nums;
 		letter-spacing: 0.08em;
 		text-transform: uppercase;
 		color: var(--dn-muted);
+	}
+	.dn-proof__foot:empty {
+		display: none;
 	}
 </style>

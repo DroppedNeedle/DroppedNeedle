@@ -472,32 +472,34 @@
 	</div>
 {:else}
 	<div class="dn-cc-live">
-		<Proof bind:view sizes={caps.sizes} rows={caps.rows}>
-			{#snippet plate(box, shown)}
-				{#if running.ok}
-					<CodeProofPlate
-						bind:this={proofPlate}
-						cardId={consoleId}
-						draft={!editing}
-						{title}
-						html={runHtml}
-						stock={running.manifest.stock}
-						capabilities={caps}
-						{cspEnforced}
-						{box}
-						view={shown}
-					/>
-				{:else if runHtml}
-					<div class="dn-cc-plate-note" role="status">
-						<p class="dn-cc-plate-note__title">This card can't run yet</p>
-						<p>{running.message}</p>
-					</div>
-				{/if}
-			{/snippet}
-			{#snippet foot(box)}
-				dn.size w {box.w} · h {box.h} · {box.look}
-			{/snippet}
-		</Proof>
+		<div class="dn-cc-live__proof">
+			<Proof bind:view sizes={caps.sizes} rows={caps.rows} fill>
+				{#snippet plate(box, shown)}
+					{#if running.ok}
+						<CodeProofPlate
+							bind:this={proofPlate}
+							cardId={consoleId}
+							draft={!editing}
+							{title}
+							html={runHtml}
+							stock={running.manifest.stock}
+							capabilities={caps}
+							{cspEnforced}
+							{box}
+							view={shown}
+						/>
+					{:else if runHtml}
+						<div class="dn-cc-plate-note" role="status">
+							<p class="dn-cc-plate-note__title">This card can't run yet</p>
+							<p>{running.message}</p>
+						</div>
+					{/if}
+				{/snippet}
+				{#snippet foot(box)}
+					dn.size w {box.w} · h {box.h} · {box.look}
+				{/snippet}
+			</Proof>
+		</div>
 		<div class="dn-cc-pane">
 			<Tabs
 				{tabs}
@@ -507,6 +509,7 @@
 				idPrefix="code-card"
 				look="caps"
 				class="dn-cc-tabs"
+				panelClass="dn-cc-pane__panel"
 			>
 				<div class="dn-cc-pane__body">
 					{#if tab === 'code'}
@@ -558,6 +561,11 @@
 	.dn-cc-start {
 		display: grid;
 		gap: 1rem;
+		min-width: 0;
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow-y: auto;
+		align-content: start;
 	}
 	.dn-cc-opening {
 		min-height: 20rem;
@@ -567,8 +575,17 @@
 	}
 	.dn-cc-live {
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		gap: 1.25rem;
 		align-items: start;
+		min-width: 0;
+		max-width: 100%;
+	}
+	.dn-cc-live__proof {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+		min-height: 0;
 	}
 	@media (min-width: 768px) {
 		.dn-cc-start {
@@ -577,21 +594,41 @@
 	}
 	@media (min-width: 1024px) {
 		.dn-cc-live {
-			grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+			grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+			align-items: stretch;
+			flex: 1 1 auto;
+			min-height: 0;
+		}
+		.dn-cc-pane {
+			min-height: 0;
 		}
 	}
 	.dn-cc-pane {
+		display: flex;
+		flex-direction: column;
 		min-width: 0;
+		max-width: 100%;
+		overflow: hidden;
 		border: 1px solid var(--dn-line);
 		border-radius: var(--radius-box, 0.75rem);
 		background: var(--color-base-100);
 	}
 	.dn-cc-pane :global(.dn-cc-tabs) {
 		padding-inline: 0.875rem;
+		flex-shrink: 0;
+	}
+	.dn-cc-pane :global(.dn-cc-pane__panel) {
+		flex: 1 1 auto;
+		min-height: 0;
+		min-width: 0;
+		overflow-y: auto;
+		overflow-x: hidden;
 	}
 	.dn-cc-pane__body {
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		gap: 0.75rem;
+		min-width: 0;
 		padding: 0.875rem;
 		border-top: 1px solid var(--dn-line);
 	}

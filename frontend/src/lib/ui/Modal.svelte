@@ -8,6 +8,9 @@
 	`size="sheet"` is for a screen-sized task: full height with a sticky header
 	and action bar on a phone, a large centred box from `md` up whose body
 	lays out its own scroll panes. It has a close button in its header.
+	`size="full"` is an almost-fullscreen workspace sheet on desktop (filling
+	the viewport with a small outer gutter) for dense editors like Card Studio
+	and the Code card editor.
 	`closeButton` adds the same header close to the other sizes, for a dialog
 	with no Cancel of its own.
 	`titleHref` makes the title a link to the thing the dialog shows; it still
@@ -44,7 +47,7 @@
 		titleHref?: string;
 		/** One line under the title; the dialog's accessible description. */
 		description?: string;
-		size?: 'sm' | 'md' | 'lg' | 'xl' | 'sheet' | 'story';
+		size?: 'sm' | 'md' | 'lg' | 'xl' | 'sheet' | 'full' | 'story';
 		/** A lucide icon shown in a tinted mark beside the title. */
 		icon?: KitIcon;
 		iconTone?: 'accent' | 'action' | 'warning' | 'error';
@@ -89,7 +92,8 @@
 	const titleId = $props.id();
 	const descriptionId = `${titleId}-description`;
 	const widths = { sm: 'max-w-sm', md: 'max-w-md', lg: 'max-w-2xl', xl: 'max-w-4xl' };
-	const sheet = $derived(size === 'sheet');
+	const sheet = $derived(size === 'sheet' || size === 'full');
+	const full = $derived(size === 'full');
 	const iconTones = {
 		accent: 'bg-accent/10 text-accent',
 		action: 'border border-action-edge bg-action text-action-content',
@@ -190,7 +194,10 @@
 	{:else if sheet}
 		<div
 			class={[
-				'modal-box flex h-dvh max-h-dvh w-full max-w-none flex-col overflow-y-auto rounded-none p-0 md:h-[min(88dvh,52rem)] md:max-h-[min(88dvh,52rem)] md:max-w-6xl md:overflow-hidden md:rounded-box',
+				'modal-box flex h-dvh max-h-dvh w-full max-w-none flex-col overflow-y-auto rounded-none p-0 md:overflow-hidden md:rounded-box',
+				full
+					? 'md:h-[calc(100dvh-2rem)] md:max-h-[calc(100dvh-2rem)] md:w-[calc(100vw-2rem)] md:max-w-[min(96rem,calc(100vw-2rem))]'
+					: 'md:h-[min(88dvh,52rem)] md:max-h-[min(88dvh,52rem)] md:max-w-6xl',
 				paper && 'border-paper-content bg-paper md:border-2'
 			]}
 			data-theme={paper ? themeStore.paper : undefined}

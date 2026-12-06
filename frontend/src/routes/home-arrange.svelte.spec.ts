@@ -672,7 +672,7 @@ describe('Studio cards', () => {
 		await page.getByRole('button', { name: 'Edit Pick of the day' }).click();
 		const sheet = page.getByRole('dialog', { name: 'Edit studio card' });
 		await expect.element(sheet.getByRole('heading', { name: 'Kind of Blue' })).toBeVisible();
-		await sheet.getByRole('tab', { name: 'Add' }).click();
+		await sheet.getByRole('button', { name: 'Add block', exact: true }).click();
 		await sheet.getByRole('button', { name: 'Rule', exact: true }).click();
 		await sheet.getByRole('button', { name: 'Save card' }).click();
 

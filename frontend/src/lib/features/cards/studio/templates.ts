@@ -236,7 +236,7 @@ export const TEMPLATES: readonly StudioTemplate[] = [
 								blocks: [
 									b('k1', 'kicker', { text: 'From the house' }),
 									b('k2', 'headline', { text: 'Write your notice here' }),
-									b('k3', 'note', { text: 'Change these words on the Edit tab.' })
+									b('k3', 'note', { text: 'Change these words on the Inspector tab.' })
 								]
 							}
 						]

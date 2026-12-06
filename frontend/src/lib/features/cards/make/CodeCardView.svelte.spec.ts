@@ -334,3 +334,31 @@ it("teaches this server's allowed routes and feeds, and marks on the receipt wha
 		.toHaveTextContent(/UNAVAILABLE/);
 	await expect.element(page.getByRole('link', { name: 'Allow it in Settings' })).toBeVisible();
 });
+
+it('expands the SDK cheat sheet without overflowing the editor pane horizontally', async () => {
+	await page.viewport(1280, 800);
+	fakeApi({});
+	const bar = new SheetBar();
+	await renderWithQuery(CodeCardView, {
+		bar,
+		scope: 'personal',
+		cspEnforced: true,
+		onsaved: vi.fn()
+	});
+
+	await page.getByRole('button', { name: 'Start coding' }).click();
+	await expect.element(page.getByText('SDK cheat sheet')).toBeVisible();
+
+	const live = document.querySelector<HTMLElement>('.dn-cc-live')!;
+	const pane = document.querySelector<HTMLElement>('.dn-cc-pane')!;
+	const beforeRight = pane.getBoundingClientRect().right;
+
+	await page.getByText('SDK cheat sheet').click();
+	await expect.element(page.getByText('dn.plugin.get(plugin, path)')).toBeVisible();
+
+	const afterRect = pane.getBoundingClientRect();
+	expect(afterRect.right).toBeLessThanOrEqual(beforeRight + 2);
+	expect(pane.scrollWidth).toBeLessThanOrEqual(pane.clientWidth + 1);
+	expect(live.scrollWidth).toBeLessThanOrEqual(live.clientWidth + 1);
+	expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+});

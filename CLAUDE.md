@@ -1281,7 +1281,9 @@ Run from the repo root. `make help` lists every target.
   title, action, paper, focus, edge, line) in `src/theme.css`, no new hex
   colors elsewhere. Build on `src/lib/ui` (`Button`, `IconButton`, `Card`,
   `Input`, `Modal` (a `text-xs`, `text-sm` or `text-base` heading inside
-  it reads as a plain Inter label, not an Anton title; `size="story"` fills
+  it reads as a plain Inter label, not an Anton title; `size="full"` is an
+  almost-fullscreen workspace sheet on desktop for dense editors like Card
+  Studio and the Code card editor; `size="story"` fills
   the viewport borderless with no chrome or `data-part`), `CardTitle`,
   `CardActions`, `ConfirmDialog` (`phrase` for
   typed confirmation, `paper` stock for file-write confirms), `Field`,

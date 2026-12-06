@@ -3,13 +3,14 @@
 	a grid of columns that stack where the look is too narrow for them, each
 	column a stack of blocks. The plate is a fixed height; blocks that run
 	past it are hidden whole from the end of each column, and the card says
-	how many through `onoverset`. A card whose sources all answered nothing
+	how many through `onstate`. A card whose sources all answered nothing
 	shows the empty line its sentence makes ("No 5-star jazz yet").
-	While edited, every block is a button that selects it (the selected one
-	ringed), columns show dashed guides and take drops, and nothing inside a
-	block can be pressed.
+	While edited, every block is a button you can click to inspect or click
+	and drag to move anywhere in the card (between blocks, across columns,
+	splitting a band side by side, or onto a new band below).
 -->
 <script lang="ts">
+	import { GripVertical } from 'lucide-svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import type { BoardLook, BoardWidth } from '$lib/ui/board/layout';
@@ -18,6 +19,7 @@
 	import { blockDataFor, emptySource } from './blockData';
 	import type { VisualData } from './data.svelte';
 	import {
+		BLOCK_LABELS,
 		allowsFull,
 		type BlockPlace,
 		type VisualCardDefinition,
@@ -102,6 +104,9 @@
 		);
 	});
 	const showEmpty = $derived(!editor && empty !== null);
+	const dropPlaceTarget = $derived(
+		editor?.dropTarget?.kind === 'place' ? editor.dropTarget.place : null
+	);
 
 	$effect(() => {
 		onstate?.({ hidden: hidden.size, empty });
@@ -111,36 +116,17 @@
 		if (heights[id] !== value) heights[id] = value;
 	}
 
-	/** The document place a drop at this point in a drawn column lands on. */
-	function dropPlace(
-		event: DragEvent,
-		band: LaidBand,
-		column: LaidBlock[],
-		drawn: number
-	): BlockPlace {
-		const target = event.currentTarget as HTMLElement;
-		const shown = Array.from(target.querySelectorAll<HTMLElement>(':scope > [data-block]')).filter(
-			(node) => !node.classList.contains('is-over')
-		);
-		let position = shown.findIndex((node) => {
-			const rect = node.getBoundingClientRect();
-			return event.clientY < rect.top + rect.height / 2;
-		});
-		if (position < 0) position = shown.length;
-		const before = shown[position]?.dataset.block;
-		const laidBefore = column.find((each) => each.block.id === before);
-		if (laidBefore) return { band: band.band, column: laidBefore.column, index: laidBefore.index };
-		const last = column.findLast((each) => !hidden.has(each.block.id));
-		if (last) return { band: band.band, column: last.column, index: last.index + 1 };
-		const docColumn = band.stacked ? 0 : drawn;
-		return { band: band.band, column: docColumn, index: 0 };
-	}
-
 	/** The place after a drawn column's last block, where its end bar sits. */
 	function endPlace(band: LaidBand, column: LaidBlock[], drawn: number): BlockPlace {
 		const last = column.findLast((each) => !hidden.has(each.block.id));
 		if (last) return { band: band.band, column: last.column, index: last.index + 1 };
 		return { band: band.band, column: band.stacked ? 0 : drawn, index: 0 };
+	}
+
+	function isDropColumn(band: LaidBand, drawn: number): boolean {
+		if (!dropPlaceTarget) return false;
+		if (dropPlaceTarget.band !== band.band) return false;
+		return band.stacked ? true : dropPlaceTarget.column === drawn;
 	}
 </script>
 
@@ -148,6 +134,7 @@
 	<div class="dn-vc__pad" class:is-padded={surface !== 'plain'}>
 		<div
 			class="dn-vc__body"
+			class:is-dragging={Boolean(editor?.dragging)}
 			style:--dn-vc-band-gap="{BAND_GAP}px"
 			style:--dn-vc-block-gap="{BLOCK_GAP}px"
 			style:--dn-vc-column-gap="{COLUMN_GAP}px"
@@ -164,10 +151,23 @@
 					{@const out =
 						!floorOf(band) &&
 						band.columns.every((column) => column.every((each) => hidden.has(each.block.id)))}
+					{@const splitLeft =
+						editor?.dropTarget?.kind === 'split' &&
+						editor.dropTarget.band === band.band &&
+						editor.dropTarget.side === 'left'}
+					{@const splitRight =
+						editor?.dropTarget?.kind === 'split' &&
+						editor.dropTarget.band === band.band &&
+						editor.dropTarget.side === 'right'}
 					<div
 						class="dn-vc__band"
 						class:is-out={out}
 						class:is-edited={Boolean(editor)}
+						class:is-split-left={splitLeft}
+						class:is-split-right={splitRight}
+						data-drop-band={editor ? band.band : undefined}
+						data-cols={editor ? band.columns.length : undefined}
+						data-stacked={editor ? (band.stacked ? '1' : '0') : undefined}
 						style:grid-template-columns={band.tracks}
 						style:min-height={floorOf(band) ? `${EMPTY_BAND}px` : undefined}
 					>
@@ -177,17 +177,20 @@
 								class="dn-vc__col"
 								role={editor ? 'group' : undefined}
 								aria-label={editor ? 'Column' : undefined}
+								data-drop-col={editor ? '' : undefined}
+								data-band={editor ? band.band : undefined}
+								data-col={editor ? end.column : undefined}
+								data-end-idx={editor ? end.index : undefined}
 								class:is-guide={Boolean(editor)}
 								class:is-empty={column.length === 0}
-								class:is-insert-end={editor ? samePlace(editor.insert, end) : false}
-								ondragover={editor
-									? (event) => editor.dragover(event, dropPlace(event, band, column, drawn))
-									: undefined}
-								ondrop={editor
-									? (event) => editor.drop(event, dropPlace(event, band, column, drawn))
-									: undefined}
-								ondragleave={editor ? () => editor.dragleave() : undefined}
+								class:is-drop-col={editor ? isDropColumn(band, drawn) : false}
+								class:is-insert-end={editor ? samePlace(dropPlaceTarget, end) : false}
 							>
+								{#if editor && column.length === 0}
+									<span class="dn-vc__col-hint" aria-hidden="true">
+										{editor.dragging ? 'Drop here' : 'Empty column'}
+									</span>
+								{/if}
 								{#each column as each (each.block.id)}
 									{@const id = each.block.id}
 									{@const blockData = blocks.get(id)}
@@ -195,23 +198,35 @@
 										{#if editor}
 											<div
 												class="dn-vc__block is-edited"
+												class:is-draggable={editor.draggable}
 												class:is-over={hidden.has(id)}
 												class:is-selected={editor.selected === id}
 												class:is-lifted={editor.lifted === id}
-												class:is-insert={samePlace(editor.insert, {
+												class:is-dragging-source={editor.dragging === id}
+												class:is-insert={samePlace(dropPlaceTarget, {
 													band: band.band,
 													column: each.column,
 													index: each.index
 												})}
 												data-block={id}
+												data-band={band.band}
+												data-col={each.column}
+												data-idx={each.index}
 												role="button"
 												tabindex={hidden.has(id) ? -1 : 0}
 												aria-pressed={editor.selected === id}
 												aria-label={editor.name(each.block)}
+												onpointerdown={(event) => editor.pointerdown(event, id)}
 												onclick={() => editor.select(id)}
 												onkeydown={(event) => editor.keydown(event, id)}
 												bind:offsetHeight={null, (value: number) => measure(id, value)}
 											>
+												{#if editor.draggable}
+													<span class="dn-vc__grip" aria-hidden="true">
+														<GripVertical class="size-3" />
+														<span>{BLOCK_LABELS[each.block.kind]}</span>
+													</span>
+												{/if}
 												<div class="dn-vc__inner" inert>
 													<Block block={each.block} data={blockData} />
 												</div>
@@ -233,6 +248,16 @@
 						{/each}
 					</div>
 				{/each}
+				{#if editor?.dragging && editor.canAddBand}
+					<div
+						class="dn-vc__new-band"
+						class:is-active={editor.dropTarget?.kind === 'new-band'}
+						data-drop-new-band=""
+						aria-hidden="true"
+					>
+						Drop for a new band
+					</div>
+				{/if}
 			{/if}
 		</div>
 		{#if failed && !editor}

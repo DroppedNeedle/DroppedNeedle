@@ -4,7 +4,7 @@
 	at; and Move up, Move down, Duplicate and Delete.
 -->
 <script lang="ts">
-	import { ArrowDown, ArrowUp, Copy, Plus, Trash2 } from 'lucide-svelte';
+	import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Copy, Plus, Trash2 } from 'lucide-svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
@@ -22,7 +22,14 @@
 		sourceLetter,
 		type VisualBlock
 	} from '../visual/document';
-	import { KIND_FIELDS, figuresOf, kindOf, metersOf, sourceSummary } from '../visual/sources';
+	import {
+		KIND_FIELDS,
+		KIND_LABELS,
+		figuresOf,
+		kindOf,
+		metersOf,
+		sourceSummary
+	} from '../visual/sources';
 	import type { StudioChoices } from './choices.svelte';
 	import SourceSentence from './SourceSentence.svelte';
 	import { sourceKindFor, suits, type StudioDraft } from './studio.svelte';
@@ -31,11 +38,16 @@
 		draft: StudioDraft;
 		choices: StudioChoices;
 		house: boolean;
+		/** Inside an expanded Hierarchy Inspector row (suppresses the duplicate title). */
+		embedded?: boolean;
+		/** Called after Duplicate creates and selects a copy. */
+		onduplicated?: () => void;
 	}
 
-	let { draft, choices, house }: Props = $props();
+	let { draft, choices, house, embedded = false, onduplicated }: Props = $props();
 
 	const NOTE_MAX = 140;
+	let sourceExpanded = $state(false);
 	const block = $derived(draft.block);
 	const source = $derived(block ? sourceById(draft.definition, block.source) : null);
 	const sourceKind = $derived(source ? kindOf(source.read) : null);
@@ -46,10 +58,14 @@
 		if (!block) return [];
 		const listed = draft.definition.sources
 			.filter((each) => suits(block.kind, kindOf(each.read)))
-			.map((each) => ({
-				value: each.id,
-				label: `${sourceLetter(each.id)} · ${sourceSummary(each)}`
-			}));
+			.map((each) => {
+				const kind = kindOf(each.read);
+				const shortLabel = kind ? KIND_LABELS[kind] : sourceSummary(each);
+				return {
+					value: each.id,
+					label: `Source ${sourceLetter(each.id)} · ${shortLabel}`
+				};
+			});
 		return needsSource ? listed : [{ value: '', label: 'Nothing: its own words' }, ...listed];
 	});
 
@@ -83,11 +99,16 @@
 </script>
 
 {#if !block}
-	<p class="dn-studio-hint">Pick a block on the card to edit it.</p>
+	<div class="dn-studio-edit">
+		<p class="dn-studio-group">Inspector</p>
+		<p class="dn-studio-hint">Pick a block to edit it, or press Add block below.</p>
+	</div>
 {:else}
 	{@const id = block.id}
 	<div class="dn-studio-edit">
-		<p class="dn-studio-group">Selected · {BLOCK_LABELS[block.kind]}</p>
+		{#if !embedded}
+			<p class="dn-studio-group">Selected · {BLOCK_LABELS[block.kind]}</p>
+		{/if}
 
 		{#if reads}
 			<div class="dn-studio-edit__source">
@@ -103,7 +124,33 @@
 					/>
 				{/if}
 				{#if source}
-					<SourceSentence {draft} {source} {choices} {house} />
+					{#if embedded}
+						<div class="dn-studio-edit__source-fold">
+							<button
+								type="button"
+								class="dn-studio-edit__source-toggle"
+								aria-expanded={sourceExpanded}
+								onclick={() => (sourceExpanded = !sourceExpanded)}
+							>
+								<span class="dn-studio-edit__source-sum">{sourceSummary(source)}</span>
+								<span class="dn-studio-edit__source-act">
+									{sourceExpanded ? 'Done' : 'Edit source'}
+									{#if sourceExpanded}
+										<ChevronDown class="size-3.5" aria-hidden="true" />
+									{:else}
+										<ChevronRight class="size-3.5" aria-hidden="true" />
+									{/if}
+								</span>
+							</button>
+							{#if sourceExpanded}
+								<div class="dn-studio-edit__source-body">
+									<SourceSentence {draft} {source} {choices} {house} />
+								</div>
+							{/if}
+						</div>
+					{:else}
+						<SourceSentence {draft} {source} {choices} {house} />
+					{/if}
 				{:else if needsSource}
 					<p class="dn-studio-hint">This block reads a source. Add one to fill it in.</p>
 				{/if}
@@ -265,7 +312,15 @@
 			<Button variant="outline" size="xs" icon={ArrowDown} onclick={() => draft.move(id, 1)}>
 				Move down
 			</Button>
-			<Button variant="outline" size="xs" icon={Copy} onclick={() => draft.duplicate(id)}>
+			<Button
+				variant="outline"
+				size="xs"
+				icon={Copy}
+				onclick={() => {
+					draft.duplicate(id);
+					onduplicated?.();
+				}}
+			>
 				Duplicate
 			</Button>
 			<Button variant="danger-ghost" size="xs" icon={Trash2} onclick={() => draft.remove(id)}>
@@ -282,7 +337,57 @@
 	}
 	.dn-studio-edit__source {
 		display: grid;
-		gap: 0.625rem;
+		gap: 0.5rem;
+	}
+	.dn-studio-edit__source-fold {
+		border: 1px solid var(--dn-line);
+		border-radius: var(--radius-field, 0.5rem);
+		background: var(--color-base-200);
+	}
+	.dn-studio-edit__source-toggle {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+		width: 100%;
+		padding: 0.4375rem 0.625rem;
+		border: 0;
+		border-radius: calc(var(--radius-field, 0.5rem) - 1px);
+		background: transparent;
+		color: inherit;
+		font-size: 0.75rem;
+		text-align: left;
+		cursor: pointer;
+	}
+	.dn-studio-edit__source-toggle:focus-visible {
+		outline: 2px solid var(--dn-focus);
+		outline-offset: -2px;
+	}
+	.dn-studio-edit__source-sum {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		color: var(--dn-muted);
+	}
+	.dn-studio-edit__source-act {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.125rem;
+		flex-shrink: 0;
+		font-family: var(--font-mono);
+		font-size: 0.625rem;
+		font-weight: 700;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		color: var(--color-base-content);
+	}
+	.dn-studio-edit__source-body {
+		padding: 0.625rem;
+		border-top: 1px solid var(--dn-line);
+		border-radius: 0 0 calc(var(--radius-field, 0.5rem) - 1px)
+			calc(var(--radius-field, 0.5rem) - 1px);
+		background: var(--color-base-100);
 	}
 	.dn-studio-edit__pair {
 		display: grid;
