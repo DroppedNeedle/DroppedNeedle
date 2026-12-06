@@ -11,18 +11,20 @@
 }
 
 .dn-board {
+	--dn-board-row-gap: 1.5rem;
 	position: relative;
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
 	column-gap: 0.75rem;
-	row-gap: 1.5rem;
+	row-gap: var(--dn-board-row-gap);
 	align-items: start;
 }
 
 @media (min-width: 768px) {
 	.dn-board {
+		--dn-board-row-gap: 2rem;
 		column-gap: 1.5rem;
-		row-gap: 2rem;
+		row-gap: var(--dn-board-row-gap);
 	}
 }
 

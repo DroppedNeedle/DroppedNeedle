@@ -6145,6 +6145,44 @@
         ]
       }
     },
+    "/api/v3/custom-cards/runtime": {
+      "get": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Serve the sealed Code Card runtime shell HTML.",
+        "description": "Authenticated session users only (API keys are refused globally by scope\npolicy). Performs zero database reads and sends the full sealed CSP and\nsecurity headers on both `200 OK` and `304 Not Modified`.",
+        "operationId": "get_card_runtime",
+        "responses": {
+          "200": {
+            "description": "Sealed Code Card runtime shell HTML",
+            "content": {
+              "text/html": {}
+            }
+          },
+          "304": {
+            "description": "Not modified"
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/custom-cards/{card_id}": {
       "get": {
         "tags": [
