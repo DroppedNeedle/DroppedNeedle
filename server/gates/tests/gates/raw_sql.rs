@@ -49,6 +49,12 @@ const ALLOWED_LITERALS: &[AllowedLiteral] = &[
         why: "an HTTP method a plugin route may declare, not a statement",
     },
     AllowedLiteral {
+        path: "kernel/src/runtime_config/sections/custom_cards.rs",
+        starts_with: "DELETE",
+        whole: true,
+        why: "the HTTP method's name in a plugin card route key, not a statement",
+    },
+    AllowedLiteral {
         path: "kernel/src/data_dirs.rs",
         starts_with: "PRAGMA ",
         whole: false,

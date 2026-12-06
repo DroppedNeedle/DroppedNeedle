@@ -428,13 +428,15 @@ impl CardStore {
                             sql::UPDATE_USER_LAYOUT_STRIPPED.text(),
                             params![&row.user_id, row.page, &updated_json, Millis(now)],
                         )?;
-                        if !affected_pages.contains_key(&row.page) {
+                        if let std::collections::hash_map::Entry::Vacant(entry) =
+                            affected_pages.entry(row.page)
+                        {
                             let shared_rev = tx
                                 .prepare_cached(sql::GET_SHARED_LAYOUT_REVISION.text())?
                                 .query_row(params![row.page], |r| r.get::<_, i64>(0))
                                 .optional()?
                                 .unwrap_or(0);
-                            affected_pages.insert(row.page, shared_rev);
+                            entry.insert(shared_rev);
                         }
                     }
                 }

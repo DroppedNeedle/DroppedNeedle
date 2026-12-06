@@ -155,9 +155,9 @@ impl LayoutService {
 
     /// Whether the parent web app enforces CSP framing rules (`!= Off`).
     fn csp_enforced(&self) -> bool {
-        self.security.read().map_or(true, |section| {
-            section.content_security_policy != ContentSecurityPolicyMode::Off
-        })
+        self.security
+            .read()
+            .is_none_or(|section| section.content_security_policy != ContentSecurityPolicyMode::Off)
     }
 
     /// Compute viewer service availability matching `section_prefs.rs`:

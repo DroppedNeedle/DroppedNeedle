@@ -10,7 +10,7 @@ use crate::common::TestApp;
 const RUNTIME: &str = "/api/v3/custom-cards/runtime";
 const SECURITY: &str = "/api/v3/settings/security";
 
-fn header_str<'a>(headers: &'a HeaderMap, name: header::HeaderName) -> &'a str {
+fn header_str(headers: &HeaderMap, name: header::HeaderName) -> &str {
     headers
         .get(name)
         .and_then(|v| v.to_str().ok())
