@@ -1530,6 +1530,15 @@ mod tests {
         assert!(fuzzy.contains("release:"));
         assert!(fuzzy.contains("Sunflwer~"));
         assert!(fuzzy.contains("artist:"));
+        let joined = super::super::sources::build_forgiving_release_query(AlbumQuery {
+            title: "Single",
+            artist: "Artist A x Artist B",
+            track_count: 1,
+            various: false,
+            words: false,
+        })
+        .expect("forgiving query");
+        assert_eq!(joined.matches("artist:").count(), 2, "{joined}");
 
         let filtered = super::super::sources::build_filtered_group_query(
             "11111111-1111-1111-1111-111111111111",
