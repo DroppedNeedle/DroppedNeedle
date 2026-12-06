@@ -187,6 +187,12 @@ pub struct DownloadImport {
     pub extras: Vec<ExtraSource>,
     /// The user the removal of replaced tracks is recorded for.
     pub actor: Option<String>,
+    /// Require the import to rewrite tags on disk (refusing with
+    /// [`ImportError::ReadOnlyTags`] if tag writing is off, the format is not
+    /// writable, or the final destination policy is
+    /// [`EffectivePolicy::LocalMetadata`]) and clear absent edition-specific
+    /// tags from the prior pressing.
+    pub require_tag_write: bool,
 }
 
 /// An album placed with no release: the names its files' tags give (or
@@ -275,6 +281,10 @@ pub enum ImportError {
     /// The tag writer refused a downloaded file without risking data loss or
     /// corruption (corrupt/unparseable frames, verification mismatch, etc.).
     TagRefused(String),
+    /// Retagging was required, but tag writing is disabled, the audio format
+    /// is not writable, or the destination folder keeps its own tags
+    /// (`EffectivePolicy::LocalMetadata`).
+    ReadOnlyTags(String),
 }
 
 /// What a source's stream headers say, read through the opener its copy uses.
@@ -387,6 +397,12 @@ pub struct Imports {
 }
 
 impl Imports {
+    /// Whether `import_write_tags` is enabled in library settings, or `None`
+    /// when the library settings section cannot be read.
+    pub fn import_writes_tags(&self) -> Option<bool> {
+        self.settings.library.read().map(|s| s.import_write_tags)
+    }
+
     /// Import a verified download as one staged bundle, filed by its
     /// tags. Blocking: callers run it off the async runtime.
     pub fn import_download(&self, import: &DownloadImport) -> Result<ImportedAlbum, ImportError> {
@@ -517,9 +533,13 @@ impl Imports {
         // When automatic management is active and current for this root and
         // import origin, apply the root's pinned profile directly during
         // import so files are tagged, named, and placed in a single pass.
+        // Skip single-pass when `require_tag_write` is set: FillMissing /
+        // Preserve profiles would leave prior pressing tags on disk instead
+        // of writing the full pinned Picard tags + clearing stale edition tags.
         let (enriched_release, mut single_pass) = if local.is_none()
             && join.is_none()
             && import.extras.is_empty()
+            && !import.require_tag_write
             && !left_out.contains(&root.id)
         {
             self.try_plan_single_pass(
@@ -1813,7 +1833,7 @@ impl Imports {
             activation_is_current_for_root, migration_carry_applies_for_root,
         };
 
-        if root.policy != EffectivePolicy::Automatic {
+        if import.require_tag_write || root.policy != EffectivePolicy::Automatic {
             return Ok((None, None));
         }
         let Some(stored) = self.settings.management.read() else {
@@ -2875,12 +2895,24 @@ fn build_placements(
             })
         });
         // A local-only album, non-writable formats, or imports with
-        // `import_write_tags` disabled keep their tags as they came.
+        // `import_write_tags` disabled keep their tags as they came, unless
+        // retagging is required (in which case refuse before writing).
         if ctx.local.is_some() || !ctx.write_tags || !super::tags::save::writable(format) {
+            if ctx.import.require_tag_write {
+                return Err(ImportError::ReadOnlyTags(format!(
+                    "cannot rewrite tags for {} (write_tags={}, format={})",
+                    path.display(),
+                    ctx.write_tags,
+                    format.as_str()
+                )));
+            }
             tags.clear();
         }
-        let tags = TagUpdates::from_fields(tags)
+        let mut tags = TagUpdates::from_fields(tags)
             .map_err(|error| fault(format!("release tags: {error}")))?;
+        if ctx.import.require_tag_write {
+            clear_absent_edition_tags(&mut tags, ctx.release, &track);
+        }
         placements.push(Placement {
             index: ordinal,
             source: path.clone(),
@@ -3003,12 +3035,62 @@ fn finalize_root_and_policies(
             return Err(excluded_refusal(root, &placement.dest_rel));
         }
         if placement.policy == EffectivePolicy::LocalMetadata {
+            if ctx.import.require_tag_write {
+                return Err(ImportError::ReadOnlyTags(format!(
+                    "destination folder keeps its own tags ({})",
+                    placement.dest_rel
+                )));
+            }
             placement.tags = TagUpdates::new();
             placement.embedded_blobs.clear();
             placement.normalize_tags = false;
         }
     }
     Ok(staged_dir)
+}
+
+/// Clear edition-specific optional tags that are absent on `release` so
+/// retagging a sibling pressing (e.g., CD -> Digital) never leaves stale
+/// pressing tags (`BARCODE`, `CATALOGNUMBER`, `MEDIA=CD`, etc.) on disk.
+fn clear_absent_edition_tags(
+    updates: &mut TagUpdates,
+    release: &Release,
+    track: &super::matching::ReleaseTrack,
+) {
+    use super::publish::TagTarget;
+    use super::tags::TagField;
+
+    let has_str = |value: Option<&str>| value.is_some_and(|text| !text.trim().is_empty());
+    let has_list = |values: &[String]| values.iter().any(|text| !text.trim().is_empty());
+    let medium = release
+        .media
+        .iter()
+        .find(|medium| medium.position == track.disc);
+
+    let absent = [
+        (TagField::Barcode, !has_str(release.barcode.as_deref())),
+        (TagField::CatalogNumber, !has_list(&release.catalog_numbers)),
+        (TagField::Asin, !has_str(release.asin.as_deref())),
+        (TagField::Label, !has_list(&release.labels)),
+        (
+            TagField::ReleaseCountry,
+            !has_str(release.country.as_deref()),
+        ),
+        (
+            TagField::Media,
+            !medium.is_some_and(|medium| has_str(medium.format.as_deref())),
+        ),
+        (
+            TagField::DiscSubtitle,
+            !medium.is_some_and(|medium| has_str(medium.title.as_deref())),
+        ),
+        (TagField::Compilation, !release.is_various_artists()),
+    ];
+    for (field, is_absent) in absent {
+        if is_absent {
+            updates.insert_missing(TagTarget::Field(field), Vec::new());
+        }
+    }
 }
 
 /// The files of the tracks in `replaces` that `indexed` lists, each probed

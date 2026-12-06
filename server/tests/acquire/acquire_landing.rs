@@ -3700,6 +3700,7 @@ async fn the_orphan_sweep_keeps_folders_still_needed() {
                 extras: Vec::new(),
                 actor: Some("u-ada".to_owned()),
                 sidecars: Vec::new(),
+                require_tag_write: false,
             })
             .await
             .expect("import publishes");
@@ -5208,7 +5209,7 @@ async fn a_song_comes_from_any_edition_of_its_album() {
     let failed = rig.task("t-foreign").await;
     rig.acquire
         .worker
-        .retry_now(&failed)
+        .retry_now(&failed, false)
         .await
         .expect("a hand retry starts");
     let left: Vec<String> = rig.acquire.db.db().column(
@@ -5529,6 +5530,7 @@ fn import_alone(
             }],
             extras: Vec::new(),
             actor: None,
+            require_tag_write: false,
         })
         .expect("imported")
 }
@@ -6281,6 +6283,7 @@ async fn a_held_release_track_is_not_given_away() {
         extras: Vec::new(),
         actor: Some("u-ada".to_owned()),
         sidecars: Vec::new(),
+        require_tag_write: false,
     })
     .await
     .expect("import publishes");
@@ -8589,6 +8592,8 @@ impl IntakeCase {
                     Vec::new()
                 },
                 join,
+                require_tag_write: false,
+                read_only_tag_reason: None,
             },
             origin: if row.gate == Gate::PersonChoseAlbum {
                 intake::Origin::Upload { drop_item_id: 1 }
@@ -9437,14 +9442,22 @@ async fn land_album_as(
 
 // An edition no person chose is only a preference: files of another
 // edition of the album import on their own edition as an automatic
-// match, and files of the preferred one on it. A pin still takes only its
-// edition, files tagged as another album's release are refused, and an
-// edition the library holds for the album is a pin again.
+// match, and files of the preferred one on it. A pin accepts and retags
+// a content-equivalent sibling pressing to the pinned edition while
+// refusing an edition whose recordings differ, files tagged as another
+// album's release are refused, and a manual library edition pins again.
 #[tokio::test]
 async fn a_shown_edition_is_only_a_preference() {
     let lengths = fixture_lengths();
     let scenarios: Vec<Editions> = (50..=54).map(|s| editions(s, &lengths)).collect();
-    let releases: Vec<Release> = scenarios
+    // Non-equivalent sibling pressings (different recording IDs) for pin refusal checks.
+    let mut diff_pin = scenarios[1].new2.clone();
+    diff_pin.id = mb(51, 2, 4);
+    diff_pin.tracks[0].recording_id = mb(51, 3, 99);
+    let mut diff_held = scenarios[3].new2.clone();
+    diff_held.id = mb(53, 2, 4);
+    diff_held.tracks[0].recording_id = mb(53, 3, 99);
+    let mut releases: Vec<Release> = scenarios
         .iter()
         .flat_map(|e| {
             [
@@ -9455,6 +9468,8 @@ async fn a_shown_edition_is_only_a_preference() {
             ]
         })
         .collect();
+    releases.push(diff_pin.clone());
+    releases.push(diff_held.clone());
     let rig = join_rig(releases).await;
     let identity = |group: &str| -> (Option<String>, String) {
         rig.acquire.db.db().row(
@@ -9474,10 +9489,20 @@ async fn a_shown_edition_is_only_a_preference() {
         (Some(e.new2.id.clone()), "automatic".to_owned())
     );
 
+    // Pinned edition: non-equivalent sibling (differing recordings) is refused,
+    // while content-equivalent sibling is accepted and retagged to the pinned edition.
     let e = &scenarios[1];
     assert_eq!(
-        land_album(&rig, "t-pin", e, &e.new.id, false, &e.new2).await,
+        land_album(&rig, "t-pin-diff", e, &e.new.id, false, &diff_pin).await,
         refused_as("not_pinned_edition")
+    );
+    assert_eq!(
+        land_album(&rig, "t-pin", e, &e.new.id, false, &e.new2).await,
+        imported()
+    );
+    assert_eq!(
+        identity(&e.group),
+        (Some(e.new.id.clone()), "automatic".to_owned())
     );
 
     let e = &scenarios[2];
@@ -9486,13 +9511,14 @@ async fn a_shown_edition_is_only_a_preference() {
         refused_as("wrong_album")
     );
 
+    // Manual library edition pins again: non-equivalent sibling is refused.
     let e = &scenarios[3];
     rig.plant(&copy_rel(53, MYSTERONS), 0, &e.old);
     rig.scan().await;
     let album = rig.album_of(&rig.track_at(&copy_rel(53, MYSTERONS)));
     rig.set_edition(&album, &e.group, &e.old.id, "manual");
     assert_eq!(
-        land_album(&rig, "t-held", e, &e.new.id, true, &e.new2).await,
+        land_album(&rig, "t-held", e, &e.new.id, true, &diff_held).await,
         refused_as("not_pinned_edition")
     );
 
@@ -9825,6 +9851,7 @@ async fn usenet_cleanup_defers_while_publish_bundle_is_unsettled() {
             extras: Vec::new(),
             actor: Some("u-ada".to_owned()),
             sidecars: Vec::new(),
+            require_tag_write: false,
         })
         .await
         .expect("import publishes");
@@ -11355,4 +11382,1256 @@ async fn partial_audio_soulseek_batch_lands_completed_tracks_and_refills_missing
         vec![p2_r3],
         "Attempt 2 must request only missing Track 3"
     );
+}
+
+#[tokio::test]
+async fn pinned_digital_accepts_and_retags_picard_us_cd_with_matching_recordings() {
+    use droppedneedle_acquire::downloads::store::TaskDetails;
+    use droppedneedle_acquire::edition::EditionMode;
+    use droppedneedle_library::tags::save::read_document;
+
+    let lengths = fixture_lengths();
+    // Scenario 90 (fresh pinned download) & Scenario 91 (Manual upgrade).
+    let make_pair = |scenario: u16| -> (Release, Release) {
+        let mut digital = edition(scenario, 0, 1, &[&[0, 1]], &lengths);
+        digital.old_ids = vec![mb(scenario, 2, 99)];
+        digital.barcode = None;
+        digital.catalog_numbers = Vec::new();
+        digital.labels = Vec::new();
+        digital.country = None;
+        digital.media[0].format = Some("Digital Media".to_owned());
+
+        let mut us_cd = edition(scenario, 0, 2, &[&[0, 1]], &lengths);
+        us_cd.barcode = Some("0123456789012".to_owned());
+        us_cd.catalog_numbers = vec!["EPIC-001".to_owned()];
+        us_cd.labels = vec!["Epic".to_owned()];
+        us_cd.country = Some("US".to_owned());
+        us_cd.media[0].format = Some("CD".to_owned());
+        (digital, us_cd)
+    };
+    let (digital, us_cd) = make_pair(90);
+    let (digital_up, us_cd_up) = make_pair(91);
+
+    let rig = join_rig(vec![
+        digital.clone(),
+        us_cd.clone(),
+        digital_up.clone(),
+        us_cd_up.clone(),
+    ])
+    .await;
+
+    let tag = |field, value: &str| TagEdit::new(field, vec![value.to_owned()]);
+    let write_us_cd_files = |dir: &Path, release: &Release| -> Vec<PathBuf> {
+        std::fs::create_dir_all(dir).expect("download dir");
+        release
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(idx, track)| {
+                let path = dir.join(format!("0{} - {}.flac", idx + 1, track.title));
+                std::fs::copy(fixture(FIXTURES[idx]), &path).expect("copy fixture");
+                save_tags(
+                    &path,
+                    &[
+                        tag(TagField::Title, &track.title),
+                        tag(TagField::Artist, "Portishead"),
+                        tag(TagField::AlbumArtist, "Portishead"),
+                        tag(TagField::Album, &release.title),
+                        tag(TagField::TrackNumber, &track.position.to_string()),
+                        tag(TagField::DiscNumber, &track.disc.to_string()),
+                        tag(TagField::MusicBrainzReleaseId, &release.id),
+                        tag(
+                            TagField::MusicBrainzReleaseGroupId,
+                            &release.release_group_id,
+                        ),
+                        tag(TagField::MusicBrainzRecordingId, &track.recording_id),
+                        tag(TagField::MusicBrainzReleaseTrackId, &track.id),
+                        tag(TagField::Barcode, "0123456789012"),
+                        tag(TagField::CatalogNumber, "EPIC-001"),
+                        tag(TagField::Label, "Epic"),
+                        tag(TagField::ReleaseCountry, "US"),
+                        tag(TagField::Media, "CD"),
+                    ],
+                )
+                .expect("write cd tags");
+                path
+            })
+            .collect()
+    };
+
+    // Part A: Fresh pinned Digital download (pinned via uppercase redirected MBID)
+    // receiving Picard-tagged US CD with matching recordings -> accepted, retagged
+    // to Digital, stale CD tags cleared, album_identity sealed to Digital.
+    let files_a = write_us_cd_files(&rig.downloads.join("retag-a"), &us_cd);
+    let task_a = NewTask {
+        album_title: digital.title.clone(),
+        origin: "user".to_owned(),
+        ..new_task("t-retag-a", &digital.release_group_id)
+    };
+    let redirected_upper = digital.old_ids[0].to_ascii_uppercase();
+    let details_a = TaskDetails {
+        release_mbid: Some(redirected_upper.clone()),
+        ..Default::default()
+    };
+    let plan_a = TaskPlan {
+        release_mbid: Some(redirected_upper),
+        edition_mode: Some(EditionMode::Pinned),
+        ..TaskPlan::default()
+    };
+    rig.acquire
+        .journal
+        .run("test.seed_a", move |store| {
+            store.insert_task(&task_a, 1.0)?;
+            store.set_task_details("t-retag-a", &details_a, 1.0)?;
+            store.set_task_plan("t-retag-a", &plan_a, 1.0)
+        })
+        .await
+        .expect("seed a");
+    let row_a = rig.task("t-retag-a").await;
+    let report_a = rig
+        .acquire
+        .landing
+        .land(
+            &row_a,
+            None,
+            Landed {
+                mounts: vec![rig.downloads.clone().into()],
+                files: files_a.into_iter().map(Reported::path).collect(),
+            },
+            false,
+        )
+        .await;
+    assert_eq!(
+        report_a.result,
+        LandingResult::Imported { complete: true },
+        "equivalent US CD must import for pinned Digital edition: {report_a:?}"
+    );
+    let imported_a = files_under(&rig.music, "flac");
+    assert_eq!(imported_a.len(), 2, "both tracks imported");
+    for path in &imported_a {
+        let doc = read_document(track_file(path)).expect("read imported tags");
+        assert_eq!(
+            doc.values.get(&TagField::MusicBrainzReleaseId),
+            Some(&vec![digital.id.clone()]),
+            "release MBID must be rewritten to pinned Digital release"
+        );
+        assert_eq!(
+            doc.values.get(&TagField::Barcode),
+            None,
+            "stale CD BARCODE must be cleared when absent on Digital"
+        );
+        assert_eq!(
+            doc.values.get(&TagField::CatalogNumber),
+            None,
+            "stale CD CATALOGNUMBER must be cleared when absent on Digital"
+        );
+        assert_eq!(
+            doc.values.get(&TagField::Label),
+            None,
+            "stale CD LABEL must be cleared when absent on Digital"
+        );
+        assert_eq!(
+            doc.values.get(&TagField::ReleaseCountry),
+            None,
+            "stale CD RELEASECOUNTRY must be cleared when absent on Digital"
+        );
+        assert_eq!(
+            doc.values.get(&TagField::Media),
+            Some(&vec!["Digital Media".to_owned()]),
+            "MEDIA must be rewritten to Digital Media"
+        );
+    }
+    let sealed_a: (Option<String>, String) = rig.acquire.db.db().row(
+        "SELECT release_mbid, decision_source FROM local_album_external_identities \
+         WHERE release_group_mbid = ?1",
+        rusqlite::params![&digital.release_group_id],
+    );
+    assert_eq!(sealed_a.0.as_deref(), Some(digital.id.as_str()));
+
+    // Part B: Settled-release Upgrade of a Manual library copy (MP3 on Digital)
+    // receiving lossless FLAC US CD pressing -> replaces old MP3s cleanly and
+    // preserves Manual identity on Digital with zero orphaned tracks.
+    let folder_b = "Portishead/Dummy 91/";
+    rig.plant_from(
+        &format!("{folder_b}01 - Mysterons.mp3"),
+        "mp3_full_01.mp3",
+        0,
+        &digital_up,
+    );
+    rig.plant_from(
+        &format!("{folder_b}02 - Sour Times.mp3"),
+        "mp3_full_01.mp3",
+        1,
+        &digital_up,
+    );
+    rig.scan().await;
+    let album_b = rig.album_of(&rig.track_at(&format!("{folder_b}01 - Mysterons.mp3")));
+    rig.set_edition(
+        &album_b,
+        &digital_up.release_group_id,
+        &digital_up.id,
+        "manual",
+    );
+
+    let files_b = write_us_cd_files(&rig.downloads.join("retag-b"), &us_cd_up);
+    let task_b = NewTask {
+        album_title: digital_up.title.clone(),
+        origin: "upgrade".to_owned(),
+        ..new_task("t-retag-b", &digital_up.release_group_id)
+    };
+    let details_b = TaskDetails {
+        release_mbid: Some(digital_up.id.clone()),
+        ..Default::default()
+    };
+    let plan_b = TaskPlan {
+        release_mbid: Some(digital_up.id.clone()),
+        edition_mode: Some(EditionMode::Pinned),
+        ..TaskPlan::default()
+    };
+    rig.acquire
+        .journal
+        .run("test.seed_b", move |store| {
+            store.insert_task(&task_b, 2.0)?;
+            store.set_task_details("t-retag-b", &details_b, 2.0)?;
+            store.set_task_plan("t-retag-b", &plan_b, 2.0)
+        })
+        .await
+        .expect("seed b");
+    let row_b = rig.task("t-retag-b").await;
+    let report_b = rig
+        .acquire
+        .landing
+        .land(
+            &row_b,
+            None,
+            Landed {
+                mounts: vec![rig.downloads.clone().into()],
+                files: files_b.into_iter().map(Reported::path).collect(),
+            },
+            false,
+        )
+        .await;
+    assert_eq!(
+        report_b.result,
+        LandingResult::Imported { complete: true },
+        "lossless sibling pressing must upgrade pinned Manual copy cleanly: {report_b:?}"
+    );
+    let live_formats: Vec<String> = rig.acquire.db.db().column(
+        "SELECT file_format FROM local_tracks \
+         WHERE local_album_id = ?1 AND availability = 'indexed' ORDER BY track_number",
+        rusqlite::params![&album_b],
+    );
+    assert_eq!(
+        live_formats,
+        vec!["flac", "flac"],
+        "old MP3 tracks must be replaced by the two new FLAC tracks with zero orphans"
+    );
+    let identity_b: (Option<String>, String) = rig.acquire.db.db().row(
+        "SELECT release_mbid, decision_source FROM local_album_external_identities \
+         WHERE local_album_id = ?1",
+        rusqlite::params![&album_b],
+    );
+    assert_eq!(
+        identity_b,
+        (Some(digital_up.id.clone()), "manual".to_owned()),
+        "Manual identity on pinned Digital edition must remain intact after sibling upgrade"
+    );
+}
+
+#[tokio::test]
+async fn pinned_remaster_rejects_untagged_original_pressing_whose_mb_recordings_differ() {
+    use droppedneedle_acquire::downloads::store::TaskDetails;
+    use droppedneedle_acquire::edition::EditionMode;
+    use droppedneedle_acquire::landing::matching::{SiblingCheck, find};
+    use droppedneedle_acquire::landing::probe::probe_landed;
+    use droppedneedle_acquire::landing::specs::Target;
+
+    let lengths = fixture_lengths();
+    let mut remaster = edition(92, 0, 1, &[&[0, 1]], &lengths);
+    remaster.tracks[0].recording_id = mb(92, 3, 10);
+    remaster.tracks[1].recording_id = mb(92, 3, 11);
+
+    let mut original = edition(92, 0, 2, &[&[0, 1]], &lengths);
+    original.tracks[0].recording_id = mb(92, 3, 20);
+    original.tracks[1].recording_id = mb(92, 3, 21);
+
+    let rig = join_rig(vec![remaster.clone(), original.clone()]).await;
+    let dl_dir = rig.downloads.join("orig-pressing");
+    std::fs::create_dir_all(&dl_dir).expect("dl dir");
+    let tag = |field, value: &str| TagEdit::new(field, vec![value.to_owned()]);
+    let files: Vec<PathBuf> = original
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(idx, track)| {
+            let path = dl_dir.join(format!("0{} - {}.flac", idx + 1, track.title));
+            std::fs::copy(fixture(FIXTURES[idx]), &path).expect("copy fixture");
+            // Carry ONLY MUSICBRAINZ_ALBUMID of 1977 original — NO per-track recording/track IDs!
+            save_tags(
+                &path,
+                &[
+                    tag(TagField::Title, &track.title),
+                    tag(TagField::Artist, "Portishead"),
+                    tag(TagField::AlbumArtist, "Portishead"),
+                    tag(TagField::Album, &original.title),
+                    tag(TagField::TrackNumber, &track.position.to_string()),
+                    tag(TagField::DiscNumber, &track.disc.to_string()),
+                    tag(TagField::MusicBrainzReleaseId, &original.id),
+                    tag(
+                        TagField::MusicBrainzReleaseGroupId,
+                        &original.release_group_id,
+                    ),
+                    TagEdit::new(TagField::MusicBrainzRecordingId, Vec::new()),
+                    TagEdit::new(TagField::MusicBrainzReleaseTrackId, Vec::new()),
+                ],
+            )
+            .expect("tag original pressing");
+            path
+        })
+        .collect();
+
+    // Direct matching::find check: must classify as TracklistDiffers.
+    let landing = probe_landed(&files, &[]);
+    let target = Target {
+        artist_name: "Portishead".to_owned(),
+        album_title: remaster.title.clone(),
+        release_group_mbid: remaster.release_group_id.clone(),
+        release_mbid: Some(remaster.id.clone()),
+        edition_mode: EditionMode::Pinned,
+        writes_tags: true,
+        ..Target::default()
+    };
+    let summary = find(rig.acquire.landing.library().as_ref(), &target, &landing).await;
+    assert_eq!(
+        summary.sibling_check,
+        SiblingCheck::TracklistDiffers {
+            source_release_id: original.id.clone(),
+        },
+        "differing MB recordings on tagged release must be classified TracklistDiffers"
+    );
+
+    // End-to-end landing must reject as NotPinnedEdition with NO quarantine and import 0 files.
+    let task = NewTask {
+        album_title: remaster.title.clone(),
+        origin: "user".to_owned(),
+        ..new_task("t-remaster", &remaster.release_group_id)
+    };
+    let details = TaskDetails {
+        release_mbid: Some(remaster.id.clone()),
+        ..Default::default()
+    };
+    let plan = TaskPlan {
+        release_mbid: Some(remaster.id.clone()),
+        edition_mode: Some(EditionMode::Pinned),
+        ..TaskPlan::default()
+    };
+    rig.acquire
+        .journal
+        .run("test.seed_remaster", move |store| {
+            store.insert_task(&task, 1.0)?;
+            store.set_task_details("t-remaster", &details, 1.0)?;
+            store.set_task_plan("t-remaster", &plan, 1.0)
+        })
+        .await
+        .expect("seed remaster");
+    let row = rig.task("t-remaster").await;
+    let report = rig
+        .acquire
+        .landing
+        .land(
+            &row,
+            None,
+            Landed {
+                mounts: vec![rig.downloads.clone().into()],
+                files: files.into_iter().map(Reported::path).collect(),
+            },
+            false,
+        )
+        .await;
+    assert!(
+        matches!(
+            report.result,
+            LandingResult::Rejected(Rejection {
+                code: Reason::NotPinnedEdition,
+                disposition: Disposition::Permanent,
+                quarantine: None,
+                ..
+            })
+        ),
+        "remaster must reject differing original pressing without quarantine: {report:?}"
+    );
+    assert!(
+        files_under(&rig.music, "flac").is_empty(),
+        "original pressing must never be imported under pinned remaster"
+    );
+}
+
+#[tokio::test]
+async fn pinned_equivalent_sibling_defers_on_unreadable_settings_and_holds_on_readonly_or_local_metadata()
+ {
+    use droppedneedle_acquire::downloads::store::TaskDetails;
+    use droppedneedle_acquire::edition::EditionMode;
+    use droppedneedle_acquire::landing::LandingService;
+    use droppedneedle_kernel::runtime_config::secret_sections::TypedLibrary;
+
+    struct UnreadableTagSettings(Arc<dyn LandingLibrary>);
+
+    impl LandingLibrary for UnreadableTagSettings {
+        fn search<'a>(
+            &'a self,
+            title: &'a str,
+            artist: &'a str,
+            priority: RequestPriority,
+        ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>> {
+            self.0.search(title, artist, priority)
+        }
+        fn release<'a>(
+            &'a self,
+            mbid: &'a str,
+            priority: RequestPriority,
+        ) -> BoxFuture<'a, Result<Option<Release>, SourceError>> {
+            self.0.release(mbid, priority)
+        }
+        fn canonical_recording<'a>(
+            &'a self,
+            mbid: &'a str,
+            priority: RequestPriority,
+        ) -> BoxFuture<'a, Result<Option<String>, SourceError>> {
+            self.0.canonical_recording(mbid, priority)
+        }
+        fn chosen_edition<'a>(
+            &'a self,
+            group: &'a str,
+        ) -> BoxFuture<'a, Result<Option<String>, DbError>> {
+            self.0.chosen_edition(group)
+        }
+        fn owned<'a>(
+            &'a self,
+            group: &'a str,
+            album: Option<&'a str>,
+        ) -> BoxFuture<'a, OwnedTracks> {
+            self.0.owned(group, album)
+        }
+        fn held_tier<'a>(
+            &'a self,
+            group: &'a str,
+            album: Option<&'a str>,
+        ) -> BoxFuture<'a, Option<String>> {
+            self.0.held_tier(group, album)
+        }
+        fn owned_copies<'a>(
+            &'a self,
+            group: &'a str,
+            album: Option<&'a str>,
+            release: &'a str,
+            rt: &'a str,
+            rec: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<OwnedCopy>, DbError>> {
+            self.0.owned_copies(group, album, release, rt, rec)
+        }
+        fn version_row<'a>(
+            &'a self,
+            track_id: &'a str,
+            planned: &'a PlannedAlbum,
+            release: &'a Release,
+        ) -> BoxFuture<'a, Result<Option<VersionRow>, DbError>> {
+            self.0.version_row(track_id, planned, release)
+        }
+        fn fingerprints(
+            &self,
+            files: Vec<(String, PathBuf)>,
+            priority: RequestPriority,
+        ) -> BoxFuture<'_, HeardFiles> {
+            self.0.fingerprints(files, priority)
+        }
+        fn library_dirs(&self) -> Vec<PathBuf> {
+            self.0.library_dirs()
+        }
+        fn import_writes_tags(&self) -> Option<bool> {
+            None
+        }
+        fn import(
+            &self,
+            request: ImportRequest,
+        ) -> BoxFuture<'_, Result<ImportReceipt, ImportFailure>> {
+            self.0.import(request)
+        }
+        fn publish_settled<'a>(&'a self, task_id: &'a str) -> BoxFuture<'a, Result<bool, String>> {
+            self.0.publish_settled(task_id)
+        }
+        fn placed_sources<'a>(
+            &'a self,
+            staging: &'a str,
+        ) -> BoxFuture<'a, Result<Option<std::collections::HashSet<String>>, String>> {
+            self.0.placed_sources(staging)
+        }
+    }
+
+    let lengths = fixture_lengths();
+    let digital = edition(93, 0, 1, &[&[0, 1]], &lengths);
+    let us_cd = edition(93, 0, 2, &[&[0, 1]], &lengths);
+    let tag = |field, value: &str| TagEdit::new(field, vec![value.to_owned()]);
+    let write_files = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::create_dir_all(dir).expect("dir");
+        us_cd
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(idx, track)| {
+                let path = dir.join(format!("0{} - {}.flac", idx + 1, track.title));
+                std::fs::copy(fixture(FIXTURES[idx]), &path).expect("copy");
+                save_tags(
+                    &path,
+                    &[
+                        tag(TagField::Title, &track.title),
+                        tag(TagField::Artist, "Portishead"),
+                        tag(TagField::AlbumArtist, "Portishead"),
+                        tag(TagField::Album, &us_cd.title),
+                        tag(TagField::TrackNumber, &track.position.to_string()),
+                        tag(TagField::DiscNumber, &track.disc.to_string()),
+                        tag(TagField::MusicBrainzReleaseId, &us_cd.id),
+                        tag(TagField::MusicBrainzReleaseGroupId, &us_cd.release_group_id),
+                        tag(TagField::MusicBrainzRecordingId, &track.recording_id),
+                        tag(TagField::MusicBrainzReleaseTrackId, &track.id),
+                    ],
+                )
+                .expect("save tags");
+                path
+            })
+            .collect()
+    };
+
+    // Case (a): Unreadable library settings (`import_writes_tags() == None`) ->
+    // immediately defers with Reason::SettingsUnreadable, Disposition::Temporary, quarantine: None.
+    {
+        let rig = join_rig(vec![digital.clone(), us_cd.clone()]).await;
+        let files = write_files(&rig.downloads.join("case-a"));
+        let task = NewTask {
+            album_title: digital.title.clone(),
+            origin: "user".to_owned(),
+            ..new_task("t-unreadable", &digital.release_group_id)
+        };
+        let details = TaskDetails {
+            release_mbid: Some(digital.id.clone()),
+            ..Default::default()
+        };
+        let plan = TaskPlan {
+            release_mbid: Some(digital.id.clone()),
+            edition_mode: Some(EditionMode::Pinned),
+            ..TaskPlan::default()
+        };
+        rig.acquire
+            .journal
+            .run("test.seed_a", move |store| {
+                store.insert_task(&task, 1.0)?;
+                store.set_task_details("t-unreadable", &details, 1.0)?;
+                store.set_task_plan("t-unreadable", &plan, 1.0)
+            })
+            .await
+            .expect("seed a");
+        let landing_svc = LandingService::new(
+            rig.acquire.journal.clone(),
+            Arc::new(UnreadableTagSettings(rig.acquire.landing.library().clone())),
+            rig._grounds.0.settings.live(),
+            rig._grounds.0.config.root_app_dir.join("held-a"),
+            rig._grounds.0.settings.live(),
+            rig._grounds.0.settings.live(),
+        );
+        let row = rig.task("t-unreadable").await;
+        let report = landing_svc
+            .land(
+                &row,
+                None,
+                Landed {
+                    mounts: vec![rig.downloads.clone().into()],
+                    files: files.into_iter().map(Reported::path).collect(),
+                },
+                false,
+            )
+            .await;
+        assert!(
+            matches!(
+                report.result,
+                LandingResult::Rejected(Rejection {
+                    code: Reason::SettingsUnreadable,
+                    disposition: Disposition::Temporary,
+                    quarantine: None,
+                    ..
+                })
+            ),
+            "unreadable library settings must defer as SettingsUnreadable: {report:?}"
+        );
+    }
+
+    // Case (b): `import_write_tags == false` -> holds in acquire_held_files as
+    // `not_chosen_edition` and settles via settle_short with 0 failover and 0 quarantine!
+    {
+        let rig = join_rig(vec![digital.clone(), us_cd.clone()]).await;
+        crate::common::acquire::review_off(&rig._grounds.0);
+        let mut lib_cfg = (**rig
+            ._grounds
+            .0
+            .settings
+            .live::<TypedLibrary>()
+            .read()
+            .expect("library settings"))
+        .clone();
+        lib_cfg.import_write_tags = false;
+        rig._grounds
+            .0
+            .settings
+            .save_secret_blocking(lib_cfg)
+            .expect("save import_write_tags=false");
+        let files = write_files(&rig.downloads.join("case-b"));
+        rig.fixed.serve(&rig.downloads, &files);
+        let task = NewTask {
+            album_title: digital.title.clone(),
+            origin: "user".to_owned(),
+            ..new_task("t-readonly", &digital.release_group_id)
+        };
+        let details = TaskDetails {
+            release_mbid: Some(digital.id.clone()),
+            ..Default::default()
+        };
+        let plan = TaskPlan {
+            release_mbid: Some(digital.id.clone()),
+            edition_mode: Some(EditionMode::Pinned),
+            ..TaskPlan::default()
+        };
+        rig.acquire
+            .journal
+            .run("test.seed_b", move |store| {
+                store.insert_task(&task, 1.0)?;
+                store.set_task_details("t-readonly", &details, 1.0)?;
+                store.set_task_plan("t-readonly", &plan, 1.0)
+            })
+            .await
+            .expect("seed b");
+        rig.acquire.worker.run_once(1).await;
+        rig.acquire.worker.run_once(2).await;
+        rig.acquire.worker.wait_for_landings().await;
+
+        let held_reasons: Vec<String> = rig.acquire.db.db().column(
+            "SELECT reason FROM acquire_held_files WHERE source_task_id = 't-readonly'",
+            [],
+        );
+        assert_eq!(
+            held_reasons,
+            vec!["not_chosen_edition", "not_chosen_edition"],
+            "import_write_tags=false must persist holds as not_chosen_edition"
+        );
+        let attempts = rig
+            .acquire
+            .journal
+            .read_attempts("t-readonly")
+            .await
+            .expect("attempts");
+        assert_eq!(
+            attempts.len(),
+            1,
+            "must settle via settle_short with zero failover"
+        );
+        let quarantine_count: i64 = rig.scalar("SELECT COUNT(*) FROM download_quarantine");
+        assert_eq!(quarantine_count, 0, "must write zero quarantine rows");
+        assert!(files_under(&rig.music, "flac").is_empty());
+    }
+
+    // Case (c): `import_write_tags == true` on EffectivePolicy::LocalMetadata root ->
+    // import refuses with ImportError::ReadOnlyTags -> intake holds both files as
+    // `not_chosen_edition`, 0 disk imports, 0 failover, 0 quarantine!
+    {
+        let (db, dir, _auth) = bare_db().await;
+        let config = Arc::new(
+            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
+                .expect("config"),
+        );
+        let platform = TestPlatform::on(db.db(), &dir)
+            .settings(config)
+            .build()
+            .await;
+        crate::common::acquire::review_off(&platform);
+        let mut lib_cfg = (**platform
+            .settings
+            .live::<TypedLibrary>()
+            .read()
+            .expect("library settings"))
+        .clone();
+        lib_cfg.import_write_tags = true;
+        platform
+            .settings
+            .save_secret_blocking(lib_cfg)
+            .expect("save import_write_tags=true");
+        let (library, _) = library_at(&platform);
+        let music = dir.join("music-local");
+        std::fs::create_dir_all(&music).expect("music root");
+        library
+            .scans
+            .add_root(
+                Some("local-meta".to_owned()),
+                music.to_string_lossy().into_owned(),
+                EffectivePolicy::LocalMetadata,
+            )
+            .expect("local metadata root adds");
+        let (acquire, fixed) = acquire_serving(
+            &platform,
+            &library,
+            Arc::new(LibraryLanding::new(
+                &library,
+                every_priority(Arc::new(Releases(vec![digital.clone(), us_cd.clone()]))),
+            )),
+        );
+        let downloads = dir.join("downloads");
+        let files = write_files(&downloads.join("case-c"));
+        fixed.serve(&downloads, &files);
+        let task = NewTask {
+            album_title: digital.title.clone(),
+            origin: "user".to_owned(),
+            ..new_task("t-localmeta", &digital.release_group_id)
+        };
+        let details = TaskDetails {
+            release_mbid: Some(digital.id.clone()),
+            ..Default::default()
+        };
+        let plan = TaskPlan {
+            release_mbid: Some(digital.id.clone()),
+            edition_mode: Some(EditionMode::Pinned),
+            ..TaskPlan::default()
+        };
+        acquire
+            .journal
+            .run("test.seed_c", move |store| {
+                store.insert_task(&task, 1.0)?;
+                store.set_task_details("t-localmeta", &details, 1.0)?;
+                store.set_task_plan("t-localmeta", &plan, 1.0)
+            })
+            .await
+            .expect("seed c");
+        acquire.worker.run_once(1).await;
+        acquire.worker.run_once(2).await;
+        acquire.worker.wait_for_landings().await;
+
+        let held_reasons: Vec<String> = acquire.db.db().column(
+            "SELECT reason FROM acquire_held_files WHERE source_task_id = 't-localmeta'",
+            [],
+        );
+        assert_eq!(
+            held_reasons,
+            vec!["not_chosen_edition", "not_chosen_edition"],
+            "LocalMetadata destination must hold as not_chosen_edition on ReadOnlyTags"
+        );
+        let attempts = acquire
+            .journal
+            .read_attempts("t-localmeta")
+            .await
+            .expect("attempts");
+        assert_eq!(
+            attempts.len(),
+            1,
+            "LocalMetadata hold must settle without failover"
+        );
+        let quarantine_count: i64 = acquire
+            .db
+            .db()
+            .one("SELECT COUNT(*) FROM download_quarantine", []);
+        assert_eq!(
+            quarantine_count, 0,
+            "LocalMetadata hold must not quarantine"
+        );
+        assert!(
+            files_under(&music, "flac").is_empty(),
+            "zero mis-tagged files may land in LocalMetadata root"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pinned_tracklist_mismatch_holds_only_on_person_pinned_attempt_and_fails_over_without_quarantine()
+ {
+    use droppedneedle_acquire::downloads::store::TaskDetails;
+    use droppedneedle_acquire::edition::EditionMode;
+
+    let lengths = fixture_lengths();
+    // Pinned 2-track Deluxe vs landed 1-track Standard (track count differs).
+    let deluxe = edition(94, 0, 1, &[&[0, 1]], &lengths);
+    let standard = edition(94, 0, 2, &[&[0]], &lengths);
+    let rig = join_rig(vec![deluxe.clone(), standard.clone()]).await;
+    let tag = |field, value: &str| TagEdit::new(field, vec![value.to_owned()]);
+    let write_standard = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::create_dir_all(dir).expect("dir");
+        let track = &standard.tracks[0];
+        let path = dir.join(format!("01 - {}.flac", track.title));
+        std::fs::copy(fixture(FIXTURES[0]), &path).expect("copy");
+        save_tags(
+            &path,
+            &[
+                tag(TagField::Title, &track.title),
+                tag(TagField::Artist, "Portishead"),
+                tag(TagField::AlbumArtist, "Portishead"),
+                tag(TagField::Album, &standard.title),
+                tag(TagField::TrackNumber, "1"),
+                tag(TagField::DiscNumber, "1"),
+                tag(TagField::MusicBrainzReleaseId, &standard.id),
+                tag(
+                    TagField::MusicBrainzReleaseGroupId,
+                    &standard.release_group_id,
+                ),
+                tag(TagField::MusicBrainzRecordingId, &track.recording_id),
+                tag(TagField::MusicBrainzReleaseTrackId, &track.id),
+            ],
+        )
+        .expect("save standard tags");
+        vec![path]
+    };
+
+    let seed_task = |id: &str, picked: bool, pinned_handle: bool| {
+        let task = NewTask {
+            album_title: deluxe.title.clone(),
+            origin: "user".to_owned(),
+            ..new_task(id, &deluxe.release_group_id)
+        };
+        let details = TaskDetails {
+            release_mbid: Some(deluxe.id.clone()),
+            ..Default::default()
+        };
+        let plan = TaskPlan {
+            release_mbid: Some(deluxe.id.clone()),
+            edition_mode: Some(EditionMode::Pinned),
+            ..TaskPlan::default()
+        };
+        let handle = SourceHandle {
+            pinned: pinned_handle,
+            ..SourceHandle::new(SourceTag::Soulseek)
+        };
+        let handle_json = serde_json::to_string(&handle).expect("handle json");
+        let id = id.to_owned();
+        let journal = rig.acquire.journal.clone();
+        async move {
+            journal
+                .run("test.seed_mismatch", move |store| {
+                    store.insert_task(&task, 1.0)?;
+                    store.set_task_details(&id, &details, 1.0)?;
+                    store.set_task_plan(&id, &plan, 1.0)?;
+                    if picked {
+                        store.link_candidate(&id, "soulseek", Some("peer"), "j1", 0, true, 1.0)?;
+                    }
+                    store.insert_attempt(
+                        &format!("{id}-a0"),
+                        &id,
+                        "soulseek",
+                        0,
+                        "job",
+                        &handle_json,
+                        AttemptState::Acquiring,
+                        1.0,
+                    )
+                })
+                .await
+                .expect("seed mismatch");
+        }
+    };
+
+    // Case 1: Person-picked AND attempt_pinned -> holds as NotChosenEdition with local_only = true!
+    seed_task("t-picked-pinned", true, true).await;
+    let files1 = write_standard(&rig.downloads.join("m1"));
+    let row1 = rig.task("t-picked-pinned").await;
+    let rep1 = rig
+        .acquire
+        .landing
+        .land(
+            &row1,
+            Some("t-picked-pinned-a0"),
+            Landed {
+                mounts: vec![rig.downloads.clone().into()],
+                files: files1.into_iter().map(Reported::path).collect(),
+            },
+            false,
+        )
+        .await;
+    assert!(
+        matches!(
+            rep1.result,
+            LandingResult::Held {
+                code: Reason::NotChosenEdition,
+                ..
+            }
+        ),
+        "person-pinned tracklist mismatch must hold as NotChosenEdition: {rep1:?}"
+    );
+    assert!(
+        rep1.local_only,
+        "NotChosenEdition hold must set local_only=true"
+    );
+    let held1: Vec<String> = rig.acquire.db.db().column(
+        "SELECT reason FROM acquire_held_files WHERE source_task_id = 't-picked-pinned'",
+        [],
+    );
+    assert_eq!(held1, vec!["not_chosen_edition"]);
+
+    // Case 2: Automatic failover after a manual pick (`task.picked_by_person == true`,
+    // `handle.pinned == false`) -> must reject as NotPinnedEdition with quarantine: None.
+    seed_task("t-failover-after-pick", true, false).await;
+    let files2 = write_standard(&rig.downloads.join("m2"));
+    let row2 = rig.task("t-failover-after-pick").await;
+    let rep2 = rig
+        .acquire
+        .landing
+        .land(
+            &row2,
+            Some("t-failover-after-pick-a0"),
+            Landed {
+                mounts: vec![rig.downloads.clone().into()],
+                files: files2.into_iter().map(Reported::path).collect(),
+            },
+            false,
+        )
+        .await;
+    assert!(
+        matches!(
+            rep2.result,
+            LandingResult::Rejected(Rejection {
+                code: Reason::NotPinnedEdition,
+                disposition: Disposition::Permanent,
+                quarantine: None,
+                ..
+            })
+        ),
+        "failover attempt after manual pick must reject without quarantine: {rep2:?}"
+    );
+
+    // Case 3: Plain automatic download (`picked_by_person == false`) -> rejects without quarantine!
+    seed_task("t-auto-mismatch", false, false).await;
+    let files3 = write_standard(&rig.downloads.join("m3"));
+    let row3 = rig.task("t-auto-mismatch").await;
+    let rep3 = rig
+        .acquire
+        .landing
+        .land(
+            &row3,
+            Some("t-auto-mismatch-a0"),
+            Landed {
+                mounts: vec![rig.downloads.clone().into()],
+                files: files3.into_iter().map(Reported::path).collect(),
+            },
+            false,
+        )
+        .await;
+    assert!(
+        matches!(
+            rep3.result,
+            LandingResult::Rejected(Rejection {
+                code: Reason::NotPinnedEdition,
+                disposition: Disposition::Permanent,
+                quarantine: None,
+                ..
+            })
+        ),
+        "automatic tracklist mismatch must reject without quarantine: {rep3:?}"
+    );
+}
+
+#[tokio::test]
+async fn pinned_sibling_retags_under_fill_missing_management_profile() {
+    use droppedneedle_acquire::downloads::store::TaskDetails;
+    use droppedneedle_acquire::edition::EditionMode;
+    use droppedneedle_kernel::runtime_config::sections::{
+        LibraryManagement, LibraryManagementRootAssignment,
+    };
+    use droppedneedle_library::management::activation::{
+        ActivationConfirm, ActivationPreflightProof, ActivationPreflightRequest,
+    };
+    use droppedneedle_library::management::service::Management;
+    use droppedneedle_library::management::settings as lm;
+    use droppedneedle_library::matching::model::{
+        RELATIONS_VERSION, RecordingRelations, ReleaseRelations,
+    };
+    use droppedneedle_library::tags::save::read_document;
+
+    let lengths = fixture_lengths();
+    let with_relations = |mut rel: Release, now_ms: i64| -> Release {
+        let tracks = rel
+            .tracks
+            .iter()
+            .map(|track| {
+                (
+                    track.id.clone(),
+                    RecordingRelations {
+                        recording_id: track.recording_id.clone(),
+                        ..RecordingRelations::default()
+                    },
+                )
+            })
+            .collect();
+        rel.recording_relations = Some(ReleaseRelations {
+            fetched_at_ms: now_ms,
+            version: RELATIONS_VERSION,
+            tracks,
+        });
+        rel
+    };
+    let mut digital = edition(95, 0, 1, &[&[0, 1]], &lengths);
+    digital.barcode = None;
+    digital.catalog_numbers = Vec::new();
+    digital.labels = Vec::new();
+    digital.country = None;
+    digital.media[0].format = Some("Digital Media".to_owned());
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let digital = with_relations(digital, now_ms);
+
+    let mut us_cd = edition(95, 0, 2, &[&[0, 1]], &lengths);
+    us_cd.barcode = Some("0123456789012".to_owned());
+    us_cd.catalog_numbers = vec!["EPIC-095".to_owned()];
+    us_cd.labels = vec!["Epic".to_owned()];
+    us_cd.country = Some("US".to_owned());
+    us_cd.media[0].format = Some("CD".to_owned());
+
+    let rig = join_rig(vec![digital.clone(), us_cd.clone()]).await;
+
+    // Activate the default FillMissing management profile on the Automatic root
+    // (`names_folders_and_missing_tags_profile`) via the real preflight + confirm flow.
+    let mut seed_mgmt = lm::initial_settings();
+    for script in &mut seed_mgmt.naming_scripts {
+        if script.id == lm::PICARD_NAMING_SCRIPT_ID
+            || script.id == lm::PICARD_MULTI_DISC_NAMING_SCRIPT_ID
+        {
+            script.source = "Managed/{albumartist}/{album}/{track:02d} - {title}.{ext}".to_owned();
+            script.revision = "rev-fill-missing-single-pass".to_owned();
+        }
+    }
+    rig._grounds
+        .0
+        .settings
+        .save_blocking(seed_mgmt)
+        .expect("seed management settings");
+    let current = rig
+        .library
+        .management_settings
+        .get_settings()
+        .expect("get management settings");
+    let registry = rig.library.core.live_registry();
+    let root_id = registry.roots()[0].id.clone();
+    let policy_rev = rig.library.core.policy_revision().expect("policy revision");
+    let mut proposed = current.settings.clone();
+    proposed.root_assignments.retain(|a| a.root_id != root_id);
+    proposed
+        .root_assignments
+        .push(LibraryManagementRootAssignment {
+            root_id: root_id.clone(),
+            enabled: true,
+            profile_id: Some(lm::NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID.to_owned()),
+            automatic_scan_discovered: false,
+            automatic_acquisitions: true,
+            automatic_drop_imports: true,
+            ..LibraryManagementRootAssignment::default()
+        });
+    let management = Management::new(&rig.library);
+    let preflight = tokio::task::spawn_blocking({
+        let management = management.clone();
+        let proposed = proposed.clone();
+        let root_id = root_id.clone();
+        let expected_settings_revision = current.settings_revision.clone();
+        move || {
+            management.activation_preflight(
+                ActivationPreflightRequest {
+                    root_id,
+                    settings: proposed,
+                    expected_settings_revision,
+                    expected_policy_revision: policy_rev,
+                    sample_size: Some(5),
+                },
+                "admin",
+            )
+        }
+    })
+    .await
+    .expect("spawn_blocking preflight")
+    .expect("preflight succeeds");
+    management
+        .confirm_activation(
+            ActivationConfirm {
+                settings: proposed,
+                proofs: Vec::new(),
+                preflight_proofs: vec![ActivationPreflightProof {
+                    root_id: preflight.root_id,
+                    preflight_token: preflight.preflight_token,
+                    proposed_settings_revision: preflight.proposed_settings_revision,
+                    profile_revision: preflight.profile_revision,
+                    naming_revision: preflight.naming_revision,
+                    root_policy_revision: preflight.root_policy_revision,
+                    expires_at: Some(preflight.expires_at),
+                }],
+                expected_settings_revision: current.settings_revision,
+                confirmation: true,
+                organize_existing: false,
+            },
+            "admin",
+        )
+        .expect("confirm activation");
+    let _ = rig
+        ._grounds
+        .0
+        .settings
+        .live::<LibraryManagement>()
+        .read()
+        .expect("confirmed settings read");
+
+    // Control check: verify single-pass FillMissing management actually fires on
+    // this root when require_tag_write is false (files land under `Managed/`).
+    {
+        use droppedneedle_library::import::{DownloadImport, ImportOrigin, ImportSource};
+        let ctrl_rel = with_relations(edition(96, 0, 1, &[&[0]], &lengths), now_ms);
+        let ctrl_file = rig.downloads.join("ctrl-single-pass.flac");
+        std::fs::create_dir_all(&rig.downloads).expect("downloads dir");
+        std::fs::copy(fixture(FIXTURES[0]), &ctrl_file).expect("copy ctrl");
+        let imports = rig.library.imports.clone();
+        let ctrl_done = tokio::task::spawn_blocking(move || {
+            imports.import_download(&DownloadImport {
+                task_id: "t-ctrl-sp".to_owned(),
+                origin: ImportOrigin::Download,
+                staging: None,
+                release: ctrl_rel,
+                files: vec![ImportSource {
+                    path: ctrl_file,
+                    track: 0,
+                    replaces: Vec::new(),
+                    set_aside: false,
+                }],
+                extras: Vec::new(),
+                actor: None,
+                require_tag_write: false,
+            })
+        })
+        .await
+        .expect("spawn_blocking")
+        .expect("control import");
+        assert!(
+            ctrl_done.paths[0].starts_with(rig.music.join("Managed")),
+            "control import must run through single-pass management (got {:?})",
+            ctrl_done.paths[0]
+        );
+    }
+
+    // Prepare landed FLACs tagged as the US CD sibling pressing.
+    let dl_dir = rig.downloads.join("fill-missing-retag");
+    std::fs::create_dir_all(&dl_dir).expect("dl dir");
+    let tag = |field, value: &str| TagEdit::new(field, vec![value.to_owned()]);
+    let files: Vec<PathBuf> = us_cd
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(idx, track)| {
+            let path = dl_dir.join(format!("0{} - {}.flac", idx + 1, track.title));
+            std::fs::copy(fixture(FIXTURES[idx]), &path).expect("copy fixture");
+            save_tags(
+                &path,
+                &[
+                    tag(TagField::Title, &track.title),
+                    tag(TagField::Artist, "Portishead"),
+                    tag(TagField::AlbumArtist, "Portishead"),
+                    tag(TagField::Album, &us_cd.title),
+                    tag(TagField::TrackNumber, &track.position.to_string()),
+                    tag(TagField::DiscNumber, &track.disc.to_string()),
+                    tag(TagField::MusicBrainzReleaseId, &us_cd.id),
+                    tag(TagField::MusicBrainzReleaseGroupId, &us_cd.release_group_id),
+                    tag(TagField::MusicBrainzRecordingId, &track.recording_id),
+                    tag(TagField::MusicBrainzReleaseTrackId, &track.id),
+                    tag(TagField::Barcode, "0123456789012"),
+                    tag(TagField::CatalogNumber, "EPIC-095"),
+                    tag(TagField::Label, "Epic"),
+                    tag(TagField::ReleaseCountry, "US"),
+                    tag(TagField::Media, "CD"),
+                ],
+            )
+            .expect("write cd tags");
+            path
+        })
+        .collect();
+
+    let task = NewTask {
+        album_title: digital.title.clone(),
+        origin: "user".to_owned(),
+        ..new_task("t-fill-missing", &digital.release_group_id)
+    };
+    let details = TaskDetails {
+        release_mbid: Some(digital.id.clone()),
+        ..Default::default()
+    };
+    let plan = TaskPlan {
+        release_mbid: Some(digital.id.clone()),
+        edition_mode: Some(EditionMode::Pinned),
+        ..TaskPlan::default()
+    };
+    rig.acquire
+        .journal
+        .run("test.seed_fill_missing", move |store| {
+            store.insert_task(&task, 1.0)?;
+            store.set_task_details("t-fill-missing", &details, 1.0)?;
+            store.set_task_plan("t-fill-missing", &plan, 1.0)
+        })
+        .await
+        .expect("seed");
+    let row = rig.task("t-fill-missing").await;
+    let report = rig
+        .acquire
+        .landing
+        .land(
+            &row,
+            None,
+            Landed {
+                mounts: vec![rig.downloads.clone().into()],
+                files: files.into_iter().map(Reported::path).collect(),
+            },
+            false,
+        )
+        .await;
+    assert_eq!(
+        report.result,
+        LandingResult::Imported { complete: true },
+        "sibling pressing must import under active FillMissing profile: {report:?}"
+    );
+
+    let imported: Vec<PathBuf> = files_under(&rig.music, "flac")
+        .into_iter()
+        .filter(|path| path.to_string_lossy().contains("Dummy 95"))
+        .collect();
+    assert_eq!(imported.len(), 2, "both Dummy 95 tracks imported");
+    let expected_release_tracks: std::collections::HashSet<&str> = digital
+        .tracks
+        .iter()
+        .map(|track| track.id.as_str())
+        .collect();
+    for path in &imported {
+        let doc = read_document(track_file(path)).expect("read imported tags");
+        assert_eq!(
+            doc.values.get(&TagField::MusicBrainzReleaseId),
+            Some(&vec![digital.id.clone()]),
+            "MUSICBRAINZ_ALBUMID must be rewritten to pinned Digital release under FillMissing"
+        );
+        let rt = doc
+            .values
+            .get(&TagField::MusicBrainzReleaseTrackId)
+            .and_then(|vals| vals.first())
+            .map(String::as_str);
+        assert!(
+            rt.is_some_and(|id| expected_release_tracks.contains(id)),
+            "MUSICBRAINZ_RELEASETRACKID must be rewritten to pinned Digital release track, got {rt:?}"
+        );
+        assert_eq!(
+            doc.values.get(&TagField::Media),
+            Some(&vec!["Digital Media".to_owned()]),
+            "MEDIA must be rewritten from CD to Digital Media under FillMissing"
+        );
+        assert_eq!(
+            doc.values.get(&TagField::Barcode),
+            None,
+            "stale CD BARCODE must be cleared"
+        );
+        assert_eq!(
+            doc.values.get(&TagField::CatalogNumber),
+            None,
+            "stale CD CATALOGNUMBER must be cleared"
+        );
+    }
 }

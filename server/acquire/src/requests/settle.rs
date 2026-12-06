@@ -152,6 +152,14 @@ pub(crate) fn relink(conn: &Connection, from: &str, to: &str) -> rusqlite::Resul
     Ok(())
 }
 
+/// Clear any stored release pin on request rows linked to `task_id` after a
+/// retry drops its edition pin.
+pub(crate) fn clear_request_release(conn: &Connection, task_id: &str) -> rusqlite::Result<()> {
+    conn.prepare_cached(sql::CLEAR_REQUEST_RELEASE_FOR_TASK.text())?
+        .execute(params![task_id])?;
+    Ok(())
+}
+
 /// Tell plugins and the flow log once per request that reached the
 /// library. Called only after the settling transaction committed.
 pub fn announce_fulfilled(ticks: &dyn TickSink, fulfilled: Vec<Fulfilled>, now: i64) {

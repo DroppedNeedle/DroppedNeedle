@@ -2048,6 +2048,7 @@ async fn an_import_during_a_scan_is_not_judged_gone() {
                     files,
                     extras: Vec::new(),
                     actor: None,
+                    require_tag_write: false,
                 })
                 .expect("imported");
             *imported.lock().expect("lock") = Some(done);
@@ -2642,6 +2643,7 @@ async fn an_imported_track_takes_the_history_of_the_one_it_replaces() {
                 files,
                 extras: Vec::new(),
                 actor: None,
+                require_tag_write: false,
             })
             .expect("imported")
     };

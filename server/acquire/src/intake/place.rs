@@ -90,6 +90,23 @@ async fn run(
                     fingerprint: planned.fingerprint.take(),
                 });
             }
+            ImportFailure::ReadOnlyTags(detail) => {
+                let reason = batch
+                    .target
+                    .read_only_tag_reason
+                    .unwrap_or(Reason::NotChosenEdition);
+                let imported = std::mem::take(&mut planned.import);
+                for (file, track, _) in imported {
+                    planned.hold(file, Some(track), reason, detail.clone());
+                }
+                return Ok(Placement {
+                    outcomes: planned.outcomes,
+                    held: planned.held,
+                    paths: Vec::new(),
+                    tags_kept: 0,
+                    fingerprint: planned.fingerprint.take(),
+                });
+            }
             other => return Err(defer_import_failure(other)),
         }
     }
@@ -118,6 +135,7 @@ fn defer_import_failure(failure: ImportFailure) -> Deferred {
         }
         ImportFailure::AlreadyInLibrary(detail) => deferred(Reason::NoAlbumMatch, detail),
         ImportFailure::TagRefused(detail) => deferred(Reason::Corrupt, detail),
+        ImportFailure::ReadOnlyTags(detail) => deferred(Reason::NotChosenEdition, detail),
     }
 }
 
@@ -707,6 +725,7 @@ async fn import(
             .collect(),
         actor: batch.owner.clone(),
         sidecars: batch.sidecars.clone(),
+        require_tag_write: batch.target.require_tag_write,
     };
     let receipt = match match local {
         Some(local) => library.import_local(request, local.clone()).await,

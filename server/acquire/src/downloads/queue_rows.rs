@@ -23,7 +23,7 @@ use crate::db::{ms_from_secs_f64 as ms, secs_f64_from_ms};
 use crate::edition::EditionMode;
 use crate::held::store::{FileState, HeldRows};
 use crate::reason::Reason;
-use crate::requests::settle::relink;
+use crate::requests::settle::{clear_request_release, relink};
 
 /// Tasks asked about held files per statement while clearing, well under
 /// SQLite's limit on bound values.
@@ -295,12 +295,22 @@ impl DownloadStore<'_> {
         source: &TaskRow,
         successor: &NewTask,
         now: f64,
+        drop_edition_pin: bool,
     ) -> Result<bool, StoreError> {
         if self.get_task(&successor.id)?.is_some() {
             return Ok(false);
         }
-        let details = self.task_details(&source.id)?;
-        let plan = self.task_plan(&source.id)?.for_successor();
+        let mut details = self.task_details(&source.id)?;
+        let mut plan = self.task_plan(&source.id)?.for_successor();
+        if drop_edition_pin {
+            details.release_mbid = None;
+            plan.release_mbid = None;
+            plan.redirected_from = None;
+            plan.planned_album = None;
+            plan.album_wanted.clear();
+            plan.edition_mode = Some(EditionMode::AnyOfGroup);
+            plan.release_preferred = true;
+        }
         if source.download_type == "track" {
             let recording = source.recording_mbid.clone().unwrap_or_default();
             self.insert_track_task(successor, &recording, now)?;
@@ -310,6 +320,9 @@ impl DownloadStore<'_> {
         self.set_task_details(&successor.id, &details, now)?;
         self.set_task_plan(&successor.id, &plan, now)?;
         relink(self.conn, &source.id, &successor.id)?;
+        if drop_edition_pin {
+            clear_request_release(self.conn, &successor.id)?;
+        }
         Ok(true)
     }
 

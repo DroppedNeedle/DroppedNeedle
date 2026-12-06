@@ -40509,7 +40509,13 @@ export interface operations {
     };
     retry_task_handler: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description Drop any pinned edition on the retried task so any official edition
+                 *     of the release group is accepted.
+                 */
+                drop_edition_pin?: boolean;
+            };
             header?: never;
             path: {
                 /** @description Download task id */

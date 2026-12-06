@@ -212,6 +212,7 @@ impl LibraryLanding {
                 })
                 .collect(),
             actor: request.actor,
+            require_tag_write: request.require_tag_write,
         };
         let join = request.join;
         let beneath = request.read_beneath;
@@ -249,6 +250,7 @@ impl LibraryLanding {
                 Err(ImportFailure::AlreadyInLibrary(detail))
             }
             Err(ImportError::TagRefused(detail)) => Err(ImportFailure::TagRefused(detail)),
+            Err(ImportError::ReadOnlyTags(detail)) => Err(ImportFailure::ReadOnlyTags(detail)),
         }
     }
 }
@@ -531,6 +533,10 @@ impl LandingLibrary for LibraryLanding {
 
     fn library_off(&self) -> bool {
         self.library.core.switched_off()
+    }
+
+    fn import_writes_tags(&self) -> Option<bool> {
+        self.library.import_writes_tags()
     }
 
     fn scanning(&self) -> bool {

@@ -1264,6 +1264,8 @@ impl DropImports {
                 release: release.clone(),
                 join: None,
                 asked: Vec::new(),
+                require_tag_write: false,
+                read_only_tag_reason: None,
             },
             origin,
             gate: if manual {
@@ -1521,6 +1523,8 @@ impl DropImports {
                 release: droppedneedle_library::matching::Release::default(),
                 join: None,
                 asked: Vec::new(),
+                require_tag_write: false,
+                read_only_tag_reason: None,
             },
             origin,
             gate: intake::Gate::Automatic,

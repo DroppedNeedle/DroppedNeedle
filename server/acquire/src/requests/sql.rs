@@ -99,6 +99,10 @@ droppedneedle_kernel::sql! {
                OR (n.created_at = t.created_at AND n.rowid > t.rowid)) \
          WHERE t.id = ?1 AND t.status IN ('failed', 'partial') \
          ORDER BY n.retry_count DESC, n.created_at DESC, n.rowid DESC LIMIT 1";
+    /// Clear the pinned release on every request row now linked to retry task `?1`
+    /// when retrying with `drop_edition_pin=true`.
+    pub(crate) CLEAR_REQUEST_RELEASE_FOR_TASK = "UPDATE request_history SET release_mbid = NULL \
+         WHERE download_task_id = ?1";
     /// The request a task (`?1`) serves (`?2`), the link's other end.
     pub(crate) MARK_TASK_REQUEST = "UPDATE download_tasks SET request_history_mbid = ?2 \
          WHERE id = ?1";

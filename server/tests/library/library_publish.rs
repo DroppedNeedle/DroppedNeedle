@@ -11153,6 +11153,7 @@ async fn import_adopts_existing_artist_folder_casing_and_management_stays_clean(
         }],
         extras: Vec::new(),
         actor: Some("admin".to_owned()),
+        require_tag_write: false,
     };
     let receipt = tokio::task::spawn_blocking(move || imports.import_download(&import_req))
         .await
@@ -11325,6 +11326,7 @@ async fn import_multitrack_upgrade_adopts_existing_artist_casing() {
         ],
         extras: Vec::new(),
         actor: Some("admin".to_owned()),
+        require_tag_write: false,
     };
     let sidecars = vec![SidecarSource {
         path: sidecar_path,
@@ -11404,6 +11406,7 @@ async fn import_new_nested_artist_and_album_folders_succeed() {
         }],
         extras: Vec::new(),
         actor: Some("admin".to_owned()),
+        require_tag_write: false,
     };
     let receipt = tokio::task::spawn_blocking(move || imports.import_download(&import_req))
         .await
@@ -11463,6 +11466,7 @@ async fn import_with_ambiguous_twin_ancestors_is_held_occupied_before_staging() 
         }],
         extras: Vec::new(),
         actor: Some("admin".to_owned()),
+        require_tag_write: false,
     };
     let receipt = tokio::task::spawn_blocking(move || imports.import_download(&import_req))
         .await

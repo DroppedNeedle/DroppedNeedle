@@ -127,13 +127,28 @@ impl DownloadWorker {
     /// the successor's id, or, when another download already fetches the
     /// album, that download's: the task's retries stop and its requests
     /// follow that one, as a new ask for the album would.
-    pub async fn retry_now(&self, task: &TaskRow) -> Result<String, RetryError> {
+    pub async fn retry_now(
+        &self,
+        task: &TaskRow,
+        drop_edition_pin: bool,
+    ) -> Result<String, RetryError> {
         if !matches!(
             task.status,
             TaskStatus::Failed | TaskStatus::Partial | TaskStatus::Cancelled
         ) {
             return Err(RetryError::Conflict(
                 "Only failed, cancelled or partial downloads can be retried.",
+            ));
+        }
+        if drop_edition_pin
+            && (task.download_type == "track"
+                || matches!(
+                    task.origin,
+                    DispatchOrigin::Edition | DispatchOrigin::Upgrade
+                ))
+        {
+            return Err(RetryError::Conflict(
+                "Edition pin can only be dropped on album download requests.",
             ));
         }
         let Some(row) = successor_row(task) else {
@@ -143,6 +158,11 @@ impl DownloadWorker {
         };
         let source = task.clone();
         let now = self.now_unix_f64();
+        enum ManualRetry {
+            Ready(String),
+            AlreadyRetried,
+            PinNotDroppable,
+        }
         let outcome = self
             .journal
             .run_foreground("downloads.manual_retry", move |store| {
@@ -150,14 +170,20 @@ impl DownloadWorker {
                     // A second click on the same task: answer the retry it
                     // already started, unless that retry settled too.
                     return Ok(if existing.status.is_terminal() {
-                        None
+                        ManualRetry::AlreadyRetried
                     } else {
-                        Some(existing.id)
+                        ManualRetry::Ready(existing.id)
                     });
+                }
+                if drop_edition_pin {
+                    let plan = store.task_plan(&source.id)?;
+                    if plan.planned_album.is_some() || !plan.album_wanted.is_empty() {
+                        return Ok(ManualRetry::PinNotDroppable);
+                    }
                 }
                 if let Some(live) = store.live_twin(&source.id)? {
                     store.stop_retries(&source, &RetryStop::Downloading(live.clone()), now)?;
-                    return Ok(Some(live));
+                    return Ok(ManualRetry::Ready(live));
                 }
                 if !source.release_group_mbid.is_empty() {
                     if source.download_type == "album" {
@@ -166,17 +192,30 @@ impl DownloadWorker {
                         store.delete_edition_refusals_for_album(&source.release_group_mbid)?;
                     }
                 }
-                store.spawn_successor(&source, &row, now)?;
-                Ok(Some(row.id))
+                store.spawn_successor(&source, &row, now, drop_edition_pin)?;
+                Ok(ManualRetry::Ready(row.id))
             })
             .await
             .map_err(|error| RetryError::Journal(error.to_string()))?;
-        let Some(successor) = outcome else {
-            return Err(RetryError::Conflict(
-                "This download was already retried. Retry the newer attempt instead.",
-            ));
+        let successor = match outcome {
+            ManualRetry::Ready(id) => id,
+            ManualRetry::AlreadyRetried => {
+                return Err(RetryError::Conflict(
+                    "This download was already retried. Retry the newer attempt instead.",
+                ));
+            }
+            ManualRetry::PinNotDroppable => {
+                return Err(RetryError::Conflict(
+                    "Edition pin can only be dropped on album download requests.",
+                ));
+            }
         };
-        tracing::info!(task_id = %task.id, %successor, "download retried by hand");
+        tracing::info!(
+            task_id = %task.id,
+            %successor,
+            drop_edition_pin,
+            "download retried by hand"
+        );
         self.wake();
         Ok(successor)
     }

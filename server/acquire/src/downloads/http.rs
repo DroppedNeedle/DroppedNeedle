@@ -598,6 +598,16 @@ pub async fn next_source_handler(
     }))
 }
 
+/// Query parameters for retrying a settled download task.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct RetryTaskQuery {
+    /// Drop any pinned edition on the retried task so any official edition
+    /// of the release group is accepted.
+    #[serde(default)]
+    pub drop_edition_pin: Option<bool>,
+}
+
 /// Retry a failed, cancelled or partial download now. Answers the new
 /// task, or the download already fetching the album. An album retry clears
 /// the album's blocklist first.
@@ -606,15 +616,23 @@ pub async fn next_source_handler(
     post,
     tag = "downloads",
     path = "/api/v3/downloads/tasks/{task_id}/retry",
-    params(("task_id" = String, Path, description = "Download task id")),
+    params(
+        ("task_id" = String, Path, description = "Download task id"),
+        RetryTaskQuery,
+    ),
     responses((status = 200, body = RetryDownloadResponse))
 )]
 pub async fn retry_task_handler(
     State(state): State<DownloadsState>,
     User(principal): User,
     Path(task_id): Path<String>,
+    ValidQuery(query): ValidQuery<RetryTaskQuery>,
 ) -> Result<Json<RetryDownloadResponse>, ApiError> {
-    let task_id = state.queue.retry(&viewer(&principal), &task_id).await?;
+    let drop_pin = query.drop_edition_pin.unwrap_or(false);
+    let task_id = state
+        .queue
+        .retry(&viewer(&principal), &task_id, drop_pin)
+        .await?;
     Ok(Json(RetryDownloadResponse {
         success: true,
         task_id,

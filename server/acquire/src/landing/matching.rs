@@ -19,7 +19,7 @@ use super::specs::{Target, album_version};
 use crate::edition::EditionMode;
 use droppedneedle_library::identify::providers::GROUP_FETCH;
 use droppedneedle_library::identify::sources::ReleaseHit;
-use droppedneedle_library::matching::decide::{ACCEPT_TRACK, EDITION_COHORT};
+use droppedneedle_library::matching::decide::{ACCEPT_ALBUM, ACCEPT_TRACK, EDITION_COHORT};
 use droppedneedle_library::matching::score::{NAME_GATE, TrackPair};
 use droppedneedle_library::matching::strings::{
     artist_subset, fold, string_dist, strip_edition_words,
@@ -57,6 +57,24 @@ pub struct FoundRelease {
     pub scored: ReleaseMatch,
 }
 
+/// Outcome of checking whether landed files tagged with another pressing of
+/// the same release group are content-equivalent to the pinned edition.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SiblingCheck {
+    #[default]
+    None,
+    /// Files are tagged with another pressing of the same release group,
+    /// `tagged_release.tracks` has identical track count and canonical
+    /// `recording_id`s as `pinned.tracks`, and files will be retagged to `pinned`.
+    EquivalentRetag { source_release_id: String },
+    /// Same release group and identical tracklist/recordings, but global
+    /// `import_write_tags` is off or an audio format is not writable.
+    EquivalentReadOnlyTags { source_release_id: String },
+    /// Same release group, but tracklist or recordings genuinely differ
+    /// (e.g., Standard vs Deluxe, or 1977 Original vs 2011 Remaster).
+    TracklistDiffers { source_release_id: String },
+}
+
 /// The matching outcome the specs read.
 #[derive(Debug, Clone)]
 pub struct MatchSummary {
@@ -73,13 +91,16 @@ pub struct MatchSummary {
     /// For a song request: files of another edition of the album, by file
     /// index, with the release their tags name ([`set_aside_editions`]).
     pub set_aside: HashMap<usize, String>,
-    /// For a preferred edition: the release the files' tags name, when
-    /// MusicBrainz places it in another release group.
+    /// For a preferred or pinned edition: the release the files' tags name,
+    /// when MusicBrainz places it in another release group.
     pub other_album: Option<String>,
     /// For a preferred edition: the release group MusicBrainz currently places
     /// that preferred edition in (may differ from `target.release_group_mbid`
     /// when the requested group was merged).
     pub preferred_group: Option<String>,
+    /// For a pinned album edition: outcome of comparing a majority-tagged
+    /// sibling pressing against the pinned release tracklist.
+    pub sibling_check: SiblingCheck,
 }
 
 impl MatchSummary {
@@ -270,16 +291,210 @@ pub async fn find(
                     set_aside: HashMap::new(),
                     other_album: None,
                     preferred_group: None,
+                    sibling_check: SiblingCheck::None,
                 };
             }
         };
+    let pinned_release = (target.edition_mode == EditionMode::Pinned
+        && !target.is_track
+        && target.release_mbid.is_some())
+    .then(|| releases.first().cloned())
+    .flatten();
     let mut summary = choose(&local, releases, &aliases, target);
     summary.owned = owned;
     summary.album_copies = album_copies;
     summary.set_aside = set_aside;
     summary.other_album = other_album;
     summary.preferred_group = preferred_group;
+    if let Some(pinned) = pinned_release
+        && let Some(tagged) = local.tagged_release()
+        && !pinned.answers_to(&tagged)
+    {
+        check_pinned_sibling(
+            library,
+            target,
+            landing,
+            &local,
+            pinned,
+            &tagged,
+            &aliases,
+            &mut summary,
+        )
+        .await;
+    }
     summary
+}
+
+/// Compare a majority-tagged sibling pressing directly against `pinned` by
+/// track count and canonical MusicBrainz `recording_id` at every position.
+#[allow(clippy::too_many_arguments)]
+async fn check_pinned_sibling(
+    library: &dyn LandingLibrary,
+    target: &Target,
+    landing: &Landing,
+    local: &LocalAlbum,
+    pinned: Release,
+    tagged: &str,
+    aliases: &HashMap<String, String>,
+    summary: &mut MatchSummary,
+) {
+    let tagged_release = match library.release(tagged, PRIORITY).await {
+        Ok(Some(release)) => release,
+        Ok(None) => return,
+        Err(error) => {
+            summary.state = MatchState::Unavailable(error.0);
+            summary.found = None;
+            summary.sibling_check = SiblingCheck::None;
+            return;
+        }
+    };
+    let same_group = !tagged_release.release_group_id.is_empty()
+        && ((!pinned.release_group_id.is_empty()
+            && tagged_release
+                .release_group_id
+                .eq_ignore_ascii_case(&pinned.release_group_id))
+            || (!target.release_group_mbid.is_empty()
+                && tagged_release
+                    .release_group_id
+                    .eq_ignore_ascii_case(&target.release_group_mbid)));
+    if !same_group {
+        summary.other_album = Some(tagged.to_owned());
+        return;
+    }
+    let (equivalent, resolved) =
+        match releases_content_equivalent(library, &pinned, &tagged_release, aliases).await {
+            Ok(outcome) => outcome,
+            Err(detail) => {
+                summary.state = MatchState::Unavailable(detail);
+                summary.found = None;
+                summary.sibling_check = SiblingCheck::None;
+                return;
+            }
+        };
+    if !equivalent {
+        summary.sibling_check = SiblingCheck::TracklistDiffers {
+            source_release_id: tagged.to_owned(),
+        };
+        return;
+    }
+    let mut stripped = local.clone();
+    for track in &mut stripped.tracks {
+        track.release_mbid = None;
+        track.release_track_mbid = None;
+    }
+    let scored = match_release(&stripped, &pinned, &resolved);
+    let fits = scored.conflicts.is_empty()
+        && scored.missing.is_empty()
+        && scored.unmatched.is_empty()
+        && scored.library_distance() <= ACCEPT_ALBUM
+        && scored
+            .pairs
+            .iter()
+            .all(|pair| pair.distance <= ACCEPT_TRACK);
+    if !fits {
+        summary.sibling_check = SiblingCheck::TracklistDiffers {
+            source_release_id: tagged.to_owned(),
+        };
+        return;
+    }
+    let all_writable = target.writes_tags
+        && landing
+            .audio
+            .iter()
+            .all(|file| droppedneedle_library::tags::save::writable(file.format));
+    summary.state = MatchState::Matched;
+    summary.found = Some(FoundRelease {
+        release: pinned,
+        scored,
+    });
+    summary.other_album = None;
+    summary.sibling_check = if all_writable {
+        SiblingCheck::EquivalentRetag {
+            source_release_id: tagged.to_owned(),
+        }
+    } else {
+        SiblingCheck::EquivalentReadOnlyTags {
+            source_release_id: tagged.to_owned(),
+        }
+    };
+}
+
+/// Maximum number of `canonical_recording` lookups performed while checking
+/// whether two sibling pressings share identical canonical recordings.
+const MAX_SIBLING_MERGE_LOOKUPS: usize = 30;
+
+/// Whether `pinned` and `tagged` have the exact same non-empty track count
+/// and identical canonical MusicBrainz `recording_id` at every `(disc, position)`.
+async fn releases_content_equivalent(
+    library: &dyn LandingLibrary,
+    pinned: &Release,
+    tagged: &Release,
+    aliases: &HashMap<String, String>,
+) -> Result<(bool, HashMap<String, String>), String> {
+    let mut resolved = aliases.clone();
+    if pinned.tracks.is_empty() || pinned.tracks.len() != tagged.tracks.len() {
+        return Ok((false, resolved));
+    }
+    let mut pinned_tracks: Vec<&ReleaseTrack> = pinned.tracks.iter().collect();
+    let mut tagged_tracks: Vec<&ReleaseTrack> = tagged.tracks.iter().collect();
+    pinned_tracks.sort_by_key(|track| (track.disc, track.position));
+    tagged_tracks.sort_by_key(|track| (track.disc, track.position));
+
+    let mut looked_up: HashSet<String> = resolved.keys().cloned().collect();
+    let mut lookups = 0usize;
+    for (p_track, t_track) in pinned_tracks.iter().zip(tagged_tracks.iter()) {
+        let p_id = p_track.recording_id.trim().to_ascii_lowercase();
+        let t_id = t_track.recording_id.trim().to_ascii_lowercase();
+        if p_id.is_empty() || t_id.is_empty() {
+            return Ok((false, resolved));
+        }
+        let mut p_canon = resolved.get(&p_id).cloned().unwrap_or_else(|| p_id.clone());
+        let mut t_canon = resolved.get(&t_id).cloned().unwrap_or_else(|| t_id.clone());
+        if p_canon == t_canon {
+            continue;
+        }
+        if looked_up.insert(t_id.clone()) {
+            if lookups >= MAX_SIBLING_MERGE_LOOKUPS {
+                return Ok((false, resolved));
+            }
+            lookups += 1;
+            if let Some(canonical) = library
+                .canonical_recording(&t_id, PRIORITY)
+                .await
+                .map_err(|error| error.0)?
+            {
+                let canonical = canonical.trim().to_ascii_lowercase();
+                if !canonical.is_empty() && canonical != t_id {
+                    resolved.insert(t_id.clone(), canonical.clone());
+                    t_canon = canonical;
+                }
+            }
+        }
+        if p_canon == t_canon {
+            continue;
+        }
+        if looked_up.insert(p_id.clone()) {
+            if lookups >= MAX_SIBLING_MERGE_LOOKUPS {
+                return Ok((false, resolved));
+            }
+            lookups += 1;
+            if let Some(canonical) = library
+                .canonical_recording(&p_id, PRIORITY)
+                .await
+                .map_err(|error| error.0)?
+            {
+                let canonical = canonical.trim().to_ascii_lowercase();
+                if !canonical.is_empty() && canonical != p_id {
+                    resolved.insert(p_id.clone(), canonical.clone());
+                    p_canon = canonical;
+                }
+            }
+        }
+        if p_canon != t_canon {
+            return Ok((false, resolved));
+        }
+    }
+    Ok((true, resolved))
 }
 
 /// For a song request with a pinned edition: the files that are the song
@@ -778,6 +993,7 @@ pub fn choose(
             set_aside: HashMap::new(),
             other_album: None,
             preferred_group: None,
+            sibling_check: SiblingCheck::None,
         };
     }
     let scored: Vec<ReleaseMatch> = releases
@@ -806,6 +1022,7 @@ pub fn choose(
             set_aside: HashMap::new(),
             other_album: None,
             preferred_group: None,
+            sibling_check: SiblingCheck::None,
         };
     };
     let tagged = local.tagged_release();
@@ -849,6 +1066,7 @@ pub fn choose(
             set_aside: HashMap::new(),
             other_album: None,
             preferred_group: None,
+            sibling_check: SiblingCheck::None,
         };
     };
     let mut releases = releases;
@@ -865,6 +1083,7 @@ pub fn choose(
         set_aside: HashMap::new(),
         other_album: None,
         preferred_group: None,
+        sibling_check: SiblingCheck::None,
     }
 }
 

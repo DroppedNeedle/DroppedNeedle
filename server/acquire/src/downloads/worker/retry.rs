@@ -273,7 +273,7 @@ impl DownloadWorker {
                         return Ok(Retried::Stopped(stop));
                     }
                     // The request follows its download onto the retry.
-                    Ok(if store.spawn_successor(&source, &row, now)? {
+                    Ok(if store.spawn_successor(&source, &row, now, false)? {
                         Retried::Spawned
                     } else {
                         Retried::Nothing

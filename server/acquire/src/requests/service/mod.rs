@@ -265,11 +265,28 @@ impl RequestsService {
             .map_err(|error| lane_error("acquire.edition.chosen", error))
     }
 
-    /// [`Self::chosen_release`] for a row that stores no release of its
+    /// The edition a person explicitly chose (`EditionBasis::Manual`) for one
+    /// album in the library, if any. Automatic `BestFit` matches return `None`
+    /// so new requests are never silently pinned to an inferred pressing.
+    async fn chosen_manual_release(
+        &self,
+        release_group_mbid: &str,
+    ) -> Result<Option<String>, RequestsError> {
+        chosen_edition(self.library.db(), release_group_mbid)
+            .await
+            .map(|chosen| {
+                chosen
+                    .filter(|edition| edition.basis == crate::edition::EditionBasis::Manual)
+                    .map(|edition| edition.release_mbid)
+            })
+            .map_err(|error| lane_error("acquire.edition.chosen", error))
+    }
+
+    /// [`Self::chosen_manual_release`] for a row that stores no release of its
     /// own: a read failure leaves the release empty, and dispatch reads
     /// the edition again before anything is queued.
-    async fn chosen_release_or_none(&self, release_group_mbid: &str) -> Option<String> {
-        match self.chosen_release(release_group_mbid).await {
+    async fn chosen_manual_release_or_none(&self, release_group_mbid: &str) -> Option<String> {
+        match self.chosen_manual_release(release_group_mbid).await {
             Ok(chosen) => chosen,
             Err(error) => {
                 tracing::warn!(release_group_mbid, ?error, "chosen edition unreadable");
