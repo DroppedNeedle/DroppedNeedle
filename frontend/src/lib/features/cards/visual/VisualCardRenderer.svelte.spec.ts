@@ -1,5 +1,5 @@
 import { page } from 'vitest/browser';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { apiError, fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
@@ -210,28 +210,44 @@ describe('a Studio card on Home', () => {
 				cover_url
 			}))
 		});
-		await renderWithQuery(ShelfBlock, {
-			block: { id: 'k1', kind: 'shelf', source: 'a', options: { show: 'covers' } },
-			data: {
-				status: 'ready',
-				source: { id: 'a', read: 'listening.top_albums', params: {} },
-				answer,
-				item: answer.items[0] ?? null,
-				meter: null,
-				primary: false,
-				barcode: false,
-				live: true,
-				editing: false,
-				look: 'medium'
+		// Hold lazy loading so unmocked 404 responses cannot unmount <img> before asserting data-src.
+		vi.stubGlobal(
+			'IntersectionObserver',
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
 			}
-		});
+		);
+		let view: Awaited<ReturnType<typeof renderWithQuery>> | undefined;
+		try {
+			view = await renderWithQuery(ShelfBlock, {
+				block: { id: 'k1', kind: 'shelf', source: 'a', options: { show: 'covers' } },
+				data: {
+					status: 'ready',
+					source: { id: 'a', read: 'listening.top_albums', params: {} },
+					answer,
+					item: answer.items[0] ?? null,
+					meter: null,
+					primary: false,
+					barcode: false,
+					live: true,
+					editing: false,
+					look: 'medium'
+				}
+			});
 
-		await expect.element(page.getByText('Album 2')).toBeInTheDocument();
-		await expect
-			.poll(() => [...document.querySelectorAll('img')].map((img) => img.getAttribute('src') ?? ''))
-			.toEqual(covers.map((cover) => expect.stringContaining(cover)));
-		for (const img of document.querySelectorAll('img')) {
-			expect(img.getAttribute('src')).not.toMatch(/\/(small|medium)$/);
+			await expect.element(page.getByText('Album 2')).toBeInTheDocument();
+			const srcs = [...document.querySelectorAll('img')].map(
+				(img) => img.getAttribute('data-src') ?? img.getAttribute('src') ?? ''
+			);
+			expect(srcs).toEqual(covers.map((cover) => expect.stringContaining(cover)));
+			for (const src of srcs) {
+				expect(src).not.toMatch(/\/(small|medium)$/);
+			}
+		} finally {
+			view?.unmount();
+			vi.unstubAllGlobals();
 		}
 	});
 
