@@ -1,9 +1,11 @@
+import { formatBytes } from '$lib/utils/formatting';
 import { PROVIDER_NAMES } from '$lib/utils/serviceError';
 import type { Problem, ProblemSeverity } from '../queries/problems.svelte';
 
 /** What one row says and where it is fixed. */
 export interface ProblemView {
 	sentence: string;
+	detail: string | null;
 	/** In-app path of the page that fixes it, before the base path. */
 	fixHref: string | null;
 }
@@ -73,6 +75,36 @@ const ROLES: Record<string, string> = {
 
 const settingsTab = (tab: string) => `/settings?tab=${tab}`;
 
+const DISK_LOW_FIX: Record<string, string> = {
+	data: settingsTab('backups'),
+	library: settingsTab('library'),
+	import_folder: settingsTab('library'),
+	recycle_bin: '/library/management',
+	downloads: settingsTab('download-client')
+};
+
+function diskDetail(problem: Problem): string | null {
+	const disk = problem.disk;
+	if (!disk) return null;
+	const parts: string[] = [disk.path];
+	if (disk.free_bytes != null) {
+		const free = formatBytes(disk.free_bytes);
+		const space =
+			disk.total_bytes != null && disk.total_bytes > 0
+				? `${free} free of ${formatBytes(disk.total_bytes)}`
+				: `${free} free`;
+		const fs =
+			disk.filesystem && disk.filesystem !== 'other' && disk.filesystem !== 'unknown'
+				? ` (${disk.filesystem})`
+				: '';
+		parts.push(`${space}${fs}`);
+	}
+	if (problem.kind === 'disk_low' && problem.subject === 'temp') {
+		parts.push('Set TMPDIR to move it.');
+	}
+	return parts.join(' · ');
+}
+
 function client(subject: string | null | undefined): string {
 	return (subject && CLIENTS[subject]) ?? subject ?? 'A download client';
 }
@@ -89,41 +121,49 @@ export function describeProblem(problem: Problem): ProblemView {
 		case 'settings_unreadable':
 			return {
 				sentence: `Saved settings don't read (${subject ?? 'a section'}). Save them again.`,
+				detail: null,
 				fixHref: settingsTab((subject && SECTION_TABS[subject]) ?? 'advanced')
 			};
 		case 'loop_failing':
 			return {
 				sentence: `${loopLabel(subject ?? 'A background job')} keeps failing.`,
+				detail: null,
 				fixHref: settingsTab('diagnostics')
 			};
 		case 'download_client_down':
 			return {
 				sentence: `${client(subject)} isn't answering.`,
+				detail: null,
 				fixHref: settingsTab('download-client')
 			};
 		case 'download_folder_unusable':
 			return {
 				sentence: `${client(subject)}'s downloads folder can't be used.`,
+				detail: null,
 				fixHref: settingsTab('download-client')
 			};
 		case 'recycle_bin_unavailable':
 			return {
 				sentence: "The recycle bin can't be used. Removals wait.",
+				detail: null,
 				fixHref: '/library/management'
 			};
 		case 'import_folder_unusable':
 			return {
 				sentence: "The import folder can't be used.",
+				detail: null,
 				fixHref: settingsTab('library')
 			};
 		case 'publish_needs_attention':
 			return {
 				sentence: `${problem.count} file ${problem.count === 1 ? 'change needs' : 'changes need'} you.`,
+				detail: null,
 				fixHref: '/library/management'
 			};
 		case 'disk_nearly_full':
 			return {
 				sentence: 'The data disk is nearly full. Backups and uploads stop.',
+				detail: diskDetail(problem),
 				fixHref: settingsTab('backups')
 			};
 		case 'backup_failing':
@@ -132,6 +172,7 @@ export function describeProblem(problem: Problem): ProblemView {
 					subject === 'BACKUP_NO_ROOM'
 						? 'The nightly backup has no room.'
 						: 'The nightly backup found the database damaged.',
+				detail: null,
 				fixHref: settingsTab('backups')
 			};
 		case 'jobs_failed':
@@ -141,26 +182,31 @@ export function describeProblem(problem: Problem): ProblemView {
 						/\s+/g,
 						' '
 					),
+				detail: null,
 				fixHref: settingsTab('diagnostics')
 			};
 		case 'download_client_setup':
 			return {
 				sentence: `${client(subject)} is on but not set up.`,
+				detail: null,
 				fixHref: settingsTab('download-client')
 			};
 		case 'disk_low':
 			return {
 				sentence: `${(subject && ROLES[subject]) ?? 'A disk'} is running low.`,
-				fixHref: settingsTab('backups')
+				detail: diskDetail(problem),
+				fixHref: (subject && DISK_LOW_FIX[subject]) ?? null
 			};
 		case 'backup_old':
 			return {
 				sentence: 'No nightly backup for two days.',
+				detail: null,
 				fixHref: settingsTab('backups')
 			};
 		case 'database_in_memory':
 			return {
 				sentence: 'The database is in memory. Nothing survives a restart.',
+				detail: null,
 				fixHref: settingsTab('backups')
 			};
 		case 'could_not_check':
@@ -171,11 +217,13 @@ export function describeProblem(problem: Problem): ProblemView {
 						: subject === 'jobs'
 							? "Failed jobs couldn't be counted."
 							: `${(subject && ROLES[subject]) ?? 'A disk'} couldn't be checked.`,
+				detail: diskDetail(problem),
 				fixHref: settingsTab('diagnostics')
 			};
 		case 'provider_degraded':
 			return {
 				sentence: `${(subject && PROVIDER_NAMES[subject]) ?? subject ?? 'An outside service'} isn't answering.`,
+				detail: null,
 				fixHref: subject === 'musicbrainz' ? settingsTab('musicbrainz') : null
 			};
 	}

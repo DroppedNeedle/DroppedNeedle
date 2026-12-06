@@ -20,7 +20,7 @@ The list is worked out from what the server already knows. It never calls an out
 
 - **Jobs failed today.** Queued jobs that failed for good in the last 24 hours, by kind.
 - **A download client is on but not set up**, or Deemix is not signed in to Deezer.
-- **A disk is running low.**
+- **A disk is running low.** Free space on one of the folders the server writes (data, config, temp, imports, library, recycle bin, downloads or the import folder) has dropped below its threshold. The row shows the folder path, free and total space and the filesystem kind. The temp disk is `TMPDIR` (default `/tmp`), used for stream transcode spools and SQLite temporary files; in containers it often sits on a small `tmpfs` or the container layer, and can be moved by setting `TMPDIR`. See [Disk space](troubleshooting.md#disk-space) and [Environment variables](configuration.md#environment-variables).
 - **No nightly backup for two days** while nightly backups are on.
 - **Couldn't check.** A folder check (the recycle bin, the import folder, the publish journal, the backups folder) did not answer within two seconds, a disk could not be read, or failed jobs could not be counted, so the list may be missing rows. Rows from the last answer are marked "last known". A dead network share is the usual cause.
 - **The database is in memory.** The database sits on a memory-backed folder (`tmpfs` or `ramfs`, such as a Docker `tmpfs` mount or an Unraid pool name that does not exist), so nothing survives a restart. Move it to a real disk: see [Storage and permissions](configuration.md#storage-and-permissions).

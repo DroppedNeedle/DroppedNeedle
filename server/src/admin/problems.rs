@@ -32,7 +32,7 @@ use droppedneedle_acquire::import_folder::{ImportFolderState, ImportFolders};
 use droppedneedle_acquire::probes::ProbeCache;
 use droppedneedle_auth::Admin;
 use droppedneedle_kernel::db::{BackupService, Db};
-use droppedneedle_kernel::disk::{DiskLevel, DiskWatch, FolderRole};
+use droppedneedle_kernel::disk::{DiskLevel, DiskSample, DiskWatch, FolderRole};
 use droppedneedle_kernel::error::ApiError;
 use droppedneedle_kernel::extract::ValidQuery;
 use droppedneedle_kernel::jobs::{JobState, Supervisor, queue};
@@ -130,6 +130,20 @@ impl ProblemKind {
     }
 }
 
+/// Disk details for a disk problem (`disk_low`, `disk_nearly_full`, or a
+/// disk `could_not_check`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct ProblemDisk {
+    /// Folder path as the server sees it.
+    pub path: String,
+    /// Bytes free, when the last check read them.
+    pub free_bytes: Option<u64>,
+    /// Filesystem size in bytes, when read.
+    pub total_bytes: Option<u64>,
+    /// Filesystem kind (`tmpfs`, `overlay`, `ext4`, `nfs`, ...).
+    pub filesystem: &'static str,
+}
+
 /// One problem.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Problem {
@@ -152,6 +166,9 @@ pub struct Problem {
     /// Read from the folder checks' last answer, which is over a minute
     /// old: the newest check has not answered.
     pub stale: bool,
+    /// Disk details for disk problems (`disk_low`, `disk_nearly_full`, or a
+    /// disk `could_not_check`).
+    pub disk: Option<ProblemDisk>,
 }
 
 impl Problem {
@@ -164,6 +181,7 @@ impl Problem {
             since_at: None,
             accept_folder: None,
             stale: false,
+            disk: None,
         }
     }
 
@@ -174,6 +192,11 @@ impl Problem {
 
     fn since(mut self, since_at: Option<i64>) -> Self {
         self.since_at = since_at;
+        self
+    }
+
+    fn disk(mut self, disk: Option<ProblemDisk>) -> Self {
+        self.disk = disk;
         self
     }
 }
@@ -431,29 +454,12 @@ impl Problems {
     }
 
     /// The disk watch's latest reading: one row per filesystem that is low
-    /// or nearly full, named by its first folder's role.
+    /// or nearly full, named by the folder that crossed its threshold.
     fn disks(&self, problems: &mut Vec<Problem>) {
         let Some(sample) = self.disk.latest() else {
             return;
         };
-        for filesystem in &sample.filesystems {
-            let kind = match filesystem.level {
-                DiskLevel::Critical => ProblemKind::DiskNearlyFull,
-                DiskLevel::Low => ProblemKind::DiskLow,
-                DiskLevel::Unknown => ProblemKind::CouldNotCheck,
-                DiskLevel::Ok => continue,
-            };
-            let role = filesystem
-                .folders
-                .first()
-                .map(|folder| role_name(folder.role));
-            let folders = u64::try_from(filesystem.folders.len()).unwrap_or(u64::MAX);
-            problems.push(
-                Problem::new(kind, role)
-                    .count(folders)
-                    .since(Some(sample.checked_at_ms)),
-            );
-        }
+        push_disk_problems(&sample, problems);
     }
 
     fn slow_rows(&self, slow: &SlowFacts, now: i64, problems: &mut Vec<Problem>) {
@@ -608,6 +614,33 @@ struct ReadDone(Arc<AtomicBool>);
 impl Drop for ReadDone {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Append disk problems for one [`DiskSample`].
+fn push_disk_problems(sample: &DiskSample, problems: &mut Vec<Problem>) {
+    for filesystem in &sample.filesystems {
+        let kind = match filesystem.level {
+            DiskLevel::Critical => ProblemKind::DiskNearlyFull,
+            DiskLevel::Low => ProblemKind::DiskLow,
+            DiskLevel::Unknown => ProblemKind::CouldNotCheck,
+            DiskLevel::Ok => continue,
+        };
+        let alert = filesystem.alert_folder();
+        let role = alert.map(|folder| role_name(folder.role));
+        let disk = alert.map(|folder| ProblemDisk {
+            path: folder.path.to_string_lossy().into_owned(),
+            free_bytes: filesystem.free,
+            total_bytes: filesystem.total,
+            filesystem: filesystem.kind,
+        });
+        let folders = u64::try_from(filesystem.folders.len()).unwrap_or(u64::MAX);
+        problems.push(
+            Problem::new(kind, role)
+                .count(folders)
+                .since(Some(sample.checked_at_ms))
+                .disk(disk),
+        );
     }
 }
 
@@ -803,4 +836,133 @@ pub fn routes() -> Routes<Problems> {
         .admin(routes!(list_problems))
         .admin(routes!(list_recent_problems))
         .admin(routes!(super::support::support_bundle))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use droppedneedle_kernel::clock::Clock;
+    use droppedneedle_kernel::disk::{DiskWatch, FolderRole, Space, SpaceReader, Watched};
+
+    use super::{ProblemDisk, ProblemKind, push_disk_problems};
+
+    const MIB: u64 = 1024 * 1024;
+    const GIB: u64 = 1024 * MIB;
+
+    struct FixedClock(i64);
+
+    impl Clock for FixedClock {
+        fn now_ms(&self) -> i64 {
+            self.0
+        }
+    }
+
+    #[tokio::test]
+    async fn push_disk_problems_names_triggering_folder_and_populates_disk() {
+        let reader: SpaceReader = Arc::new(|path: &Path| {
+            Ok(if path == Path::new("/data") {
+                Space {
+                    device: 1,
+                    free: 50 * GIB,
+                    total: 100 * GIB,
+                    magic: 0xEF53,
+                }
+            } else {
+                // Temp and Imports share an overlay filesystem with 1.5 GiB free:
+                // only Imports crossed its 2 GiB threshold.
+                Space {
+                    device: 2,
+                    free: GIB + 512 * MIB,
+                    total: 20 * GIB,
+                    magic: 0x794C7630,
+                }
+            })
+        });
+        let watch = DiskWatch::new(
+            reader,
+            Arc::new(|| {
+                vec![
+                    Watched {
+                        role: FolderRole::Temp,
+                        path: PathBuf::from("/tmp"),
+                    },
+                    Watched {
+                        role: FolderRole::Imports,
+                        path: PathBuf::from("/app/imports"),
+                    },
+                ]
+            }),
+            PathBuf::from("/data/library.db"),
+            PathBuf::from("/data/undo"),
+            Arc::new(FixedClock(42_000)),
+        );
+        watch.check().await;
+        let sample = watch.latest().unwrap();
+
+        let mut problems = Vec::new();
+        push_disk_problems(&sample, &mut problems);
+
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].kind, ProblemKind::DiskLow);
+        assert_eq!(problems[0].subject.as_deref(), Some("imports"));
+        assert_eq!(problems[0].count, 2);
+        assert_eq!(problems[0].since_at, Some(42_000));
+        assert_eq!(
+            problems[0].disk,
+            Some(ProblemDisk {
+                path: "/app/imports".to_owned(),
+                free_bytes: Some(GIB + 512 * MIB),
+                total_bytes: Some(20 * GIB),
+                filesystem: "overlay",
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn push_disk_problems_populates_path_and_none_space_for_could_not_check() {
+        let reader: SpaceReader = Arc::new(|path: &Path| {
+            if path == Path::new("/data/music") {
+                return Err(io::Error::other("mount timed out"));
+            }
+            Ok(Space {
+                device: 1,
+                free: 50 * GIB,
+                total: 100 * GIB,
+                magic: 0xEF53,
+            })
+        });
+        let watch = DiskWatch::new(
+            reader,
+            Arc::new(|| {
+                vec![Watched {
+                    role: FolderRole::Library,
+                    path: PathBuf::from("/data/music"),
+                }]
+            }),
+            PathBuf::from("/data/library.db"),
+            PathBuf::from("/data/undo"),
+            Arc::new(FixedClock(42_000)),
+        );
+        watch.check().await;
+        let sample = watch.latest().unwrap();
+
+        let mut problems = Vec::new();
+        push_disk_problems(&sample, &mut problems);
+
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].kind, ProblemKind::CouldNotCheck);
+        assert_eq!(problems[0].subject.as_deref(), Some("library"));
+        assert_eq!(
+            problems[0].disk,
+            Some(ProblemDisk {
+                path: "/data/music".to_owned(),
+                free_bytes: None,
+                total_bytes: None,
+                filesystem: "unknown",
+            })
+        );
+    }
 }

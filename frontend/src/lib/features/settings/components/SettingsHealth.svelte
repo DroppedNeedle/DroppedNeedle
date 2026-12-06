@@ -44,7 +44,7 @@
 	}
 
 	function rowKey(problem: Problem): string {
-		return `${problem.kind}:${problem.subject ?? ''}`;
+		return `${problem.kind}:${problem.subject ?? ''}:${problem.disk?.path ?? ''}`;
 	}
 </script>
 
@@ -84,10 +84,17 @@
 								{@const since = howLong(problem.since_at, data.checked_at)}
 								<li class="flex flex-wrap items-center gap-3 py-3">
 									<StatusChip tone={TONES[problem.severity]}>{section.chip}</StatusChip>
-									<span class="min-w-0 flex-1">
-										{view.sentence}
-										{#if problem.stale}<span class="text-sm text-muted">(last known)</span>{/if}
-									</span>
+									<div class="min-w-0 flex-1 basis-56">
+										<div>
+											{view.sentence}
+											{#if problem.stale}<span class="text-sm text-muted">(last known)</span>{/if}
+										</div>
+										{#if view.detail}
+											<p class="mt-0.5 break-words font-mono text-xs text-muted tabular-nums">
+												{view.detail}
+											</p>
+										{/if}
+									</div>
 									{#if since}<span class="text-sm text-muted">{since}</span>{/if}
 									{#if problem.accept_folder}
 										<RecycleBinFolderAccept path={problem.accept_folder} />

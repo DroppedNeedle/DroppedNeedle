@@ -24979,6 +24979,11 @@ export interface components {
              * @description How many: failed jobs, journal rows, folders.
              */
             count: number;
+            /**
+             * @description Disk details for disk problems (`disk_low`, `disk_nearly_full`, or a
+             *     disk `could_not_check`).
+             */
+            disk?: null | components["schemas"]["ProblemDisk"];
             /** @description What is wrong. */
             kind: components["schemas"]["ProblemKind"];
             /** @description How much it needs the admin, fixed by the kind. */
@@ -25000,6 +25005,26 @@ export interface components {
              *     outside service key. Never text a person typed.
              */
             subject?: string | null;
+        };
+        /**
+         * @description Disk details for a disk problem (`disk_low`, `disk_nearly_full`, or a
+         *     disk `could_not_check`).
+         */
+        ProblemDisk: {
+            /** @description Filesystem kind (`tmpfs`, `overlay`, `ext4`, `nfs`, ...). */
+            filesystem: string;
+            /**
+             * Format: int64
+             * @description Bytes free, when the last check read them.
+             */
+            free_bytes?: number | null;
+            /** @description Folder path as the server sees it. */
+            path: string;
+            /**
+             * Format: int64
+             * @description Filesystem size in bytes, when read.
+             */
+            total_bytes?: number | null;
         };
         /**
          * @description What is wrong. Each kind has one severity.
