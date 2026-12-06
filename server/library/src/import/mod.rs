@@ -810,11 +810,25 @@ impl Imports {
                             )
                         }))
                         .collect();
+                let claimed_ancestors: Vec<(super::publish::CollisionKey, String)> =
+                    resolved
+                        .placements
+                        .iter()
+                        .flat_map(|placement| {
+                            super::wiring::ancestor_prefixes(&root.id, &placement.dest_rel)
+                        })
+                        .chain(sidecar_dests.iter().flat_map(|(_, _, dest)| {
+                            super::wiring::ancestor_prefixes(&root.id, dest)
+                        }))
+                        .chain(external_cover.iter().flat_map(|cover| {
+                            super::wiring::ancestor_prefixes(&root.id, &cover.dest_rel)
+                        }))
+                        .collect();
                 let _in_flight = self
                     .core
                     .in_flight
-                    .try_claim(claimed_tracks, [], claimed_dests)
-                    .map_err(|error| ImportError::Occupied(error.to_string()))?;
+                    .try_claim_with_ancestors(claimed_tracks, [], claimed_dests, claimed_ancestors)
+                    .map_err(|error| ImportError::LibraryChanged(error.to_string()))?;
                 let cell = self
                     .core
                     .read_open_publish(&registry)
@@ -1289,7 +1303,15 @@ impl Imports {
                 .collect();
             let occupied = sandbox
                 .resolve_no_symlink(&ctx.root.id, &placement.dest_rel)
-                .map(|dest| taken(&ctx.root.id, &dest, &leaving))
+                .map(|dest| {
+                    taken(
+                        &ctx.root.path,
+                        &ctx.root.id,
+                        &placement.dest_rel,
+                        &dest,
+                        &leaving,
+                    )
+                })
                 .unwrap_or(true);
             let reason = if !claimed.insert(key.clone()) {
                 Some(format!(
@@ -1626,6 +1648,8 @@ impl Imports {
             }
         };
         let mut dests = Vec::new();
+        let empty_freed = std::collections::HashSet::new();
+        let mut dir_cache = super::publish::paths::AncestorDirCache::default();
         for (ordinal, sidecar) in sidecars.iter().enumerate() {
             let folded = crate::publish::paths::fold_component(&sidecar.rel);
             if !super::management::planner::sidecar_match(&patterns, &folded) {
@@ -1661,10 +1685,16 @@ impl Imports {
                 continue;
             };
             let dest_rel = format!("{folder}/{}", rest.to_string_lossy());
+            let dest_rel = super::publish::paths::canonicalize_existing_ancestors(
+                &root.path,
+                &dest_rel,
+                &empty_freed,
+                &mut dir_cache,
+            );
             let excluded = root.policy_for(&root.path.join(&dest_rel)) == EffectivePolicy::Excluded;
             let occupied = sandbox
                 .resolve_no_symlink(&root.id, &dest_rel)
-                .map(|dest| taken(&root.id, &dest, &[]))
+                .map(|dest| taken(&root.path, &root.id, &dest_rel, &dest, &[]))
                 .unwrap_or(true);
             if excluded
                 || occupied
@@ -2139,7 +2169,7 @@ impl Imports {
         }
         let occupied = sandbox
             .resolve_no_symlink(&root.id, &dest_rel)
-            .map(|dest| taken(&root.id, &dest, &[]))
+            .map(|dest| taken(&root.path, &root.id, &dest_rel, &dest, &[]))
             .unwrap_or(true);
         if occupied || !claimed.insert(super::publish::collision_key(&root.id, &dest_rel)) {
             return (None, defer_on_existing_cover);
@@ -2953,6 +2983,16 @@ fn finalize_root_and_policies(
                 })?
         }
     };
+    let empty_freed = std::collections::HashSet::new();
+    let mut dir_cache = super::publish::paths::AncestorDirCache::default();
+    for placement in placements.iter_mut() {
+        placement.dest_rel = super::publish::paths::canonicalize_existing_ancestors(
+            &root.path,
+            &placement.dest_rel,
+            &empty_freed,
+            &mut dir_cache,
+        );
+    }
     // A folder that keeps its own tags takes the file as it came. The policy is
     // read here, at the final destination and under the lock, so the bytes and
     // the row's policy agree. The copy a join was judged by may have moved
@@ -3002,14 +3042,67 @@ fn old_copies(
 }
 
 /// Whether something other than the files in `leaving` sits at `dest`, or,
-/// when nothing has that exact name, beside it under a name that folds to
-/// the same one (case or Unicode), as the publisher's collision gate
-/// judges it. An old copy at the exact name leaves for the new file, so a
-/// twin beside it is not looked at. A path that cannot be read counts as
-/// taken.
-fn taken(root_id: &str, dest: &Path, leaving: &[&Path]) -> bool {
+/// when nothing has that exact name, beside it (or at an ancestor directory
+/// level) under a name that folds to the same one (case or Unicode), as the
+/// publisher's collision gate judges it. An old copy at the exact name leaves
+/// for the new file, so a twin beside it is not looked at. A path that cannot
+/// be read counts as taken.
+fn taken(root_dir: &Path, root_id: &str, dest_rel: &str, dest: &Path, leaving: &[&Path]) -> bool {
+    let is_leaving = |path: &Path| {
+        leaving
+            .iter()
+            .any(|l| *l == path || super::publish::paths::same_file(l, path))
+    };
     if std::fs::symlink_metadata(dest).is_ok() {
-        return !leaving.contains(&dest);
+        return !is_leaving(dest);
+    }
+    if let Some(parent_rel) = Path::new(dest_rel).parent() {
+        let leaving_set: std::collections::HashSet<PathBuf> =
+            leaving.iter().map(|path| path.to_path_buf()).collect();
+        let mut current = root_dir.to_path_buf();
+        for component in parent_rel.components() {
+            let std::path::Component::Normal(os_name) = component else {
+                continue;
+            };
+            let Some(wanted) = os_name.to_str() else {
+                return true;
+            };
+            let next = current.join(wanted);
+            match std::fs::symlink_metadata(&next) {
+                Ok(meta) if meta.file_type().is_dir() && !meta.file_type().is_symlink() => {
+                    current = next;
+                    continue;
+                }
+                Ok(_) => return true,
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => return true,
+                Err(_) => {}
+            }
+            let Ok(entries) = std::fs::read_dir(&current) else {
+                return true;
+            };
+            let wanted_folded = super::publish::paths::fold_component(wanted);
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    return true;
+                };
+                let name = entry.file_name();
+                let Some(other) = name.to_str() else {
+                    continue;
+                };
+                if other == wanted || super::publish::paths::fold_component(other) != wanted_folded
+                {
+                    continue;
+                }
+                let existing = current.join(other);
+                let is_dir = std::fs::symlink_metadata(&existing)
+                    .is_ok_and(|meta| meta.file_type().is_dir() && !meta.file_type().is_symlink());
+                if !is_dir || !super::publish::paths::dir_emptied_by_freed(&existing, &leaving_set)
+                {
+                    return true;
+                }
+            }
+            break;
+        }
     }
     let (Some(parent), Some(wanted)) = (dest.parent(), dest.file_name().and_then(|n| n.to_str()))
     else {
@@ -3028,7 +3121,7 @@ fn taken(root_id: &str, dest: &Path, leaving: &[&Path]) -> bool {
         };
         text != wanted
             && super::publish::collision_key(root_id, text) == wanted_key
-            && !leaving.contains(&parent.join(text).as_path())
+            && !is_leaving(&parent.join(text))
     })
 }
 

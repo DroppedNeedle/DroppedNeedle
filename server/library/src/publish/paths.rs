@@ -11,7 +11,7 @@
 //! bins with no symlink below the bin's own folder, and library audio
 //! never resolves into a bin.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -1479,4 +1479,355 @@ pub fn permission_bits(path: &Path) -> Result<u32, PublishError> {
     use std::os::unix::fs::PermissionsExt as _;
     let meta = std::fs::symlink_metadata(path).map_err(PublishError::from)?;
     Ok(meta.permissions().mode() & 0o777)
+}
+
+/// True when `dir` holds at least one file in `freed_paths` and every
+/// non-directory entry recursively inside `dir` is in `freed_paths` (with
+/// no symlinks), so moving this bundle's files empties `dir`.
+pub(crate) fn dir_emptied_by_freed(dir: &Path, freed_paths: &HashSet<PathBuf>) -> bool {
+    let mut stack = vec![dir.to_path_buf()];
+    let mut saw_freed = false;
+    while let Some(current) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&current) else {
+            return false;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return false;
+            };
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                return false;
+            };
+            if meta.file_type().is_symlink() {
+                return false;
+            }
+            if meta.file_type().is_dir() {
+                stack.push(path);
+            } else if freed_paths.contains(&path) {
+                saw_freed = true;
+            } else {
+                return false;
+            }
+        }
+    }
+    saw_freed
+}
+
+/// Cached `(entry_name, folded_name)` listing per directory for one
+/// planning batch, avoiding repeated `read_dir` calls across tracks of the
+/// same album (and avoiding eager `lstat` RPCs on every entry in large NFS
+/// library roots; `symlink_metadata` runs only on the matched candidate).
+#[derive(Debug, Default)]
+pub struct AncestorDirCache {
+    entries: HashMap<PathBuf, Vec<(String, String)>>,
+}
+
+impl AncestorDirCache {
+    fn entries_for(&mut self, dir: &Path) -> Option<&[(String, String)]> {
+        if !self.entries.contains_key(dir) {
+            let read = std::fs::read_dir(dir).ok()?;
+            let mut listed = Vec::new();
+            for entry in read {
+                let entry = entry.ok()?;
+                let name = entry.file_name();
+                let Some(text) = name.to_str() else {
+                    continue;
+                };
+                let folded = fold_component(text);
+                listed.push((text.to_owned(), folded));
+            }
+            self.entries.insert(dir.to_path_buf(), listed);
+        }
+        self.entries.get(dir).map(Vec::as_slice)
+    }
+}
+
+fn is_forbidden_ancestor(name: &str) -> bool {
+    let folded = fold_component(name);
+    folded == fold_component(RECYCLE_BIN_DIRECTORY_NAME)
+        || folded.starts_with(&fold_component(HIDDEN_PREFIX))
+}
+
+/// Rewrite existing ancestor directory components of `dest_rel` under
+/// `root_dir` to match unambiguous existing case/Unicode-folded directories
+/// on disk. Never rewrites the leaf filename. Fails closed (appends remaining
+/// components from that level downward unchanged) on symlinks, non-directory
+/// blockers, I/O errors, forbidden directories (`.recycle`, `.droppedneedle-*`),
+/// ambiguous twin folders (>1 folded match), or directories completely
+/// emptied by `freed_paths` (preserving deliberate case-only renames).
+pub fn canonicalize_existing_ancestors(
+    root_dir: &Path,
+    dest_rel: &str,
+    freed_paths: &HashSet<PathBuf>,
+    cache: &mut AncestorDirCache,
+) -> String {
+    let path = Path::new(dest_rel);
+    let (Some(parent_rel), Some(leaf)) = (
+        path.parent()
+            .filter(|parent| !parent.as_os_str().is_empty()),
+        path.file_name().and_then(|name| name.to_str()),
+    ) else {
+        return dest_rel.to_owned();
+    };
+    let mut components = Vec::new();
+    for part in parent_rel.components() {
+        let Component::Normal(os_name) = part else {
+            return dest_rel.to_owned();
+        };
+        let Some(name) = os_name.to_str() else {
+            return dest_rel.to_owned();
+        };
+        components.push(name);
+    }
+    if components.is_empty() {
+        return dest_rel.to_owned();
+    }
+
+    let finish = |mut rewritten: Vec<String>, rest: &[&str], leaf: &str| -> String {
+        rewritten.extend(rest.iter().map(|part| (*part).to_owned()));
+        rewritten.push(leaf.to_owned());
+        rewritten.join("/")
+    };
+
+    let mut current = root_dir.to_path_buf();
+    let mut rewritten: Vec<String> = Vec::with_capacity(components.len() + 1);
+    for (index, &wanted) in components.iter().enumerate() {
+        let exact = current.join(wanted);
+        match std::fs::symlink_metadata(&exact) {
+            Ok(meta) => {
+                if !meta.file_type().is_dir()
+                    || meta.file_type().is_symlink()
+                    || is_forbidden_ancestor(wanted)
+                {
+                    return finish(rewritten, &components[index..], leaf);
+                }
+                let Some(entries) = cache.entries_for(&current) else {
+                    return finish(rewritten, &components[index..], leaf);
+                };
+                if entries.iter().any(|(entry_name, _)| entry_name == wanted) {
+                    rewritten.push(wanted.to_owned());
+                    current = exact;
+                    continue;
+                }
+            }
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                return finish(rewritten, &components[index..], leaf);
+            }
+            Err(_) => {}
+        }
+
+        let Some(entries) = cache.entries_for(&current) else {
+            return finish(rewritten, &components[index..], leaf);
+        };
+        let wanted_folded = fold_component(wanted);
+        let mut matches = entries.iter().filter_map(|(other, folded)| {
+            (*folded == wanted_folded && other != wanted).then_some(other.as_str())
+        });
+        let Some(other) = matches.next() else {
+            return finish(rewritten, &components[index..], leaf);
+        };
+        if matches.next().is_some() {
+            return finish(rewritten, &components[index..], leaf);
+        }
+        let other = other.to_owned();
+        let existing = current.join(&other);
+        let is_plain_dir = std::fs::symlink_metadata(&existing)
+            .is_ok_and(|meta| meta.file_type().is_dir() && !meta.file_type().is_symlink());
+        if !is_plain_dir || is_forbidden_ancestor(&other) {
+            return finish(rewritten, &components[index..], leaf);
+        }
+        if !freed_paths.is_empty() && dir_emptied_by_freed(&existing, freed_paths) {
+            return finish(rewritten, &components[index..], leaf);
+        }
+        rewritten.push(other);
+        current = existing;
+    }
+
+    finish(rewritten, &[], leaf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch_dir(tag: &str) -> PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let dir = std::env::temp_dir().join(format!(
+            "dn-paths-{tag}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create scratch dir");
+        dir
+    }
+
+    #[test]
+    fn canonicalize_existing_ancestors_adopts_case_and_nfc_siblings() {
+        let root = scratch_dir("adopt-case-nfc");
+        std::fs::create_dir_all(root.join("beabadoobee/loveworm (2019)/disc 1")).unwrap();
+        std::fs::create_dir_all(root.join("Beyonc\u{00e9}")).unwrap();
+        std::fs::write(
+            root.join("beabadoobee/loveworm (2019)/disc 1/01 track.flac"),
+            b"audio",
+        )
+        .unwrap();
+
+        let empty = HashSet::new();
+        let mut cache = AncestorDirCache::default();
+
+        // Top-level artist adoption with new album folder.
+        assert_eq!(
+            canonicalize_existing_ancestors(
+                &root,
+                "Beabadoobee/Loveworm (2019)/01.flac",
+                &empty,
+                &mut cache,
+            ),
+            "beabadoobee/loveworm (2019)/01.flac"
+        );
+        // Multi-level nested adoption, never rewriting leaf filename casing.
+        assert_eq!(
+            canonicalize_existing_ancestors(
+                &root,
+                "Beabadoobee/LOVEWORM (2019)/DISC 1/01 TRACK.FLAC",
+                &empty,
+                &mut cache,
+            ),
+            "beabadoobee/loveworm (2019)/disc 1/01 TRACK.FLAC"
+        );
+        // Unicode NFD -> NFC existing directory adoption.
+        assert_eq!(
+            canonicalize_existing_ancestors(
+                &root,
+                "Beyonce\u{0301}/Lemonade/01.flac",
+                &empty,
+                &mut cache,
+            ),
+            "Beyonc\u{00e9}/Lemonade/01.flac"
+        );
+        // New album under adopted artist leaves album component as requested.
+        assert_eq!(
+            canonicalize_existing_ancestors(
+                &root,
+                "Beabadoobee/Beatopia (2022)/01.flac",
+                &empty,
+                &mut cache,
+            ),
+            "beabadoobee/Beatopia (2022)/01.flac"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn canonicalize_existing_ancestors_fails_closed_on_symlinks_files_forbidden_and_twins() {
+        let root = scratch_dir("fail-closed");
+        let outside = scratch_dir("fail-closed-outside");
+        let empty = HashSet::new();
+
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, root.join("linkedartist")).unwrap();
+        std::fs::create_dir_all(root.join("outer")).unwrap();
+        std::fs::write(root.join("outer/notadir"), b"file").unwrap();
+        std::fs::create_dir_all(root.join(RECYCLE_BIN_DIRECTORY_NAME)).unwrap();
+        std::fs::create_dir_all(root.join(format!("{HIDDEN_PREFIX}tmp"))).unwrap();
+        let lower = root.join("beabadoobee");
+        let upper = root.join("BEABADOOBEE");
+        std::fs::create_dir_all(&lower).unwrap();
+        std::fs::create_dir_all(&upper).unwrap();
+
+        let mut cache = AncestorDirCache::default();
+
+        // Symlinked folded sibling -> fail closed.
+        #[cfg(unix)]
+        assert_eq!(
+            canonicalize_existing_ancestors(
+                &root,
+                "LinkedArtist/Album/01.flac",
+                &empty,
+                &mut cache,
+            ),
+            "LinkedArtist/Album/01.flac"
+        );
+
+        // Regular file at folded sibling -> fail closed, preserving already-adopted outer level.
+        assert_eq!(
+            canonicalize_existing_ancestors(&root, "Outer/NotADir/01.flac", &empty, &mut cache),
+            "outer/NotADir/01.flac"
+        );
+
+        // Forbidden directories (`.recycle` and `.droppedneedle-*`) -> fail closed.
+        assert_eq!(
+            canonicalize_existing_ancestors(&root, ".RECYCLE/Album/01.flac", &empty, &mut cache),
+            ".RECYCLE/Album/01.flac"
+        );
+        assert_eq!(
+            canonicalize_existing_ancestors(
+                &root,
+                ".DROPPEDNEEDLE-TMP/Album/01.flac",
+                &empty,
+                &mut cache,
+            ),
+            ".DROPPEDNEEDLE-TMP/Album/01.flac"
+        );
+
+        // Ambiguous twin directories -> fail closed (case-sensitive filesystems).
+        if !same_file(&lower, &upper) {
+            assert_eq!(
+                canonicalize_existing_ancestors(
+                    &root,
+                    "Beabadoobee/Loveworm/01.flac",
+                    &empty,
+                    &mut cache,
+                ),
+                "Beabadoobee/Loveworm/01.flac"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn canonicalize_existing_ancestors_preserves_single_album_case_only_rename() {
+        let root = scratch_dir("case-only-rename");
+        let track = root.join("beabadoobee/Loveworm/01.flac");
+        std::fs::create_dir_all(track.parent().unwrap()).unwrap();
+        std::fs::write(&track, b"audio").unwrap();
+
+        let freed = HashSet::from([track.clone()]);
+        let mut cache = AncestorDirCache::default();
+        // When `freed_paths` completely empties `beabadoobee/`, do NOT adopt it
+        // so the publisher's two-hop case-only directory rename runs.
+        assert_eq!(
+            canonicalize_existing_ancestors(
+                &root,
+                "Beabadoobee/Loveworm/01.flac",
+                &freed,
+                &mut cache,
+            ),
+            "Beabadoobee/Loveworm/01.flac"
+        );
+
+        // Once another album stays under `beabadoobee/`, it is no longer emptied,
+        // so `Beabadoobee` adopts `beabadoobee`.
+        let other = root.join("beabadoobee/Fake It Flowers/01.flac");
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        std::fs::write(&other, b"other-audio").unwrap();
+        let mut cache2 = AncestorDirCache::default();
+        assert_eq!(
+            canonicalize_existing_ancestors(
+                &root,
+                "Beabadoobee/Loveworm/01.flac",
+                &freed,
+                &mut cache2,
+            ),
+            "beabadoobee/Loveworm/01.flac"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

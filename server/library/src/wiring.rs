@@ -178,28 +178,56 @@ impl Drop for ScanRootGuard {
     }
 }
 
+/// Folded `(collision_key, exact_prefix)` pairs for every non-empty ancestor
+/// directory prefix of `rel` under `root_id` (for example, `"a/b/c.flac"`
+/// yields `"a"` and `"a/b"`).
+pub(crate) fn ancestor_prefixes(root_id: &str, rel: &str) -> Vec<(CollisionKey, String)> {
+    let Some(parent) = std::path::Path::new(rel).parent() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut prefix = String::new();
+    for component in parent.components() {
+        let std::path::Component::Normal(os_name) = component else {
+            continue;
+        };
+        let Some(part) = os_name.to_str() else {
+            break;
+        };
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix.push_str(part);
+        out.push((collision_key(root_id, &prefix), prefix.clone()));
+    }
+    out
+}
+
 #[derive(Debug, Default)]
 struct InFlightState {
     track_ids: std::collections::HashSet<String>,
     source_paths: std::collections::HashSet<CollisionKey>,
     dest_paths: std::collections::HashSet<CollisionKey>,
+    ancestor_casings: HashMap<CollisionKey, HashMap<String, usize>>,
 }
 
 /// In-flight publish conflict registry. Prevents concurrent publishes from
-/// overlapping on any track id, source path, or destination path while
-/// allowing disjoint bundles to stage and place in parallel. Never held
+/// overlapping on any track id, source path, destination path, or conflicting
+/// folded ancestor directory casing while allowing disjoint bundles (and same-
+/// casing sibling publishes) to stage and place in parallel. Never held
 /// across filesystem I/O or database calls.
 #[derive(Debug, Clone, Default)]
 pub struct InFlightRegistry {
     inner: Arc<std::sync::Mutex<InFlightState>>,
 }
 
-/// RAII guard releasing claimed track ids and paths on drop.
+/// RAII guard releasing claimed track ids, paths, and ancestor casings on drop.
 pub struct InFlightGuard {
     registry: InFlightRegistry,
     track_ids: Vec<String>,
     source_paths: Vec<CollisionKey>,
     dest_paths: Vec<CollisionKey>,
+    ancestor_casings: Vec<(CollisionKey, String)>,
 }
 
 impl InFlightRegistry {
@@ -217,6 +245,20 @@ impl InFlightRegistry {
         source_paths: impl IntoIterator<Item = CollisionKey>,
         dest_paths: impl IntoIterator<Item = CollisionKey>,
     ) -> Result<InFlightGuard, crate::publish::PublishError> {
+        self.try_claim_with_ancestors(track_ids, source_paths, dest_paths, [])
+    }
+
+    /// Claim `track_ids`, `source_paths`, `dest_paths`, and directory-creating
+    /// `ancestor_paths` for one publish. Parallel publishes targeting the same
+    /// exact ancestor spelling are allowed; two publishes targeting different
+    /// spellings that fold to the same ancestor key conflict.
+    pub fn try_claim_with_ancestors(
+        &self,
+        track_ids: impl IntoIterator<Item = String>,
+        source_paths: impl IntoIterator<Item = CollisionKey>,
+        dest_paths: impl IntoIterator<Item = CollisionKey>,
+        ancestor_paths: impl IntoIterator<Item = (CollisionKey, String)>,
+    ) -> Result<InFlightGuard, crate::publish::PublishError> {
         let mut tracks: Vec<String> = track_ids.into_iter().collect();
         tracks.sort();
         tracks.dedup();
@@ -226,6 +268,20 @@ impl InFlightRegistry {
         let mut dests: Vec<CollisionKey> = dest_paths.into_iter().collect();
         dests.sort();
         dests.dedup();
+
+        let mut claim_ancestors: HashMap<CollisionKey, String> = HashMap::new();
+        for (key, spelling) in ancestor_paths {
+            if let Some(existing) = claim_ancestors.get(&key) {
+                if existing != &spelling {
+                    return Err(crate::publish::PublishError::Collision(
+                        "conflicting folder casings requested in the same publish".into(),
+                    ));
+                }
+            } else {
+                claim_ancestors.insert(key, spelling);
+            }
+        }
+        let ancestors: Vec<(CollisionKey, String)> = claim_ancestors.into_iter().collect();
 
         let mut state = self
             .inner
@@ -237,7 +293,13 @@ impl InFlightRegistry {
                 .any(|key| state.source_paths.contains(key) || state.dest_paths.contains(key))
             || dests
                 .iter()
-                .any(|key| state.source_paths.contains(key) || state.dest_paths.contains(key));
+                .any(|key| state.source_paths.contains(key) || state.dest_paths.contains(key))
+            || ancestors.iter().any(|(key, spelling)| {
+                state
+                    .ancestor_casings
+                    .get(key)
+                    .is_some_and(|active| active.keys().any(|existing| existing != spelling))
+            });
         if conflict {
             return Err(crate::publish::PublishError::Collision(
                 "another managed write is already in progress for one of these files".into(),
@@ -252,16 +314,25 @@ impl InFlightRegistry {
         for key in &dests {
             state.dest_paths.insert(key.clone());
         }
+        for (key, spelling) in &ancestors {
+            *state
+                .ancestor_casings
+                .entry(key.clone())
+                .or_default()
+                .entry(spelling.clone())
+                .or_insert(0) += 1;
+        }
         Ok(InFlightGuard {
             registry: self.clone(),
             track_ids: tracks,
             source_paths: sources,
             dest_paths: dests,
+            ancestor_casings: ancestors,
         })
     }
 
-    /// Claim every track id, source path, and destination path touched by
-    /// `items`.
+    /// Claim every track id, source path, destination path, and created
+    /// ancestor directory touched by `items`.
     pub fn try_claim_items(
         &self,
         items: &[PlanItem],
@@ -269,6 +340,7 @@ impl InFlightRegistry {
         let mut tracks = Vec::new();
         let mut sources = Vec::new();
         let mut dests = Vec::new();
+        let mut ancestors = Vec::new();
         for item in items {
             tracks.push(item.track_id.clone());
             if let Some(replaced) = &item.replaces
@@ -278,22 +350,25 @@ impl InFlightRegistry {
             }
             sources.push(collision_key(&item.source_root, &item.source_rel));
             dests.push(collision_key(&item.dest_root, &item.dest_rel));
+            ancestors.extend(ancestor_prefixes(&item.dest_root, &item.dest_rel));
             for sidecar in &item.sidecars {
                 sources.push(collision_key(&sidecar.source_root, &sidecar.source_rel));
                 dests.push(collision_key(&sidecar.dest_root, &sidecar.dest_rel));
+                ancestors.extend(ancestor_prefixes(&sidecar.dest_root, &sidecar.dest_rel));
             }
             for output in &item.outputs {
                 dests.push(collision_key(&output.dest_root, &output.dest_rel));
+                ancestors.extend(ancestor_prefixes(&output.dest_root, &output.dest_rel));
             }
             for removal in &item.removals {
                 dests.push(collision_key(&removal.dest_root, &removal.dest_rel));
             }
         }
-        self.try_claim(tracks, sources, dests)
+        self.try_claim_with_ancestors(tracks, sources, dests, ancestors)
     }
 
-    /// Claim every track id, source path, and destination path touched by
-    /// `bundle`.
+    /// Claim every track id, source path, destination path, and created
+    /// ancestor directory touched by `bundle`.
     pub fn try_claim_bundle(
         &self,
         bundle: &PlanBundle,
@@ -301,6 +376,7 @@ impl InFlightRegistry {
         let mut tracks = Vec::new();
         let mut sources = Vec::new();
         let mut dests = Vec::new();
+        let mut ancestors = Vec::new();
         for item in &bundle.items {
             tracks.push(item.track_id.clone());
             if let Some(replaced) = &item.replaces
@@ -310,12 +386,15 @@ impl InFlightRegistry {
             }
             sources.push(collision_key(&item.source_root, &item.source_rel));
             dests.push(collision_key(&item.dest_root, &item.dest_rel));
+            ancestors.extend(ancestor_prefixes(&item.dest_root, &item.dest_rel));
             for sidecar in &item.sidecars {
                 sources.push(collision_key(&sidecar.source_root, &sidecar.source_rel));
                 dests.push(collision_key(&sidecar.dest_root, &sidecar.dest_rel));
+                ancestors.extend(ancestor_prefixes(&sidecar.dest_root, &sidecar.dest_rel));
             }
             for output in &item.outputs {
                 dests.push(collision_key(&output.dest_root, &output.dest_rel));
+                ancestors.extend(ancestor_prefixes(&output.dest_root, &output.dest_rel));
             }
             for removal in &item.removals {
                 dests.push(collision_key(&removal.dest_root, &removal.dest_rel));
@@ -338,6 +417,7 @@ impl InFlightRegistry {
                     tracks.push(track_id.clone());
                 }
                 dests.push(collision_key(&item.root_id, &item.relative_path));
+                ancestors.extend(ancestor_prefixes(&item.root_id, &item.relative_path));
             }
         }
         if let Some(added) = &bundle.added {
@@ -345,8 +425,12 @@ impl InFlightRegistry {
                 &added.file.root_id,
                 &added.file.relative_path,
             ));
+            ancestors.extend(ancestor_prefixes(
+                &added.file.root_id,
+                &added.file.relative_path,
+            ));
         }
-        self.try_claim(tracks, sources, dests)
+        self.try_claim_with_ancestors(tracks, sources, dests, ancestors)
     }
 }
 
@@ -365,6 +449,19 @@ impl Drop for InFlightGuard {
         }
         for key in &self.dest_paths {
             state.dest_paths.remove(key);
+        }
+        for (key, spelling) in &self.ancestor_casings {
+            if let Some(active) = state.ancestor_casings.get_mut(key) {
+                if let Some(count) = active.get_mut(spelling) {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        active.remove(spelling);
+                    }
+                }
+                if active.is_empty() {
+                    state.ancestor_casings.remove(key);
+                }
+            }
         }
     }
 }
@@ -1271,3 +1368,183 @@ substate!(
     loudness: Loudness,
     sound: SoundAnalysis,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::ReleaseIdentity;
+    use crate::publish::planner::{FileFingerprint, PlanKind, Removal, RemoveItem, RemoveSeal};
+    use crate::publish::{PublishError, TagUpdates};
+    use crate::tags::AudioFormat;
+
+    fn sample_item(track_id: &str, source_rel: &str, dest_rel: &str) -> PlanItem {
+        PlanItem {
+            track_id: track_id.to_owned(),
+            source_root: "music".to_owned(),
+            source_rel: source_rel.to_owned(),
+            dest_root: "music".to_owned(),
+            dest_rel: dest_rel.to_owned(),
+            kind: PlanKind::Move,
+            fingerprint: FileFingerprint {
+                size: 10,
+                sha256: "abc".to_owned(),
+                stat: None,
+            },
+            identity: ReleaseIdentity {
+                release_group_mbid: String::new(),
+                release_mbid: String::new(),
+                recording_mbid: String::new(),
+                release_track_mbid: String::new(),
+                album_identity_revision: 0,
+                mapping_revision: 0,
+            },
+            override_revision: 0,
+            capabilities: Vec::new(),
+            format: AudioFormat::Flac,
+            managed_updates: TagUpdates::new(),
+            sidecars: Vec::new(),
+            staged_bytes_estimate: 0,
+            adopt: None,
+            replaces: None,
+            outputs: Vec::new(),
+            removals: Vec::new(),
+            sealed: None,
+            normalize_tags: false,
+            raw_header_restore: None,
+        }
+    }
+
+    fn sample_bundle(items: Vec<PlanItem>, removal: Option<Removal>) -> PlanBundle {
+        PlanBundle {
+            id: "bundle-1".to_owned(),
+            items,
+            profile_revision: 1,
+            naming_revision: 1,
+            policy_revision: 1,
+            put_back: None,
+            added: None,
+            removal,
+            from_match: false,
+            commit_as_undone: false,
+        }
+    }
+
+    #[test]
+    fn in_flight_ancestor_casings_allow_same_casing_and_reject_conflicting_across_all_claim_paths()
+    {
+        let registry = InFlightRegistry::new();
+
+        // 1. Same exact ancestor casing runs in parallel across `try_claim_with_ancestors`
+        //    and `try_claim_items`.
+        let g1 = registry
+            .try_claim_with_ancestors(
+                ["t-1".to_owned()],
+                [],
+                [collision_key("music", "beabadoobee/Album A/01.flac")],
+                ancestor_prefixes("music", "beabadoobee/Album A/01.flac"),
+            )
+            .expect("first claim succeeds");
+        let item_same = sample_item("t-2", "incoming/02.flac", "beabadoobee/Album B/02.flac");
+        let g2 = registry
+            .try_claim_items(&[item_same])
+            .expect("same casing sibling claim runs in parallel");
+
+        // 2. Conflicting casing via `try_claim_with_ancestors` or `try_claim_bundle` is rejected.
+        let conflict_import = registry.try_claim_with_ancestors(
+            ["t-3".to_owned()],
+            [],
+            [collision_key("music", "Beabadoobee/Album C/01.flac")],
+            ancestor_prefixes("music", "Beabadoobee/Album C/01.flac"),
+        );
+        assert!(matches!(conflict_import, Err(PublishError::Collision(_))));
+
+        let bundle_conflict = sample_bundle(
+            vec![sample_item(
+                "t-4",
+                "incoming/04.flac",
+                "Beabadoobee/Album D/01.flac",
+            )],
+            None,
+        );
+        assert!(matches!(
+            registry.try_claim_bundle(&bundle_conflict),
+            Err(PublishError::Collision(_))
+        ));
+
+        // 3. Releasing one of two same-casing guards still blocks conflicting casing until both drop.
+        drop(g1);
+        assert!(matches!(
+            registry.try_claim_bundle(&bundle_conflict),
+            Err(PublishError::Collision(_))
+        ));
+        drop(g2);
+        let g3 = registry
+            .try_claim_bundle(&bundle_conflict)
+            .expect("conflicting casing succeeds once prior guards drop");
+        drop(g3);
+
+        // 4. Conflicting casings inside a single claim fail immediately.
+        let mut self_conflict = ancestor_prefixes("music", "beabadoobee/A/01.flac");
+        self_conflict.extend(ancestor_prefixes("music", "Beabadoobee/B/01.flac"));
+        assert!(matches!(
+            registry.try_claim_with_ancestors(
+                ["t-5".to_owned()],
+                [],
+                [
+                    collision_key("music", "beabadoobee/A/01.flac"),
+                    collision_key("music", "Beabadoobee/B/01.flac"),
+                ],
+                self_conflict,
+            ),
+            Err(PublishError::Collision(_))
+        ));
+
+        // 5. Removals never claim ancestor casings, so removing pre-existing twin folders works.
+        let removal = Removal {
+            reason_code: "REMOVED".to_owned(),
+            actor: None,
+            items: vec![
+                RemoveItem {
+                    track_id: "t-rem-1".to_owned(),
+                    seal: RemoveSeal {
+                        root_id: "music".to_owned(),
+                        relative_path: "beabadoobee/Old/01.flac".to_owned(),
+                        stat_revision: "1:1".to_owned(),
+                        album_id: "album-1".to_owned(),
+                        album_revision: None,
+                        album_release_group_mbid: None,
+                        album_release_mbid: None,
+                        mapping_revision: None,
+                        recording_mbid: None,
+                        release_track_mbid: None,
+                    },
+                    file: None,
+                },
+                RemoveItem {
+                    track_id: "t-rem-2".to_owned(),
+                    seal: RemoveSeal {
+                        root_id: "music".to_owned(),
+                        relative_path: "Beabadoobee/Old/02.flac".to_owned(),
+                        stat_revision: "1:2".to_owned(),
+                        album_id: "album-1".to_owned(),
+                        album_revision: None,
+                        album_release_group_mbid: None,
+                        album_release_mbid: None,
+                        mapping_revision: None,
+                        recording_mbid: None,
+                        release_track_mbid: None,
+                    },
+                    file: None,
+                },
+            ],
+            sidecars: Vec::new(),
+            undo: None,
+            album_removed: None,
+            guard: None,
+        };
+        let removal_bundle = sample_bundle(Vec::new(), Some(removal));
+        let _g_rem = registry
+            .try_claim_bundle(&removal_bundle)
+            .expect("removal of twin-cased folders must not self-conflict");
+    }
+}

@@ -1268,7 +1268,7 @@ impl CollisionGate {
                 // Refuse any folded ancestor sibling that is not a directory
                 // completely vacated by this bundle, regardless of where the
                 // incoming item originated.
-                if !is_dir || !dir_emptied_by_freed(&existing, &freed.paths) {
+                if !is_dir || !super::paths::dir_emptied_by_freed(&existing, &freed.paths) {
                     blockers.push(CollisionEvidence {
                         subject: subject.to_string(),
                         root_id: dest_root.to_string(),
@@ -1282,39 +1282,6 @@ impl CollisionGate {
         }
         Ok(false)
     }
-}
-
-/// True when `dir` holds at least one file in `freed_paths` and every
-/// non-directory entry recursively inside `dir` is in `freed_paths` (with
-/// no symlinks), so moving this bundle's files empties `dir`.
-fn dir_emptied_by_freed(dir: &std::path::Path, freed_paths: &HashSet<std::path::PathBuf>) -> bool {
-    let mut stack = vec![dir.to_path_buf()];
-    let mut saw_freed = false;
-    while let Some(current) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&current) else {
-            return false;
-        };
-        for entry in entries {
-            let Ok(entry) = entry else {
-                return false;
-            };
-            let path = entry.path();
-            let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                return false;
-            };
-            if meta.file_type().is_symlink() {
-                return false;
-            }
-            if meta.file_type().is_dir() {
-                stack.push(path);
-            } else if freed_paths.contains(&path) {
-                saw_freed = true;
-            } else {
-                return false;
-            }
-        }
-    }
-    saw_freed
 }
 
 /// Same-path writes legitimately target their own source path; the

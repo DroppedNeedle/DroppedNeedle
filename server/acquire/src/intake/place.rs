@@ -65,14 +65,30 @@ async fn run(
     let mut retried = false;
     loop {
         let planned = plan(library, batch, pairing, &mut answers).await?;
-        let failure = match import(library, batch, pairing, planned, local).await {
+        let (failure, mut planned) = match import(library, batch, pairing, planned, local).await {
             Ok(placement) => return Ok(placement),
-            Err(failure) => failure,
+            Err(failed) => failed,
         };
         match failure {
             ImportFailure::Occupied(detail) | ImportFailure::LibraryChanged(detail) if !retried => {
                 tracing::info!(%detail, "the library changed under an import; planning it again");
                 retried = true;
+            }
+            ImportFailure::Occupied(detail) => {
+                let imported = std::mem::take(&mut planned.import);
+                for (file, track, _) in imported {
+                    planned.hold(file, Some(track), Reason::TargetOccupied, detail.clone());
+                }
+                for &file in &pairing.extras {
+                    planned.hold(file, None, Reason::TargetOccupied, detail.clone());
+                }
+                return Ok(Placement {
+                    outcomes: planned.outcomes,
+                    held: planned.held,
+                    paths: Vec::new(),
+                    tags_kept: 0,
+                    fingerprint: planned.fingerprint.take(),
+                });
             }
             other => return Err(defer_import_failure(other)),
         }
@@ -87,9 +103,8 @@ fn defer_import_failure(failure: ImportFailure) -> Deferred {
         outage: false,
     };
     match failure {
-        ImportFailure::Occupied(detail) | ImportFailure::LibraryChanged(detail) => {
-            deferred(Reason::LibraryChanged, detail)
-        }
+        ImportFailure::Occupied(detail) => deferred(Reason::TargetOccupied, detail),
+        ImportFailure::LibraryChanged(detail) => deferred(Reason::LibraryChanged, detail),
         ImportFailure::LocalFault(detail) => deferred(Reason::LocalFault, detail),
         ImportFailure::FolderMissing(folder) => deferred(Reason::LibraryFolderMissing, folder),
         ImportFailure::LibraryOff => {
@@ -630,18 +645,15 @@ async fn import(
     pairing: &Pairing,
     mut planned: Planned,
     local: Option<&LocalOnlyAlbum>,
-) -> Result<Placement, ImportFailure> {
-    let mut placement = Placement {
-        outcomes: Vec::new(),
-        held: Vec::new(),
-        paths: Vec::new(),
-        tags_kept: 0,
-        fingerprint: planned.fingerprint.take(),
-    };
+) -> Result<Placement, (ImportFailure, Planned)> {
     if planned.import.is_empty() && pairing.extras.is_empty() {
-        placement.outcomes = planned.outcomes;
-        placement.held = planned.held;
-        return Ok(placement);
+        return Ok(Placement {
+            outcomes: planned.outcomes,
+            held: planned.held,
+            paths: Vec::new(),
+            tags_kept: 0,
+            fingerprint: planned.fingerprint.take(),
+        });
     }
     let (task_id, origin, staging, read_beneath) = match &batch.origin {
         Origin::Download {
@@ -696,9 +708,12 @@ async fn import(
         actor: batch.owner.clone(),
         sidecars: batch.sidecars.clone(),
     };
-    let receipt = match local {
-        Some(local) => library.import_local(request, local.clone()).await?,
-        None => library.import(request).await?,
+    let receipt = match match local {
+        Some(local) => library.import_local(request, local.clone()).await,
+        None => library.import(request).await,
+    } {
+        Ok(receipt) => receipt,
+        Err(failure) => return Err((failure, planned)),
     };
     let skipped: HashMap<usize, String> = receipt.skipped.into_iter().collect();
     let blocked: HashMap<usize, String> = receipt.blocked.into_iter().collect();
@@ -737,11 +752,13 @@ async fn import(
         files = receipt.paths.len(),
         "files imported into the library"
     );
-    placement.outcomes = planned.outcomes;
-    placement.held = planned.held;
-    placement.paths = receipt.paths;
-    placement.tags_kept = receipt.tags_kept;
-    Ok(placement)
+    Ok(Placement {
+        outcomes: planned.outcomes,
+        held: planned.held,
+        paths: receipt.paths,
+        tags_kept: receipt.tags_kept,
+        fingerprint: planned.fingerprint.take(),
+    })
 }
 
 /// An extra file as the album will carry it: its own title (else the
