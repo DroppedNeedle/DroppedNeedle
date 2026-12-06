@@ -47,6 +47,10 @@ export interface BoardItemMeta {
 	unavailableFix?: { label: string; href: string };
 	/** A widget the person made, which shows an Edit button while arranging. */
 	editableCustom?: boolean;
+	/** A short word for its kind on its tape while arranging, such as "Code card". */
+	tapeTag?: string;
+	/** A note pinned under its tape while arranging, such as "3 errors - Console". */
+	tapeNote?: string;
 	/** The desktop track it starts on, 0 to 3, set with `row`; unset flows it in list order. */
 	col?: number | null;
 	/** The desktop row it sits on, from 0, set with `col`. */

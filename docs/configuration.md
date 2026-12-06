@@ -126,6 +126,7 @@ services:
 | Release types | Settings > Release Types |
 | Your Home layout | Customise on Home ([Arranging Home](discovery.md#arranging-home)) |
 | Who arranges Home, and the house layout (admin) | Settings > Personalization |
+| Who may make Code cards for Home (admin) | Settings > Personalization > Custom cards |
 | Discover page sections, the weekly set's day | Settings > Discover |
 | Sidebar | Settings > Sidebar |
 | MusicBrainz server (official or your own mirror) | Settings > MusicBrainz |

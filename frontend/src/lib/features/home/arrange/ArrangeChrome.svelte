@@ -26,7 +26,7 @@
 		createSaveHouseLayoutMutation,
 		createSaveMyLayoutMutation
 	} from '../queries/layouts.svelte';
-	import type { HomeBoardItem } from '../state/widgets';
+	import { isCardSpot, type HomeBoardItem } from '../state/widgets';
 	import type { HomeArrangeSession } from './session.svelte';
 	import WidgetGallerySheet from './WidgetGallerySheet.svelte';
 
@@ -160,10 +160,19 @@
 	/** Hide was pressed on a widget: off the draft, with Undo in the message. */
 	export function hide(item: HomeBoardItem) {
 		const undo = session.hide(item);
+		if (isCardSpot(item.entry)) {
+			offerUndo(
+				house
+					? `${item.title} taken off the house layout. It's in House cards.`
+					: `${item.title} taken off Home. It's in My cards.`,
+				undo
+			);
+			return;
+		}
 		offerUndo(`${item.title} ${item.entry.kind === 'builtin' ? 'hidden' : 'removed'}`, undo);
 	}
 
-	/** Edit was pressed on a custom widget: the builder, in the sheet. */
+	/** Edit was pressed on a custom widget or a card's spot: its view, in the sheet. */
 	export function edit(item: HomeBoardItem) {
 		editing = item;
 		sheetOpen = true;

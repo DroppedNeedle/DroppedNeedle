@@ -1260,10 +1260,11 @@ Run from the repo root. `make help` lists every target.
   `CardActions`, `ConfirmDialog` (`phrase` for
   typed confirmation, `paper` stock for file-write confirms), `Field`,
   `TextField`, `NumberField`, `SecretField`, `PasswordField`, `SelectField`,
-  `TextAreaField`, `CodeField` (a CSS editor, CodeMirror loaded on first
-  use), `ToggleRow` (`leading` puts the switch before its label, for a slim
-  row; `control` and `reserveControl` place a dependent control under the
-  label without shifting vertical rhythm), `ToggleSection` (a bordered
+  `TextAreaField`, `CodeField` (a CSS editor, or `language="html"` for a
+  code card's file; CodeMirror and its grammar loaded on first use, `onrun`
+  for Cmd+Enter), `ToggleRow` (`leading` puts the switch before its label,
+  for a slim row; `control` and `reserveControl` place a dependent control
+  under the label without shifting vertical rhythm), `ToggleSection` (a bordered
   section with its switch in the header and its body mounted only while on,
   for one saved switch that gates three or more controls, with `fix`
   linking a disabled reason to where it is put right; one or two use
@@ -1271,14 +1272,16 @@ Run from the repo root. `make help` lists every target.
   preset-linked group), `RadioCards`, `SegmentedChoice`
   (two or three short options side by side, one radio group, 44px tall on
   a phone or touch screen; `look="caps"` in mono capitals, for a page
-  header; `size="sm"` as tall as a small button beside it),
+  header; `size="sm"` as tall as a small button beside it; an option
+  `disabled` on its own, with its reason as `title`),
   `SelectionBar` (a flat bar for bulk actions on a ticked list: the count,
   Clear and right-aligned actions, a working state with progress; sticky
   under the list's toolbar on a desktop and docked at the foot of a phone,
   clear of the bottom bar and the player), `Board` (a grid a person
   arranges freely: each widget at its own desktop column and row, gaps kept
   and nothing stretched, dropped into free tracks or onto a new row between
-  two others; its editor loaded only while arranging) and
+  two others; its editor loaded only while arranging; `tapeTag` and
+  `tapeNote` put a widget's kind and a note on its tape while arranging) and
   `ArrangeBar` (the pinned bar while arranging: the change count, Add
   widgets, Reset, Cancel and Done), `WidgetShelf` (a Board widget's shelf:
   a numbered list of `ShelfRow`s in the narrow look, a strip of tiles, or a

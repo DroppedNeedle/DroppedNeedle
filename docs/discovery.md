@@ -57,6 +57,19 @@ Admins choose how Home is laid out for everyone under **Settings > Personalizati
 
 **Edit house layout** there opens the house layout in Arrange mode. On Home, an admin's Customise is a menu under House default (**My Home** or **House layout**) and opens the house layout directly under Force. Any admin can edit it without touching their own Home. Smart playlists stay on people's own Homes, and only public playlists can be pinned on the house layout. A widget someone's role can't use (the drop zone, the download queue) is skipped for them and kept in the layout. Old links to Settings > Home open Customise on Home.
 
+#### Code cards
+
+A Code card is one small HTML file, with its own CSS and JS, that draws on Home inside a sealed frame. It has no network of its own and no access to your session: it reads your music and plays it only through the calls it declares in its manifest, and its actions run only when you click in it. Make one under **Add widgets > Custom > Code card**, in two ways:
+
+- **With an agent**: **Copy agent skill** copies how cards work here (no personal data in it). Paste that into your coding agent, say what you want, and paste its reply back (Ctrl+V anywhere in the sheet, or drop the `.dncard.html` file). The fences and chat around the HTML are left out by themselves.
+- **Write by hand**: pick a starter (Blank shell, Now playing or Random album) and press **Start coding**.
+
+Either way the card runs beside the editor on a proof of its real size on Home, in each width, row count and theme. **Code** is the editor (**Run** with Cmd+Enter or Ctrl+Enter), **Trust** lists what the card reads and does and what it can never do, with **Copy for agent** to send the code, its errors and its size back to your agent, and **Console** shows what the card logged and every call it was refused. A card is at most 64 KB, and a board holds at most four Code cards.
+
+Saved cards live in **My cards**, up to 20, with **Place**, **Edit**, **Export** and **Delete**. Taking a card off Home keeps it there, one card can sit on Home in several spots, and a card that asks for settings (an artist, a genre, a playlist and so on) has its own settings in each spot. **Import a card** takes a `.dncard.html` file or a paste, and shows it running beside its receipt before it joins My cards. Deleting a card takes it off every spot, after saying how many. While an admin arranges the house layout, placing one of their cards puts a house copy there: everyone sees it, and later edits to their own card don't reach it.
+
+Admins decide who may make Code cards under **Settings > Personalization > Custom cards**: **Off** (none runs, house ones included), **Admins only** (the default: admins make them, and everyone sees the ones on the house layout) or **Everyone**. The section says how many are placed where, and what a narrower choice would stop before you save it. To recover a Home a card breaks, open it with `?nocustomcards=1`: Code cards then wait for **Start them**.
+
 ## Discover
 
 Under the DISCOVER title, on Discover and on each of its pages, is one strip of tabs for its pages: This week (`/discover`), Past weeks (`/discover/weeks`), Later (`/discover/later`, with how many albums are on the pile), New from your artists (`/discover/new-releases`), Your taste (`/discover/taste`) and What you told Discover (`/discover/told`). The page you are on is filled. On a phone the strip scrolls sideways.

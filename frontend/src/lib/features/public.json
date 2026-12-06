@@ -25,7 +25,17 @@
 		"queries/AuthQueryKeyFactory.ts",
 		"queries/types.ts"
 	],
-	"cards": ["queries/cards.svelte.ts", "runtime/CodeCardWidget.svelte", "runtime/plate.ts"],
+	"cards": [
+		"console/log.svelte.ts",
+		"library/ImportCard.svelte",
+		"library/MyCards.svelte",
+		"library/PlaceCard.svelte",
+		"make/CodeCardView.svelte",
+		"queries/cards.svelte.ts",
+		"runtime/CodeCardWidget.svelte",
+		"runtime/plate.ts",
+		"state/sheetBar.svelte.ts"
+	],
 	"discover": [
 		"components/DiscoverTeaserBand.svelte",
 		"components/FoundOnDiscover.svelte",
@@ -72,7 +82,7 @@
 		"components/GenreTile.svelte"
 	],
 	"health": ["components/problemText.ts", "queries/problems.svelte.ts"],
-	"home": ["queries/home.svelte.ts", "queries/layouts.svelte.ts"],
+	"home": ["queries/home.svelte.ts", "queries/layouts.svelte.ts", "queries/widgetData.svelte.ts"],
 	"library": [
 		"components/AlbumHistory.svelte",
 		"components/ArtistAppearancesSection.svelte",

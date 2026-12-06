@@ -30,6 +30,8 @@ export function buildDnSize(args: {
 	look: BoardLook;
 	rect: { width: number; height: number };
 	viewportWidth?: number;
+	/** Set by a proof drawing the phone board on a wider screen. */
+	phone?: boolean;
 }): DnSize {
 	const viewport =
 		args.viewportWidth ?? (typeof window !== 'undefined' ? window.innerWidth : TABLET_MIN_PX);
@@ -39,6 +41,6 @@ export function buildDnSize(args: {
 		look: args.look,
 		w: Math.max(0, Math.round(args.rect.width)),
 		h: Math.max(0, Math.round(args.rect.height)),
-		phone: viewport < TABLET_MIN_PX
+		phone: args.phone ?? viewport < TABLET_MIN_PX
 	};
 }
