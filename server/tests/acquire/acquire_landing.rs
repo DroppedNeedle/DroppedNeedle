@@ -10875,3 +10875,484 @@ async fn artist_credit_mismatch_confirms_by_isrc_or_acoustid() {
         "{case}: after 2 non-matches out of 4, strict majority is impossible: {early_lookups:?}"
     );
 }
+
+#[tokio::test]
+async fn processing_task_never_repolls_slskd_and_scopes_landing_waits_by_attempt() {
+    use crate::common::bundles::{closed_catalog, idle_host, quiet_ticks};
+    use droppedneedle_acquire::downloads::landing_rows::{ImportDecisionRow, ImportOutcome};
+    use droppedneedle_acquire::landing::LandingService;
+    use droppedneedle_acquire::target::Targets;
+    use droppedneedle_kernel::runtime_config::secret_sections::SlskdConnection;
+    use droppedneedle_testkit::slskd::{MOCK_API_KEY, MockSlskd};
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user("u-ada", "Ada", "user").await.expect("user");
+    let dir = db.path().parent().expect("scratch dir").to_path_buf();
+    let config = Arc::new(
+        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
+            .expect("config"),
+    );
+    let platform = TestPlatform::on(db.db(), &dir)
+        .settings(config.clone())
+        .build()
+        .await;
+    let (mut library, _) = library_at(&platform);
+    // Outage::Refused spends landing waits on every pass.
+    let outage = Outage::new(AcoustIdUnavailable::Refused);
+    library.imports.fingerprints = outage.clone();
+    let music = dir.join("music");
+    std::fs::create_dir_all(&music).expect("music root");
+    library
+        .scans
+        .add_root(
+            Some("music".to_owned()),
+            music.to_string_lossy().into_owned(),
+            EffectivePolicy::Automatic,
+        )
+        .expect("root adds");
+
+    let slskd_downloads = dir.join("slskd");
+    let album_dir = slskd_downloads.join("Dummy");
+    let track_file = land_file(
+        &album_dir,
+        "01 - Mysterons.flac",
+        "flac_full_01.flac",
+        "Mysterons",
+        1,
+    );
+    let file_size = std::fs::metadata(&track_file).expect("meta").len() as i64;
+    let lengths = vec![length_ms(&track_file)];
+    let releases: Arc<dyn ReleaseSource> = Arc::new(Releases(vec![release(
+        GOOD_RELEASE,
+        GOOD_GROUP,
+        &["Mysterons"],
+        &lengths,
+    )]));
+
+    config
+        .save_secret_blocking(SlskdConnection {
+            enabled: true,
+            url: mock.base_url(),
+            api_key: MOCK_API_KEY.into(),
+            ..SlskdConnection::default()
+        })
+        .expect("slskd saves");
+    crate::common::acquire::review_off_in(&config);
+
+    let remote = r"@@music\Dummy\01 - Mysterons.flac".to_owned();
+    mock.inject_transfer(
+        "peer",
+        &remote,
+        file_size,
+        "Completed, Succeeded",
+        None,
+        None,
+    );
+
+    let catalog = closed_catalog(db.db()).await;
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+    let landing = Arc::new(LandingService::new(
+        journal.clone(),
+        Arc::new(LibraryLanding::new(
+            &library,
+            every_priority(releases.clone()),
+        )),
+        config.live(),
+        dir.join("held"),
+        config.live(),
+        config.live(),
+    ));
+    let targets = Arc::new(Targets::new(
+        journal.clone(),
+        Arc::new(crate::common::acquire::FixedAlbums::default()),
+        catalog,
+    ));
+    let build_worker = |landing: Arc<LandingService>, journal: Arc<Journal>| {
+        crate::common::acquire::worker_with(
+            &platform,
+            idle_host(&platform, library.core.clone()),
+            journal,
+            &config,
+            slskd_downloads.clone(),
+            targets.clone(),
+            landing,
+            Arc::new(droppedneedle_providers::health::ServiceHealth::new()),
+            droppedneedle_kernel::events::EventHub::new(),
+        )
+    };
+    let worker = build_worker(landing.clone(), journal.clone());
+
+    let handle = SourceHandle {
+        username: "peer".to_owned(),
+        filenames: vec![remote.clone()],
+        sizes: vec![file_size],
+        job_name: "slskd-proc-0".to_owned(),
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    let handle_json = serde_json::to_string(&handle).expect("handle");
+    journal
+        .run("test.seed", move |store| {
+            store.insert_task(&new_task("t-proc", GOOD_GROUP), 1.0)?;
+            store.transition_task("t-proc", TaskStatus::Downloading, 1.0, None)?;
+            store.insert_attempt(
+                "t-proc-a0",
+                "t-proc",
+                "soulseek",
+                0,
+                "slskd-proc-0",
+                &handle_json,
+                AttemptState::Acquiring,
+                1.0,
+            )
+        })
+        .await
+        .expect("seed");
+
+    // Pass 1: polls slskd once, transitions attempt Acquiring -> InUse and task -> Processing,
+    // starts landing which defers once on AcoustIdUnavailable::Refused.
+    worker.run_once(1).await;
+    worker.wait_for_landings().await;
+    let task = journal.read_task("t-proc").await.unwrap().unwrap();
+    assert_eq!(task.status, TaskStatus::Processing);
+    let attempts = journal.read_attempts("t-proc").await.unwrap();
+    assert_eq!(
+        attempts[0].state,
+        AttemptState::InUse,
+        "start_landing must move attempt to InUse"
+    );
+    let reqs_after_pass1 = mock.statuses().requests();
+    assert!(reqs_after_pass1 >= 1, "first pass polled slskd");
+
+    // Pass 2: task is Processing -> MUST resume landing without polling slskd again!
+    worker.run_once(2).await;
+    worker.wait_for_landings().await;
+    assert_eq!(
+        mock.statuses().requests(),
+        reqs_after_pass1,
+        "Processing task must never re-poll slskd"
+    );
+
+    // Disabling slskd leaves the Processing task alone (never requeued to Queued).
+    config
+        .save_secret_blocking(SlskdConnection {
+            enabled: false,
+            url: mock.base_url(),
+            api_key: MOCK_API_KEY.into(),
+            ..SlskdConnection::default()
+        })
+        .expect("slskd disables");
+    worker.run_once(20).await;
+    worker.wait_for_landings().await;
+    assert_eq!(
+        journal.read_task("t-proc").await.unwrap().unwrap().status,
+        TaskStatus::Processing,
+        "absent source adapter must leave Processing task in Processing"
+    );
+    config
+        .save_secret_blocking(SlskdConnection {
+            enabled: true,
+            url: mock.base_url(),
+            api_key: MOCK_API_KEY.into(),
+            ..SlskdConnection::default()
+        })
+        .expect("slskd re-enables");
+
+    // Non-wait deferrals must spend ZERO waits across restarts: insert several outage/busy rows.
+    journal
+        .run("test.nonwait", |store| {
+            for (reason, detail) in [
+                (Reason::JournalUnreadable, "busy"),
+                (Reason::LibraryFolderMissing, "gone"),
+                (Reason::LibraryOff, "off"),
+                (
+                    Reason::AcoustidUnavailable,
+                    &AcoustIdUnavailable::Unreachable.to_string(),
+                ),
+            ] {
+                store.record_import_decision(&ImportDecisionRow {
+                    task_id: "t-proc".to_owned(),
+                    attempt_id: Some("t-proc-a0".to_owned()),
+                    outcome: ImportOutcome::Deferred,
+                    reason_code: Some(reason),
+                    detail: Some(detail.to_owned()),
+                    release_mbid: None,
+                    distance: None,
+                    files_total: 1,
+                    files_imported: 0,
+                    files_held: 0,
+                    checks_json: "[]".to_owned(),
+                    missing_positions: "[]".to_owned(),
+                    decided_at: 2.0,
+                })?;
+            }
+            Ok(())
+        })
+        .await
+        .expect("non-wait rows");
+
+    // Simulate restart with a fresh DownloadWorker (empty in-memory landing_waits).
+    // 2 Refused rows are already in DB; 7 more passes reach 9 (still Processing), 8th reaches 10 (Failed).
+    let restarted = build_worker(landing.clone(), journal.clone());
+    for pass in 3..=9 {
+        restarted.run_once(pass).await;
+        restarted.wait_for_landings().await;
+        let t = journal.read_task("t-proc").await.unwrap().unwrap();
+        assert_eq!(
+            t.status,
+            TaskStatus::Processing,
+            "pass {pass}: non-wait rows must not count; Refused waits persist across restart"
+        );
+    }
+    restarted.run_once(10).await;
+    restarted.wait_for_landings().await;
+    let final_task = journal.read_task("t-proc").await.unwrap().unwrap();
+    assert_eq!(
+        final_task.status,
+        TaskStatus::Failed,
+        "10th total Refused wait across restart settles as Failed"
+    );
+    assert_eq!(
+        mock.statuses().requests(),
+        reqs_after_pass1,
+        "slskd was never polled during any Processing resume pass"
+    );
+}
+
+#[tokio::test]
+async fn partial_audio_soulseek_batch_lands_completed_tracks_and_refills_missing() {
+    use crate::common::bundles::{closed_catalog, idle_host, quiet_ticks};
+    use droppedneedle_acquire::landing::LandingService;
+    use droppedneedle_acquire::target::Targets;
+    use droppedneedle_acquire::target::lookup::{AlbumRelease, AlbumTrack};
+    use droppedneedle_kernel::runtime_config::secret_sections::SlskdConnection;
+    use droppedneedle_testkit::slskd::{MOCK_API_KEY, MockSlskd};
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user("u-ada", "Ada", "user").await.expect("user");
+    let dir = db.path().parent().expect("scratch dir").to_path_buf();
+    let config = Arc::new(
+        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
+            .expect("config"),
+    );
+    let platform = TestPlatform::on(db.db(), &dir)
+        .settings(config.clone())
+        .build()
+        .await;
+    let (library, _) = library_at(&platform);
+    let music = dir.join("music");
+    std::fs::create_dir_all(&music).expect("music root");
+    library
+        .scans
+        .add_root(
+            Some("music".to_owned()),
+            music.to_string_lossy().into_owned(),
+            EffectivePolicy::Automatic,
+        )
+        .expect("root adds");
+
+    let slskd_downloads = dir.join("slskd");
+    let album_dir = slskd_downloads.join("Dummy");
+    let t1 = land_file(
+        &album_dir,
+        "01 - Mysterons.flac",
+        "flac_full_01.flac",
+        "Mysterons",
+        1,
+    );
+    let t2 = land_file(
+        &album_dir,
+        "02 - Sour Times.flac",
+        "flac_full_02.flac",
+        "Sour Times",
+        2,
+    );
+    // Track 3 exists only for length measurement, not on disk for peer-1!
+    let scratch_t3 = land_file(
+        &dir.join("tmp"),
+        "03 - Strangers.flac",
+        "flac_full_01.flac",
+        "Strangers",
+        3,
+    );
+    let s1 = std::fs::metadata(&t1).expect("s1").len() as i64;
+    let s2 = std::fs::metadata(&t2).expect("s2").len() as i64;
+    let s3 = std::fs::metadata(&scratch_t3).expect("s3").len() as i64;
+    let lengths = vec![length_ms(&t1), length_ms(&t2), length_ms(&scratch_t3)];
+    let rel = release(
+        GOOD_RELEASE,
+        GOOD_GROUP,
+        &["Mysterons", "Sour Times", "Strangers"],
+        &lengths,
+    );
+    let releases: Arc<dyn ReleaseSource> = Arc::new(Releases(vec![rel]));
+
+    config
+        .save_secret_blocking(SlskdConnection {
+            enabled: true,
+            url: mock.base_url(),
+            api_key: MOCK_API_KEY.into(),
+            ..SlskdConnection::default()
+        })
+        .expect("slskd saves");
+    crate::common::acquire::review_off_in(&config);
+
+    let r1 = r"@@music\Dummy\01 - Mysterons.flac".to_owned();
+    let r2 = r"@@music\Dummy\02 - Sour Times.flac".to_owned();
+    let r3 = r"@@music\Dummy\03 - Strangers.flac".to_owned();
+    // 2/3 FLACs succeed, 1 errors -> partial terminal batch!
+    mock.inject_transfer("peer-partial", &r1, s1, "Completed, Succeeded", None, None);
+    mock.inject_transfer("peer-partial", &r2, s2, "Completed, Succeeded", None, None);
+    mock.inject_transfer_progress("peer-partial", &r3, s3, 0, "Completed, Errored", None, None);
+
+    // Peer-2 holds all 3 tracks so Attempt 2 should refill ONLY Track 3.
+    let p2_r1 = r"@@p2\Dummy\01 - Mysterons.flac".to_owned();
+    let p2_r2 = r"@@p2\Dummy\02 - Sour Times.flac".to_owned();
+    let p2_r3 = r"@@p2\Dummy\03 - Strangers.flac".to_owned();
+    mock.script_responses(vec![serde_json::json!({
+        "username": "peer-refill",
+        "hasFreeUploadSlot": true,
+        "uploadSpeed": 1_000_000,
+        "queueLength": 0,
+        "fileCount": 3,
+        "lockedFileCount": 0,
+        "files": [
+            {"filename": p2_r1, "size": s1, "extension": "flac", "length": lengths[0].unwrap_or(1000) as f64 / 1000.0, "bitDepth": 16, "sampleRate": 44100, "code": 1, "isLocked": false},
+            {"filename": p2_r2, "size": s2, "extension": "flac", "length": lengths[1].unwrap_or(1000) as f64 / 1000.0, "bitDepth": 16, "sampleRate": 44100, "code": 1, "isLocked": false},
+            {"filename": p2_r3, "size": s3, "extension": "flac", "length": lengths[2].unwrap_or(1000) as f64 / 1000.0, "bitDepth": 16, "sampleRate": 44100, "code": 1, "isLocked": false}
+        ],
+        "lockedFiles": [],
+        "token": 1
+    })]);
+    mock.queue_enqueued(true);
+
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+    let mut fixed_albums = crate::common::acquire::FixedAlbums::default();
+    fixed_albums.releases.insert(
+        GOOD_RELEASE.to_owned(),
+        AlbumRelease {
+            id: GOOD_RELEASE.to_owned(),
+            release_group_mbid: GOOD_GROUP.to_owned(),
+            title: "Dummy".to_owned(),
+            artist: "Portishead".to_owned(),
+            various_artists: false,
+            year: Some(1994),
+            barcode: None,
+            tracks: vec![
+                AlbumTrack {
+                    disc: 1,
+                    position: 1,
+                    title: "Mysterons".to_owned(),
+                    duration_seconds: lengths[0].map(|m| m as f64 / 1000.0),
+                    recording_mbid: format!("{}8", &GOOD_GROUP[..GOOD_GROUP.len() - 1]),
+                    release_track_mbid: format!("{}8", &GOOD_RELEASE[..GOOD_RELEASE.len() - 1]),
+                    isrcs: Vec::new(),
+                },
+                AlbumTrack {
+                    disc: 1,
+                    position: 2,
+                    title: "Sour Times".to_owned(),
+                    duration_seconds: lengths[1].map(|m| m as f64 / 1000.0),
+                    recording_mbid: format!("{}9", &GOOD_GROUP[..GOOD_GROUP.len() - 1]),
+                    release_track_mbid: format!("{}9", &GOOD_RELEASE[..GOOD_RELEASE.len() - 1]),
+                    isrcs: Vec::new(),
+                },
+                AlbumTrack {
+                    disc: 1,
+                    position: 3,
+                    title: "Strangers".to_owned(),
+                    duration_seconds: lengths[2].map(|m| m as f64 / 1000.0),
+                    recording_mbid: format!("{}a", &GOOD_GROUP[..GOOD_GROUP.len() - 1]),
+                    release_track_mbid: format!("{}a", &GOOD_RELEASE[..GOOD_RELEASE.len() - 1]),
+                    isrcs: Vec::new(),
+                },
+            ],
+        },
+    );
+
+    let targets = Arc::new(Targets::new(
+        journal.clone(),
+        Arc::new(fixed_albums),
+        closed_catalog(db.db()).await,
+    ));
+    let landing = Arc::new(LandingService::new(
+        journal.clone(),
+        Arc::new(LibraryLanding::new(&library, every_priority(releases))),
+        config.live(),
+        dir.join("held"),
+        config.live(),
+        config.live(),
+    ));
+    let worker = crate::common::acquire::worker_with(
+        &platform,
+        idle_host(&platform, library.core.clone()),
+        journal.clone(),
+        &config,
+        slskd_downloads.clone(),
+        targets,
+        landing,
+        Arc::new(droppedneedle_providers::health::ServiceHealth::new()),
+        droppedneedle_kernel::events::EventHub::new(),
+    );
+
+    let handle = SourceHandle {
+        username: "peer-partial".to_owned(),
+        filenames: vec![r1, r2, r3],
+        sizes: vec![s1, s2, s3],
+        job_name: "slskd-partial-0".to_owned(),
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    let handle_json = serde_json::to_string(&handle).expect("encode");
+    journal
+        .run("test.seed", move |store| {
+            store.insert_task(&new_task("t-partial", GOOD_GROUP), 1.0)?;
+            store.set_task_plan(
+                "t-partial",
+                &droppedneedle_acquire::downloads::TaskPlan {
+                    release_mbid: Some(GOOD_RELEASE.to_owned()),
+                    ..Default::default()
+                },
+                1.0,
+            )?;
+            store.transition_task("t-partial", TaskStatus::Downloading, 1.0, None)?;
+            store.insert_attempt(
+                "t-partial-a0",
+                "t-partial",
+                "soulseek",
+                0,
+                "slskd-partial-0",
+                &handle_json,
+                AttemptState::Acquiring,
+                1.0,
+            )
+        })
+        .await
+        .expect("seed");
+
+    // Pass 1: partial audio batch starts landing instead of discarding!
+    worker.run_once(1).await;
+    worker.wait_for_landings().await;
+    assert_eq!(
+        files_under(&music, "flac").len(),
+        2,
+        "2 completed FLAC tracks must be imported into library"
+    );
+
+    // Pass 2: failover enqueues peer-refill requesting ONLY Track 3!
+    worker.run_once(2).await;
+    let attempts = journal.read_attempts("t-partial").await.unwrap();
+    assert_eq!(attempts.len(), 2, "refill attempt enqueued");
+    let handle2_json = journal
+        .read_attempt_handle(&attempts[1].id)
+        .await
+        .unwrap()
+        .expect("handle 2");
+    let handle2: SourceHandle = serde_json::from_str(&handle2_json).expect("decode");
+    assert_eq!(handle2.username, "peer-refill");
+    assert_eq!(
+        handle2.filenames,
+        vec![p2_r3],
+        "Attempt 2 must request only missing Track 3"
+    );
+}

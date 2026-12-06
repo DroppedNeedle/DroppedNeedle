@@ -784,12 +784,12 @@ impl Reason {
             | Self::WrongTrack
             | Self::Stalled
             | Self::QueueTimeout
-            | Self::NeverStarted
             | Self::Deadline
             | Self::SourceFailed
             | Self::DownloadFailed
             | Self::TracksMissing => true,
-            Self::FingerprintUnconfirmed
+            Self::NeverStarted
+            | Self::FingerprintUnconfirmed
             | Self::VersionLowerQuality
             | Self::NoBetterThanYours
             | Self::OwnedElsewhere
@@ -1028,7 +1028,7 @@ mod tests {
             (Reason::OutsideDownloadsFolder, Rejected(LocalFault)),
             (Reason::Stalled, FailedOver { blocklisted: true }),
             (Reason::QueueTimeout, FailedOver { blocklisted: true }),
-            (Reason::NeverStarted, FailedOver { blocklisted: true }),
+            (Reason::NeverStarted, FailedOver { blocklisted: false }),
             (Reason::Deadline, FailedOver { blocklisted: true }),
             (Reason::SourceFailed, FailedOver { blocklisted: true }),
             (Reason::DownloadFailed, FailedOver { blocklisted: true }),

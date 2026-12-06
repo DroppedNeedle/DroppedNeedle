@@ -544,8 +544,8 @@ async fn status_matches_and_judges_each_transfer() {
     assert_eq!(status.status, "failed", "latest attempt");
     assert_eq!(status.files_failed, 1, "latest attempt");
     assert_eq!(status.files_completed, 0, "latest attempt");
-    // Byte totals stay sum-over-all-records: both attempts count.
-    assert_eq!(status.bytes_total, 200, "latest attempt");
+    // Byte totals use the latest attempt per file, not double-counting retries.
+    assert_eq!(status.bytes_total, 100, "latest attempt");
 
     // And vice versa: a newer Succeeded beats an older Errored.
     mock.inject_transfer(
@@ -640,8 +640,9 @@ async fn status_matches_and_judges_each_transfer() {
     );
 }
 
-/// Track counts exclude sidecars in any transfer state, while the batch
-/// still waits for them and accounts for their bytes and outcomes.
+/// Track counts exclude sidecars in any transfer state, and once all audio
+/// tracks finish, an in-progress or errored sidecar never stalls or fails the
+/// batch. A partial audio failure still reports `partial`.
 #[test]
 fn status_counts_audio_tracks_and_accounts_for_sidecar_transfers() {
     let track = SlskdTransfer {
@@ -674,26 +675,61 @@ fn status_counts_audio_tracks_and_accounts_for_sidecar_transfers() {
         ],
     );
 
-    let moving = aggregate_status(&handle, &[&track, &cover, &cue]);
-    assert_eq!(moving.status, "downloading");
-    assert!(moving.has_active_transfer);
-    assert_eq!((moving.bytes_downloaded, moving.bytes_total), (130, 135));
+    // All audio tracks (1/1) succeeded -> completed immediately even while album.cue is InProgress.
+    let finished_audio = aggregate_status(&handle, &[&track, &cover, &cue]);
+    assert_eq!(finished_audio.status, "completed");
+    assert!(
+        !finished_audio.has_active_transfer,
+        "in-progress sidecar must not hold finished audio batch active"
+    );
+    assert_eq!(
+        (finished_audio.bytes_downloaded, finished_audio.bytes_total),
+        (130, 135)
+    );
 
     cue.state = "Completed, Errored".to_owned();
-    let partial = aggregate_status(&handle, &[&track, &cover, &cue]);
-    assert_eq!(partial.status, "partial");
+    let errored_sidecar = aggregate_status(&handle, &[&track, &cover, &cue]);
+    assert_eq!(errored_sidecar.status, "completed");
     assert_eq!(
-        partial.succeeded_filenames,
-        [track.filename, cover.filename]
+        errored_sidecar.succeeded_filenames,
+        [track.filename.clone(), cover.filename.clone()]
     );
+    assert_eq!(
+        (
+            errored_sidecar.files_total,
+            errored_sidecar.files_completed,
+            errored_sidecar.files_failed
+        ),
+        (1, 1, 0),
+        "total, completed and failed audio tracks"
+    );
+
+    // Adding a second audio track that errored reports `partial`.
+    let failed_track = SlskdTransfer {
+        filename: r"Album\02 Track.FLAC".to_owned(),
+        size: 120,
+        bytes_transferred: 0,
+        state: "Completed, Errored".to_owned(),
+        ..SlskdTransfer::default()
+    };
+    let two_track_handle = TaskHandle::new(
+        "peer",
+        vec![
+            track.filename.clone(),
+            failed_track.filename.clone(),
+            cover.filename.clone(),
+            cue.filename.clone(),
+        ],
+    );
+    let partial = aggregate_status(&two_track_handle, &[&track, &failed_track, &cover, &cue]);
+    assert_eq!(partial.status, "partial");
     assert_eq!(
         (
             partial.files_total,
             partial.files_completed,
             partial.files_failed
         ),
-        (1, 1, 0),
-        "total, completed and failed audio tracks"
+        (2, 1, 1)
     );
 }
 
@@ -1866,4 +1902,406 @@ async fn a_file_a_peer_lists_twice_is_enqueued_once() {
     seed_album_task(&journal, "task-twice").await;
     worker.run_once(1).await;
     assert_eq!(enqueued_peer(&journal, "task-twice").await, "echo");
+}
+
+#[test]
+fn enqueue_response_decodes_camelcase_and_pascalcase_filenames() {
+    let body = serde_json::json!({
+        "enqueued": [{"Filename": "Share\\Album\\a.flac"}],
+        "failed": [{"filename": "Share\\Album\\b.flac"}],
+    });
+    let response: slskd::SlskdEnqueueResponse =
+        serde_json::from_value(body).expect("camelCase enqueue response decodes");
+    let accepted = slskd::repository::accepted_filenames(
+        &response,
+        &[
+            "Share\\Album\\a.flac".to_owned(),
+            "Share\\Album\\b.flac".to_owned(),
+        ],
+    );
+    assert_eq!(accepted, vec!["Share\\Album\\a.flac".to_owned()]);
+}
+
+#[test]
+fn transfer_recency_uses_subsecond_max_timestamp_and_attempts() {
+    let t_old: SlskdTransfer = serde_json::from_value(serde_json::json!({
+        "id": "t-1",
+        "username": "peer",
+        "filename": "Album\\01.flac",
+        "size": 100,
+        "bytesTransferred": 100,
+        "state": "Completed, Succeeded",
+        "requestedAt": "2026-02-19T13:04:05.100Z",
+        "endedAt": "2026-02-19T13:04:05.200Z",
+        "attempts": 1
+    }))
+    .expect("t_old");
+    let t_new: SlskdTransfer = serde_json::from_value(serde_json::json!({
+        "id": "t-2",
+        "username": "peer",
+        "filename": "Album\\01.flac",
+        "size": 100,
+        "bytesTransferred": 100,
+        "state": "Completed, Errored",
+        "requestedAt": "2026-02-19T13:04:05.100Z",
+        "endedAt": "2026-02-19T13:04:05.800Z",
+        "attempts": 1
+    }))
+    .expect("t_new");
+    let handle = TaskHandle::new("peer", vec!["Album\\01.flac".to_owned()]);
+    // Newer sub-second endedAt wins even when listed before the older record.
+    let status = aggregate_status(&handle, &[&t_new, &t_old]);
+    assert_eq!(status.status, "failed", "newer endedAt must win");
+    assert_eq!(status.bytes_total, 100, "bytes_total uses latest only");
+
+    // Higher attempts breaks exact timestamp ties even when listed first.
+    let a2: SlskdTransfer = serde_json::from_value(serde_json::json!({
+        "id": "t-a2",
+        "username": "peer",
+        "filename": "Album\\01.flac",
+        "size": 100,
+        "bytesTransferred": 100,
+        "state": "Completed, Succeeded",
+        "requestedAt": "2026-02-19T13:04:05.500Z",
+        "attempts": 2
+    }))
+    .expect("a2");
+    let a1: SlskdTransfer = serde_json::from_value(serde_json::json!({
+        "id": "t-a1",
+        "username": "peer",
+        "filename": "Album\\01.flac",
+        "size": 100,
+        "bytesTransferred": 0,
+        "state": "Completed, Errored",
+        "requestedAt": "2026-02-19T13:04:05.500Z",
+        "attempts": 1
+    }))
+    .expect("a1");
+    let tie = aggregate_status(&handle, &[&a2, &a1]);
+    assert_eq!(tie.status, "completed", "higher attempts wins tie");
+
+    // Bare "Completed": full size -> completed; short size -> failed.
+    let bare_full: SlskdTransfer = serde_json::from_value(serde_json::json!({
+        "id": "t-bf",
+        "username": "peer",
+        "filename": "Album\\01.flac",
+        "size": 100,
+        "bytesTransferred": 100,
+        "state": "Completed"
+    }))
+    .expect("bare_full");
+    assert_eq!(aggregate_status(&handle, &[&bare_full]).status, "completed");
+
+    let bare_short: SlskdTransfer = serde_json::from_value(serde_json::json!({
+        "id": "t-bs",
+        "username": "peer",
+        "filename": "Album\\01.flac",
+        "size": 100,
+        "bytesTransferred": 40,
+        "state": "Completed"
+    }))
+    .expect("bare_short");
+    assert_eq!(aggregate_status(&handle, &[&bare_short]).status, "failed");
+
+    // Empty latest with populated handle.sizes MUST keep bytes_total == 0 (never latch materialization).
+    let sized_handle = TaskHandle::new(
+        "peer",
+        vec!["Album\\01.flac".to_owned(), "Album\\02.flac".to_owned()],
+    )
+    .with_sizes(vec![100, 200]);
+    let unmaterialized = aggregate_status(&sized_handle, &[]);
+    assert_eq!(unmaterialized.bytes_total, 0);
+    assert_eq!(unmaterialized.bytes_downloaded, 0);
+
+    // Once at least one transfer materializes, bytes_total uses latest + handle.sizes fallback.
+    let partial_mat: SlskdTransfer = serde_json::from_value(serde_json::json!({
+        "id": "t-p1",
+        "username": "peer",
+        "filename": "Album\\01.flac",
+        "size": 100,
+        "bytesTransferred": 50,
+        "state": "InProgress"
+    }))
+    .expect("partial_mat");
+    let materialized = aggregate_status(&sized_handle, &[&partial_mat]);
+    assert_eq!(materialized.bytes_total, 300);
+    assert_eq!(materialized.bytes_downloaded, 50);
+}
+
+#[tokio::test]
+async fn get_status_recovers_removed_transfers_within_attempt_window_and_ignores_ancient_removed() {
+    struct RemovedHttp {
+        live_files: Vec<serde_json::Value>,
+        all_files: Vec<serde_json::Value>,
+        include_removed_calls: Arc<AtomicUsize>,
+    }
+
+    impl SlskdHttp for RemovedHttp {
+        async fn get(
+            &self,
+            _path: &[&str],
+            query: &[(&str, &str)],
+        ) -> Result<HttpReply, HttpFault> {
+            let include_removed = query
+                .iter()
+                .any(|(k, v)| *k == "includeRemoved" && *v == "true");
+            if include_removed {
+                self.include_removed_calls.fetch_add(1, Ordering::SeqCst);
+            }
+            let files = if include_removed {
+                &self.all_files
+            } else {
+                &self.live_files
+            };
+            let body = serde_json::to_vec(&serde_json::json!({
+                "username": "peer",
+                "directories": [{
+                    "directory": "Album",
+                    "files": files
+                }]
+            }))
+            .expect("body");
+            Ok(HttpReply {
+                status: 200,
+                retry_after: None,
+                body,
+            })
+        }
+
+        async fn post(&self, _path: &[&str], _body: Vec<u8>) -> Result<HttpReply, HttpFault> {
+            unreachable!("post unused")
+        }
+
+        async fn delete(
+            &self,
+            _path: &[&str],
+            _query: &[(&str, &str)],
+        ) -> Result<HttpReply, HttpFault> {
+            unreachable!("delete unused")
+        }
+    }
+
+    // Attempt enqueued at 2026-02-19T13:04:05.000Z = 1_771_506_245_000 ms.
+    const ENQUEUED_MS: i64 = 1_771_506_245_000;
+    let mount = std::env::temp_dir().join(format!("slskd-unused-{}", std::process::id()));
+
+    // Case 1: Full batch removed within window (e.g. slskd auto-cleared 2/2 tracks) -> completed.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let repo = SlskdRepository::new(
+        SlskdClient::new(RemovedHttp {
+            live_files: vec![],
+            all_files: vec![
+                serde_json::json!({
+                    "id": "r1", "username": "peer", "filename": "Album\\01.flac",
+                    "size": 100, "bytesTransferred": 100, "state": "Completed, Succeeded",
+                    "endedAt": "2026-02-19T13:04:10.000Z", "removed": true
+                }),
+                serde_json::json!({
+                    "id": "r2", "username": "peer", "filename": "Album\\02.flac",
+                    "size": 120, "bytesTransferred": 120, "state": "Completed, Succeeded",
+                    "endedAt": "2026-02-19T13:04:12.000Z", "removed": true
+                }),
+            ],
+            include_removed_calls: calls.clone(),
+        }),
+        "http://127.0.0.1:9",
+        MOCK_API_KEY,
+        mount.clone(),
+        test_policy(),
+    );
+    let handle = TaskHandle::new(
+        "peer",
+        vec!["Album\\01.flac".to_owned(), "Album\\02.flac".to_owned()],
+    )
+    .with_sizes(vec![100, 120])
+    .with_enqueued_at_ms(Some(ENQUEUED_MS));
+    let status = repo.get_status(&handle).await.expect("status");
+    assert_eq!(status.status, "completed");
+    assert_eq!(status.files_completed, 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Case 2: Split batch (1 recent removed + 1 skewed live transfer from 2 hours ago) ->
+    // live transfer is NEVER dropped by the 60s window, recent removed merges -> completed.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let live_skewed = serde_json::json!({
+        "id": "live-skew", "username": "peer", "filename": "Album\\02.flac",
+        "size": 120, "bytesTransferred": 120, "state": "Completed, Succeeded",
+        "endedAt": "2026-02-19T11:00:00.000Z", "removed": false
+    });
+    let removed_recent = serde_json::json!({
+        "id": "rem-recent", "username": "peer", "filename": "Album\\01.flac",
+        "size": 100, "bytesTransferred": 100, "state": "Completed, Succeeded",
+        "endedAt": "2026-02-19T13:04:10.000Z", "removed": true
+    });
+    let repo = SlskdRepository::new(
+        SlskdClient::new(RemovedHttp {
+            live_files: vec![live_skewed.clone()],
+            all_files: vec![live_skewed, removed_recent],
+            include_removed_calls: calls.clone(),
+        }),
+        "http://127.0.0.1:9",
+        MOCK_API_KEY,
+        mount.clone(),
+        test_policy(),
+    );
+    let split = repo.get_status(&handle).await.expect("split status");
+    assert_eq!(split.status, "completed");
+    assert_eq!(split.files_completed, 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Case 3: Ancient removed transfer from an hour earlier is ignored.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let repo = SlskdRepository::new(
+        SlskdClient::new(RemovedHttp {
+            live_files: vec![],
+            all_files: vec![serde_json::json!({
+                "id": "ancient", "username": "peer", "filename": "Album\\01.flac",
+                "size": 100, "bytesTransferred": 100, "state": "Completed, Succeeded",
+                "endedAt": "2026-02-19T12:00:00.000Z", "removed": true
+            })],
+            include_removed_calls: calls.clone(),
+        }),
+        "http://127.0.0.1:9",
+        MOCK_API_KEY,
+        mount.clone(),
+        test_policy(),
+    );
+    let single = TaskHandle::new("peer", vec!["Album\\01.flac".to_owned()])
+        .with_sizes(vec![100])
+        .with_enqueued_at_ms(Some(ENQUEUED_MS));
+    let ancient = repo.get_status(&single).await.expect("ancient status");
+    assert_eq!(ancient.status, "queued");
+    assert_eq!(ancient.matched_transfers, 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Case 4: Pre-upgrade handle with enqueued_at_ms == None skips includeRemoved HTTP round-trip.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let repo = SlskdRepository::new(
+        SlskdClient::new(RemovedHttp {
+            live_files: vec![],
+            all_files: vec![],
+            include_removed_calls: calls.clone(),
+        }),
+        "http://127.0.0.1:9",
+        MOCK_API_KEY,
+        mount,
+        test_policy(),
+    );
+    let legacy = TaskHandle::new("peer", vec!["Album\\01.flac".to_owned()]);
+    let _ = repo.get_status(&legacy).await.expect("legacy status");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn abort_active_and_remove_transfer_records_continue_past_single_delete_error() {
+    struct PartialDeleteFailHttp {
+        transfers_body: Vec<u8>,
+        fail_id: String,
+        deleted: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl SlskdHttp for PartialDeleteFailHttp {
+        async fn get(
+            &self,
+            path: &[&str],
+            _query: &[(&str, &str)],
+        ) -> Result<HttpReply, HttpFault> {
+            assert_eq!(path[0], "transfers");
+            Ok(HttpReply {
+                status: 200,
+                retry_after: None,
+                body: self.transfers_body.clone(),
+            })
+        }
+
+        async fn post(&self, _path: &[&str], _body: Vec<u8>) -> Result<HttpReply, HttpFault> {
+            unreachable!("post unused")
+        }
+
+        async fn delete(
+            &self,
+            path: &[&str],
+            _query: &[(&str, &str)],
+        ) -> Result<HttpReply, HttpFault> {
+            let id = path.last().copied().unwrap_or_default().to_owned();
+            self.deleted.lock().expect("deleted").push(id.clone());
+            if id == self.fail_id {
+                return Ok(HttpReply {
+                    status: 500,
+                    retry_after: None,
+                    body: b"boom".to_vec(),
+                });
+            }
+            Ok(HttpReply {
+                status: 204,
+                retry_after: None,
+                body: Vec::new(),
+            })
+        }
+    }
+
+    let body = serde_json::to_vec(&serde_json::json!({
+        "username": "peer",
+        "directories": [{
+            "directory": "Album",
+            "files": [
+                {"id": "id-1", "username": "peer", "filename": "Album\\01.flac", "size": 100, "bytesTransferred": 20, "state": "InProgress"},
+                {"id": "id-2", "username": "peer", "filename": "Album\\02.flac", "size": 100, "bytesTransferred": 20, "state": "InProgress"},
+                {"id": "id-3", "username": "peer", "filename": "Album\\03.flac", "size": 100, "bytesTransferred": 100, "state": "Completed, Succeeded"}
+            ]
+        }]
+    }))
+    .expect("body");
+    let handle = TaskHandle::new(
+        "peer",
+        vec![
+            "Album\\01.flac".to_owned(),
+            "Album\\02.flac".to_owned(),
+            "Album\\03.flac".to_owned(),
+        ],
+    );
+    let mount = std::env::temp_dir().join(format!("slskd-unused-{}", std::process::id()));
+
+    // abort_active fails on id-1 but still cancels id-2 (skipping succeeded id-3).
+    let deleted = Arc::new(Mutex::new(Vec::new()));
+    let repo = SlskdRepository::new(
+        SlskdClient::new(PartialDeleteFailHttp {
+            transfers_body: body.clone(),
+            fail_id: "id-1".to_owned(),
+            deleted: deleted.clone(),
+        }),
+        "http://127.0.0.1:9",
+        MOCK_API_KEY,
+        mount.clone(),
+        test_policy(),
+    );
+    assert!(
+        repo.abort_active(&handle).await.is_err(),
+        "first error is propagated"
+    );
+    assert_eq!(
+        *deleted.lock().expect("deleted"),
+        vec!["id-1".to_owned(), "id-2".to_owned()],
+        "abort_active must continue deleting id-2 past id-1 failure"
+    );
+
+    // remove_transfer_records (via abort) fails on id-1 but still deletes id-2 and id-3.
+    let deleted = Arc::new(Mutex::new(Vec::new()));
+    let repo = SlskdRepository::new(
+        SlskdClient::new(PartialDeleteFailHttp {
+            transfers_body: body,
+            fail_id: "id-1".to_owned(),
+            deleted: deleted.clone(),
+        }),
+        "http://127.0.0.1:9",
+        MOCK_API_KEY,
+        mount,
+        test_policy(),
+    );
+    assert!(repo.abort(&handle).await.is_err(), "error is propagated");
+    assert_eq!(
+        *deleted.lock().expect("deleted"),
+        vec!["id-1".to_owned(), "id-2".to_owned(), "id-3".to_owned()],
+        "remove_transfer_records must continue deleting all remaining transfers"
+    );
 }

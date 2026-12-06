@@ -200,6 +200,14 @@ droppedneedle_kernel::sql! {
     /// Stored handles of a task's (`?1`) attempts on one source (`?2`).
     pub(super) SOURCE_HANDLES = "SELECT handle_json FROM download_attempts \
              WHERE task_id = ?1 AND source = ?2 AND handle_json != ''";
+    /// Stored handles of active or preserved Soulseek attempts other than
+    /// job name `?1` (an empty `?1` matches none to exclude, protecting
+    /// legacy empty-job handles from deleting each other's files).
+    pub(super) ACTIVE_SLSKD_HANDLES = "SELECT handle_json FROM download_attempts \
+             WHERE source = 'soulseek' \
+               AND state IN ('acquiring', 'in_use', 'preserved') \
+               AND handle_json != '' \
+               AND (?1 = '' OR job_name != ?1)";
     /// Every attempt on one source (`?1`) whose job name is at least `?2`
     /// and below `?3`, read as a range on `idx_download_attempts_job`: the
     /// attempts on one client item, whatever bitrate each asked for, each
@@ -257,9 +265,12 @@ droppedneedle_kernel::sql! {
     /// The attempts one claim leased.
     pub(super) CLAIMED_ATTEMPTS = ATTEMPT_ROW + " WHERE lease_owner = ?1 AND lease_expires_at = ?2 \
              ORDER BY next_retry_at, created_at, id";
-    /// Defer a cleanup behind its revision.
+    /// Defer a cleanup behind its revision, preserving `'never_started'` so
+    /// a transient cleanup deferral never turns a non-destructive abort into
+    /// a destructive file discard.
     pub(super) RECORD_CLEANUP_FAILURE = "UPDATE download_attempts \
-             SET cleanup_failures = cleanup_failures + 1, error_code = ?1, \
+             SET cleanup_failures = cleanup_failures + 1, \
+                 error_code = CASE WHEN error_code = 'never_started' THEN error_code ELSE ?1 END, \
                  next_retry_at = ?2, lease_owner = NULL, lease_expires_at = NULL, \
                  updated_at = ?3, row_revision = row_revision + 1 \
              WHERE id = ?4 AND row_revision = ?5";
@@ -437,6 +448,20 @@ droppedneedle_kernel::sql! {
     pub(super) LAST_LANDING_OF_ATTEMPT = DECISION_ROW + " WHERE task_id = ?1 \
              AND attempt_id IS ?2 AND outcome != 'deferred' \
              ORDER BY decided_at DESC, id DESC LIMIT 1";
+    /// Wait-spending deferred landing decisions for one task (`?1`) and
+    /// attempt (`?2`), excluding DB-busy, library-unavailable and outage
+    /// deferrals (`?3` is the detail string for `AcoustIdUnavailable::Refused`,
+    /// which spends waits while other AcoustID outages do not).
+    pub(super) DEFERRED_DECISIONS_FOR_ATTEMPT = "SELECT COUNT(*) FROM download_import_decisions \
+             WHERE task_id = ?1 AND attempt_id = ?2 AND outcome = 'deferred' \
+               AND (reason_code IS NULL OR reason_code NOT IN ( \
+                 'journal_unreadable', \
+                 'library_folder_missing', \
+                 'library_off', \
+                 'album_lookup_unavailable' \
+               )) \
+               AND NOT (reason_code = 'acoustid_unavailable' \
+                        AND COALESCE(detail, '') != ?3)";
     /// Every distinct reason spelling stored on decisions, task outcomes,
     /// drop items and blocklist rows.
     pub(super) STORED_REASONS = "SELECT reason_code FROM download_import_decisions \

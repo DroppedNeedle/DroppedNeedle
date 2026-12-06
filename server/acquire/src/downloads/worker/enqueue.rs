@@ -22,18 +22,19 @@ const GAVE_WAY_NOTE: &str = "queued at the peer past the preferred-quality wait"
 
 impl DownloadWorker {
     /// Enqueue queued tasks while under the concurrency cap. With no
-    /// source on, the queue is held as it is.
-    pub(super) async fn enqueue_pass(self: &Arc<Self>, pass: &Pass) {
+    /// source on, the queue is held as it is. Answers how many tasks were
+    /// actually journaled as enqueued.
+    pub(super) async fn enqueue_pass(self: &Arc<Self>, pass: &Pass) -> usize {
         if pass.sources.is_empty() {
             // No source is on: queued tasks wait untouched, with no look,
             // no enqueue key and no backoff spent, so the first pass after
             // one is turned on starts them.
-            return;
+            return 0;
         }
         // The same while the library folder cannot take files: the
         // download would only wait to land.
         if pass.library.is_some() {
-            return;
+            return 0;
         }
         let Some(live) = self
             .read_step("downloads.live", |store| {
@@ -42,7 +43,7 @@ impl DownloadWorker {
             .await
         else {
             // Without the live count the cap cannot hold; skip this pass.
-            return;
+            return 0;
         };
         let Some(queued) = self
             .read_step("downloads.queued", |store| {
@@ -50,21 +51,24 @@ impl DownloadWorker {
             })
             .await
         else {
-            return;
+            return 0;
         };
         self.prune_queue_memory(&queued);
         let mut budget = pass
             .config
             .max_concurrent_downloads
             .saturating_sub(live.len());
+        let mut enqueued = 0;
         for task in queued {
             if budget == 0 {
                 break;
             }
             if self.enqueue_one(pass, &task).await {
                 budget -= 1;
+                enqueued += 1;
             }
         }
+        enqueued
     }
 
     /// Forget backoff and warning marks for tasks that left the queue.
@@ -194,9 +198,9 @@ impl DownloadWorker {
             let source_index = handled_count(&attempts, Some(&source.tag()));
             match source.enqueue(&task.id, source_index).await {
                 Ok(handle) => {
-                    self.journal_enqueued(pass, task, source, handled, source_index, &handle, None)
+                    return self
+                        .journal_enqueued(pass, task, source, handled, source_index, &handle, None)
                         .await;
-                    return true;
                 }
                 Err(SourceError::LocalFault(detail)) => {
                     // Our side is broken (disk, mount): back off without
@@ -379,7 +383,7 @@ impl DownloadWorker {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn journal_enqueued(
         &self,
-        pass: &Pass,
+        _pass: &Pass,
         task: &TaskRow,
         source: &Arc<dyn DownloadSource>,
         attempt_number: i64,
@@ -387,7 +391,7 @@ impl DownloadWorker {
         handle: &SourceHandle,
         replaces: Option<&AttemptRow>,
     ) -> bool {
-        let now = pass.now;
+        let now = self.now_unix_f64();
         let handle_json = match serde_json::to_string(handle) {
             Ok(json) => json,
             Err(error) => {
@@ -464,6 +468,7 @@ impl DownloadWorker {
                     last_move_at: now,
                     give_way_from: now,
                     waited_at_client: false,
+                    ever_materialized: source.queue_is_local(),
                 },
             );
         }

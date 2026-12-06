@@ -298,6 +298,7 @@ impl PluginDownloadSource {
             release_identity: release_identity(release),
             pinned: false,
             adopted: false,
+            enqueued_at_ms: None,
         })
     }
 

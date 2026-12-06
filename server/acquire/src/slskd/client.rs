@@ -203,6 +203,25 @@ impl<T: SlskdHttp> SlskdClient<T> {
         Ok(payload.into_transfers())
     }
 
+    /// GET /api/v0/transfers/downloads/{username}?includeRemoved=true,
+    /// flattened to transfers (including records slskd auto-removed on
+    /// completion). A 404 means "no such user bucket" and yields an empty list.
+    pub async fn get_downloads_including_removed(
+        &self,
+        username: &str,
+    ) -> Result<Vec<SlskdTransfer>, ClientError> {
+        let path = ["transfers", "downloads", segment(username)?];
+        let reply = self
+            .with_rate_limit_retry(|| self.http.get(&path, &[("includeRemoved", "true")]))
+            .await?;
+        if reply.status == 404 {
+            return Ok(Vec::new());
+        }
+        Self::check(&reply)?;
+        let payload: SlskdUserTransfers = Self::decode(&reply)?;
+        Ok(payload.into_transfers())
+    }
+
     /// GET /api/v0/transfers/downloads (every peer), username preserved per
     /// transfer: the flatten loses it, so it is carried down from the
     /// per-user block. For the downloads-mount diagnostic, not the
