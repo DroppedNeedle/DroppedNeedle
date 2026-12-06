@@ -470,7 +470,7 @@ impl DownloadWorker {
             ),
             WatchdogOutcome::Stalled => (Reason::Stalled, "transfer stalled".to_owned()),
             WatchdogOutcome::GiveWay => {
-                if !self.give_way(pass, task, attempt, source).await {
+                if !self.give_way(pass, task, attempt, source, handle).await {
                     // No other copy now: this one keeps its place in the
                     // queue, and the next look waits another full wait.
                     if let Ok(mut cache) = self.poll_cache.lock()
@@ -520,6 +520,7 @@ impl DownloadWorker {
         task: &TaskRow,
         attempt: &AttemptRow,
         source: &Arc<dyn DownloadSource>,
+        handle: &SourceHandle,
     ) -> bool {
         // No new copy while the library folder cannot take files, as for
         // any enqueue.
@@ -557,6 +558,7 @@ impl DownloadWorker {
                     )
                     .await;
                 if moved {
+                    source.note_attempt_failure(handle, Reason::QueueGaveWay);
                     tracing::info!(task_id = %task.id, "queued copy gave way to the next one");
                 }
                 moved
@@ -579,11 +581,12 @@ impl DownloadWorker {
         now: f64,
         task: &TaskRow,
         attempt: &AttemptRow,
-        _source: &Arc<dyn DownloadSource>,
+        source: &Arc<dyn DownloadSource>,
         handle: &SourceHandle,
         outcome: TaskOutcome<'_>,
         quarantine: Option<QuarantineReason>,
     ) {
+        source.note_attempt_failure(handle, outcome.reason);
         if let Some(quarantine) = quarantine
             && outcome.reason.against_source()
         {

@@ -3010,12 +3010,15 @@ fn acquire_source_gates() {
     let lines = acquire_code();
     // The one conversion.
     let tag_file = "downloads/source_tag.rs";
-    // Allowed lines, with the reason: Prowlarr's `protocol` field is
-    // Prowlarr's own wire value, not our stored text.
-    let allowed = [(
-        "usenet/prowlarr.rs",
-        "if !release.protocol.eq_ignore_ascii_case(\"usenet\") {",
-    )];
+    // Allowed lines, with the reason: Prowlarr's `protocol` field and slskd's
+    // 500 error bodies are third-party wire values, not our stored text.
+    let allowed = [
+        (
+            "usenet/prowlarr.rs",
+            "if !release.protocol.eq_ignore_ascii_case(\"usenet\") {",
+        ),
+        ("slskd/client.rs", "|| lower.contains(\"soulseek\")"),
+    ];
     let found: Vec<String> = lines
         .iter()
         .filter(|(file, _, code)| {
