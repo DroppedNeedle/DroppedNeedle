@@ -120,7 +120,8 @@ export const BLOCK_LABELS: Record<VisualBlockKind, string> = {
 	now_playing: 'Now playing',
 	gig: 'Gig',
 	buttons: 'Buttons',
-	rule: 'Rule'
+	rule: 'Rule',
+	custom: 'Custom code'
 };
 
 /** Blocks that draw nothing without a source. */

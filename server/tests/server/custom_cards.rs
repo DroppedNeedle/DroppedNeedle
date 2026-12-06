@@ -1829,3 +1829,486 @@ async fn placed_card_stock_and_size_narrowing_never_bricks_layout_saves() {
 
     app.stop().await;
 }
+
+fn visual_with_custom_code_def(title: &str, reads: &[&str]) -> Value {
+    json!({
+        "kind": "visual",
+        "version": 1,
+        "sources": [
+            {
+                "id": "recent",
+                "read": "listening.recent",
+                "params": { "limit": 4 }
+            }
+        ],
+        "bands": [
+            {
+                "id": "b1",
+                "ratio": "1",
+                "columns": [
+                    {
+                        "blocks": [
+                            { "id": "h1", "kind": "headline", "text": title },
+                            {
+                                "id": "c1",
+                                "kind": "custom",
+                                "code": {
+                                    "html": format!("<div>{title}</div>"),
+                                    "height": 120,
+                                    "reads": reads,
+                                    "does": ["play"],
+                                    "storage": true,
+                                    "feeds": ["living-room-amp"]
+                                }
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    })
+}
+
+fn visual_custom_create_body(title: &str, reads: &[&str]) -> Value {
+    json!({
+        "kind": "visual",
+        "title": title,
+        "description": "Studio card with custom block",
+        "stock": "plain",
+        "default_width": "half",
+        "default_rows": 1,
+        "definition": visual_with_custom_code_def(title, reads),
+    })
+}
+
+#[tokio::test]
+async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
+    let app = TestApp::start("cards-visual-custom-blocks").await;
+    let admin = app.login_admin().await;
+    let ada = app.login_user("ada").await;
+
+    // 1. Under default `admins_only`, member cannot create, import, or add custom code to a visual card.
+    let (status, err) = call(
+        &app,
+        &ada.authorization,
+        "POST",
+        CARDS,
+        Some(visual_custom_create_body(
+            "Member Custom Block",
+            &["player.now"],
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{err}");
+    assert_eq!(err["error"]["code"], json!("CODE_CARDS_FORBIDDEN"));
+
+    // Member can create a pure visual card, then trying to update it with a custom block is refused.
+    let (status, ada_pure) = call(
+        &app,
+        &ada.authorization,
+        "POST",
+        CARDS,
+        Some(visual_create_body("Ada Pure Visual")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{ada_pure}");
+    assert_eq!(ada_pure["capabilities"]["has_custom_code"], json!(false));
+    let ada_pure_id = ada_pure["id"].as_str().expect("id").to_owned();
+
+    let (status, err) = call(
+        &app,
+        &ada.authorization,
+        "PUT",
+        &format!("{CARDS}/{ada_pure_id}"),
+        Some(json!({
+            "expected_revision": 1,
+            "title": "Ada Pure Visual",
+            "description": "Adding custom block",
+            "stock": "plain",
+            "default_width": "half",
+            "default_rows": 1,
+            "definition": visual_with_custom_code_def("Ada Pure Visual", &["player.now"]),
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{err}");
+    assert_eq!(err["error"]["code"], json!("CODE_CARDS_FORBIDDEN"));
+
+    // Admin creates a house visual card with custom block; capabilities roll up cleanly.
+    let (status, house_custom) = call(
+        &app,
+        &admin,
+        "POST",
+        ADMIN_CARDS,
+        Some(visual_custom_create_body(
+            "House Studio Code",
+            &["player.now"],
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{house_custom}");
+    assert_eq!(house_custom["capabilities"]["has_custom_code"], json!(true));
+    assert_eq!(house_custom["capabilities"]["storage"], json!(true));
+    assert_eq!(
+        house_custom["capabilities"]["reads"],
+        json!(["listening.recent", "player.now"])
+    );
+    assert_eq!(house_custom["capabilities"]["does"], json!(["play"]));
+    assert_eq!(
+        house_custom["capabilities"]["feeds"],
+        json!(["living-room-amp"])
+    );
+    let house_custom_id = house_custom["id"].as_str().expect("id").to_owned();
+
+    // House visual card with custom block declaring `smart_playlists.*` is refused as personal-only.
+    let (status, err) = call(
+        &app,
+        &admin,
+        "POST",
+        ADMIN_CARDS,
+        Some(visual_custom_create_body(
+            "House Personal Smart",
+            &["smart_playlists.list"],
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+    assert_eq!(err["error"]["code"], json!("PRIVATE_WIDGET_NOT_SHARED"));
+
+    // Member cannot duplicate a house visual card containing a custom block under `admins_only`.
+    let (status, err) = call(
+        &app,
+        &ada.authorization,
+        "POST",
+        &format!("{CARDS}/{house_custom_id}/duplicate"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{err}");
+    assert_eq!(err["error"]["code"], json!("CODE_CARDS_FORBIDDEN"));
+
+    // Export house visual card with custom block; member cannot import it under `admins_only`.
+    let (status, exported) = call(
+        &app,
+        &ada.authorization,
+        "GET",
+        &format!("{CARDS}/{house_custom_id}/export"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{exported}");
+    let portable_json = exported["content"].as_str().expect("content").to_owned();
+
+    let (status, err) = call(
+        &app,
+        &ada.authorization,
+        "POST",
+        &format!("{CARDS}/import"),
+        Some(json!({ "content": portable_json })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{err}");
+    assert_eq!(err["error"]["code"], json!("CODE_CARDS_FORBIDDEN"));
+
+    // 2. Switch policy to `all_users`: member can create, import, and duplicate visual cards with custom blocks.
+    let (status, _) = call(
+        &app,
+        &admin,
+        "PUT",
+        CARDS_POLICY,
+        Some(json!({ "code_cards_policy": "all_users" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, ada_custom) = call(
+        &app,
+        &ada.authorization,
+        "POST",
+        CARDS,
+        Some(visual_custom_create_body(
+            "Ada Custom Studio",
+            &["player.now"],
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{ada_custom}");
+    assert_eq!(ada_custom["capabilities"]["has_custom_code"], json!(true));
+    let ada_custom_id = ada_custom["id"].as_str().expect("id").to_owned();
+
+    let (status, imported_custom) = call(
+        &app,
+        &ada.authorization,
+        "POST",
+        &format!("{CARDS}/import"),
+        Some(json!({ "content": portable_json })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{imported_custom}");
+    assert_eq!(
+        imported_custom["capabilities"]["has_custom_code"],
+        json!(true)
+    );
+
+    let (status, duplicated_custom) = call(
+        &app,
+        &ada.authorization,
+        "POST",
+        &format!("{CARDS}/{house_custom_id}/duplicate"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{duplicated_custom}");
+    assert_eq!(
+        duplicated_custom["capabilities"]["has_custom_code"],
+        json!(true)
+    );
+
+    // 3. Board cap (`MAX_CODE_CARDS_PER_BOARD = 4`) counts visual cards with custom blocks together with Code Cards.
+    let (status, ada_code) = call(
+        &app,
+        &ada.authorization,
+        "POST",
+        CARDS,
+        Some(code_create_body("Ada Full Code", &["library.stats"])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{ada_code}");
+    let ada_code_id = ada_code["id"].as_str().expect("id").to_owned();
+
+    // 4 combined code spots + 1 pure visual spot succeeds; adding a 5th code spot (visual custom) fails.
+    let (status, err) = call(
+        &app,
+        &ada.authorization,
+        "PUT",
+        ME_HOME,
+        Some(json!({
+            "expected_revision": 0,
+            "document": board_doc_with_cards(vec![
+                card_spot("s1", &ada_code_id, "half", 1),
+                card_spot("s2", &ada_custom_id, "half", 1),
+                card_spot("s3", &ada_custom_id, "half", 1),
+                card_spot("s4", &ada_custom_id, "half", 1),
+                card_spot("s5", &house_custom_id, "half", 1),
+            ])
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+    assert_eq!(err["error"]["code"], json!("INVALID_LAYOUT"));
+
+    // Placing 1 pure visual + 1 personal visual-custom + 1 house visual-custom succeeds.
+    let (status, saved_ada_home) = call(
+        &app,
+        &ada.authorization,
+        "PUT",
+        ME_HOME,
+        Some(json!({
+            "expected_revision": 0,
+            "document": board_doc_with_cards(vec![
+                card_spot("pure_1", &ada_pure_id, "half", 1),
+                card_spot("custom_personal_1", &ada_custom_id, "half", 1),
+                card_spot("custom_house_1", &house_custom_id, "half", 1),
+            ])
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved_ada_home}");
+
+    // Admin places house visual-custom on shared layout and personal layout; 5th spot on shared fails.
+    let (status, err) = call(
+        &app,
+        &admin,
+        "PUT",
+        ADMIN_HOME,
+        Some(json!({
+            "expected_revision": 0,
+            "document": board_doc_with_cards(vec![
+                card_spot("h1", &house_custom_id, "half", 1),
+                card_spot("h2", &house_custom_id, "half", 1),
+                card_spot("h3", &house_custom_id, "half", 1),
+                card_spot("h4", &house_custom_id, "half", 1),
+                card_spot("h5", &house_custom_id, "half", 1),
+            ])
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+    assert_eq!(err["error"]["code"], json!("INVALID_LAYOUT"));
+
+    let (status, _) = call(
+        &app,
+        &admin,
+        "PUT",
+        ADMIN_HOME,
+        Some(json!({
+            "expected_revision": 0,
+            "document": board_doc_with_cards(vec![card_spot("h1", &house_custom_id, "half", 1)])
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = call(
+        &app,
+        &admin,
+        "PUT",
+        ME_HOME,
+        Some(json!({
+            "expected_revision": 0,
+            "document": board_doc_with_cards(vec![card_spot("a1", &house_custom_id, "half", 1)])
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Admin usage counts placed visual-with-custom-code spots in `code_spots_*`
+    // while keeping card totals counted by `kind`.
+    let (status, usage) = call(&app, &admin, "GET", CARDS_USAGE, None).await;
+    assert_eq!(status, StatusCode::OK, "{usage}");
+    assert_eq!(usage["code_spots_admin_homes"], json!(1));
+    assert_eq!(usage["code_spots_member_homes"], json!(2));
+    assert_eq!(usage["code_spots_house"], json!(1));
+    assert_eq!(usage["personal_visual_cards"], json!(4));
+    assert_eq!(usage["personal_code_cards"], json!(1));
+    assert_eq!(usage["house_visual_cards"], json!(1));
+    assert_eq!(usage["house_code_cards"], json!(0));
+
+    // 4. Switch policy back to `admins_only`: Ada's personal visual-custom spot gets `policy_off`,
+    // while the house visual-custom spot and her pure visual spot remain available.
+    let (status, _) = call(
+        &app,
+        &admin,
+        "PUT",
+        CARDS_POLICY,
+        Some(json!({ "code_cards_policy": "admins_only" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, ada_view) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let items = ada_view["document"]["items"].as_array().expect("items");
+    let item_by_id = |id: &str| {
+        items
+            .iter()
+            .find(|item| item["id"] == json!(id))
+            .expect("item present")
+    };
+    assert_eq!(item_by_id("pure_1")["available"], json!(true));
+    assert_eq!(item_by_id("custom_personal_1")["available"], json!(false));
+    assert_eq!(
+        item_by_id("custom_personal_1")["unavailable_reason"],
+        json!("policy_off")
+    );
+    assert_eq!(item_by_id("custom_house_1")["available"], json!(true));
+
+    // 5. Switch policy to `off`: both custom-code visual spots get `policy_off`, pure visual stays available.
+    let (status, _) = call(
+        &app,
+        &admin,
+        "PUT",
+        CARDS_POLICY,
+        Some(json!({ "code_cards_policy": "off" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, ada_off) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let off_items = ada_off["document"]["items"].as_array().expect("items");
+    let off_by_id = |id: &str| {
+        off_items
+            .iter()
+            .find(|item| item["id"] == json!(id))
+            .expect("item present")
+    };
+    assert_eq!(off_by_id("pure_1")["available"], json!(true));
+    assert_eq!(off_by_id("custom_personal_1")["available"], json!(false));
+    assert_eq!(
+        off_by_id("custom_personal_1")["unavailable_reason"],
+        json!("policy_off")
+    );
+    assert_eq!(off_by_id("custom_house_1")["available"], json!(false));
+    assert_eq!(
+        off_by_id("custom_house_1")["unavailable_reason"],
+        json!("policy_off")
+    );
+
+    // Under `off`, admin cannot create, house-create, or clone-to-house a visual card with custom block.
+    for (label, uri, body) in [
+        (
+            "admin personal create",
+            CARDS.to_owned(),
+            visual_custom_create_body("Blocked Admin Personal", &["player.now"]),
+        ),
+        (
+            "admin house create",
+            ADMIN_CARDS.to_owned(),
+            visual_custom_create_body("Blocked Admin House", &["player.now"]),
+        ),
+        (
+            "admin clone-to-house",
+            format!("{ADMIN_CARDS}/{house_custom_id}/clone-to-house"),
+            json!({ "title": "Blocked Clone" }),
+        ),
+    ] {
+        let (status, err) = call(&app, &admin, "POST", &uri, Some(body)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{label}: {err}");
+        assert_eq!(
+            err["error"]["code"],
+            json!("CODE_CARDS_FORBIDDEN"),
+            "{label}: {err}"
+        );
+    }
+
+    // Pure visual cards are STILL allowed under `off` for both admin and member.
+    let (status, pure_under_off) = call(
+        &app,
+        &ada.authorization,
+        "POST",
+        CARDS,
+        Some(visual_create_body("Pure Still Works Under Off")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{pure_under_off}");
+
+    // Keeping a custom block on update fails under `off`, while stripping custom blocks out succeeds!
+    let (status, err) = call(
+        &app,
+        &ada.authorization,
+        "PUT",
+        &format!("{CARDS}/{ada_custom_id}"),
+        Some(json!({
+            "expected_revision": 1,
+            "title": "Still Has Custom",
+            "description": "",
+            "stock": "plain",
+            "default_width": "half",
+            "default_rows": 1,
+            "definition": visual_with_custom_code_def("Still Has Custom", &["player.now"]),
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{err}");
+    assert_eq!(err["error"]["code"], json!("CODE_CARDS_FORBIDDEN"));
+
+    let (status, stripped) = call(
+        &app,
+        &ada.authorization,
+        "PUT",
+        &format!("{CARDS}/{ada_custom_id}"),
+        Some(json!({
+            "expected_revision": 1,
+            "title": "Stripped To Pure Visual",
+            "description": "",
+            "stock": "plain",
+            "default_width": "half",
+            "default_rows": 1,
+            "definition": visual_def("Stripped To Pure Visual"),
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{stripped}");
+    assert_eq!(stripped["capabilities"]["has_custom_code"], json!(false));
+
+    app.stop().await;
+}

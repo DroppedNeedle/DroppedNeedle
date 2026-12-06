@@ -14950,6 +14950,8 @@ export interface components {
             does?: components["schemas"]["CardAction"][];
             /** @description Declared admin-configured named external feed slugs. */
             feeds?: string[];
+            /** @description True when a visual card contains at least one sealed `custom` code block. */
+            has_custom_code?: boolean;
             /** @description Declared opted-in publisher plugin routes. */
             plugins?: components["schemas"]["CardPluginCapability"][];
             /** @description Declared built-in read-only data feeds (`snake_case` canonical IDs). */
@@ -15916,6 +15918,26 @@ export interface components {
              * @description When it was saved, unix milliseconds.
              */
             saved_at: number;
+        };
+        /** @description Sealed HTML/CSS/JS payload and declared capabilities for a visual `custom` block. */
+        CustomBlockCode: {
+            /** @description Declared click-gated bridge actions. */
+            does?: components["schemas"]["CardAction"][];
+            /** @description Declared admin-configured named external feed slugs. */
+            feeds?: string[];
+            /**
+             * Format: int32
+             * @description Optional height in CSS pixels (`40..=480`; defaults to `112`).
+             */
+            height?: number | null;
+            /** @description Self-contained HTML/CSS/JS fragment run inside the sealed card runtime. */
+            html: string;
+            /** @description Declared opted-in publisher plugin routes. */
+            plugins?: components["schemas"]["CardPluginCapability"][];
+            /** @description Declared built-in read-only data feeds (`snake_case` canonical IDs). */
+            reads?: string[];
+            /** @description Whether this custom block declares per-(user, card) KV storage access. */
+            storage?: boolean;
         };
         /** @description Full custom card record including `definition` returned by `GET/POST/PUT`. */
         CustomCardDetail: {
@@ -31812,6 +31834,8 @@ export interface components {
         VisualBandRatio: "1" | "1:1" | "2:1" | "1:2" | "1:1:1";
         /** @description One native block placed inside a visual card column. */
         VisualBlock: {
+            /** @description Sealed code payload required when `kind == "custom"` and forbidden otherwise. */
+            code?: null | components["schemas"]["CustomBlockCode"];
             /** @description Optional field name within the bound source. */
             field?: string | null;
             /** @description Unique block identifier within the card (`1..=32` safe ASCII chars). */
@@ -31830,10 +31854,11 @@ export interface components {
             text?: string | null;
         };
         /**
-         * @description Closed list of the 12 native Controlled Chaos blocks in Card Studio.
+         * @description Closed list of native Controlled Chaos blocks (plus the sealed `custom`
+         *     code block) available in Card Studio.
          * @enum {string}
          */
-        VisualBlockKind: "kicker" | "headline" | "note" | "figure" | "meter" | "tags" | "cover" | "shelf" | "now_playing" | "gig" | "buttons" | "rule";
+        VisualBlockKind: "kicker" | "headline" | "note" | "figure" | "meter" | "tags" | "cover" | "shelf" | "now_playing" | "gig" | "buttons" | "rule" | "custom";
         /**
          * @description Breakpoint visibility chip for one visual block.
          * @enum {string}

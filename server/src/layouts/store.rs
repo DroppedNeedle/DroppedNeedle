@@ -18,7 +18,7 @@ use super::sql::{
 };
 use super::validate::decode_lenient;
 use crate::cards::models::{
-    CardCapabilities, CustomCardKind, CustomCardScope, MAX_CODE_CARDS_PER_BOARD, ResolvedCardMeta,
+    CardCapabilities, CustomCardScope, MAX_CODE_CARDS_PER_BOARD, ResolvedCardMeta, card_runs_code,
 };
 
 /// One stored personal or shared layout snapshot read from SQLite.
@@ -441,10 +441,12 @@ impl LayoutStore {
                                     });
                                 }
                             }
+                            let capabilities =
+                                decode_card_capabilities_lenient(&card.id, &card.capabilities_json);
                             if !unchanged_geometry {
-                                validate_card_spot_geometry(id, &card, *width, *rows)?;
+                                validate_card_spot_geometry(id, &card, &capabilities, *width, *rows)?;
                             }
-                            if card.kind == CustomCardKind::Code {
+                            if card_runs_code(card.kind, &capabilities) {
                                 code_card_spots += 1;
                                 if code_card_spots > MAX_CODE_CARDS_PER_BOARD {
                                     return Err(LayoutError::InvalidLayout {
@@ -636,10 +638,12 @@ impl LayoutStore {
                                     item_id: id.clone(),
                                 });
                             }
+                            let capabilities =
+                                decode_card_capabilities_lenient(&card.id, &card.capabilities_json);
                             if !unchanged_geometry {
-                                validate_card_spot_geometry(id, &card, *width, *rows)?;
+                                validate_card_spot_geometry(id, &card, &capabilities, *width, *rows)?;
                             }
-                            if card.kind == CustomCardKind::Code {
+                            if card_runs_code(card.kind, &capabilities) {
                                 code_card_spots += 1;
                                 if code_card_spots > MAX_CODE_CARDS_PER_BOARD {
                                     return Err(LayoutError::InvalidLayout {
@@ -792,6 +796,7 @@ fn decode_card_capabilities_lenient(card_id: &str, raw: &str) -> CardCapabilitie
 fn validate_card_spot_geometry(
     item_id: &str,
     card: &CardMetaRow,
+    capabilities: &CardCapabilities,
     width: WidgetWidth,
     rows: Option<u8>,
 ) -> Result<(), LayoutError> {
@@ -801,7 +806,6 @@ fn validate_card_spot_geometry(
             item_id: Some(item_id.to_owned()),
         });
     }
-    let capabilities = decode_card_capabilities_lenient(&card.id, &card.capabilities_json);
     if !capabilities.sizes.is_empty() && !capabilities.sizes.contains(&width) {
         return Err(LayoutError::InvalidLayout {
             message: format!("Width '{}' is not supported by this card.", width.as_str()),

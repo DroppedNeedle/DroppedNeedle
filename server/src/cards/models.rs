@@ -14,12 +14,22 @@ pub const CARD_SCHEMA_VERSION: i64 = 1;
 pub const MAX_PERSONAL_CARDS: u32 = 20;
 /// Maximum house cards an instance may save.
 pub const MAX_HOUSE_CARDS: u32 = 20;
-/// Maximum `kind = 'code'` card spots allowed on one board.
+/// Maximum `kind = 'code'` (or custom-code visual) card spots allowed on one board.
 pub const MAX_CODE_CARDS_PER_BOARD: u32 = 4;
 /// Maximum raw Code HTML or serialized Visual JSON size in bytes.
 pub const MAX_DEFINITION_BYTES: u32 = 65_536;
 /// Maximum JSON-encoded `definition_json` bytes stored in SQLite (matches CHECK).
 pub const MAX_STORED_DEFINITION_BYTES: usize = 131_200;
+/// Maximum sealed `custom` code blocks allowed inside one visual card.
+pub const MAX_VISUAL_CUSTOM_BLOCKS: usize = 3;
+/// Maximum raw HTML bytes inside a single visual `custom` code block.
+pub const MAX_CUSTOM_BLOCK_HTML_BYTES: usize = 16_384;
+/// Minimum iframe height in CSS pixels for a visual `custom` code block.
+pub const MIN_CUSTOM_BLOCK_HEIGHT: u16 = 40;
+/// Maximum iframe height in CSS pixels for a visual `custom` code block.
+pub const MAX_CUSTOM_BLOCK_HEIGHT: u16 = 480;
+/// Default iframe height in CSS pixels for a visual `custom` code block.
+pub const DEFAULT_CUSTOM_BLOCK_HEIGHT: u16 = 112;
 /// Maximum JSON-encoded `capabilities_json` bytes stored in SQLite (matches CHECK).
 pub const MAX_CAPABILITIES_BYTES: usize = 4_096;
 /// Maximum KV keys per `(user_id, card_id)`.
@@ -265,6 +275,9 @@ pub struct CardCapabilities {
     /// data (`smart_playlists.*`) that cannot be saved on a `scope = 'house'` card.
     #[serde(default)]
     pub uses_personal_sources: bool,
+    /// True when a visual card contains at least one sealed `custom` code block.
+    #[serde(default)]
+    pub has_custom_code: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -315,7 +328,8 @@ pub enum VisualBreakpoint {
     Phone,
 }
 
-/// Closed list of the 12 native Controlled Chaos blocks in Card Studio.
+/// Closed list of native Controlled Chaos blocks (plus the sealed `custom`
+/// code block) available in Card Studio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum VisualBlockKind {
@@ -331,6 +345,37 @@ pub enum VisualBlockKind {
     Gig,
     Buttons,
     Rule,
+    Custom,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Sealed HTML/CSS/JS payload and declared capabilities for a visual `custom` block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CustomBlockCode {
+    /// Self-contained HTML/CSS/JS fragment run inside the sealed card runtime.
+    pub html: String,
+    /// Optional height in CSS pixels (`40..=480`; defaults to `112`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u16>,
+    /// Declared built-in read-only data feeds (`snake_case` canonical IDs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<String>,
+    /// Declared click-gated bridge actions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub does: Vec<CardAction>,
+    /// Whether this custom block declares per-(user, card) KV storage access.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub storage: bool,
+    /// Declared opted-in publisher plugin routes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<CardPluginCapability>,
+    /// Declared admin-configured named external feed slugs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds: Vec<String>,
 }
 
 /// One card-level data binding (`A`, `B`, or `C`) shared across blocks.
@@ -372,6 +417,9 @@ pub struct VisualBlock {
     /// Optional typed display options for the block.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub options: BTreeMap<String, CardSettingValue>,
+    /// Sealed code payload required when `kind == "custom"` and forbidden otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<CustomBlockCode>,
 }
 
 /// One vertical stack of blocks inside a band.
@@ -672,6 +720,13 @@ pub struct SetCardStateResponse {
     pub total_bytes: u32,
 }
 
+/// Whether a card executes custom script (either a full Code Card or a visual
+/// card containing at least one sealed `custom` code block).
+#[must_use]
+pub const fn card_runs_code(kind: CustomCardKind, capabilities: &CardCapabilities) -> bool {
+    matches!(kind, CustomCardKind::Code) || capabilities.has_custom_code
+}
+
 /// Compact metadata for one card row resolved by `LayoutStore` during layout
 /// reads and writes without fetching `definition_json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -683,4 +738,13 @@ pub struct ResolvedCardMeta {
     pub title: String,
     pub content_hash: String,
     pub capabilities: CardCapabilities,
+}
+
+impl ResolvedCardMeta {
+    /// Whether this card executes custom script and is therefore governed by
+    /// `code_cards_policy` and `MAX_CODE_CARDS_PER_BOARD`.
+    #[must_use]
+    pub const fn runs_code(&self) -> bool {
+        card_runs_code(self.kind, &self.capabilities)
+    }
 }

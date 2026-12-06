@@ -23,7 +23,7 @@ use super::models::{
 };
 use super::store::{EffectiveStored, LayoutStore, LiveSources, SourceRefs};
 use super::validate::{DecodedLayout, decode_lenient, validate_and_serialize};
-use crate::cards::models::{CustomCardKind, CustomCardScope};
+use crate::cards::models::CustomCardScope;
 
 /// Typed errors produced by [`LayoutService`]. Mapped to HTTP status codes only
 /// in `handlers.rs`.
@@ -714,9 +714,8 @@ fn project_item(
             None => Some(UnavailableReason::SourceGone),
             Some(card) => {
                 card_meta = Some(card);
-                match card.kind {
-                    CustomCardKind::Visual => None,
-                    CustomCardKind::Code => match code_cards_policy {
+                if card.runs_code() {
+                    match code_cards_policy {
                         CodeCardsPolicy::Off => Some(UnavailableReason::PolicyOff),
                         CodeCardsPolicy::AdminsOnly => {
                             if viewer.is_admin || card.scope == CustomCardScope::House {
@@ -726,7 +725,9 @@ fn project_item(
                             }
                         }
                         CodeCardsPolicy::AllUsers => None,
-                    },
+                    }
+                } else {
+                    None
                 }
             }
         },
