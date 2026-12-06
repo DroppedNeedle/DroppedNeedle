@@ -51585,6 +51585,10 @@
             },
             "description": "Declared admin-configured named external feed slugs."
           },
+          "has_custom_code": {
+            "type": "boolean",
+            "description": "True when a visual card contains at least one sealed `custom` code block."
+          },
           "plugins": {
             "type": "array",
             "items": {
@@ -53778,6 +53782,61 @@
             "description": "When it was saved, unix milliseconds."
           }
         }
+      },
+      "CustomBlockCode": {
+        "type": "object",
+        "description": "Sealed HTML/CSS/JS payload and declared capabilities for a visual `custom` block.",
+        "required": [
+          "html"
+        ],
+        "properties": {
+          "does": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CardAction"
+            },
+            "description": "Declared click-gated bridge actions."
+          },
+          "feeds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Declared admin-configured named external feed slugs."
+          },
+          "height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Optional height in CSS pixels (`40..=480`; defaults to `112`).",
+            "minimum": 0
+          },
+          "html": {
+            "type": "string",
+            "description": "Self-contained HTML/CSS/JS fragment run inside the sealed card runtime."
+          },
+          "plugins": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CardPluginCapability"
+            },
+            "description": "Declared opted-in publisher plugin routes."
+          },
+          "reads": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Declared built-in read-only data feeds (`snake_case` canonical IDs)."
+          },
+          "storage": {
+            "type": "boolean",
+            "description": "Whether this custom block declares per-(user, card) KV storage access."
+          }
+        },
+        "additionalProperties": false
       },
       "CustomCardDetail": {
         "type": "object",
@@ -89669,6 +89728,17 @@
           "kind"
         ],
         "properties": {
+          "code": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CustomBlockCode"
+              }
+            ],
+            "description": "Sealed code payload required when `kind == \"custom\"` and forbidden otherwise."
+          },
           "field": {
             "type": [
               "string",
@@ -89720,7 +89790,7 @@
       },
       "VisualBlockKind": {
         "type": "string",
-        "description": "Closed list of the 12 native Controlled Chaos blocks in Card Studio.",
+        "description": "Closed list of native Controlled Chaos blocks (plus the sealed `custom`\ncode block) available in Card Studio.",
         "enum": [
           "kicker",
           "headline",
@@ -89733,7 +89803,8 @@
           "now_playing",
           "gig",
           "buttons",
-          "rule"
+          "rule",
+          "custom"
         ]
       },
       "VisualBreakpoint": {

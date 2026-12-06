@@ -1,8 +1,9 @@
-// Shared Lucide icon mapping for the twelve Card Studio blocks, used by
-// both the Add block picker and the right-hand Hierarchy Inspector so each
+// Shared Lucide icon mapping for the Card Studio blocks, used by both
+// the Add block picker and the right-hand Hierarchy Inspector so each
 // block kind reads at a glance.
 import {
 	AlignLeft,
+	Code,
 	Disc3,
 	Gauge,
 	Hash,
@@ -30,5 +31,6 @@ export const BLOCK_ICONS: Record<VisualBlockKind, KitIcon> = {
 	now_playing: Disc3,
 	gig: Ticket,
 	buttons: MousePointerClick,
-	rule: Minus
+	rule: Minus,
+	custom: Code
 };

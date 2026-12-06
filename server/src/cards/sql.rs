@@ -157,7 +157,7 @@ droppedneedle_kernel::sql! {
          JOIN json_each(l.document_json, '$.items') j \
          JOIN app_custom_cards c ON c.id = json_extract(j.value, '$.card_id') \
          WHERE json_extract(j.value, '$.kind') = 'card' \
-           AND c.kind = 'code' \
+           AND (c.kind = 'code' OR json_extract(c.capabilities_json, '$.has_custom_code') = 1) \
            AND u.role = 'admin') AS code_spots_admin_homes, \
         (SELECT COUNT(*) \
          FROM app_page_layouts l \
@@ -165,14 +165,14 @@ droppedneedle_kernel::sql! {
          JOIN json_each(l.document_json, '$.items') j \
          JOIN app_custom_cards c ON c.id = json_extract(j.value, '$.card_id') \
          WHERE json_extract(j.value, '$.kind') = 'card' \
-           AND c.kind = 'code' \
+           AND (c.kind = 'code' OR json_extract(c.capabilities_json, '$.has_custom_code') = 1) \
            AND u.role != 'admin') AS code_spots_member_homes, \
         (SELECT COUNT(*) \
          FROM app_shared_page_layouts s \
          JOIN json_each(s.document_json, '$.items') j \
          JOIN app_custom_cards c ON c.id = json_extract(j.value, '$.card_id') \
          WHERE json_extract(j.value, '$.kind') = 'card' \
-           AND c.kind = 'code') AS code_spots_house";
+           AND (c.kind = 'code' OR json_extract(c.capabilities_json, '$.has_custom_code') = 1)) AS code_spots_house";
 
     /// Whether card `?1` exists and is readable by user `?2`.
     pub(super) CHECK_CARD_READABLE = "SELECT 1 FROM app_custom_cards \

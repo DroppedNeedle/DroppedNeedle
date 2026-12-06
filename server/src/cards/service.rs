@@ -12,7 +12,7 @@ use super::models::{
     CustomCardKind, CustomCardLimits, CustomCardListResponse, CustomCardScope, CustomCardSource,
     CustomCardUsageResponse, DuplicateCustomCardRequest, ExportCustomCardResponse,
     ImportCustomCardRequest, PortableVisualCardFile, SetCardStateRequest, SetCardStateResponse,
-    UpdateCustomCardRequest,
+    UpdateCustomCardRequest, card_runs_code,
 };
 use super::store::CardStore;
 use super::validate::{
@@ -147,12 +147,6 @@ impl CardService {
         caller: &Principal,
         request: CreateCustomCardRequest,
     ) -> Result<CustomCardDetail, CardError> {
-        if request.kind == CustomCardKind::Code {
-            let policy = self.require_policy()?;
-            if !policy.allows_author(caller.is_admin()) {
-                return Err(CardError::CodeCardsForbidden);
-            }
-        }
         let validated = validate_card(
             request.kind,
             &request.title,
@@ -162,6 +156,12 @@ impl CardService {
             request.default_rows,
             request.definition,
         )?;
+        if card_runs_code(validated.kind, &validated.capabilities) {
+            let policy = self.require_policy()?;
+            if !policy.allows_author(caller.is_admin()) {
+                return Err(CardError::CodeCardsForbidden);
+            }
+        }
         self.store
             .create(
                 CustomCardScope::Personal,
@@ -211,6 +211,12 @@ impl CardService {
             request.default_rows,
             request.definition,
         )?;
+        if validated.capabilities.has_custom_code {
+            let policy = self.require_policy()?;
+            if !policy.allows_author(caller.is_admin()) {
+                return Err(CardError::CodeCardsForbidden);
+            }
+        }
         self.store
             .update(
                 CustomCardScope::Personal,
@@ -245,7 +251,7 @@ impl CardService {
             .get_readable(caller.user_id(), card_id)
             .await?
             .ok_or(CardError::NotFound)?;
-        if source.kind == CustomCardKind::Code {
+        if card_runs_code(source.kind, &source.capabilities) {
             let policy = self.require_policy()?;
             if !policy.allows_author(caller.is_admin()) {
                 return Err(CardError::CodeCardsForbidden);
@@ -264,6 +270,12 @@ impl CardService {
             source.default_rows,
             source.definition,
         )?;
+        if card_runs_code(validated.kind, &validated.capabilities) {
+            let policy = self.require_policy()?;
+            if !policy.allows_author(caller.is_admin()) {
+                return Err(CardError::CodeCardsForbidden);
+            }
+        }
         self.store
             .create(
                 CustomCardScope::Personal,
@@ -324,7 +336,7 @@ impl CardService {
         request: ImportCustomCardRequest,
     ) -> Result<CustomCardDetail, CardError> {
         let validated = parse_import_payload(&request.content)?;
-        if validated.kind == CustomCardKind::Code {
+        if card_runs_code(validated.kind, &validated.capabilities) {
             let policy = self.require_policy()?;
             if !policy.allows_author(caller.is_admin()) {
                 return Err(CardError::CodeCardsForbidden);
@@ -350,12 +362,6 @@ impl CardService {
         admin: &Admin,
         request: CreateCustomCardRequest,
     ) -> Result<CustomCardDetail, CardError> {
-        if request.kind == CustomCardKind::Code {
-            let policy = self.require_policy()?;
-            if policy == CodeCardsPolicy::Off {
-                return Err(CardError::CodeCardsForbidden);
-            }
-        }
         let validated = validate_card(
             request.kind,
             &request.title,
@@ -365,6 +371,12 @@ impl CardService {
             request.default_rows,
             request.definition,
         )?;
+        if card_runs_code(validated.kind, &validated.capabilities) {
+            let policy = self.require_policy()?;
+            if policy == CodeCardsPolicy::Off {
+                return Err(CardError::CodeCardsForbidden);
+            }
+        }
         if validated.capabilities.uses_personal_sources {
             return Err(CardError::PrivateWidgetNotShared);
         }
@@ -417,6 +429,12 @@ impl CardService {
             request.default_rows,
             request.definition,
         )?;
+        if validated.capabilities.has_custom_code {
+            let policy = self.require_policy()?;
+            if policy == CodeCardsPolicy::Off {
+                return Err(CardError::CodeCardsForbidden);
+            }
+        }
         if validated.capabilities.uses_personal_sources {
             return Err(CardError::PrivateWidgetNotShared);
         }
@@ -458,7 +476,7 @@ impl CardService {
             .get_readable(admin.user_id(), card_id)
             .await?
             .ok_or(CardError::NotFound)?;
-        if source.kind == CustomCardKind::Code {
+        if card_runs_code(source.kind, &source.capabilities) {
             let policy = self.require_policy()?;
             if policy == CodeCardsPolicy::Off {
                 return Err(CardError::CodeCardsForbidden);
@@ -474,6 +492,12 @@ impl CardService {
             source.default_rows,
             source.definition,
         )?;
+        if card_runs_code(validated.kind, &validated.capabilities) {
+            let policy = self.require_policy()?;
+            if policy == CodeCardsPolicy::Off {
+                return Err(CardError::CodeCardsForbidden);
+            }
+        }
         if validated.capabilities.uses_personal_sources {
             return Err(CardError::PrivateWidgetNotShared);
         }
