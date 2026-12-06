@@ -779,4 +779,78 @@ describe('the Card Studio', () => {
 		await userEvent.keyboard('{Escape}');
 		await expect.element(page.getByRole('tab', { name: 'Inspector' })).toBeVisible();
 	});
+
+	it('toggles Hide when empty in the Inspector, previews dashed Hidden when empty, uses plain Proof frame, and saves cleanly', async () => {
+		const api = routes({
+			'GET /api/v3/following/concerts': { configured: true, items: [], total: 0 }
+		});
+		const { onsaved } = await openStudio();
+		await page.getByRole('button', { name: /^Blank/ }).click();
+
+		// Plain stock Proof renders with the dashed canvas frame (.is-plain).
+		expect(document.querySelector('.dn-proof__plate')?.classList.contains('is-plain')).toBe(true);
+
+		// Add a Now playing block (empty by default).
+		await page.getByRole('button', { name: 'Add block', exact: true }).click();
+		await page.getByRole('button', { name: 'Now playing', exact: true }).click();
+		await expect.element(page.getByText('Nothing playing', { exact: true })).toBeVisible();
+		await expect
+			.element(page.getByText('Updates live while music plays', { exact: true }))
+			.toBeVisible();
+		expect(document.querySelector('.dn-vc-now--empty')).not.toBeNull();
+		expect(document.querySelector('.dn-vc-now--stub')).toBeNull();
+
+		// Toggle Hide when empty ON -> Studio shows dashed stub with Hidden when empty cue.
+		const toggle = page.getByRole('checkbox', { name: 'Hide when empty' });
+		await expect.element(toggle).toBeVisible();
+		await expect.element(toggle).not.toBeChecked();
+		await toggle.click();
+		await expect.element(toggle).toBeChecked();
+		await expect.element(page.getByText('Hidden when empty', { exact: true })).toBeVisible();
+		expect(document.querySelector('.dn-vc-now--stub')).not.toBeNull();
+
+		// Switch stock to Bordered -> Proof drops .is-plain.
+		await page.getByRole('tab', { name: 'Card' }).click();
+		await page.getByRole('combobox', { name: 'Stock' }).selectOptions('bordered');
+		expect(document.querySelector('.dn-proof__plate')?.classList.contains('is-plain')).toBe(false);
+
+		// Save -> payload carries options.hide_when_empty: true.
+		await page.getByRole('button', { name: 'Add to Home' }).click();
+		await expect.poll(() => onsaved.mock.calls.length).toBe(1);
+		const body = api.calls('POST /api/v3/custom-cards')[0]?.body as {
+			definition: {
+				bands: { columns: { blocks: { kind: string; options?: Record<string, unknown> }[] }[] }[];
+			};
+		};
+		const savedNow = body.definition.bands[0]!.columns[0]!.blocks.find(
+			(b) => b.kind === 'now_playing'
+		);
+		expect(savedNow?.options).toEqual({ hide_when_empty: true });
+	});
+
+	it('hides Hide when empty for static Kicker text and previews dashed stub when bound to an empty source', async () => {
+		routes({
+			'GET /api/v3/library/albums': { items: [], total: 0 }
+		});
+		await openStudio();
+		await page.getByRole('button', { name: /^Blank/ }).click();
+
+		// Add a Kicker (starts with static text "A short label"): Hide when empty is hidden.
+		await page.getByRole('button', { name: 'Add block', exact: true }).click();
+		await page.getByRole('button', { name: 'Kicker', exact: true }).click();
+		expect(page.getByRole('checkbox', { name: 'Hide when empty' }).query()).toBeNull();
+
+		// Add a source to the Kicker (defaults field to first field option) and clear static words.
+		await page.getByRole('button', { name: 'New source' }).click();
+		// Still hidden while static text is filled.
+		expect(page.getByRole('checkbox', { name: 'Hide when empty' }).query()).toBeNull();
+		await page.getByRole('textbox', { name: 'Words' }).fill('');
+
+		// Now Hide when empty appears; toggling it previews the dashed Hidden when empty stub.
+		const toggle = page.getByRole('checkbox', { name: 'Hide when empty' });
+		await expect.element(toggle).toBeVisible();
+		await toggle.click();
+		await expect.element(page.getByText('Hidden when empty', { exact: true })).toBeVisible();
+		expect(document.querySelector('.dn-vc-stub:not(.dn-vc-stub--live)')).not.toBeNull();
+	});
 });

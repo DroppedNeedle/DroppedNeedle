@@ -8,6 +8,7 @@ import {
 	BREAKPOINT_SHORT,
 	RATIO_COLUMNS,
 	RATIO_TRACKS,
+	type VisualBandRatio,
 	type VisualBlock,
 	type VisualBreakpoint,
 	type VisualCardDefinition
@@ -49,6 +50,7 @@ export interface LaidBlock {
 export interface LaidBand {
 	id: string;
 	band: number;
+	ratio: VisualBandRatio;
 	/** The grid tracks: one when stacked. */
 	tracks: string;
 	stacked: boolean;
@@ -75,12 +77,46 @@ export function layOut(
 		return {
 			id: band.id,
 			band: b,
+			ratio: band.ratio,
 			tracks: stacked ? RATIO_TRACKS['1'] : RATIO_TRACKS[band.ratio],
 			stacked,
 			columns: stacked ? [columns.flat()] : columns,
 			empty: columns.every((column) => column.length === 0)
 		};
 	});
+}
+
+/** Grid tracks when some columns of a band are omitted in live mode. */
+export function tracksForColumns(
+	visibleCount: number,
+	originalCount: number,
+	originalTracks: string
+): string {
+	if (visibleCount >= originalCount) return originalTracks;
+	if (visibleCount <= 1) return RATIO_TRACKS['1'];
+	if (visibleCount === 2) return 'repeat(2, minmax(0, 1fr))';
+	return originalTracks;
+}
+
+/** Original column width CSS expression so an overset column keeps measuring at its real width. */
+export function columnWidthCss(band: Pick<LaidBand, 'ratio' | 'stacked'>, drawn: number): string {
+	if (band.stacked) return '100%';
+	switch (band.ratio) {
+		case '1:1':
+			return 'calc((100% - var(--dn-vc-column-gap)) / 2)';
+		case '2:1':
+			return drawn === 0
+				? 'calc((100% - var(--dn-vc-column-gap)) * 2 / 3)'
+				: 'calc((100% - var(--dn-vc-column-gap)) / 3)';
+		case '1:2':
+			return drawn === 0
+				? 'calc((100% - var(--dn-vc-column-gap)) / 3)'
+				: 'calc((100% - var(--dn-vc-column-gap)) * 2 / 3)';
+		case '1:1:1':
+			return 'calc((100% - 2 * var(--dn-vc-column-gap)) / 3)';
+		default:
+			return '100%';
+	}
 }
 
 /**

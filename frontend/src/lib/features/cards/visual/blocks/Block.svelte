@@ -32,9 +32,10 @@
 		customHost?: CustomBlockHost;
 	} = $props();
 
-	const waiting = $derived(
-		block.kind !== 'custom' && data.status === 'loading' && !block.text?.trim()
+	const hasStaticText = $derived(
+		(block.kind === 'headline' || block.kind === 'kicker') && Boolean(block.text?.trim())
 	);
+	const waiting = $derived(block.kind !== 'custom' && data.status === 'loading' && !hasStaticText);
 </script>
 
 {#if waiting}

@@ -1,11 +1,11 @@
 <!--
 	Now playing: the cover, the song and where it sits in the queue ("TRACK
-	3 OF 9"). Nothing at all while nothing plays.
+	3 OF 9"), or a quiet empty frame while nothing plays unless hidden.
 -->
 <script lang="ts">
 	import { Disc3 } from 'lucide-svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
-	import type { BlockData } from '../blockData';
+	import { hidesWhenEmpty, type BlockData } from '../blockData';
 	import type { VisualBlock } from '../document';
 	import BlockStub from './BlockStub.svelte';
 
@@ -13,6 +13,8 @@
 
 	const item = $derived(data.item);
 	const player = $derived(data.answer?.player ?? null);
+	const hideOnHome = $derived(hidesWhenEmpty(block));
+	const hiddenCue = $derived(data.editing && hideOnHome);
 </script>
 
 {#if item}
@@ -28,7 +30,7 @@
 				/>
 			</span>
 		{/if}
-		<span class="min-w-0">
+		<span class="dn-vc-now__what">
 			<span class="dn-vc-now__title">{item.title}</span>
 			{#if item.fields.artist && data.look !== 'narrow'}
 				<span class="dn-vc-now__by">{item.fields.artist}</span>
@@ -38,18 +40,25 @@
 			{/if}
 		</span>
 	</div>
-{:else if data.editing}
-	{#if !data.source || data.status === 'failed' || data.status === 'unavailable'}
+{:else if !data.source || data.status === 'failed' || data.status === 'unavailable'}
+	{#if data.editing || (data.source && !hideOnHome)}
 		<BlockStub {block} {data} />
-	{:else}
-		<div class="dn-vc-now dn-vc-now--stub">
-			<span class="dn-vc-now__art dn-vc-now__art--stub" aria-hidden="true">
-				<Disc3 class="size-5" />
-			</span>
-			<span class="min-w-0">
-				<span class="dn-vc-now__title">Nothing playing</span>
-				<span class="dn-vc-now__by">Updates live while music plays</span>
-			</span>
-		</div>
 	{/if}
+{:else if data.editing || !hideOnHome}
+	<div class="dn-vc-now" class:dn-vc-now--stub={hiddenCue} class:dn-vc-now--empty={!hiddenCue}>
+		<span
+			class="dn-vc-now__art"
+			class:dn-vc-now__art--stub={hiddenCue}
+			class:dn-vc-now__art--empty={!hiddenCue}
+			aria-hidden="true"
+		>
+			<Disc3 class="size-5" />
+		</span>
+		<span class="dn-vc-now__what">
+			<span class="dn-vc-now__title">Nothing playing</span>
+			<span class="dn-vc-now__by">
+				{hiddenCue ? 'Hidden when empty' : 'Updates live while music plays'}
+			</span>
+		</span>
+	</div>
 {/if}

@@ -10,14 +10,22 @@
 	splitting a band side by side, or onto a new band below).
 -->
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { GripVertical } from 'lucide-svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
+	import { useBoardSlotCollapse } from '$lib/ui/board/BoardSlot.svelte';
 	import type { BoardLook, BoardWidth } from '$lib/ui/board/layout';
 	import type { CardStock } from '../queries/cards.svelte';
 	import Block from './blocks/Block.svelte';
 	import type { CustomBlockHost } from './blocks/CustomBlock.svelte';
-	import { blockDataFor, emptySource, textOption, type BlockData } from './blockData';
+	import {
+		blockDataFor,
+		emptySource,
+		isBlockCollapsedEmpty,
+		textOption,
+		type BlockData
+	} from './blockData';
 	import type { VisualData } from './data.svelte';
 	import {
 		BLOCK_LABELS,
@@ -36,8 +44,10 @@
 		EMPTY_BAND,
 		NONE_HIDDEN,
 		breakpointOf,
+		columnWidthCss,
 		fitCardBlocks,
 		layOut,
+		tracksForColumns,
 		type CardFit,
 		type FlexBlockMetrics,
 		type LaidBand,
@@ -56,6 +66,8 @@
 		phone?: boolean;
 		/** The plate's height, as CSS. */
 		height: string;
+		/** Hug visible content vertically with `height` as a max-height ceiling (live Home). */
+		fitContent?: boolean;
 		data: VisualData;
 		editor?: VisualEditor | null;
 		/** Saved card id (or draft id) for sealed Custom code blocks. */
@@ -93,6 +105,7 @@
 		look,
 		phone = false,
 		height,
+		fitContent = false,
 		data,
 		editor = null,
 		cardId = 'studio-draft',
@@ -110,7 +123,7 @@
 	const at = $derived(breakpointOf(width, phone));
 	const laid = $derived(layOut(definition, look, at));
 	const blocks = $derived(blockDataFor(definition, data, at, look, !editor, Boolean(editor)));
-	const empty = $derived(emptySource(definition, blocks));
+	const empty = $derived(emptySource(definition, blocks, at));
 	const failed = $derived.by(() => {
 		for (const source of definition.sources ?? []) {
 			const state = data.state(source.id);
@@ -148,9 +161,77 @@
 
 	let heights = $state<Record<string, number>>({});
 	let shelfMetrics = $state<Record<string, ShelfMetric>>({});
-	let room = $state(0);
+	let bodyRoom = $state(0);
+	let rulerHeight = $state(0);
+	let chromePx = $state(0);
+	let failedHeight = $state(0);
 	let bodyWidth = $state(0);
+	let rootEl = $state<HTMLElement | null>(null);
+	let padEl = $state<HTMLElement | null>(null);
 	let bodyEl = $state<HTMLElement | null>(null);
+
+	$effect(() => {
+		if (!fitContent) {
+			chromePx = 0;
+			return;
+		}
+		void surface;
+		void rulerHeight;
+		let extra = 0;
+		if (padEl) {
+			const padStyle = getComputedStyle(padEl);
+			extra += (parseFloat(padStyle.paddingTop) || 0) + (parseFloat(padStyle.paddingBottom) || 0);
+		}
+		const stockEl = rootEl?.querySelector<HTMLElement>('.dn-vc__stock');
+		if (stockEl) {
+			const stockStyle = getComputedStyle(stockEl);
+			extra +=
+				(parseFloat(stockStyle.borderTopWidth) || 0) +
+				(parseFloat(stockStyle.borderBottomWidth) || 0) +
+				(parseFloat(stockStyle.paddingTop) || 0) +
+				(parseFloat(stockStyle.paddingBottom) || 0);
+		}
+		chromePx = Math.ceil(extra);
+	});
+
+	const failedReserve = $derived(
+		fitContent && failed && !editor && failedHeight > 0 ? failedHeight + 8 : 0
+	);
+	const room = $derived(
+		fitContent ? Math.max(0, rulerHeight - chromePx - failedReserve) : bodyRoom
+	);
+
+	// In live mode, drop collapsed-empty blocks, empty columns, and empty bands
+	// before measuring/fitting so they leave zero ghost gaps or unused grid tracks.
+	const activeBands = $derived.by((): LaidBand[] => {
+		if (editor) return laid;
+		const out: LaidBand[] = [];
+		for (const band of laid) {
+			const kept = band.columns
+				.map((column) =>
+					column.filter((each) => {
+						const blockData = blocks.get(each.block.id);
+						return Boolean(blockData) && !isBlockCollapsedEmpty(each.block, blockData!);
+					})
+				)
+				.filter((column) => column.length > 0);
+			if (kept.length === 0) continue;
+			const ratio =
+				kept.length === 1
+					? '1'
+					: kept.length === 2 && band.columns.length === 3
+						? '1:1'
+						: band.ratio;
+			out.push({
+				...band,
+				ratio,
+				tracks: tracksForColumns(kept.length, band.columns.length, band.tracks),
+				columns: kept,
+				empty: false
+			});
+		}
+		return out;
+	});
 
 	function flexFor(
 		block: VisualBlock,
@@ -181,7 +262,7 @@
 	const fit = $derived.by((): CardFit => {
 		if (room <= 0) return NONE_FIT;
 		return fitCardBlocks(
-			laid.map((band) => ({
+			activeBands.map((band) => ({
 				min: floorOf(band),
 				pad: editor ? COL_GUIDE_PAD : 0,
 				columns: band.columns.map((column) =>
@@ -197,6 +278,17 @@
 	});
 	const hidden = $derived(room <= 0 ? NONE_HIDDEN : fit.hidden);
 	const showEmpty = $derived(!editor && empty !== null);
+	const allCollapsed = $derived(!editor && !showEmpty && !failed && activeBands.length === 0);
+	const setSlotCollapsed = useBoardSlotCollapse();
+	const slotCollapsed = $derived(allCollapsed && fitContent && !arranging);
+
+	$effect(() => {
+		setSlotCollapsed?.(slotCollapsed);
+	});
+
+	onDestroy(() => {
+		setSlotCollapsed?.(false);
+	});
 	const dropPlaceTarget = $derived(
 		editor?.dropTarget?.kind === 'place' ? editor.dropTarget.place : null
 	);
@@ -210,7 +302,7 @@
 		void bodyWidth;
 		void look;
 		void width;
-		for (const band of laid) {
+		for (const band of activeBands) {
 			for (const column of band.columns) {
 				for (const each of column) {
 					if (each.block.kind !== 'shelf') continue;
@@ -306,7 +398,7 @@
 </script>
 
 {#snippet body()}
-	<div class="dn-vc__pad" class:is-padded={surface !== 'plain'}>
+	<div class="dn-vc__pad" class:is-padded={surface !== 'plain'} bind:this={padEl}>
 		<div
 			class="dn-vc__body"
 			class:is-dragging={Boolean(editor?.dragging)}
@@ -314,7 +406,7 @@
 			style:--dn-vc-block-gap="{BLOCK_GAP}px"
 			style:--dn-vc-column-gap="{COLUMN_GAP}px"
 			bind:this={bodyEl}
-			bind:clientHeight={room}
+			bind:clientHeight={bodyRoom}
 			bind:clientWidth={bodyWidth}
 		>
 			{#if showEmpty && empty}
@@ -323,12 +415,25 @@
 					<p class="dn-vc-empty__line">{emptyLine(empty)}</p>
 					<p class="dn-vc-empty__why">Shows {sourceSummary(empty)}.</p>
 				</div>
+			{:else if allCollapsed}
+				<div class="dn-vc-empty">
+					<p class="dn-vc-kicker">{title}</p>
+					<p class="dn-vc-empty__why">Hidden while empty</p>
+				</div>
 			{:else}
-				{#each laid as band (band.id)}
+				{#each activeBands as band (band.id)}
 					{@const out =
 						!floorOf(band) &&
 						!(editor && band.band === 0) &&
 						band.columns.every((column) => column.every((each) => hidden.has(each.block.id)))}
+					{@const visibleColCount = editor
+						? band.columns.length
+						: band.columns.filter((column) => column.some((each) => !hidden.has(each.block.id)))
+								.length}
+					{@const bandTracks =
+						editor || out
+							? band.tracks
+							: tracksForColumns(visibleColCount, band.columns.length, band.tracks)}
 					{@const splitLeft =
 						editor?.dropTarget?.kind === 'split' &&
 						editor.dropTarget.band === band.band &&
@@ -346,7 +451,7 @@
 						data-drop-band={editor ? band.band : undefined}
 						data-cols={editor ? band.columns.length : undefined}
 						data-stacked={editor ? (band.stacked ? '1' : '0') : undefined}
-						style:grid-template-columns={band.tracks}
+						style:grid-template-columns={bandTracks}
 						style:min-height={floorOf(band) ? `${EMPTY_BAND}px` : undefined}
 					>
 						{#each band.columns as column, drawn (drawn)}
@@ -355,6 +460,8 @@
 								Boolean(editor) &&
 								column.length > 0 &&
 								column.every((each) => hidden.has(each.block.id))}
+							{@const liveColOut =
+								!editor && !out && column.every((each) => hidden.has(each.block.id))}
 							<div
 								class="dn-vc__col"
 								role={editor ? 'group' : undefined}
@@ -366,8 +473,11 @@
 								class:is-guide={Boolean(editor)}
 								class:is-empty={column.length === 0}
 								class:is-overflow={allHidden}
+								class:is-out={liveColOut}
 								class:is-drop-col={editor ? isDropColumn(band, drawn) : false}
 								class:is-insert-end={editor ? samePlace(dropPlaceTarget, end) : false}
+								style:width={liveColOut ? columnWidthCss(band, drawn) : undefined}
+								aria-hidden={liveColOut ? 'true' : undefined}
 							>
 								{#if editor && column.length === 0}
 									<span class="dn-vc__col-hint" aria-hidden="true">
@@ -460,7 +570,16 @@
 			{/if}
 		</div>
 		{#if failed && !editor}
-			<p class="dn-vc-failed" role="alert">
+			<p
+				class="dn-vc-failed"
+				role="alert"
+				bind:offsetHeight={
+					null,
+					(value: number) => {
+						if (failedHeight !== value) failedHeight = value;
+					}
+				}
+			>
 				Couldn't read this card's music.
 				<Button variant="caps-link" size="xs" onclick={failed.retry}>Retry</Button>
 			</p>
@@ -468,19 +587,34 @@
 	</div>
 {/snippet}
 
-<div
-	class="dn-vc"
-	data-look={look}
-	data-stock={surface}
-	style:height
-	role="group"
-	aria-label={title}
->
-	{#if surface === 'plain'}
-		{@render body()}
-	{:else}
-		<Card variant={surface} padding="none" class="dn-vc__stock">
+{#if slotCollapsed}
+	<div class="dn-vc is-collapsed" aria-hidden="true"></div>
+{:else}
+	<div
+		class="dn-vc"
+		class:is-fit={fitContent}
+		data-look={look}
+		data-stock={surface}
+		style:height={fitContent ? undefined : height}
+		style:max-height={fitContent ? height : undefined}
+		role="group"
+		aria-label={title}
+		bind:this={rootEl}
+	>
+		{#if fitContent}
+			<div
+				class="dn-vc__ruler"
+				style:height
+				aria-hidden="true"
+				bind:clientHeight={rulerHeight}
+			></div>
+		{/if}
+		{#if surface === 'plain'}
 			{@render body()}
-		</Card>
-	{/if}
-</div>
+		{:else}
+			<Card variant={surface} padding="none" class="dn-vc__stock">
+				{@render body()}
+			</Card>
+		{/if}
+	</div>
+{/if}

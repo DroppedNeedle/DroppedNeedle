@@ -17,6 +17,7 @@
 	import {
 		BLOCK_LABELS,
 		VISUAL_LIMITS,
+		allowsFull,
 		blockById,
 		placeOf,
 		sourceById,
@@ -423,13 +424,16 @@
 	};
 
 	const at = $derived(breakpointOf(view.width, view.phone));
+	const effectiveStock = $derived(
+		!view.phone && view.width === 'full' && !allowsFull(draft.stock) ? 'plain' : draft.stock
+	);
 	const sizeLabel = $derived(
 		`${view.phone ? 'Phone' : PROOF_WIDTH_SHORT[view.width]} · ${view.rows} ${view.rows === 1 ? 'row' : 'rows'}`
 	);
 </script>
 
 <div class="dn-studio-plate" class:is-fill={fill} bind:this={root}>
-	<Proof bind:view {sizes} rows={[1, 2, 3]} {strip} {fill}>
+	<Proof bind:view {sizes} rows={[1, 2, 3]} {strip} {fill} plain={effectiveStock === 'plain'}>
 		{#snippet plate(box, shown)}
 			<VisualCard
 				definition={draft.definition}

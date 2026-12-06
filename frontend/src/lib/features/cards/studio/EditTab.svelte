@@ -21,7 +21,7 @@
 	import TextAreaField from '$lib/ui/TextAreaField.svelte';
 	import TextField from '$lib/ui/TextField.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
-	import { option, textOption } from '../visual/blockData';
+	import { hidesWhenEmpty, option, textOption } from '../visual/blockData';
 	import {
 		BLOCK_LABELS,
 		BREAKPOINTS,
@@ -88,6 +88,14 @@
 		block ? block.kind !== 'note' && block.kind !== 'rule' && block.kind !== 'custom' : false
 	);
 	const needsSource = $derived(block ? DATA_BLOCKS.has(block.kind) : false);
+	const canHideWhenEmpty = $derived(
+		block
+			? DATA_BLOCKS.has(block.kind) ||
+					((block.kind === 'headline' || block.kind === 'kicker') &&
+						Boolean(block.source) &&
+						!block.text?.trim())
+			: false
+	);
 	const customFull = $derived(customBlockCount(draft.definition) >= VISUAL_LIMITS.customBlocks);
 
 	function customAccessSummary(target: VisualBlock): string {
@@ -156,11 +164,12 @@
 	}
 
 	function newSource(target: VisualBlock) {
-		const added = draft.addSource(
-			sourceKindFor(target.kind),
-			target.kind === 'shelf' ? { limit: 4 } : undefined
-		);
-		if (added) draft.update(target.id, { source: added.id, field: undefined });
+		const kind = sourceKindFor(target.kind);
+		const added = draft.addSource(kind, target.kind === 'shelf' ? { limit: 4 } : undefined);
+		if (added) {
+			const defaultField = target.kind === 'kicker' ? KIND_FIELDS[kind][0]?.id : undefined;
+			draft.update(target.id, { source: added.id, field: defaultField });
+		}
 	}
 </script>
 
@@ -192,7 +201,16 @@
 						options={sourceOptions}
 						bind:value={
 							() => block.source ?? '',
-							(next: string) => draft.update(id, { source: next || undefined, field: undefined })
+							(next: string) => {
+								const nextSource = next ? sourceById(draft.definition, next) : null;
+								const nextKind = nextSource ? kindOf(nextSource.read) : null;
+								const defaultField =
+									block.kind === 'kicker' && nextKind ? KIND_FIELDS[nextKind][0]?.id : undefined;
+								draft.update(id, { source: next || undefined, field: defaultField });
+								if (!next && !DATA_BLOCKS.has(block.kind)) {
+									draft.setOption(id, 'hide_when_empty', undefined);
+								}
+							}
 						}
 					/>
 				{/if}
@@ -400,6 +418,17 @@
 			>
 				Edit code
 			</Button>
+		{/if}
+
+		{#if canHideWhenEmpty}
+			<ToggleRow
+				label="Hide when empty"
+				description="Hide on Home when nothing is showing."
+				bind:checked={
+					() => hidesWhenEmpty(block),
+					(checked: boolean) => draft.setOption(id, 'hide_when_empty', checked ? true : undefined)
+				}
+			/>
 		{/if}
 
 		<div>

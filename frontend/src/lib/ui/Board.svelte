@@ -15,8 +15,9 @@
 -->
 <script lang="ts" generics="T extends BoardItemMeta">
 	import type { Component, Snippet } from 'svelte';
-	import { MediaQuery } from 'svelte/reactivity';
+	import { MediaQuery, SvelteSet } from 'svelte/reactivity';
 	import Button from './Button.svelte';
+	import BoardSlot from './board/BoardSlot.svelte';
 	import {
 		DESKTOP_MIN_PX,
 		TABLET_MIN_PX,
@@ -79,7 +80,30 @@
 		desktop.current ? 'desktop' : tablet.current ? 'tablet' : 'phone'
 	);
 	const tracks = $derived(tracksFor(breakpoint));
-	const packed = $derived(packBoard(items, breakpoint, false));
+	const collapsed = new SvelteSet<string>();
+
+	function setCollapsed(id: string, isCollapsed: boolean) {
+		if (isCollapsed) collapsed.add(id);
+		else collapsed.delete(id);
+	}
+
+	$effect(() => {
+		const ids = new Set(items.map((item) => item.id));
+		for (const id of [...collapsed]) {
+			if (!ids.has(id)) collapsed.delete(id);
+		}
+	});
+
+	const availableSlots = $derived(packBoard(items, breakpoint, false));
+	const packedById = $derived.by(() => {
+		if (collapsed.size === 0) {
+			return new Map(availableSlots.map((entry) => [entry.item.id, entry]));
+		}
+		const effective = items.map((item) =>
+			collapsed.has(item.id) ? { ...item, available: false } : item
+		);
+		return new Map(packBoard(effective, breakpoint, false).map((entry) => [entry.item.id, entry]));
+	});
 
 	let frame = $state<HTMLDivElement | null>(null);
 	// Covers across the board, 3 to 7. Only a change of that number reaches
@@ -142,22 +166,24 @@
 			</p>
 		{/if}
 		<div class="dn-board">
-			{#each packed as entry (entry.item.id)}
-				<div
-					class="dn-widget-slot"
-					data-look={entry.look}
-					style:grid-column="{entry.col + 1} / span {entry.span}"
-					style:grid-row={entry.displayRow + 1}
+			{#each availableSlots as base (base.item.id)}
+				{@const entry = packedById.get(base.item.id)}
+				{@const slot = entry ?? base}
+				<BoardSlot
+					collapsed={!entry}
+					look={slot.look}
+					col={entry?.col}
+					span={entry?.span}
+					displayRow={entry?.displayRow}
+					oncollapse={(isCollapsed) => setCollapsed(base.item.id, isCollapsed)}
 				>
-					<div class="dn-widget-body">
-						{@render widget({
-							item: entry.item,
-							look: entry.look,
-							perRow: perRowFor(across, entry.span, tracks),
-							arranging: false
-						})}
-					</div>
-				</div>
+					{@render widget({
+						item: base.item,
+						look: slot.look,
+						perRow: perRowFor(across, slot.span, tracks),
+						arranging: false
+					})}
+				</BoardSlot>
 			{/each}
 		</div>
 	{/if}

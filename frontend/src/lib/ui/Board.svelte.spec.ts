@@ -234,6 +234,51 @@ describe('Board', () => {
 		expect(onhidden).toHaveBeenCalledWith(expect.objectContaining({ id: 'popular' }), 0);
 		await expect.element(tape(/^Your Music, three-quarter width/)).toHaveFocus();
 	});
+
+	it('compacts rows with zero ghost row-gap when a solo widget collapses, and restores without remounting', async () => {
+		await desktop();
+		const mounts: Record<string, number> = {};
+		const rows = [
+			widget('r0', 'Row zero', { col: 0, row: 0 }),
+			widget('r1', 'Row one', { col: 0, row: 1 }),
+			widget('r2', 'Row two', { col: 0, row: 2 })
+		];
+		const view = await render(BoardTestHarness, {
+			items: rows,
+			collapsedIds: ['r0'],
+			onmount: (id: string) => {
+				mounts[id] = (mounts[id] ?? 0) + 1;
+			}
+		});
+
+		const boardEl = document.querySelector<HTMLElement>('.dn-board')!;
+		const rowGap = parseFloat(getComputedStyle(boardEl).rowGap);
+
+		// Solo collapsed widget on row 0 leaves 0px top gap above row 1.
+		await expect.poll(() => slotOf('r0').classList.contains('is-collapsed')).toBe(true);
+		expect(slotOf('r1').style.gridRow).toBe('1');
+		expect(slotOf('r2').style.gridRow).toBe('2');
+		expect(
+			Math.abs(slotOf('r1').getBoundingClientRect().top - boardEl.getBoundingClientRect().top)
+		).toBeLessThanOrEqual(1);
+
+		// Solo collapsed widget on row 1 between rows 0 and 2 leaves exactly one row-gap (no double gap).
+		await view.rerender({ collapsedIds: ['r1'] });
+		await expect.poll(() => slotOf('r1').classList.contains('is-collapsed')).toBe(true);
+		expect(slotOf('r0').style.gridRow).toBe('1');
+		expect(slotOf('r2').style.gridRow).toBe('2');
+		const gapBetween =
+			slotOf('r2').getBoundingClientRect().top - slotOf('r0').getBoundingClientRect().bottom;
+		expect(Math.abs(gapBetween - rowGap)).toBeLessThanOrEqual(1);
+
+		// Uncollapsing restores all rows without unmounting/remounting any child widget.
+		await view.rerender({ collapsedIds: [] });
+		await expect.poll(() => slotOf('r1').classList.contains('is-collapsed')).toBe(false);
+		expect(slotOf('r0').style.gridRow).toBe('1');
+		expect(slotOf('r1').style.gridRow).toBe('2');
+		expect(slotOf('r2').style.gridRow).toBe('3');
+		expect(mounts).toEqual({ r0: 1, r1: 1, r2: 1 });
+	});
 });
 
 describe('Board with a pointer', () => {

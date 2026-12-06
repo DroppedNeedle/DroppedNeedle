@@ -77,6 +77,7 @@
 				{look}
 				phone={phone.current}
 				{height}
+				fitContent
 				{data}
 				{cardId}
 				{spotId}

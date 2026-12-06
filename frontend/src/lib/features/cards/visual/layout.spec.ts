@@ -7,6 +7,7 @@ import {
 	hiddenLine,
 	layOut,
 	oversetBlocks,
+	tracksForColumns,
 	type MeasuredBand
 } from './layout';
 
@@ -62,6 +63,14 @@ describe('a card laid out at one size', () => {
 		]);
 		expect(ids(layOut(card, 'full', 'full')[0]?.columns ?? [])).toEqual([['a'], ['b'], ['c']]);
 		expect(ids(layOut(card, 'medium', 'phone')[0]?.columns ?? [])).toEqual([['a', 'b', 'c']]);
+	});
+
+	it('recomputes grid tracks cleanly when empty columns are omitted in live mode', () => {
+		expect(tracksForColumns(1, 2, 'minmax(0, 2fr) minmax(0, 1fr)')).toBe('minmax(0, 1fr)');
+		expect(tracksForColumns(2, 3, 'repeat(3, minmax(0, 1fr))')).toBe('repeat(2, minmax(0, 1fr))');
+		expect(tracksForColumns(2, 2, 'minmax(0, 2fr) minmax(0, 1fr)')).toBe(
+			'minmax(0, 2fr) minmax(0, 1fr)'
+		);
 	});
 });
 

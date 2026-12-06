@@ -1,12 +1,15 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import Board from './Board.svelte';
+	import BoardCollapsibleTestItem from './BoardCollapsibleTestItem.svelte';
 	import type { BoardItemMeta } from './board/layout';
 
 	interface Props {
 		items: BoardItemMeta[];
 		arranging?: boolean;
 		tapeLook?: 'acid' | 'inverse';
+		collapsedIds?: readonly string[];
+		onmount?: (id: string) => void;
 		onchanged?: (items: BoardItemMeta[]) => void;
 		onhidden?: (item: BoardItemMeta, index: number) => void;
 		onedited?: (item: BoardItemMeta) => void;
@@ -16,6 +19,8 @@
 		items: initial,
 		arranging = false,
 		tapeLook = 'acid',
+		collapsedIds = [],
+		onmount,
 		onchanged,
 		onhidden,
 		onedited
@@ -40,14 +45,14 @@
 	onedit={onedited}
 >
 	{#snippet widget({ item, look, perRow, arranging: editing })}
-		<section
-			data-testid="widget-{item.id}"
-			data-look={look}
-			data-per-row={perRow}
-			data-arranging={editing}
-		>
-			<h2>{item.title}</h2>
-			<button type="button">Play {item.title}</button>
-		</section>
+		<BoardCollapsibleTestItem
+			id={item.id}
+			title={item.title}
+			{look}
+			{perRow}
+			arranging={editing}
+			collapsed={collapsedIds.includes(item.id)}
+			{onmount}
+		/>
 	{/snippet}
 </Board>

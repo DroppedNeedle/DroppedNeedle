@@ -4,16 +4,13 @@
 -->
 <script lang="ts">
 	import BarcodeTicket from '$lib/ui/BarcodeTicket.svelte';
-	import { sourceName, type BlockData } from '../blockData';
+	import { figureOf, hidesWhenEmpty, sourceName, type BlockData } from '../blockData';
 	import type { VisualBlock } from '../document';
 	import BlockStub from './BlockStub.svelte';
 
 	let { block, data }: { block: VisualBlock; data: BlockData } = $props();
 
-	const figure = $derived.by(() => {
-		const figures = data.answer?.figures ?? {};
-		return figures[block.field ?? ''] ?? Object.values(figures)[0] ?? null;
-	});
+	const figure = $derived(figureOf(block, data));
 	const unit = $derived(block.text?.trim() || figure?.unit || '');
 	const line = $derived(data.source ? sourceName(data.source) : '');
 </script>
@@ -32,6 +29,6 @@
 			class="dn-vc-ticket"
 		/>
 	{/if}
-{:else if data.editing}
+{:else if data.editing || (data.source && !hidesWhenEmpty(block))}
 	<BlockStub {block} {data} />
 {/if}

@@ -8,7 +8,7 @@
 	import { toastStore } from '$lib/stores/toast';
 	import Button from '$lib/ui/Button.svelte';
 	import { executePlayerPlay } from '../../bridge/actions';
-	import { buttonsOf, type BlockData } from '../blockData';
+	import { hidesWhenEmpty, shownButtonsOf, type BlockData } from '../blockData';
 	import type { VisualBlock } from '../document';
 	import BlockStub from './BlockStub.svelte';
 
@@ -16,12 +16,7 @@
 
 	let busy = $state(false);
 	const item = $derived(data.item);
-	const shown = $derived.by(() => {
-		const list = buttonsOf(block).filter((button) =>
-			button === 'open' ? Boolean(item?.href) : Boolean(item?.play)
-		);
-		return data.look === 'narrow' ? list.slice(0, 1) : list;
-	});
+	const shown = $derived(shownButtonsOf(block, item, data.look));
 	const acid = $derived(
 		data.primary ? shown.find((button) => button === 'play' || button === 'shuffle') : undefined
 	);
@@ -64,6 +59,6 @@
 			{/if}
 		{/each}
 	</div>
-{:else if data.editing}
+{:else if data.editing || (data.source && !hidesWhenEmpty(block))}
 	<BlockStub {block} {data} />
 {/if}

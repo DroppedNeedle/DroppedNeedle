@@ -2,7 +2,7 @@ import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { fakeApi, type RouteData } from '$lib/test/api';
+import { apiError, fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import ShelfBlock from './blocks/ShelfBlock.svelte';
 import { templateById } from '../studio/templates';
@@ -74,24 +74,35 @@ function detail(definition: VisualCardDefinition, extra: Partial<Detail> = {}): 
 async function show(
 	definition: VisualCardDefinition,
 	albums: Albums,
-	size: { width: 'quarter' | 'half' | 'full'; look: 'narrow' | 'medium' | 'full' } = {
+	size: {
+		width: 'quarter' | 'half' | 'full';
+		look: 'narrow' | 'medium' | 'full';
+		rows?: number;
+		stock?: 'plain' | 'bordered' | 'paper' | 'torn';
+		arranging?: boolean;
+		routes?: FakeRoutes;
+	} = {
 		width: 'half',
 		look: 'medium'
 	}
 ) {
-	const card = detail(definition);
+	const stock = size.stock ?? 'plain';
+	const card = detail(definition, { stock });
 	const api = fakeApi({
 		'GET /api/v3/custom-cards/{card_id}': card,
-		'GET /api/v3/library/albums': albums
+		'GET /api/v3/library/albums': albums,
+		'GET /api/v3/following/concerts': { configured: true, items: [], total: 0 },
+		...size.routes
 	});
 	await renderWithQuery(VisualCardWidget, {
 		cardId: card.id,
 		contentHash: card.content_hash,
 		title: card.title,
-		stock: 'plain',
+		stock,
 		width: size.width,
-		rows: 1,
-		look: size.look
+		rows: size.rows ?? 1,
+		look: size.look,
+		arranging: size.arranging ?? false
 	});
 	return api;
 }
@@ -222,5 +233,214 @@ describe('a Studio card on Home', () => {
 		for (const img of document.querySelectorAll('img')) {
 			expect(img.getAttribute('src')).not.toMatch(/\/(small|medium)$/);
 		}
+	});
+
+	it('shows clean empty states for Gig and Now playing side by side at matching height by default', async () => {
+		const def: VisualCardDefinition = {
+			version: 1,
+			sources: [
+				{ id: 'a', read: 'following.concerts', params: { limit: 1 } },
+				{ id: 'b', read: 'player.now', params: {} }
+			],
+			bands: [
+				{
+					id: 'band1',
+					ratio: '1:1',
+					columns: [
+						{ blocks: [{ id: 'g1', kind: 'gig', source: 'a' }] },
+						{ blocks: [{ id: 'np', kind: 'now_playing', source: 'b' }] }
+					]
+				}
+			]
+		};
+		await show(def, { items: [], total: 0 }, { width: 'full', look: 'full', stock: 'bordered' });
+
+		await expect.element(page.getByText('No upcoming gigs', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('Nothing playing', { exact: true })).toBeVisible();
+
+		const gigBox = document.querySelector<HTMLElement>('.dn-vc-gig--empty')!;
+		const nowBox = document.querySelector<HTMLElement>('.dn-vc-now--empty')!;
+		expect(gigBox).not.toBeNull();
+		expect(nowBox).not.toBeNull();
+		const gigRect = gigBox.getBoundingClientRect();
+		const nowRect = nowBox.getBoundingClientRect();
+		expect(Math.abs(gigRect.top - nowRect.top)).toBeLessThanOrEqual(1);
+		expect(Math.abs(gigRect.height - nowRect.height)).toBeLessThanOrEqual(1);
+	});
+
+	it('collapses empty hidden bands with zero ghost top gap and hugs visible content height on Home', async () => {
+		const def: VisualCardDefinition = {
+			version: 1,
+			sources: [
+				{ id: 'a', read: 'following.concerts', params: { limit: 1 } },
+				{ id: 'b', read: 'player.now', params: {} }
+			],
+			bands: [
+				{
+					id: 'band1',
+					ratio: '1:1',
+					columns: [
+						{
+							blocks: [{ id: 'g1', kind: 'gig', source: 'a', options: { hide_when_empty: true } }]
+						},
+						{
+							blocks: [
+								{ id: 'np', kind: 'now_playing', source: 'b', options: { hide_when_empty: true } }
+							]
+						}
+					]
+				},
+				{
+					id: 'band2',
+					ratio: '1',
+					columns: [
+						{
+							blocks: [
+								{ id: 'r1', kind: 'rule', options: { look: 'hairline' } },
+								{ id: 'n1', kind: 'note', text: 'Still showing cleanly' }
+							]
+						}
+					]
+				}
+			]
+		};
+		await show(def, { items: [], total: 0 }, { width: 'half', look: 'medium', rows: 1 });
+
+		await expect.element(page.getByText('Still showing cleanly', { exact: true })).toBeVisible();
+		expect(document.querySelectorAll('.dn-vc__band')).toHaveLength(1);
+		const bodyRect = document.querySelector<HTMLElement>('.dn-vc__body')!.getBoundingClientRect();
+		const bandRect = document.querySelector<HTMLElement>('.dn-vc__band')!.getBoundingClientRect();
+		expect(Math.abs(bandRect.top - bodyRect.top)).toBeLessThanOrEqual(1);
+
+		const cardHeight = document
+			.querySelector<HTMLElement>('.dn-vc')!
+			.getBoundingClientRect().height;
+		expect(cardHeight).toBeGreaterThan(20);
+		expect(cardHeight).toBeLessThan(120);
+	});
+
+	it('expands the remaining column when a sibling column collapses empty on Home', async () => {
+		const def: VisualCardDefinition = {
+			version: 1,
+			sources: [{ id: 'a', read: 'following.concerts', params: { limit: 1 } }],
+			bands: [
+				{
+					id: 'band1',
+					ratio: '1:1',
+					columns: [
+						{
+							blocks: [{ id: 'g1', kind: 'gig', source: 'a', options: { hide_when_empty: true } }]
+						},
+						{ blocks: [{ id: 'n1', kind: 'note', text: 'Full band note' }] }
+					]
+				}
+			]
+		};
+		await show(def, { items: [], total: 0 }, { width: 'half', look: 'medium' });
+
+		await expect.element(page.getByText('Full band note', { exact: true })).toBeVisible();
+		expect(document.querySelectorAll('.dn-vc__col')).toHaveLength(1);
+		const bandEl = document.querySelector<HTMLElement>('.dn-vc__band')!;
+		const colEl = document.querySelector<HTMLElement>('.dn-vc__col')!;
+		expect(
+			Math.abs(colEl.getBoundingClientRect().width - bandEl.getBoundingClientRect().width)
+		).toBeLessThanOrEqual(1);
+	});
+
+	it('collapses the whole card when all blocks hide while empty, and shows a placeholder while arranging', async () => {
+		const def: VisualCardDefinition = {
+			version: 1,
+			sources: [
+				{ id: 'a', read: 'following.concerts', params: { limit: 1 } },
+				{ id: 'b', read: 'player.now', params: {} }
+			],
+			bands: [
+				{
+					id: 'band1',
+					ratio: '1:1',
+					columns: [
+						{
+							blocks: [{ id: 'g1', kind: 'gig', source: 'a', options: { hide_when_empty: true } }]
+						},
+						{
+							blocks: [
+								{ id: 'np', kind: 'now_playing', source: 'b', options: { hide_when_empty: true } }
+							]
+						}
+					]
+				}
+			]
+		};
+
+		await show(def, { items: [], total: 0 }, { width: 'half', look: 'medium', arranging: false });
+		await expect.poll(() => document.querySelector('.dn-vc.is-collapsed')).not.toBeNull();
+
+		document.body.innerHTML = '';
+		await show(def, { items: [], total: 0 }, { width: 'half', look: 'medium', arranging: true });
+		await expect.element(page.getByText('Hidden while empty', { exact: true })).toBeVisible();
+		expect(document.querySelector('.dn-vc.is-collapsed')).toBeNull();
+	});
+
+	it('keeps the failed banner visible and unclipped when a fitContent card fills to the row ceiling', async () => {
+		const notes = Array.from({ length: 10 }, (_, i) => ({
+			id: `n${i}`,
+			kind: 'note' as const,
+			text: `Line ${i + 1} of the liner notes, long enough to wrap in a narrow card.`
+		}));
+		const def = oneColumn(
+			[{ id: 'k0', kind: 'kicker', text: 'Liner notes' }, ...notes],
+			[{ id: 'a', read: 'library.albums', params: { limit: 1 } }]
+		);
+		await show(
+			def,
+			{ items: [], total: 0 },
+			{
+				width: 'quarter',
+				look: 'narrow',
+				stock: 'bordered',
+				routes: {
+					'GET /api/v3/library/albums': apiError(500, 'INTERNAL', 'boom')
+				}
+			}
+		);
+
+		const alert = page.getByRole('alert');
+		await expect.element(alert).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Retry' })).toBeVisible();
+		const cardRect = document.querySelector<HTMLElement>('.dn-vc')!.getBoundingClientRect();
+		const alertRect = alert.element().getBoundingClientRect();
+		expect(alertRect.height).toBeGreaterThanOrEqual(20);
+		expect(alertRect.bottom).toBeLessThanOrEqual(cardRect.bottom + 1);
+	});
+
+	it('shows a loading skeleton for a Figure with custom unit text while its source is loading', async () => {
+		const def = oneColumn(
+			[
+				{
+					id: 'f1',
+					kind: 'figure',
+					source: 'a',
+					text: 'albums',
+					options: { hide_when_empty: true }
+				}
+			],
+			[{ id: 'a', read: 'library.stats', params: {} }]
+		);
+		await show(
+			def,
+			{ items: [], total: 0 },
+			{
+				width: 'quarter',
+				look: 'narrow',
+				routes: {
+					'GET /api/v3/library/stats': () => new Promise<never>(() => {})
+				}
+			}
+		);
+
+		await expect
+			.poll(() => document.querySelector('.dn-vc-wait[data-kind="figure"]'))
+			.not.toBeNull();
+		expect(document.querySelector('.dn-vc.is-collapsed')).toBeNull();
 	});
 });

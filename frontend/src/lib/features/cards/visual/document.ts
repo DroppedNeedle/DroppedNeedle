@@ -446,6 +446,10 @@ export function removeSource(def: VisualCardDefinition, id: string): void {
 		if (block.source === id) {
 			delete block.source;
 			delete block.field;
+			if (!DATA_BLOCKS.has(block.kind) && block.options && 'hide_when_empty' in block.options) {
+				delete block.options.hide_when_empty;
+				if (Object.keys(block.options).length === 0) delete block.options;
+			}
 		}
 	}
 }
