@@ -658,6 +658,13 @@ Run from the repo root. `make help` lists every target.
   in `library/src/management/custom.rs` without minting fake MusicBrainz IDs;
   automatic runs skip unmatched albums unless `unmatched_albums` is
   `local_tags`.
+- `already_organized` tracks scanned folder covers via
+  `library_track_management_state.applied_folder_artwork_hash` (recorded from
+  written external cover `blob_sha256` or current folder hash, and advanced on
+  zero-artwork wide previews only when the profile matches and tracks local
+  folder art); unmatched (`local:`) albums load scanned folder covers strictly
+  through `kernel/src/beneath.rs` (`open_file_beneath`) after validating
+  track-folder membership and rejecting recycle bins.
 - Inline publish freshness and cache carry-forward: `commit_bundle` refreshes
   `local_tracks` inline, updates `library_folder_digests` and live
   `WatcherState` after cleanup, and carries forward
