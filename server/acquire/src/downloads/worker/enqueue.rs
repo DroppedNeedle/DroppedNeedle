@@ -20,6 +20,12 @@ const ENQUEUE_BACKOFF_SECONDS: f64 = 15.0 * 60.0;
 /// What a copy that gave way to the next one logs as the task's outcome.
 const GAVE_WAY_NOTE: &str = "queued at the peer past the preferred-quality wait";
 
+/// What `downloads.enqueued` decided inside its transaction.
+enum Journaled {
+    Stored,
+    AlreadyTerminal,
+}
+
 impl DownloadWorker {
     /// Enqueue queued tasks while under the concurrency cap. With no
     /// source on, the queue is held as it is. Answers how many tasks were
@@ -193,6 +199,20 @@ impl DownloadWorker {
             sources.insert(0, picked);
         }
         for source in sources {
+            // Re-check task status before calling the download client: a task
+            // cancelled while waiting in this pass must never start a new job.
+            match self.journal.read_task(&task.id).await {
+                Ok(Some(fresh)) if fresh.status == TaskStatus::Queued => {}
+                Ok(_) => return false,
+                Err(error) => {
+                    tracing::warn!(
+                        task_id = %task.id,
+                        %error,
+                        "task re-read failed; enqueue skipped"
+                    );
+                    return false;
+                }
+            }
             // Each source walks its own candidate list: the index is the
             // number of attempts this source already handled.
             let source_index = handled_count(&attempts, Some(&source.tag()));
@@ -201,6 +221,12 @@ impl DownloadWorker {
                     return self
                         .journal_enqueued(pass, task, source, handled, source_index, &handle, None)
                         .await;
+                }
+                Err(SourceError::Rejected {
+                    reason: Reason::Cancelled,
+                    ..
+                }) => {
+                    return false;
                 }
                 Err(SourceError::LocalFault(detail)) => {
                     // Our side is broken (disk, mount): back off without
@@ -408,6 +434,12 @@ impl DownloadWorker {
         let replaced = replaces.map(|attempt| (attempt.id.clone(), attempt.row_revision));
         let journaled = self
             .step("downloads.enqueued", move |store| {
+                if store
+                    .get_task(&task_id)?
+                    .is_some_and(|t| t.status.is_terminal())
+                {
+                    return Ok(Journaled::AlreadyTerminal);
+                }
                 let outcome = match &replaced {
                     Some((replaced_id, revision)) => {
                         // A copy that changed since it was polled is left
@@ -442,15 +474,30 @@ impl DownloadWorker {
                     AttemptState::Acquiring,
                     now,
                 )?;
+                store.reset_task_progress(&task_id, now)?;
                 store.set_task_source(&task_id, &journal_source, peer.as_deref(), now)?;
-                store.transition_task(&task_id, TaskStatus::Downloading, now, outcome)
+                store.transition_task(&task_id, TaskStatus::Downloading, now, outcome)?;
+                Ok(Journaled::Stored)
             })
             .await;
-        if journaled.is_none() {
-            if let Err(error) = source.abort(handle).await {
-                tracing::warn!(task_id = %task.id, %error, "untracked client job abort failed");
+        match journaled {
+            Some(Journaled::Stored) => {}
+            Some(Journaled::AlreadyTerminal) => {
+                tracing::debug!(
+                    task_id = %task.id,
+                    "task became terminal during enqueue; aborting untracked client job"
+                );
+                if let Err(error) = source.abort(handle).await {
+                    tracing::warn!(task_id = %task.id, %error, "untracked client job abort failed");
+                }
+                return false;
             }
-            return false;
+            None => {
+                if let Err(error) = source.abort(handle).await {
+                    tracing::warn!(task_id = %task.id, %error, "untracked client job abort failed");
+                }
+                return false;
+            }
         }
         crate::plugin_events::download_event(
             &self.plugins,

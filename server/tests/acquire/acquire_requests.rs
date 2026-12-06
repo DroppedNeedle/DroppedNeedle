@@ -3307,3 +3307,94 @@ async fn active_requests_mine_only_scopes_admin_to_own_and_corequested_asks() {
     assert_eq!(status, StatusCode::OK, "{ada_mine}");
     assert_eq!(ids_of(&ada_mine), HashSet::from([MBID_A.to_owned()]));
 }
+
+#[tokio::test]
+async fn request_item_scopes_error_and_progress_by_status() {
+    let (state, db, _) = setup().await;
+    const MBID_D: &str = "44444444-4444-4444-8444-444444444444";
+    const MBID_E: &str = "55555555-5555-4555-8555-555555555555";
+
+    // Seed legacy/stale task rows and linked request_history rows across Imported,
+    // Downloading, AwaitingApproval, Cancelling, and Failed statuses.
+    db.write("test.seed_request_views", |tx| {
+        for (task_id, mbid, req_status, task_status) in [
+            ("t-imp", MBID_A, "imported", "completed"),
+            ("t-dl", MBID_B, "downloading", "downloading"),
+            ("t-appr", MBID_C, "awaiting_approval", "queued"),
+            ("t-canc", MBID_D, "cancelling", "downloading"),
+            ("t-fail", MBID_E, "failed", "failed"),
+        ] {
+            tx.execute(
+                "INSERT INTO download_tasks \
+                 (id, user_id, artist_name, album_title, release_group_mbid, origin, retry_count, \
+                  status, progress_percent, total_size_bytes, downloaded_bytes, error_message, \
+                  created_at, updated_at) \
+                 VALUES (?1, 'u-ada', 'Artist', 'Album', ?2, 'user', 0, ?3, 88, 1000, 880, \
+                  'stale prior attempt error', 1700000000000, 1700000000000)",
+                rusqlite::params![task_id, mbid, task_status],
+            )?;
+            tx.execute(
+                "INSERT INTO request_history \
+                 (musicbrainz_id_lower, musicbrainz_id, artist_name, album_title, requested_at, \
+                  status, user_id, download_task_id, request_kind) \
+                 VALUES (lower(?1), ?1, 'Artist', 'Album', 1700000000000, ?2, 'u-ada', ?3, 'album')",
+                rusqlite::params![mbid, req_status, task_id],
+            )?;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    let (status, body) = call(
+        &state,
+        Method::GET,
+        "/api/v3/requests/history?page_size=20",
+        Some(ADMIN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = body["items"].as_array().expect("items array");
+    let item_of = |mbid: &str| {
+        items
+            .iter()
+            .find(|item| item["musicbrainz_id"] == mbid)
+            .unwrap_or_else(|| panic!("missing {mbid} in {body}"))
+    };
+
+    // Imported request normalizes legacy stale task row to 100%, 0 remaining, no error_message.
+    let imported = item_of(MBID_A);
+    assert_eq!(imported["progress"], 100.0, "{imported}");
+    assert_eq!(imported["size"], 1000.0, "{imported}");
+    assert_eq!(imported["size_remaining"], 0.0, "{imported}");
+    assert!(
+        imported["error_message"].is_null(),
+        "Imported request must hide stale error_message: {imported}"
+    );
+
+    // Live statuses (Downloading, AwaitingApproval, Cancelling) hide stale error_message
+    // while keeping live progress/size_remaining.
+    for (mbid, label) in [
+        (MBID_B, "Downloading"),
+        (MBID_C, "AwaitingApproval"),
+        (MBID_D, "Cancelling"),
+    ] {
+        let item = item_of(mbid);
+        assert_eq!(item["progress"], 88.0, "{label}: {item}");
+        assert_eq!(item["size_remaining"], 120.0, "{label}: {item}");
+        assert!(
+            item["error_message"].is_null(),
+            "{label} request must hide stale error_message: {item}"
+        );
+    }
+
+    // Failed request preserves error_message and snapshot progress.
+    let failed = item_of(MBID_E);
+    assert_eq!(failed["progress"], 88.0, "{failed}");
+    assert_eq!(failed["size_remaining"], 120.0, "{failed}");
+    assert_eq!(
+        failed["error_message"], "stale prior attempt error",
+        "Failed request must keep error_message: {failed}"
+    );
+}

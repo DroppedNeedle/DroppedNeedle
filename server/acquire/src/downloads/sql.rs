@@ -100,13 +100,52 @@ droppedneedle_kernel::sql! {
     family TASKS_IN = tasks_in;
     /// Move a live task to a status. Terminal rows never move: the guard is
     /// in the WHERE clause so a concurrent settle cannot slip in between.
+    /// Moving to `downloading` or `completed` with no explicit outcome clears
+    /// stale prior-attempt errors; `completed` finalizes 100% progress and
+    /// byte/file counts; terminal and processing transitions clear remote
+    /// queue flags.
     pub(super) TRANSITION_TASK = "UPDATE download_tasks \
-             SET status = ?1, error_message = COALESCE(?2, error_message), \
-                 outcome_code = CASE WHEN ?2 IS NULL THEN outcome_code ELSE ?6 END, \
+             SET status = ?1, \
+                 error_message = CASE \
+                   WHEN ?2 IS NOT NULL THEN ?2 \
+                   WHEN ?1 IN ('downloading', 'completed') THEN NULL \
+                   ELSE error_message \
+                 END, \
+                 outcome_code = CASE \
+                   WHEN ?2 IS NOT NULL THEN ?6 \
+                   WHEN ?1 IN ('downloading', 'completed') THEN NULL \
+                   ELSE outcome_code \
+                 END, \
+                 progress_percent = CASE WHEN ?1 = 'completed' THEN 100 ELSE progress_percent END, \
+                 downloaded_bytes = CASE \
+                   WHEN ?1 = 'completed' THEN COALESCE(total_size_bytes, downloaded_bytes) \
+                   ELSE downloaded_bytes \
+                 END, \
+                 files_failed = CASE WHEN ?1 = 'completed' THEN 0 ELSE files_failed END, \
+                 remote_queued = CASE \
+                   WHEN ?1 IN ('completed', 'partial', 'failed', 'cancelled', 'processing') THEN 0 \
+                   ELSE remote_queued \
+                 END, \
+                 queue_position_start = CASE \
+                   WHEN ?1 IN ('completed', 'partial', 'failed', 'cancelled', 'processing') THEN NULL \
+                   ELSE queue_position_start \
+                 END, \
+                 queue_position_end = CASE \
+                   WHEN ?1 IN ('completed', 'partial', 'failed', 'cancelled', 'processing') THEN NULL \
+                   ELSE queue_position_end \
+                 END, \
                  last_polled_at = ?3, \
                  completed_at = CASE WHEN ?4 THEN ?3 ELSE completed_at END, \
                  updated_at = ?3 \
              WHERE id = ?5 AND status NOT IN ('completed', 'partial', 'failed', 'cancelled')";
+    /// Zero a live task's progress and remote-queue counters on failover or
+    /// fresh enqueue so stale numbers never bleed across attempts.
+    pub(super) RESET_TASK_PROGRESS = "UPDATE download_tasks \
+             SET downloaded_bytes = 0, total_size_bytes = NULL, progress_percent = 0, \
+                 files_total = 0, files_completed = 0, files_failed = 0, \
+                 queue_position_start = NULL, queue_position_end = NULL, remote_queued = 0, \
+                 updated_at = ?1 \
+             WHERE id = ?2 AND status NOT IN ('completed', 'partial', 'failed', 'cancelled')";
     /// A settled task's (`?1`) counts from its landings, not its last poll:
     /// the files imported, out of those plus what the newest import found
     /// still missing. Left alone when nothing was imported.
@@ -176,6 +215,14 @@ droppedneedle_kernel::sql! {
     pub(super) BEGIN_REIMPORT = "UPDATE download_tasks SET status = 'processing', \
              error_message = NULL, outcome_code = NULL, completed_at = NULL, last_polled_at = ?1, \
              cleared_at = NULL, updated_at = ?1 WHERE id = ?2 AND status IN ('failed', 'partial')";
+    /// A failed or partial task back to processing for an automatic retry
+    /// reimport, advancing `retry_count` so auto-reimports stay bounded by
+    /// the retry ceiling.
+    pub(super) BEGIN_AUTO_REIMPORT = "UPDATE download_tasks SET status = 'processing', \
+             retry_count = retry_count + 1, \
+             error_message = NULL, outcome_code = NULL, completed_at = NULL, \
+             last_polled_at = ?1, cleared_at = NULL, updated_at = ?1 \
+             WHERE id = ?2 AND status IN ('failed', 'partial')";
     /// Claim an idempotency key; nothing when it is taken.
     pub(super) CLAIM_KEY = "INSERT OR IGNORE INTO download_idempotency_keys \
              (key, task_id, operation, created_at) VALUES (?1, ?2, ?3, ?4)";
@@ -484,7 +531,10 @@ droppedneedle_kernel::sql! {
     /// A failed or short task (`?2`) a person made whole by hand completes.
     pub(super) COMPLETE_AFTER_MANUAL_IMPORT = "UPDATE download_tasks \
              SET status = 'completed', error_message = NULL, outcome_code = NULL, \
-                 files_completed = files_total, \
+                 progress_percent = 100, \
+                 downloaded_bytes = COALESCE(total_size_bytes, downloaded_bytes), \
+                 files_completed = files_total, files_failed = 0, \
+                 remote_queued = 0, queue_position_start = NULL, queue_position_end = NULL, \
                  completed_at = ?1, updated_at = ?1 \
              WHERE id = ?2 AND status IN ('failed', 'partial')";
     /// Stop retrying an album's (`?1`) failed and short tasks made at or

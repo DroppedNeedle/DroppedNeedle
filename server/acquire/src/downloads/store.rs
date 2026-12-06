@@ -736,6 +736,16 @@ impl<'conn> DownloadStore<'conn> {
         Ok(())
     }
 
+    /// Zero a live task's progress and remote-queue counters on failover or
+    /// fresh enqueue so stale numbers never bleed across attempts.
+    pub fn reset_task_progress(&self, task_id: &str, now: f64) -> Result<(), StoreError> {
+        self.conn.execute(
+            sql::RESET_TASK_PROGRESS.text(),
+            rusqlite::params![ms(now), task_id],
+        )?;
+        Ok(())
+    }
+
     /// Link one task to the candidate picked from a search, by a person or
     /// by the automatic search review (`picked_by_person` says which): the
     /// source, the peer, the search job and the position in its list. The
@@ -811,6 +821,28 @@ impl<'conn> DownloadStore<'conn> {
         attempt_id: &str,
         now: f64,
     ) -> Result<ReimportStart, StoreError> {
+        self.begin_reimport_with(task_id, attempt_id, now, sql::BEGIN_REIMPORT.text())
+    }
+
+    /// Start an automatic retry reimport: same atomic claim as
+    /// [`Self::begin_reimport`], while advancing `retry_count` so automatic
+    /// reimports stay bounded by the retry ceiling.
+    pub fn begin_auto_reimport(
+        &self,
+        task_id: &str,
+        attempt_id: &str,
+        now: f64,
+    ) -> Result<ReimportStart, StoreError> {
+        self.begin_reimport_with(task_id, attempt_id, now, sql::BEGIN_AUTO_REIMPORT.text())
+    }
+
+    fn begin_reimport_with(
+        &self,
+        task_id: &str,
+        attempt_id: &str,
+        now: f64,
+        update_sql: &str,
+    ) -> Result<ReimportStart, StoreError> {
         let reimportable = self
             .get_task(task_id)?
             .is_some_and(|task| matches!(task.status, TaskStatus::Failed | TaskStatus::Partial));
@@ -824,10 +856,8 @@ impl<'conn> DownloadStore<'conn> {
         if claimed == 0 {
             return Ok(ReimportStart::FilesGone);
         }
-        self.conn.execute(
-            sql::BEGIN_REIMPORT.text(),
-            rusqlite::params![ms(now), task_id],
-        )?;
+        self.conn
+            .execute(update_sql, rusqlite::params![ms(now), task_id])?;
         Ok(ReimportStart::Begun)
     }
 

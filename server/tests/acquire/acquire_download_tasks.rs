@@ -1973,3 +1973,122 @@ async fn retention_cleans_orphaned_attempts_feed_and_drop_jobs() {
     assert_eq!(jobs, vec!["dj-old-held", "dj-old-live", "dj-recent"]);
     assert_eq!(items, 3);
 }
+
+#[tokio::test]
+async fn download_task_reason_action_reflects_retry_exhaustion_and_reimport() {
+    use droppedneedle_acquire::downloads::landing_rows::{ImportDecisionRow, ImportOutcome};
+
+    let db = AcquireDb::scratch().unwrap();
+    db.add_user("u-ada", "Ada", "user").await.unwrap();
+    let journal = Arc::new(Journal::new(db, quiet_ticks()));
+    let now = now_f64();
+    let handle =
+        r#"{"source":"soulseek","username":"peer","filenames":["a.flac"],"job_name":"j1"}"#;
+
+    journal
+        .run("test.seed_reason_actions", move |store| {
+            let specs = [
+                ("t-ex-pres", "rg-1", 6, Reason::LibraryChanged, true),
+                ("t-ex-bare", "rg-2", 6, Reason::LibraryChanged, false),
+                ("t-st-pres", "rg-3", 6, Reason::Stalled, true),
+                ("t-st-bare", "rg-4", 6, Reason::Stalled, false),
+                ("t-will-retry", "rg-5", 0, Reason::LibraryChanged, true),
+            ];
+            for (id, rg, retry_count, reason, preserved) in specs {
+                store.insert_task(
+                    &NewTask {
+                        release_group_mbid: rg.to_owned(),
+                        retry_count,
+                        ..task(id)
+                    },
+                    now,
+                )?;
+                if preserved {
+                    store.insert_attempt(
+                        &format!("{id}-a0"),
+                        id,
+                        "soulseek",
+                        0,
+                        "j1",
+                        handle,
+                        AttemptState::Preserved,
+                        now,
+                    )?;
+                }
+                store.transition_task(
+                    id,
+                    TaskStatus::Failed,
+                    now,
+                    Some(TaskOutcome::new(reason, "failed")),
+                )?;
+            }
+            store.record_import_decision(&ImportDecisionRow {
+                task_id: "t-ex-pres".to_owned(),
+                attempt_id: Some("t-ex-pres-a0".to_owned()),
+                outcome: ImportOutcome::Deferred,
+                reason_code: Some(Reason::LibraryChanged),
+                detail: Some("changed".to_owned()),
+                files_total: 1,
+                decided_at: now,
+                ..ImportDecisionRow::default()
+            })?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let (status, body) = send(&journal, get("/api/v3/downloads/tasks", USER)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = body["items"].as_array().expect("items array");
+    let item_of = |id: &str| {
+        items
+            .iter()
+            .find(|item| item["id"] == id)
+            .unwrap_or_else(|| panic!("missing {id} in {body}"))
+    };
+
+    // Exhausted + preserved LibraryChanged -> reimport wording, never auto-retry wording.
+    let ex_pres = item_of("t-ex-pres");
+    assert!(ex_pres["next_retry_at"].is_null(), "{ex_pres}");
+    assert_eq!(
+        ex_pres["reason"]["action"],
+        "Retry import, or start a new download."
+    );
+    assert_eq!(
+        ex_pres["decision"]["reason_action"],
+        "Retry import, or start a new download."
+    );
+    assert!(
+        !ex_pres["reason"]["action"]
+            .as_str()
+            .unwrap()
+            .contains("DroppedNeedle tries again by itself")
+    );
+
+    // Exhausted + NOT preserved LibraryChanged -> retry download wording.
+    let ex_bare = item_of("t-ex-bare");
+    assert!(ex_bare["next_retry_at"].is_null(), "{ex_bare}");
+    assert_eq!(ex_bare["reason"]["action"], "Retry this download now.");
+
+    // Exhausted Stalled: preserved vs bare.
+    let st_pres = item_of("t-st-pres");
+    assert!(st_pres["next_retry_at"].is_null(), "{st_pres}");
+    assert_eq!(
+        st_pres["reason"]["action"],
+        "Retry import, or retry this download to try another source."
+    );
+    let st_bare = item_of("t-st-bare");
+    assert!(st_bare["next_retry_at"].is_null(), "{st_bare}");
+    assert_eq!(
+        st_bare["reason"]["action"],
+        "Retry this download, or pick a source by hand."
+    );
+
+    // Not exhausted (next_retry_at is Some) -> keeps auto-retry wording.
+    let will_retry = item_of("t-will-retry");
+    assert!(!will_retry["next_retry_at"].is_null(), "{will_retry}");
+    assert_eq!(
+        will_retry["reason"]["action"],
+        "Nothing to do: DroppedNeedle tries again by itself."
+    );
+}
