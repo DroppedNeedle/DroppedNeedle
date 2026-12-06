@@ -15,14 +15,18 @@ use std::collections::{HashMap, HashSet};
 
 use super::ports::{LandingLibrary, OwnedTracks};
 use super::probe::{LandedFile, Landing};
-use super::specs::{Target, album_version};
+use super::specs::{
+    Target, album_version, file_artist_tag, folded_words, has_unwanted_tribute_marker,
+    normalized_isrcs, words_within,
+};
 use crate::edition::EditionMode;
 use droppedneedle_library::identify::providers::GROUP_FETCH;
 use droppedneedle_library::identify::sources::ReleaseHit;
 use droppedneedle_library::matching::decide::{ACCEPT_ALBUM, ACCEPT_TRACK, EDITION_COHORT};
-use droppedneedle_library::matching::score::{NAME_GATE, TrackPair};
+use droppedneedle_library::matching::model::credit_text;
+use droppedneedle_library::matching::score::{LENGTH_GRACE_SECS, NAME_GATE, TrackPair};
 use droppedneedle_library::matching::strings::{
-    artist_subset, fold, string_dist, strip_edition_words,
+    artist_dist, artist_subset, fold, string_dist, strip_edition_words,
 };
 use droppedneedle_library::matching::{
     LocalAlbum, LocalTrack, Release, ReleaseMatch, ReleaseTrack, usable_mbid,
@@ -75,6 +79,27 @@ pub enum SiblingCheck {
     TracklistDiffers { source_release_id: String },
 }
 
+/// Outcome of checking whether a 1-track single album download landed as
+/// the matching song sitting on the artist's non-compilation parent album or EP.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SingleFromParent {
+    /// Proven by recording MBID, ISRC+length, or clean untagged metadata;
+    /// global tag writing is on and format is writable.
+    Retag {
+        parent_album: String,
+        parent_recording_id: Option<String>,
+    },
+    /// Parent album/EP track by the same artist with matching title and length
+    /// (<= 10s), awaiting AcoustID confirmation in `decide_hearing`.
+    NeedsHearing {
+        parent_album: String,
+        parent_recording_id: Option<String>,
+    },
+    /// Matched parent album/EP track, but `import_write_tags` is off or
+    /// format is not writable (must Hold as AlbumVersionOnly, never Reject).
+    ReadOnlyTags { parent_album: String },
+}
+
 /// The matching outcome the specs read.
 #[derive(Debug, Clone)]
 pub struct MatchSummary {
@@ -101,6 +126,9 @@ pub struct MatchSummary {
     /// For a pinned album edition: outcome of comparing a majority-tagged
     /// sibling pressing against the pinned release tracklist.
     pub sibling_check: SiblingCheck,
+    /// For a 1-track single album download: outcome of accepting the song
+    /// from the artist's non-compilation parent album or EP.
+    pub single_from_parent: Option<SingleFromParent>,
 }
 
 impl MatchSummary {
@@ -264,6 +292,7 @@ pub async fn find(
         let Recalled {
             releases,
             other_album,
+            tagged_release,
             preferred_group,
         } = recall(library, target, &local).await?;
         let album_copies = take_album_copies(library, target, &mut local, &releases).await?;
@@ -275,38 +304,55 @@ pub async fn find(
             album_copies,
             set_aside,
             other_album,
+            tagged_release,
             preferred_group,
         ))
     };
-    let (releases, aliases, album_copies, set_aside, other_album, preferred_group) =
-        match recalled.await {
-            Ok(recalled) => recalled,
-            Err(detail) => {
-                return MatchSummary {
-                    state: MatchState::Unavailable(detail),
-                    found: None,
-                    considered: Vec::new(),
-                    owned,
-                    album_copies: HashMap::new(),
-                    set_aside: HashMap::new(),
-                    other_album: None,
-                    preferred_group: None,
-                    sibling_check: SiblingCheck::None,
-                };
-            }
-        };
+    let (
+        releases,
+        aliases,
+        album_copies,
+        set_aside,
+        other_album,
+        recalled_tagged_release,
+        preferred_group,
+    ) = match recalled.await {
+        Ok(recalled) => recalled,
+        Err(detail) => {
+            return MatchSummary {
+                state: MatchState::Unavailable(detail),
+                found: None,
+                considered: Vec::new(),
+                owned,
+                album_copies: HashMap::new(),
+                set_aside: HashMap::new(),
+                other_album: None,
+                preferred_group: None,
+                sibling_check: SiblingCheck::None,
+                single_from_parent: None,
+            };
+        }
+    };
     let pinned_release = (target.edition_mode == EditionMode::Pinned
         && !target.is_track
         && target.release_mbid.is_some())
     .then(|| releases.first().cloned())
     .flatten();
+    let recalled_releases: Vec<Release> = if !target.is_track
+        && landing.audio.len() == 1
+        && releases.iter().any(|release| release.tracks.len() == 1)
+    {
+        releases.clone()
+    } else {
+        Vec::new()
+    };
     let mut summary = choose(&local, releases, &aliases, target);
     summary.owned = owned;
     summary.album_copies = album_copies;
     summary.set_aside = set_aside;
     summary.other_album = other_album;
     summary.preferred_group = preferred_group;
-    if let Some(pinned) = pinned_release
+    let sibling_tagged_release = if let Some(pinned) = pinned_release
         && let Some(tagged) = local.tagged_release()
         && !pinned.answers_to(&tagged)
     {
@@ -320,9 +366,390 @@ pub async fn find(
             &aliases,
             &mut summary,
         )
+        .await
+    } else {
+        TaggedReleaseLookup::NotChecked
+    };
+    if !target.is_track
+        && landing.audio.len() == 1
+        && !recalled_releases.is_empty()
+        && !matches!(summary.state, MatchState::Unavailable(_))
+        && summary.sibling_check == SiblingCheck::None
+    {
+        check_single_from_parent(
+            library,
+            target,
+            landing,
+            &local,
+            &recalled_releases,
+            recalled_tagged_release.or(sibling_tagged_release),
+            &aliases,
+            &mut summary,
+        )
         .await;
     }
     summary
+}
+
+/// Result of looking up `local.tagged_release()` during [`recall`] or
+/// [`check_pinned_sibling`], distinguishing an unchecked MBID from one that
+/// already returned `Ok(None)`.
+enum TaggedReleaseLookup {
+    NotChecked,
+    Checked(Option<Release>),
+}
+
+impl TaggedReleaseLookup {
+    fn or(self, other: Self) -> Self {
+        match self {
+            Self::Checked(found) => Self::Checked(found),
+            Self::NotChecked => other,
+        }
+    }
+}
+
+/// Check whether a 1-track single album download landed as the same song from
+/// the artist's non-compilation parent album or EP across the 4 proof paths
+/// (recording MBID, ISRC + length, clean untagged metadata + length, or
+/// AcoustID confirmation via `decide_hearing`).
+#[allow(clippy::too_many_arguments)]
+async fn check_single_from_parent(
+    library: &dyn LandingLibrary,
+    target: &Target,
+    landing: &Landing,
+    local: &LocalAlbum,
+    recalled_releases: &[Release],
+    tagged_release_lookup: TaggedReleaseLookup,
+    aliases: &HashMap<String, String>,
+    summary: &mut MatchSummary,
+) {
+    let Some(file) = landing.audio.first() else {
+        return;
+    };
+    let file_artist = file_artist_tag(file);
+    if file.tag.compilation || is_various(file_artist) || is_various(&file.tag.artist) {
+        return;
+    }
+    let in_target_group = |group_id: &str| {
+        if group_id.is_empty() {
+            return false;
+        }
+        (!target.release_group_mbid.is_empty()
+            && group_id.eq_ignore_ascii_case(&target.release_group_mbid))
+            || summary
+                .preferred_group
+                .as_deref()
+                .filter(|group| !group.is_empty())
+                .is_some_and(|group| group_id.eq_ignore_ascii_case(group))
+    };
+
+    // Inspect the file's tagged release (if any) once, reusing any lookup
+    // already performed by `recall()` or `check_pinned_sibling()`. If the
+    // file is already tagged as a release in the target release group, it is
+    // not a parent-album copy and must never activate `SingleFromParent`.
+    let mut loaded_tagged_release: Option<Release> = None;
+    let mut tagged_in_other_group = false;
+    if let Some(tagged) = local.tagged_release() {
+        if recalled_releases
+            .iter()
+            .any(|release| release.answers_to(&tagged))
+        {
+            return;
+        }
+        let found = match tagged_release_lookup {
+            TaggedReleaseLookup::Checked(found) => found,
+            TaggedReleaseLookup::NotChecked => match library.release(&tagged, PRIORITY).await {
+                Ok(found) => found,
+                Err(error) => {
+                    summary.state = MatchState::Unavailable(error.0);
+                    summary.found = None;
+                    summary.single_from_parent = None;
+                    return;
+                }
+            },
+        };
+        if let Some(release) = found {
+            if in_target_group(&release.release_group_id) {
+                return;
+            }
+            if release.is_various_artists()
+                || release
+                    .secondary_types
+                    .iter()
+                    .any(|t| t.eq_ignore_ascii_case("compilation"))
+            {
+                return;
+            }
+            tagged_in_other_group = true;
+            loaded_tagged_release = Some(release);
+        }
+    }
+
+    let tagged_group_mbid = file
+        .tag
+        .musicbrainz_release_group_id
+        .as_deref()
+        .and_then(|id| usable_mbid(Some(id), &mut 0));
+    if !tagged_in_other_group && tagged_group_mbid.as_deref().is_some_and(&in_target_group) {
+        return;
+    }
+    let group_tag_in_other_group = tagged_group_mbid
+        .as_deref()
+        .is_some_and(|group| !target.release_group_mbid.is_empty() && !in_target_group(group));
+
+    let album = album_tag(file);
+    let file_title = match file.tag.title.trim() {
+        "" => file_name_parts(file).2,
+        tagged => tagged.to_owned(),
+    };
+    if file_title.trim().is_empty() || file_artist.is_empty() {
+        return;
+    }
+
+    let raw_file_rec = usable_mbid(file.tag.musicbrainz_recording_id.as_deref(), &mut 0);
+    let mut resolved_aliases = aliases.clone();
+    let file_rec = raw_file_rec.as_ref().map(|id| {
+        resolved_aliases
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| id.clone())
+    });
+    let file_isrcs = normalized_isrcs(&file.tag.edition.isrcs);
+    let writable = target.writes_tags && droppedneedle_library::tags::save::writable(file.format);
+    let parent_album_name = if !album.is_empty() {
+        album.to_owned()
+    } else if let Some(rel) = loaded_tagged_release
+        .as_ref()
+        .filter(|rel| !rel.title.trim().is_empty())
+    {
+        rel.title.clone()
+    } else {
+        "parent album".to_owned()
+    };
+
+    let mut looked_up_single_recs: HashSet<String> = HashSet::new();
+    let mut best_match: Option<(u8, f64, Release, ReleaseMatch, SingleFromParent)> = None;
+    let artists_agree = |have: &str, want: &str| {
+        artist_dist(have, want) <= NAME_GATE
+            || words_within(have, want)
+            || artist_subset(have, want)
+    };
+
+    for release in recalled_releases
+        .iter()
+        .filter(|release| release.tracks.len() == 1)
+    {
+        if !target.release_group_mbid.is_empty() && !in_target_group(&release.release_group_id) {
+            continue;
+        }
+        let Some(single_track) = release.tracks.first() else {
+            continue;
+        };
+        let album_differs = !album.is_empty()
+            && string_dist(
+                &strip_edition_words(album),
+                &strip_edition_words(&release.title),
+            ) > NAME_GATE;
+        if !(album_differs || tagged_in_other_group || group_tag_in_other_group) {
+            continue;
+        }
+
+        let release_artist = release.artist_text();
+        let expected_artist = if release_artist.trim().is_empty() {
+            target.artist_name.as_str()
+        } else {
+            release_artist.as_str()
+        };
+        if expected_artist.trim().is_empty() {
+            continue;
+        }
+        let artist_words = folded_words(expected_artist);
+        let has_tribute = has_unwanted_tribute_marker(file_artist, &artist_words)
+            || has_unwanted_tribute_marker(&file.tag.artist, &artist_words)
+            || file
+                .tag
+                .album_artist
+                .as_deref()
+                .is_some_and(|aa| has_unwanted_tribute_marker(aa, &artist_words));
+        if has_tribute {
+            continue;
+        }
+        if !artists_agree(file_artist, expected_artist) {
+            continue;
+        }
+        let track_artist = file.tag.artist.trim();
+        if !track_artist.is_empty() {
+            let single_track_credit = credit_text(&single_track.artists);
+            let track_artist_agrees = artists_agree(track_artist, expected_artist)
+                || (!single_track_credit.trim().is_empty()
+                    && artists_agree(track_artist, &single_track_credit));
+            if !track_artist_agrees {
+                continue;
+            }
+        }
+
+        let title_dist = string_dist(
+            &strip_edition_words(&file_title),
+            &strip_edition_words(&single_track.title),
+        );
+        if title_dist > NAME_GATE {
+            continue;
+        }
+
+        let raw_single_rec = single_track.recording_id.trim().to_ascii_lowercase();
+        let mut single_rec = resolved_aliases
+            .get(&raw_single_rec)
+            .cloned()
+            .unwrap_or_else(|| raw_single_rec.clone());
+        if let Some(f_rec) = file_rec.as_deref()
+            && !single_rec.is_empty()
+            && !f_rec.eq_ignore_ascii_case(&single_rec)
+            && looked_up_single_recs.insert(raw_single_rec.clone())
+        {
+            match library.canonical_recording(&raw_single_rec, PRIORITY).await {
+                Ok(Some(canon)) => {
+                    let canon = canon.trim().to_ascii_lowercase();
+                    if !canon.is_empty() && canon != raw_single_rec {
+                        resolved_aliases.insert(raw_single_rec.clone(), canon.clone());
+                        single_rec = canon;
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    summary.state = MatchState::Unavailable(error.0);
+                    summary.found = None;
+                    summary.single_from_parent = None;
+                    return;
+                }
+            }
+        }
+
+        let file_dur = file.header.duration_seconds.filter(|secs| *secs > 0.0);
+        let track_dur = single_track
+            .length_ms
+            .filter(|ms| *ms > 0)
+            .map(|ms| ms as f64 / 1000.0);
+        let duration_within_grace = match (file_dur, track_dur) {
+            (Some(have), Some(want)) => (have - want).abs() <= LENGTH_GRACE_SECS,
+            _ => true,
+        };
+        let both_known_within_grace = match (file_dur, track_dur) {
+            (Some(have), Some(want)) => (have - want).abs() <= LENGTH_GRACE_SECS,
+            _ => false,
+        };
+
+        let proof1 = file_rec
+            .as_deref()
+            .is_some_and(|f| !single_rec.is_empty() && f.eq_ignore_ascii_case(&single_rec));
+        let track_isrcs = normalized_isrcs(&single_track.isrcs);
+        let proof2 = !proof1
+            && !file_isrcs.is_empty()
+            && !file_isrcs.is_disjoint(&track_isrcs)
+            && duration_within_grace;
+        let proof4 = file_rec.is_none()
+            && (both_known_within_grace || (track_dur.is_none() && title_dist <= 0.15));
+        let proof3 = !proof1 && !proof2 && file_rec.is_some() && duration_within_grace;
+
+        let (rank, outcome) = if proof1 {
+            let parent_recording_id = raw_file_rec
+                .as_ref()
+                .filter(|id| !id.eq_ignore_ascii_case(&single_track.recording_id))
+                .cloned();
+            (
+                0u8,
+                if writable {
+                    SingleFromParent::Retag {
+                        parent_album: parent_album_name.clone(),
+                        parent_recording_id,
+                    }
+                } else {
+                    SingleFromParent::ReadOnlyTags {
+                        parent_album: parent_album_name.clone(),
+                    }
+                },
+            )
+        } else if proof2 {
+            (
+                1u8,
+                if writable {
+                    SingleFromParent::Retag {
+                        parent_album: parent_album_name.clone(),
+                        parent_recording_id: file_rec.clone(),
+                    }
+                } else {
+                    SingleFromParent::ReadOnlyTags {
+                        parent_album: parent_album_name.clone(),
+                    }
+                },
+            )
+        } else if proof4 {
+            (
+                2u8,
+                if writable {
+                    SingleFromParent::Retag {
+                        parent_album: parent_album_name.clone(),
+                        parent_recording_id: None,
+                    }
+                } else {
+                    SingleFromParent::ReadOnlyTags {
+                        parent_album: parent_album_name.clone(),
+                    }
+                },
+            )
+        } else if proof3 {
+            (
+                3u8,
+                if writable {
+                    SingleFromParent::NeedsHearing {
+                        parent_album: parent_album_name.clone(),
+                        parent_recording_id: file_rec.clone(),
+                    }
+                } else {
+                    SingleFromParent::ReadOnlyTags {
+                        parent_album: parent_album_name.clone(),
+                    }
+                },
+            )
+        } else {
+            continue;
+        };
+
+        let mut as_single = local.clone();
+        as_single.title = release.title.clone();
+        if !release_artist.trim().is_empty() {
+            as_single.artist = release_artist;
+        }
+        as_single.is_compilation = false;
+        if let Some(track) = as_single.tracks.first_mut() {
+            track.release_mbid = None;
+            track.release_track_mbid = None;
+            track.recording_mbid = None;
+            track.track_number = 1;
+            track.disc_number = 1;
+        }
+        let scored = match_release(&as_single, release, &resolved_aliases);
+        let dist = scored.library_distance();
+        if dist <= ACCEPT_ALBUM
+            && scored.pairs.len() == 1
+            && scored.pairs[0].distance <= ACCEPT_TRACK
+        {
+            let better = best_match
+                .as_ref()
+                .is_none_or(|(best_rank, best_dist, ..)| {
+                    rank < *best_rank || (rank == *best_rank && dist < *best_dist)
+                });
+            if better {
+                best_match = Some((rank, dist, release.clone(), scored, outcome));
+            }
+        }
+    }
+
+    if let Some((_, _, release, scored, outcome)) = best_match {
+        summary.state = MatchState::Matched;
+        summary.found = Some(FoundRelease { release, scored });
+        summary.other_album = None;
+        summary.single_from_parent = Some(outcome);
+    }
 }
 
 /// Compare a majority-tagged sibling pressing directly against `pinned` by
@@ -337,15 +764,15 @@ async fn check_pinned_sibling(
     tagged: &str,
     aliases: &HashMap<String, String>,
     summary: &mut MatchSummary,
-) {
+) -> TaggedReleaseLookup {
     let tagged_release = match library.release(tagged, PRIORITY).await {
         Ok(Some(release)) => release,
-        Ok(None) => return,
+        Ok(None) => return TaggedReleaseLookup::Checked(None),
         Err(error) => {
             summary.state = MatchState::Unavailable(error.0);
             summary.found = None;
             summary.sibling_check = SiblingCheck::None;
-            return;
+            return TaggedReleaseLookup::Checked(None);
         }
     };
     let same_group = !tagged_release.release_group_id.is_empty()
@@ -359,7 +786,7 @@ async fn check_pinned_sibling(
                     .eq_ignore_ascii_case(&target.release_group_mbid)));
     if !same_group {
         summary.other_album = Some(tagged.to_owned());
-        return;
+        return TaggedReleaseLookup::Checked(Some(tagged_release));
     }
     let (equivalent, resolved) =
         match releases_content_equivalent(library, &pinned, &tagged_release, aliases).await {
@@ -368,14 +795,14 @@ async fn check_pinned_sibling(
                 summary.state = MatchState::Unavailable(detail);
                 summary.found = None;
                 summary.sibling_check = SiblingCheck::None;
-                return;
+                return TaggedReleaseLookup::Checked(Some(tagged_release));
             }
         };
     if !equivalent {
         summary.sibling_check = SiblingCheck::TracklistDiffers {
             source_release_id: tagged.to_owned(),
         };
-        return;
+        return TaggedReleaseLookup::Checked(Some(tagged_release));
     }
     let mut stripped = local.clone();
     for track in &mut stripped.tracks {
@@ -395,7 +822,7 @@ async fn check_pinned_sibling(
         summary.sibling_check = SiblingCheck::TracklistDiffers {
             source_release_id: tagged.to_owned(),
         };
-        return;
+        return TaggedReleaseLookup::Checked(Some(tagged_release));
     }
     let all_writable = target.writes_tags
         && landing
@@ -417,6 +844,7 @@ async fn check_pinned_sibling(
             source_release_id: tagged.to_owned(),
         }
     };
+    TaggedReleaseLookup::Checked(Some(tagged_release))
 }
 
 /// Maximum number of `canonical_recording` lookups performed while checking
@@ -739,14 +1167,26 @@ pub async fn album_copy_proven(
             .any(|track| same_song_title(&track.title, &title))
 }
 
-/// Whether the person chose the single's album copy for this file and
-/// AcoustID heard the recording its own tags name.
+/// Whether the person chose the single's album copy for this file, or a
+/// 1-track single was proven from its parent album, and AcoustID heard the
+/// recording its own tags name.
 pub fn heard_own_album_recording(summary: &MatchSummary, file: usize, heard: &[String]) -> bool {
-    summary.album_copies.get(&file).is_some_and(|own| {
+    let from_album_copy = summary.album_copies.get(&file).is_some_and(|own| {
         heard
             .iter()
             .any(|recording| recording.eq_ignore_ascii_case(own))
-    })
+    });
+    let from_single_retag = file == 0
+        && matches!(
+            &summary.single_from_parent,
+            Some(SingleFromParent::Retag {
+                parent_recording_id: Some(parent_rec),
+                ..
+            }) if heard
+                .iter()
+                .any(|recording| recording.eq_ignore_ascii_case(parent_rec))
+        );
+    from_album_copy || from_single_retag
 }
 
 /// Album tags taggers write when they know none, read as no album tag.
@@ -793,6 +1233,7 @@ pub async fn merged_recordings(
 struct Recalled {
     releases: Vec<Release>,
     other_album: Option<String>,
+    tagged_release: TaggedReleaseLookup,
     preferred_group: Option<String>,
 }
 
@@ -824,6 +1265,7 @@ async fn recall(
                 .as_deref()
                 .is_some_and(|group| release.release_group_id.eq_ignore_ascii_case(group))
     };
+    let mut tagged_release = TaggedReleaseLookup::NotChecked;
     if let Some(pinned) = target.release_mbid.as_deref() {
         fetch(
             library.release(pinned, PRIORITY).await.map_err(error)?,
@@ -833,6 +1275,7 @@ async fn recall(
             return Ok(Recalled {
                 releases,
                 other_album: None,
+                tagged_release: TaggedReleaseLookup::NotChecked,
                 preferred_group: None,
             });
         }
@@ -841,29 +1284,54 @@ async fn recall(
             .map(|preferred| preferred.release_group_id.clone());
         let only = |releases: Vec<Release>,
                     other_album: Option<String>,
+                    tagged_release: TaggedReleaseLookup,
                     preferred_group: Option<String>|
          -> Result<Recalled, String> {
             Ok(Recalled {
                 releases,
                 other_album,
+                tagged_release,
                 preferred_group,
             })
         };
         if let Some(tagged) = local.tagged_release() {
-            if releases.iter().any(|known| known.answers_to(&tagged)) {
-                return only(releases, None, preferred_group);
+            if let Some(known) = releases.iter().find(|known| known.answers_to(&tagged)) {
+                let known = known.clone();
+                return only(
+                    releases,
+                    None,
+                    TaggedReleaseLookup::Checked(Some(known)),
+                    preferred_group,
+                );
             }
             // A preferred release MusicBrainz did not know is not asked
             // for twice.
-            if !tagged.eq_ignore_ascii_case(pinned) {
+            if tagged.eq_ignore_ascii_case(pinned) {
+                tagged_release = TaggedReleaseLookup::Checked(None);
+            } else {
                 match library.release(&tagged, PRIORITY).await.map_err(error)? {
                     Some(found) if in_group(&found, &preferred_group) => {
+                        let checked = found.clone();
                         fetch(Some(found), &mut releases);
-                        return only(releases, None, preferred_group);
+                        return only(
+                            releases,
+                            None,
+                            TaggedReleaseLookup::Checked(Some(checked)),
+                            preferred_group,
+                        );
                     }
-                    Some(_) => return only(releases, Some(tagged), preferred_group),
+                    Some(found) => {
+                        return only(
+                            releases,
+                            Some(tagged),
+                            TaggedReleaseLookup::Checked(Some(found)),
+                            preferred_group,
+                        );
+                    }
                     // A release MusicBrainz does not know is no evidence.
-                    None => {}
+                    None => {
+                        tagged_release = TaggedReleaseLookup::Checked(None);
+                    }
                 }
             }
         }
@@ -871,13 +1339,23 @@ async fn recall(
             .first()
             .is_some_and(|preferred| makes_up_whole(local, preferred))
         {
-            return only(releases, None, preferred_group);
+            return only(releases, None, tagged_release, preferred_group);
         }
     } else if let Some(tagged) = local.tagged_release() {
-        fetch(
-            library.release(&tagged, PRIORITY).await.map_err(error)?,
-            &mut releases,
-        );
+        match library.release(&tagged, PRIORITY).await.map_err(error)? {
+            Some(found) => {
+                if in_group(&found, &preferred_group) {
+                    let checked = found.clone();
+                    fetch(Some(found), &mut releases);
+                    tagged_release = TaggedReleaseLookup::Checked(Some(checked));
+                } else {
+                    tagged_release = TaggedReleaseLookup::Checked(Some(found));
+                }
+            }
+            None => {
+                tagged_release = TaggedReleaseLookup::Checked(None);
+            }
+        }
     }
     releases.retain(|release| in_group(release, &preferred_group));
     let mut hits = Vec::new();
@@ -909,6 +1387,7 @@ async fn recall(
     Ok(Recalled {
         releases,
         other_album: None,
+        tagged_release,
         preferred_group,
     })
 }
@@ -994,6 +1473,7 @@ pub fn choose(
             other_album: None,
             preferred_group: None,
             sibling_check: SiblingCheck::None,
+            single_from_parent: None,
         };
     }
     let scored: Vec<ReleaseMatch> = releases
@@ -1023,6 +1503,7 @@ pub fn choose(
             other_album: None,
             preferred_group: None,
             sibling_check: SiblingCheck::None,
+            single_from_parent: None,
         };
     };
     let tagged = local.tagged_release();
@@ -1067,6 +1548,7 @@ pub fn choose(
             other_album: None,
             preferred_group: None,
             sibling_check: SiblingCheck::None,
+            single_from_parent: None,
         };
     };
     let mut releases = releases;
@@ -1084,6 +1566,7 @@ pub fn choose(
         other_album: None,
         preferred_group: None,
         sibling_check: SiblingCheck::None,
+        single_from_parent: None,
     }
 }
 

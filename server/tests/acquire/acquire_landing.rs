@@ -12635,3 +12635,1815 @@ async fn pinned_sibling_retags_under_fill_missing_management_profile() {
         );
     }
 }
+
+#[tokio::test]
+async fn single_landing_accepts_parent_album_track_across_all_4_proofs_and_retags() {
+    use droppedneedle_acquire::downloads::store::TaskDetails;
+    use droppedneedle_acquire::edition::EditionMode;
+    use droppedneedle_acquire::landing::matching::{MatchState, SingleFromParent, find};
+    use droppedneedle_acquire::landing::probe::probe_landed;
+    use droppedneedle_acquire::landing::specs::Target;
+    use droppedneedle_acquire::wiring::AcquireSetup;
+    use droppedneedle_library::tags::save::read_document;
+
+    /// ReleaseSource that also resolves a retired recording MBID into the single's
+    /// canonical recording MBID (for Proof 3 `heard_through_merges`).
+    struct SingleReleases {
+        releases: Vec<Release>,
+        merges: HashMap<String, String>,
+    }
+
+    impl ReleaseSource for SingleReleases {
+        fn search<'a>(
+            &'a self,
+            _title: &'a str,
+            _artist: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>> {
+            let hits = self
+                .releases
+                .iter()
+                .map(|release| ReleaseHit {
+                    id: release.id.clone(),
+                    release_group_id: release.release_group_id.clone(),
+                    score: 100,
+                    track_count: Some(release.tracks.len() as u32),
+                    title: release.title.clone(),
+                })
+                .collect();
+            Box::pin(async move { Ok(hits) })
+        }
+
+        fn release<'a>(
+            &'a self,
+            mbid: &'a str,
+        ) -> BoxFuture<'a, Result<Option<Release>, SourceError>> {
+            let found = self
+                .releases
+                .iter()
+                .find(|release| release.answers_to(mbid))
+                .cloned();
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn canonical_recording<'a>(
+            &'a self,
+            mbid: &'a str,
+        ) -> BoxFuture<'a, Result<Option<String>, SourceError>> {
+            let canon = self.merges.get(&mbid.trim().to_ascii_lowercase()).cloned();
+            Box::pin(async move { Ok(canon) })
+        }
+    }
+
+    let lengths = fixture_lengths();
+    let fixture_ms = lengths[0].expect("fixture 0 duration");
+    let vana = CreditedArtist {
+        id: mb(97, 0, 1),
+        name: "Vana".to_owned(),
+        sort_name: Some("Vana".to_owned()),
+        join: String::new(),
+        disambiguation: None,
+    };
+    let make_pair = |seed: u16, single_len_ms: u64, same_rec: bool| -> (Release, Release) {
+        let single_rg = mb(seed, 1, 1);
+        let single_rel_id = mb(seed, 2, 1);
+        let single_rec_id = mb(seed, 3, 1);
+        let single_rt_id = mb(seed, 4, 1);
+        let parent_rg = mb(seed, 1, 2);
+        let parent_rel_id = mb(seed, 2, 2);
+        let parent_rec_id = if same_rec {
+            single_rec_id.clone()
+        } else {
+            mb(seed, 3, 2)
+        };
+        let single = Release {
+            id: single_rel_id,
+            release_group_id: single_rg,
+            title: "Pray".to_owned(),
+            artists: vec![vana.clone()],
+            status: Some("Official".to_owned()),
+            primary_type: Some("Single".to_owned()),
+            barcode: None,
+            catalog_numbers: Vec::new(),
+            media: vec![ReleaseMedium {
+                position: 1,
+                format: Some("Digital Media".to_owned()),
+                title: None,
+                track_count: 1,
+            }],
+            tracks: vec![ReleaseTrack {
+                id: single_rt_id,
+                recording_id: single_rec_id,
+                title: "Pray".to_owned(),
+                artists: vec![vana.clone()],
+                disc: 1,
+                position: 1,
+                absolute_position: 1,
+                length_ms: Some(single_len_ms),
+                isrcs: vec!["USVNA2500001".to_owned()],
+                genres: Vec::new(),
+            }],
+            ..Release::default()
+        };
+        let parent = Release {
+            id: parent_rel_id,
+            release_group_id: parent_rg,
+            title: "Bleeding Heart".to_owned(),
+            artists: vec![vana.clone()],
+            status: Some("Official".to_owned()),
+            primary_type: Some("Album".to_owned()),
+            barcode: Some("9999999999999".to_owned()),
+            catalog_numbers: vec!["PARENT-001".to_owned()],
+            media: vec![ReleaseMedium {
+                position: 1,
+                format: Some("CD".to_owned()),
+                title: None,
+                track_count: 3,
+            }],
+            tracks: vec![
+                ReleaseTrack {
+                    id: mb(seed, 4, 10),
+                    recording_id: mb(seed, 3, 10),
+                    title: "Intro".to_owned(),
+                    artists: vec![vana.clone()],
+                    disc: 1,
+                    position: 1,
+                    absolute_position: 1,
+                    length_ms: Some(fixture_ms),
+                    isrcs: Vec::new(),
+                    genres: Vec::new(),
+                },
+                ReleaseTrack {
+                    id: mb(seed, 4, 11),
+                    recording_id: mb(seed, 3, 11),
+                    title: "Other Song".to_owned(),
+                    artists: vec![vana.clone()],
+                    disc: 1,
+                    position: 2,
+                    absolute_position: 2,
+                    length_ms: Some(fixture_ms),
+                    isrcs: Vec::new(),
+                    genres: Vec::new(),
+                },
+                ReleaseTrack {
+                    id: mb(seed, 4, 12),
+                    recording_id: parent_rec_id,
+                    title: "Pray".to_owned(),
+                    artists: vec![vana.clone()],
+                    disc: 1,
+                    position: 3,
+                    absolute_position: 3,
+                    length_ms: Some(fixture_ms),
+                    isrcs: vec!["USVNA2500001".to_owned()],
+                    genres: Vec::new(),
+                },
+            ],
+            ..Release::default()
+        };
+        (single, parent)
+    };
+
+    let tag = |field, value: &str| TagEdit::new(field, vec![value.to_owned()]);
+    let clear = |field| TagEdit::new(field, Vec::new());
+
+    let build_env = |releases: Vec<Release>,
+                     merges: HashMap<String, String>,
+                     heard: Option<String>| async move {
+        let (db, dir, _auth) = bare_db().await;
+        let config = Arc::new(
+            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
+                .expect("config"),
+        );
+        let platform = TestPlatform::on(db.db(), &dir)
+            .settings(config)
+            .build()
+            .await;
+        let (mut library, _) = library_at(&platform);
+        library.imports.fingerprints = Arc::new(Hears(heard));
+        let music = dir.join("music");
+        std::fs::create_dir_all(&music).expect("music root");
+        library
+            .scans
+            .add_root(
+                Some("music".to_owned()),
+                music.to_string_lossy().into_owned(),
+                EffectivePolicy::Automatic,
+            )
+            .expect("root adds");
+        let source: Arc<dyn ReleaseSource> = Arc::new(SingleReleases { releases, merges });
+        let (acquire, _) = acquire_serving(
+            &platform,
+            &library,
+            Arc::new(LibraryLanding::new(&library, every_priority(source))),
+        );
+        let downloads = dir.join("downloads");
+        (acquire, music, downloads, platform, db, _auth)
+    };
+
+    let seed_single_task = |acquire: &AcquireSetup, id: &str, single: &Release| {
+        let task = NewTask {
+            id: id.to_owned(),
+            user_id: "u-ada".to_owned(),
+            artist_name: "Vana".to_owned(),
+            album_title: "Pray".to_owned(),
+            release_group_mbid: single.release_group_id.clone(),
+            origin: "user".to_owned(),
+            retry_count: 0,
+        };
+        let details = TaskDetails {
+            release_mbid: Some(single.id.clone()),
+            ..Default::default()
+        };
+        // Intentionally leave `expected_tracks` EMPTY to verify Phase 1 single bypass
+        // works even when `plan.expected_tracks` is empty!
+        let plan = TaskPlan {
+            release_mbid: Some(single.id.clone()),
+            edition_mode: Some(EditionMode::AnyOfGroup),
+            expected_tracks: Vec::new(),
+            ..TaskPlan::default()
+        };
+        let id = id.to_owned();
+        let id_for_get = id.clone();
+        let journal = acquire.journal.clone();
+        async move {
+            journal
+                .run("test.seed_single", move |store| {
+                    store.insert_task(&task, 1.0)?;
+                    store.set_task_details(&id, &details, 1.0)?;
+                    store.set_task_plan(&id, &plan, 1.0)
+                })
+                .await
+                .expect("seed single");
+            journal
+                .read("test.get_single", move |store| store.get_task(&id_for_get))
+                .await
+                .expect("get task")
+                .expect("task exists")
+        }
+    };
+
+    let verify_imported_single =
+        |acquire: &AcquireSetup, music: &Path, single: &Release, label: &str| {
+            let flacs = files_under(music, "flac");
+            assert_eq!(flacs.len(), 1, "{label}: expected 1 imported FLAC");
+            let doc = read_document(track_file(&flacs[0])).expect("read tags");
+            assert_eq!(
+                doc.values.get(&TagField::Album),
+                Some(&vec!["Pray".to_owned()]),
+                "{label}: ALBUM must be rewritten to single title"
+            );
+            assert_eq!(
+                doc.values.get(&TagField::TrackNumber),
+                Some(&vec!["1".to_owned()]),
+                "{label}: TRACKNUMBER must be rewritten to 1"
+            );
+            assert_eq!(
+                doc.values.get(&TagField::MusicBrainzReleaseId),
+                Some(&vec![single.id.clone()]),
+                "{label}: MUSICBRAINZ_ALBUMID must be rewritten to single release"
+            );
+            assert_eq!(
+                doc.values.get(&TagField::MusicBrainzReleaseGroupId),
+                Some(&vec![single.release_group_id.clone()]),
+                "{label}: MUSICBRAINZ_RELEASEGROUPID must be rewritten to single group"
+            );
+            assert_eq!(
+                doc.values.get(&TagField::MusicBrainzRecordingId),
+                Some(&vec![single.tracks[0].recording_id.clone()]),
+                "{label}: MUSICBRAINZ_TRACKID must be rewritten to single recording"
+            );
+            assert_eq!(
+                doc.values.get(&TagField::Barcode),
+                None,
+                "{label}: stale parent BARCODE must be cleared"
+            );
+            let identity: (Option<String>, Option<String>) = acquire.db.db().row(
+                "SELECT release_mbid, release_group_mbid \
+             FROM local_album_external_identities LIMIT 1",
+                [],
+            );
+            assert_eq!(
+                identity,
+                (
+                    Some(single.id.clone()),
+                    Some(single.release_group_id.clone())
+                ),
+                "{label}: album_identity must be sealed to the single release"
+            );
+        };
+
+    // Proof 1: Matching recording MBID on Picard-tagged parent album track.
+    {
+        let (single, parent) = make_pair(101, fixture_ms, true);
+        let (acquire, music, downloads, _platform, _db, _auth) =
+            build_env(vec![single.clone(), parent.clone()], HashMap::new(), None).await;
+        let dl_dir = downloads.join("Bleeding Heart (2026)");
+        std::fs::create_dir_all(&dl_dir).expect("dl dir");
+        let path = dl_dir.join("03 - Pray.flac");
+        std::fs::copy(fixture(FIXTURES[0]), &path).expect("copy");
+        save_tags(
+            &path,
+            &[
+                tag(TagField::Title, "Pray"),
+                tag(TagField::Artist, "Vana"),
+                tag(TagField::AlbumArtist, "Vana"),
+                tag(TagField::Album, "Bleeding Heart"),
+                tag(TagField::TrackNumber, "3"),
+                tag(TagField::DiscNumber, "1"),
+                tag(TagField::MusicBrainzReleaseId, &parent.id),
+                tag(
+                    TagField::MusicBrainzReleaseGroupId,
+                    &parent.release_group_id,
+                ),
+                tag(
+                    TagField::MusicBrainzRecordingId,
+                    &single.tracks[0].recording_id,
+                ),
+                tag(TagField::MusicBrainzReleaseTrackId, &parent.tracks[2].id),
+                tag(TagField::Barcode, "9999999999999"),
+            ],
+        )
+        .expect("save tags");
+
+        // Direct matching::find verification: MatchState::Matched, other_album cleared, Retag set.
+        let probed = probe_landed(std::slice::from_ref(&path), &[]);
+        let target = Target {
+            artist_name: "Vana".to_owned(),
+            album_title: "Pray".to_owned(),
+            release_group_mbid: single.release_group_id.clone(),
+            release_mbid: Some(single.id.clone()),
+            edition_mode: EditionMode::AnyOfGroup,
+            writes_tags: true,
+            ..Target::default()
+        };
+        let summary = find(acquire.landing.library().as_ref(), &target, &probed).await;
+        assert_eq!(
+            summary.state,
+            MatchState::Matched,
+            "Proof 1 must set Matched"
+        );
+        assert!(
+            summary.other_album.is_none(),
+            "Proof 1 must clear other_album"
+        );
+        assert!(
+            matches!(
+                summary.single_from_parent,
+                Some(SingleFromParent::Retag { .. })
+            ),
+            "Proof 1 must classify as Retag: {:?}",
+            summary.single_from_parent
+        );
+
+        let row = seed_single_task(&acquire, "t-proof1", &single).await;
+        let report = acquire
+            .landing
+            .land(
+                &row,
+                None,
+                Landed {
+                    mounts: vec![downloads.clone().into()],
+                    files: vec![Reported::path(path)],
+                },
+                false,
+            )
+            .await;
+        assert_eq!(
+            report.result,
+            LandingResult::Imported { complete: true },
+            "Proof 1 must import cleanly: {report:?}"
+        );
+        verify_imported_single(&acquire, &music, &single, "Proof 1");
+    }
+
+    // Proof 2: Matching ISRC + length variance (+5s: > 3s SAME_MASTER_SECS, <= 10s LENGTH_GRACE_SECS)
+    // with differing parent recording MBID AND AcoustID hearing parent_rec ->
+    // `own_album_recording_agrees` must let `intake/place.rs` pass!
+    {
+        let (single, parent) = make_pair(102, fixture_ms + 5_000, false);
+        let parent_rec = parent.tracks[2].recording_id.clone();
+        let (acquire, music, downloads, _platform, _db, _auth) = build_env(
+            vec![single.clone(), parent.clone()],
+            HashMap::new(),
+            Some(parent_rec.clone()),
+        )
+        .await;
+        let dl_dir = downloads.join("Bleeding Heart (2026)");
+        std::fs::create_dir_all(&dl_dir).expect("dl dir");
+        let path = dl_dir.join("03 - Pray.flac");
+        std::fs::copy(fixture(FIXTURES[0]), &path).expect("copy");
+        save_tags(
+            &path,
+            &[
+                tag(TagField::Title, "Pray"),
+                tag(TagField::Artist, "Vana"),
+                tag(TagField::AlbumArtist, "Vana"),
+                tag(TagField::Album, "Bleeding Heart"),
+                tag(TagField::TrackNumber, "3"),
+                tag(TagField::DiscNumber, "1"),
+                tag(TagField::Isrc, "US-VNA-25-00001"),
+                tag(TagField::MusicBrainzReleaseId, &parent.id),
+                tag(
+                    TagField::MusicBrainzReleaseGroupId,
+                    &parent.release_group_id,
+                ),
+                tag(TagField::MusicBrainzRecordingId, &parent_rec),
+                tag(TagField::MusicBrainzReleaseTrackId, &parent.tracks[2].id),
+                tag(TagField::Barcode, "9999999999999"),
+            ],
+        )
+        .expect("save tags");
+
+        let row = seed_single_task(&acquire, "t-proof2", &single).await;
+        let report = acquire
+            .landing
+            .land(
+                &row,
+                None,
+                Landed {
+                    mounts: vec![downloads.clone().into()],
+                    files: vec![Reported::path(path)],
+                },
+                false,
+            )
+            .await;
+        assert_eq!(
+            report.result,
+            LandingResult::Imported { complete: true },
+            "Proof 2 (ISRC + 5s variance + own_album_recording_agrees) must import cleanly: {report:?}"
+        );
+        verify_imported_single(&acquire, &music, &single, "Proof 2");
+    }
+
+    // Proof 3: Differing parent recording MBID, NO ISRC -> NeedsHearing -> decide_hearing
+    // + heard_through_merges resolves retired AcoustID recording into single's recording.
+    {
+        let (mut single, parent) = make_pair(103, fixture_ms, false);
+        single.tracks[0].isrcs.clear();
+        let parent_rec = parent.tracks[2].recording_id.clone();
+        let retired_single_rec = mb(103, 9, 9);
+        let merges = HashMap::from([(
+            retired_single_rec.clone(),
+            single.tracks[0].recording_id.clone(),
+        )]);
+        let (acquire, music, downloads, _platform, _db, _auth) = build_env(
+            vec![single.clone(), parent.clone()],
+            merges,
+            Some(retired_single_rec),
+        )
+        .await;
+        let dl_dir = downloads.join("Bleeding Heart (2026)");
+        std::fs::create_dir_all(&dl_dir).expect("dl dir");
+        let path = dl_dir.join("03 - Pray.flac");
+        std::fs::copy(fixture(FIXTURES[0]), &path).expect("copy");
+        save_tags(
+            &path,
+            &[
+                tag(TagField::Title, "Pray"),
+                tag(TagField::Artist, "Vana"),
+                tag(TagField::AlbumArtist, "Vana"),
+                tag(TagField::Album, "Bleeding Heart"),
+                tag(TagField::TrackNumber, "3"),
+                tag(TagField::DiscNumber, "1"),
+                clear(TagField::Isrc),
+                tag(TagField::MusicBrainzReleaseId, &parent.id),
+                tag(
+                    TagField::MusicBrainzReleaseGroupId,
+                    &parent.release_group_id,
+                ),
+                tag(TagField::MusicBrainzRecordingId, &parent_rec),
+                tag(TagField::MusicBrainzReleaseTrackId, &parent.tracks[2].id),
+                tag(TagField::Barcode, "9999999999999"),
+            ],
+        )
+        .expect("save tags");
+
+        let probed = probe_landed(std::slice::from_ref(&path), &[]);
+        let target = Target {
+            artist_name: "Vana".to_owned(),
+            album_title: "Pray".to_owned(),
+            release_group_mbid: single.release_group_id.clone(),
+            release_mbid: Some(single.id.clone()),
+            edition_mode: EditionMode::AnyOfGroup,
+            writes_tags: true,
+            ..Target::default()
+        };
+        let summary = find(acquire.landing.library().as_ref(), &target, &probed).await;
+        assert_eq!(summary.state, MatchState::Matched);
+        assert!(
+            matches!(
+                summary.single_from_parent,
+                Some(SingleFromParent::NeedsHearing { .. })
+            ),
+            "Proof 3 must classify as NeedsHearing: {:?}",
+            summary.single_from_parent
+        );
+
+        let row = seed_single_task(&acquire, "t-proof3", &single).await;
+        let report = acquire
+            .landing
+            .land(
+                &row,
+                None,
+                Landed {
+                    mounts: vec![downloads.clone().into()],
+                    files: vec![Reported::path(path)],
+                },
+                false,
+            )
+            .await;
+        assert_eq!(
+            report.result,
+            LandingResult::Imported { complete: true },
+            "Proof 3 (NeedsHearing + heard_through_merges) must import cleanly: {report:?}"
+        );
+        verify_imported_single(&acquire, &music, &single, "Proof 3");
+    }
+
+    // Proof 3 negative: AcoustID hears a different unrelated recording -> holds as
+    // Reason::AlbumVersionOnly (never imports, never quarantines).
+    {
+        let (mut single, parent) = make_pair(106, fixture_ms, false);
+        single.tracks[0].isrcs.clear();
+        let parent_rec = parent.tracks[2].recording_id.clone();
+        let unrelated_rec = mb(106, 9, 8);
+        let (acquire, music, downloads, _platform, _db, _auth) = build_env(
+            vec![single.clone(), parent.clone()],
+            HashMap::new(),
+            Some(unrelated_rec),
+        )
+        .await;
+        let dl_dir = downloads.join("Bleeding Heart (2026)");
+        std::fs::create_dir_all(&dl_dir).expect("dl dir");
+        let path = dl_dir.join("03 - Pray.flac");
+        std::fs::copy(fixture(FIXTURES[0]), &path).expect("copy");
+        save_tags(
+            &path,
+            &[
+                tag(TagField::Title, "Pray"),
+                tag(TagField::Artist, "Vana"),
+                tag(TagField::AlbumArtist, "Vana"),
+                tag(TagField::Album, "Bleeding Heart"),
+                tag(TagField::TrackNumber, "3"),
+                tag(TagField::DiscNumber, "1"),
+                clear(TagField::Isrc),
+                tag(TagField::MusicBrainzReleaseId, &parent.id),
+                tag(
+                    TagField::MusicBrainzReleaseGroupId,
+                    &parent.release_group_id,
+                ),
+                tag(TagField::MusicBrainzRecordingId, &parent_rec),
+                tag(TagField::MusicBrainzReleaseTrackId, &parent.tracks[2].id),
+            ],
+        )
+        .expect("save tags");
+        let row = seed_single_task(&acquire, "t-proof3-neg", &single).await;
+        let report = acquire
+            .landing
+            .land(
+                &row,
+                None,
+                Landed {
+                    mounts: vec![downloads.clone().into()],
+                    files: vec![Reported::path(path)],
+                },
+                false,
+            )
+            .await;
+        assert!(
+            matches!(
+                report.result,
+                LandingResult::Held {
+                    code: Reason::AlbumVersionOnly,
+                    ..
+                }
+            ),
+            "unconfirmed Proof 3 must hold as AlbumVersionOnly: {report:?}"
+        );
+        assert!(files_under(&music, "flac").is_empty());
+    }
+
+    // Proof 4: Clean untagged / no-recording-MBID metadata match (title + artist + length within 10s).
+    {
+        let (single, parent) = make_pair(104, fixture_ms + 2_000, false);
+        let (acquire, music, downloads, _platform, _db, _auth) =
+            build_env(vec![single.clone(), parent], HashMap::new(), None).await;
+        let dl_dir = downloads.join("Bleeding Heart (2026)");
+        std::fs::create_dir_all(&dl_dir).expect("dl dir");
+        let path = dl_dir.join("03 - Pray.flac");
+        std::fs::copy(fixture(FIXTURES[0]), &path).expect("copy");
+        save_tags(
+            &path,
+            &[
+                tag(TagField::Title, "Pray"),
+                tag(TagField::Artist, "Vana"),
+                tag(TagField::AlbumArtist, "Vana"),
+                tag(TagField::Album, "Bleeding Heart"),
+                tag(TagField::TrackNumber, "3"),
+                tag(TagField::DiscNumber, "1"),
+                clear(TagField::Isrc),
+                clear(TagField::MusicBrainzReleaseId),
+                clear(TagField::MusicBrainzReleaseGroupId),
+                clear(TagField::MusicBrainzRecordingId),
+                clear(TagField::MusicBrainzReleaseTrackId),
+                tag(TagField::Barcode, "9999999999999"),
+            ],
+        )
+        .expect("save tags");
+
+        let row = seed_single_task(&acquire, "t-proof4", &single).await;
+        let report = acquire
+            .landing
+            .land(
+                &row,
+                None,
+                Landed {
+                    mounts: vec![downloads.clone().into()],
+                    files: vec![Reported::path(path)],
+                },
+                false,
+            )
+            .await;
+        assert_eq!(
+            report.result,
+            LandingResult::Imported { complete: true },
+            "Proof 4 (clean no-MBID metadata match) must import cleanly: {report:?}"
+        );
+        verify_imported_single(&acquire, &music, &single, "Proof 4");
+    }
+}
+
+#[tokio::test]
+async fn single_landing_rejects_compilation_and_wrong_song_and_holds_on_readonly_or_local_metadata()
+{
+    use droppedneedle_acquire::downloads::store::TaskDetails;
+    use droppedneedle_acquire::edition::EditionMode;
+    use droppedneedle_kernel::runtime_config::secret_sections::TypedLibrary;
+
+    let lengths = fixture_lengths();
+    let fixture_ms = lengths[0].expect("fixture 0 duration");
+    let vana = CreditedArtist {
+        id: mb(105, 0, 1),
+        name: "Vana".to_owned(),
+        sort_name: Some("Vana".to_owned()),
+        join: String::new(),
+        disambiguation: None,
+    };
+    let va_artist = CreditedArtist {
+        id: "89ad4ac3-39f7-470e-963a-56509c546377".to_owned(),
+        name: "Various Artists".to_owned(),
+        sort_name: Some("Various Artists".to_owned()),
+        join: String::new(),
+        disambiguation: None,
+    };
+    let single_rec_id = mb(105, 3, 1);
+    let single = Release {
+        id: mb(105, 2, 1),
+        release_group_id: mb(105, 1, 1),
+        title: "Pray".to_owned(),
+        artists: vec![vana.clone()],
+        status: Some("Official".to_owned()),
+        primary_type: Some("Single".to_owned()),
+        media: vec![ReleaseMedium {
+            position: 1,
+            format: Some("Digital Media".to_owned()),
+            title: None,
+            track_count: 1,
+        }],
+        tracks: vec![ReleaseTrack {
+            id: mb(105, 4, 1),
+            recording_id: single_rec_id.clone(),
+            title: "Pray".to_owned(),
+            artists: vec![vana.clone()],
+            disc: 1,
+            position: 1,
+            absolute_position: 1,
+            length_ms: Some(fixture_ms),
+            isrcs: vec!["USVNA2500001".to_owned()],
+            genres: Vec::new(),
+        }],
+        ..Release::default()
+    };
+    let parent = Release {
+        id: mb(105, 2, 2),
+        release_group_id: mb(105, 1, 2),
+        title: "Bleeding Heart".to_owned(),
+        artists: vec![vana.clone()],
+        status: Some("Official".to_owned()),
+        primary_type: Some("Album".to_owned()),
+        media: vec![ReleaseMedium {
+            position: 1,
+            format: Some("CD".to_owned()),
+            title: None,
+            track_count: 2,
+        }],
+        tracks: vec![
+            ReleaseTrack {
+                id: mb(105, 4, 21),
+                recording_id: mb(105, 3, 21),
+                title: "Other Song".to_owned(),
+                artists: vec![vana.clone()],
+                disc: 1,
+                position: 1,
+                absolute_position: 1,
+                length_ms: Some(fixture_ms),
+                isrcs: Vec::new(),
+                genres: Vec::new(),
+            },
+            ReleaseTrack {
+                id: mb(105, 4, 22),
+                recording_id: single_rec_id.clone(),
+                title: "Pray".to_owned(),
+                artists: vec![vana.clone()],
+                disc: 1,
+                position: 2,
+                absolute_position: 2,
+                length_ms: Some(fixture_ms),
+                isrcs: vec!["USVNA2500001".to_owned()],
+                genres: Vec::new(),
+            },
+        ],
+        ..Release::default()
+    };
+    let va_comp = Release {
+        id: mb(105, 2, 3),
+        release_group_id: mb(105, 1, 3),
+        title: "Indie Hits 2025".to_owned(),
+        artists: vec![va_artist],
+        status: Some("Official".to_owned()),
+        primary_type: Some("Album".to_owned()),
+        secondary_types: vec!["Compilation".to_owned()],
+        media: vec![ReleaseMedium {
+            position: 1,
+            format: Some("CD".to_owned()),
+            title: None,
+            track_count: 1,
+        }],
+        tracks: vec![ReleaseTrack {
+            id: mb(105, 4, 31),
+            recording_id: single_rec_id.clone(),
+            title: "Pray".to_owned(),
+            artists: vec![vana.clone()],
+            disc: 1,
+            position: 1,
+            absolute_position: 1,
+            length_ms: Some(fixture_ms),
+            isrcs: Vec::new(),
+            genres: Vec::new(),
+        }],
+        ..Release::default()
+    };
+    let artist_comp = Release {
+        id: mb(105, 2, 4),
+        release_group_id: mb(105, 1, 4),
+        title: "Essentials".to_owned(),
+        artists: vec![vana.clone()],
+        status: Some("Official".to_owned()),
+        primary_type: Some("Album".to_owned()),
+        secondary_types: vec!["Compilation".to_owned()],
+        media: vec![ReleaseMedium {
+            position: 1,
+            format: Some("CD".to_owned()),
+            title: None,
+            track_count: 1,
+        }],
+        tracks: vec![ReleaseTrack {
+            id: mb(105, 4, 41),
+            recording_id: single_rec_id.clone(),
+            title: "Pray".to_owned(),
+            artists: vec![vana.clone()],
+            disc: 1,
+            position: 1,
+            absolute_position: 1,
+            length_ms: Some(fixture_ms),
+            isrcs: Vec::new(),
+            genres: Vec::new(),
+        }],
+        ..Release::default()
+    };
+    let all_releases = vec![
+        single.clone(),
+        parent.clone(),
+        va_comp.clone(),
+        artist_comp.clone(),
+    ];
+    let tag = |field, value: &str| TagEdit::new(field, vec![value.to_owned()]);
+
+    // Cases 1-4: Reject compilation = true, Various Artists, MB Compilation secondary_type, and wrong song.
+    {
+        let rig = join_rig(all_releases.clone()).await;
+        let seed = |id: &str| {
+            let task = NewTask {
+                id: id.to_owned(),
+                user_id: "u-ada".to_owned(),
+                artist_name: "Vana".to_owned(),
+                album_title: "Pray".to_owned(),
+                release_group_mbid: single.release_group_id.clone(),
+                origin: "user".to_owned(),
+                retry_count: 0,
+            };
+            let details = TaskDetails {
+                release_mbid: Some(single.id.clone()),
+                ..Default::default()
+            };
+            let plan = TaskPlan {
+                release_mbid: Some(single.id.clone()),
+                edition_mode: Some(EditionMode::AnyOfGroup),
+                ..TaskPlan::default()
+            };
+            let id = id.to_owned();
+            let journal = rig.acquire.journal.clone();
+            async move {
+                journal
+                    .run("test.seed_reject", move |store| {
+                        store.insert_task(&task, 1.0)?;
+                        store.set_task_details(&id, &details, 1.0)?;
+                        store.set_task_plan(&id, &plan, 1.0)
+                    })
+                    .await
+                    .expect("seed");
+            }
+        };
+
+        let cases: [(&str, &str, Vec<TagEdit>); 4] = [
+            (
+                "t-comp-flag",
+                "compilation-flag",
+                vec![
+                    tag(TagField::Title, "Pray"),
+                    tag(TagField::Artist, "Vana"),
+                    tag(TagField::AlbumArtist, "Vana"),
+                    tag(TagField::Album, "Bleeding Heart"),
+                    tag(TagField::TrackNumber, "2"),
+                    tag(TagField::DiscNumber, "1"),
+                    tag(TagField::Compilation, "1"),
+                    tag(TagField::MusicBrainzReleaseId, &parent.id),
+                    tag(
+                        TagField::MusicBrainzReleaseGroupId,
+                        &parent.release_group_id,
+                    ),
+                    tag(TagField::MusicBrainzRecordingId, &single_rec_id),
+                ],
+            ),
+            (
+                "t-va",
+                "various-artists",
+                vec![
+                    tag(TagField::Title, "Pray"),
+                    tag(TagField::Artist, "Vana"),
+                    tag(TagField::AlbumArtist, "Various Artists"),
+                    tag(TagField::Album, "Indie Hits 2025"),
+                    tag(TagField::TrackNumber, "1"),
+                    tag(TagField::DiscNumber, "1"),
+                    tag(TagField::MusicBrainzReleaseId, &va_comp.id),
+                    tag(
+                        TagField::MusicBrainzReleaseGroupId,
+                        &va_comp.release_group_id,
+                    ),
+                    tag(TagField::MusicBrainzRecordingId, &single_rec_id),
+                ],
+            ),
+            (
+                "t-mb-comp",
+                "mb-secondary-compilation",
+                vec![
+                    tag(TagField::Title, "Pray"),
+                    tag(TagField::Artist, "Vana"),
+                    tag(TagField::AlbumArtist, "Vana"),
+                    tag(TagField::Album, "Essentials"),
+                    tag(TagField::TrackNumber, "1"),
+                    tag(TagField::DiscNumber, "1"),
+                    tag(TagField::MusicBrainzReleaseId, &artist_comp.id),
+                    tag(
+                        TagField::MusicBrainzReleaseGroupId,
+                        &artist_comp.release_group_id,
+                    ),
+                    tag(TagField::MusicBrainzRecordingId, &single_rec_id),
+                ],
+            ),
+            (
+                "t-wrong-song",
+                "wrong-song",
+                vec![
+                    tag(TagField::Title, "Other Song"),
+                    tag(TagField::Artist, "Vana"),
+                    tag(TagField::AlbumArtist, "Vana"),
+                    tag(TagField::Album, "Bleeding Heart"),
+                    tag(TagField::TrackNumber, "1"),
+                    tag(TagField::DiscNumber, "1"),
+                    tag(TagField::MusicBrainzReleaseId, &parent.id),
+                    tag(
+                        TagField::MusicBrainzReleaseGroupId,
+                        &parent.release_group_id,
+                    ),
+                    tag(
+                        TagField::MusicBrainzRecordingId,
+                        &parent.tracks[0].recording_id,
+                    ),
+                ],
+            ),
+        ];
+
+        for (task_id, dir_name, edits) in cases {
+            seed(task_id).await;
+            let dl_dir = rig.downloads.join(dir_name);
+            std::fs::create_dir_all(&dl_dir).expect("dl dir");
+            let path = dl_dir.join("01 - Track.flac");
+            std::fs::copy(fixture(FIXTURES[0]), &path).expect("copy");
+            save_tags(&path, &edits).expect("save tags");
+            let row = rig.task(task_id).await;
+            let report = rig
+                .acquire
+                .landing
+                .land(
+                    &row,
+                    None,
+                    Landed {
+                        mounts: vec![rig.downloads.clone().into()],
+                        files: vec![Reported::path(path)],
+                    },
+                    false,
+                )
+                .await;
+            assert!(
+                matches!(
+                    report.result,
+                    LandingResult::Rejected(Rejection {
+                        code: Reason::WrongAlbum,
+                        ..
+                    })
+                ),
+                "{dir_name} must reject as WrongAlbum: {report:?}"
+            );
+        }
+        assert!(
+            files_under(&rig.music, "flac").is_empty(),
+            "none of the rejected cases may import files"
+        );
+    }
+
+    // Case 5: `import_write_tags == false` -> holds as Reason::AlbumVersionOnly with
+    // zero failover and zero 7-day quarantine.
+    {
+        let (db, dir, _auth) = bare_db().await;
+        let config = Arc::new(
+            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
+                .expect("config"),
+        );
+        let platform = TestPlatform::on(db.db(), &dir)
+            .settings(config)
+            .build()
+            .await;
+        crate::common::acquire::review_off(&platform);
+        let mut lib_cfg = (**platform
+            .settings
+            .live::<TypedLibrary>()
+            .read()
+            .expect("library settings"))
+        .clone();
+        lib_cfg.import_write_tags = false;
+        platform
+            .settings
+            .save_secret_blocking(lib_cfg)
+            .expect("disable import_write_tags");
+        let (library, _) = library_at(&platform);
+        let music = dir.join("music");
+        std::fs::create_dir_all(&music).expect("music");
+        library
+            .scans
+            .add_root(
+                Some("music".to_owned()),
+                music.to_string_lossy().into_owned(),
+                EffectivePolicy::Automatic,
+            )
+            .expect("root");
+        let (acquire, fixed) = acquire_serving(
+            &platform,
+            &library,
+            Arc::new(LibraryLanding::new(
+                &library,
+                every_priority(Arc::new(Releases(all_releases.clone()))),
+            )),
+        );
+        let downloads = dir.join("downloads");
+        let dl_dir = downloads.join("ro-tags");
+        std::fs::create_dir_all(&dl_dir).expect("dl dir");
+        let path = dl_dir.join("02 - Pray.flac");
+        std::fs::copy(fixture(FIXTURES[0]), &path).expect("copy");
+        save_tags(
+            &path,
+            &[
+                tag(TagField::Title, "Pray"),
+                tag(TagField::Artist, "Vana"),
+                tag(TagField::AlbumArtist, "Vana"),
+                tag(TagField::Album, "Bleeding Heart"),
+                tag(TagField::TrackNumber, "2"),
+                tag(TagField::DiscNumber, "1"),
+                tag(TagField::MusicBrainzReleaseId, &parent.id),
+                tag(
+                    TagField::MusicBrainzReleaseGroupId,
+                    &parent.release_group_id,
+                ),
+                tag(TagField::MusicBrainzRecordingId, &single_rec_id),
+                tag(TagField::MusicBrainzReleaseTrackId, &parent.tracks[1].id),
+            ],
+        )
+        .expect("save tags");
+        fixed.serve(&downloads, &[path]);
+
+        let task = NewTask {
+            id: "t-single-ro".to_owned(),
+            user_id: "u-ada".to_owned(),
+            artist_name: "Vana".to_owned(),
+            album_title: "Pray".to_owned(),
+            release_group_mbid: single.release_group_id.clone(),
+            origin: "user".to_owned(),
+            retry_count: 0,
+        };
+        let details = TaskDetails {
+            release_mbid: Some(single.id.clone()),
+            ..Default::default()
+        };
+        let plan = TaskPlan {
+            release_mbid: Some(single.id.clone()),
+            edition_mode: Some(EditionMode::AnyOfGroup),
+            ..TaskPlan::default()
+        };
+        acquire
+            .journal
+            .run("test.seed_ro", move |store| {
+                store.insert_task(&task, 1.0)?;
+                store.set_task_details("t-single-ro", &details, 1.0)?;
+                store.set_task_plan("t-single-ro", &plan, 1.0)
+            })
+            .await
+            .expect("seed ro");
+        acquire.worker.run_once(1).await;
+        acquire.worker.run_once(2).await;
+        acquire.worker.wait_for_landings().await;
+
+        let held_reasons: Vec<String> = acquire.db.db().column(
+            "SELECT reason FROM acquire_held_files WHERE source_task_id = 't-single-ro'",
+            [],
+        );
+        assert_eq!(
+            held_reasons,
+            vec!["album_version_only"],
+            "import_write_tags == false must hold single from parent as album_version_only"
+        );
+        let attempts = acquire
+            .journal
+            .read_attempts("t-single-ro")
+            .await
+            .expect("attempts");
+        assert_eq!(attempts.len(), 1, "must settle without failover");
+        let quarantine_count: i64 = acquire
+            .db
+            .db()
+            .one("SELECT COUNT(*) FROM download_quarantine", []);
+        assert_eq!(quarantine_count, 0, "must never quarantine");
+        assert!(files_under(&music, "flac").is_empty());
+    }
+
+    // Case 6: `EffectivePolicy::LocalMetadata` destination root with `import_write_tags == true`
+    // -> ImportError::ReadOnlyTags holds as Reason::AlbumVersionOnly, zero imports, zero failover,
+    // zero quarantine.
+    {
+        let (db, dir, _auth) = bare_db().await;
+        let config = Arc::new(
+            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
+                .expect("config"),
+        );
+        let platform = TestPlatform::on(db.db(), &dir)
+            .settings(config)
+            .build()
+            .await;
+        crate::common::acquire::review_off(&platform);
+        let mut lib_cfg = (**platform
+            .settings
+            .live::<TypedLibrary>()
+            .read()
+            .expect("library settings"))
+        .clone();
+        lib_cfg.import_write_tags = true;
+        platform
+            .settings
+            .save_secret_blocking(lib_cfg)
+            .expect("enable import_write_tags");
+        let (library, _) = library_at(&platform);
+        let music = dir.join("music");
+        std::fs::create_dir_all(&music).expect("music");
+        library
+            .scans
+            .add_root(
+                Some("music".to_owned()),
+                music.to_string_lossy().into_owned(),
+                EffectivePolicy::LocalMetadata,
+            )
+            .expect("root");
+        let (acquire, fixed) = acquire_serving(
+            &platform,
+            &library,
+            Arc::new(LibraryLanding::new(
+                &library,
+                every_priority(Arc::new(Releases(all_releases))),
+            )),
+        );
+        let downloads = dir.join("downloads");
+        let dl_dir = downloads.join("localmeta");
+        std::fs::create_dir_all(&dl_dir).expect("dl dir");
+        let path = dl_dir.join("02 - Pray.flac");
+        std::fs::copy(fixture(FIXTURES[0]), &path).expect("copy");
+        save_tags(
+            &path,
+            &[
+                tag(TagField::Title, "Pray"),
+                tag(TagField::Artist, "Vana"),
+                tag(TagField::AlbumArtist, "Vana"),
+                tag(TagField::Album, "Bleeding Heart"),
+                tag(TagField::TrackNumber, "2"),
+                tag(TagField::DiscNumber, "1"),
+                tag(TagField::MusicBrainzReleaseId, &parent.id),
+                tag(
+                    TagField::MusicBrainzReleaseGroupId,
+                    &parent.release_group_id,
+                ),
+                tag(TagField::MusicBrainzRecordingId, &single_rec_id),
+                tag(TagField::MusicBrainzReleaseTrackId, &parent.tracks[1].id),
+            ],
+        )
+        .expect("save tags");
+        fixed.serve(&downloads, &[path]);
+
+        let task = NewTask {
+            id: "t-single-localmeta".to_owned(),
+            user_id: "u-ada".to_owned(),
+            artist_name: "Vana".to_owned(),
+            album_title: "Pray".to_owned(),
+            release_group_mbid: single.release_group_id.clone(),
+            origin: "user".to_owned(),
+            retry_count: 0,
+        };
+        let details = TaskDetails {
+            release_mbid: Some(single.id.clone()),
+            ..Default::default()
+        };
+        let plan = TaskPlan {
+            release_mbid: Some(single.id.clone()),
+            edition_mode: Some(EditionMode::AnyOfGroup),
+            ..TaskPlan::default()
+        };
+        acquire
+            .journal
+            .run("test.seed_localmeta", move |store| {
+                store.insert_task(&task, 1.0)?;
+                store.set_task_details("t-single-localmeta", &details, 1.0)?;
+                store.set_task_plan("t-single-localmeta", &plan, 1.0)
+            })
+            .await
+            .expect("seed localmeta");
+        acquire.worker.run_once(1).await;
+        acquire.worker.run_once(2).await;
+        acquire.worker.wait_for_landings().await;
+
+        let held_reasons: Vec<String> = acquire.db.db().column(
+            "SELECT reason FROM acquire_held_files WHERE source_task_id = 't-single-localmeta'",
+            [],
+        );
+        assert_eq!(
+            held_reasons,
+            vec!["album_version_only"],
+            "LocalMetadata destination must hold single from parent as album_version_only"
+        );
+        let attempts = acquire
+            .journal
+            .read_attempts("t-single-localmeta")
+            .await
+            .expect("attempts");
+        assert_eq!(attempts.len(), 1, "must settle without failover");
+        let quarantine_count: i64 = acquire
+            .db
+            .db()
+            .one("SELECT COUNT(*) FROM download_quarantine", []);
+        assert_eq!(quarantine_count, 0, "must never quarantine");
+        assert!(
+            files_under(&music, "flac").is_empty(),
+            "zero mis-tagged files may land in LocalMetadata root"
+        );
+    }
+}
+
+#[tokio::test]
+async fn single_landing_pinned_no_duplicate_lookup_and_same_group_safe() {
+    use droppedneedle_acquire::downloads::store::TaskDetails;
+    use droppedneedle_acquire::edition::EditionMode;
+    use droppedneedle_acquire::landing::matching::{MatchState, find};
+    use droppedneedle_acquire::landing::probe::probe_landed;
+    use droppedneedle_acquire::landing::specs::Target;
+    use droppedneedle_kernel::runtime_config::secret_sections::TypedLibrary;
+    use droppedneedle_library::tags::save::read_document;
+    use std::sync::Mutex;
+
+    /// ReleaseSource that counts every `release(mbid)` lookup per MBID.
+    struct ReleaseCountSource {
+        inner: Releases,
+        counts: Arc<Mutex<HashMap<String, usize>>>,
+    }
+
+    impl ReleaseSource for ReleaseCountSource {
+        fn search<'a>(
+            &'a self,
+            title: &'a str,
+            artist: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>> {
+            self.inner.search(title, artist)
+        }
+
+        fn release<'a>(
+            &'a self,
+            mbid: &'a str,
+        ) -> BoxFuture<'a, Result<Option<Release>, SourceError>> {
+            let key = mbid.trim().to_ascii_lowercase();
+            *self.counts.lock().expect("counts").entry(key).or_insert(0) += 1;
+            self.inner.release(mbid)
+        }
+
+        fn canonical_recording<'a>(
+            &'a self,
+            mbid: &'a str,
+        ) -> BoxFuture<'a, Result<Option<String>, SourceError>> {
+            self.inner.canonical_recording(mbid)
+        }
+    }
+
+    let lengths = fixture_lengths();
+    let fixture_ms = lengths[0].expect("fixture 0 duration");
+    let vana = CreditedArtist {
+        id: mb(107, 0, 1),
+        name: "Vana".to_owned(),
+        sort_name: Some("Vana".to_owned()),
+        join: String::new(),
+        disambiguation: None,
+    };
+    let single_rg = mb(107, 1, 1);
+    let single_rec_id = mb(107, 3, 1);
+    let single_1track = Release {
+        id: mb(107, 2, 1),
+        release_group_id: single_rg.clone(),
+        title: "Pray".to_owned(),
+        artists: vec![vana.clone()],
+        status: Some("Official".to_owned()),
+        primary_type: Some("Single".to_owned()),
+        media: vec![ReleaseMedium {
+            position: 1,
+            format: Some("Digital Media".to_owned()),
+            title: None,
+            track_count: 1,
+        }],
+        tracks: vec![ReleaseTrack {
+            id: mb(107, 4, 1),
+            recording_id: single_rec_id.clone(),
+            title: "Pray".to_owned(),
+            artists: vec![vana.clone()],
+            disc: 1,
+            position: 1,
+            absolute_position: 1,
+            length_ms: Some(fixture_ms),
+            isrcs: vec!["USVNA2500001".to_owned()],
+            genres: Vec::new(),
+        }],
+        ..Release::default()
+    };
+    let single_2track_cd = Release {
+        id: mb(107, 2, 2),
+        release_group_id: single_rg.clone(),
+        title: "Pray".to_owned(),
+        artists: vec![vana.clone()],
+        status: Some("Official".to_owned()),
+        primary_type: Some("Single".to_owned()),
+        media: vec![ReleaseMedium {
+            position: 1,
+            format: Some("CD".to_owned()),
+            title: None,
+            track_count: 2,
+        }],
+        tracks: vec![
+            ReleaseTrack {
+                id: mb(107, 4, 21),
+                recording_id: single_rec_id.clone(),
+                title: "Pray".to_owned(),
+                artists: vec![vana.clone()],
+                disc: 1,
+                position: 1,
+                absolute_position: 1,
+                length_ms: Some(fixture_ms),
+                isrcs: vec!["USVNA2500001".to_owned()],
+                genres: Vec::new(),
+            },
+            ReleaseTrack {
+                id: mb(107, 4, 22),
+                recording_id: mb(107, 3, 22),
+                title: "Pray (Instrumental)".to_owned(),
+                artists: vec![vana.clone()],
+                disc: 1,
+                position: 2,
+                absolute_position: 2,
+                length_ms: Some(fixture_ms),
+                isrcs: Vec::new(),
+                genres: Vec::new(),
+            },
+        ],
+        ..Release::default()
+    };
+    let parent = Release {
+        id: mb(107, 2, 3),
+        release_group_id: mb(107, 1, 2),
+        title: "Bleeding Heart".to_owned(),
+        artists: vec![vana.clone()],
+        status: Some("Official".to_owned()),
+        primary_type: Some("Album".to_owned()),
+        barcode: Some("9999999999999".to_owned()),
+        media: vec![ReleaseMedium {
+            position: 1,
+            format: Some("CD".to_owned()),
+            title: None,
+            track_count: 2,
+        }],
+        tracks: vec![
+            ReleaseTrack {
+                id: mb(107, 4, 31),
+                recording_id: mb(107, 3, 31),
+                title: "Intro".to_owned(),
+                artists: vec![vana.clone()],
+                disc: 1,
+                position: 1,
+                absolute_position: 1,
+                length_ms: Some(fixture_ms),
+                isrcs: Vec::new(),
+                genres: Vec::new(),
+            },
+            ReleaseTrack {
+                id: mb(107, 4, 32),
+                recording_id: single_rec_id.clone(),
+                title: "Pray".to_owned(),
+                artists: vec![vana.clone()],
+                disc: 1,
+                position: 2,
+                absolute_position: 2,
+                length_ms: Some(fixture_ms),
+                isrcs: vec!["USVNA2500001".to_owned()],
+                genres: Vec::new(),
+            },
+        ],
+        ..Release::default()
+    };
+    let all_releases = vec![
+        single_1track.clone(),
+        single_2track_cd.clone(),
+        parent.clone(),
+    ];
+    let tag = |field, value: &str| TagEdit::new(field, vec![value.to_owned()]);
+
+    // (a) EditionMode::Pinned 1-track single lands from parent album, retags as
+    // single, seals album_identity, and calls `library.release(parent.id)` only once.
+    {
+        let (db, dir, _auth) = bare_db().await;
+        let config = Arc::new(
+            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
+                .expect("config"),
+        );
+        let platform = TestPlatform::on(db.db(), &dir)
+            .settings(config)
+            .build()
+            .await;
+        let (library, _) = library_at(&platform);
+        let music = dir.join("music");
+        std::fs::create_dir_all(&music).expect("music");
+        library
+            .scans
+            .add_root(
+                Some("music".to_owned()),
+                music.to_string_lossy().into_owned(),
+                EffectivePolicy::Automatic,
+            )
+            .expect("root");
+        let counts = Arc::new(Mutex::new(HashMap::new()));
+        let source: Arc<dyn ReleaseSource> = Arc::new(ReleaseCountSource {
+            inner: Releases(all_releases.clone()),
+            counts: counts.clone(),
+        });
+        let (acquire, _) = acquire_serving(
+            &platform,
+            &library,
+            Arc::new(LibraryLanding::new(&library, every_priority(source))),
+        );
+        let downloads = dir.join("downloads");
+        let dl_dir = downloads.join("Bleeding Heart (2026)");
+        std::fs::create_dir_all(&dl_dir).expect("dl dir");
+        let path = dl_dir.join("02 - Pray.flac");
+        std::fs::copy(fixture(FIXTURES[0]), &path).expect("copy");
+        save_tags(
+            &path,
+            &[
+                tag(TagField::Title, "Pray"),
+                tag(TagField::Artist, "Vana"),
+                tag(TagField::AlbumArtist, "Vana"),
+                tag(TagField::Album, "Bleeding Heart"),
+                tag(TagField::TrackNumber, "2"),
+                tag(TagField::DiscNumber, "1"),
+                tag(TagField::MusicBrainzReleaseId, &parent.id),
+                tag(
+                    TagField::MusicBrainzReleaseGroupId,
+                    &parent.release_group_id,
+                ),
+                tag(TagField::MusicBrainzRecordingId, &single_rec_id),
+                tag(TagField::MusicBrainzReleaseTrackId, &parent.tracks[1].id),
+                tag(TagField::Barcode, "9999999999999"),
+            ],
+        )
+        .expect("save tags");
+
+        let task = NewTask {
+            id: "t-single-pinned".to_owned(),
+            user_id: "u-ada".to_owned(),
+            artist_name: "Vana".to_owned(),
+            album_title: "Pray".to_owned(),
+            release_group_mbid: single_1track.release_group_id.clone(),
+            origin: "user".to_owned(),
+            retry_count: 0,
+        };
+        let details = TaskDetails {
+            release_mbid: Some(single_1track.id.clone()),
+            ..Default::default()
+        };
+        let plan = TaskPlan {
+            release_mbid: Some(single_1track.id.clone()),
+            edition_mode: Some(EditionMode::Pinned),
+            ..TaskPlan::default()
+        };
+        acquire
+            .journal
+            .run("test.seed_pinned_single", move |store| {
+                store.insert_task(&task, 1.0)?;
+                store.set_task_details("t-single-pinned", &details, 1.0)?;
+                store.set_task_plan("t-single-pinned", &plan, 1.0)
+            })
+            .await
+            .expect("seed");
+        let row = acquire
+            .journal
+            .read("test.get_pinned_single", |store| {
+                store.get_task("t-single-pinned")
+            })
+            .await
+            .expect("read")
+            .expect("task");
+        let report = acquire
+            .landing
+            .land(
+                &row,
+                None,
+                Landed {
+                    mounts: vec![downloads.clone().into()],
+                    files: vec![Reported::path(path)],
+                },
+                false,
+            )
+            .await;
+        assert_eq!(
+            report.result,
+            LandingResult::Imported { complete: true },
+            "Pinned 1-track single must accept and retag parent-album track: {report:?}"
+        );
+        assert_eq!(
+            counts.lock().expect("counts").get(&parent.id).copied(),
+            Some(1),
+            "Pinned 1-track single must look up parent release at most once"
+        );
+        let flacs = files_under(&music, "flac");
+        assert_eq!(flacs.len(), 1);
+        let doc = read_document(track_file(&flacs[0])).expect("read tags");
+        assert_eq!(
+            doc.values.get(&TagField::Album),
+            Some(&vec!["Pray".to_owned()])
+        );
+        assert_eq!(
+            doc.values.get(&TagField::MusicBrainzReleaseId),
+            Some(&vec![single_1track.id.clone()])
+        );
+        assert_eq!(doc.values.get(&TagField::Barcode), None);
+    }
+
+    // (b1) Unknown MUSICBRAINZ_ALBUMID (`Ok(None)`) must never be fetched twice
+    // under either AnyOfGroup or Pinned.
+    // (b2) Same-group multi-track sibling already in recalled releases must never
+    // be fetched twice and must NOT trigger SingleFromParent.
+    // Plus track-artist disagreement check (ALBUMARTIST = Vana, ARTIST = Unrelated Guest).
+    {
+        let (db, dir, _auth) = bare_db().await;
+        let config = Arc::new(
+            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
+                .expect("config"),
+        );
+        let platform = TestPlatform::on(db.db(), &dir)
+            .settings(config)
+            .build()
+            .await;
+        let (library, _) = library_at(&platform);
+        let counts = Arc::new(Mutex::new(HashMap::new()));
+        let source: Arc<dyn ReleaseSource> = Arc::new(ReleaseCountSource {
+            inner: Releases(all_releases.clone()),
+            counts: counts.clone(),
+        });
+        let (acquire, _) = acquire_serving(
+            &platform,
+            &library,
+            Arc::new(LibraryLanding::new(&library, every_priority(source))),
+        );
+        let downloads = dir.join("downloads");
+        std::fs::create_dir_all(&downloads).expect("dl dir");
+
+        let unknown_id = mb(107, 9, 99);
+        let unknown_path = downloads.join("unknown-release.flac");
+        std::fs::copy(fixture(FIXTURES[0]), &unknown_path).expect("copy");
+        save_tags(
+            &unknown_path,
+            &[
+                tag(TagField::Title, "Pray"),
+                tag(TagField::Artist, "Vana"),
+                tag(TagField::AlbumArtist, "Vana"),
+                tag(TagField::Album, "Bleeding Heart"),
+                tag(TagField::TrackNumber, "2"),
+                tag(TagField::DiscNumber, "1"),
+                tag(TagField::MusicBrainzReleaseId, &unknown_id),
+                tag(TagField::MusicBrainzRecordingId, &single_rec_id),
+            ],
+        )
+        .expect("save unknown tags");
+        let unknown_probed = probe_landed(std::slice::from_ref(&unknown_path), &[]);
+        for mode in [EditionMode::AnyOfGroup, EditionMode::Pinned] {
+            counts.lock().expect("counts").clear();
+            let target = Target {
+                artist_name: "Vana".to_owned(),
+                album_title: "Pray".to_owned(),
+                release_group_mbid: single_1track.release_group_id.clone(),
+                release_mbid: Some(single_1track.id.clone()),
+                edition_mode: mode,
+                writes_tags: true,
+                ..Target::default()
+            };
+            let _summary = find(acquire.landing.library().as_ref(), &target, &unknown_probed).await;
+            assert_eq!(
+                counts.lock().expect("counts").get(&unknown_id).copied(),
+                Some(1),
+                "{mode:?}: unknown MUSICBRAINZ_ALBUMID must be queried exactly once"
+            );
+        }
+
+        // Same-group 2-track CD sibling: fetched once by recall(), never re-fetched,
+        // and must NOT trigger SingleFromParent even with a qualified ALBUM tag.
+        counts.lock().expect("counts").clear();
+        let sibling_path = downloads.join("same-group-2track.flac");
+        std::fs::copy(fixture(FIXTURES[0]), &sibling_path).expect("copy");
+        save_tags(
+            &sibling_path,
+            &[
+                tag(TagField::Title, "Pray"),
+                tag(TagField::Artist, "Vana"),
+                tag(TagField::AlbumArtist, "Vana"),
+                tag(TagField::Album, "Pray (From the Soundtrack)"),
+                tag(TagField::TrackNumber, "1"),
+                tag(TagField::DiscNumber, "1"),
+                tag(TagField::MusicBrainzReleaseId, &single_2track_cd.id),
+                tag(
+                    TagField::MusicBrainzReleaseGroupId,
+                    &single_2track_cd.release_group_id,
+                ),
+                tag(TagField::MusicBrainzRecordingId, &single_rec_id),
+                tag(
+                    TagField::MusicBrainzReleaseTrackId,
+                    &single_2track_cd.tracks[0].id,
+                ),
+            ],
+        )
+        .expect("save sibling tags");
+        let sibling_probed = probe_landed(std::slice::from_ref(&sibling_path), &[]);
+        let target = Target {
+            artist_name: "Vana".to_owned(),
+            album_title: "Pray".to_owned(),
+            release_group_mbid: single_1track.release_group_id.clone(),
+            release_mbid: Some(single_1track.id.clone()),
+            edition_mode: EditionMode::AnyOfGroup,
+            writes_tags: false,
+            ..Target::default()
+        };
+        let summary = find(acquire.landing.library().as_ref(), &target, &sibling_probed).await;
+        assert_eq!(
+            counts
+                .lock()
+                .expect("counts")
+                .get(&single_2track_cd.id)
+                .copied(),
+            Some(1),
+            "same-group multi-track sibling must be queried exactly once"
+        );
+        assert_eq!(
+            summary.single_from_parent, None,
+            "same-group multi-track sibling must never activate SingleFromParent"
+        );
+
+        // Split/producer album track: ALBUMARTIST matches Vana, but track ARTIST is
+        // an unrelated artist -> must NOT activate SingleFromParent.
+        let split_path = downloads.join("split-artist.flac");
+        std::fs::copy(fixture(FIXTURES[0]), &split_path).expect("copy");
+        save_tags(
+            &split_path,
+            &[
+                tag(TagField::Title, "Pray"),
+                tag(TagField::Artist, "Unrelated Guest"),
+                tag(TagField::AlbumArtist, "Vana"),
+                tag(TagField::Album, "Bleeding Heart"),
+                tag(TagField::TrackNumber, "2"),
+                tag(TagField::DiscNumber, "1"),
+                tag(TagField::MusicBrainzReleaseId, &parent.id),
+                tag(
+                    TagField::MusicBrainzReleaseGroupId,
+                    &parent.release_group_id,
+                ),
+                tag(TagField::MusicBrainzRecordingId, &single_rec_id),
+            ],
+        )
+        .expect("save split tags");
+        let split_probed = probe_landed(std::slice::from_ref(&split_path), &[]);
+        let split_target = Target {
+            artist_name: "Vana".to_owned(),
+            album_title: "Pray".to_owned(),
+            release_group_mbid: single_1track.release_group_id.clone(),
+            release_mbid: Some(single_1track.id.clone()),
+            edition_mode: EditionMode::AnyOfGroup,
+            writes_tags: true,
+            ..Target::default()
+        };
+        let split_summary = find(
+            acquire.landing.library().as_ref(),
+            &split_target,
+            &split_probed,
+        )
+        .await;
+        assert_eq!(
+            split_summary.single_from_parent, None,
+            "unrelated track-level artist must not activate SingleFromParent"
+        );
+    }
+
+    // (c) File already tagged with target single's MUSICBRAINZ_ALBUMID + qualified
+    // ALBUM tag ("Pray (From the Soundtrack)") under import_write_tags == false
+    // must NOT activate SingleFromParent and must NOT hold as AlbumVersionOnly.
+    {
+        let (db, dir, _auth) = bare_db().await;
+        let config = Arc::new(
+            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
+                .expect("config"),
+        );
+        let platform = TestPlatform::on(db.db(), &dir)
+            .settings(config)
+            .build()
+            .await;
+        let mut lib_cfg = (**platform
+            .settings
+            .live::<TypedLibrary>()
+            .read()
+            .expect("library settings"))
+        .clone();
+        lib_cfg.import_write_tags = false;
+        platform
+            .settings
+            .save_secret_blocking(lib_cfg)
+            .expect("disable import_write_tags");
+        let (library, _) = library_at(&platform);
+        let music = dir.join("music");
+        std::fs::create_dir_all(&music).expect("music");
+        library
+            .scans
+            .add_root(
+                Some("music".to_owned()),
+                music.to_string_lossy().into_owned(),
+                EffectivePolicy::Automatic,
+            )
+            .expect("root");
+        let (acquire, _) = acquire_serving(
+            &platform,
+            &library,
+            Arc::new(LibraryLanding::new(
+                &library,
+                every_priority(Arc::new(Releases(all_releases))),
+            )),
+        );
+        let downloads = dir.join("downloads");
+        let dl_dir = downloads.join("Pray (From the Soundtrack)");
+        std::fs::create_dir_all(&dl_dir).expect("dl dir");
+        let path = dl_dir.join("01 - Pray.flac");
+        std::fs::copy(fixture(FIXTURES[0]), &path).expect("copy");
+        save_tags(
+            &path,
+            &[
+                tag(TagField::Title, "Pray"),
+                tag(TagField::Artist, "Vana"),
+                tag(TagField::AlbumArtist, "Vana"),
+                tag(TagField::Album, "Pray (From the Soundtrack)"),
+                tag(TagField::TrackNumber, "1"),
+                tag(TagField::DiscNumber, "1"),
+                tag(TagField::MusicBrainzReleaseId, &single_1track.id),
+                tag(
+                    TagField::MusicBrainzReleaseGroupId,
+                    &single_1track.release_group_id,
+                ),
+                tag(TagField::MusicBrainzRecordingId, &single_rec_id),
+                tag(
+                    TagField::MusicBrainzReleaseTrackId,
+                    &single_1track.tracks[0].id,
+                ),
+            ],
+        )
+        .expect("save single tags");
+
+        let probed = probe_landed(std::slice::from_ref(&path), &[]);
+        let target = Target {
+            artist_name: "Vana".to_owned(),
+            album_title: "Pray".to_owned(),
+            release_group_mbid: single_1track.release_group_id.clone(),
+            release_mbid: Some(single_1track.id.clone()),
+            edition_mode: EditionMode::AnyOfGroup,
+            writes_tags: false,
+            ..Target::default()
+        };
+        let summary = find(acquire.landing.library().as_ref(), &target, &probed).await;
+        assert_eq!(summary.state, MatchState::Matched);
+        assert_eq!(
+            summary.single_from_parent, None,
+            "file already tagged as target single must not activate SingleFromParent"
+        );
+
+        let task = NewTask {
+            id: "t-single-qualified".to_owned(),
+            user_id: "u-ada".to_owned(),
+            artist_name: "Vana".to_owned(),
+            album_title: "Pray".to_owned(),
+            release_group_mbid: single_1track.release_group_id.clone(),
+            origin: "user".to_owned(),
+            retry_count: 0,
+        };
+        let details = TaskDetails {
+            release_mbid: Some(single_1track.id.clone()),
+            ..Default::default()
+        };
+        let plan = TaskPlan {
+            release_mbid: Some(single_1track.id.clone()),
+            edition_mode: Some(EditionMode::AnyOfGroup),
+            ..TaskPlan::default()
+        };
+        acquire
+            .journal
+            .run("test.seed_qualified", move |store| {
+                store.insert_task(&task, 1.0)?;
+                store.set_task_details("t-single-qualified", &details, 1.0)?;
+                store.set_task_plan("t-single-qualified", &plan, 1.0)
+            })
+            .await
+            .expect("seed");
+        let row = acquire
+            .journal
+            .read("test.get_qualified", |store| {
+                store.get_task("t-single-qualified")
+            })
+            .await
+            .expect("read")
+            .expect("task");
+        let report = acquire
+            .landing
+            .land(
+                &row,
+                None,
+                Landed {
+                    mounts: vec![downloads.clone().into()],
+                    files: vec![Reported::path(path)],
+                },
+                false,
+            )
+            .await;
+        assert!(
+            !matches!(
+                report.result,
+                LandingResult::Held {
+                    code: Reason::AlbumVersionOnly,
+                    ..
+                }
+            ),
+            "target-single file with qualified ALBUM tag must never hold as AlbumVersionOnly: {report:?}"
+        );
+        assert_eq!(
+            report.result,
+            LandingResult::Imported { complete: true },
+            "target-single file with qualified ALBUM tag must import cleanly: {report:?}"
+        );
+    }
+}

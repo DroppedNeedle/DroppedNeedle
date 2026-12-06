@@ -359,7 +359,7 @@ pub fn strip_edition_words(title: &str) -> String {
 }
 
 /// True when a bracketed part names an edition: it holds an edition word
-/// or a disc marker ("Disc 1", "CD2").
+/// or a disc marker ("Disc 1", "CD2", "2 CD", "2CD").
 fn names_edition(inner: &str) -> bool {
     let padded = format!(" {inner} ");
     let words: Vec<&str> = inner
@@ -370,9 +370,10 @@ fn names_edition(inner: &str) -> bool {
         || words
             .iter()
             .any(|word| EDITION_WORDS.contains(word) || is_fused_disc(word))
-        || words
-            .windows(2)
-            .any(|pair| is_disc_word(pair[0]) && is_number(pair[1]))
+        || words.windows(2).any(|pair| {
+            (is_disc_word(pair[0]) && is_number(pair[1]))
+                || (is_number(pair[0]) && is_disc_count_word(pair[1]))
+        })
 }
 
 /// The words that number a disc of a set: "cd", "disc", "disk".
@@ -380,11 +381,23 @@ fn is_disc_word(word: &str) -> bool {
     matches!(word, "cd" | "disc" | "disk")
 }
 
-/// A disc marker written as one word: "cd1", "disc2".
+/// Format words that follow a disc/record count in bracketed edition tags:
+/// "[2 CD]", "(2 Discs)", "(3 LP)".
+fn is_disc_count_word(word: &str) -> bool {
+    matches!(
+        word,
+        "cd" | "cds" | "disc" | "discs" | "disk" | "disks" | "lp" | "lps"
+    )
+}
+
+/// A disc marker written as one word: "cd1", "disc2", "2cd", "3lp".
 fn is_fused_disc(word: &str) -> bool {
     ["cd", "disc", "disk"]
         .iter()
         .any(|marker| word.strip_prefix(marker).is_some_and(is_number))
+        || ["cd", "cds", "disc", "discs", "disk", "disks", "lp", "lps"]
+            .iter()
+            .any(|marker| word.strip_suffix(marker).is_some_and(is_number))
 }
 
 fn is_number(word: &str) -> bool {
@@ -675,5 +688,19 @@ mod tests {
         assert_eq!(extract_live_date("2021-02-29"), None);
         assert_eq!(extract_live_date("2020-02-31"), None);
         assert_eq!(extract_live_date("2020-04-31"), None);
+    }
+
+    #[test]
+    fn strip_edition_words_strips_bracketed_disc_counts_and_keeps_sequels() {
+        assert_eq!(strip_edition_words("The Wall [2 CD]"), "the wall");
+        assert_eq!(strip_edition_words("The Wall (2 Discs)"), "the wall");
+        assert_eq!(strip_edition_words("The Wall (3 LP)"), "the wall");
+        assert_eq!(strip_edition_words("The Wall [2CD]"), "the wall");
+        assert_eq!(strip_edition_words("The Wall (Disc 2)"), "the wall");
+        assert_eq!(strip_edition_words("The Wall (CD 2)"), "the wall");
+
+        assert_eq!(strip_edition_words("Led Zeppelin II"), "led zeppelin ii");
+        assert_eq!(strip_edition_words("Album 2"), "album 2");
+        assert_eq!(strip_edition_words("Album Vol. 2"), "album vol. 2");
     }
 }
