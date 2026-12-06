@@ -3,10 +3,12 @@
 	house layout as everyone's start, or the house layout for all), the house
 	layout in a line of real facts with the way to edit it, and, while House
 	default is the saved mode, resetting everyone who arranged their own Home
-	back to the house layout.
+	back to the house layout. Below it, custom cards: who may make Code
+	cards, saved on their own.
 -->
 <script lang="ts">
 	import { LayoutDashboard, RotateCcw } from 'lucide-svelte';
+	import CustomCardsSection from './CustomCardsSection.svelte';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import {
 		createResetEveryoneMutation,
@@ -134,6 +136,8 @@
 			{/snippet}
 		</QueryBoundary>
 	</Card>
+
+	<CustomCardsSection />
 </div>
 
 <ConfirmDialog

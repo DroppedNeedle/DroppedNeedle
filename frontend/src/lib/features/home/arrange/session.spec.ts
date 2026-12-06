@@ -47,12 +47,42 @@ const queue = (col: number, row: number): ResolvedBoardItem => ({
 	unavailable_reason: 'role'
 });
 
-function session(items: ResolvedBoardItem[]): HomeArrangeSession {
+const CAPS = {
+	reads: [],
+	does: [],
+	storage: false,
+	plugins: [],
+	feeds: [],
+	sizes: ['half' as const, 'full' as const],
+	rows: [1, 2],
+	settings: [{ id: 'artist', type: 'artist' as const, label: 'Artist', options: [] }]
+};
+
+const codeSpot = (id: string, cardId: string, col: number, row: number): ResolvedBoardItem => ({
+	kind: 'card',
+	id,
+	card_id: cardId,
+	card_title: `Card ${cardId}`,
+	card_stock: 'plain',
+	card_kind: 'code',
+	card_scope: 'personal',
+	card_hash: '0'.repeat(64),
+	card_capabilities: CAPS,
+	settings: {},
+	width: 'half',
+	rows: null,
+	col,
+	row,
+	available: true,
+	unavailable_reason: null
+});
+
+function session(items: ResolvedBoardItem[], revision = 1): HomeArrangeSession {
 	const document = { version: 1, show_year_in_review: true, hidden: [], items };
 	const start: ArrangeStart = {
 		target: 'own',
 		document,
-		revision: 1,
+		revision,
 		hasOwn: true,
 		houseCustomized: false,
 		inherited: document,
@@ -151,5 +181,61 @@ describe('arranging Home', () => {
 		const rule = ruleOf(narrowedCard);
 		expect(rule.allowedWidths).toEqual(['quarter', 'half', 'three_quarter', 'full']);
 		expect(rule.maxRows).toBe(2);
+	});
+
+	it('takes every spot of a deleted card off the draft and follows the saved board to its new revision', () => {
+		const draft = session(
+			[
+				codeSpot('cs_a', 'cc_1', 0, 0),
+				codeSpot('cs_b', 'cc_2', 2, 0),
+				codeSpot('cs_c', 'cc_1', 0, 1)
+			],
+			3
+		);
+		expect(draft.codeCardSpotCount).toBe(3);
+		expect(draft.cardSpots('cc_1')).toBe(2);
+
+		expect(draft.removeCardById('cc_1')).toBe(2);
+		expect(draft.items.map((item) => item.id)).toEqual(['cs_b']);
+		expect(draft.codeCardSpotCount).toBe(1);
+		// the server stripped the saved board in the same write: Done saves against its revision
+		expect(draft.revision).toBe(4);
+		expect(draft.dirty).toBe(false);
+	});
+
+	it('leaves the revision alone when the deleted card was only placed in this draft', () => {
+		const draft = session([builtin('your_music_card', 'full', 0, 0)], 2);
+		draft.addCard(
+			{
+				id: 'cc_9',
+				kind: 'code',
+				scope: 'personal',
+				title: 'Gap Hunter',
+				stock: 'plain',
+				content_hash: '1'.repeat(64),
+				capabilities: CAPS
+			},
+			'half',
+			1,
+			0
+		);
+		expect(draft.codeCardSpotCount).toBe(1);
+		draft.removeCardById('cc_9');
+		expect(draft.revision).toBe(2);
+		expect(draft.dirty).toBe(false);
+	});
+
+	it('gives each spot of one card its own settings, saved with the spot', () => {
+		const draft = session([codeSpot('cs_a', 'cc_1', 0, 0), codeSpot('cs_b', 'cc_1', 2, 0)]);
+		draft.updateCardSettings('cs_b', { artist: 'ar_steely' });
+		const spots = draft.document.items.filter((item) => item.kind === 'card');
+		expect(spots.map((item) => [item.id, item.kind === 'card' ? item.settings : null])).toEqual([
+			['cs_a', {}],
+			['cs_b', { artist: 'ar_steely' }]
+		]);
+		expect(draft.chrome(draft.items[1]!)).toMatchObject({
+			tapeTag: 'Code card',
+			editableCustom: true
+		});
 	});
 });

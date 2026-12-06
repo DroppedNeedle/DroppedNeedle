@@ -125,7 +125,11 @@
 
 	const boardItems = $derived.by((): HomeBoardItem[] => {
 		if (session) {
-			return session.items.map((item) => ({ ...item, ...readiness(item.entry) }));
+			return session.items.map((item) => ({
+				...item,
+				...readiness(item.entry),
+				...session.chrome(item)
+			}));
 		}
 		// one this viewer's role cannot use is never shown, but holds its cell,
 		// so the widget beside it can run into its tracks
@@ -198,7 +202,12 @@
 			houseCustomized: false,
 			inherited,
 			builtins: mine.builtins,
-			viewer
+			viewer,
+			codeCards: {
+				policy: mine.code_cards_policy,
+				canAuthor: mine.can_author_code_cards,
+				cspEnforced: mine.csp_enforced ?? false
+			}
 		};
 	}
 
@@ -211,7 +220,12 @@
 			houseCustomized: house.is_customized,
 			inherited: annotated(defaultHomeDocument(), house.builtins),
 			builtins: house.builtins,
-			viewer
+			viewer,
+			codeCards: {
+				policy: house.code_cards_policy,
+				canAuthor: house.can_author_code_cards,
+				cspEnforced: house.csp_enforced ?? false
+			}
 		};
 	}
 

@@ -90,7 +90,7 @@ export function sizeWords(item: BoardItemMeta): string {
 
 /** What a tape prints after the name: "1/2 · 2R". */
 export function tapeSize(item: BoardItemMeta): string {
-	const parts = [WIDTH_SHORT[item.width]];
+	const parts = item.tapeTag ? [item.tapeTag, WIDTH_SHORT[item.width]] : [WIDTH_SHORT[item.width]];
 	if (hasRowChoice(item)) parts.push(`${item.rows}R`);
 	return parts.join(DOT);
 }
@@ -102,7 +102,7 @@ export function placeWords(item: Pick<BoardItemMeta, 'col' | 'row'>): string {
 
 /** A phone slip's size line: "Full · 1 row", "1/4 · Paired". */
 export function slipSize(item: BoardItemMeta, paired: boolean): string {
-	const parts = [WIDTH_SHORT[item.width]];
+	const parts = item.tapeTag ? [item.tapeTag, WIDTH_SHORT[item.width]] : [WIDTH_SHORT[item.width]];
 	if (paired) parts.push('Paired');
 	if (hasRowChoice(item)) parts.push(rowsWord(item.rows));
 	return parts.join(DOT);

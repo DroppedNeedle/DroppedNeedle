@@ -1,11 +1,14 @@
 <!--
-	A labelled CSS editor: line numbers, syntax colours, Tab to indent,
+	A labelled CSS editor, or HTML with `language="html"` (a code card's
+	file, its CSS and JS included): line numbers, syntax colours, Tab to indent,
 	completion of the `words` passed in, and a marker on each line `problems`
 	refuses, checked again whenever `problems` changes. Escape then Tab leaves
-	the field, so the keyboard is never trapped. CodeMirror is loaded only
+	the field, so the keyboard is never trapped; that Escape never closes a
+	dialog the field sits in. CodeMirror is loaded only
 	when the field first shows. `limit` adds a count of the characters used.
 	Call `insert(text)` (through `bind:this`) to put text at the cursor.
-	`aside` sits at the end of the label's row.
+	`aside` sits at the end of the label's row. `onrun` answers Cmd+Enter
+	or Ctrl+Enter inside the editor.
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
@@ -25,6 +28,9 @@
 		/** The lines to mark, with why. */
 		problems?: (text: string) => CodeProblem[];
 		aside?: Snippet;
+		/** HTML loads its own grammar on first use, beside the editor. */
+		language?: 'css' | 'html';
+		onrun?: () => void;
 	}
 
 	let {
@@ -37,7 +43,9 @@
 		limit,
 		words = [],
 		problems = () => [],
-		aside
+		aside,
+		language = 'css',
+		onrun
 	}: Props = $props();
 
 	const id = $props.id();
@@ -51,8 +59,11 @@
 		if (!target) return;
 		let gone = false;
 		let made: CodeEditor | null = null;
-		import('./codeEditor')
-			.then(({ createCodeEditor }) => {
+		Promise.all([
+			import('./codeEditor'),
+			language === 'html' ? import('@codemirror/lang-html') : Promise.resolve(null)
+		])
+			.then(([{ createCodeEditor }, grammar]) => {
 				if (gone) return;
 				made = createCodeEditor({
 					host: target,
@@ -63,7 +74,9 @@
 					words: () => words,
 					problems: (text) => problems(text),
 					onchange: (text) => (value = text),
-					onfocus: (now) => (focused = now)
+					onfocus: (now) => (focused = now),
+					language: grammar ? grammar.html() : undefined,
+					onrun: onrun ? () => onrun?.() : undefined
 				});
 				editor = made;
 			})

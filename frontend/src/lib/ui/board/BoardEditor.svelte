@@ -1096,6 +1096,9 @@
 						<span class="dn-board-slip-text">
 							<span class="dn-board-slip-name">{item.title}</span>
 							<span class="dn-board-slip-size">{slipSize(item, entry.paired)}</span>
+							{#if item.tapeNote}
+								<span class="dn-board-slip-reason">{item.tapeNote}</span>
+							{/if}
 							{#if !item.available && item.unavailableReason}
 								<span class="dn-board-slip-reason">
 									{item.unavailableReason}{#if item.unavailableFix}&nbsp;-&nbsp;<a
@@ -1226,6 +1229,11 @@
 									</span>
 								</Tape>
 							</button>
+							{#if item.tapeNote}
+								<span class="dn-board-note">
+									<Tape look="warn" size="sm">{item.tapeNote}</Tape>
+								</span>
+							{/if}
 							{#if editable}
 								<button
 									type="button"

@@ -1,9 +1,10 @@
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import type { ResolvedBoardItem } from '$lib/features/home/queries/layouts.svelte';
 import { queryClient } from '$lib/queries/QueryClient';
 import { get } from 'svelte/store';
+import { getTransferableCardFonts, resetCardFontCache } from '$lib/features/cards/bridge/fonts';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import { apiError, fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
@@ -27,8 +28,59 @@ import Home from './+page.svelte';
 type Layout = RouteData<'GET /api/v3/me/layouts/{page}'>;
 type House = RouteData<'GET /api/v3/admin/layouts/{page}'>;
 type Saved = {
-	document: { items: { id: string }[]; hidden?: string[] };
+	document: { items: { id: string; kind?: string; card_id?: string }[]; hidden?: string[] };
 	expected_revision: number;
+};
+type CardList = RouteData<'GET /api/v3/custom-cards'>;
+type CardSummary = CardList['items'][number];
+
+const NO_CARDS: CardList = {
+	items: [],
+	limits: { max_personal: 20, max_house: 20, max_code_per_board: 4, max_definition_bytes: 131200 }
+};
+
+// a Code card in the person's library, offered at half and full, one row
+const deck: CardSummary = {
+	id: 'cc_deck',
+	scope: 'personal',
+	kind: 'code',
+	title: 'Hi-Fi Deck',
+	description: '',
+	stock: 'plain',
+	default_width: 'half',
+	default_rows: 1,
+	revision: 1,
+	schema_version: 1,
+	content_hash: 'a'.repeat(64),
+	source_kind: 'authored',
+	capabilities: { reads: [], does: [], sizes: ['half', 'full'], rows: [1], settings: [] },
+	created_at: 1,
+	updated_at: 1
+};
+
+const deckSpot: ResolvedBoardItem = {
+	kind: 'card',
+	id: 'cs_deck',
+	card_id: deck.id,
+	card_kind: 'code',
+	card_scope: 'personal',
+	card_title: deck.title,
+	card_stock: 'plain',
+	card_hash: deck.content_hash,
+	card_capabilities: deck.capabilities,
+	settings: {},
+	width: 'half',
+	rows: null,
+	available: true,
+	unavailable_reason: null
+};
+
+const deckDetail = {
+	...deck,
+	definition: {
+		kind: 'code' as const,
+		html: '<script type="application/json" id="dn-card">{"api":1,"name":"Hi-Fi Deck"}</script><p>deck</p>'
+	}
 };
 
 const EMPTY_HOME = {
@@ -127,6 +179,7 @@ function routes(answer: Layout, extra: FakeRoutes = {}) {
 		'POST /api/v3/discover/activity': LOADING,
 		'GET /api/v3/settings/library': LOADING,
 		'GET /api/v3/me/year-in-review': LOADING,
+		'GET /api/v3/custom-cards': NO_CARDS,
 		...extra
 	});
 }
@@ -351,5 +404,108 @@ describe('the Add widgets sheet', () => {
 			.element(smart.getByText('Personal smart lists stay on your own Home.'))
 			.toBeVisible();
 		await expect.element(smart.getByRole('button', { name: 'Make' })).toBeDisabled();
+	});
+});
+
+describe('cards from the library', () => {
+	beforeEach(async () => {
+		// a card's frame takes the web UI's own fonts, read before the API is faked
+		resetCardFontCache();
+		await getTransferableCardFonts();
+		signIn('admin');
+	});
+
+	it('places a Code card from My cards under its Code card tape, and saves the spot with the board', async () => {
+		const api = routes(layout([builtin('your_music_card')], { can_author_code_cards: true }), {
+			'GET /api/v3/custom-cards': { ...NO_CARDS, items: [deck] },
+			'GET /api/v3/custom-cards/{card_id}': deckDetail
+		});
+		await renderWithQuery(Home, {}, { client: queryClient });
+		await openArranging();
+
+		await page.getByRole('button', { name: 'Add widgets' }).click();
+		await page.getByRole('tab', { name: /Custom/ }).click();
+		await expect.element(page.getByText('My cards')).toBeVisible();
+		await page.getByRole('button', { name: 'Place', exact: true }).click();
+
+		await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+		await expect.element(page.getByText(/^Code card\s·\s1\/2$/)).toBeVisible();
+		await page.getByRole('button', { name: 'Done' }).click();
+		await expect.poll(() => api.calls('PUT /api/v3/me/layouts/{page}').length).toBe(1);
+		const body = api.calls('PUT /api/v3/me/layouts/{page}')[0]?.body as Saved;
+		expect(body.document.items.find((item) => item.kind === 'card')).toMatchObject({
+			card_id: 'cc_deck',
+			width: 'half'
+		});
+	});
+
+	it('says a spot taken off Home stays in My cards', async () => {
+		routes(layout([builtin('your_music_card'), deckSpot], { can_author_code_cards: true }), {
+			'GET /api/v3/custom-cards/{card_id}': deckDetail
+		});
+		await renderWithQuery(Home, {}, { client: queryClient });
+		await openArranging();
+
+		await page.getByRole('button', { name: 'Hide Hi-Fi Deck' }).click();
+		await expect.poll(() => toasts).toContain("Hi-Fi Deck taken off Home. It's in My cards.");
+	});
+
+	it('takes every spot of a deleted card off the open draft, and saves against the revision the delete moved on', async () => {
+		const api = routes(
+			layout([builtin('your_music_card'), links, deckSpot], { can_author_code_cards: true }),
+			{
+				'GET /api/v3/custom-cards': { ...NO_CARDS, items: [deck] },
+				'GET /api/v3/custom-cards/{card_id}': deckDetail,
+				'DELETE /api/v3/custom-cards/{card_id}': () => undefined
+			}
+		);
+		await renderWithQuery(Home, {}, { client: queryClient });
+		await openArranging();
+		await page.getByRole('button', { name: 'Hide Your Music' }).click();
+
+		await page.getByRole('button', { name: 'Add widgets' }).click();
+		await page.getByRole('tab', { name: /Custom/ }).click();
+		await page.getByRole('button', { name: 'Delete Hi-Fi Deck' }).click();
+		await expect
+			.element(
+				page.getByText(
+					'It comes off Home in 1 spot, and its saved notes go with it. Export it first to keep a copy.'
+				)
+			)
+			.toBeVisible();
+		await page.getByRole('button', { name: 'Delete card' }).click();
+		await expect.poll(() => api.calls('DELETE /api/v3/custom-cards/{card_id}').length).toBe(1);
+
+		await page.getByRole('dialog').getByRole('button', { name: 'Done' }).click();
+		await page.getByRole('button', { name: 'Done' }).click();
+		await expect.poll(() => api.calls('PUT /api/v3/me/layouts/{page}').length).toBe(1);
+		const body = api.calls('PUT /api/v3/me/layouts/{page}')[0]?.body as Saved;
+		// the delete stripped the saved board too, at revision 3, so the save follows it to 4
+		expect(body.expected_revision).toBe(4);
+		expect(body.document.items.map((item) => item.id)).toEqual(['c_links']);
+	});
+
+	it('keeps Escape inside the code editor, and asks before unsaved code is dropped', async () => {
+		routes(layout([builtin('your_music_card')], { can_author_code_cards: true }));
+		await renderWithQuery(Home, {}, { client: queryClient });
+		await openArranging();
+		await page.getByRole('button', { name: 'Add widgets' }).click();
+		await page.getByRole('tab', { name: /Custom/ }).click();
+		await page.getByRole('button', { name: 'Make a Code card' }).click();
+		await page.getByRole('button', { name: 'Start coding' }).click();
+
+		const editor = page.getByRole('textbox', { name: 'Card code' });
+		await editor.click();
+		await userEvent.keyboard('{Escape}');
+		await expect.element(editor).toBeVisible();
+
+		const sheet = page.getByRole('dialog', { name: 'New code card' });
+		await sheet.getByRole('button', { name: 'Cancel' }).click();
+		await page.getByRole('button', { name: 'Keep editing' }).click();
+		await expect.element(editor).toBeVisible();
+
+		await sheet.getByRole('button', { name: 'Cancel' }).click();
+		await page.getByRole('button', { name: 'Discard', exact: true }).click();
+		await expect.element(page.getByText('My cards')).toBeVisible();
 	});
 });

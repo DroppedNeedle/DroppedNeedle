@@ -1,5 +1,6 @@
-// The CSS editor behind `CodeField`, loaded by a dynamic import so CodeMirror
-// reaches only the pages that show one. The editor lives in a shadow root:
+// The code editor behind `CodeField`, loaded by a dynamic import so CodeMirror
+// reaches only the pages that show one. It edits CSS unless the caller hands
+// it another language, loaded the same way. The editor lives in a shadow root:
 // CodeMirror's style modules then go in as a constructed sheet on that root,
 // which the page's content-security policy does not govern, where on the
 // document itself they would be a `<style>` element the policy refuses. The
@@ -15,7 +16,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirro
 import { css, cssLanguage } from '@codemirror/lang-css';
 import { HighlightStyle, indentOnInput, syntaxHighlighting } from '@codemirror/language';
 import { forceLinting, linter, lintGutter, type Diagnostic } from '@codemirror/lint';
-import { Compartment, EditorState, StateEffect } from '@codemirror/state';
+import { Compartment, EditorState, Prec, StateEffect, type Extension } from '@codemirror/state';
 import {
 	drawSelection,
 	EditorView,
@@ -52,6 +53,10 @@ export interface CodeEditorOptions {
 	problems: (text: string) => CodeProblem[];
 	onchange: (text: string) => void;
 	onfocus: (focused: boolean) => void;
+	/** Another language in place of CSS, such as `html()` from `@codemirror/lang-html`. */
+	language?: Extension;
+	/** Cmd+Enter or Ctrl+Enter. */
+	onrun?: () => void;
 }
 
 export interface CodeEditor {
@@ -168,6 +173,18 @@ export function createCodeEditor(options: CodeEditorOptions): CodeEditor {
 	const root = options.host.shadowRoot ?? options.host.attachShadow({ mode: 'open' });
 	const editable = new Compartment();
 	let quiet = false;
+	const runKey = () => {
+		options.onrun?.();
+		return true;
+	};
+	// Escape belongs to the editor (Escape then Tab leaves it), so a dialog
+	// around it never takes it as a request to close
+	const keepEscape = (event: KeyboardEvent) => {
+		if (event.key !== 'Escape') return;
+		event.preventDefault();
+		event.stopPropagation();
+	};
+	options.host.addEventListener('keydown', keepEscape);
 
 	const lint = linter(
 		(view): Diagnostic[] => {
@@ -198,9 +215,12 @@ export function createCodeEditor(options: CodeEditorOptions): CodeEditor {
 				history(),
 				indentOnInput(),
 				closeBrackets(),
-				css(),
-				cssLanguage.data.of({ autocomplete: wordsSource(options.words) }),
+				options.language ?? [
+					css(),
+					cssLanguage.data.of({ autocomplete: wordsSource(options.words) })
+				],
 				autocompletion(),
+				options.onrun ? Prec.highest(keymap.of([{ key: 'Mod-Enter', run: runKey }])) : [],
 				syntaxHighlighting(highlight),
 				lint,
 				lintGutter(),
@@ -251,6 +271,7 @@ export function createCodeEditor(options: CodeEditorOptions): CodeEditor {
 			forceLinting(view);
 		},
 		destroy() {
+			options.host.removeEventListener('keydown', keepEscape);
 			view.destroy();
 		}
 	};

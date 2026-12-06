@@ -97,6 +97,13 @@ export function startingConfig(kind: CustomWidgetKind): CustomWidgetConfig {
 	}
 }
 
+/** The sheet's title over a card's own views. */
+export const CARD_TITLES = {
+	new: 'New code card',
+	edit: 'Edit code card',
+	spot: 'Settings for this spot'
+} as const;
+
 /** Widths in plain figures, for tapes, cards and the builder. */
 export const WIDTH_SHORT: Record<BoardWidth, string> = {
 	quarter: '1/4',

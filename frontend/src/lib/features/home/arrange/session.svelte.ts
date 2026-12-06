@@ -1,7 +1,15 @@
 // One time arranging Home: the draft board, what it started as and what
 // Reset puts back. Every change is to the draft; nothing is saved until Done.
 // Widgets this viewer's role cannot see stay out of the board but keep their
-// places, so a save never drops them from a layout others share.
+// places, so a save never drops them from a layout others share. A card from
+// the person's library sits in a spot of its own, with its own settings; a
+// card deleted while arranging leaves every spot at once.
+import { cardConsole } from '$lib/features/cards/console/log.svelte';
+import type {
+	CardSettingValue,
+	CodeCardsPolicy,
+	CustomCardSummary
+} from '$lib/features/cards/queries/cards.svelte';
 import { fitsAt, resizeTo } from '$lib/ui/board/boardEngine';
 import {
 	DESKTOP_TRACKS,
@@ -9,6 +17,7 @@ import {
 	compactRows,
 	desktopSpan,
 	placeGrid,
+	type BoardItemMeta,
 	type BoardWidth
 } from '$lib/ui/board/layout';
 import type {
@@ -47,7 +56,24 @@ export interface ArrangeStart {
 	builtins: BuiltinWidgetInfo[];
 	/** Who is arranging: what their role cannot use stays off their board. */
 	viewer: { isAdmin: boolean; isCurator: boolean };
+	/**
+	 * Who may make and place Code cards here, and whether the page's
+	 * content-security policy lets any run; Admins only and not running
+	 * when unset.
+	 */
+	codeCards?: { policy: CodeCardsPolicy; canAuthor: boolean; cspEnforced: boolean };
 }
+
+/** At most this many Code card spots on one board, as the server checks. */
+export const MAX_CODE_SPOTS = 4;
+
+/** What placing a card needs to know about it. */
+export type PlaceableCard = Pick<
+	CustomCardSummary,
+	'id' | 'kind' | 'scope' | 'title' | 'stock' | 'content_hash' | 'capabilities'
+>;
+
+type CardEntry = Extract<ResolvedBoardItem, { kind: 'card' }>;
 
 /**
  * A widget this viewer's role cannot use, kept off their board. It follows
@@ -71,11 +97,13 @@ interface Snapshot {
 
 export class HomeArrangeSession {
 	readonly target: EditTarget;
-	readonly revision: number;
+	/** The revision a save is made against; a card delete that strips the saved board moves it on. */
+	revision = $state(0);
 	readonly hasOwn: boolean;
 	readonly houseCustomized: boolean;
 	readonly inherited: ResolvedPageLayoutDocument;
 	readonly builtins: BuiltinWidgetInfo[];
+	readonly codeCards: NonNullable<ArrangeStart['codeCards']>;
 	readonly #viewer: ArrangeStart['viewer'];
 
 	items = $state.raw<HomeBoardItem[]>([]);
@@ -95,6 +123,11 @@ export class HomeArrangeSession {
 		this.houseCustomized = start.houseCustomized;
 		this.inherited = start.inherited;
 		this.builtins = start.builtins;
+		this.codeCards = start.codeCards ?? {
+			policy: 'admins_only',
+			canAuthor: start.viewer.isAdmin,
+			cspEnforced: false
+		};
 		this.#viewer = start.viewer;
 		this.#load(start.document);
 		this.#start = this.document;
@@ -167,6 +200,22 @@ export class HomeArrangeSession {
 	/** Every widget on the board, the kept ones included. */
 	get total(): number {
 		return this.items.length + this.#kept.length;
+	}
+
+	/** Code card spots on the board, the kept ones included; at most four. */
+	get codeCardSpotCount(): number {
+		const isCode = (entry: ResolvedBoardItem) =>
+			entry.kind === 'card' && entry.card_kind === 'code';
+		return (
+			this.items.filter((item) => isCode(item.entry)).length +
+			this.#kept.filter(({ entry }) => isCode(entry)).length
+		);
+	}
+
+	/** How many spots on the board hold this card. */
+	cardSpots(cardId: string): number {
+		return this.items.filter((item) => item.entry.kind === 'card' && item.entry.card_id === cardId)
+			.length;
 	}
 
 	get customCount(): number {
@@ -301,6 +350,117 @@ export class HomeArrangeSession {
 		return this.#undoTo(before);
 	}
 
+	/** Puts a card from the library on desktop row `row`, as a spot of its own. */
+	addCard(
+		card: PlaceableCard,
+		width: BoardWidth,
+		rows: number,
+		row: number,
+		settings: Record<string, CardSettingValue> = {}
+	): string {
+		const entry: CardEntry = {
+			kind: 'card',
+			id: this.#freeId(`cs_${randomPart()}`),
+			card_id: card.id,
+			card_kind: card.kind,
+			card_scope: card.scope,
+			card_title: card.title,
+			card_stock: card.stock,
+			card_hash: card.content_hash,
+			card_capabilities: card.capabilities,
+			settings,
+			width,
+			rows,
+			available: true,
+			unavailable_reason: null
+		};
+		this.#place(toHomeItem(entry, true), row);
+		return entry.id;
+	}
+
+	/** One spot's own settings, and its size when that changed too. */
+	updateCardSettings(
+		spotId: string,
+		settings: Record<string, CardSettingValue>,
+		size?: { width: BoardWidth; rows: number }
+	) {
+		const items = this.items.map((item) =>
+			item.id === spotId && item.entry.kind === 'card'
+				? toHomeItem({ ...item.entry, settings, ...this.#where(item) }, item.available)
+				: item
+		);
+		// a wider spot keeps its place and moves what it now covers down
+		this.items = size ? resizeTo(items, spotId, size.width, size.rows) : items;
+		this.#edits += 1;
+	}
+
+	/** A card saved while arranging: every spot of it shows the new copy. */
+	refreshCard(card: PlaceableCard) {
+		const fresh = (entry: CardEntry): CardEntry => ({
+			...entry,
+			card_title: card.title,
+			card_stock: card.stock,
+			card_hash: card.content_hash,
+			card_capabilities: card.capabilities
+		});
+		this.items = this.items.map((item) =>
+			item.entry.kind === 'card' && item.entry.card_id === card.id
+				? toHomeItem({ ...fresh(item.entry), ...this.#where(item) }, item.available)
+				: item
+		);
+		this.#kept = this.#kept.map((each) =>
+			each.entry.kind === 'card' && each.entry.card_id === card.id
+				? { ...each, entry: fresh(each.entry) }
+				: each
+		);
+	}
+
+	/**
+	 * A card was deleted: its spots leave the draft. The server took them off
+	 * the saved board in the same write and moved its revision on by one, so
+	 * the draft follows it there rather than meeting a stale revision at Done.
+	 */
+	removeCardById(cardId: string): number {
+		const holds = (entry: { kind: string; card_id?: string }) =>
+			entry.kind === 'card' && entry.card_id === cardId;
+		const before = this.items.length + this.#kept.length;
+		this.items = this.items.filter((item) => !holds(item.entry));
+		this.#kept = this.#kept.filter(({ entry }) => !holds(entry));
+		const removed = before - this.items.length - this.#kept.length;
+		const start = this.#start;
+		if (this.revision > 0 && start.items.some(holds)) {
+			this.revision += 1;
+			this.#start = { ...start, items: start.items.filter((item) => !holds(item)) };
+		}
+		return removed;
+	}
+
+	/** What a card spot's tape says while arranging, and whether it has an Edit. */
+	chrome(item: HomeBoardItem): Pick<BoardItemMeta, 'tapeTag' | 'tapeNote' | 'editableCustom'> {
+		const entry = item.entry;
+		if (entry.kind !== 'card') return {};
+		const code = entry.card_kind === 'code';
+		const errors = code ? cardConsole.errorCount(entry.card_id) : 0;
+		return {
+			tapeTag: code ? 'Code card' : 'Studio card',
+			tapeNote: errors ? `${errors} ${errors === 1 ? 'error' : 'errors'} - Console` : undefined,
+			editableCustom: this.spotHasSettings(entry) || this.canEditCard(entry)
+		};
+	}
+
+	/** The card behind a spot declares settings for each spot. */
+	spotHasSettings(entry: ResolvedBoardItem): boolean {
+		return entry.kind === 'card' && (entry.card_capabilities?.settings?.length ?? 0) > 0;
+	}
+
+	/** Whether this person may change the card itself from here. */
+	canEditCard(entry: ResolvedBoardItem): boolean {
+		if (entry.kind !== 'card' || entry.card_kind !== 'code') return false;
+		if (this.codeCards.policy === 'off') return false;
+		if (entry.card_scope === 'house') return this.target === 'house' && this.#viewer.isAdmin;
+		return this.target === 'own' && this.codeCards.canAuthor;
+	}
+
 	/** Puts the inherited layout back in the draft. Returns its Undo. */
 	reset(): () => void {
 		const before = { ...this.#snapshot(), kept: this.#kept };
@@ -310,6 +470,11 @@ export class HomeArrangeSession {
 			this.#kept = before.kept;
 			this.#undoTo(before)();
 		};
+	}
+
+	// where a widget is on the board now, which its saved entry may not say yet
+	#where(item: HomeBoardItem) {
+		return { width: item.width, rows: item.rows, col: item.col, row: item.row };
 	}
 
 	#freeId(wanted: string): string {

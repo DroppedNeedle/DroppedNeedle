@@ -190,6 +190,16 @@
 	letter-spacing: 0.08em;
 }
 
+/* a note pinned under the tape, read only: the tape stays the handle */
+.dn-board-note {
+	position: absolute;
+	z-index: 3;
+	top: 20px;
+	left: -4px;
+	max-width: calc(100% - 1.25rem);
+	pointer-events: none;
+}
+
 /* Hide and Edit: a 30px disc in a 44px target over the slip's corner, the
    two side by side when both are there */
 .dn-board-disc {

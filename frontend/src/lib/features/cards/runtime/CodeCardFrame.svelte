@@ -52,6 +52,10 @@
 		runtimeUrl?: string;
 		bootTimeoutMs?: number;
 		bridgeDeps?: Partial<CardBridgeDeps>;
+		/** A proof drawing the phone board on a wider screen says so here. */
+		phone?: boolean;
+		/** Changes when a proof switches its own theme, so the frame takes it. */
+		themeKey?: string;
 		onready?: () => void;
 		onfault?: (reason: string) => void;
 	}
@@ -72,6 +76,8 @@
 		runtimeUrl,
 		bootTimeoutMs = CARD_BOOT_TIMEOUT_MS,
 		bridgeDeps,
+		phone,
+		themeKey = '',
 		onready,
 		onfault
 	}: Props = $props();
@@ -166,9 +172,13 @@
 		onfault?.(reason);
 	}
 
+	// Layout size, not the painted one: a proof scales the plate down to fit,
+	// and the card still lays out for its true board size.
 	function currentSize() {
-		const rect = containerEl?.getBoundingClientRect() ?? { width: 0, height: 0 };
-		return buildDnSize({ width, rows, look, rect });
+		const rect = containerEl
+			? { width: containerEl.offsetWidth, height: containerEl.offsetHeight }
+			: { width: 0, height: 0 };
+		return buildDnSize({ width, rows, look, rect, phone });
 	}
 
 	async function sendBootPayload(targetPort: MessagePort): Promise<void> {
@@ -205,6 +215,11 @@
 		ready = false;
 		pausedForCrash = false;
 		reloadEpoch += 1;
+	}
+
+	/** Boots the card again from its current HTML, as Run does in the editor. */
+	export function reload(): void {
+		reloadFrame();
 	}
 
 	function resumeFromCrash(): void {
@@ -364,6 +379,7 @@
 		void _w;
 		void _r;
 		void _l;
+		void phone;
 		if (!el || !isReady) return;
 
 		return untrack(() => {
@@ -391,6 +407,7 @@
 	$effect(() => {
 		const surface = stock;
 		const isReady = ready;
+		void themeKey;
 		if (!isReady || !port) return;
 		return untrack(() => {
 			const pushTheme = () => {
@@ -398,6 +415,7 @@
 				const { theme, tokens } = collectHostTheme(containerEl, surface);
 				postToFrame({ type: 'dn:theme', theme, tokens });
 			};
+			pushTheme();
 			const observer = new MutationObserver(pushTheme);
 			observer.observe(document.documentElement, {
 				attributes: true,

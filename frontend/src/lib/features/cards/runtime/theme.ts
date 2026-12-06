@@ -82,7 +82,9 @@ export function collectHostTheme(
 		}
 	}
 
-	const name = resolveThemeName(root.getAttribute('data-theme'));
+	// a proof sets its own theme on its subtree; Home has only the page's
+	const themed = hostEl?.closest('[data-theme]') ?? root;
+	const name = resolveThemeName(themed.getAttribute('data-theme'));
 	const surface: DnThemeSurface = stock === 'paper' ? 'paper' : 'base';
 
 	return {
