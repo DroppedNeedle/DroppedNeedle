@@ -28,8 +28,6 @@ pub const MAX_CUSTOM_BLOCK_HTML_BYTES: usize = 16_384;
 pub const MIN_CUSTOM_BLOCK_HEIGHT: u16 = 40;
 /// Maximum iframe height in CSS pixels for a visual `custom` code block.
 pub const MAX_CUSTOM_BLOCK_HEIGHT: u16 = 480;
-/// Default iframe height in CSS pixels for a visual `custom` code block.
-pub const DEFAULT_CUSTOM_BLOCK_HEIGHT: u16 = 112;
 /// Maximum JSON-encoded `capabilities_json` bytes stored in SQLite (matches CHECK).
 pub const MAX_CAPABILITIES_BYTES: usize = 4_096;
 /// Maximum KV keys per `(user_id, card_id)`.

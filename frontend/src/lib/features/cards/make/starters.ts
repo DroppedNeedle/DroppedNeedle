@@ -99,11 +99,17 @@ const RANDOM_ALBUM = `<script type="application/json" id="dn-card">
 <div class="pick" id="pick"><p class="dn-kicker">Loading</p></div>
 <script type="module">
   const pick = document.getElementById('pick');
+  const make = (tag, cls, text) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text != null) node.textContent = text;
+    return node;
+  };
   try {
     const { items } = await dn.read('library.albums', { sort: 'random', limit: 1 });
     const album = items[0];
     if (!album) {
-      pick.innerHTML = '<p class="dn-kicker">No albums yet.</p>';
+      pick.replaceChildren(make('p', 'dn-kicker', 'No albums yet.'));
     } else {
       const ref = {
         kind: 'album',
@@ -111,22 +117,29 @@ const RANDOM_ALBUM = `<script type="application/json" id="dn-card">
         art_missing: album.art_missing,
         release_group_mbid: album.release_group_mbid
       };
-      pick.innerHTML = \`<img class="dn-cover" alt="">
-        <div><p class="dn-kicker">Random album</p><h2 class="dn-title"></h2>
-        <p class="dn-kicker" id="artist"></p>
-        <div class="acts"><button class="dn-btn dn-btn--play">Play</button>
-        <button class="dn-btn" id="open">Open</button></div></div>\`;
-      pick.querySelector('.dn-title').textContent = album.title;
-      pick.querySelector('#artist').textContent = album.artist_name;
+      const img = make('img', 'dn-cover');
+      img.alt = '';
+      const info = make('div');
+      const acts = make('div', 'acts');
+      const playBtn = make('button', 'dn-btn dn-btn--play', 'Play');
+      const openBtn = make('button', 'dn-btn', 'Open');
+      acts.append(playBtn, openBtn);
+      info.append(
+        make('p', 'dn-kicker', 'Random album'),
+        make('h2', 'dn-title', album.title),
+        make('p', 'dn-kicker', album.artist_name),
+        acts
+      );
+      pick.replaceChildren(img, info);
       const cover = await dn.cover(ref, { size: 250 });
-      if (cover) pick.querySelector('img').src = cover;
-      else pick.querySelector('img').remove();
+      if (cover) img.src = cover;
+      else img.remove();
       const report = (error) => dn.log(error.message);
-      pick.querySelector('.dn-btn--play').onclick = () => dn.player.play(ref).catch(report);
-      pick.querySelector('#open').onclick = () => dn.open(\`/album/\${album.id}\`).catch(report);
+      playBtn.onclick = () => dn.player.play(ref).catch(report);
+      openBtn.onclick = () => dn.open(\`/album/\${album.id}\`).catch(report);
     }
   } catch (error) {
-    pick.innerHTML = '<p class="dn-kicker">Could not read the library.</p>';
+    pick.replaceChildren(make('p', 'dn-kicker', 'Could not read the library.'));
     dn.log(error.message);
   }
 </script>`;

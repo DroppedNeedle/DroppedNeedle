@@ -315,11 +315,15 @@ async function load() {
   }));
 }
 
+function make(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = text;
+  return node;
+}
+
 function chip(text) {
-  const span = document.createElement('span');
-  span.className = 'dn-chip';
-  span.textContent = text;
-  return span;
+  return make('span', 'dn-chip', text);
 }
 
 const draw = {
@@ -350,9 +354,9 @@ const draw = {
     else if (block.field === 'tracks') { value = String(data.total_tracks || 0); unit = block.text || 'Songs'; }
     else if (block.field === 'plays') { value = String(data.your_plays || 0); unit = block.text || 'Plays'; }
     else if (block.field === 'favourites') { value = String(data.favorite_albums || 0); unit = block.text || 'Favourites'; }
-    node.innerHTML = '<p><b></b><span class="dn-kicker"></span></p>';
-    node.querySelector('b').textContent = value;
-    node.querySelector('span').textContent = unit;
+    const p = make('p');
+    p.append(make('b', '', value), make('span', 'dn-kicker', unit));
+    node.replaceChildren(p);
   },
   meter(node, block) {
     const answer = answers[block.source];
@@ -361,18 +365,21 @@ const draw = {
     let line = items(block.source).length + ' on your shelves';
     if (block.field === 'lossless') { share = (data.lossless_tracks || 0) / (data.total_tracks || 1); line = Math.round(share * 100) + '% of songs lossless'; }
     else if (block.field === 'favourites') { share = (data.favorite_albums || 0) / (data.total_albums || 1); line = Math.round(share * 100) + '% of albums are favourites'; }
-    node.innerHTML = '<i><b></b></i><p class="dn-kicker"></p>';
-    node.querySelector('b').style.width = Math.round(share * 100) + '%';
-    node.querySelector('i').hidden = !block.field || block.field === 'gap';
-    node.querySelector('p').textContent = line;
+    const track = make('i');
+    const bar = make('b');
+    bar.style.width = Math.round(share * 100) + '%';
+    track.append(bar);
+    track.hidden = !block.field || block.field === 'gap';
+    node.replaceChildren(track, make('p', 'dn-kicker', line));
   },
   shelf(node, block) {
     const list = document.createElement('ol');
     items(block.source).forEach((item, i) => {
       const row = document.createElement('li');
-      row.innerHTML = '<b></b><span></span>';
-      row.querySelector('b').textContent = String(i + 1);
-      row.querySelector('span').textContent = item.title + (item.artist && item.artist !== item.title ? ' · ' + item.artist : '');
+      row.append(
+        make('b', '', String(i + 1)),
+        make('span', '', item.title + (item.artist && item.artist !== item.title ? ' · ' + item.artist : ''))
+      );
       list.append(row);
     });
     node.replaceChildren(list);
@@ -380,23 +387,33 @@ const draw = {
   now(node, block) {
     const first = items(block.source)[0];
     if (!first) {
-      node.innerHTML = block.hideEmpty ? '' : '<p class="dn-kicker">Now playing</p><p>Nothing playing</p>';
+      if (block.hideEmpty) node.replaceChildren();
+      else node.replaceChildren(make('p', 'dn-kicker', 'Now playing'), make('p', '', 'Nothing playing'));
       return;
     }
-    node.innerHTML = '<p class="dn-kicker"></p><p></p>';
-    node.querySelector('.dn-kicker').textContent = first.place || 'Now playing';
-    node.querySelector('p:last-child').textContent = first.title + ' · ' + first.artist;
+    node.replaceChildren(
+      make('p', 'dn-kicker', first.place || 'Now playing'),
+      make('p', '', first.title + ' · ' + first.artist)
+    );
   },
   gig(node, block) {
     const first = items(block.source)[0];
     if (!first) {
-      node.innerHTML = block.hideEmpty ? '' : '<b>--</b><div><p>No upcoming gigs</p><p class="dn-kicker">Next show from artists you follow</p></div>';
+      if (block.hideEmpty) {
+        node.replaceChildren();
+        return;
+      }
+      const box = make('div');
+      box.append(make('p', '', 'No upcoming gigs'), make('p', 'dn-kicker', 'Next show from artists you follow'));
+      node.replaceChildren(make('b', '', '--'), box);
       return;
     }
-    node.innerHTML = '<b></b><div><p></p><p class="dn-kicker"></p></div>';
-    node.querySelector('b').textContent = first.date.slice(8);
-    node.querySelector('p').textContent = first.title;
-    node.querySelector('.dn-kicker').textContent = [first.venue, first.city].filter(Boolean).join(' · ');
+    const box = make('div');
+    box.append(
+      make('p', '', first.title),
+      make('p', 'dn-kicker', [first.venue, first.city].filter(Boolean).join(' · '))
+    );
+    node.replaceChildren(make('b', '', first.date.slice(8)), box);
   },
   buttons(node, block) {
     const first = items(block.source)[0];
