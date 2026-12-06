@@ -1,7 +1,8 @@
 <!--
 	One Studio card spot on Home: the card's saved document, fetched by its
-	content hash, drawn natively at the spot's width and rows. It runs no
-	code, so it needs neither the content-security policy nor safe start.
+	content hash, drawn natively at the spot's width and rows. Pure Studio
+	blocks run no code; any embedded Custom code block runs inside a sealed
+	frame gated by the page's content-security policy and safe start.
 -->
 <script lang="ts">
 	import { MediaQuery } from 'svelte/reactivity';
@@ -16,15 +17,29 @@
 
 	interface Props {
 		cardId: string;
+		spotId?: string;
 		contentHash: string | null;
 		title: string;
 		stock: CardStock;
 		width: BoardWidth;
 		rows: number;
 		look: BoardLook;
+		cspEnforced?: boolean;
+		arranging?: boolean;
 	}
 
-	let { cardId, contentHash, title, stock, width, rows, look }: Props = $props();
+	let {
+		cardId,
+		spotId,
+		contentHash,
+		title,
+		stock,
+		width,
+		rows,
+		look,
+		cspEnforced = false,
+		arranging = false
+	}: Props = $props();
 
 	const phone = new MediaQuery('max-width: 767px');
 	const height = $derived(plateHeightCss(clampPlateRows(rows)));
@@ -58,10 +73,15 @@
 				title={card.title}
 				stock={card.stock ?? stock}
 				{width}
+				rows={clampPlateRows(rows)}
 				{look}
 				phone={phone.current}
 				{height}
 				{data}
+				{cardId}
+				{spotId}
+				{cspEnforced}
+				{arranging}
 			/>
 		{:else}
 			<div class="dn-vcw-note" style:height role="status">

@@ -8,6 +8,7 @@
 	import type { VisualBlock } from '../document';
 	import ButtonsBlock from './ButtonsBlock.svelte';
 	import CoverBlock from './CoverBlock.svelte';
+	import CustomBlock, { type CustomBlockHost } from './CustomBlock.svelte';
 	import FigureBlock from './FigureBlock.svelte';
 	import GigBlock from './GigBlock.svelte';
 	import HeadlineBlock from './HeadlineBlock.svelte';
@@ -19,10 +20,21 @@
 	import ShelfBlock from './ShelfBlock.svelte';
 	import TagsBlock from './TagsBlock.svelte';
 
-	let { block, data, maxItems }: { block: VisualBlock; data: BlockData; maxItems?: number } =
-		$props();
+	let {
+		block,
+		data,
+		maxItems,
+		customHost
+	}: {
+		block: VisualBlock;
+		data: BlockData;
+		maxItems?: number;
+		customHost?: CustomBlockHost;
+	} = $props();
 
-	const waiting = $derived(data.status === 'loading' && !block.text?.trim());
+	const waiting = $derived(
+		block.kind !== 'custom' && data.status === 'loading' && !block.text?.trim()
+	);
 </script>
 
 {#if waiting}
@@ -49,6 +61,8 @@
 	<GigBlock {block} {data} />
 {:else if block.kind === 'buttons'}
 	<ButtonsBlock {block} {data} />
+{:else if block.kind === 'custom' && customHost}
+	<CustomBlock {block} look={data.look} host={customHost} />
 {:else}
 	<RuleBlock {block} {data} />
 {/if}

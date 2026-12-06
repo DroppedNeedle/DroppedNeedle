@@ -22,6 +22,8 @@ export interface VisualEditor {
 	/** Where a pointer drag would drop. */
 	readonly dropTarget: StudioDropTarget | null;
 	select(id: string): void;
+	/** Optional double-click open hook (used to open the mini Code Studio for custom blocks). */
+	onopen?: (id: string) => void;
 	keydown(event: KeyboardEvent, id: string): void;
 	pointerdown(event: PointerEvent, id: string): void;
 	/** A block's name on its button: "Headline: Kind of Blue". */

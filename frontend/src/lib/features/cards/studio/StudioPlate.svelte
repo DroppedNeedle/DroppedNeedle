@@ -45,8 +45,20 @@
 		hiddenIds?: ReadonlySet<string>;
 		/** A block was picked or added on the plate. */
 		onpick?: () => void;
+		/** Double-clicking a custom block opens its mini Code Studio. */
+		oneditcode?: (id: string) => void;
 		/** Enable desktop canvas drag-and-drop and foot guidance; off on phone slips. */
 		tools?: boolean;
+		/** Saved card id or draft id for Custom code blocks. */
+		cardId?: string;
+		/** Console bucket prefix for Custom code blocks. */
+		consoleCardId?: string;
+		/** True when page CSP is enforced so Custom code blocks may run. */
+		cspEnforced?: boolean;
+		/** True until the card has been saved. */
+		isDraft?: boolean;
+		/** Incremented to reload Custom code blocks after editing. */
+		runEpoch?: number;
 	}
 
 	let {
@@ -59,7 +71,13 @@
 		hidden = $bindable(0),
 		hiddenIds = $bindable(NONE_HIDDEN),
 		onpick,
-		tools = true
+		oneditcode,
+		tools = true,
+		cardId = 'studio-draft',
+		consoleCardId,
+		cspEnforced = false,
+		isDraft = true,
+		runEpoch = 0
 	}: Props = $props();
 
 	const DRAG_THRESHOLD_PX = 6;
@@ -367,6 +385,11 @@
 			draft.select(id);
 			onpick?.();
 		},
+		onopen(id) {
+			if (suppressClick) return;
+			draft.select(id);
+			oneditcode?.(id);
+		},
 		keydown(event, id) {
 			if (!blockKey(event, id, draft)) return;
 			if (event.key === 'Enter' && draft.lifted === null) onpick?.();
@@ -413,11 +436,19 @@
 				title={draft.title || UNTITLED}
 				stock={draft.stock}
 				width={shown.width}
+				rows={shown.rows}
 				look={box.look}
 				phone={shown.phone}
 				height="{box.h}px"
 				{data}
 				{editor}
+				{cardId}
+				{consoleCardId}
+				spotId="studio-{cardId}"
+				{cspEnforced}
+				themeKey={shown.theme}
+				draft={isDraft}
+				{runEpoch}
 				onstate={(state) => {
 					hidden = state.hidden;
 					hiddenIds = state.hiddenIds;

@@ -197,6 +197,8 @@ const DEFAULT_DEPS: CardBridgeDeps = {
 
 export interface CardBridgeHostOptions {
 	cardId: string;
+	/** Optional Console bucket key (defaults to `cardId`). */
+	consoleId?: string;
 	capabilities: CardCapabilities;
 	hasRecentHostGesture: () => boolean;
 	rpcTimeoutMs?: number;
@@ -225,6 +227,7 @@ export interface CardBridgeHost {
  */
 export function createCardBridgeHost(options: CardBridgeHostOptions): CardBridgeHost {
 	const deps: CardBridgeDeps = { ...DEFAULT_DEPS, ...options.deps };
+	const consoleKey = options.consoleId ?? options.cardId;
 	const caps = options.capabilities;
 	const rpcTimeoutMs = options.rpcTimeoutMs ?? CARD_RPC_TIMEOUT_MS;
 	const declaredReads = new SvelteSet(caps.reads ?? []);
@@ -245,7 +248,7 @@ export function createCardBridgeHost(options: CardBridgeHostOptions): CardBridge
 
 	function logWarn(message: string, code?: CardErrorCode): void {
 		if (!takeToken(logBucket, deps.now())) return;
-		cardConsole.warn(options.cardId, clampText(message, MAX_HOST_LOG_CHARS), code);
+		cardConsole.warn(consoleKey, clampText(message, MAX_HOST_LOG_CHARS), code);
 	}
 
 	function assertGesture(params: Record<string, unknown>): void {
@@ -511,7 +514,7 @@ export function createCardBridgeHost(options: CardBridgeHostOptions): CardBridge
 					const safeArgs = rawArgs
 						.slice(0, MAX_HOST_LOG_ARGS)
 						.map((arg) => clampText(arg, MAX_HOST_LOG_CHARS));
-					cardConsole.log(options.cardId, safeArgs);
+					cardConsole.log(consoleKey, safeArgs);
 					return;
 				}
 				case 'dn:error': {
@@ -519,7 +522,7 @@ export function createCardBridgeHost(options: CardBridgeHostOptions): CardBridge
 					const safeMessage = clampText(msg.message, MAX_HOST_LOG_CHARS);
 					const safeStack =
 						typeof msg.stack === 'string' ? clampText(msg.stack, MAX_HOST_STACK_CHARS) : undefined;
-					cardConsole.error(options.cardId, safeMessage, safeStack);
+					cardConsole.error(consoleKey, safeMessage, safeStack);
 					options.onError?.(safeMessage, safeStack);
 					return;
 				}

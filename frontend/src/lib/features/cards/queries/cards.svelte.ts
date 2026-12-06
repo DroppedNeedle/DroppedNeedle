@@ -31,6 +31,7 @@ export type CardSettingValue = Schemas['CardSettingValue'];
 export type VisualBandRatio = Schemas['VisualBandRatio'];
 export type VisualBreakpoint = Schemas['VisualBreakpoint'];
 export type VisualBlockKind = Schemas['VisualBlockKind'];
+export type CustomBlockCode = Schemas['CustomBlockCode'];
 export type VisualSource = Schemas['VisualSource'];
 export type VisualBlock = Schemas['VisualBlock'];
 export type VisualColumn = Schemas['VisualColumn'];

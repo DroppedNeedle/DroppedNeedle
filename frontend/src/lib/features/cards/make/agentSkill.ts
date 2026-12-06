@@ -232,6 +232,81 @@ export function buildAgentSkill(options: AgentSkillOptions = {}): string {
 	].join('\n');
 }
 
+/** The skill as markdown for authoring a single Custom Studio block. */
+export function buildBlockAgentSkill(options: AgentSkillOptions = {}): string {
+	const reads = READ_FEED_LIST.map((entry) =>
+		readLine(entry.id, entry.description, entry.adminOnly, entry.personalOnly)
+	);
+	const actions = (Object.keys(ACTION_REGISTRY) as CardAction[]).map(
+		(action) => `- ${action}: ${ACTION_CALLS[action]}. ${ACTION_REGISTRY[action].description}`
+	);
+	const tokens = SYNCED_CSS_TOKENS.filter((token) => token.startsWith('--')).join(', ');
+
+	return [
+		'# Make a DroppedNeedle Custom Studio block',
+		'',
+		'DroppedNeedle is a self-hosted music library. A Custom block sits inside a Card Studio card and runs inside a sealed frame with no network of its own.',
+		'',
+		'## Your job',
+		'Ask the person what they want this block to show and do. Then reply with ONE HTML fragment in ONE ```html code block, and nothing after it. Keep it under 16 KB.',
+		'',
+		'## The fragment',
+		'1. Optional capability hint (auto-imported on paste and stripped from the HTML): <script type="application/json" id="dn-block">{ "height": 112, "reads": ["library.albums"], "does": ["play"], "storage": false }</script>. Do not include sizes, rows, stock, name or settings: the parent Studio card owns those.',
+		'2. A <style> block.',
+		'3. Your markup.',
+		'4. One <script type="module"> block. Top-level await works; window.dn is ready.',
+		'',
+		'Access is toggled in the block Access tab (or imported from the optional dn-block script):',
+		'- height: 40 to 480 pixels (default 112)',
+		'- reads: up to 8 read ids across the whole Studio card',
+		'- does: up to 6 of play, queue, control, open, favorite, rate',
+		'- storage: true to keep notes with dn.storage',
+		'- plugins: up to 8 of { "plugin": "name", "method": "GET" | "POST" | "DELETE", "path": "a/b" }',
+		'- feeds: up to 4 named feed slugs',
+		'',
+		'## Reads: dn.read(id, params) answers a promise of JSON',
+		...reads,
+		'',
+		'## Actions: each needs its word enabled in Access and runs only inside a click in the block',
+		...actions,
+		'A ref is { kind, id }: kind is album, artist, track, playlist or smart_playlist, and id comes from a read. A track ref to play or queue also carries its album_id.',
+		`dn.open(path) takes an in-app path starting with one of: ${[...ALLOWED_OPEN_ROOTS].map((root) => `/${root}`).join(', ')}. Album and artist pages are /album/<id> and /artist/<id>.`,
+		'',
+		'## Everything else on window.dn',
+		'- dn.cover(ref, { size: 250 | 500 }): a blob: URL for a cover, or null when there is none. Use it as an <img> src.',
+		'- dn.storage.get(key), .set(key, value), .delete(key), .list(), .clear(): needs storage enabled. Per person and card, 32 keys, 16 KB a value, 64 KB in all.',
+		"- dn.feed(slug): an admin's named read-only feed, needs the slug enabled.",
+		'- dn.plugin.get(plugin, path, query), .post(plugin, path, body), .delete(plugin, path, body): needs the route enabled. Writes run only inside a click.',
+		"- dn.size: { width, rows, look, w, h, phone }. dn.theme: { name, surface, reduced_motion }. dn.spot: this block's spot id. dn.visible.",
+		"- dn.on('size' | 'theme' | 'visibility' | 'player', fn) returns a function that stops listening.",
+		'- dn.log(...args): a line in the Console the person sees while editing.',
+		"A refused call rejects with { code, message }; code is undeclared, unavailable, needs_click, rate_limited, too_big or failed. Catch it and draw a short line, don't throw.",
+		'',
+		serverSection(options),
+		'',
+		'## Size',
+		'The block is a fixed-height box inside its Studio card column: it never scrolls or grows. Read dn.size and lay out for dn.size.w and dn.size.h.',
+		"Redraw on dn.on('size'). Stop timers and animation while dn.on('visibility') says it is hidden.",
+		'',
+		'## Look (Controlled Chaos)',
+		`- Colours only from the frame's CSS variables: ${tokens}. Never a hex colour: the block must work in Dark, Light and Midnight, and on plain, bordered, paper or torn Studio cards.`,
+		'- var(--font-display) is Anton, uppercase, weight 400, for big titles only. var(--font-sans) for text. var(--font-mono) for counts, dates and labels, with font-variant-numeric: tabular-nums.',
+		'- Borders are 1px all round. Never a thick coloured stripe on one edge.',
+		'- One acid button at most (.dn-btn--play). Others are outline.',
+		`- Ready classes: ${CARD_CLASSES.join(', ')}.`,
+		'- Short copy. Hyphens, never em-dashes. No emojis.',
+		'- No movement when dn.theme.reduced_motion is true.',
+		'- Draw loading, empty and error states. An empty state is one short line, never fake rows.',
+		'',
+		'## Limits',
+		'No fetch, XMLHttpRequest, WebSocket, localStorage, sessionStorage or cookies: they are blocked. No window.parent or window.top. No alert, confirm or prompt.',
+		'No outside scripts, styles, fonts or images: covers come from dn.cover.',
+		'The block cannot request or download music, touch library files, change settings or sign anyone in.',
+		'',
+		'Now ask the person what they want this block to show.'
+	].join('\n');
+}
+
 /** "9 KB", for the status line and the What's in it fold. */
 export function skillSize(skill: string): string {
 	const kb = new TextEncoder().encode(skill).length / 1024;

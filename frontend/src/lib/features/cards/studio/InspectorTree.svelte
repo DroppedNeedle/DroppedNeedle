@@ -50,6 +50,10 @@
 		canRaiseRows?: boolean;
 		/** Currently expanded block row in the hierarchy (lifted so tab switches keep it). */
 		expandedId?: string | null;
+		/** Code cards are allowed for this viewer; shows Custom code in Add block. */
+		codeOn?: boolean;
+		/** Opens the mini Code Studio for a Custom block. */
+		oneditcode?: (id: string) => void;
 	}
 
 	let {
@@ -59,7 +63,9 @@
 		at,
 		hiddenIds = NONE_HIDDEN,
 		canRaiseRows = true,
-		expandedId = $bindable(null)
+		expandedId = $bindable(null),
+		codeOn = false,
+		oneditcode
 	}: Props = $props();
 
 	const DRAG_THRESHOLD_PX = 6;
@@ -275,6 +281,12 @@
 	}
 
 	function previewOf(block: VisualBlock): string {
+		if (block.kind === 'custom') {
+			const h = block.code?.height ?? VISUAL_LIMITS.customDefaultHeight;
+			const reads = block.code?.reads?.length ?? 0;
+			const readText = reads === 0 ? 'No reads' : `${reads} ${reads === 1 ? 'read' : 'reads'}`;
+			return `${h}px · ${readText}`;
+		}
 		if (block.text?.trim()) return block.text.trim();
 		if (block.kind === 'buttons') {
 			const first = textOption(block, 'first', 'play');
@@ -340,6 +352,7 @@
 				<BlockPicker
 					{draft}
 					at={pickerTarget}
+					{codeOn}
 					onadded={() => {
 						pickerOpen = false;
 						pickerTarget = undefined;
@@ -468,7 +481,11 @@
 														<Icon class="size-3.5" />
 													</span>
 													<span class="dn-insp__meta">
-														<span class="dn-insp__name">{BLOCK_LABELS[block.kind]}</span>
+														<span class="dn-insp__name">
+															{block.kind === 'custom'
+																? block.text?.trim() || 'Custom block'
+																: BLOCK_LABELS[block.kind]}
+														</span>
 														{#if preview}
 															<span class="dn-insp__sub">{preview}</span>
 														{/if}
@@ -497,6 +514,7 @@
 														{hiddenIds}
 														{canRaiseRows}
 														embedded
+														{oneditcode}
 														onduplicated={() => (expandedId = draft.selected)}
 													/>
 												</div>

@@ -155,6 +155,7 @@ export function emptySource(
 ): VisualSource | null {
 	let first: VisualSource | null = null;
 	for (const block of allBlocks(def)) {
+		if (block.kind === 'custom') return null;
 		const data = blocks.get(block.id);
 		if (!data?.source) continue;
 		const nothing =

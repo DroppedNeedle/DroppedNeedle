@@ -64,4 +64,57 @@ describe('Open as code', () => {
 		expect(html.match(/<\/script>/g)).toHaveLength(2);
 		expect(parseCodeCardManifest(html).ok).toBe(true);
 	});
+
+	it('merges custom block capabilities and emits valid Code card HTML', () => {
+		const start = TEMPLATES.find((template) => template.id === 'pick')!.build({ artist });
+		start.definition.bands[0]!.columns[0]!.blocks.push({
+			id: 'c1',
+			kind: 'custom',
+			text: 'Stats widget',
+			code: {
+				html: `<style>.mini { color: var(--dn-title); }</style><div class="mini" id="mini">Hi</div><script type="module">document.getElementById('mini').textContent = 'Live';</script>`,
+				height: 140,
+				reads: ['library.stats'],
+				does: ['favorite'],
+				storage: true,
+				plugins: [{ plugin: 'demo', method: 'GET', path: 'ping' }],
+				feeds: ['radio-news']
+			}
+		});
+		const html = openAsCode(start);
+		const parsed = parseCodeCardManifest(html);
+		expect(parsed.ok, parsed.ok ? '' : parsed.message).toBe(true);
+		expect(lintCardCode(html)).toEqual([]);
+		if (!parsed.ok) return;
+		expect(parsed.manifest.capabilities.reads).toEqual(['library.albums', 'library.stats']);
+		expect(parsed.manifest.capabilities.does).toEqual(['play', 'open', 'favorite']);
+		expect(parsed.manifest.capabilities.storage).toBe(true);
+		expect(parsed.manifest.capabilities.plugins).toEqual([
+			{ plugin: 'demo', method: 'GET', path: 'ping' }
+		]);
+		expect(parsed.manifest.capabilities.feeds).toEqual(['radio-news']);
+		expect(html).toContain('<div class="blk custom" data-block="c1" style="height: 140px">');
+		expect(html).toContain('.mini { color: var(--dn-title); }');
+		expect(html).toContain("document.getElementById('mini').textContent = 'Live';");
+	});
+
+	it('preserves $-patterns in custom CSS and non-JS JSON script tags in custom markup', () => {
+		const start = TEMPLATES.find((template) => template.id === 'blank')!.build({ artist });
+		start.definition.bands[0]!.columns[0]!.blocks.push({
+			id: 'c1',
+			kind: 'custom',
+			text: 'Data block',
+			code: {
+				html: `<style>.tag::after { content: "$& $\` $'"; }</style><script type="application/json" id="seed">{"count":42}</script><div id="v"></div><script type="module">const d = JSON.parse(document.getElementById('seed').textContent); document.getElementById('v').textContent = String(d.count);</script>`,
+				height: 112
+			}
+		});
+		const html = openAsCode(start);
+		const parsed = parseCodeCardManifest(html);
+		expect(parsed.ok, parsed.ok ? '' : parsed.message).toBe(true);
+		expect(lintCardCode(html)).toEqual([]);
+		expect(html).toContain('.tag::after { content: "$& $` $\'"; }');
+		expect(html).toContain('<script type="application/json" id="seed">{"count":42}</script>');
+		expect(html).not.toContain('await (async () => {\n{"count":42}');
+	});
 });

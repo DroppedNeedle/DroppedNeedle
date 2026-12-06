@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { ACTION_REGISTRY, READ_FEED_REGISTRY } from '../runtime/manifest';
-import { buildAgentSkill } from './agentSkill';
+import { buildAgentSkill, buildBlockAgentSkill } from './agentSkill';
 
 // The agent skill, the frame's `window.dn` and docs/custom-cards.md describe
 // one surface. Each read, action and dn call is named in all three, and the
@@ -11,6 +11,7 @@ const read = (path: string) => readFileSync(fileURLToPath(new URL(path, import.m
 const sdk = read('../frame/sdk.ts');
 const docs = read('../../../../../../docs/custom-cards.md');
 const skill = buildAgentSkill({ pluginRoutes: [], namedFeeds: [] });
+const blockSkill = buildBlockAgentSkill({ pluginRoutes: [], namedFeeds: [] });
 
 const READS = Object.keys(READ_FEED_REGISTRY).sort();
 const ACTIONS = Object.keys(ACTION_REGISTRY);
@@ -120,6 +121,22 @@ describe('the agent skill, the frame and the docs', () => {
 	it('list the same card classes as the docs', () => {
 		const css = docsSection('### Card CSS');
 		const documented = [...css.matchAll(/`(\.dn-[a-z0-9-]+)`/g)].map((m) => m[1]!);
-		for (const name of documented) expect(skill, name).toContain(name);
+		for (const name of documented) {
+			expect(skill, name).toContain(name);
+			expect(blockSkill, `block skill: ${name}`).toContain(name);
+		}
+	});
+
+	it('keep the Custom block agent skill aligned with window.dn and free of secrets or URLs', () => {
+		for (const id of READS) expect(blockSkill, id).toContain(`- ${id}:`);
+		for (const action of ACTIONS) expect(blockSkill, action).toContain(`- ${action}: `);
+		for (const call of SURFACE) {
+			if (call === 'settings') continue;
+			expect(names(blockSkill, call), `blockSkill: dn.${call}`).toBe(true);
+		}
+		expect(blockSkill).toContain('16 KB');
+		expect(blockSkill).toContain('dn-block');
+		expect(blockSkill).not.toMatch(/https?:\/\//i);
+		expect(blockSkill).not.toMatch(/\bdnk_|Bearer\s|Authorization:/i);
 	});
 });

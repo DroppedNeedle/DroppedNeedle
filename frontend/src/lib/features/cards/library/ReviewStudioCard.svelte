@@ -20,9 +20,13 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
-	import SpotArtistField from '../make/SpotArtistField.svelte';
+	import type { SkillNamedFeed } from '../make/agentSkill';
+	import { cardBytes } from '../make/paste';
 	import Proof from '../make/Proof.svelte';
 	import { themeOfPage, type ProofView } from '../make/proof';
+	import SpotArtistField from '../make/SpotArtistField.svelte';
+	import TrustReceipt from '../make/TrustReceipt.svelte';
+	import type { CardRouteState } from '../state/sources';
 	import VisualCard from '../visual/VisualCard.svelte';
 	import type { VisualData } from '../visual/data.svelte';
 	import { sourceLetter, visualCapabilities, type PortableVisualCard } from '../visual/document';
@@ -34,12 +38,31 @@
 		bindings: Binding[];
 		data: VisualData;
 		smartLists: readonly ChipOption[];
+		consoleCardId?: string;
+		cspEnforced?: boolean;
+		isAdmin?: boolean;
+		pluginRoutes?: readonly CardRouteState[];
+		namedFeeds?: readonly SkillNamedFeed[];
 		onbind: (sourceId: string, id: string, name: string) => void;
 	}
 
-	let { card, filename, bindings, data, smartLists, onbind }: Props = $props();
+	let {
+		card,
+		filename,
+		bindings,
+		data,
+		smartLists,
+		consoleCardId = 'review-studio',
+		cspEnforced = false,
+		isAdmin = false,
+		pluginRoutes = [],
+		namedFeeds = [],
+		onbind
+	}: Props = $props();
 
 	const caps = $derived(visualCapabilities(card.definition, card.stock));
+	const hasCode = $derived(Boolean(caps.has_custom_code));
+	const sizeLabel = $derived(`${(cardBytes(JSON.stringify(card)) / 1024).toFixed(1)} KB`);
 	let view = $state<ProofView>(
 		untrack(() => ({
 			width: card.default_width,
@@ -63,15 +86,32 @@
 					title={card.title}
 					stock={card.stock}
 					width={shown.width}
+					rows={shown.rows}
 					look={box.look}
 					phone={shown.phone}
 					height="{box.h}px"
 					{data}
+					cardId={consoleCardId}
+					{consoleCardId}
+					{cspEnforced}
+					themeKey={shown.theme}
+					draft
 				/>
 			{/snippet}
 		</Proof>
 		<div class="dn-review__binds">
-			<p class="dn-review__note">It runs no code. It reads this library's music only.</p>
+			{#if hasCode}
+				<p class="dn-review__warn" role="status">This Studio card includes custom code blocks.</p>
+				<TrustReceipt
+					title={card.title}
+					size={sizeLabel}
+					kindLabel="Studio card"
+					capabilities={caps}
+					context={{ isAdmin, house: false, pluginRoutes, namedFeeds }}
+				/>
+			{:else}
+				<p class="dn-review__note">It runs no code. It reads this library's music only.</p>
+			{/if}
 			{#each bindings as binding (binding.sourceId)}
 				{@const letter = sourceLetter(binding.sourceId)}
 				<div class="dn-review__bind">
@@ -151,6 +191,14 @@
 		margin: 0;
 		font-size: 0.875rem;
 		color: var(--dn-muted);
+	}
+	.dn-review__warn {
+		margin: 0;
+		padding: 0.5rem 0.75rem;
+		border: 1px solid var(--color-warning);
+		border-radius: var(--radius-field, 0.5rem);
+		font-size: 0.875rem;
+		font-weight: 600;
 	}
 	.dn-review__bind {
 		display: grid;

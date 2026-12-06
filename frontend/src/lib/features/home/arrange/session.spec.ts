@@ -238,4 +238,62 @@ describe('arranging Home', () => {
 			editableCustom: true
 		});
 	});
+
+	it('counts Studio cards with custom code blocks toward codeCardSpotCount and enforces code policy', () => {
+		const studioWithCode: ResolvedBoardItem = {
+			kind: 'card',
+			id: 'cs_studio_code',
+			card_id: 'vc_code',
+			card_title: 'Hybrid card',
+			card_stock: 'bordered',
+			card_kind: 'visual',
+			card_scope: 'personal',
+			card_hash: '2'.repeat(64),
+			card_capabilities: {
+				reads: ['library.stats'],
+				does: [],
+				storage: false,
+				plugins: [],
+				feeds: [],
+				sizes: ['half'],
+				rows: [1],
+				has_custom_code: true
+			},
+			settings: {},
+			width: 'half',
+			rows: 1,
+			col: 0,
+			row: 0,
+			available: true,
+			unavailable_reason: null
+		};
+		const plainStudio: ResolvedBoardItem = {
+			...studioWithCode,
+			id: 'cs_studio_plain',
+			card_id: 'vc_plain',
+			col: 2,
+			card_capabilities: { ...studioWithCode.card_capabilities, has_custom_code: false }
+		};
+		const draft = new HomeArrangeSession({
+			target: 'own',
+			document: {
+				version: 1,
+				show_year_in_review: true,
+				hidden: [],
+				items: [studioWithCode, plainStudio]
+			},
+			revision: 1,
+			hasOwn: true,
+			houseCustomized: false,
+			inherited: { version: 1, show_year_in_review: true, hidden: [], items: [] },
+			builtins: [],
+			viewer: { isAdmin: false, isCurator: false },
+			codeCards: { policy: 'admins_only', canAuthor: false, cspEnforced: true }
+		});
+
+		expect(draft.codeCardSpotCount).toBe(1);
+		expect(draft.canEditCard(studioWithCode)).toBe(false);
+		expect(draft.canEditCard(plainStudio)).toBe(true);
+		expect(draft.chrome(draft.items[0]!).tapeTag).toBe('Studio card');
+	});
 });

@@ -2,6 +2,7 @@
 // place so the editor, the proof and the review say things the same way.
 
 export const NEW_CARD_TITLE = 'New code card';
+export const CODE_CARD_KIND_LABEL = 'Code card';
 export const SAVE_CARD = 'Save card';
 export const STALE_LINE = 'This card changed elsewhere. Reload it.';
 export const RELOADED_LINE = 'Reloaded the card as it is saved now.';

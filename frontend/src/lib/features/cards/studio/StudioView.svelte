@@ -9,7 +9,7 @@
 	slips, with Add, Inspector and Card pushed in place.
 -->
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { ChevronDown, Plus, RotateCw, Settings2 } from 'lucide-svelte';
 	import { ApiError } from '$lib/api/errors';
@@ -18,6 +18,8 @@
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import Tabs from '$lib/ui/Tabs.svelte';
+	import { cardConsole } from '../console/log.svelte';
+	import type { SkillNamedFeed } from '../make/agentSkill';
 	import {
 		createCreateCardMutation,
 		createCreateHouseCardMutation,
@@ -33,15 +35,19 @@
 	import { GONE_LINE, OPEN_FAILED_LINE, RELOADED_LINE, SAVE_CARD, STALE_LINE } from '../make/copy';
 	import { PROOF_WIDTH_SHORT, themeOfPage, type ProofView } from '../make/proof';
 	import type { SheetBar } from '../state/sheetBar.svelte';
+	import type { CardRouteState } from '../state/sources';
 	import { createVisualData } from '../visual/data.svelte';
 	import {
 		allowsFull,
+		blockById,
 		definitionProblem,
 		fromWire,
+		hasCustomCode,
 		usesPersonalSources,
 		visualCapabilities
 	} from '../visual/document';
 	import { NONE_HIDDEN, breakpointOf } from '../visual/layout';
+	import BlockCodeEditor from './BlockCodeEditor.svelte';
 	import BlockPicker from './BlockPicker.svelte';
 	import CardTab from './CardTab.svelte';
 	import { createStudioChoices } from './choices.svelte';
@@ -75,8 +81,16 @@
 		spots?: number;
 		/** Why the board cannot take one more card, or nothing when it can. */
 		placeBlocked?: string;
-		/** Code cards are on for this viewer: Open as code is offered. */
+		/** Why the board cannot take one more code-running card (e.g. 4-code cap). */
+		codePlaceBlocked?: string;
+		/** Code cards are on for this viewer: Open as code and Custom blocks are offered. */
 		codeOn: boolean;
+		/** Plugin routes offered to cards, as this viewer sees them. */
+		pluginRoutes?: readonly CardRouteState[];
+		/** Named feeds this viewer may read. */
+		namedFeeds?: readonly SkillNamedFeed[];
+		/** The page's content-security policy is on; without it no custom block runs. */
+		cspEnforced?: boolean;
 		/** A card was saved: new (`made`), or an edit. */
 		onsaved: (card: CustomCardDetail, made: boolean) => void;
 		/** Open as code made `code`; `studio` is this card as saved, `made` when it was new. */
@@ -89,13 +103,25 @@
 		scope,
 		spots = 0,
 		placeBlocked = '',
+		codePlaceBlocked = '',
 		codeOn,
+		pluginRoutes = [],
+		namedFeeds = [],
+		cspEnforced = false,
 		onsaved,
 		onejected
 	}: Props = $props();
 
+	function randomPart(): string {
+		const bytes = new Uint8Array(6);
+		crypto.getRandomValues(bytes);
+		return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+	}
+
 	// the card being edited: the one opened, or the new one once its first save lands
 	let editing = $state(untrack(() => cardId));
+	const draftId = `studio-draft-${randomPart()}`;
+	const activeCardId = $derived(editing ?? draftId);
 	// the card as last saved here, and whether this view made it
 	let lastSaved = $state<CustomCardDetail | null>(null);
 	let madeHere = false;
@@ -106,6 +132,8 @@
 	let tab = $state<StudioTab>('edit');
 	let pushed = $state<'add' | StudioTab | null>(null);
 	let expandedId = $state<string | null>(null);
+	let editingCodeBlockId = $state<string | null>(null);
+	let runEpoch = $state(0);
 	let stripOpen = $state(false);
 	let hidden = $state(0);
 	let hiddenIds = $state<ReadonlySet<string>>(NONE_HIDDEN);
@@ -169,6 +197,24 @@
 	const caps = $derived(visualCapabilities(draft.definition, draft.stock));
 	const at = $derived(breakpointOf(view.width, view.phone));
 	const fullProof = $derived(!view.phone && view.width === 'full');
+	const editingCodeBlock = $derived.by(() => {
+		if (!editingCodeBlockId) return null;
+		const found = blockById(draft.definition, editingCodeBlockId);
+		return found?.kind === 'custom' ? found : null;
+	});
+	const effectivePlaceBlocked = $derived(
+		hasCustomCode(draft.definition) ? codePlaceBlocked || placeBlocked : placeBlocked
+	);
+
+	$effect(() => {
+		if (editingCodeBlockId && (!editingCodeBlock || stage !== 'live')) {
+			editingCodeBlockId = null;
+		}
+	});
+
+	onDestroy(() => {
+		if (!editing) cardConsole.clearPrefix(draftId);
+	});
 	/** Why an edit cannot open: the card is gone, or it could not be read. */
 	const openProblem = $derived.by(() => {
 		if (!editing || stage !== 'opening') return null;
@@ -359,7 +405,7 @@
 	$effect(() => {
 		bar.label = editing
 			? SAVE_CARD
-			: placeBlocked
+			: effectivePlaceBlocked
 				? scope === 'house'
 					? 'Save to House cards'
 					: 'Save to My cards'
@@ -370,8 +416,8 @@
 			? STALE_LINE
 			: blockedLine
 				? blockedLine
-				: !editing && placeBlocked && stage === 'live'
-					? `${placeBlocked} It stays in ${scope === 'house' ? 'House cards' : 'My cards'}.`
+				: !editing && effectivePlaceBlocked && stage === 'live'
+					? `${effectivePlaceBlocked} It stays in ${scope === 'house' ? 'House cards' : 'My cards'}.`
 					: openProblem === 'missing'
 						? GONE_LINE
 						: openProblem === 'failed'
@@ -412,18 +458,24 @@
 		{strip}
 		{fill}
 		tools={wide.current}
+		cardId={activeCardId}
+		consoleCardId={activeCardId}
+		{cspEnforced}
+		isDraft={!editing}
+		{runEpoch}
 		onpick={() => {
 			if (wide.current) {
 				tab = 'edit';
 				expandedId = draft.selected;
 			}
 		}}
+		oneditcode={(id) => (editingCodeBlockId = id)}
 	/>
 {/snippet}
 
 {#snippet pane(which: 'add' | StudioTab)}
 	{#if which === 'add'}
-		<BlockPicker {draft} onadded={() => (pushed = null)} />
+		<BlockPicker {draft} {codeOn} onadded={() => (pushed = null)} />
 	{:else if which === 'edit'}
 		{#if wide.current}
 			<InspectorTree
@@ -433,10 +485,12 @@
 				{at}
 				{hiddenIds}
 				canRaiseRows={view.rows < 3}
+				{codeOn}
+				oneditcode={(id) => (editingCodeBlockId = id)}
 				bind:expandedId
 			/>
 		{:else}
-			<EditTab {draft} {choices} {house} />
+			<EditTab {draft} {choices} {house} oneditcode={(id) => (editingCodeBlockId = id)} />
 		{/if}
 	{:else}
 		<CardTab
@@ -479,6 +533,23 @@
 			{/each}
 		</div>
 	</section>
+{:else if editingCodeBlock}
+	<BlockCodeEditor
+		{draft}
+		block={editingCodeBlock}
+		bind:view
+		cardId={activeCardId}
+		consoleCardId={activeCardId}
+		isDraft={!editing}
+		{house}
+		{cspEnforced}
+		{pluginRoutes}
+		{namedFeeds}
+		onback={() => {
+			editingCodeBlockId = null;
+			runEpoch += 1;
+		}}
+	/>
 {:else if wide.current}
 	<div class="dn-studio-live">
 		<div class="dn-studio-live__proof">{@render plate(true, true)}</div>

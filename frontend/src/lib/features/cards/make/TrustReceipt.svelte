@@ -10,6 +10,7 @@
 	import Receipt from '$lib/ui/Receipt.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import type { CardCapabilities } from '../queries/cards.svelte';
+	import { CODE_CARD_KIND_LABEL } from './copy';
 	import {
 		receiptHasGaps,
 		receiptNeedsAllow,
@@ -21,13 +22,22 @@
 		title: string;
 		/** "14.2 KB". */
 		size: string;
+		/** Subtitle kind label ("Code card" by default; "Studio card" for Studio cards with code). */
+		kindLabel?: string;
 		capabilities: CardCapabilities;
 		context: ReceiptContext;
 		/** Layout only. */
 		class?: string;
 	}
 
-	let { title, size, capabilities, context, class: className = '' }: Props = $props();
+	let {
+		title,
+		size,
+		kindLabel = CODE_CARD_KIND_LABEL,
+		capabilities,
+		context,
+		class: className = ''
+	}: Props = $props();
 
 	const sections = $derived(receiptSections(capabilities, context));
 	const gaps = $derived(receiptHasGaps(sections));
@@ -35,7 +45,7 @@
 </script>
 
 <div class="dn-trust {className}">
-	<Receipt compact {title} subtitle="{size} · Code card" {sections} />
+	<Receipt compact {title} subtitle="{size} · {kindLabel}" {sections} />
 	<p class="dn-trust__foot">Actions run only when you click in the card.</p>
 	{#if gaps}
 		<p class="dn-trust__foot">Marked rows answer nothing here. The rest of the card still works.</p>
