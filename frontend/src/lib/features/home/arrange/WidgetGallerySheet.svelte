@@ -20,6 +20,7 @@
 		type CustomCardDetail,
 		type CustomCardSummary
 	} from '$lib/features/cards/queries/cards.svelte';
+	import { getAdminCardFeedsQuery } from '$lib/features/settings/queries/cardFeeds.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
@@ -133,6 +134,10 @@
 	const cloneToHouse = createCloneCardToHouseMutation();
 	let cloning = $state(false);
 	let placeError = $state('');
+	const cardRoutes = $derived(session.sources?.routes ?? []);
+	const cardFeeds = $derived(session.sources?.feeds ?? []);
+	// which feeds members may not read, for what a house card's members go without
+	const adminFeeds = getAdminCardFeedsQuery(() => open && isAdmin && house);
 	const library = getMyCardsQuery(
 		() => 'all',
 		() => open && group === 'custom'
@@ -494,6 +499,8 @@
 							spots={view.cardId ? session.cardSpots(view.cardId) : 0}
 							placeBlocked={view.cardId ? '' : codeSpotsFull || boardFull}
 							cspEnforced={codeCards.cspEnforced}
+							pluginRoutes={cardRoutes}
+							namedFeeds={cardFeeds}
 							onsaved={cardSaved}
 						/>
 					{:catch}
@@ -513,6 +520,8 @@
 							cspEnforced={codeCards.cspEnforced}
 							busy={cloning}
 							error={placeError}
+							pluginRoutes={cardRoutes}
+							adminFeeds={adminFeeds.data?.feeds ?? []}
 							spot={view.kind === 'spot' && isCardSpot(view.spot.entry)
 								? {
 										settings: view.spot.entry.settings ?? {},
@@ -548,6 +557,8 @@
 							{isAdmin}
 							{codeCards}
 							cspEnforced={codeCards.cspEnforced}
+							pluginRoutes={cardRoutes}
+							namedFeeds={cardFeeds}
 							onkept={cardKept}
 						/>
 					{:catch}

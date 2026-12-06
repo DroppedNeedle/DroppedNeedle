@@ -23,6 +23,8 @@
 	import { parseCodeCardManifest } from '../runtime/manifest';
 	import ReviewCard from './ReviewCard.svelte';
 	import { ONLY_CODE_FILES, PASTED_NAME } from './copy';
+	import type { SkillNamedFeed } from '../make/agentSkill';
+	import type { CardRouteState } from '../state/sources';
 
 	interface Props {
 		bar: SheetBar;
@@ -30,10 +32,14 @@
 		codeCards: { policy: CodeCardsPolicy; canAuthor: boolean };
 		/** The page's content-security policy is on; without it the review does not run the card. */
 		cspEnforced: boolean;
+		/** Plugin routes offered to cards, as this viewer sees them. */
+		pluginRoutes: readonly CardRouteState[];
+		/** Named feeds this viewer may read. */
+		namedFeeds: readonly SkillNamedFeed[];
 		onkept: (card: CustomCardDetail) => void;
 	}
 
-	let { bar, isAdmin, codeCards, cspEnforced, onkept }: Props = $props();
+	let { bar, isAdmin, codeCards, cspEnforced, pluginRoutes, namedFeeds, onkept }: Props = $props();
 
 	const reviewId = `review-${Date.now().toString(36)}`;
 	const importing = createImportCardMutation();
@@ -113,6 +119,8 @@
 		{isAdmin}
 		{reviewId}
 		{cspEnforced}
+		{pluginRoutes}
+		{namedFeeds}
 	/>
 {:else}
 	<div class="dn-import">

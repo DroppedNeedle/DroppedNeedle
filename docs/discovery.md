@@ -70,6 +70,13 @@ Saved cards live in **My cards**, up to 20, with **Place**, **Edit**, **Export**
 
 Admins decide who may make Code cards under **Settings > Personalization > Custom cards**: **Off** (none runs, house ones included), **Admins only** (the default: admins make them, and everyone sees the ones on the house layout) or **Everyone**. The section says how many are placed where, and what a narrower choice would stop before you save it. To recover a Home a card breaks, open it with `?nocustomcards=1`: Code cards then wait for **Start them**.
 
+A Code card has no network of its own. Outside data reaches it two ways, both set up by an admin under the same section:
+
+- **Plugin routes for cards**: each route an enabled plugin offers to cards, with a switch. A card calls an allowed route with `dn.plugin`; a route that sends something runs only on a click in the card. The switches save with the code card choice.
+- **Named read-only feeds**: a fixed address (JSON, or RSS and Atom read into JSON) that cards read by its name with `dn.feed`. Each feed has a cache time, an optional secret header (kept encrypted, never shown again), a note for card makers that goes into the agent skill, and two switches: **Allow LAN address** for a service on your own network, and **Allow non-admins** for members' cards and the house cards they see. **Test feed** reads it once and shows what came back. Each feed saves on its own.
+
+**Copy agent skill** lists the routes and feeds the person copying it may use, by name, never their addresses. A card's receipt marks a route or feed it declares but cannot use here, and while arranging its tape says so too ("1 feed off"); the rest of the card keeps working. Feeds and allowed routes are kept while code cards are off.
+
 ## Discover
 
 Under the DISCOVER title, on Discover and on each of its pages, is one strip of tabs for its pages: This week (`/discover`), Past weeks (`/discover/weeks`), Later (`/discover/later`, with how many albums are on the pile), New from your artists (`/discover/new-releases`), Your taste (`/discover/taste`) and What you told Discover (`/discover/told`). The page you are on is filled. On a phone the strip scrolls sideways.

@@ -10,6 +10,11 @@
 -->
 <script lang="ts">
 	import { ApiError } from '$lib/api/errors';
+	import { feedStates, routeStates } from '$lib/features/cards/state/sources';
+	import {
+		getPluginCardRoutesQuery,
+		getViewerCardFeedsQuery
+	} from '$lib/features/settings/queries/cardFeeds.svelte';
 	import { applyEffects, layoutChanged } from '$lib/queries/effects';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
@@ -41,6 +46,20 @@
 	let { session, board, onleave }: Props = $props();
 
 	const house = $derived(session.target === 'house');
+
+	// what cards may call here, read only while arranging: the sheet's
+	// receipts and skill and the board's tapes all go by it
+	const codeCardsOn = () => session.codeCards.policy !== 'off';
+	const cardRoutes = getPluginCardRoutesQuery(codeCardsOn);
+	const cardFeeds = getViewerCardFeedsQuery(codeCardsOn);
+	$effect(() => {
+		const routes = cardRoutes.data?.routes;
+		const feeds = cardFeeds.data?.feeds;
+		session.sources =
+			codeCardsOn() && routes && feeds
+				? { routes: routeStates(routes), feeds: feedStates(feeds) }
+				: null;
+	});
 	const saveMine = createSaveMyLayoutMutation('home');
 	const resetMine = createResetMyLayoutMutation('home');
 	const saveHouse = createSaveHouseLayoutMutation('home');

@@ -180,6 +180,9 @@ function routes(answer: Layout, extra: FakeRoutes = {}) {
 		'GET /api/v3/settings/library': LOADING,
 		'GET /api/v3/me/year-in-review': LOADING,
 		'GET /api/v3/custom-cards': NO_CARDS,
+		'GET /api/v3/plugins/card-routes': { routes: [] },
+		'GET /api/v3/custom-cards/feeds': { feeds: [] },
+		'GET /api/v3/admin/card-feeds': { feeds: [] },
 		...extra
 	});
 }
@@ -437,6 +440,37 @@ describe('cards from the library', () => {
 			card_id: 'cc_deck',
 			width: 'half'
 		});
+	});
+
+	it("marks a card's tape with the feed it reads that is off here", async () => {
+		const ampSpot: ResolvedBoardItem = {
+			...deckSpot,
+			card_capabilities: { ...deck.capabilities, feeds: ['living-room-amp'] }
+		};
+		routes(layout([builtin('your_music_card'), ampSpot], { can_author_code_cards: true }), {
+			'GET /api/v3/custom-cards/{card_id}': deckDetail
+		});
+		await renderWithQuery(Home, {}, { client: queryClient });
+		await openArranging();
+
+		await expect.element(page.getByText('1 feed off')).toBeVisible();
+	});
+
+	it('notes no source off while code cards are off, and reads none', async () => {
+		const ampSpot: ResolvedBoardItem = {
+			...deckSpot,
+			available: false,
+			unavailable_reason: 'policy_off',
+			card_capabilities: { ...deck.capabilities, feeds: ['living-room-amp'] }
+		};
+		const api = routes(layout([builtin('your_music_card'), ampSpot], { code_cards_policy: 'off' }));
+		await renderWithQuery(Home, {}, { client: queryClient });
+		await openArranging();
+
+		await expect.element(page.getByText('Code cards are turned off')).toBeVisible();
+		expect(page.getByText('1 feed off').query()).toBeNull();
+		expect(api.calls('GET /api/v3/custom-cards/feeds')).toHaveLength(0);
+		expect(api.calls('GET /api/v3/plugins/card-routes')).toHaveLength(0);
 	});
 
 	it('says a spot taken off Home stays in My cards', async () => {

@@ -271,3 +271,66 @@ it('says so when the card to edit is gone', async () => {
 	expect(bar.status).toBe('This card is gone. It may have been deleted elsewhere.');
 	expect(bar.disabled).toBe(true);
 });
+
+it("teaches this server's allowed routes and feeds, and marks on the receipt what a card cannot use", async () => {
+	fakeApi({});
+	const bar = new SheetBar();
+	await renderWithQuery(CodeCardView, {
+		bar,
+		scope: 'personal',
+		cspEnforced: true,
+		onsaved: vi.fn(),
+		pluginRoutes: [
+			{
+				plugin: 'home-assistant',
+				method: 'POST',
+				path: 'amp/power',
+				description: 'Turns the amp on.',
+				allowed: true,
+				auth: 'user'
+			},
+			{ plugin: 'home-assistant', method: 'GET', path: 'amp/state', allowed: false, auth: 'user' }
+		],
+		namedFeeds: [{ slug: 'living-room-amp', format: 'json', description: 'Amp state.' }]
+	});
+
+	await page.getByText(/What's in it/).click();
+	await expect
+		.element(page.getByText(/home-assistant {2}POST amp\/power {2}Turns the amp on\./))
+		.toBeVisible();
+	await expect.element(page.getByText(/living-room-amp {2}JSON {2}Amp state\./)).toBeVisible();
+	// a route an admin has not allowed is never taught
+	expect(page.getByText(/amp\/state/).query()).toBeNull();
+
+	const manifest = JSON.stringify({
+		api: 1,
+		name: 'Amp Deck',
+		plugins: [
+			{ plugin: 'home-assistant', method: 'POST', path: 'amp/power' },
+			{ plugin: 'home-assistant', method: 'GET', path: 'amp/state' }
+		],
+		feeds: ['living-room-amp', 'weather']
+	});
+	const clipboard = new DataTransfer();
+	clipboard.setData(
+		'text/plain',
+		`<script type="application/json" id="dn-card">${manifest}</script>\n<p>amp</p>`
+	);
+	window.dispatchEvent(new ClipboardEvent('paste', { clipboardData: clipboard }));
+
+	const receipt = page.getByRole('table', { name: /Amp Deck/ });
+	await expect.element(receipt).toBeVisible();
+	await expect
+		.element(receipt.getByRole('row', { name: /home-assistant: sends amp\/power/ }))
+		.not.toHaveTextContent(/NOT ALLOWED/);
+	await expect
+		.element(receipt.getByRole('row', { name: /home-assistant: reads amp\/state/ }))
+		.toHaveTextContent(/NOT ALLOWED/);
+	await expect
+		.element(receipt.getByRole('row', { name: /living-room-amp/ }))
+		.not.toHaveTextContent(/UNAVAILABLE/);
+	await expect
+		.element(receipt.getByRole('row', { name: /^weather/ }))
+		.toHaveTextContent(/UNAVAILABLE/);
+	await expect.element(page.getByRole('link', { name: 'Allow it in Settings' })).toBeVisible();
+});

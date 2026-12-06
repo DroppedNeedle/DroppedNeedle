@@ -3,35 +3,30 @@
 	cards (off, admins only or everyone), how many are placed now and
 	where, and, while a change is unsaved, how many cards it would stop.
 	Its own section and SaveBar, so it never saves the Home layout's draft.
-	`extras` sits under the choice while code cards are not off, for the
-	settings that only mean something while they run.
+	While code cards are not off, the plugin routes cards may call sit under
+	the choice and save with it; while off, one line says what is kept.
 -->
 <script lang="ts">
-	import type { Snippet } from 'svelte';
 	import {
 		createSaveCustomCardsSettingsMutation,
 		getCustomCardUsageQuery,
-		getCustomCardsSettingsQuery,
-		type CustomCards
+		getCustomCardsSettingsQuery
 	} from '$lib/features/cards/queries/cards.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import RadioCards from '$lib/ui/RadioCards.svelte';
 	import SaveBar from '$lib/ui/SaveBar.svelte';
 	import { createSettingsSection } from '$lib/ui/settingsSection.svelte';
-	import { CODE_CARD_POLICIES, placedCounts, policyConsequence } from './customCards';
-
-	interface Props {
-		extras?: Snippet<[CustomCards]>;
-	}
-
-	let { extras }: Props = $props();
+	import { getAdminCardFeedsQuery } from '$lib/features/settings/queries/cardFeeds.svelte';
+	import CardPluginRoutes from './CardPluginRoutes.svelte';
+	import { CODE_CARD_POLICIES, keptLine, placedCounts, policyConsequence } from './customCards';
 
 	const section = createSettingsSection(
 		getCustomCardsSettingsQuery(() => true),
 		createSaveCustomCardsSettingsMutation()
 	);
 	const usage = getCustomCardUsageQuery(() => true);
+	const feeds = getAdminCardFeedsQuery(() => true);
 
 	const counts = $derived(usage.data ? placedCounts(usage.data) : null);
 
@@ -71,8 +66,18 @@
 						{/if}
 					</p>
 				</div>
-				{#if extras && (draft.code_cards_policy ?? 'admins_only') !== 'off'}
-					{@render extras(draft)}
+				{#if (draft.code_cards_policy ?? 'admins_only') !== 'off'}
+					<CardPluginRoutes
+						allowed={draft.allowed_plugin_card_routes ?? []}
+						onchange={(allowed) => (draft.allowed_plugin_card_routes = allowed)}
+					/>
+				{:else}
+					<p class="dn-cards-kept">
+						{keptLine(
+							feeds.data ? feeds.data.feeds.length : null,
+							draft.allowed_plugin_card_routes?.length ?? 0
+						)}
+					</p>
 				{/if}
 				<SaveBar
 					{...section.bar}
@@ -84,6 +89,13 @@
 </Card>
 
 <style>
+	.dn-cards-kept {
+		padding: 0.625rem 0.75rem;
+		border: 1px dashed var(--dn-line);
+		border-radius: var(--radius-field, 0.5rem);
+		font-size: 0.8125rem;
+		color: var(--dn-muted);
+	}
 	.dn-cards-counts {
 		min-height: 1.25rem;
 		font-size: 0.8125rem;

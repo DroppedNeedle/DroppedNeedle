@@ -41,13 +41,8 @@
 	import HandStarterPanel from './HandStarterPanel.svelte';
 	import Proof from './Proof.svelte';
 	import TrustReceipt from './TrustReceipt.svelte';
-	import {
-		buildAgentBundle,
-		buildAgentSkill,
-		skillSize,
-		type SkillNamedFeed,
-		type SkillPluginRoute
-	} from './agentSkill';
+	import { buildAgentBundle, buildAgentSkill, skillSize, type SkillNamedFeed } from './agentSkill';
+	import { skillRoutes, type CardRouteState } from '../state/sources';
 	import { copyText, readClipboard } from './clipboard';
 	import {
 		CARD_MAX_BYTES,
@@ -86,7 +81,9 @@
 		spots?: number;
 		/** Why the board cannot take one more code card, or nothing when it can. */
 		placeBlocked?: string;
-		pluginRoutes?: readonly SkillPluginRoute[];
+		/** Plugin routes offered to cards, as this viewer sees them. */
+		pluginRoutes?: readonly CardRouteState[];
+		/** Named feeds this viewer may read. */
 		namedFeeds?: readonly SkillNamedFeed[];
 		/** The page's content-security policy is on; without it no card runs. */
 		cspEnforced?: boolean;
@@ -160,7 +157,9 @@
 	);
 	const cardScope = $derived<CustomCardScope>(summary?.scope ?? scope);
 
-	const skill = $derived(buildAgentSkill({ pluginRoutes, namedFeeds }));
+	const skill = $derived(
+		buildAgentSkill({ pluginRoutes: skillRoutes(pluginRoutes, authStore.isAdmin), namedFeeds })
+	);
 	const running = $derived(parseCodeCardManifest(runHtml));
 	const current = $derived(parseCodeCardManifest(code));
 	const caps = $derived(running.ok ? running.manifest.capabilities : EMPTY_CAPS);
