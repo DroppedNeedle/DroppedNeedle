@@ -629,14 +629,67 @@ fn path_reason(error: &PublishError) -> ItemReason {
     }
 }
 
+/// Absolute paths of this album's tracks (plus any moving non-symlink sidecars)
+/// so ancestor canonicalization can detect when a bundle completely vacates a
+/// case-differing folder and preserve deliberate single-album case-only renames.
+fn collect_album_freed(ctx: &PlanContext<'_>, tracks: &[CatalogTrack]) -> HashSet<PathBuf> {
+    let mut freed = HashSet::new();
+    let mut source_folders = HashSet::new();
+    for track in tracks {
+        if let Ok(path) = ctx
+            .sandbox
+            .resolve_no_symlink(&track.root_id, &track.relative_path)
+        {
+            freed.insert(path);
+        }
+        let dir = parent_folder(&track.relative_path);
+        if !dir.is_empty() {
+            source_folders.insert((track.root_id.clone(), dir));
+        }
+    }
+    if ctx.pinned.profile.organization.move_sidecars {
+        let patterns: Vec<Vec<char>> = ctx
+            .pinned
+            .profile
+            .organization
+            .sidecar_patterns
+            .iter()
+            .map(|pattern| {
+                crate::publish::paths::fold_component(pattern)
+                    .chars()
+                    .collect()
+            })
+            .collect();
+        let deep = patterns.iter().any(|pattern| pattern.contains(&'/'));
+        for (root_id, source_dir) in source_folders {
+            let Ok(dir_path) = ctx.sandbox.resolve_no_symlink(&root_id, &source_dir) else {
+                continue;
+            };
+            let Some(found) = sidecar_candidates(&dir_path, deep, &patterns) else {
+                continue;
+            };
+            for relative in found {
+                let rel = format!("{source_dir}/{relative}");
+                if let Ok(path) = ctx.sandbox.resolve_no_symlink(&root_id, &rel) {
+                    freed.insert(path);
+                }
+            }
+        }
+    }
+    freed
+}
+
 /// Where a file goes, from the naming script and the rename and move
 /// switches. `None` keeps its path.
+#[allow(clippy::too_many_arguments)]
 fn destination(
     ctx: &PlanContext<'_>,
     release: &Release,
     track: &CatalogTrack,
     release_track: &ReleaseTrack,
     fields: &BTreeMap<String, Vec<String>>,
+    album_freed: &HashSet<PathBuf>,
+    dir_cache: &mut crate::publish::paths::AncestorDirCache,
 ) -> Result<Option<(String, String)>, ItemReason> {
     let disc = release_track.disc;
     let organization = &ctx.pinned.profile.organization;
@@ -745,6 +798,16 @@ fn destination(
         _ => Path::new(name).to_path_buf(),
     };
     let dest_rel = dest.to_string_lossy().into_owned();
+    let dest_rel = if organization.move_enabled || ctx.target_root.is_some() {
+        crate::publish::paths::canonicalize_existing_ancestors(
+            &root.path,
+            &dest_rel,
+            album_freed,
+            dir_cache,
+        )
+    } else {
+        dest_rel
+    };
     script::check_path_limits(
         &dest_rel,
         &organization.compatibility,
@@ -904,6 +967,8 @@ fn plan_file(
     extras: &super::enrich::AlbumExtras,
     prepared_cover: &PreparedCover,
     inspections: &mut TrackInspectionCache,
+    album_freed: &HashSet<PathBuf>,
+    dir_cache: &mut crate::publish::paths::AncestorDirCache,
     plan_sidecars: bool,
     defer_cover: bool,
 ) -> Result<(), ItemReason> {
@@ -1255,7 +1320,15 @@ fn plan_file(
     {
         return Err(reasons::disambiguation_unavailable());
     }
-    let destination = destination(ctx, release, track, release_track, &tag_plan.desired)?;
+    let destination = destination(
+        ctx,
+        release,
+        track,
+        release_track,
+        &tag_plan.desired,
+        album_freed,
+        dir_cache,
+    )?;
     let (dest_root, dest_rel) =
         destination.unwrap_or_else(|| (track.root_id.clone(), track.relative_path.clone()));
     let moves = dest_root != track.root_id || dest_rel != track.relative_path;
@@ -4274,6 +4347,8 @@ pub(super) fn plan_album_raw(
         &mut extras,
         Some(&mut inspections),
     );
+    let album_freed = collect_album_freed(ctx, tracks);
+    let mut dir_cache = crate::publish::paths::AncestorDirCache::default();
     for ((item, track), overrides) in items.iter_mut().zip(tracks).zip(&saved) {
         // An automatic run never writes a file without the AcoustID id it
         // would have had: it waits for AcoustID.
@@ -4293,6 +4368,8 @@ pub(super) fn plan_album_raw(
             &extras,
             &prepared_cover,
             &mut inspections,
+            &album_freed,
+            &mut dir_cache,
             true,
             true,
         ) {
@@ -4447,6 +4524,8 @@ pub fn plan_one(
                 &mut extras,
                 Some(&mut inspections),
             );
+            let album_freed = collect_album_freed(ctx, std::slice::from_ref(track));
+            let mut dir_cache = crate::publish::paths::AncestorDirCache::default();
             if let Err(reason) = plan_file(
                 ctx,
                 &mut item,
@@ -4459,6 +4538,8 @@ pub fn plan_one(
                 &extras,
                 &prepared_cover,
                 &mut inspections,
+                &album_freed,
+                &mut dir_cache,
                 false,
                 false,
             ) {

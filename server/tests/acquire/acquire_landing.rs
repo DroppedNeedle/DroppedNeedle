@@ -2936,6 +2936,7 @@ async fn a_landing_waits_while_what_it_reads_does_not_read() {
             every_priority(Arc::new(releases)),
         )),
         changes: 0.into(),
+        occupied: 0.into(),
         after_import: None,
         edition_busy: true,
         busy_once: Default::default(),
@@ -3023,6 +3024,7 @@ async fn a_landing_whose_import_finds_the_database_busy_waits_and_lands_next() {
             every_priority(Arc::new(releases)),
         )),
         changes: 0.into(),
+        occupied: 0.into(),
         after_import: None,
         edition_busy: false,
         busy_once: std::sync::Mutex::new(Some(runtime.db().clone())),
@@ -7882,6 +7884,7 @@ async fn land_swapped(
     let port: Arc<dyn LandingLibrary> = Arc::new(Shaky {
         inner: Arc::new(LibraryLanding::new(&library, every_priority(source))),
         changes: 0.into(),
+        occupied: 0.into(),
         after_import: (at == SwapAt::Import).then_some(swap),
         edition_busy: false,
         busy_once: Default::default(),
@@ -8045,6 +8048,7 @@ impl FingerprintSource for Hears {
 struct Shaky {
     inner: Arc<dyn LandingLibrary>,
     changes: std::sync::atomic::AtomicUsize,
+    occupied: std::sync::atomic::AtomicUsize,
     after_import: Option<Swap>,
     edition_busy: bool,
     busy_once: std::sync::Mutex<Option<droppedneedle_kernel::db::Db>>,
@@ -8171,6 +8175,19 @@ impl LandingLibrary for Shaky {
             .is_ok();
         if changed {
             return Box::pin(async {
+                Err(ImportFailure::LibraryChanged(
+                    "the library changed while this file went in".to_owned(),
+                ))
+            });
+        }
+        let occupied = self
+            .occupied
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        if occupied {
+            return Box::pin(async {
                 Err(ImportFailure::Occupied(
                     "a file appeared where this one goes".to_owned(),
                 ))
@@ -8248,6 +8265,8 @@ struct Row {
     taken: bool,
     /// Imports that find the library changed under them.
     changes: usize,
+    /// Imports that fail with a persistent destination collision.
+    occupied: usize,
     gate: Gate,
     /// The hold a person imports it from, under `PersonChoseFile`.
     held_for: Reason,
@@ -8340,6 +8359,7 @@ impl IntakeCase {
                 every_priority(Arc::new(GroupListing(releases.clone()))),
             )),
             changes: row.changes.into(),
+            occupied: row.occupied.into(),
             after_import: None,
             edition_busy: false,
             busy_once: Default::default(),
@@ -8827,6 +8847,7 @@ async fn one_plan_and_gate_give_one_outcome_through_every_door() {
         length_agrees: false,
         taken: false,
         changes: 0,
+        occupied: 0,
         gate: Auto,
         held_for: Reason::TagMismatch,
         flagged: false,
@@ -8865,6 +8886,23 @@ async fn one_plan_and_gate_give_one_outcome_through_every_door() {
                 gate,
                 changes: 2,
                 expect: Seen::Deferred(Reason::LibraryChanged),
+                ..base
+            },
+        ));
+        rows.push((
+            "occupied once",
+            Row {
+                gate,
+                occupied: 1,
+                ..base
+            },
+        ));
+        rows.push((
+            "destination occupied after retry",
+            Row {
+                gate,
+                occupied: 2,
+                expect: Seen::Held(Reason::TargetOccupied),
                 ..base
             },
         ));
@@ -9050,6 +9088,7 @@ async fn a_flagged_album_takes_an_upgrade_only_from_a_person() {
         length_agrees: false,
         taken: false,
         changes: 0,
+        occupied: 0,
         gate: Auto,
         held_for: Reason::TagMismatch,
         flagged: true,
@@ -9178,6 +9217,7 @@ async fn an_estimated_length_never_outranks_a_fingerprint() {
         length_agrees: true,
         taken: false,
         changes: 0,
+        occupied: 0,
         gate: Gate::Automatic,
         held_for: Reason::FingerprintMismatch,
         flagged: false,

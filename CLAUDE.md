@@ -679,6 +679,14 @@ Run from the repo root. `make help` lists every target.
   `import_external_cover`, `import_move_sidecars`) separate from the import
   naming script and decoupled from `LocalMetadata`, and coordinates with
   automatic Library Management so imports write once.
+- Existing-ancestor folder casing: imports and library management canonicalize
+  destination ancestor directories through the single shared helper
+  `publish::paths::canonicalize_existing_ancestors` (adopting unambiguous
+  existing case- or Unicode-folded plain directories, failing closed on
+  symlinks, non-directories, forbidden `.recycle`/`.droppedneedle-*` folders
+  and twin folders, and preserving single-album case-only directory renames in
+  management), while `InFlightRegistry::try_claim_with_ancestors` serializes
+  conflicting concurrent ancestor casings.
 - Unmatched local-tag management: manual organization and the tag editor
   operate on unmatched albums through the synthetic `local:<album_id>` manifest
   in `library/src/management/custom.rs` without minting fake MusicBrainz IDs;
