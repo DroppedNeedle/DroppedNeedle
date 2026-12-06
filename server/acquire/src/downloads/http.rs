@@ -202,6 +202,14 @@ impl From<TaskView> for DownloadTaskResponse {
             reason_text,
         } = view;
         let (task, extras) = (row.task, row.extras);
+        let will_retry = next_retry_at.is_some();
+        let can_reimport = matches!(task.status, TaskStatus::Failed | TaskStatus::Partial)
+            && facts.attempts > 0
+            && matches!(
+                facts.cleanup_state.as_deref(),
+                Some("preserved" | "pending")
+            );
+        let task_status = task.status;
         Self {
             id: task.id,
             user_id: task.user_id,
@@ -258,6 +266,9 @@ impl From<TaskView> for DownloadTaskResponse {
                 if let Some(text) = reason_text {
                     view.text = text;
                 }
+                view.action =
+                    super::reasons::task_action(reason, task_status, will_retry, can_reimport)
+                        .to_owned();
                 view
             }),
             decision: facts.decision.map(|decision| ImportDecisionView {
@@ -266,9 +277,10 @@ impl From<TaskView> for DownloadTaskResponse {
                 reason_text: decision
                     .reason_code
                     .map(|reason| reason.message().to_owned()),
-                reason_action: decision
-                    .reason_code
-                    .map(|reason| reason.action().to_owned()),
+                reason_action: decision.reason_code.map(|reason| {
+                    super::reasons::task_action(reason, task_status, will_retry, can_reimport)
+                        .to_owned()
+                }),
                 detail: decision.detail,
                 files_total: decision.files_total,
                 files_imported: decision.files_imported,

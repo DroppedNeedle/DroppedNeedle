@@ -73,9 +73,9 @@ impl Drop for InFlight {
 }
 
 /// Where a landing came from: the poll pass (which can fail over and
-/// wait) or an admin reimport (which settles on the spot).
+/// wait) or a reimport (which settles on the spot).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Origin {
+pub(super) enum Origin {
     Poll,
     Reimport { was_partial: bool },
 }
@@ -90,7 +90,7 @@ impl DownloadWorker {
     }
 
     /// Take the task's in-flight slot; `None` when a landing holds it.
-    fn claim(&self, task_id: &str) -> Option<InFlight> {
+    pub(super) fn claim(&self, task_id: &str) -> Option<InFlight> {
         let mut set = self.in_flight.lock().ok()?;
         set.insert(task_id.to_owned()).then(|| InFlight {
             set: self.in_flight.clone(),
@@ -258,7 +258,7 @@ impl DownloadWorker {
         true
     }
 
-    fn spawn_landing(
+    pub(super) fn spawn_landing(
         self: &Arc<Self>,
         slot: InFlight,
         task: TaskRow,

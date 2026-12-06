@@ -525,6 +525,13 @@ impl SlskdSource {
                     "slskd's best remaining peer has none of the missing tracks",
                 ));
             };
+            let fresh = task_row(&self.journal, task_id).await?;
+            if fresh.status.is_terminal() {
+                return Err(SourceError::rejected(
+                    Reason::Cancelled,
+                    "task cancelled before slskd enqueue",
+                ));
+            }
             match self.repo.enqueue(&payload).await {
                 Ok(handle) => break (payload, handle),
                 Err(ClientError::PeerOffline { .. })

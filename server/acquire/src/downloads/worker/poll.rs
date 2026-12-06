@@ -442,6 +442,7 @@ impl DownloadWorker {
                 return;
             }
             WatchdogOutcome::Completed => {
+                self.record_progress(pass, task, &progress).await;
                 self.start_landing(task, attempt, source, handle, now).await;
                 return;
             }
@@ -602,6 +603,7 @@ impl DownloadWorker {
                 error_code,
                 true,
             )?;
+            store.reset_task_progress(&task_id, now)?;
             store.transition_task(
                 &task_id,
                 TaskStatus::Queued,

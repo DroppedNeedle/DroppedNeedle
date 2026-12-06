@@ -493,15 +493,40 @@ impl RequestsService {
         match self.dispatch.task(task_id).await {
             Ok(Some(snapshot)) => {
                 item.task_state = RequestTaskState::of(&snapshot);
-                item.progress = Some(snapshot.progress_percent as f64);
-                item.size = snapshot.total_size_bytes.map(|total| total as f64);
-                item.size_remaining = snapshot
-                    .total_size_bytes
-                    .map(|total| (total - snapshot.downloaded_bytes).max(0) as f64);
+                match record.status {
+                    RequestStatus::Imported => {
+                        item.progress = Some(100.0);
+                        item.size = snapshot.total_size_bytes.map(|total| total as f64);
+                        item.size_remaining = snapshot.total_size_bytes.map(|_| 0.0);
+                        item.error_message = None;
+                    }
+                    RequestStatus::Pending
+                    | RequestStatus::Queued
+                    | RequestStatus::Downloading
+                    | RequestStatus::AwaitingApproval
+                    | RequestStatus::Cancelling => {
+                        item.progress = Some(snapshot.progress_percent as f64);
+                        item.size = snapshot.total_size_bytes.map(|total| total as f64);
+                        item.size_remaining = snapshot
+                            .total_size_bytes
+                            .map(|total| (total - snapshot.downloaded_bytes).max(0) as f64);
+                        item.error_message = None;
+                    }
+                    RequestStatus::Failed
+                    | RequestStatus::Incomplete
+                    | RequestStatus::Rejected
+                    | RequestStatus::Cancelled => {
+                        item.progress = Some(snapshot.progress_percent as f64);
+                        item.size = snapshot.total_size_bytes.map(|total| total as f64);
+                        item.size_remaining = snapshot
+                            .total_size_bytes
+                            .map(|total| (total - snapshot.downloaded_bytes).max(0) as f64);
+                        item.error_message = snapshot.error_message;
+                    }
+                }
                 if snapshot.status == TaskStatus::Queued && !self.readiness.sources.can_acquire() {
                     item.waiting_reason = Some(WaitingReason::NoDownloadSource);
                 }
-                item.error_message = snapshot.error_message;
                 item.quality = snapshot.quality;
                 item.protocol = Some(snapshot.protocol);
             }

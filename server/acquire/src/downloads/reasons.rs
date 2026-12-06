@@ -59,6 +59,57 @@ pub fn task_reason(
     Some(outcome.unwrap_or(Reason::DownloadFailed))
 }
 
+/// What the person can do about a task's reason, taking into account whether
+/// the task has settled and whether automatic retries or a reimport from kept
+/// files are still available.
+pub fn task_action(
+    reason: Reason,
+    status: TaskStatus,
+    will_auto_retry: bool,
+    can_reimport: bool,
+) -> &'static str {
+    if !status.is_terminal() || will_auto_retry {
+        return reason.action();
+    }
+    match reason {
+        Reason::LibraryChanged => {
+            if can_reimport {
+                "Retry import, or start a new download."
+            } else {
+                "Retry this download now."
+            }
+        }
+        Reason::Stalled
+        | Reason::QueueTimeout
+        | Reason::Deadline
+        | Reason::SourceFailed
+        | Reason::DownloadFailed
+        | Reason::ClientDropped => {
+            if can_reimport {
+                "Retry import, or retry this download to try another source."
+            } else {
+                "Retry this download, or pick a source by hand."
+            }
+        }
+        Reason::NoSource => "Search by hand, pick another edition, or retry later.",
+        Reason::TrackNotFound => "Retry later, request the whole album, or pick another edition.",
+        Reason::AlbumLookupUnavailable => "Check the MusicBrainz settings, then retry.",
+        Reason::NoAudio | Reason::Sample | Reason::WrongAlbum | Reason::AccountRefused => {
+            "Pick a source by hand, or retry to search again."
+        }
+        Reason::WrongEdition => "Pick a source by hand, or request that release instead.",
+        Reason::NotPinnedEdition => "Pick a source by hand, or change the album's edition first.",
+        Reason::QualityRejected => "Pick a source by hand, or widen the quality range in settings.",
+        Reason::NotAnUpgrade => {
+            "Your current files stay. Pick a source by hand to try another copy."
+        }
+        Reason::FormatNotListed => {
+            "Import them from the held list if you want them, or pick another source."
+        }
+        _ => reason.action(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
