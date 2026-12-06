@@ -20,6 +20,7 @@
 - [Discovery](discovery.md): Home, Discover, radio, Weekly Mix, covers, Last.fm, ListenBrainz, Spotify import, music apps in depth.
 - [Install as an app](install-as-an-app.md): the web UI on a phone, tablet or computer, with its own icon and window.
 - [Connect your music app](connect-your-app.md): what to enter in Symfonium, Finamp, Feishin and other Subsonic or Jellyfin apps.
+- [Custom cards](custom-cards.md): Studio cards built from blocks, Code cards and their `window.dn` reference, and the admin settings for both.
 - [Custom CSS](custom-css.md): restyling the app, and the style hooks that stay stable across releases.
 - [Troubleshooting](troubleshooting.md): common problems and their fixes.
 - [Health](health.md): what Settings > Health lists and how to fix each problem.

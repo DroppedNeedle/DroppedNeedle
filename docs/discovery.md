@@ -59,6 +59,8 @@ Admins choose how Home is laid out for everyone under **Settings > Personalizati
 
 #### Studio cards
 
+[Custom cards](custom-cards.md) is the full reference for both kinds of card.
+
 A Studio card is a card you build from blocks, with no code. Anyone can make one, whatever the Code card setting says. Make one under **Add widgets > Custom > Card Studio**: it starts from a template drawn with your own music (Pick of the day, Crate dig, Gap hunter, Lossless ticket, On repeat, Blank, and House notice on the house layout). Pick one and change it.
 
 The card sits on a proof of its real size on Home, beside three tabs:
