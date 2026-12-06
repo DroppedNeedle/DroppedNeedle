@@ -156,6 +156,7 @@ async fn slskd_conforms() {
             poll_interval: Duration::from_millis(10),
             ..DownloadPolicy::default()
         },
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
     );
     let journal = journal_with_task("t-slskd", "Portishead", "Dummy").await;
     let source = Arc::new(SlskdSource::new(
@@ -2424,6 +2425,7 @@ fn slskd_source_for(
             poll_interval: Duration::from_millis(10),
             ..DownloadPolicy::default()
         },
+        journal.db().clock().clone(),
     );
     SlskdSource::new(Arc::new(repo), journal, targets)
 }

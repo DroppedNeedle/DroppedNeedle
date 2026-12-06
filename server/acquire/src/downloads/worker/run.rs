@@ -73,10 +73,14 @@ impl DownloadWorker {
         };
         let library = self.check_library().await;
         self.note_library_wait(library.as_ref());
+        // Read policy revision before resolving sources so a concurrent save
+        // cannot stamp a newer revision onto candidates gathered under older sources.
+        let policy_revision = self.policy_revision();
         let mut pass_ctx = Pass {
             library,
             watchdog: Watchdog::new(config.watchdog.clone()),
             sources: self.settings.sources(),
+            policy_revision,
             config,
             now: self.now_unix_f64(),
         };

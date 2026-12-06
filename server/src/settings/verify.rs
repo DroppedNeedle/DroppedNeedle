@@ -22,6 +22,7 @@ use droppedneedle_acquire::usenet::queue::UsenetQueue;
 use futures_util::future::BoxFuture;
 
 use droppedneedle_auth::federated::settings::InstallIds;
+use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::runtime_config::settings_error::SettingsError;
 use droppedneedle_media::remotes::connections::{ConnectionResolver, ResolvedConnection};
 use droppedneedle_media::remotes::models::SourceName;
@@ -270,6 +271,8 @@ pub struct LiveProbes {
     pub oidc: OidcClient,
     /// The install ids presented to Plex.
     install: InstallIds,
+    /// Shared kernel clock for probe clients that require one.
+    clock: Arc<dyn Clock>,
 }
 
 impl LiveProbes {
@@ -283,6 +286,7 @@ impl LiveProbes {
         public_no_redirect: reqwest::Client,
         providers: &Providers,
         install: InstallIds,
+        clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             same_host,
@@ -296,6 +300,7 @@ impl LiveProbes {
             skiddle: providers.skiddle.clone(),
             oidc: providers.oidc.clone(),
             install,
+            clock,
         }
     }
 
@@ -683,6 +688,7 @@ impl VerifyProbes for LiveProbes {
                 key,
                 std::path::PathBuf::new(),
                 SlskdPolicy::default(),
+                self.clock.clone(),
             );
             let status = repo.health_check().await;
             VersionVerdict {

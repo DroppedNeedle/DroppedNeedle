@@ -23,6 +23,7 @@ use crate::usenet::prowlarr::{ProwlarrClient, ProwlarrIndexer};
 use crate::usenet::queue::{UsenetClients, UsenetQueue};
 use crate::usenet::sabnzbd::{SabnzbdClient, SabnzbdQueue};
 use crate::wiring::{ClientLives, DeemixWiring, usenet_indexers};
+use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::runtime_config::secret_sections::{
     DownloadClients, NewznabIndexer as ConfigIndexer, ProwlarrConnection, SlskdConnection,
 };
@@ -41,6 +42,8 @@ pub(crate) struct ClientSettings {
     pub(crate) prowlarr: ProwlarrConnection,
     /// `None` when the download policy does not read.
     pub(crate) policy: Option<DownloadPolicy>,
+    /// Stored revision of `DownloadPolicy`, when readable.
+    pub(crate) policy_revision: Option<i64>,
     pub(crate) backend: UsenetBackendSetting,
     /// Library root folders (the mount probe compares filesystems).
     pub(crate) library_roots: Vec<PathBuf>,
@@ -150,8 +153,10 @@ impl LiveClients {
         if keys.is_empty() {
             return built;
         }
+        let mut usenet = UsenetPolicy::from_saved(policy);
+        usenet.policy_revision = Some(self.settings.policy_revision());
         let release_policy = crate::plugin_source::ReleasePolicy {
-            usenet: UsenetPolicy::from_saved(policy),
+            usenet,
             ignored_terms: policy.ignored_terms.clone(),
             required_terms: policy.required_terms.clone(),
             auto_accept: policy.preflight_score_auto_accept,
@@ -200,19 +205,23 @@ impl LiveClients {
         // The probes still see the saved clients while the download policy
         // does not read; nothing searches or downloads.
         let readable = settings.policy.is_some();
-        let usenet_policy = UsenetPolicy::from_saved(&settings.policy.clone().unwrap_or_default());
+        let mut usenet_policy =
+            UsenetPolicy::from_saved(&settings.policy.clone().unwrap_or_default());
+        usenet_policy.policy_revision = settings.policy_revision;
         // Without a readable policy nothing searches; the repository then
         // only answers the probes.
-        let slskd_policy = settings
+        let mut slskd_policy = settings
             .policy
             .as_ref()
             .map(SlskdPolicy::from_saved)
             .unwrap_or_default();
+        slskd_policy.policy_revision = settings.policy_revision;
         let slskd_repo = slskd_repository(
             &self.same_host,
             &settings.slskd,
             &self.slskd_downloads,
             slskd_policy,
+            self.journal.db().clock().clone(),
         );
         let sab_queue = sabnzbd_queue(
             &self.same_host,
@@ -330,6 +339,7 @@ fn slskd_repository(
     section: &SlskdConnection,
     downloads: &Path,
     policy: SlskdPolicy,
+    clock: Arc<dyn Clock>,
 ) -> Option<Arc<SlskdRepository<ReqwestSlskdHttp>>> {
     if section.url.is_empty() || section.api_key.expose().is_empty() {
         return None;
@@ -346,6 +356,7 @@ fn slskd_repository(
         section.api_key.expose(),
         mount,
         policy,
+        clock,
     );
     if !section.slskd_incomplete_mount.trim().is_empty() {
         repo = repo.with_incomplete_mount(PathBuf::from(section.slskd_incomplete_mount.trim()));

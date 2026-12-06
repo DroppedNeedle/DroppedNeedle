@@ -143,6 +143,7 @@ impl SettingsSetup {
             platform.http.public_no_redirect().clone(),
             providers,
             droppedneedle_auth::federated::settings::InstallIds::new(platform.settings.clone()),
+            platform.clock.clone(),
         ))
     }
 

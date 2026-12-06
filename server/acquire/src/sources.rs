@@ -42,7 +42,7 @@ use super::downloads::store::TaskRow;
 use super::landing::ports::LandingLibrary;
 use super::reason::Reason;
 use super::search_jobs::candidates::{Candidate, CandidateRefusal, MAX_PER_SOURCE, Pin};
-use super::search_jobs::pinned;
+use super::search_jobs::{JobCandidatePlan, job_candidates};
 use super::slskd::folders::{RankRequest, rank_listing};
 use super::slskd::{EnqueueFile, ReqwestSlskdHttp, SlskdRepository};
 use super::target::reasons::TrackReason;
@@ -60,6 +60,46 @@ use droppedneedle_providers::RequestPriority;
 /// How many offline peers one enqueue passes over before it waits like an
 /// outage: each costs slskd a lookup on the Soulseek server.
 const OFFLINE_PEERS_PER_PASS: usize = 5;
+
+/// Live policy defense-in-depth check on a cached Soulseek candidate before
+/// failover or tail enqueueing.
+fn cached_soulseek_allowed(candidate: &Candidate, policy: &super::slskd::DownloadPolicy) -> bool {
+    use crate::landing::quality::RecipeFit;
+    use crate::slskd::policy::search_tier;
+    use droppedneedle_library::tags::{AudioFormat, format_for_extension};
+
+    let check_file = |extension: &str, bitrate: Option<i32>| -> bool {
+        let Some(format) =
+            format_for_extension(&extension.to_ascii_lowercase()).map(AudioFormat::as_str)
+        else {
+            return true;
+        };
+        if let Some(tier) = search_tier(format, bitrate, None)
+            && !policy.in_band(tier)
+        {
+            return false;
+        }
+        policy.recipe_fit(format, bitrate, None, None) != RecipeFit::Outside
+    };
+
+    if !candidate.view.files.is_empty() {
+        return candidate.view.files.iter().all(|file| {
+            let ext = if file.extension.is_empty() {
+                super::slskd::extension_from_filename(&file.filename)
+            } else {
+                file.extension.clone()
+            };
+            check_file(&ext, file.bitrate)
+        });
+    }
+    if let Pin::Soulseek { files, .. } = &candidate.pin {
+        return files.iter().all(|file| {
+            let ext = super::slskd::extension_from_filename(&file.filename);
+            check_file(&ext, None)
+        });
+    }
+    false
+}
 
 /// A refused request or an answer of the wrong shape is the client
 /// rejecting this request; a refused key, a missing item, a rate limit, an
@@ -420,35 +460,103 @@ impl SlskdSource {
                 .map(|&(disc, track)| TrackPosition { disc, track })
                 .collect();
         }
+        let can_reuse_failover = !refill
+            && !by_name
+            && target.wanted.is_empty()
+            && target.track.is_none()
+            && !(self.repo.policy().policy_revision.is_none()
+                && self.repo.policy().has_narrow_flac_recipe());
+        let filter_cached = |candidates: Vec<Candidate>| -> Vec<Vec<EnqueueFile>> {
+            let mut out = Vec::new();
+            for candidate in candidates {
+                let Pin::Soulseek {
+                    username, files, ..
+                } = &candidate.pin
+                else {
+                    continue;
+                };
+                if tried.contains(username) {
+                    continue;
+                }
+                if !cached_soulseek_allowed(&candidate, self.repo.policy()) {
+                    continue;
+                }
+                let kept: Vec<EnqueueFile> = files
+                    .iter()
+                    .filter(|file| !blocked.blocks_file(username, &file.filename))
+                    .map(|file| EnqueueFile {
+                        username: username.clone(),
+                        filename: file.filename.clone(),
+                        size: file.size,
+                    })
+                    .collect();
+                if kept.is_empty()
+                    || turned_down(&file_keys(
+                        kept.iter().map(|file| (&file.filename, file.size)),
+                    ))
+                {
+                    continue;
+                }
+                out.push(kept);
+            }
+            out
+        };
         // The folder picked from a manual search goes first, minus any file
         // blocklisted since. A pin the search review took by itself is
         // checked against the wrong-album copies too; a person's pick is
-        // not.
-        let picked = match pinned(&self.journal, &task, &SourceTag::Soulseek, candidate_index).await
-        {
-            Some(Pin::Soulseek {
-                username, files, ..
-            }) => files
-                .into_iter()
-                .filter(|file| !pin_blocked.blocks_file(&username, &file.filename))
-                .map(|file| EnqueueFile {
-                    username: username.clone(),
-                    filename: file.filename,
-                    size: file.size,
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        let picked = if !task.picked_by_person
-            && turned_down(&file_keys(
-                picked.iter().map(|file| (&file.filename, file.size)),
-            )) {
-            Vec::new() // the search below takes over, passing over the twin too
-        } else {
-            picked
-        };
-        let pinned_pick = !picked.is_empty();
-        let choices = if pinned_pick {
+        // not. Fresh cached failover candidates (and a review pick's tail)
+        // are walked before falling back to a live search.
+        let plan = job_candidates(
+            &self.journal,
+            &task,
+            &SourceTag::Soulseek,
+            candidate_index,
+            self.repo.policy().policy_revision,
+        )
+        .await;
+        let mut cached_queue: Vec<(Vec<EnqueueFile>, bool)> = Vec::new();
+        match plan {
+            JobCandidatePlan::Pinned { pin, tail } => {
+                let picked: Vec<EnqueueFile> = match pin {
+                    Pin::Soulseek {
+                        username, files, ..
+                    } => files
+                        .into_iter()
+                        .filter(|file| !pin_blocked.blocks_file(&username, &file.filename))
+                        .map(|file| EnqueueFile {
+                            username: username.clone(),
+                            filename: file.filename,
+                            size: file.size,
+                        })
+                        .collect(),
+                    Pin::Release { .. } => Vec::new(),
+                };
+                let picked = if !task.picked_by_person
+                    && turned_down(&file_keys(
+                        picked.iter().map(|file| (&file.filename, file.size)),
+                    )) {
+                    Vec::new()
+                } else {
+                    picked
+                };
+                if !picked.is_empty() {
+                    cached_queue.push((picked, true));
+                }
+                if !task.picked_by_person && can_reuse_failover {
+                    for files in filter_cached(tail) {
+                        cached_queue.push((files, false));
+                    }
+                }
+            }
+            JobCandidatePlan::CachedFailover(candidates) if can_reuse_failover => {
+                for files in filter_cached(candidates) {
+                    cached_queue.push((files, false));
+                }
+            }
+            JobCandidatePlan::CachedFailover(_) | JobCandidatePlan::LiveSearch => {}
+        }
+        let use_cached = !cached_queue.is_empty();
+        let choices = if use_cached {
             Vec::new()
         } else {
             let keep = |hit: &super::slskd::SearchResult| {
@@ -474,21 +582,32 @@ impl SlskdSource {
             ))
         })
         .collect::<Vec<_>>();
-        if !pinned_pick && choices.is_empty() {
+        if !use_cached && choices.is_empty() {
             return Err(SourceError::rejected(
                 Reason::NoSource,
                 "slskd has only copies already turned down as the wrong album",
             ));
         }
+        let mut cached_queue = cached_queue.into_iter();
         let mut choices = choices.into_iter();
         // A person's pick is asked as it is. Otherwise a peer slskd finds
-        // offline passes to the next folder of the same search.
-        let mut picked = pinned_pick.then_some(picked);
+        // offline passes to the next folder of the same search or cached list.
         let mut offline: Vec<String> = Vec::new();
         let mut lone_reason = None;
-        let (payload, handle) = loop {
-            let payload: Vec<EnqueueFile> = if let Some(picked) = picked.take() {
-                picked
+        let (payload, handle, pinned_pick) = loop {
+            let (payload, attempt_pinned): (Vec<EnqueueFile>, bool) = if use_cached {
+                let Some((files, is_pinned)) = cached_queue.find(|(files, is_pinned)| {
+                    (task.picked_by_person && *is_pinned)
+                        || files
+                            .first()
+                            .is_some_and(|file| !offline.contains(&file.username))
+                }) else {
+                    return Err(SourceError::Unavailable(format!(
+                        "no online slskd peer with this release is left ({} offline)",
+                        offline.len()
+                    )));
+                };
+                (files, is_pinned)
             } else {
                 let Some(choice) = choices.find(|choice| !offline.contains(&choice.pick.username))
                 else {
@@ -498,7 +617,7 @@ impl SlskdSource {
                     )));
                 };
                 lone_reason = choice.lone_reason;
-                choice
+                let files = choice
                     .pick
                     .files
                     .into_iter()
@@ -512,7 +631,8 @@ impl SlskdSource {
                         filename: hit.filename,
                         size: hit.size,
                     })
-                    .collect()
+                    .collect();
+                (files, false)
             };
             let Some(peer) = payload.first().map(|file| file.username.clone()) else {
                 // Past an offline peer that may hold the missing tracks,
@@ -533,10 +653,11 @@ impl SlskdSource {
                     "task cancelled before slskd enqueue",
                 ));
             }
+            let manual_pin = task.picked_by_person && attempt_pinned;
             match self.repo.enqueue(&payload).await {
-                Ok(handle) => break (payload, handle),
+                Ok(handle) => break (payload, handle, attempt_pinned),
                 Err(ClientError::PeerOffline { .. })
-                    if !pinned_pick && offline.len() < OFFLINE_PEERS_PER_PASS =>
+                    if !manual_pin && offline.len() < OFFLINE_PEERS_PER_PASS =>
                 {
                     tracing::info!(task_id, %peer, "slskd peer is offline; trying the next folder");
                     offline.push(peer);
@@ -1333,12 +1454,21 @@ impl UsenetSource {
         // The automatic search review's pick of a copy a landing turned
         // down for the album is dropped: the walk below finds another.
         let automatic = automatic_blocklist(&self.journal, &task, &SourceTag::Usenet).await?;
-        let pin = pinned(&self.journal, &task, &SourceTag::Usenet, candidate_index)
-            .await
-            .filter(|pin| match pin {
+        let pin = match job_candidates(
+            &self.journal,
+            &task,
+            &SourceTag::Usenet,
+            candidate_index,
+            self.policy.policy_revision,
+        )
+        .await
+        {
+            JobCandidatePlan::Pinned { pin, .. } => Some(pin).filter(|pin| match pin {
                 Pin::Release { identity } => task.picked_by_person || !automatic.blocks(identity),
                 Pin::Soulseek { .. } => true,
-            });
+            }),
+            JobCandidatePlan::CachedFailover(_) | JobCandidatePlan::LiveSearch => None,
+        };
         // Crash-retry dedup: the job name is deterministic per
         // (task, index), so a repeat enqueue after a crash between the
         // client add and the journal write re-attaches to the existing

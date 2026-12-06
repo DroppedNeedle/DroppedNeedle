@@ -255,6 +255,12 @@ impl<S: Listed> Live<S> {
     pub fn subscribe(&self) -> watch::Receiver<i64> {
         self.store.subscribe(S::KEY)
     }
+
+    /// The stored revision of this section, 0 when it has never been stored.
+    #[must_use]
+    pub fn revision(&self) -> i64 {
+        self.store.revision(S::KEY)
+    }
 }
 
 impl ConfigStore {

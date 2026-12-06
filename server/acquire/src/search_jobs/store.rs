@@ -50,6 +50,10 @@ pub struct JobPayload {
     pub edition_mode: Option<EditionMode>,
     /// Tracks on that edition, once read.
     pub tracks_total: Option<usize>,
+    /// Stored `DownloadPolicy` revision at the time the search ran, used to
+    /// invalidate cached failover candidates after a policy edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_revision: Option<i64>,
     /// Ranked candidates, Soulseek first, then Usenet, then plugins.
     pub candidates: Vec<Candidate>,
 }
@@ -107,27 +111,31 @@ pub struct JobRow {
     pub blob: String,
     /// Reason code when the job failed.
     pub error_message: Option<String>,
+    /// When the job finished searching, unix seconds.
+    pub completed_at: Option<f64>,
+    /// When the job row last changed, unix seconds.
+    pub updated_at: f64,
 }
 
-impl JobRow {
+impl From<sql::StoredJobRow> for JobRow {
     /// Decode one row of `sql::JOB_BY_ID`. An empty release group reads
     /// as none, and a year outside `i32` as unknown.
-    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
-        Ok(Self {
-            id: row.get(0)?,
-            user_id: row.get(1)?,
-            artist_name: row.get(2)?,
-            album_title: row.get(3)?,
-            year: row
-                .get::<_, Option<i64>>(4)?
-                .and_then(|year| i32::try_from(year).ok()),
-            release_group_mbid: row
-                .get::<_, Option<String>>(5)?
-                .filter(|mbid| !mbid.is_empty()),
-            status: row.get(6)?,
-            blob: row.get(7)?,
-            error_message: row.get(8)?,
-        })
+    fn from(row: sql::StoredJobRow) -> Self {
+        Self {
+            id: row.id,
+            user_id: row.user_id,
+            artist_name: row.artist_name,
+            album_title: row.album_title,
+            year: row.year.and_then(|year| i32::try_from(year).ok()),
+            release_group_mbid: row.release_group_mbid.filter(|mbid| !mbid.is_empty()),
+            status: row.status,
+            blob: row.candidates_blob,
+            error_message: row.error_message,
+            completed_at: row
+                .completed_at
+                .map(|millis| crate::db::secs_f64_from_ms(millis.0)),
+            updated_at: crate::db::secs_f64_from_ms(row.updated_at.0),
+        }
     }
 }
 
@@ -311,8 +319,13 @@ impl JobStore {
     pub async fn get(&self, job_id: &str) -> Result<Option<JobRow>, String> {
         let job_id = job_id.to_owned();
         self.read("search_jobs.get", move |conn| {
-            conn.query_row(sql::JOB_BY_ID.text(), params![job_id], JobRow::from_row)
-                .optional()
+            conn.query_row(
+                sql::JOB_BY_ID.text(),
+                params![job_id],
+                sql::StoredJobRow::read,
+            )
+            .optional()
+            .map(|row| row.map(JobRow::from))
         })
         .await
     }

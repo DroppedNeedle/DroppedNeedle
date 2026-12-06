@@ -58,6 +58,11 @@ impl WorkerSettings {
         self.readable().then(|| self.sources())
     }
 
+    /// The stored revision of the download policy section.
+    pub(crate) fn policy_revision(&self) -> i64 {
+        self.policy.revision()
+    }
+
     /// One change notice per section the sources and tuning are read
     /// from.
     pub(crate) fn notices(&self) -> Vec<watch::Receiver<i64>> {

@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use droppedneedle_kernel::runtime_config::sections::{
-    DownloadPolicy as SavedPolicy, QualityRecipeEntry,
+    DownloadPolicy as SavedPolicy, QualityRecipeEntry, RecipeFormat, RecipeQuality,
 };
 
 use crate::landing::quality::{RecipeFit, in_range, recipe_fit, tier_for};
@@ -48,6 +48,9 @@ pub struct DownloadPolicy {
     pub completion_grace: Duration,
     /// Pause between search-state polls.
     pub poll_interval: Duration,
+    /// Stored `DownloadPolicy` revision this policy was built from, when read
+    /// from the live config store.
+    pub policy_revision: Option<i64>,
 }
 
 impl Default for DownloadPolicy {
@@ -67,7 +70,17 @@ impl DownloadPolicy {
             search_timeout: Duration::from_secs(30),
             completion_grace: Duration::from_secs(30),
             poll_interval: Duration::from_millis(500),
+            policy_revision: None,
         }
+    }
+
+    /// Whether the recipe contains any FLAC entry narrower than unrestricted
+    /// `HiRes` (such as CD, 24-48, 24-96, 24-192, or exact custom depth/rate).
+    #[must_use]
+    pub fn has_narrow_flac_recipe(&self) -> bool {
+        self.quality_recipe.iter().any(|entry| {
+            entry.format == RecipeFormat::Flac && entry.quality != RecipeQuality::HiRes
+        })
     }
 
     /// Whether `tier` sits inside the band, as the landing checks it.

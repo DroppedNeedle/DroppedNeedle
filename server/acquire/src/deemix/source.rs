@@ -50,7 +50,7 @@ use crate::folder_overlap::folder_clear;
 use crate::landing::{Landed, Reported};
 use crate::reason::Reason;
 use crate::search_jobs::candidates::{Candidate, MAX_PER_SOURCE, Pin};
-use crate::search_jobs::pinned;
+use crate::search_jobs::{JobCandidatePlan, job_candidates};
 use crate::sources::{automatic_blocklist, blocklist, resolve_target, tried_releases};
 use crate::target::{SearchTarget, Targets};
 use crate::usenet::policy::UsenetPolicy;
@@ -697,7 +697,7 @@ impl DeemixSource {
         &self,
         task: &TaskRow,
         target: &SearchTarget,
-        pin: Option<Pin>,
+        plan: JobCandidatePlan,
         person: bool,
     ) -> Result<(Tracklist, bool), SourceError> {
         let automatic = automatic_blocklist(&self.parts.journal, task, &SourceTag::Deezer).await?;
@@ -713,25 +713,59 @@ impl DeemixSource {
                 !automatic.blocks(&identity) && !tried.contains(&identity) && !given_up
             })
         };
-        if let Some(Pin::Release { identity }) = &pin
-            && let Some(id) = album_of(identity)
-        {
-            match self.tracklist(id).await? {
-                // A person's pick is taken as they saw it.
-                Some(album) if person => return Ok((album, true)),
-                // The search review's pick still has to fit, and to be one
-                // an automatic pick may take.
-                Some(album) if pick::fit(target, &album).is_ok() && usable(&album) => {
-                    return Ok((album, true));
+        match plan {
+            JobCandidatePlan::Pinned {
+                pin: Pin::Release { identity },
+                tail,
+            } => {
+                if let Some(id) = album_of(&identity) {
+                    match self.tracklist(id).await? {
+                        // A person's pick is taken as they saw it.
+                        Some(album) if person => return Ok((album, true)),
+                        // The search review's pick still has to fit, and to be one
+                        // an automatic pick may take.
+                        Some(album) if pick::fit(target, &album).is_ok() && usable(&album) => {
+                            return Ok((album, true));
+                        }
+                        None if person => {
+                            return Err(SourceError::rejected(
+                                Reason::NoSource,
+                                "The Deezer album you picked is no longer there.",
+                            ));
+                        }
+                        _ => {}
+                    }
                 }
-                None if person => {
-                    return Err(SourceError::rejected(
-                        Reason::NoSource,
-                        "The Deezer album you picked is no longer there.",
-                    ));
+                if !person {
+                    for candidate in tail {
+                        if let Pin::Release { identity } = candidate.pin
+                            && let Some(id) = album_of(&identity)
+                            && let Some(album) = self.tracklist(id).await?
+                            && usable(&album)
+                            && pick::fit(target, &album).is_ok()
+                        {
+                            return Ok((album, false));
+                        }
+                    }
                 }
-                _ => {}
             }
+            JobCandidatePlan::CachedFailover(candidates) => {
+                for candidate in candidates {
+                    if let Pin::Release { identity } = candidate.pin
+                        && let Some(id) = album_of(&identity)
+                        && let Some(album) = self.tracklist(id).await?
+                        && usable(&album)
+                        && pick::fit(target, &album).is_ok()
+                    {
+                        return Ok((album, false));
+                    }
+                }
+            }
+            JobCandidatePlan::Pinned {
+                pin: Pin::Soulseek { .. },
+                ..
+            }
+            | JobCandidatePlan::LiveSearch => {}
         }
         let at_once = |album: &Tracklist| {
             usable(album) && pick::fit(target, album).is_ok_and(|score| score.every_pair_by_isrc())
@@ -890,17 +924,25 @@ impl DeemixSource {
         self.mount().await.map_err(SourceError::Unavailable)?;
         let account = self.account().await?;
         let policy = self.quality()?;
-        let pin = pinned(
+        let plan = job_candidates(
             &self.parts.journal,
             &task,
             &SourceTag::Deezer,
             candidate_index,
+            Some(self.parts.policy.revision()),
         )
         .await;
-        let person = task.picked_by_person && matches!(pin, Some(Pin::Release { .. }));
+        let person = task.picked_by_person
+            && matches!(
+                plan,
+                JobCandidatePlan::Pinned {
+                    pin: Pin::Release { .. },
+                    ..
+                }
+            );
         let add = self.add_for(&task, person).await?;
         let bitrate = Self::bitrate(account, &policy, add)?;
-        let (album, pinned_pick) = self.choose(&task, &target, pin, person).await?;
+        let (album, pinned_pick) = self.choose(&task, &target, plan, person).await?;
         let item = queue_target(&target, &album).ok_or_else(|| {
             SourceError::rejected(Reason::NoSource, "The Deezer album lacks the wanted track.")
         })?;

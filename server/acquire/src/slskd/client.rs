@@ -48,7 +48,7 @@ fn segment(value: &str) -> Result<&str, ClientError> {
 /// How much a search may gather before slskd calls it complete
 /// (`responseLimit`, `fileLimit`). slskd 0.26.2 (Soulseek.NET 10.0.2)
 /// defaults to 250 responses and 25,000 files.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SearchLimits {
     /// Peer responses.
     pub responses: u32,

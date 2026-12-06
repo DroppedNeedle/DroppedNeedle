@@ -211,10 +211,18 @@ impl DownloadWorker {
         let task = task.clone();
         let mode = pass.config.review;
         let sources = pass.sources.clone();
+        let policy_revision = pass.policy_revision;
         let order = pass.config.source_order.clone();
         tokio::spawn(async move {
             let reviewed = worker
-                .review(mode, &sources, &order, &task, replaces.as_deref())
+                .review(
+                    mode,
+                    &sources,
+                    policy_revision,
+                    &order,
+                    &task,
+                    replaces.as_deref(),
+                )
                 .await;
             match reviewed {
                 Reviewed::Recorded => {}
@@ -241,6 +249,7 @@ impl DownloadWorker {
         &self,
         mode: ReviewMode,
         sources: &SourceSet,
+        policy_revision: i64,
         order: &[crate::downloads::source_tag::SourceTag],
         task: &TaskRow,
         replaces: Option<&str>,
@@ -378,6 +387,7 @@ impl DownloadWorker {
                     release_preferred: true,
                     edition_mode: Some(EditionMode::AnyOfGroup),
                     tracks_total: Some(fit.tracks),
+                    policy_revision: Some(policy_revision),
                     candidates,
                 }
             }
@@ -386,6 +396,7 @@ impl DownloadWorker {
                 release_preferred: target.edition_mode == EditionMode::AnyOfGroup,
                 edition_mode: Some(target.edition_mode),
                 tracks_total: (!target.tracklist.is_empty()).then_some(target.tracklist.len()),
+                policy_revision: Some(policy_revision),
                 candidates,
             },
         };

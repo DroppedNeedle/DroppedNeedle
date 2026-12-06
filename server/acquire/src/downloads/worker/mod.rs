@@ -137,6 +137,7 @@ struct Pass {
     library: Option<LibraryWait>,
     config: WorkerConfig,
     sources: SourceSet,
+    policy_revision: i64,
     watchdog: Watchdog,
     now: f64,
 }
@@ -420,6 +421,11 @@ impl DownloadWorker {
             .into_iter()
             .cloned()
             .collect()
+    }
+
+    /// The stored revision of the download policy section.
+    pub fn policy_revision(&self) -> i64 {
+        self.settings.policy_revision()
     }
 
     /// Run the next pass now instead of at the next interval.

@@ -257,10 +257,12 @@ impl DownloadWorker {
         let config = self.settings.config().ok_or(NextSourceError::Conflict(
             crate::downloads::queue::SETTINGS_UNREADABLE,
         ))?;
+        let policy_revision = self.policy_revision();
         let pass = Pass {
             library: self.library_wait(),
             watchdog: Watchdog::new(config.watchdog.clone()),
             sources: self.settings.sources(),
+            policy_revision,
             config,
             now: self.now_unix_f64(),
         };
