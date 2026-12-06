@@ -210,6 +210,7 @@ describe('a Studio card on Home', () => {
 				primary: false,
 				barcode: false,
 				live: true,
+				editing: false,
 				look: 'medium'
 			}
 		});

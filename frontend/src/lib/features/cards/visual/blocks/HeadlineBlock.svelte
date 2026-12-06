@@ -5,6 +5,7 @@
 <script lang="ts">
 	import { headlineText, type BlockData } from '../blockData';
 	import type { VisualBlock } from '../document';
+	import BlockStub from './BlockStub.svelte';
 
 	let { block, data }: { block: VisualBlock; data: BlockData } = $props();
 
@@ -16,4 +17,6 @@
 	<h3 class="dn-vc-headline" data-look={data.look}>
 		{#if href}<a {href}>{text}</a>{:else}{text}{/if}
 	</h3>
+{:else if data.editing}
+	<BlockStub {block} {data} />
 {/if}

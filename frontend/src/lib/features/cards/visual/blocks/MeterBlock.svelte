@@ -7,9 +7,11 @@
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import GapShelf from '$lib/ui/GapShelf.svelte';
 	import type { BlockData } from '../blockData';
+	import type { VisualBlock } from '../document';
 	import type { VisualItem } from '../sources';
+	import BlockStub from './BlockStub.svelte';
 
-	let { data }: { data: BlockData } = $props();
+	let { block, data }: { block: VisualBlock; data: BlockData } = $props();
 
 	const meter = $derived(data.meter);
 </script>
@@ -41,4 +43,6 @@
 		{/if}
 		<p class="dn-vc-meter__line">{meter.sentence}</p>
 	</div>
+{:else if data.editing}
+	<BlockStub {block} {data} />
 {/if}

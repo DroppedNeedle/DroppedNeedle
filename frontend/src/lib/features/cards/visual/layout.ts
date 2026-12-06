@@ -17,6 +17,8 @@ import {
 export const BLOCK_GAP = 8;
 export const COLUMN_GAP = 16;
 export const BAND_GAP = 12;
+/** Vertical padding (top + bottom) of `.dn-vc__col.is-guide` while edited, in px. */
+export const COL_GUIDE_PAD = 8;
 /** An empty band's height while it is edited, so it can take a block. */
 export const EMPTY_BAND = 44;
 
@@ -81,23 +83,62 @@ export function layOut(
 	});
 }
 
+/**
+ * Progressive row-fitting geometry for a Shelf block (list or cover grid),
+ * tracked independently of its trimmed DOM height so clipping never oscillates.
+ */
+export interface FlexBlockMetrics {
+	/** Total items the Shelf's source holds. */
+	itemCount: number;
+	/** Fallback height of one row of items, in px. */
+	rowHeight: number;
+	/** Measured per-row heights in list mode, so wrapped 2-line rows fit cleanly. */
+	rowHeights?: readonly number[];
+	/** Vertical gap between rows, in px. */
+	rowGap: number;
+	/** Items per visual row (1 for list mode, >= 1 for covers grid). */
+	perRow?: number;
+}
+
+export interface MeasuredBlock {
+	id: string;
+	height: number;
+	/** Present for Shelf blocks with items so they fit row-by-row instead of hiding whole. */
+	flex?: FlexBlockMetrics;
+}
+
 /** A laid card's measured heights: each band's columns of blocks, in order. */
 export interface MeasuredBand {
 	/** A floor for the band, such as an empty band's guide while editing. */
 	min?: number;
-	columns: { id: string; height: number }[][];
+	/** Extra vertical padding inside each column (e.g. Studio guide padding). */
+	pad?: number;
+	columns: MeasuredBlock[][];
+}
+
+export interface CardFit {
+	/** Blocks hidden whole because they did not fit. */
+	hidden: Set<string>;
+	/** Max items to render for each progressive Shelf block that was trimmed. */
+	shelfLimits: Map<string, number>;
+	/** Total items clipped across progressive Shelf blocks that still showed at least one row. */
+	clipped: number;
 }
 
 /**
- * The blocks that do not fit a plate `room` px tall. Bands take the room in
- * order, each as tall as its tallest column; a band that runs past what is
- * left drops whole blocks from the end of each column until it fits, and
- * every band after it is hidden.
+ * Fits a card's measured bands into a plate `room` px tall. Bands take room in
+ * order, each as tall as its tallest column. Progressive Shelf blocks (`flex`)
+ * trim cleanly to whole rows when at least one row fits, instead of disappearing
+ * whole; any block after a trimmed or hidden block in the same column is hidden,
+ * and every band after a cut is hidden.
  */
-export function oversetBlocks(bands: readonly MeasuredBand[], room: number): Set<string> {
+export function fitCardBlocks(bands: readonly MeasuredBand[], room: number): CardFit {
 	const hidden = new Set<string>();
+	const shelfLimits = new Map<string, number>();
+	let clipped = 0;
 	let left = room;
 	let placed = false;
+
 	for (const band of bands) {
 		const ids = band.columns.flat();
 		if (ids.length === 0 && !band.min) continue;
@@ -107,14 +148,64 @@ export function oversetBlocks(bands: readonly MeasuredBand[], room: number): Set
 			left = 0;
 			continue;
 		}
-		let tallest = band.min ?? 0;
+		const pad = band.pad ?? 0;
+		const colSpace = Math.max(0, space - pad);
+		let tallest = 0;
 		let cut = false;
+
 		for (const column of band.columns) {
 			let used = 0;
 			let fits = true;
 			for (const block of column) {
-				const next = used + (used > 0 ? BLOCK_GAP : 0) + block.height;
-				if (fits && next <= space) {
+				const gap = used > 0 ? BLOCK_GAP : 0;
+				const remaining = colSpace - used - gap;
+				const flex = block.flex;
+
+				if (fits && flex && flex.itemCount > 0 && flex.rowHeight > 0) {
+					const perRow = Math.max(1, flex.perRow ?? 1);
+					let fitRows = 0;
+					let usedHeight = 0;
+					if (perRow === 1 && flex.rowHeights && flex.rowHeights.length > 0) {
+						for (let i = 0; i < flex.itemCount; i++) {
+							const rowH = flex.rowHeights[i] ?? flex.rowHeight;
+							const nextH = usedHeight + (fitRows > 0 ? flex.rowGap : 0) + rowH;
+							if (nextH <= remaining) {
+								usedHeight = nextH;
+								fitRows += 1;
+							} else {
+								break;
+							}
+						}
+					} else {
+						const totalRows = Math.ceil(flex.itemCount / perRow);
+						const rowStep = flex.rowHeight + flex.rowGap;
+						fitRows =
+							remaining >= flex.rowHeight
+								? Math.min(totalRows, Math.floor((remaining + flex.rowGap) / rowStep))
+								: 0;
+						usedHeight = fitRows > 0 ? fitRows * flex.rowHeight + (fitRows - 1) * flex.rowGap : 0;
+					}
+					if (fitRows >= 1) {
+						const maxItems = Math.min(flex.itemCount, fitRows * perRow);
+						const clippedHere = maxItems < flex.itemCount;
+						const blockUsed = clippedHere ? usedHeight : Math.max(usedHeight, block.height);
+						used += gap + blockUsed;
+						if (clippedHere) {
+							shelfLimits.set(block.id, maxItems);
+							clipped += flex.itemCount - maxItems;
+							fits = false;
+							cut = true;
+						}
+					} else {
+						fits = false;
+						cut = true;
+						hidden.add(block.id);
+					}
+					continue;
+				}
+
+				const next = used + gap + block.height;
+				if (fits && next <= colSpace) {
 					used = next;
 				} else {
 					fits = false;
@@ -124,13 +215,27 @@ export function oversetBlocks(bands: readonly MeasuredBand[], room: number): Set
 			}
 			tallest = Math.max(tallest, used);
 		}
-		if (cut) left = 0;
-		else if (tallest > 0) {
-			left = space - tallest;
+
+		const bandHeight = Math.max(band.min ?? 0, tallest > 0 ? tallest + pad : 0);
+		if (cut) {
+			left = 0;
+		} else if (bandHeight > 0) {
+			left = space - bandHeight;
 			placed = true;
 		}
 	}
-	return hidden;
+
+	return { hidden, shelfLimits, clipped };
+}
+
+/**
+ * The blocks that do not fit a plate `room` px tall. Bands take the room in
+ * order, each as tall as its tallest column; a band that runs past what is
+ * left drops whole blocks from the end of each column until it fits, and
+ * every band after it is hidden.
+ */
+export function oversetBlocks(bands: readonly MeasuredBand[], room: number): Set<string> {
+	return fitCardBlocks(bands, room).hidden;
 }
 
 /** "2 blocks hidden at 1/4", "1 block hidden on a phone". */

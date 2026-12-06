@@ -16,12 +16,13 @@
 	import type { BoardLook, BoardWidth } from '$lib/ui/board/layout';
 	import type { CardStock } from '../queries/cards.svelte';
 	import Block from './blocks/Block.svelte';
-	import { blockDataFor, emptySource } from './blockData';
+	import { blockDataFor, emptySource, textOption, type BlockData } from './blockData';
 	import type { VisualData } from './data.svelte';
 	import {
 		BLOCK_LABELS,
 		allowsFull,
 		type BlockPlace,
+		type VisualBlock,
 		type VisualCardDefinition,
 		type VisualSource
 	} from './document';
@@ -29,12 +30,15 @@
 	import {
 		BAND_GAP,
 		BLOCK_GAP,
+		COL_GUIDE_PAD,
 		COLUMN_GAP,
 		EMPTY_BAND,
 		NONE_HIDDEN,
 		breakpointOf,
+		fitCardBlocks,
 		layOut,
-		oversetBlocks,
+		type CardFit,
+		type FlexBlockMetrics,
 		type LaidBand,
 		type LaidBlock
 	} from './layout';
@@ -53,8 +57,13 @@
 		height: string;
 		data: VisualData;
 		editor?: VisualEditor | null;
-		/** How many blocks the plate hides, and the source the whole card is empty on. */
-		onstate?: (state: { hidden: number; empty: VisualSource | null }) => void;
+		/** How many blocks the plate hides, which ids, clipped shelf items, and any empty source. */
+		onstate?: (state: {
+			hidden: number;
+			hiddenIds: ReadonlySet<string>;
+			clipped: number;
+			empty: VisualSource | null;
+		}) => void;
 	}
 
 	let {
@@ -72,7 +81,7 @@
 
 	const at = $derived(breakpointOf(width, phone));
 	const laid = $derived(layOut(definition, look, at));
-	const blocks = $derived(blockDataFor(definition, data, at, look, !editor));
+	const blocks = $derived(blockDataFor(definition, data, at, look, !editor, Boolean(editor)));
 	const empty = $derived(emptySource(definition, blocks));
 	const failed = $derived.by(() => {
 		for (const source of definition.sources ?? []) {
@@ -86,30 +95,153 @@
 		!phone && width === 'full' && !allowsFull(stock) ? 'plain' : stock
 	);
 
-	let heights = $state<Record<string, number>>({});
-	let room = $state(0);
+	interface ShelfMetric {
+		rowHeight: number;
+		rowGap: number;
+		perRow: number;
+		rowHeights?: number[];
+		sig?: string;
+	}
 
+	let heights = $state<Record<string, number>>({});
+	let shelfMetrics = $state<Record<string, ShelfMetric>>({});
+	let room = $state(0);
+	let bodyWidth = $state(0);
+	let bodyEl = $state<HTMLElement | null>(null);
+
+	function flexFor(
+		block: VisualBlock,
+		blockData: BlockData | undefined
+	): FlexBlockMetrics | undefined {
+		if (block.kind !== 'shelf' || !blockData || blockData.status === 'loading') return undefined;
+		const itemCount = blockData.answer?.items.length ?? 0;
+		if (itemCount === 0) return undefined;
+		const measured = shelfMetrics[block.id];
+		if (measured) {
+			return {
+				itemCount,
+				rowHeight: measured.rowHeight,
+				rowHeights: measured.rowHeights,
+				rowGap: measured.rowGap,
+				perRow: measured.perRow
+			};
+		}
+		const covers = textOption(block, 'show', 'list') === 'covers' && look !== 'narrow';
+		return covers
+			? { itemCount, rowHeight: 72, rowGap: 8, perRow: 4 }
+			: { itemCount, rowHeight: 42, rowGap: 2, perRow: 1 };
+	}
+
+	const NONE_FIT: CardFit = { hidden: new Set(), shelfLimits: new Map(), clipped: 0 };
 	const floorOf = (band: LaidBand) =>
 		editor && band.columns.some((column) => column.length === 0) ? EMPTY_BAND : undefined;
-	const hidden = $derived.by(() => {
-		if (room <= 0) return NONE_HIDDEN;
-		return oversetBlocks(
+	const fit = $derived.by((): CardFit => {
+		if (room <= 0) return NONE_FIT;
+		return fitCardBlocks(
 			laid.map((band) => ({
 				min: floorOf(band),
+				pad: editor ? COL_GUIDE_PAD : 0,
 				columns: band.columns.map((column) =>
-					column.map((each) => ({ id: each.block.id, height: heights[each.block.id] ?? 0 }))
+					column.map((each) => ({
+						id: each.block.id,
+						height: heights[each.block.id] ?? 0,
+						flex: flexFor(each.block, blocks.get(each.block.id))
+					}))
 				)
 			})),
 			room
 		);
 	});
+	const hidden = $derived(room <= 0 ? NONE_HIDDEN : fit.hidden);
 	const showEmpty = $derived(!editor && empty !== null);
 	const dropPlaceTarget = $derived(
 		editor?.dropTarget?.kind === 'place' ? editor.dropTarget.place : null
 	);
 
+	// Measure each Shelf's row step independently of its trimmed height so
+	// progressive row fitting never oscillates. List-mode shelves keep per-row
+	// heights monotonically per (columnWidth, itemKeys) so trimming a wrapped
+	// row never forgets its height.
 	$effect(() => {
-		onstate?.({ hidden: hidden.size, empty });
+		void room;
+		void bodyWidth;
+		void look;
+		void width;
+		for (const band of laid) {
+			for (const column of band.columns) {
+				for (const each of column) {
+					if (each.block.kind !== 'shelf') continue;
+					const id = each.block.id;
+					const blockData = blocks.get(id);
+					const items = blockData?.answer?.items ?? [];
+					if (!blockData || blockData.status === 'loading' || items.length === 0) continue;
+					void heights[id];
+					const node = bodyEl?.querySelector<HTMLElement>(`[data-block="${CSS.escape(id)}"]`);
+					if (!node) continue;
+					const covers = textOption(each.block, 'show', 'list') === 'covers' && look !== 'narrow';
+					const prev = shelfMetrics[id];
+					if (covers) {
+						const list = node.querySelector<HTMLElement>('.dn-vc-covers');
+						const first = list?.querySelector<HTMLElement>('li');
+						const rawCols = list ? getComputedStyle(list).gridTemplateColumns.trim() : '';
+						const cols =
+							rawCols && rawCols !== 'none' ? rawCols.split(/\s+/).filter(Boolean).length : 0;
+						const perRow = Math.max(1, cols || 4);
+						const rowHeight = first && first.offsetHeight > 0 ? first.offsetHeight : 72;
+						const rowGap = list ? Math.round(parseFloat(getComputedStyle(list).rowGap) || 8) : 8;
+						if (
+							!prev ||
+							prev.rowHeight !== rowHeight ||
+							prev.rowGap !== rowGap ||
+							prev.perRow !== perRow ||
+							prev.rowHeights !== undefined
+						) {
+							shelfMetrics[id] = { rowHeight, rowGap, perRow };
+						}
+					} else {
+						const list = node.querySelector<HTMLElement>('.dn-vc-shelf');
+						const rows = list
+							? Array.from(list.querySelectorAll<HTMLElement>('.dn-shelf-row'))
+							: [];
+						const first = rows[0];
+						const perRow = 1;
+						const rowHeight = first && first.offsetHeight > 0 ? first.offsetHeight : 42;
+						const rowGap = list ? Math.round(parseFloat(getComputedStyle(list).rowGap) || 2) : 2;
+						const colWidth = Math.round(node.getBoundingClientRect().width);
+						const sig = `${colWidth}|${items.map((item) => item.key).join('\0')}`;
+						const keepPrev = prev && prev.sig === sig && prev.rowHeights;
+						const nextHeights = keepPrev ? [...prev.rowHeights!] : [];
+						let heightsChanged = !keepPrev;
+						for (let i = 0; i < rows.length; i++) {
+							const h = rows[i]?.offsetHeight ?? 0;
+							if (h > 0 && nextHeights[i] !== h) {
+								nextHeights[i] = h;
+								heightsChanged = true;
+							}
+						}
+						if (
+							!prev ||
+							prev.rowHeight !== rowHeight ||
+							prev.rowGap !== rowGap ||
+							prev.perRow !== perRow ||
+							heightsChanged
+						) {
+							shelfMetrics[id] = {
+								rowHeight,
+								rowGap,
+								perRow,
+								rowHeights: nextHeights,
+								sig
+							};
+						}
+					}
+				}
+			}
+		}
+	});
+
+	$effect(() => {
+		onstate?.({ hidden: hidden.size, hiddenIds: hidden, clipped: fit.clipped, empty });
 	});
 
 	function measure(id: string, value: number) {
@@ -138,7 +270,9 @@
 			style:--dn-vc-band-gap="{BAND_GAP}px"
 			style:--dn-vc-block-gap="{BLOCK_GAP}px"
 			style:--dn-vc-column-gap="{COLUMN_GAP}px"
+			bind:this={bodyEl}
 			bind:clientHeight={room}
+			bind:clientWidth={bodyWidth}
 		>
 			{#if showEmpty && empty}
 				<div class="dn-vc-empty">
@@ -150,6 +284,7 @@
 				{#each laid as band (band.id)}
 					{@const out =
 						!floorOf(band) &&
+						!(editor && band.band === 0) &&
 						band.columns.every((column) => column.every((each) => hidden.has(each.block.id)))}
 					{@const splitLeft =
 						editor?.dropTarget?.kind === 'split' &&
@@ -173,6 +308,10 @@
 					>
 						{#each band.columns as column, drawn (drawn)}
 							{@const end = endPlace(band, column, drawn)}
+							{@const allHidden =
+								Boolean(editor) &&
+								column.length > 0 &&
+								column.every((each) => hidden.has(each.block.id))}
 							<div
 								class="dn-vc__col"
 								role={editor ? 'group' : undefined}
@@ -183,6 +322,7 @@
 								data-end-idx={editor ? end.index : undefined}
 								class:is-guide={Boolean(editor)}
 								class:is-empty={column.length === 0}
+								class:is-overflow={allHidden}
 								class:is-drop-col={editor ? isDropColumn(band, drawn) : false}
 								class:is-insert-end={editor ? samePlace(dropPlaceTarget, end) : false}
 							>
@@ -190,10 +330,21 @@
 									<span class="dn-vc__col-hint" aria-hidden="true">
 										{editor.dragging ? 'Drop here' : 'Empty column'}
 									</span>
+								{:else if editor && allHidden}
+									{@const firstId = column[0]?.block.id}
+									<button
+										type="button"
+										class="dn-vc__col-overflow"
+										onclick={() => firstId && editor.select(firstId)}
+									>
+										{column.length}
+										{column.length === 1 ? 'block' : 'blocks'} too tall - click to inspect
+									</button>
 								{/if}
 								{#each column as each (each.block.id)}
 									{@const id = each.block.id}
 									{@const blockData = blocks.get(id)}
+									{@const maxItems = fit.shelfLimits.get(id)}
 									{#if blockData}
 										{#if editor}
 											<div
@@ -209,6 +360,7 @@
 													index: each.index
 												})}
 												data-block={id}
+												data-kind={each.block.kind}
 												data-band={band.band}
 												data-col={each.column}
 												data-idx={each.index}
@@ -228,7 +380,7 @@
 													</span>
 												{/if}
 												<div class="dn-vc__inner" inert>
-													<Block block={each.block} data={blockData} />
+													<Block block={each.block} data={blockData} {maxItems} />
 												</div>
 											</div>
 										{:else}
@@ -236,10 +388,11 @@
 												class="dn-vc__block"
 												class:is-over={hidden.has(id)}
 												data-block={id}
+												data-kind={each.block.kind}
 												aria-hidden={hidden.has(id) ? 'true' : undefined}
 												bind:offsetHeight={null, (value: number) => measure(id, value)}
 											>
-												<Block block={each.block} data={blockData} />
+												<Block block={each.block} data={blockData} {maxItems} />
 											</div>
 										{/if}
 									{/if}

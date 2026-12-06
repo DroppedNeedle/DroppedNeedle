@@ -389,4 +389,218 @@ describe('the Card Studio', () => {
 		expect(Object.keys(body)).not.toContain('kind');
 		expect(Object.keys(body)).not.toContain('source_kind');
 	});
+
+	it('renders visible stubs for empty Now playing and Gig blocks and drags them and Rule via grip pills', async () => {
+		const saved: Detail = {
+			id: 'vc_stubs',
+			scope: 'personal',
+			kind: 'visual',
+			title: 'Empty preview check',
+			description: '',
+			stock: 'bordered',
+			default_width: 'half',
+			default_rows: 2,
+			revision: 1,
+			schema_version: 1,
+			content_hash: 'd'.repeat(64),
+			source_kind: 'authored',
+			capabilities: {},
+			created_at: 1,
+			updated_at: 1,
+			definition: {
+				kind: 'visual',
+				version: 1,
+				sources: [
+					{ id: 'a', read: 'player.now', params: {} },
+					{ id: 'b', read: 'following.concerts', params: { limit: 1 } }
+				],
+				bands: [
+					{
+						id: 'band1',
+						ratio: '1',
+						columns: [
+							{
+								blocks: [
+									{ id: 'np', kind: 'now_playing', source: 'a' },
+									{ id: 'g1', kind: 'gig', source: 'b' },
+									{ id: 'r1', kind: 'rule', options: { look: 'hairline' } },
+									{ id: 'n1', kind: 'note', text: 'Bottom note' }
+								]
+							}
+						]
+					}
+				]
+			}
+		};
+		routes({
+			'GET /api/v3/custom-cards': { items: [saved], limits: LIMITS },
+			'GET /api/v3/custom-cards/{card_id}': saved,
+			'GET /api/v3/following/concerts': { configured: true, items: [], total: 0 }
+		});
+		await openStudio({ cardId: 'vc_stubs' });
+
+		await expect.element(page.getByText('Nothing playing', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('No upcoming gigs', { exact: true })).toBeVisible();
+
+		const blockEl = (id: string) =>
+			document.querySelector<HTMLElement>(`.dn-vc [data-block="${id}"]`)!;
+
+		expect(blockEl('np').getBoundingClientRect().height).toBeGreaterThanOrEqual(40);
+		expect(blockEl('g1').getBoundingClientRect().height).toBeGreaterThanOrEqual(40);
+		expect(blockEl('r1').getBoundingClientRect().height).toBeGreaterThanOrEqual(24);
+
+		// Clicking another block keeps empty stubs visible (never collapses to 0px).
+		await page.getByRole('button', { name: 'Note: Bottom note' }).click();
+		expect(blockEl('np').getBoundingClientRect().height).toBeGreaterThanOrEqual(40);
+		expect(blockEl('g1').getBoundingClientRect().height).toBeGreaterThanOrEqual(40);
+
+		const dragByGrip = async (id: string, targetY: number, pointerId: number) => {
+			const el = blockEl(id);
+			el.click();
+			await expect.poll(() => el.classList.contains('is-selected')).toBe(true);
+			const grip = el.querySelector<HTMLElement>('.dn-vc__grip')!;
+			expect(getComputedStyle(grip).pointerEvents).toBe('auto');
+			const gr = grip.getBoundingClientRect();
+			grip.dispatchEvent(
+				new PointerEvent('pointerdown', {
+					pointerId,
+					pointerType: 'mouse',
+					button: 0,
+					clientX: gr.left + gr.width / 2,
+					clientY: gr.top + gr.height / 2,
+					bubbles: true
+				})
+			);
+			window.dispatchEvent(
+				new PointerEvent('pointermove', {
+					pointerId,
+					pointerType: 'mouse',
+					clientX: gr.left + gr.width / 2,
+					clientY: targetY,
+					bubbles: true
+				})
+			);
+			window.dispatchEvent(
+				new PointerEvent('pointerup', {
+					pointerId,
+					pointerType: 'mouse',
+					clientX: gr.left + gr.width / 2,
+					clientY: targetY,
+					bubbles: true
+				})
+			);
+			// Let the post-drag click suppression timeout clear before the next click.
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		};
+
+		const order = () =>
+			Array.from(document.querySelectorAll<HTMLElement>('.dn-vc [data-block]')).map(
+				(node) => node.dataset.block
+			);
+
+		// Drag Now playing below Gig via its grip pill.
+		await dragByGrip('np', blockEl('g1').getBoundingClientRect().bottom + 4, 11);
+		await expect.poll(() => order().indexOf('np') > order().indexOf('g1')).toBe(true);
+
+		// Drag Gig below Note via its grip pill.
+		await dragByGrip('g1', blockEl('n1').getBoundingClientRect().bottom + 4, 12);
+		await expect.poll(() => order().indexOf('g1') > order().indexOf('n1')).toBe(true);
+
+		// Drag Rule to the top via its grip pill.
+		await dragByGrip('r1', blockEl(order()[0]!).getBoundingClientRect().top - 2, 13);
+		await expect.poll(() => order()[0]).toBe('r1');
+	});
+
+	it('fits Shelf rows progressively on a 1-row card and renders all 5 when switched to 2 rows', async () => {
+		const tracks = Array.from({ length: 5 }, (_, i) => ({
+			id: `trk-${i + 1}`,
+			title: `Track number ${i + 1}`,
+			artist_id: 'art-1',
+			artist_name: 'Miles Davis',
+			album_id: 'alb-7',
+			album_title: 'Kind of Blue',
+			album_artist_name: 'Miles Davis',
+			track_number: i + 1,
+			disc_number: 1,
+			duration_seconds: 300,
+			file_size_bytes: 1024,
+			row_revision: 1,
+			year: 1959,
+			format: 'flac',
+			genre: 'Jazz',
+			art_missing: true,
+			cover_available: false,
+			favorite: false
+		}));
+		const saved: Detail = {
+			id: 'vc_shelf',
+			scope: 'personal',
+			kind: 'visual',
+			title: 'Five songs',
+			description: '',
+			stock: 'bordered',
+			default_width: 'half',
+			default_rows: 1,
+			revision: 1,
+			schema_version: 1,
+			content_hash: 'e'.repeat(64),
+			source_kind: 'authored',
+			capabilities: {},
+			created_at: 1,
+			updated_at: 1,
+			definition: {
+				kind: 'visual',
+				version: 1,
+				sources: [{ id: 'a', read: 'library.tracks', params: { limit: 5 } }],
+				bands: [
+					{
+						id: 'band1',
+						ratio: '1',
+						columns: [
+							{
+								blocks: [
+									{ id: 'k1', kind: 'kicker', text: 'Late night' },
+									{ id: 's1', kind: 'shelf', source: 'a' }
+								]
+							}
+						]
+					}
+				]
+			}
+		};
+		routes({
+			'GET /api/v3/custom-cards': { items: [saved], limits: LIMITS },
+			'GET /api/v3/custom-cards/{card_id}': saved,
+			'GET /api/v3/library/tracks': { items: tracks, total: 5 }
+		});
+		await openStudio({ cardId: 'vc_shelf' });
+
+		// On 1 row, Shelf stays visible (not hidden/blank) and renders the rows that fit (< 5).
+		await expect.element(page.getByText('Track number 1')).toBeVisible();
+		await expect
+			.poll(() => document.querySelectorAll('.dn-vc .dn-shelf-row').length)
+			.toBeGreaterThanOrEqual(2);
+		const onOneRow = document.querySelectorAll('.dn-vc .dn-shelf-row').length;
+		expect(onOneRow).toBeLessThan(5);
+		expect(document.querySelector('.dn-vc [data-block="s1"]')?.classList.contains('is-over')).toBe(
+			false
+		);
+		await expect.element(page.getByText(/Showing what fits at 1\/2 · 1 row\./)).toBeVisible();
+
+		// Switching to 2 rows renders all 5 songs.
+		await page.getByRole('radio', { name: '2', exact: true }).click();
+		await expect.poll(() => document.querySelectorAll('.dn-vc .dn-shelf-row').length).toBe(5);
+		await expect.element(page.getByText('Track number 5')).toBeVisible();
+	});
+
+	it('marks a genuinely overflowing block as Too tall in the Hierarchy Inspector', async () => {
+		routes();
+		await openStudio();
+		await startPick();
+
+		// Narrowing to 1/4 forces trailing blocks off the 1-row plate.
+		await page.getByRole('radio', { name: '1/4' }).click();
+		await expect.element(page.getByText(/blocks? hidden at 1\/4/)).toBeVisible();
+		await expect.element(page.getByText('Too tall', { exact: true }).first()).toBeVisible();
+	});
 });

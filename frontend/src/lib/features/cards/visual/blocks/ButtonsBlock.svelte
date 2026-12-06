@@ -10,6 +10,7 @@
 	import { executePlayerPlay } from '../../bridge/actions';
 	import { buttonsOf, type BlockData } from '../blockData';
 	import type { VisualBlock } from '../document';
+	import BlockStub from './BlockStub.svelte';
 
 	let { block, data }: { block: VisualBlock; data: BlockData } = $props();
 
@@ -63,4 +64,6 @@
 			{/if}
 		{/each}
 	</div>
+{:else if data.editing}
+	<BlockStub {block} {data} />
 {/if}

@@ -5,8 +5,10 @@
 -->
 <script lang="ts">
 	import type { BlockData } from '../blockData';
+	import type { VisualBlock } from '../document';
+	import BlockStub from './BlockStub.svelte';
 
-	let { data }: { data: BlockData } = $props();
+	let { block, data }: { block: VisualBlock; data: BlockData } = $props();
 
 	const item = $derived(data.item);
 	const gig = $derived(item?.gig ?? null);
@@ -32,4 +34,19 @@
 			<span class="dn-vc-kicker">{gig.place}</span>
 		</span>
 	</svelte:element>
+{:else if data.editing}
+	{#if !data.source || data.status === 'failed' || data.status === 'unavailable'}
+		<BlockStub {block} {data} />
+	{:else}
+		<div class="dn-vc-gig dn-vc-gig--stub">
+			<span class="dn-vc-gig__date">
+				<b>--</b>
+				<span class="dn-vc-gig__mo">GIG</span>
+			</span>
+			<span class="dn-vc-gig__what">
+				<span class="dn-vc-gig__artist">No upcoming gigs</span>
+				<span class="dn-vc-gig__venue">Next show from artists you follow</span>
+			</span>
+		</div>
+	{/if}
 {/if}

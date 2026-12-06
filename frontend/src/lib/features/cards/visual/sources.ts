@@ -174,7 +174,7 @@ export interface ChipOption {
 	label: string;
 }
 
-export const COUNT_CHOICES = [1, 3, 5, 8, 12] as const;
+export const COUNT_CHOICES = [1, 3, 4, 5, 8, 12] as const;
 
 export const ORDER_CHOICES: Partial<Record<SourceKind, readonly ChipOption[]>> = {
 	albums: [

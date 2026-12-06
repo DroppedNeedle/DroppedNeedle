@@ -176,13 +176,17 @@ export class StudioDraft {
 	// ---- sources ----
 
 	/** A source of a kind, new, with its letter; null at three. */
-	addSource(kind: SourceKind): VisualSource | null {
+	addSource(kind: SourceKind, params?: Record<string, CardSettingValue>): VisualSource | null {
 		const id = newSourceId(this.definition);
 		if (!id) {
 			this.status = `A card reads ${VISUAL_LIMITS.sources} sources at most.`;
 			return null;
 		}
-		const source: VisualSource = { id, read: KIND_READ[kind], params: startingParams(kind) };
+		const source: VisualSource = {
+			id,
+			read: KIND_READ[kind],
+			params: { ...startingParams(kind), ...params }
+		};
 		this.definition.sources.push(source);
 		this.status = `Source ${sourceLetter(id)} added.`;
 		return source;
@@ -252,7 +256,8 @@ export class StudioDraft {
 		if (fit) return fit.id;
 		const adds = ADDS[kind];
 		if (adds && this.definition.sources.length < VISUAL_LIMITS.sources) {
-			return this.addSource(adds)?.id;
+			return this.addSource(adds, kind === 'shelf' && adds === 'albums' ? { limit: 4 } : undefined)
+				?.id;
 		}
 		return undefined;
 	}

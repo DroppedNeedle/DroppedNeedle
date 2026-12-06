@@ -9,6 +9,9 @@
 	--dn-vc-drop-bg: var(--dn-selected);
 	--dn-vc-drop-ink: var(--dn-title, var(--color-base-content));
 	--dn-vc-select: var(--dn-focus);
+	--dn-vc-stub-bg: color-mix(in oklab, var(--color-base-content) 4%, transparent);
+	--dn-vc-stub-border: var(--dn-edge);
+	--dn-vc-stub-ink: var(--color-base-content);
 	position: relative;
 	display: flex;
 	flex-direction: column;
@@ -23,12 +26,24 @@
 	--dn-vc-drop-bg: color-mix(in oklab, var(--dn-paper-content) 14%, var(--dn-paper));
 	--dn-vc-drop-ink: var(--dn-paper-content);
 	--dn-vc-select: var(--dn-paper-content);
+	--dn-vc-stub-bg: color-mix(in oklab, var(--dn-paper-content) 6%, var(--dn-paper));
+	--dn-vc-stub-border: color-mix(in oklab, var(--dn-paper-content) 45%, var(--dn-paper));
+	--dn-vc-stub-ink: var(--dn-paper-content);
 }
 
 .dn-vc .dn-vc__stock {
+	display: flex;
 	flex: 1 1 auto;
+	flex-direction: column;
 	min-height: 0;
 	overflow: hidden;
+}
+
+.dn-vc .dn-vc__stock > .card-body {
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	min-height: 0;
 }
 
 .dn-vc__pad {
@@ -83,6 +98,11 @@
 	pointer-events: none;
 }
 
+.dn-vc__col.is-guide > .dn-vc__block.is-over {
+	right: 0.25rem;
+	left: 0.25rem;
+}
+
 /* ---- editing ---- */
 
 .dn-vc__body.is-dragging {
@@ -92,6 +112,7 @@
 
 .dn-vc__col.is-guide {
 	align-self: stretch;
+	padding: 0.25rem;
 	outline: 1px dashed var(--dn-line);
 	outline-offset: -1px;
 	border-radius: 3px;
@@ -105,7 +126,8 @@
 	outline-color: var(--dn-vc-drop);
 }
 
-.dn-vc__band.is-edited .dn-vc__col.is-empty {
+.dn-vc__band.is-edited .dn-vc__col.is-empty,
+.dn-vc__band.is-edited .dn-vc__col.is-overflow {
 	min-height: 3.5rem;
 	align-items: center;
 	justify-content: center;
@@ -119,6 +141,30 @@
 	letter-spacing: 0.12em;
 	text-transform: uppercase;
 	color: var(--dn-muted);
+}
+
+.dn-vc__col-overflow {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	max-width: 100%;
+	min-height: 2.25rem;
+	padding: 0.375rem 0.625rem;
+	border: 1px dashed var(--dn-vc-stub-border);
+	border-radius: var(--radius-field, 0.5rem);
+	background: var(--dn-vc-stub-bg);
+	color: var(--dn-vc-stub-ink);
+	font-family: var(--font-mono);
+	font-size: 0.6875rem;
+	font-weight: 600;
+	letter-spacing: 0.04em;
+	text-align: center;
+	cursor: pointer;
+}
+
+.dn-vc__col-overflow:focus-visible {
+	outline: 2px solid var(--dn-vc-select);
+	outline-offset: 1px;
 }
 
 .dn-vc__col.is-drop-col .dn-vc__col-hint {
@@ -150,6 +196,16 @@
 	border-radius: 3px;
 }
 
+.dn-vc__block.is-edited[data-kind='rule'] {
+	min-height: 1.75rem;
+	display: flex;
+	align-items: center;
+}
+
+.dn-vc__block.is-edited[data-kind='rule'] > .dn-vc__inner {
+	width: 100%;
+}
+
 .dn-vc__block.is-draggable {
 	cursor: grab;
 	touch-action: none;
@@ -158,21 +214,22 @@
 
 .dn-vc__block.is-edited:hover {
 	outline: 1px dashed var(--dn-edge);
-	outline-offset: -1px;
+	outline-offset: 1px;
 }
 
 .dn-vc__block.is-edited:focus-visible {
 	outline: 2px solid var(--dn-vc-select);
-	outline-offset: -2px;
+	outline-offset: 1px;
 }
 
 .dn-vc__block.is-selected {
 	outline: 2px solid var(--dn-vc-select);
-	outline-offset: -2px;
+	outline-offset: 1px;
 }
 
 .dn-vc__block.is-selected:hover {
 	outline: 2px solid var(--dn-vc-select);
+	outline-offset: 1px;
 }
 
 .dn-vc__block.is-lifted {
@@ -182,7 +239,7 @@
 .dn-vc__block.is-dragging-source {
 	opacity: 0.32;
 	outline: 1px dashed var(--dn-edge);
-	outline-offset: -1px;
+	outline-offset: 1px;
 }
 
 .dn-vc__grip {
@@ -209,10 +266,12 @@
 	transition: opacity 120ms;
 }
 
-.dn-vc__block.is-edited:hover .dn-vc__grip,
-.dn-vc__block.is-selected .dn-vc__grip,
-.dn-vc__block.is-edited:focus-visible .dn-vc__grip {
+.dn-vc__body:not(.is-dragging) .dn-vc__block.is-edited:hover .dn-vc__grip,
+.dn-vc__body:not(.is-dragging) .dn-vc__block.is-selected .dn-vc__grip,
+.dn-vc__body:not(.is-dragging) .dn-vc__block.is-edited:focus-visible .dn-vc__grip {
 	opacity: 1;
+	pointer-events: auto;
+	cursor: grab;
 }
 
 .dn-vc__block.is-selected .dn-vc__grip {
@@ -221,8 +280,9 @@
 	color: var(--dn-action-content);
 }
 
-.dn-vc__body.is-dragging .dn-vc__grip {
+.dn-vc__body.is-dragging .dn-vc__block.is-edited .dn-vc__grip {
 	opacity: 0;
+	pointer-events: none;
 }
 
 .dn-vc__block.is-insert::before,
@@ -241,8 +301,18 @@
 	top: calc(-1 * var(--dn-vc-block-gap) / 2 - 1.5px);
 }
 
+.dn-vc__block:first-child.is-insert::before {
+	top: -3px;
+}
+
 .dn-vc__col.is-insert-end::after {
 	bottom: -4px;
+}
+
+.dn-vc__col.is-guide.is-insert-end::after {
+	right: 0.25rem;
+	bottom: 0;
+	left: 0.25rem;
 }
 
 .dn-vc__new-band {
@@ -420,6 +490,15 @@
 	list-style: none;
 }
 
+.dn-vc .dn-vc-shelf .dn-shelf-row {
+	min-height: 2.5rem;
+}
+
+.dn-vc .dn-vc-shelf .dn-shelf-row__art:not([data-round]) {
+	width: 2.25rem;
+	height: 2.25rem;
+}
+
 .dn-vc-covers {
 	display: grid;
 	grid-template-columns: repeat(auto-fill, minmax(4rem, 1fr));
@@ -445,6 +524,19 @@
 	width: 3.5rem;
 	flex-shrink: 0;
 	aspect-ratio: 1;
+}
+
+.dn-vc-now__art--stub {
+	display: grid;
+	place-items: center;
+	border: 1px dashed var(--dn-vc-stub-border);
+	border-radius: 0.375rem;
+	background: var(--dn-vc-stub-bg);
+	color: var(--dn-muted);
+}
+
+.dn-vc-now--stub {
+	color: var(--dn-vc-stub-ink);
 }
 
 .dn-vc-now__title {
@@ -510,6 +602,50 @@
 	overflow-wrap: anywhere;
 }
 
+.dn-vc-gig--stub {
+	border-style: dashed;
+	border-color: var(--dn-vc-stub-border);
+	background: var(--dn-vc-stub-bg);
+	color: var(--dn-vc-stub-ink);
+}
+
+.dn-vc-gig--stub .dn-vc-gig__date {
+	border-right-color: var(--dn-vc-stub-border);
+}
+
+.dn-vc-gig--stub .dn-vc-gig__date b {
+	color: var(--dn-muted);
+}
+
+.dn-vc-stub {
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	gap: 0.125rem;
+	min-height: 2.25rem;
+	padding: 0.375rem 0.625rem;
+	border: 1px dashed var(--dn-vc-stub-border);
+	border-radius: var(--radius-field, 0.5rem);
+	background: var(--dn-vc-stub-bg);
+	color: var(--dn-vc-stub-ink);
+}
+
+.dn-vc-stub__label {
+	font-family: var(--font-mono);
+	font-size: 0.625rem;
+	font-weight: 700;
+	letter-spacing: 0.12em;
+	line-height: 1.2;
+	text-transform: uppercase;
+}
+
+.dn-vc-stub__why {
+	font-size: 0.75rem;
+	line-height: 1.3;
+	color: var(--dn-muted);
+	overflow-wrap: anywhere;
+}
+
 .dn-vc-buttons {
 	display: flex;
 	flex-wrap: wrap;
@@ -556,6 +692,14 @@
 .dn-vc-wait[data-kind='buttons'] {
 	height: 2rem;
 	width: 7rem;
+}
+
+.dn-vc-wait[data-kind='now_playing'] {
+	height: 3.5rem;
+}
+
+.dn-vc-wait[data-kind='gig'] {
+	height: 4rem;
 }
 
 .dn-vc-empty {

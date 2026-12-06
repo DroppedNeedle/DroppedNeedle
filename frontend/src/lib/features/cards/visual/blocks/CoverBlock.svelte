@@ -8,6 +8,7 @@
 	import VinylSleeve from '$lib/ui/VinylSleeve.svelte';
 	import { option, textOption, type BlockData } from '../blockData';
 	import type { VisualBlock } from '../document';
+	import BlockStub from './BlockStub.svelte';
 
 	let { block, data }: { block: VisualBlock; data: BlockData } = $props();
 
@@ -57,4 +58,6 @@
 			{@render image()}
 		{/if}
 	</svelte:element>
+{:else if data.editing}
+	<BlockStub {block} {data} />
 {/if}

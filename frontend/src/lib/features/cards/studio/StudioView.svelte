@@ -41,7 +41,7 @@
 		usesPersonalSources,
 		visualCapabilities
 	} from '../visual/document';
-	import { breakpointOf } from '../visual/layout';
+	import { NONE_HIDDEN, breakpointOf } from '../visual/layout';
 	import BlockPicker from './BlockPicker.svelte';
 	import CardTab from './CardTab.svelte';
 	import { createStudioChoices } from './choices.svelte';
@@ -108,6 +108,7 @@
 	let expandedId = $state<string | null>(null);
 	let stripOpen = $state(false);
 	let hidden = $state(0);
+	let hiddenIds = $state<ReadonlySet<string>>(NONE_HIDDEN);
 	let stale = $state(false);
 	let revision = $state(0);
 	let seededHash = '';
@@ -406,6 +407,7 @@
 		{data}
 		bind:view
 		bind:hidden
+		bind:hiddenIds
 		sizes={caps.sizes ?? []}
 		{strip}
 		{fill}
@@ -424,7 +426,15 @@
 		<BlockPicker {draft} onadded={() => (pushed = null)} />
 	{:else if which === 'edit'}
 		{#if wide.current}
-			<InspectorTree {draft} {choices} {house} {at} bind:expandedId />
+			<InspectorTree
+				{draft}
+				{choices}
+				{house}
+				{at}
+				{hiddenIds}
+				canRaiseRows={view.rows < 3}
+				bind:expandedId
+			/>
 		{:else}
 			<EditTab {draft} {choices} {house} />
 		{/if}
