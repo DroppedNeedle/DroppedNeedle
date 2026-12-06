@@ -38,7 +38,7 @@ use super::repository::SearchResult;
 use crate::downloads::plan::{ExpectedTrack, TrackPosition};
 use crate::edition::EditionMode;
 use crate::landing::quality::{RecipeFit, worst};
-use droppedneedle_library::matching::strings::{fold, string_dist};
+use droppedneedle_library::matching::strings::{fold, string_dist, strip_edition_words};
 use droppedneedle_library::tags::{AudioFormat, format_for_extension};
 
 /// Words that say nothing about which song a file is.
@@ -428,7 +428,8 @@ fn judge(
         // a file fills a track under another title, or a release that is only
         // a preference, keeps it. Non-audio sidecars are never enqueued:
         // landings only import audio, and artwork comes from MusicBrainz/CAA.
-        let only_paired = request.edition_mode == EditionMode::Pinned
+        let only_paired = (request.edition_mode == EditionMode::Pinned
+            || request.tracklist.len() == 1)
             && total > 0
             && coverage == total
             && title_conflicts.is_empty();
@@ -490,6 +491,16 @@ fn judge(
         !request.wanted.is_empty() && total > 1 && coverage < (total.div_ceil(2)).max(2);
     let first = files.first()?;
     let folder_hits: Vec<SearchResult> = files.iter().map(|hit| (*hit).clone()).collect();
+    let single_folder_fit = if request.tracklist.len() == 1 && !request.single_track {
+        single_folder_fit_tier(
+            &folder,
+            assigned.get(&0).map(|idx| &audio[*idx]),
+            audio.len(),
+            request.album_title,
+        )
+    } else {
+        0
+    };
     Some(FolderPick {
         username,
         folder,
@@ -501,7 +512,7 @@ fn judge(
         soft_duration_drifts,
         tight_duration_misses,
         unknown_durations,
-        single_folder_fit: 0,
+        single_folder_fit,
         title_conflicts,
         quality,
         unknown_quality,
@@ -513,6 +524,145 @@ fn judge(
         queue_length: first.queue_length,
         upload_speed: first.upload_speed,
     })
+}
+
+/// Words stripped when comparing a leaf folder name against a 1-track
+/// single's album title.
+const FOLDER_NOISE_WORDS: &[&str] = &[
+    "the",
+    "a",
+    "an",
+    "of",
+    "and",
+    "single",
+    "singles",
+    "ep",
+    "lp",
+    "cd",
+    "vinyl",
+    "web",
+    "flac",
+    "mp3",
+    "wav",
+    "alac",
+    "aac",
+    "ogg",
+    "opus",
+    "lossless",
+    "24bit",
+    "16bit",
+    "bit",
+    "khz",
+    "kbps",
+    "320",
+    "v0",
+    "hi",
+    "res",
+    "hd",
+    "deluxe",
+    "edition",
+    "remaster",
+    "remastered",
+    "bonus",
+    "explicit",
+    "clean",
+    "version",
+    "radio",
+    "edit",
+    "promo",
+    "reissue",
+];
+
+fn raw_folded_words(text: &str) -> Vec<String> {
+    let stripped = strip_edition_words(text);
+    let cleaned: String = stripped
+        .chars()
+        .filter(|ch| !matches!(ch, '\'' | '\u{2019}'))
+        .collect();
+    cleaned
+        .split(|ch: char| !ch.is_alphanumeric())
+        .map(fold)
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+fn folder_title_words(text: &str) -> Vec<String> {
+    raw_folded_words(text)
+        .into_iter()
+        .filter(|word| !FOLDER_NOISE_WORDS.contains(&word.as_str()))
+        .filter(|word| !(word.len() == 4 && word.chars().all(|ch| ch.is_ascii_digit())))
+        .collect()
+}
+
+/// Rank tier for a 1-track single album download: `0` for a true standalone
+/// single folder, `1` for a single-file folder matching either title or track
+/// position, `2` for a parent album/EP fallback (still eligible and
+/// Recommended).
+fn single_folder_fit_tier(
+    folder: &str,
+    paired_file: Option<&FileFacts<'_>>,
+    folder_audio_count: usize,
+    album_title: &str,
+) -> u8 {
+    let Some(file) = paired_file else {
+        return 2;
+    };
+    let is_track_one_or_unnumbered = matches!(file.number, None | Some(1));
+    let no_extra_audio = folder_audio_count == 1;
+    let leaf = folder
+        .rsplit(['/', '\\'])
+        .find(|part| !part.is_empty())
+        .unwrap_or("");
+    let after_dash = leaf
+        .split_once(" - ")
+        .map(|(_, rhs)| rhs.trim())
+        .filter(|rhs| !rhs.is_empty());
+    let candidate_part = match after_dash {
+        Some(rhs)
+            if !folder_title_words(rhs).is_empty()
+                || matches!(fold(rhs).as_str(), "singles" | "single") =>
+        {
+            rhs
+        }
+        _ => leaf,
+    };
+    let leaf_folded = fold(&strip_edition_words(candidate_part));
+    let is_singles_folder = matches!(leaf_folded.as_str(), "singles" | "single")
+        || matches!(fold(candidate_part).as_str(), "singles" | "single");
+    let (title_words, folder_words) = {
+        let filtered = folder_title_words(album_title);
+        if filtered.is_empty() {
+            let fallback_part = match after_dash {
+                Some(rhs)
+                    if !raw_folded_words(rhs).is_empty()
+                        || matches!(fold(rhs).as_str(), "singles" | "single") =>
+                {
+                    rhs
+                }
+                _ => leaf,
+            };
+            (
+                raw_folded_words(album_title),
+                raw_folded_words(fallback_part),
+            )
+        } else {
+            (filtered, folder_title_words(candidate_part))
+        }
+    };
+    let shares_title_words = !title_words.is_empty()
+        && title_words
+            .iter()
+            .any(|want| folder_words.iter().any(|have| have == want));
+    let folder_matches_title =
+        shares_title_words || (is_singles_folder && is_track_one_or_unnumbered);
+
+    if folder_matches_title && is_track_one_or_unnumbered && no_extra_audio {
+        0
+    } else if (folder_matches_title || is_track_one_or_unnumbered) && no_extra_audio {
+        1
+    } else {
+        2
+    }
 }
 
 /// The container name the landing reads a file by (`wave` is `wav`), or
@@ -1344,5 +1494,141 @@ mod tests {
         );
         let candidate = Candidate::from_folder(picks[0].clone());
         assert_eq!(candidate.view.tier, CandidateTier::Recommended);
+    }
+
+    #[test]
+    fn single_search_prefers_standalone_folder_and_falls_back_to_parent_album_track_only_paired() {
+        use crate::search_jobs::candidates::{Candidate, CandidateTier};
+
+        let tracklist = vec![track(1, "Pray", 195.0)];
+        let request = RankRequest {
+            tracklist: &tracklist,
+            wanted: &[],
+            single_track: false,
+            album_title: "Pray",
+            edition_mode: EditionMode::AnyOfGroup,
+        };
+        let policy = DownloadPolicy::default();
+
+        // Part 1: Standalone single folder ranks ahead of a single-hit parent album folder
+        // (even when the parent peer has a free slot and higher quality/speed) and a full
+        // 12-track parent album folder.
+        let mut parent_single_hit = hit(
+            "parent-1hit",
+            r"Share\Vana - Bleeding Heart (2026)\03 Pray.flac",
+            195.0,
+            true,
+        );
+        parent_single_hit.bit_depth = Some(24);
+        parent_single_hit.sample_rate = Some(96_000);
+        let standalone = hit(
+            "standalone",
+            r"Share\Vana - Pray (2025) [FLAC]\01 - Pray.flac",
+            195.0,
+            false,
+        );
+        let singles_dir = hit("singles-dir", r"Share\Vana\Singles\Pray.flac", 195.0, false);
+        let middle = hit("middle", r"Share\Vana\01 - Pray.flac", 195.0, false);
+        let mut parent_full = vec![hit(
+            "parent-full",
+            r"Share\Bleeding Heart (2026)\03 Pray.flac",
+            195.0,
+            true,
+        )];
+        for n in (1..=12).filter(|&n| n != 3) {
+            parent_full.push(hit(
+                "parent-full",
+                &format!(r"Share\Bleeding Heart (2026)\{n:02} Other Track {n}.flac"),
+                210.0,
+                true,
+            ));
+        }
+
+        let mut all_hits = vec![
+            parent_single_hit.clone(),
+            standalone.clone(),
+            singles_dir.clone(),
+            middle.clone(),
+        ];
+        all_hits.extend(parent_full.clone());
+
+        let picks = rank_folders(&all_hits, request, &policy);
+        assert_eq!(picks.len(), 5);
+        assert_eq!(
+            picks[0].single_folder_fit, 0,
+            "standalone single folder must get tier 0"
+        );
+        assert!(
+            matches!(picks[0].username.as_str(), "standalone" | "singles-dir")
+                && matches!(picks[1].username.as_str(), "standalone" | "singles-dir"),
+            "tier 0 folders must rank ahead of tier 1 and tier 2: {:?}",
+            picks
+                .iter()
+                .map(|p| (&p.username, p.single_folder_fit))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(picks[2].username, "middle");
+        assert_eq!(picks[2].single_folder_fit, 1);
+        assert_eq!(picks[3].single_folder_fit, 2);
+        assert_eq!(picks[4].single_folder_fit, 2);
+
+        // Part 2: When ONLY the 12-track parent album folder exists, it ranks #1,
+        // enqueues ONLY `03 Pray.flac` (`files.len() == 1`), preserves all 12 hits in
+        // `folder_hits` (so `fit_other_edition` is never starved), and scores Recommended.
+        let fallback_picks = rank_folders(&parent_full, request, &policy);
+        assert_eq!(fallback_picks.len(), 1);
+        let pick = &fallback_picks[0];
+        assert_eq!(pick.username, "parent-full");
+        assert_eq!(pick.single_folder_fit, 2);
+        assert_eq!(
+            pick.files.len(),
+            1,
+            "1-track single must only enqueue the paired track in AnyOfGroup mode"
+        );
+        assert_eq!(
+            pick.files[0].filename,
+            r"Share\Bleeding Heart (2026)\03 Pray.flac"
+        );
+        assert_eq!(
+            pick.folder_hits.len(),
+            12,
+            "folder_hits must retain all 12 raw hits for fit_other_edition"
+        );
+        let candidate = Candidate::from_folder(pick.clone());
+        assert_eq!(
+            candidate.view.tier,
+            CandidateTier::Recommended,
+            "parent-album fallback must still score Recommended"
+        );
+
+        // Part 3: Year-only / all-noise album title ("1989") still gets tier 0
+        // for a matching standalone single folder.
+        let year_tracklist = vec![track(1, "Style", 210.0)];
+        let year_request = RankRequest {
+            tracklist: &year_tracklist,
+            wanted: &[],
+            single_track: false,
+            album_title: "1989",
+            edition_mode: EditionMode::AnyOfGroup,
+        };
+        let year_hits = vec![
+            hit(
+                "standalone-year",
+                r"Share\Artist - 1989 [FLAC]\01 - Style.flac",
+                210.0,
+                false,
+            ),
+            hit(
+                "parent-year",
+                r"Share\Artist - Other Album (2024)\04 - Style.flac",
+                210.0,
+                true,
+            ),
+        ];
+        let year_picks = rank_folders(&year_hits, year_request, &policy);
+        assert_eq!(year_picks.len(), 2);
+        assert_eq!(year_picks[0].username, "standalone-year");
+        assert_eq!(year_picks[0].single_folder_fit, 0);
+        assert_eq!(year_picks[1].single_folder_fit, 2);
     }
 }

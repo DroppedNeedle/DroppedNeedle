@@ -831,10 +831,25 @@ impl LandingService {
             extras: Vec::new(),
         };
         let upgrade = target.origin == "upgrade";
-        let require_tag_write = matches!(
+        let single_retag = matches!(
+            matched.single_from_parent,
+            Some(
+                matching::SingleFromParent::Retag { .. }
+                    | matching::SingleFromParent::NeedsHearing { .. }
+            )
+        );
+        let sibling_retag = matches!(
             matched.sibling_check,
             matching::SiblingCheck::EquivalentRetag { .. }
         );
+        let require_tag_write = sibling_retag || single_retag;
+        let read_only_tag_reason = if single_retag {
+            Some(Reason::AlbumVersionOnly)
+        } else if sibling_retag {
+            Some(Reason::NotChosenEdition)
+        } else {
+            None
+        };
         let batch = intake::IntakeBatch {
             files: landing
                 .audio
@@ -851,7 +866,7 @@ impl LandingService {
                 join: target.planned_album.clone(),
                 asked: target.album_wanted.clone(),
                 require_tag_write,
-                read_only_tag_reason: require_tag_write.then_some(Reason::NotChosenEdition),
+                read_only_tag_reason,
             },
             origin: intake::Origin::Download {
                 task_id: task.id.clone(),
@@ -1272,6 +1287,13 @@ pub fn target_for(task: &TaskRow, details: &TaskDetails, plan: &TaskPlan) -> Tar
     } else {
         EditionMode::Pinned
     };
+    let expected_track_count =
+        (!plan.expected_tracks.is_empty()).then_some(plan.expected_tracks.len());
+    let expected_single_title = (plan.expected_tracks.len() == 1)
+        .then(|| plan.expected_tracks[0].title.clone())
+        .flatten()
+        .map(|title| title.trim().to_owned())
+        .filter(|title| !title.is_empty());
     Target {
         artist_name: task.artist_name.clone(),
         album_title: task.album_title.clone(),
@@ -1310,6 +1332,8 @@ pub fn target_for(task: &TaskRow, details: &TaskDetails, plan: &TaskPlan) -> Tar
         quality_waived: false,
         picked_by_person: false,
         writes_tags: false,
+        expected_track_count,
+        expected_single_title,
     }
 }
 
@@ -1437,11 +1461,18 @@ async fn own_album_recording_agrees(
     let Some(found) = matched.best() else {
         return Ok(heard);
     };
-    if !plan
-        .import
-        .iter()
-        .any(|(file, _)| matched.album_copies.contains_key(file))
-    {
+    let needs_parent_check = plan.import.iter().any(|(file, _)| {
+        matched.album_copies.contains_key(file)
+            || (*file == 0
+                && matches!(
+                    matched.single_from_parent,
+                    Some(matching::SingleFromParent::Retag {
+                        parent_recording_id: Some(_),
+                        ..
+                    })
+                ))
+    });
+    if !needs_parent_check {
         return Ok(heard);
     }
     let mut heard = match heard {
@@ -1479,6 +1510,9 @@ enum HearingReason {
     ArtistEvidence,
     /// Artist-credit mismatch waiting for audio confirmation of the recording(s).
     ArtistMismatch,
+    /// 1-track single landed from a parent album/EP with a differing recording
+    /// MBID, waiting for AcoustID confirmation.
+    SingleFromParent,
 }
 
 /// The decision, and AcoustID's resolved answer when it was asked. Audio is
@@ -1517,15 +1551,25 @@ async fn decide_hearing(
                         code: Reason::WeakMatch,
                         ..
                     }
-                )
-                && specs::artist_only_mismatch(target, landing, found) =>
+                ) =>
         {
-            HearingReason::ArtistMismatch
+            if matches!(
+                matched.single_from_parent,
+                Some(matching::SingleFromParent::NeedsHearing { .. })
+            ) {
+                HearingReason::SingleFromParent
+            } else if specs::artist_only_mismatch(target, landing, found) {
+                HearingReason::ArtistMismatch
+            } else {
+                return (unheard, None);
+            }
         }
         _ => return (unheard, None),
     };
     let pairs: Vec<&TrackPair> = match reason {
-        HearingReason::ArtistEvidence => found.scored.pairs.iter().collect(),
+        HearingReason::ArtistEvidence | HearingReason::SingleFromParent => {
+            found.scored.pairs.iter().collect()
+        }
         HearingReason::ArtistMismatch => specs::checked_pairs(target, landing, found),
     };
     let files: Vec<(String, PathBuf)> = pairs
@@ -1585,13 +1629,21 @@ async fn heard_through_merges(
         HearingReason::ArtistMismatch => {
             specs::artist_mismatch_proof(target, landing, found, Some(proof)).is_some()
         }
+        HearingReason::SingleFromParent => proof.get("0").is_some_and(|recs| {
+            found.release.tracks.first().is_some_and(|track| {
+                !track.recording_id.is_empty()
+                    && recs
+                        .iter()
+                        .any(|rec| rec.eq_ignore_ascii_case(&track.recording_id))
+            })
+        }),
     };
     let mut proof = heard.clone();
     if proved(&proof) {
         return Some(proof);
     }
     let lookup_cap = match reason {
-        HearingReason::ArtistEvidence => MERGE_LOOKUPS,
+        HearingReason::ArtistEvidence | HearingReason::SingleFromParent => MERGE_LOOKUPS,
         HearingReason::ArtistMismatch => HEARD_MERGE_LOOKUPS,
     };
     let mut answered = 0usize;

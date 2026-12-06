@@ -994,6 +994,19 @@ Run from the repo root. `make help` lists every target.
   the album's identity. An upgrade still needs the album's edition; in a
   folder that keeps its own tags the song keeps its edition's tags and
   joins the album's copy on the album's edition.
+- A 1-track single album download (`download_type == "album"` whose release
+  group has a 1-track release) ranks standalone single folders ahead of tracks
+  sitting inside a parent album or EP folder, while keeping parent-album copies
+  eligible (fetching only the paired file). Landing accepts that single track
+  from a non-compilation parent album or EP by the same artist when artist,
+  title, and proof (matching recording MBID, matching ISRC with length within
+  10 s, AcoustID confirmation, or clean untagged title + artist + length within
+  10 s with no conflicting recording MBID) agree, and retags it as the single;
+  it holds as `AlbumVersionOnly` if `import_write_tags` is off, the format is
+  not writable, or the destination folder keeps its own tags
+  (`EffectivePolicy::LocalMetadata`). Single-track requests
+  (`download_type == "track"`, including a song resolving to a multi-track
+  single) keep the existing `AlbumVersionOnly` hold.
 - Two live copies whose accepted match names the same release, sharing no
   release track or recording, every file of both placed on a release
   track, neither grouped by hand (a manual merge locks its moved files
