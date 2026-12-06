@@ -1190,6 +1190,7 @@ async fn queued_past_the_wait(
     let payload = || JobPayload {
         release_mbid: None,
         release_preferred: false,
+        edition_mode: None,
         tracks_total: None,
         candidates: vec![serde_json::from_value(listed.clone()).expect("candidate decodes")],
     };

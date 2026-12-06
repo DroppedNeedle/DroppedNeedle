@@ -51410,6 +51410,7 @@
           "incomplete",
           "title_conflict",
           "lengths",
+          "minor_length_drift",
           "quality",
           "no_tracklist",
           "names_album",
@@ -56693,6 +56694,7 @@
           "source",
           "origin",
           "release_group_mbid",
+          "edition_pinned",
           "artist_name",
           "album_title",
           "status",
@@ -56783,6 +56785,10 @@
           "downloaded_bytes": {
             "type": "integer",
             "format": "int64"
+          },
+          "edition_pinned": {
+            "type": "boolean",
+            "description": "Whether this album download is explicitly pinned to `release_mbid`."
           },
           "files_completed": {
             "type": "integer",
@@ -82884,6 +82890,7 @@
           "status",
           "artist_name",
           "album_title",
+          "edition_pinned",
           "candidate_count",
           "candidates"
         ],
@@ -82904,6 +82911,10 @@
               "$ref": "#/components/schemas/SearchCandidateView"
             },
             "description": "Best first within each source; sources in the configured order."
+          },
+          "edition_pinned": {
+            "type": "boolean",
+            "description": "Whether this search is explicitly pinned to `release_mbid`."
           },
           "job_id": {
             "type": "string"

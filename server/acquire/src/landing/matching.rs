@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use super::ports::{LandingLibrary, OwnedTracks};
 use super::probe::{LandedFile, Landing};
 use super::specs::{Target, album_version};
+use crate::edition::EditionMode;
 use droppedneedle_library::identify::providers::GROUP_FETCH;
 use droppedneedle_library::identify::sources::ReleaseHit;
 use droppedneedle_library::matching::decide::{ACCEPT_TRACK, EDITION_COHORT};
@@ -613,7 +614,7 @@ async fn recall(
             library.release(pinned, PRIORITY).await.map_err(error)?,
             &mut releases,
         );
-        if !target.release_preferred {
+        if target.edition_mode == EditionMode::Pinned {
             return Ok(Recalled {
                 releases,
                 other_album: None,
@@ -815,7 +816,7 @@ pub fn choose(
             .as_deref()
             .is_some_and(|pin| release.answers_to(pin));
         let named = tagged.as_deref().is_some_and(|id| release.answers_to(id));
-        if target.release_preferred {
+        if target.edition_mode == EditionMode::AnyOfGroup {
             // The tags' release first, then an edition the files make up
             // whole, then the preferred one.
             let complete = scored[index].missing.is_empty();

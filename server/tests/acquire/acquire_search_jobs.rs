@@ -400,7 +400,7 @@ async fn a_pick_keeps_a_preferred_edition_as_a_preference() {
                 .db()
                 .run_sql(&format!(
                     "UPDATE search_jobs SET candidates_blob = \
-                     json_set(candidates_blob, '$.release_preferred', json('true')) \
+                     json_set(candidates_blob, '$.release_preferred', json('true'), '$.edition_mode', 'any_of_group') \
                      WHERE id = '{job_id}'"
                 ))
                 .expect("payload marked preferred");
@@ -1464,6 +1464,7 @@ async fn park_on_search(journal: &Journal, task_id: &'static str, job_id: &str) 
             JobPayload {
                 release_mbid: Some(RELEASE.to_owned()),
                 release_preferred: false,
+                edition_mode: Some(droppedneedle_acquire::edition::EditionMode::Pinned),
                 tracks_total: Some(4),
                 candidates: Vec::new(),
             },
@@ -2248,4 +2249,344 @@ async fn an_album_holds_one_unlisted_set_until_a_complete_copy_lands() {
 
 fn owned((reason, state): (&str, &str)) -> (String, String) {
     (reason.to_owned(), state.to_owned())
+}
+
+#[tokio::test]
+async fn fit_other_edition_checks_cached_first_clones_across_editions_and_preserves_full_hits() {
+    use droppedneedle_providers::executor::Method;
+    use droppedneedle_providers::test_support::Scripted;
+
+    const FIT_GROUP: &str = "99999999-9999-4999-8999-999999999991";
+    const ED_INITIAL: &str = "99999999-0000-4000-8000-000000000001";
+    const ED_A_MP3: &str = "99999999-0000-4000-8000-000000000002";
+    const ED_B_FLAC: &str = "99999999-0000-4000-8000-000000000003";
+
+    let answer = |body: Value| Scripted::Answer {
+        status: 200,
+        headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+        body: body.to_string().into_bytes(),
+    };
+    let make_tracks = |count: usize| -> Vec<Value> {
+        TITLES[..count]
+            .iter()
+            .enumerate()
+            .map(|(index, (title, length))| {
+                let ms = (*length * 1000.0) as u64;
+                json!({
+                    "id": format!("dddddddd-0000-4000-8000-00000000000{index}"),
+                    "position": index + 1,
+                    "number": (index + 1).to_string(),
+                    "title": title,
+                    "length": ms,
+                    "recording": {
+                        "id": format!("eeeeeeee-0000-4000-8000-00000000000{index}"),
+                        "title": title,
+                        "length": ms
+                    }
+                })
+            })
+            .collect()
+    };
+
+    let wire = Arc::new(droppedneedle_providers::test_support::ScriptedWire::new());
+    let editions = json!([
+        {"id": ED_INITIAL, "title": "Blue Lines", "status": "Official", "country": "US", "date": "1991",
+         "release-group": {"id": FIT_GROUP},
+         "media": [{"position": 1, "format": "Digital Media", "track-count": 5}]},
+        {"id": ED_A_MP3, "title": "Blue Lines", "status": "Official", "country": "US", "date": "1991",
+         "release-group": {"id": FIT_GROUP},
+         "media": [{"position": 1, "format": "CD", "track-count": 4}]},
+        {"id": ED_B_FLAC, "title": "Blue Lines", "status": "Official", "country": "GB", "date": "1991",
+         "release-group": {"id": FIT_GROUP},
+         "media": [{"position": 1, "format": "CD", "track-count": 3}]}
+    ]);
+    wire.on(
+        Method::Get,
+        &format!("{MIRROR}/release-group/{FIT_GROUP}"),
+        answer(json!({"id": FIT_GROUP, "title": "Blue Lines", "primary-type": "Album", "releases": editions})),
+    );
+    wire.on(
+        Method::Get,
+        &format!("{MIRROR}/release"),
+        answer(json!({"count": 3, "offset": 0, "releases": editions})),
+    );
+    wire.on(
+        Method::Get,
+        &format!("{MIRROR}/release/{ED_A_MP3}"),
+        answer(json!({"id": ED_A_MP3, "title": "Blue Lines", "status": "Official",
+                      "media": [{"position": 1, "format": "CD", "track-count": 4, "tracks": make_tracks(4)}]})),
+    );
+    wire.on(
+        Method::Get,
+        &format!("{MIRROR}/release/{ED_B_FLAC}"),
+        answer(json!({"id": ED_B_FLAC, "title": "Blue Lines", "status": "Official",
+                      "media": [{"position": 1, "format": "CD", "track-count": 3, "tracks": make_tracks(3)}]})),
+    );
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    // Peer A: 4-track MP3 320 matching ED_A_MP3 (listed first in edition order).
+    let mut mp3_peer = peer("peer-mp3", "@@music\\MA\\Blue Lines MP3", &[0, 1, 2, 3]);
+    for file in mp3_peer["files"].as_array_mut().unwrap() {
+        let name = file["filename"].as_str().unwrap().replace(".flac", ".mp3");
+        file["filename"] = json!(name);
+        file["extension"] = json!("mp3");
+        file["bitDepth"] = Value::Null;
+        file["bitRate"] = json!(320);
+    }
+    // Peer B: 3-track 24-bit FLAC matching ED_B_FLAC (higher recipe quality!).
+    let mut flac_peer = peer("peer-flac24", "@@music\\MA\\Blue Lines 24bit", &[0, 1, 2]);
+    for file in flac_peer["files"].as_array_mut().unwrap() {
+        file["bitDepth"] = json!(24);
+        file["sampleRate"] = json!(96_000);
+    }
+    mock.script_responses(vec![mp3_peer, flac_peer]);
+
+    let mut albums = fixed_albums();
+    albums
+        .releases
+        .insert(ED_INITIAL.to_owned(), preferred_edition(ED_INITIAL));
+    let rig = rig_with(
+        &mock,
+        true,
+        Arc::new(albums),
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
+        Some(wire.clone()),
+    )
+    .await;
+
+    // Manual search (SearchJobs::run) with release_mbid: None must run fit_other_edition,
+    // score clones across editions, pick 24-bit FLAC (ED_B_FLAC) over MP3 (ED_A_MP3),
+    // re-number candidate_index, and update JobPayload.release_mbid & tracks_total.
+    let owner = principal("u1");
+    let mut updates = rig.events.subscribe(owner.user_id());
+    let StartOutcome::Searching(job_id) = rig
+        .jobs
+        .start(
+            &owner,
+            AlbumSearch {
+                artist_name: "Massive Attack".to_owned(),
+                album_title: "Blue Lines".to_owned(),
+                year: Some(1991),
+                release_group_mbid: Some(FIT_GROUP.to_owned()),
+                release_mbid: None,
+            },
+        )
+        .await
+        .expect("manual search starts")
+    else {
+        panic!("expected Searching");
+    };
+    tokio::time::timeout(crate::common::PATIENCE, async {
+        while rig
+            .jobs
+            .get(&owner, &job_id)
+            .await
+            .expect("job reads")
+            .row
+            .status
+            == JobStatus::Searching
+        {
+            updates.next().await.expect("events open");
+        }
+    })
+    .await
+    .expect("manual search finishes");
+
+    let view = rig.jobs.get(&owner, &job_id).await.expect("job reads");
+    assert!(
+        !view.edition_pinned(),
+        "manual search without release_mbid must stay unpinned"
+    );
+    let payload = view.payload.expect("payload present");
+    assert_eq!(
+        payload.release_mbid.as_deref(),
+        Some(ED_B_FLAC),
+        "manual search fit_other_edition must pick the higher-quality 24-bit FLAC edition"
+    );
+    assert_eq!(
+        payload.edition_mode(),
+        droppedneedle_acquire::edition::EditionMode::AnyOfGroup
+    );
+    assert_eq!(payload.tracks_total, Some(3));
+    assert_eq!(
+        payload.candidates[0].view.username.as_deref(),
+        Some("peer-flac24")
+    );
+    assert_eq!(payload.candidates[0].view.tier, CandidateTier::Recommended);
+    for (idx, c) in payload.candidates.iter().enumerate() {
+        assert_eq!(
+            c.view.candidate_index, idx,
+            "candidate_index must be sequential"
+        );
+    }
+
+    // Re-running a second manual search on the same rig reuses the cached tracklist
+    // of ED_B_FLAC (0 extra MusicBrainz release reads for ED_B_FLAC or ED_A_MP3).
+    let release_reads = |id: &str| {
+        let path = format!("/ws/2/release/{id}");
+        wire.sent()
+            .iter()
+            .filter(|sent| sent.url.path() == path)
+            .count()
+    };
+    let reads_before = release_reads(ED_B_FLAC);
+    assert_eq!(reads_before, 1);
+    let StartOutcome::Searching(job_id_2) = rig
+        .jobs
+        .start(
+            &owner,
+            AlbumSearch {
+                artist_name: "Massive Attack".to_owned(),
+                album_title: "Blue Lines".to_owned(),
+                year: Some(1991),
+                release_group_mbid: Some(FIT_GROUP.to_owned()),
+                release_mbid: None,
+            },
+        )
+        .await
+        .expect("second manual search starts")
+    else {
+        panic!("expected Searching");
+    };
+    tokio::time::timeout(crate::common::PATIENCE, async {
+        while rig
+            .jobs
+            .get(&owner, &job_id_2)
+            .await
+            .expect("job 2 reads")
+            .row
+            .status
+            == JobStatus::Searching
+        {
+            updates.next().await.expect("events open");
+        }
+    })
+    .await
+    .expect("second manual search finishes");
+    assert_eq!(
+        release_reads(ED_B_FLAC),
+        reads_before,
+        "cached tracklist pass must spend 0 extra MB calls"
+    );
+    let view2 = rig.jobs.get(&owner, &job_id_2).await.expect("job 2 reads");
+    assert_eq!(
+        view2.payload.expect("payload 2").release_mbid.as_deref(),
+        Some(ED_B_FLAC)
+    );
+
+    // Verify ListedFolder retains full folder_hits even if initial pick.files was
+    // trimmed to 1 file (e.g. 1-track only_paired), and fit_edition rebuilds self.pin
+    // and self.view.files from Candidate::from_folder(pick).
+    {
+        use droppedneedle_acquire::downloads::plan::ExpectedTrack;
+        use droppedneedle_acquire::edition::EditionMode;
+        use droppedneedle_acquire::search_jobs::candidates::{Candidate, Pin};
+        use droppedneedle_acquire::slskd::folders::{RankRequest, rank_listing};
+        use droppedneedle_acquire::slskd::{DownloadPolicy, SearchResult};
+
+        let four_hits: Vec<SearchResult> = TITLES
+            .iter()
+            .enumerate()
+            .map(|(i, (title, len))| SearchResult {
+                username: "full-peer".to_owned(),
+                filename: format!("Music\\Blue Lines\\{:02} {title}.flac", i + 1),
+                parent_directory: String::new(),
+                size: 10_000,
+                extension: "flac".to_owned(),
+                bitrate: None,
+                bit_depth: Some(16),
+                sample_rate: Some(44_100),
+                duration: Some(*len),
+                has_free_slot: true,
+                upload_speed: 500,
+                queue_length: 0,
+            })
+            .collect();
+        let one_track = [ExpectedTrack {
+            track_number: 1,
+            disc_number: 1,
+            duration_seconds: Some(TITLES[0].1),
+            recording_mbid: None,
+            title: Some(TITLES[0].0.to_owned()),
+            release_track_mbid: None,
+            isrcs: Vec::new(),
+        }];
+        let policy = DownloadPolicy::default();
+        // Pinned 1-track initial ranking trims pick.files to 1 file via only_paired,
+        // while pick.folder_hits keeps all 4 files!
+        let mut pick = rank_listing(
+            &four_hits,
+            RankRequest {
+                tracklist: &one_track,
+                wanted: &[],
+                single_track: false,
+                album_title: "Blue Lines",
+                edition_mode: EditionMode::Pinned,
+            },
+            &policy,
+        )
+        .remove(0);
+        assert_eq!(pick.files.len(), 1, "only_paired trims pick.files to 1");
+        assert_eq!(pick.folder_hits.len(), 4, "folder_hits retains all 4 hits");
+        // Mark as unfit for a 5-track edition so fit_edition runs against the 4-track edition.
+        pick.total = 5;
+        let mut candidate = Candidate::from_listed_folder(pick, &policy, "Blue Lines", false);
+        assert_eq!(candidate.listed_audio(), 4);
+        assert_eq!(candidate.view.files.len(), 1);
+        let four_tracks: Vec<ExpectedTrack> = TITLES
+            .iter()
+            .enumerate()
+            .map(|(i, (title, len))| ExpectedTrack {
+                track_number: (i + 1) as i64,
+                disc_number: 1,
+                duration_seconds: Some(*len),
+                recording_mbid: None,
+                title: Some((*title).to_owned()),
+                release_track_mbid: None,
+                isrcs: Vec::new(),
+            })
+            .collect();
+        let quality = candidate.fit_edition(&four_tracks, EditionMode::AnyOfGroup);
+        assert!(
+            quality.is_some(),
+            "4-track edition must fit full folder hits"
+        );
+        assert_eq!(
+            candidate.view.files.len(),
+            4,
+            "fit_edition must rebuild view.files from Candidate::from_folder"
+        );
+        let Pin::Soulseek { files, .. } = &candidate.pin else {
+            panic!("expected Soulseek pin");
+        };
+        assert_eq!(
+            files.len(),
+            4,
+            "fit_edition must rebuild Pin::Soulseek.files from Candidate::from_folder"
+        );
+    }
+
+    // Automatic review that parks on a preferred edition must keep JobPayload.release_mbid
+    // populated while remaining AnyOfGroup (unpinned).
+    let (_, _, parked_payload) = look_once(
+        &mock,
+        &wire,
+        peer("partial", "@@music\\MA\\Blue Lines", &[0, 1]),
+        FIT_GROUP,
+        ED_INITIAL,
+        false,
+    )
+    .await;
+    let parked_payload = parked_payload.expect("parked payload present");
+    assert_eq!(
+        parked_payload.release_mbid.as_deref(),
+        Some(ED_INITIAL),
+        "parked review JobPayload must retain resolved reference release_mbid"
+    );
+    assert_eq!(
+        parked_payload.edition_mode(),
+        droppedneedle_acquire::edition::EditionMode::AnyOfGroup,
+        "parked preferred review must stay AnyOfGroup"
+    );
+    assert!(!parked_payload.edition_pinned());
 }

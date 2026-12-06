@@ -36,6 +36,7 @@ use std::collections::{BTreeSet, HashMap};
 use super::policy::{DownloadPolicy, search_tier};
 use super::repository::SearchResult;
 use crate::downloads::plan::{ExpectedTrack, TrackPosition};
+use crate::edition::EditionMode;
 use crate::landing::quality::{RecipeFit, worst};
 use droppedneedle_library::matching::strings::{fold, string_dist};
 use droppedneedle_library::tags::{AudioFormat, format_for_extension};
@@ -45,8 +46,17 @@ const FILLER_WORDS: [&str; 7] = [
     "track", "tracks", "audio", "unknown", "untitled", "song", "songs",
 ];
 
-/// Paired lengths further apart than this count against a folder.
-const CLOSE_LENGTH_SECONDS: f64 = 3.0;
+/// Tight length tiebreak for all modes (exact pressing timing).
+const PINNED_CLOSE_LENGTH_SECONDS: f64 = 3.0;
+/// Grace band aligned with `droppedneedle_library::matching::LENGTH_GRACE_SECS`.
+const UNPINNED_GRACE_SECONDS: f64 = 10.0;
+/// Soft-drift floor aligned with `lengths_agree()` so every paired track's
+/// soft band is reachable without a dead gap.
+const SOFT_DRIFT_FLOOR_SECONDS: f64 = 15.0;
+/// Relative soft-drift ceiling per track (`(want * 0.10).max(15.0)`).
+const SOFT_DRIFT_RATIO: f64 = 0.10;
+/// Album-level total duration drift ceiling for soft-drift promotion.
+const TOTAL_LENGTH_DRIFT_RATIO: f64 = 0.05;
 
 /// What the ranking is asked for.
 #[derive(Debug, Clone, Copy)]
@@ -60,10 +70,11 @@ pub struct RankRequest<'a> {
     pub wanted: &'a [TrackPosition],
     /// A single-track download: lone-track shares rank last.
     pub single_track: bool,
-    /// No person chose the release: the landing may take another edition
-    /// the files make whole, so audio the tracklist leaves unpaired is
-    /// still fetched.
-    pub release_preferred: bool,
+    /// Album title for folder matching.
+    pub album_title: &'a str,
+    /// Whether this search accepts any edition of the release group or is
+    /// pinned to one release.
+    pub edition_mode: EditionMode,
 }
 
 /// One ranked folder.
@@ -75,12 +86,24 @@ pub struct FolderPick {
     pub folder: String,
     /// Files to enqueue from it.
     pub files: Vec<SearchResult>,
+    /// Complete raw hits from the peer folder before `only_paired` trimming.
+    pub folder_hits: Vec<SearchResult>,
     /// Release tracks the folder holds (audio files when no tracklist).
     pub coverage: usize,
     /// Tracks on the release (0 when unknown).
     pub total: usize,
-    /// Paired files whose length is unknown or off the release's.
+    /// Paired files whose length exceeds the hard tolerance band.
     pub duration_misses: usize,
+    /// Paired files within the album-level soft-drift band (AnyOfGroup only).
+    pub soft_duration_drifts: usize,
+    /// Paired files whose length differs by more than `PINNED_CLOSE_LENGTH_SECONDS`
+    /// (tiebreak only).
+    pub tight_duration_misses: usize,
+    /// Paired files where either peer or MusicBrainz duration is unknown
+    /// (tiebreak only; never a miss).
+    pub unknown_durations: usize,
+    /// 1-track single folder fit tiebreak (`0` for multi-track albums).
+    pub single_folder_fit: u8,
     /// Paired files to fetch whose names give another title than their
     /// track's, in tracklist order.
     pub title_conflicts: Vec<TitleConflict>,
@@ -187,9 +210,13 @@ fn ranked(
                 Ordering::Equal
             })
             .then(a.title_conflicts.len().cmp(&b.title_conflicts.len()))
+            .then(a.single_folder_fit.cmp(&b.single_folder_fit))
             .then(a.duration_misses.cmp(&b.duration_misses))
             .then(a.unknown_quality.cmp(&b.unknown_quality))
             .then(a.quality.cmp(&b.quality))
+            .then(a.soft_duration_drifts.cmp(&b.soft_duration_drifts))
+            .then(a.tight_duration_misses.cmp(&b.tight_duration_misses))
+            .then(a.unknown_durations.cmp(&b.unknown_durations))
             .then(if names_tracks {
                 Ordering::Equal
             } else {
@@ -279,21 +306,69 @@ fn judge(
     if audio.is_empty() {
         return None;
     }
-    let (coverage, total, duration_misses, assigned) = if request.tracklist.is_empty() {
-        (audio.len(), 0, 0, HashMap::new())
+    let (
+        coverage,
+        total,
+        mut duration_misses,
+        mut soft_duration_drifts,
+        tight_duration_misses,
+        unknown_durations,
+        known_have_sum,
+        known_want_sum,
+        assigned,
+    ) = if request.tracklist.is_empty() {
+        (audio.len(), 0, 0, 0, 0, 0, 0.0, 0.0, HashMap::new())
     } else {
         let assigned = assign(&audio, request.tracklist);
-        let misses = assigned
-            .iter()
-            .filter(|(track, file)| {
-                let expected = request.tracklist[**track].duration_seconds;
-                match (audio[**file].hit.duration, expected) {
-                    (Some(have), Some(want)) => (have - want).abs() > CLOSE_LENGTH_SECONDS,
-                    _ => true,
+        let mut hard_misses = 0usize;
+        let mut soft_drifts = 0usize;
+        let mut tight_misses = 0usize;
+        let mut unknown = 0usize;
+        let mut have_sum = 0.0_f64;
+        let mut want_sum = 0.0_f64;
+        for (track, file) in &assigned {
+            let expected = request.tracklist[*track].duration_seconds;
+            match (audio[*file].hit.duration, expected) {
+                (Some(have), Some(want)) if have > 0.0 && want > 0.0 => {
+                    have_sum += have;
+                    want_sum += want;
+                    let delta = (have - want).abs();
+                    if delta > PINNED_CLOSE_LENGTH_SECONDS {
+                        tight_misses += 1;
+                    }
+                    match request.edition_mode {
+                        EditionMode::AnyOfGroup => {
+                            let soft_ceiling =
+                                (want * SOFT_DRIFT_RATIO).max(SOFT_DRIFT_FLOOR_SECONDS);
+                            if delta > soft_ceiling {
+                                hard_misses += 1;
+                            } else if delta > UNPINNED_GRACE_SECONDS {
+                                soft_drifts += 1;
+                            }
+                        }
+                        EditionMode::Pinned => {
+                            if delta > UNPINNED_GRACE_SECONDS {
+                                hard_misses += 1;
+                            }
+                        }
+                    }
                 }
-            })
-            .count();
-        (assigned.len(), request.tracklist.len(), misses, assigned)
+                _ => {
+                    unknown += 1;
+                }
+            }
+        }
+        (
+            assigned.len(),
+            request.tracklist.len(),
+            hard_misses,
+            soft_drifts,
+            tight_misses,
+            unknown,
+            have_sum,
+            want_sum,
+            assigned,
+        )
     };
     let mut conflicted: Vec<(usize, usize)> = assigned
         .iter()
@@ -322,6 +397,21 @@ fn judge(
             title: request.tracklist[track].title.clone().unwrap_or_default(),
         })
         .collect();
+    if soft_duration_drifts > 0 {
+        let total_ok = known_want_sum <= 0.0
+            || (known_have_sum - known_want_sum).abs() <= known_want_sum * TOTAL_LENGTH_DRIFT_RATIO;
+        let promote = request.edition_mode == EditionMode::AnyOfGroup
+            && total >= 2
+            && coverage == total
+            && title_conflicts.is_empty()
+            && duration_misses == 0
+            && soft_duration_drifts <= (total / 10).max(1)
+            && total_ok;
+        if !promote {
+            duration_misses += soft_duration_drifts;
+            soft_duration_drifts = 0;
+        }
+    }
     let wanted_files = request.wanted.iter().map(|position| {
         let track = request.tracklist.iter().position(|track| {
             track.disc_number == i64::from(position.disc)
@@ -338,7 +428,7 @@ fn judge(
         // a file fills a track under another title, or a release that is only
         // a preference, keeps it. Non-audio sidecars are never enqueued:
         // landings only import audio, and artwork comes from MusicBrainz/CAA.
-        let only_paired = !request.release_preferred
+        let only_paired = request.edition_mode == EditionMode::Pinned
             && total > 0
             && coverage == total
             && title_conflicts.is_empty();
@@ -399,13 +489,19 @@ fn judge(
     let lone_track =
         !request.wanted.is_empty() && total > 1 && coverage < (total.div_ceil(2)).max(2);
     let first = files.first()?;
+    let folder_hits: Vec<SearchResult> = files.iter().map(|hit| (*hit).clone()).collect();
     Some(FolderPick {
         username,
         folder,
         files: to_fetch,
+        folder_hits,
         coverage,
         total,
         duration_misses,
+        soft_duration_drifts,
+        tight_duration_misses,
+        unknown_durations,
+        single_folder_fit: 0,
         title_conflicts,
         quality,
         unknown_quality,
@@ -605,7 +701,7 @@ fn lengths_agree(have: Option<f64>, want: Option<f64>) -> Option<bool> {
     if have <= 0.0 || want <= 0.0 {
         return None;
     }
-    Some((have - want).abs() <= (want * 0.10).max(15.0))
+    Some((have - want).abs() <= (want * SOFT_DRIFT_RATIO).max(SOFT_DRIFT_FLOOR_SECONDS))
 }
 
 /// How strongly one file is one track; `0` is not at all.
@@ -728,24 +824,40 @@ mod tests {
             r"Share\Album\03 Bonus Interview.flac",
         ]
         .as_slice();
-        let cases: [(&str, &[ExpectedTrack], bool, &[&str]); 4] = [
-            ("a pin every track paired", &two, false, paired),
-            ("a pin short of a track", &three, false, everything),
-            ("a preference every track paired", &two, true, everything),
+        let cases: [(&str, &[ExpectedTrack], EditionMode, &[&str]); 4] = [
+            (
+                "a pin every track paired",
+                &two,
+                EditionMode::Pinned,
+                paired,
+            ),
+            (
+                "a pin short of a track",
+                &three,
+                EditionMode::Pinned,
+                everything,
+            ),
+            (
+                "a preference every track paired",
+                &two,
+                EditionMode::AnyOfGroup,
+                everything,
+            ),
             (
                 "a pin with a track filled by another title",
                 &misnamed,
-                false,
+                EditionMode::Pinned,
                 everything,
             ),
         ];
         let policy = DownloadPolicy::default();
-        for (case, tracklist, release_preferred, fetched) in cases {
+        for (case, tracklist, edition_mode, fetched) in cases {
             let request = RankRequest {
                 tracklist,
                 wanted: &[],
                 single_track: false,
-                release_preferred,
+                album_title: "Album",
+                edition_mode,
             };
             for picks in [
                 rank_folders(&hits, request, &policy),
@@ -785,7 +897,8 @@ mod tests {
                 tracklist,
                 wanted: &[],
                 single_track: false,
-                release_preferred: false,
+                album_title: "Album",
+                edition_mode: EditionMode::Pinned,
             };
             for picks in [
                 rank_folders(&hits, request, &policy),
@@ -836,7 +949,8 @@ mod tests {
             tracklist,
             wanted: &[],
             single_track: false,
-            release_preferred: false,
+            album_title: "Blue Lines",
+            edition_mode: EditionMode::Pinned,
         };
         let policy = DownloadPolicy::default();
 
@@ -934,7 +1048,8 @@ mod tests {
                 tracklist: &tracklist,
                 wanted: &wanted,
                 single_track: true,
-                release_preferred: false,
+                album_title: "Blue Lines",
+                edition_mode: EditionMode::Pinned,
             },
             &DownloadPolicy::default(),
         );
@@ -971,7 +1086,8 @@ mod tests {
                 tracklist: &tracklist,
                 wanted: &[],
                 single_track: false,
-                release_preferred: false,
+                album_title: "Album",
+                edition_mode: EditionMode::Pinned,
             },
             &DownloadPolicy::default(),
         );
@@ -1003,7 +1119,8 @@ mod tests {
                 tracklist: &tracklist,
                 wanted: &[],
                 single_track: false,
-                release_preferred: false,
+                album_title: "Album",
+                edition_mode: EditionMode::Pinned,
             },
             &DownloadPolicy::default(),
         );
@@ -1040,7 +1157,8 @@ mod tests {
                 tracklist: &tracklist,
                 wanted: &wanted,
                 single_track: false,
-                release_preferred: false,
+                album_title: "Album",
+                edition_mode: EditionMode::Pinned,
             },
             &DownloadPolicy::default(),
         );
@@ -1080,7 +1198,8 @@ mod tests {
             tracklist: &tracklist,
             wanted: &[],
             single_track: false,
-            release_preferred: false,
+            album_title: "Album",
+            edition_mode: EditionMode::Pinned,
         };
         let picks = rank_folders(&hits, request, &DownloadPolicy::default());
         let order: Vec<_> = picks
@@ -1125,5 +1244,105 @@ mod tests {
         );
         assert_eq!(folder_of("a\\Album CD 3\\01.flac").1, Some(3));
         assert_eq!(folder_of("a\\Abcd 2\\01.flac").1, None);
+    }
+
+    #[test]
+    fn rumours_24bit_flac_with_one_soft_fadeout_drift_beats_mp3_and_stays_recommended() {
+        use crate::search_jobs::candidates::{Candidate, CandidateTier};
+
+        let mut tracklist: Vec<ExpectedTrack> = (1..=10)
+            .map(|n| track(n, &format!("Track {n}"), 210.0))
+            .collect();
+        tracklist.push(track(11, "Gold Dust Woman", 301.0));
+
+        let mut hits: Vec<SearchResult> = Vec::new();
+        for n in 1..=11 {
+            let title = if n == 11 {
+                "Gold Dust Woman".to_owned()
+            } else {
+                format!("Track {n}")
+            };
+            let flac_dur = if n == 11 { 312.0 } else { 210.0 };
+            let mp3_dur = if n == 11 { 301.0 } else { 210.0 };
+            hits.push(SearchResult {
+                bit_depth: Some(24),
+                sample_rate: Some(96_000),
+                ..hit(
+                    "hi-res",
+                    &format!("Music\\Rumours 24bit\\{n:02} {title}.flac"),
+                    flac_dur,
+                    true,
+                )
+            });
+            hits.push(SearchResult {
+                extension: "mp3".to_owned(),
+                bitrate: Some(192),
+                bit_depth: None,
+                sample_rate: Some(44_100),
+                ..hit(
+                    "lossy",
+                    &format!("Music\\Rumours MP3\\{n:02} {title}.mp3"),
+                    mp3_dur,
+                    true,
+                )
+            });
+        }
+
+        let request = RankRequest {
+            tracklist: &tracklist,
+            wanted: &[],
+            single_track: false,
+            album_title: "Rumours",
+            edition_mode: EditionMode::AnyOfGroup,
+        };
+        let picks = rank_listing(&hits, request, &DownloadPolicy::default());
+        assert_eq!(picks.len(), 2);
+        assert_eq!(
+            picks[0].username, "hi-res",
+            "24-bit FLAC with one +11s fade-out drift must beat 192k MP3"
+        );
+        assert_eq!(picks[0].duration_misses, 0);
+        assert_eq!(picks[0].soft_duration_drifts, 1);
+        let candidate = Candidate::from_folder(picks[0].clone());
+        assert_eq!(candidate.view.tier, CandidateTier::Recommended);
+        assert_eq!(
+            candidate.view.note.code,
+            crate::search_jobs::candidates::CandidateNoteCode::MinorLengthDrift
+        );
+    }
+
+    #[test]
+    fn missing_peer_or_mb_duration_is_not_a_duration_miss() {
+        use crate::search_jobs::candidates::{Candidate, CandidateTier};
+
+        let tracklist = vec![
+            ExpectedTrack {
+                duration_seconds: None,
+                ..track(1, "Alpha", 200.0)
+            },
+            track(2, "Beta", 210.0),
+        ];
+        let hits = vec![
+            hit("peer", "Music\\Album\\01 Alpha.flac", 200.0, true),
+            SearchResult {
+                duration: None,
+                ..hit("peer", "Music\\Album\\02 Beta.flac", 210.0, true)
+            },
+        ];
+        let request = RankRequest {
+            tracklist: &tracklist,
+            wanted: &[],
+            single_track: false,
+            album_title: "Album",
+            edition_mode: EditionMode::AnyOfGroup,
+        };
+        let picks = rank_listing(&hits, request, &DownloadPolicy::default());
+        assert_eq!(picks.len(), 1);
+        assert_eq!(
+            picks[0].duration_misses, 0,
+            "missing peer or MB duration must never count as a duration miss"
+        );
+        let candidate = Candidate::from_folder(picks[0].clone());
+        assert_eq!(candidate.view.tier, CandidateTier::Recommended);
     }
 }

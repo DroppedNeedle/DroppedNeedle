@@ -479,7 +479,7 @@ async fn search_watch(
         barcode: None,
         wanted: Vec::new(),
         track: None,
-        release_preferred: false,
+        edition_mode: crate::edition::EditionMode::AnyOfGroup,
         tracklist_unread: false,
     };
     let (mut candidates, failed) =

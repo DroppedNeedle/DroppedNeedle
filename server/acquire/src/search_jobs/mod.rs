@@ -38,7 +38,7 @@ use super::downloads::journal::Journal;
 use super::downloads::source_tag::SourceTag;
 use super::downloads::sources::DownloadSource;
 use super::downloads::store::{NewTask, TaskDetails, TaskRow};
-use super::edition::library_holds;
+use super::edition::{EditionMode, library_holds};
 use super::requests::error::RequestsError;
 use super::requests::ledger::{WantedWatch, WatchKind, WatchState};
 use super::requests::quota::QuotaLedger;
@@ -173,6 +173,13 @@ pub struct JobView {
 }
 
 impl JobView {
+    /// Whether this search job is explicitly pinned to a release MBID.
+    pub fn edition_pinned(&self) -> bool {
+        self.payload
+            .as_ref()
+            .is_some_and(JobPayload::edition_pinned)
+    }
+
     /// Why the job sits where it does, when that needs explaining.
     pub fn reason(&self) -> Option<SearchReason> {
         if let Some(code) = self.row.error_message.as_deref() {
@@ -311,21 +318,21 @@ impl SearchJobs {
     /// Ask every source, store the ranked candidates, announce.
     async fn run(self: Arc<Self>, job: NewJob) {
         // With no edition asked for, folders are ranked against the album
-        // page's edition, which a pick then only prefers.
-        let (release_mbid, release_preferred) = match job.release_mbid.clone() {
-            Some(release) => (Some(release), false),
-            None => match job.release_group_mbid.as_deref() {
-                Some(group) => {
-                    // A person is waiting on the search.
-                    let preferred = self
-                        .targets
-                        .preferred_edition(group, RequestPriority::UserInitiated)
-                        .await;
-                    let found = preferred.is_some();
-                    (preferred, found)
-                }
-                None => (None, false),
-            },
+        // page's edition in AnyOfGroup mode, which a pick then only prefers.
+        let (mut release_mbid, edition_mode) = match job.release_mbid.clone() {
+            Some(release) => (Some(release), EditionMode::Pinned),
+            None => {
+                let preferred = match job.release_group_mbid.as_deref() {
+                    Some(group) => {
+                        // A person is waiting on the search.
+                        self.targets
+                            .preferred_edition(group, RequestPriority::UserInitiated)
+                            .await
+                    }
+                    None => None,
+                };
+                (preferred, EditionMode::AnyOfGroup)
+            }
         };
         let (tracklist, barcode) = match release_mbid.as_deref() {
             Some(release) => self.targets.edition_tracklist(release).await,
@@ -339,11 +346,31 @@ impl SearchJobs {
             barcode,
             wanted: Vec::new(),
             track: None,
-            release_preferred,
+            edition_mode,
             tracklist_unread: false,
         };
         let sources = self.worker.sources_now();
-        let (candidates, failed) = search_sources(&sources, &target, &job.id).await;
+        let (mut candidates, failed) = search_sources(&sources, &target, &job.id).await;
+        let mut tracks_total = (!target.tracklist.is_empty()).then_some(target.tracklist.len());
+        if edition_mode == EditionMode::AnyOfGroup
+            && let Some(group) = job.release_group_mbid.as_deref()
+            && let Some(fit) = review::fit_other_edition(
+                &self.targets,
+                group,
+                edition_mode,
+                |release| {
+                    release_mbid
+                        .as_deref()
+                        .is_some_and(|tried| tried.eq_ignore_ascii_case(release))
+                },
+                RequestPriority::UserInitiated,
+                &mut candidates,
+            )
+            .await
+        {
+            release_mbid = Some(fit.release_mbid);
+            tracks_total = Some(fit.tracks);
+        }
         let count = candidates.len();
         let (status, reason) = if count == 0 && failed > 0 && failed == sources.len() {
             (JobStatus::Failed, Some(SearchReason::SourcesFailed.code()))
@@ -352,8 +379,9 @@ impl SearchJobs {
         };
         let payload = JobPayload {
             release_mbid,
-            release_preferred,
-            tracks_total: (!target.tracklist.is_empty()).then_some(target.tracklist.len()),
+            release_preferred: edition_mode == EditionMode::AnyOfGroup,
+            edition_mode: Some(edition_mode),
+            tracks_total,
             candidates,
         };
         match self.store.finish(&job.id, status, payload, reason).await {
@@ -509,14 +537,14 @@ impl SearchJobs {
                 release_mbid: payload
                     .release_mbid
                     .clone()
-                    .filter(|_| !payload.release_preferred),
+                    .filter(|_| payload.edition_mode() == EditionMode::Pinned),
                 year: row.year,
                 ..TaskDetails::default()
             },
             preferred_release: payload
                 .release_mbid
                 .clone()
-                .filter(|_| payload.release_preferred),
+                .filter(|_| payload.edition_mode() == EditionMode::AnyOfGroup),
             username: match &candidate.pin {
                 Pin::Soulseek { username, .. } => Some(username.clone()),
                 Pin::Release { .. } => None,

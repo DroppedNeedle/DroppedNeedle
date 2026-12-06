@@ -308,6 +308,18 @@ struct Selection {
 const EDITION_PAGE: u32 = 100;
 /// Pages read at most when listing every edition (500 editions).
 const EDITION_PAGES: u32 = 5;
+/// MusicBrainz caps `lookup_release_group` at 25 releases; groups at or above
+/// this count consult the shared page-1 release index cache when choosing a
+/// preferred edition.
+const GROUP_LOOKUP_RELEASE_CAP: usize = 25;
+
+/// Page 0 of a release group's editions from MusicBrainz's release index,
+/// shared between `select_edition_with` and `every_edition`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct EditionsPage {
+    items: Vec<AlbumEditionItem>,
+    total: u64,
+}
 
 impl Catalog {
     pub(super) fn group_key(&self, mbid: &str) -> CacheKey {
@@ -618,7 +630,23 @@ impl Catalog {
     /// record of it), then the release closest to the library's file count,
     /// then the saved edition preferences. The library's edition stands even when the
     /// group lookup does not list it (MusicBrainz lists at most 25).
-    async fn select_edition(&self, group: &GroupDetail) -> Result<Selection, CatalogError> {
+    async fn select_edition(
+        &self,
+        group: &GroupDetail,
+        priority: RequestPriority,
+    ) -> Result<Selection, CatalogError> {
+        self.select_edition_with(group, priority, None).await
+    }
+
+    /// [`Self::select_edition`], optionally reusing already-loaded editions
+    /// from [`Self::every_edition`] so `album_editions_at` never duplicates a
+    /// page-1 lookup.
+    async fn select_edition_with(
+        &self,
+        group: &GroupDetail,
+        priority: RequestPriority,
+        preloaded_editions: Option<&[AlbumEditionItem]>,
+    ) -> Result<Selection, CatalogError> {
         let evidence = self
             .local()
             .edition_evidence(&group.mbid)
@@ -638,10 +666,19 @@ impl Catalog {
                 .map(|(_, release)| release.id.clone())
         }) {
             (Some(closest), Some("file_count"))
-        } else if let Some(first) = self.preferred(&ranked) {
-            (Some(first), Some("preferred"))
+        } else if group.releases.len() < GROUP_LOOKUP_RELEASE_CAP {
+            match self.preferred(&ranked) {
+                Some(first) => (Some(first), Some("preferred")),
+                None => (None, None),
+            }
         } else {
-            (None, None)
+            match self
+                .preferred_with_page_one(group, &ranked, priority, preloaded_editions)
+                .await
+            {
+                Some(first) => (Some(first), Some("preferred")),
+                None => (None, None),
+            }
         };
         Ok(Selection {
             selected,
@@ -665,7 +702,7 @@ impl Catalog {
         let Some(detail) = self.group_detail_at(group, priority).await? else {
             return Ok(None);
         };
-        let selection = self.select_edition(&detail).await?;
+        let selection = self.select_edition(&detail, priority).await?;
         Ok(selection
             .selected
             .filter(|_| selection.basis == Some("preferred")))
@@ -682,22 +719,78 @@ impl Catalog {
             .iter()
             .enumerate()
             .min_by_key(|(rank, release)| {
-                let facts = droppedneedle_library::edition_prefs::EditionFacts {
-                    status: release.status.as_deref(),
-                    formats: release.formats.iter().map(String::as_str).collect(),
-                    country: release.country.as_deref(),
-                    date: release.date.as_deref(),
-                    text: release
-                        .title
-                        .iter()
-                        .chain(release.disambiguation.iter())
-                        .map(String::as_str)
-                        .collect(),
-                    types: Vec::new(),
-                };
+                let facts = edition_facts_from_summary(release);
                 (prefs.key(&facts), *rank)
             })
             .map(|(_, release)| release.id.clone())
+    }
+
+    /// [`Self::preferred`] for release groups at or above MusicBrainz's
+    /// 25-release group-lookup cap: ranks the union of `ranked` and page 0
+    /// of the release index (reusing `preloaded_editions`, cached `rg_editions`,
+    /// or `rg_editions_p1`). On a MusicBrainz error, falls back to `ranked`.
+    async fn preferred_with_page_one(
+        &self,
+        group: &GroupDetail,
+        ranked: &[&ReleaseSummary],
+        priority: RequestPriority,
+        preloaded_editions: Option<&[AlbumEditionItem]>,
+    ) -> Option<String> {
+        let prefs = self.upstream().settings().edition_preferences()?;
+        let extra: Vec<AlbumEditionItem> = if let Some(preloaded) = preloaded_editions {
+            preloaded.to_vec()
+        } else if let Some(cached) = self
+            .upstream()
+            .cache()
+            .peek::<Vec<AlbumEditionItem>>(&self.editions_key(&group.mbid))
+            .await
+            .flatten()
+        {
+            cached
+        } else {
+            match self.editions_page_one(&group.mbid, priority).await {
+                Ok(page) => page.items,
+                Err(error) => {
+                    tracing::info!(
+                        album = %group.mbid,
+                        %error,
+                        "page-1 edition lookup unavailable; selecting from group releases"
+                    );
+                    Vec::new()
+                }
+            }
+        };
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut best: Option<(
+            droppedneedle_library::edition_prefs::PreferenceKey,
+            usize,
+            String,
+        )> = None;
+        let mut consider =
+            |id: &str, key: droppedneedle_library::edition_prefs::PreferenceKey, rank: usize| {
+                let lower = id.to_ascii_lowercase();
+                if !seen.insert(lower) {
+                    return;
+                }
+                let replace = match &best {
+                    None => true,
+                    Some((best_key, best_rank, best_id)) => {
+                        (key, rank, id) < (*best_key, *best_rank, best_id.as_str())
+                    }
+                };
+                if replace {
+                    best = Some((key, rank, id.to_owned()));
+                }
+            };
+        for (rank, release) in ranked.iter().enumerate() {
+            let facts = edition_facts_from_summary(release);
+            consider(&release.id, prefs.key(&facts), rank);
+        }
+        for item in &extra {
+            let facts = edition_facts_from_item(item);
+            consider(&item.release_mbid, prefs.key(&facts), usize::MAX);
+        }
+        best.map(|(_, _, id)| id)
     }
 
     async fn tracks_for_group(
@@ -705,7 +798,7 @@ impl Catalog {
         group: &GroupDetail,
         priority: RequestPriority,
     ) -> Result<AlbumTracksInfo, CatalogError> {
-        let selection = self.select_edition(group).await?;
+        let selection = self.select_edition(group, priority).await?;
         let mut candidates: Vec<String> = selection.selected.iter().cloned().collect();
         for release in group.ranked().into_iter().take(TRACKLIST_CANDIDATES) {
             if !candidates.contains(&release.id) {
@@ -724,17 +817,7 @@ impl Catalog {
             } else {
                 Some("ranked")
             };
-            return Ok(AlbumTracksInfo {
-                total_tracks: audio_track_count(track_formats(&release.tracks)),
-                video_discs: video_discs(&release.tracks),
-                total_length: (release.total_length > 0).then_some(release.total_length),
-                tracks: release.tracks,
-                label: release.label,
-                barcode: release.barcode,
-                country: release.country,
-                selected_release_mbid: Some(candidate),
-                pick_basis: basis.map(str::to_owned),
-            });
+            return Ok(tracks_info_from_release(release, candidate, basis));
         }
         Ok(AlbumTracksInfo::default())
     }
@@ -898,12 +981,6 @@ impl Catalog {
             .group_detail_at(&id, priority)
             .await?
             .ok_or(CatalogError::NotFound)?;
-        let selection = self.select_edition(&group).await?;
-        let matches = |wanted: &Option<String>, id: &str| {
-            wanted
-                .as_deref()
-                .is_some_and(|wanted| wanted.eq_ignore_ascii_case(id))
-        };
         let mut items = match self.every_edition(&group.mbid, priority).await {
             Ok(items) if !items.is_empty() => items,
             Ok(_) => listed_editions(&group),
@@ -911,6 +988,23 @@ impl Catalog {
                 tracing::info!(album = %group.mbid, %error, "edition index unavailable; listing the group lookup's editions");
                 listed_editions(&group)
             }
+        };
+        if let Some(prefs) = self.upstream().settings().edition_preferences() {
+            items.sort_by(|a, b| {
+                let key_a = prefs.key(&edition_facts_from_item(a));
+                let key_b = prefs.key(&edition_facts_from_item(b));
+                key_a
+                    .cmp(&key_b)
+                    .then_with(|| a.release_mbid.cmp(&b.release_mbid))
+            });
+        }
+        let selection = self
+            .select_edition_with(&group, priority, Some(&items))
+            .await?;
+        let matches = |wanted: &Option<String>, id: &str| {
+            wanted
+                .as_deref()
+                .is_some_and(|wanted| wanted.eq_ignore_ascii_case(id))
         };
         for item in &mut items {
             item.is_owned = matches(&selection.owned, &item.release_mbid);
@@ -933,8 +1027,61 @@ impl Catalog {
         )
     }
 
+    fn editions_page_one_key(&self, mbid: &str) -> CacheKey {
+        let (_, namespace) = self.upstream().musicbrainz(RequestPriority::UserInitiated);
+        CacheKey::new(
+            Source::MusicBrainz,
+            &[&namespace, "rg_editions_p1", &mbid.to_ascii_lowercase()],
+        )
+    }
+
+    /// Page 0 (`offset = 0`, `limit = EDITION_PAGE`) of one group's releases
+    /// from MusicBrainz's release index, cached under `rg_editions_p1` and
+    /// shared by `select_edition_with` and `every_edition`.
+    async fn editions_page_one(
+        &self,
+        mbid: &str,
+        priority: RequestPriority,
+    ) -> Result<EditionsPage, CatalogError> {
+        let catalog = self.clone();
+        let group = mbid.to_owned();
+        let page = self
+            .cached(
+                &self.editions_page_one_key(mbid),
+                Policy::MUSICBRAINZ_ENTITY,
+                priority,
+                move |priority| async move {
+                    let (client, _) = catalog.upstream().musicbrainz(priority);
+                    let found = client
+                        .search_release_group_editions(
+                            &group,
+                            EDITION_PAGE,
+                            0,
+                            Criticality::IdentityCritical,
+                        )
+                        .await
+                        .map_err(mb_search_error)?;
+                    let total = found.count;
+                    let items = found
+                        .items
+                        .into_iter()
+                        .filter_map(droppedneedle_library::identify::sources::edition_from_hit)
+                        .filter(|edition| edition.release_group_mbid.eq_ignore_ascii_case(&group))
+                        .map(edition_item)
+                        .collect();
+                    Ok(Fetched::Found(EditionsPage { items, total }))
+                },
+            )
+            .await?;
+        Ok(page.unwrap_or(EditionsPage {
+            items: Vec::new(),
+            total: 0,
+        }))
+    }
+
     /// Every release of one group from MusicBrainz's release index, cached
-    /// like the group detail, fetched at `priority` on a miss.
+    /// like the group detail, fetched at `priority` on a miss. Reuses the
+    /// shared page-1 cache (`rg_editions_p1`) so page 0 is never fetched twice.
     async fn every_edition(
         &self,
         mbid: &str,
@@ -948,9 +1095,13 @@ impl Catalog {
                 Policy::MUSICBRAINZ_ENTITY,
                 priority,
                 move |priority| async move {
+                    let page1 = catalog.editions_page_one(&group, priority).await?;
+                    let mut items = page1.items;
+                    if page1.total <= u64::from(EDITION_PAGE) {
+                        return Ok(Fetched::Found(items));
+                    }
                     let (client, _) = catalog.upstream().musicbrainz(priority);
-                    let mut items: Vec<AlbumEditionItem> = Vec::new();
-                    for page in 0..EDITION_PAGES {
+                    for page in 1..EDITION_PAGES {
                         let offset = page * EDITION_PAGE;
                         let found = client
                             .search_release_group_editions(
@@ -1005,17 +1156,14 @@ impl Catalog {
             .release_detail_at(&id, priority)
             .await?
             .ok_or(CatalogError::NotFound)?;
-        Ok(AlbumTracksInfo {
-            total_tracks: audio_track_count(track_formats(&release.tracks)),
-            video_discs: video_discs(&release.tracks),
-            total_length: (release.total_length > 0).then_some(release.total_length),
-            tracks: release.tracks,
-            label: release.label,
-            barcode: release.barcode,
-            country: release.country,
-            selected_release_mbid: Some(id),
-            pick_basis: None,
-        })
+        Ok(tracks_info_from_release(release, id, None))
+    }
+
+    /// Cached tracklist for one release, fresh or stale; never dials out.
+    pub async fn cached_edition_tracks(&self, raw_release: &str) -> Option<AlbumTracksInfo> {
+        let id = checked_mbid(raw_release, "release").ok()?;
+        let release = self.cached_release_detail(&id).await?;
+        Some(tracks_info_from_release(release, id, None))
     }
 
     /// `POST /albums/{album_id}/refresh`: drop the album's cached
@@ -1025,6 +1173,8 @@ impl Catalog {
         let region = self.upstream().settings().store_region();
         let mut keys = vec![
             self.group_key(&id),
+            self.editions_key(&id),
+            self.editions_page_one_key(&id),
             self.audiodb_album_key(&id),
             self.album_bio_key(&id),
             release_group_genres_key(&id),
@@ -1032,6 +1182,8 @@ impl Catalog {
         keys.extend(region.iter().map(|region| self.purchase_key(&id, region)));
         if let Ok(Some(group)) = self.group_detail(&id).await {
             keys.push(self.group_key(&group.mbid));
+            keys.push(self.editions_key(&group.mbid));
+            keys.push(self.editions_page_one_key(&group.mbid));
             keys.push(self.audiodb_album_key(&group.mbid));
             keys.push(self.album_bio_key(&group.mbid));
             keys.push(release_group_genres_key(&group.mbid));
@@ -1425,6 +1577,63 @@ fn canonical_wikipedia_url(lang: &str, title: &str) -> Option<String> {
     WebAddress::parse(url.as_str()).map(String::from)
 }
 
+/// Edition facts from a group lookup's release summary.
+fn edition_facts_from_summary(
+    release: &ReleaseSummary,
+) -> droppedneedle_library::edition_prefs::EditionFacts<'_> {
+    droppedneedle_library::edition_prefs::EditionFacts {
+        status: release.status.as_deref(),
+        formats: release.formats.iter().map(String::as_str).collect(),
+        country: release.country.as_deref(),
+        date: release.date.as_deref(),
+        text: release
+            .title
+            .iter()
+            .chain(release.disambiguation.iter())
+            .map(String::as_str)
+            .collect(),
+        types: Vec::new(),
+    }
+}
+
+/// Edition facts from an edition-list item.
+fn edition_facts_from_item(
+    item: &AlbumEditionItem,
+) -> droppedneedle_library::edition_prefs::EditionFacts<'_> {
+    droppedneedle_library::edition_prefs::EditionFacts {
+        status: item.status.as_deref(),
+        formats: item.media_formats.iter().map(String::as_str).collect(),
+        country: item.country.as_deref(),
+        date: item.date.as_deref(),
+        text: item
+            .title
+            .iter()
+            .chain(item.disambiguation.iter())
+            .map(String::as_str)
+            .collect(),
+        types: Vec::new(),
+    }
+}
+
+/// Build an [`AlbumTracksInfo`] from a cached or fetched [`ReleaseDetail`].
+fn tracks_info_from_release(
+    release: ReleaseDetail,
+    release_mbid: String,
+    basis: Option<&str>,
+) -> AlbumTracksInfo {
+    AlbumTracksInfo {
+        total_tracks: audio_track_count(track_formats(&release.tracks)),
+        video_discs: video_discs(&release.tracks),
+        total_length: (release.total_length > 0).then_some(release.total_length),
+        tracks: release.tracks,
+        label: release.label,
+        barcode: release.barcode,
+        country: release.country,
+        selected_release_mbid: Some(release_mbid),
+        pick_basis: basis.map(str::to_owned),
+    }
+}
+
 /// The library's tracks as a tracklist.
 fn local_tracks(tracks: Vec<LocalTrack>) -> AlbumTracksInfo {
     let tracks: Vec<AlbumTrack> = tracks
@@ -1493,5 +1702,470 @@ fn edition_item(edition: droppedneedle_library::identify::sources::Edition) -> A
         catalog_number: edition.catalogue_number,
         is_owned: false,
         is_pinned: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use axum::Router;
+    use axum::extract::{Path, State};
+    use axum::http::{StatusCode, Uri};
+    use axum::routing::get;
+    use droppedneedle_kernel::clock::SystemClock;
+    use droppedneedle_kernel::config::AppConfig;
+    use droppedneedle_kernel::db::Db;
+    use droppedneedle_kernel::db::cache::CacheDb;
+    use droppedneedle_kernel::http_client::HttpClientFactory;
+    use droppedneedle_kernel::ids::UuidGenerator;
+    use droppedneedle_kernel::jobs::Supervisor;
+    use droppedneedle_kernel::jobs::queue::JobQueue;
+    use droppedneedle_kernel::platform::{Platform, PlatformParts};
+    use droppedneedle_kernel::runtime_config::secret_sections::AdvancedSettings;
+    use droppedneedle_kernel::runtime_config::sections::{
+        MbSourceMode, MusicBrainzSettings, UserPreferences,
+    };
+    use droppedneedle_kernel::runtime_config::{ConfigStore, Crypto};
+    use droppedneedle_media::playback::listening::ListeningStore;
+    use droppedneedle_providers::{ProviderEndpoints, Providers, RequestPriority};
+    use serde_json::json;
+
+    use crate::artwork::warm::CoverWarm;
+    use crate::discover::facts::KeptFacts;
+    use crate::metadata::library::LocalCatalog;
+    use crate::metadata::ports::{NoDetails, NoFollows, NoPurchaseLinks};
+    use crate::metadata::upstream::{CatalogSettings, Upstream};
+    use crate::metadata::{Catalog, PageSources};
+
+    struct TestSettings {
+        api_url: String,
+    }
+
+    impl CatalogSettings for TestSettings {
+        fn musicbrainz(&self) -> Option<MusicBrainzSettings> {
+            Some(MusicBrainzSettings {
+                source_mode: MbSourceMode::Mirror,
+                api_url: self.api_url.clone(),
+                rate_limit: 0.0,
+                source_id: "test-mirror".to_owned(),
+                ..MusicBrainzSettings::default()
+            })
+        }
+        fn preferences(&self) -> UserPreferences {
+            UserPreferences::default()
+        }
+        fn advanced(&self) -> AdvancedSettings {
+            AdvancedSettings::default()
+        }
+        fn listenbrainz_enabled(&self) -> bool {
+            false
+        }
+        fn store_region(&self) -> Option<String> {
+            Some("US".to_owned())
+        }
+    }
+
+    fn test_endpoints(base: &str) -> ProviderEndpoints {
+        let unused = "http://127.0.0.1:1".to_owned();
+        ProviderEndpoints {
+            musicbrainz: format!("{base}/ws/2"),
+            brainzmash: unused.clone(),
+            coverart: unused.clone(),
+            listenbrainz: unused.clone(),
+            listenbrainz_labs: unused.clone(),
+            lastfm: unused.clone(),
+            audiodb: unused.clone(),
+            acoustid: unused.clone(),
+            discogs: unused.clone(),
+            itunes: unused.clone(),
+            deezer: unused.clone(),
+            deezer_links: unused.clone(),
+            lrclib: unused.clone(),
+            wikidata: unused.clone(),
+            wikipedia: "http://127.0.0.1:1/{lang}".to_owned(),
+            commons: unused.clone(),
+            ticketmaster: unused.clone(),
+            skiddle: unused.clone(),
+            geocoding: unused.clone(),
+            youtube: unused.clone(),
+            youtube_oembed: unused.clone(),
+            github_releases: unused.clone(),
+            github_api: unused.clone(),
+            github_codeload: unused.clone(),
+            spotify_api: unused.clone(),
+            spotify_accounts: unused.clone(),
+            spotify_cover_cdn: None,
+            deezer_images: unused.clone(),
+            plex_tv: unused.clone(),
+            pwned_passwords: unused,
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct MockState {
+        calls: Arc<Mutex<Vec<(String, Option<String>)>>>,
+        groups: Arc<HashMap<String, serde_json::Value>>,
+        search_pages: Arc<HashMap<(String, u32), serde_json::Value>>,
+    }
+
+    async fn mock_rg(
+        State(state): State<MockState>,
+        Path(id): Path<String>,
+    ) -> (StatusCode, String) {
+        state
+            .calls
+            .lock()
+            .unwrap()
+            .push((format!("/ws/2/release-group/{id}"), None));
+        match state.groups.get(&id) {
+            Some(body) => (StatusCode::OK, body.to_string()),
+            None => (StatusCode::NOT_FOUND, r#"{"error":"not found"}"#.to_owned()),
+        }
+    }
+
+    async fn mock_release_search(State(state): State<MockState>, uri: Uri) -> (StatusCode, String) {
+        let params: HashMap<String, String> =
+            url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+                .into_owned()
+                .collect();
+        let query = params.get("query").cloned().unwrap_or_default();
+        let offset: u32 = params
+            .get("offset")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        state.calls.lock().unwrap().push((
+            "/ws/2/release".to_owned(),
+            Some(format!("{query}@{offset}")),
+        ));
+        let rg = query
+            .strip_prefix("rgid:")
+            .unwrap_or(query.as_str())
+            .to_owned();
+        match state.search_pages.get(&(rg, offset)) {
+            Some(body) => (StatusCode::OK, body.to_string()),
+            None => (
+                StatusCode::OK,
+                json!({"count": 0, "offset": offset, "releases": []}).to_string(),
+            ),
+        }
+    }
+
+    fn release_json(
+        id: &str,
+        rg: &str,
+        title: &str,
+        status: &str,
+        format: &str,
+        country: &str,
+        date: &str,
+    ) -> serde_json::Value {
+        json!({
+            "id": id,
+            "title": title,
+            "status": status,
+            "country": country,
+            "date": date,
+            "release-group": {"id": rg},
+            "media": [{"position": 1, "format": format, "track-count": 11}]
+        })
+    }
+
+    #[tokio::test]
+    async fn select_edition_and_album_editions_share_page1_cache_and_sort_by_preferences() {
+        const SMALL_RG: &str = "11111111-1111-4111-8111-111111111111";
+        const LARGE_RG: &str = "22222222-2222-4222-8222-222222222222";
+        const COLD_RG: &str = "33333333-3333-4333-8333-333333333333";
+
+        const REL_BOOTLEG: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+        const REL_VINYL: &str = "aaaaaaaa-0000-4000-8000-000000000002";
+        const REL_CASSETTE: &str = "aaaaaaaa-0000-4000-8000-000000000003";
+        const REL_DIGITAL: &str = "aaaaaaaa-0000-4000-8000-000000000004";
+        const REL_CD: &str = "aaaaaaaa-0000-4000-8000-000000000005";
+        const REL_PAGE2: &str = "aaaaaaaa-0000-4000-8000-000000000099";
+
+        let mut groups = HashMap::new();
+        let mut search_pages = HashMap::new();
+
+        // Small group (< 25 releases): Lucene order puts Bootleg/Vinyl/Cassette before Official US Digital/CD.
+        let small_items = vec![
+            release_json(
+                REL_BOOTLEG,
+                SMALL_RG,
+                "Rumours",
+                "Bootleg",
+                "CD",
+                "JP",
+                "1980",
+            ),
+            release_json(
+                REL_VINYL,
+                SMALL_RG,
+                "Rumours",
+                "Official",
+                "12\" Vinyl",
+                "GB",
+                "1977",
+            ),
+            release_json(
+                REL_CASSETTE,
+                SMALL_RG,
+                "Rumours",
+                "Official",
+                "Cassette",
+                "JP",
+                "1977",
+            ),
+            release_json(
+                REL_DIGITAL,
+                SMALL_RG,
+                "Rumours",
+                "Official",
+                "Digital Media",
+                "US",
+                "2004",
+            ),
+            release_json(REL_CD, SMALL_RG, "Rumours", "Official", "CD", "US", "1987"),
+        ];
+        groups.insert(
+            SMALL_RG.to_owned(),
+            json!({"id": SMALL_RG, "title": "Rumours", "primary-type": "Album", "releases": small_items}),
+        );
+        search_pages.insert(
+            (SMALL_RG.to_owned(), 0),
+            json!({"count": 5, "offset": 0, "releases": small_items}),
+        );
+
+        // Large group (>= 25 releases): the 25 group-lookup releases are all JP Cassettes;
+        // page 0 of search has Official US Digital, and total = 120 with a page 1 release.
+        let twenty_five_cassettes: Vec<_> = (0..25)
+            .map(|i| {
+                release_json(
+                    &format!("bbbbbbbb-0000-4000-8000-0000000000{i:02}"),
+                    LARGE_RG,
+                    "Rumours",
+                    "Official",
+                    "Cassette",
+                    "JP",
+                    "1985",
+                )
+            })
+            .collect();
+        groups.insert(
+            LARGE_RG.to_owned(),
+            json!({"id": LARGE_RG, "title": "Rumours", "primary-type": "Album", "releases": twenty_five_cassettes}),
+        );
+        let mut large_page0 = twenty_five_cassettes.clone();
+        large_page0.push(release_json(
+            REL_DIGITAL,
+            LARGE_RG,
+            "Rumours",
+            "Official",
+            "Digital Media",
+            "US",
+            "2004",
+        ));
+        search_pages.insert(
+            (LARGE_RG.to_owned(), 0),
+            json!({"count": 120, "offset": 0, "releases": large_page0}),
+        );
+        search_pages.insert(
+            (LARGE_RG.to_owned(), 100),
+            json!({
+                "count": 120,
+                "offset": 100,
+                "releases": [release_json(REL_PAGE2, LARGE_RG, "Rumours", "Official", "12\" Vinyl", "DE", "1977")]
+            }),
+        );
+
+        // Cold large group (>= 25 releases) where album_editions_at runs FIRST.
+        let cold_cassettes: Vec<_> = (0..25)
+            .map(|i| {
+                release_json(
+                    &format!("cccccccc-0000-4000-8000-0000000000{i:02}"),
+                    COLD_RG,
+                    "Rumours",
+                    "Official",
+                    "Cassette",
+                    "JP",
+                    "1985",
+                )
+            })
+            .collect();
+        groups.insert(
+            COLD_RG.to_owned(),
+            json!({"id": COLD_RG, "title": "Rumours", "primary-type": "Album", "releases": cold_cassettes}),
+        );
+        let mut cold_page0 = cold_cassettes;
+        cold_page0.push(release_json(
+            REL_CD, COLD_RG, "Rumours", "Official", "CD", "US", "1987",
+        ));
+        search_pages.insert(
+            (COLD_RG.to_owned(), 0),
+            json!({"count": 26, "offset": 0, "releases": cold_page0}),
+        );
+
+        let state = MockState {
+            calls: Arc::new(Mutex::new(Vec::new())),
+            groups: Arc::new(groups),
+            search_pages: Arc::new(search_pages),
+        };
+        let app = Router::new()
+            .route("/ws/2/release-group/{id}", get(mock_rg))
+            .route("/ws/2/release", get(mock_release_search))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let db = Db::scratch("album-editions-test").unwrap();
+        let data_dir = db.path().parent().unwrap().to_path_buf();
+        let clock = Arc::new(SystemClock);
+        let crypto = Arc::new(Crypto::from_key_bytes(&[3u8; 32]).unwrap());
+        let settings_store = Arc::new(
+            ConfigStore::scratch(
+                &data_dir.join("settings"),
+                Crypto::from_key_bytes(&[3u8; 32]).unwrap(),
+            )
+            .unwrap(),
+        );
+        let platform = Platform::new(PlatformParts {
+            config: AppConfig::with_root(0, &data_dir),
+            db: db.clone(),
+            settings: settings_store,
+            crypto: crypto.clone(),
+            http: HttpClientFactory::new().unwrap(),
+            ids: Arc::new(UuidGenerator),
+            supervisor: Supervisor::new(clock.clone(), Default::default()),
+        });
+        let base = format!("http://{addr}");
+        let cache = CacheDb::open(&data_dir.join("cache"), db.path()).await;
+        let providers = Arc::new(Providers::build(&platform, test_endpoints(&base), cache));
+        let settings = Arc::new(TestSettings {
+            api_url: format!("{base}/ws/2"),
+        });
+        let listening = ListeningStore::new(db.clone(), crypto, clock.clone());
+        let queue = JobQueue::new(db.clone(), clock.clone());
+        let catalog = Catalog::new(
+            Upstream::new(providers, settings, listening),
+            LocalCatalog::new(db.clone()),
+            PageSources {
+                follows: Arc::new(NoFollows),
+                purchase_links: Arc::new(NoPurchaseLinks),
+                details: Arc::new(NoDetails),
+                cover_warm: CoverWarm::new(db.clone(), queue),
+                facts: KeptFacts::new(db.clone(), clock),
+            },
+        );
+
+        let search_calls = |rg: &str, offset: u32| -> usize {
+            let needle = format!("rgid:{rg}@{offset}");
+            state
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(path, q)| {
+                    path == "/ws/2/release" && q.as_deref() == Some(needle.as_str())
+                })
+                .count()
+        };
+
+        // 1. Small group (< 25 releases): request_edition makes 0 search calls.
+        let small_pick = catalog
+            .request_edition(SMALL_RG, RequestPriority::UserInitiated)
+            .await
+            .unwrap();
+        assert_eq!(
+            search_calls(SMALL_RG, 0),
+            0,
+            "<25 group must not fetch page 1"
+        );
+        assert!(
+            matches!(small_pick.as_deref(), Some(REL_DIGITAL | REL_CD)),
+            "expected Official Digital/CD, got {small_pick:?}"
+        );
+
+        // 2. album_editions_at sorts Lucene-order results with Official Digital/CD first, Bootleg last.
+        let small_editions = catalog
+            .album_editions_at(SMALL_RG, RequestPriority::UserInitiated)
+            .await
+            .unwrap();
+        let ids: Vec<&str> = small_editions
+            .items
+            .iter()
+            .map(|e| e.release_mbid.as_str())
+            .collect();
+        assert!(
+            matches!(ids[0], REL_DIGITAL | REL_CD) && matches!(ids[1], REL_DIGITAL | REL_CD),
+            "Official Digital/CD must sort before Vinyl/Cassette/Bootleg: {ids:?}"
+        );
+        assert_eq!(
+            *ids.last().unwrap(),
+            REL_BOOTLEG,
+            "Bootleg must sort last: {ids:?}"
+        );
+
+        // 3. Large group (>= 25 releases): request_edition fetches page 0 once and finds Official US Digital.
+        let large_pick = catalog
+            .request_edition(LARGE_RG, RequestPriority::UserInitiated)
+            .await
+            .unwrap();
+        assert_eq!(
+            large_pick.as_deref(),
+            Some(REL_DIGITAL),
+            ">=25 group must fall back to page-1 search and pick Official US Digital"
+        );
+        assert_eq!(search_calls(LARGE_RG, 0), 1, "page 0 fetched once");
+        assert_eq!(
+            search_calls(LARGE_RG, 100),
+            0,
+            "page 1 not fetched by select_edition"
+        );
+
+        // 4. every_edition / album_editions_at reuses rg_editions_p1 (0 duplicate page-0 calls)
+        //    and fetches page 1 without truncating.
+        let large_editions = catalog
+            .album_editions_at(LARGE_RG, RequestPriority::UserInitiated)
+            .await
+            .unwrap();
+        assert_eq!(
+            search_calls(LARGE_RG, 0),
+            1,
+            "every_edition must reuse cached rg_editions_p1 without re-fetching page 0"
+        );
+        assert_eq!(
+            search_calls(LARGE_RG, 100),
+            1,
+            "every_edition must fetch page 1 when total > 100"
+        );
+        assert!(
+            large_editions
+                .items
+                .iter()
+                .any(|e| e.release_mbid == REL_PAGE2),
+            "page 1 release must not be truncated"
+        );
+        assert_eq!(
+            large_editions.items[0].release_mbid, REL_DIGITAL,
+            "Official US Digital must sort first"
+        );
+
+        // 5. Cold album_editions_at on >=25 group calls every_edition before select_edition: only 1 page-0 call.
+        let cold_editions = catalog
+            .album_editions_at(COLD_RG, RequestPriority::UserInitiated)
+            .await
+            .unwrap();
+        assert_eq!(
+            search_calls(COLD_RG, 0),
+            1,
+            "album_editions_at on cold cache must make only 1 page-0 call total"
+        );
+        assert_eq!(cold_editions.selected_release_mbid.as_deref(), Some(REL_CD));
+
+        server.abort();
     }
 }

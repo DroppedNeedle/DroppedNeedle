@@ -302,13 +302,14 @@ impl SlskdSource {
             tracklist: &target.tracklist,
             wanted: &[],
             single_track: false,
-            release_preferred: target.release_preferred,
+            album_title: &target.album_title,
+            edition_mode: target.edition_mode,
         };
         let policy = self.repo.policy();
         Ok(rank_listing(&hits, request, policy)
             .into_iter()
             .take(MAX_PER_SOURCE)
-            .map(|pick| Candidate::from_listed_folder(pick, policy))
+            .map(|pick| Candidate::from_listed_folder(pick, policy, &target.album_title, false))
             .collect())
     }
 }

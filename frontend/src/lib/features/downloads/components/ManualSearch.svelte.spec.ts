@@ -46,6 +46,7 @@ const job: Job = {
 	year: 1994,
 	release_group_mbid: 'rg-1',
 	release_mbid: 'rel-1',
+	edition_pinned: false,
 	tracks_total: 11,
 	candidate_count: 2,
 	candidates: [

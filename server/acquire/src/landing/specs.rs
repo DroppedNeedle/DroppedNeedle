@@ -28,6 +28,7 @@ use super::matching::{
 use super::probe::{LandedFile, Landing};
 use super::quality::{RecipeFit, names_format, recipe_fit};
 use crate::downloads::quarantine::QuarantineReason;
+use crate::edition::EditionMode;
 use crate::reason::Reason;
 use droppedneedle_kernel::runtime_config::sections::{QualityRecipeEntry, recipe_for_range};
 use droppedneedle_library::matching::decide::{ACCEPT_ALBUM, ACCEPT_TRACK};
@@ -122,11 +123,10 @@ pub struct Target {
     pub artist_name: String,
     pub album_title: String,
     pub release_group_mbid: String,
-    /// The pinned edition, when the ask pinned one.
+    /// The pinned or preferred edition, when known.
     pub release_mbid: Option<String>,
-    /// `release_mbid` is only a preference: no person chose it, so another
-    /// release of the same group is accepted.
-    pub release_preferred: bool,
+    /// Whether `release_mbid` is a hard pin or only a preferred reference in the group.
+    pub edition_mode: EditionMode,
     pub year: Option<i32>,
     /// A single-track download.
     pub is_track: bool,
@@ -825,7 +825,7 @@ impl ImportSpec for PinnedEdition {
         let Some(pin) = subject.target.release_mbid.as_deref() else {
             return Verdict::accept();
         };
-        if subject.target.release_preferred {
+        if subject.target.edition_mode == EditionMode::AnyOfGroup {
             if let Some(other) = subject
                 .matched
                 .and_then(|matched| matched.other_album.as_deref())
@@ -2794,7 +2794,7 @@ mod tests {
             album_title: "Album".to_owned(),
             release_group_mbid: "rg-1".to_owned(),
             release_mbid: Some("rel-a".to_owned()),
-            release_preferred: true,
+            edition_mode: EditionMode::AnyOfGroup,
             origin: "upgrade".to_owned(),
             ..Target::default()
         };

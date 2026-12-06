@@ -10,6 +10,7 @@ use super::sql;
 use crate::db::{AcquireDb, ms_from_secs_f64 as ms};
 use crate::downloads::TaskPlan;
 use crate::downloads::store::{DownloadStore, NewTask, StoreError, TaskDetails};
+use crate::edition::EditionMode;
 use droppedneedle_kernel::db::{DbError, Lane};
 
 /// Where a search job is.
@@ -44,6 +45,9 @@ pub struct JobPayload {
     /// pick only prefers it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub release_preferred: bool,
+    /// Explicit edition-targeting mode for this search job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edition_mode: Option<EditionMode>,
     /// Tracks on that edition, once read.
     pub tracks_total: Option<usize>,
     /// Ranked candidates, Soulseek first, then Usenet, then plugins.
@@ -55,6 +59,34 @@ impl JobPayload {
     /// shape; it reads as `None` and the job as expired.
     pub fn decode(blob: &str) -> Option<Self> {
         serde_json::from_str(blob).ok()
+    }
+
+    /// Resolve this job's edition mode from `edition_mode`, falling back to
+    /// legacy `release_preferred` / `release_mbid` presence when absent.
+    pub fn edition_mode(&self) -> EditionMode {
+        if let Some(mode) = self.edition_mode {
+            return mode;
+        }
+        if self.release_preferred {
+            EditionMode::AnyOfGroup
+        } else if self
+            .release_mbid
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            EditionMode::Pinned
+        } else {
+            EditionMode::AnyOfGroup
+        }
+    }
+
+    /// Whether this search job is explicitly pinned to a release MBID.
+    pub fn edition_pinned(&self) -> bool {
+        self.edition_mode() == EditionMode::Pinned
+            && self
+                .release_mbid
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
     }
 
     fn encode(&self) -> Result<String, DbError> {
@@ -170,12 +202,12 @@ fn prefer_edition(
     release: &str,
     at: f64,
 ) -> Result<(), StoreError> {
-    let asked = store
-        .task_details(task_id)?
-        .release_mbid
+    let asked_release = store.task_details(task_id)?.release_mbid;
+    let asked = asked_release
+        .as_deref()
         .is_some_and(|release| !release.trim().is_empty());
     let mut plan = store.task_plan(task_id)?;
-    let pinned = plan.release_mbid.is_some() && !plan.release_preferred;
+    let pinned = plan.edition_mode(asked_release.as_deref()) == EditionMode::Pinned;
     if asked || pinned || plan.planned_album.is_some() || plan.is_for(release) {
         return Ok(());
     }
@@ -183,6 +215,7 @@ fn prefer_edition(
     plan.redirected_from = None;
     plan.expected_tracks = Vec::new();
     plan.barcode = None;
+    plan.edition_mode = Some(EditionMode::AnyOfGroup);
     plan.release_preferred = true;
     store.set_task_plan(task_id, &plan, at)
 }
@@ -234,8 +267,19 @@ impl JobStore {
 
     /// Insert a job in `searching`.
     pub async fn insert(&self, job: NewJob) -> Result<(), String> {
+        let mode = if job
+            .release_mbid
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            EditionMode::Pinned
+        } else {
+            EditionMode::AnyOfGroup
+        };
         let payload = JobPayload {
             release_mbid: job.release_mbid.clone(),
+            edition_mode: Some(mode),
+            release_preferred: mode == EditionMode::AnyOfGroup,
             ..JobPayload::default()
         };
         let clock = self.db.clock().clone();
@@ -413,7 +457,7 @@ impl JobStore {
                         if let Some(release) = payload
                             .release_mbid
                             .as_deref()
-                            .filter(|_| payload.release_preferred)
+                            .filter(|_| payload.edition_mode() == EditionMode::AnyOfGroup)
                         {
                             prefer_edition(&store, &task_id, release, at)
                                 .map_err(|error| store_failed("search_jobs.review", error))?;
@@ -608,6 +652,7 @@ impl JobStore {
                 if let Some(release) = picked.preferred_release.clone() {
                     let plan = TaskPlan {
                         release_mbid: Some(release),
+                        edition_mode: Some(EditionMode::AnyOfGroup),
                         release_preferred: true,
                         ..TaskPlan::default()
                     };
