@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 226);
+    assert_eq!(table_names(&connection).len(), 227);
     assert_eq!(
         scalar(
             &connection,
@@ -629,6 +629,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0214_compat_share_kind.sql",
         "d1ae36a02aafe7cac39271573e68432c37a39610bde3ac9fc3b8cc4b211ad144",
+    ),
+    (
+        "0216_notification_targets.sql",
+        "9f1131c2fb566833ce88ff24275cc4b42cf95bb64d94a0776545b1e70e587cf7",
     ),
 ];
 
@@ -6004,6 +6008,7 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("acquire_followed_artists", "user_id", "auth_users", "CASCADE"),
     ("acquire_held_entries", "drop_item_id", "drop_import_items", "CASCADE"),
     ("acquire_held_entries", "user_id", "auth_users", "CASCADE"),
+    ("acquire_notification_targets", "user_id", "auth_users", "CASCADE"),
     ("acquire_held_files", "entry_id", "acquire_held_entries", "CASCADE"),
     ("acquire_playlist_syncs", "grant_reviewed_by_id", "auth_users", "SET NULL"),
     ("acquire_playlist_syncs", "playlist_id", "catalog_playlists", "CASCADE"),
@@ -11331,4 +11336,72 @@ fn server_play_counts_upgrade_and_keep_in_step_with_history() {
     )
     .unwrap();
     assert!(totals().is_empty());
+}
+
+/// 0216 adds an empty `acquire_notification_targets`: both notices on by
+/// default, each switch 0 or 1, and a person's row goes with their account.
+#[test]
+fn notification_targets_upgrade_adds_an_empty_table() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 216)
+        .expect("migration 0216 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    connection
+        .execute(
+            "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u-1', 'One', 1)",
+            [],
+        )
+        .unwrap();
+
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 216);
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM acquire_notification_targets"
+        ),
+        0
+    );
+
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON;")
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO acquire_notification_targets (user_id, ntfy_topic, updated_at) \
+             VALUES ('u-1', 'topic', 1)",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT on_request_ready + on_request_failed FROM acquire_notification_targets"
+        ),
+        2
+    );
+    assert!(
+        connection
+            .execute(
+                "UPDATE acquire_notification_targets SET on_request_failed = 2",
+                []
+            )
+            .is_err(),
+        "a switch is 0 or 1"
+    );
+    connection
+        .execute("DELETE FROM auth_users WHERE id = 'u-1'", [])
+        .unwrap();
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM acquire_notification_targets"
+        ),
+        0
+    );
 }

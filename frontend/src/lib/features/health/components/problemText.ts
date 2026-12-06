@@ -42,6 +42,7 @@ const SECTION_TABS: Record<string, string> = {
 	listenbrainz_settings: 'listenbrainz',
 	spotify_settings: 'spotify',
 	events_settings: 'events',
+	notification_settings: 'notifications',
 	get_it: 'get-it',
 	musicbrainz_settings: 'musicbrainz',
 	security_settings: 'security',

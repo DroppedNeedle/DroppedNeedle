@@ -1,6 +1,7 @@
 //! The request ledger: `request_history`, its requesters and dismissals.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, Params, Transaction, params, params_from_iter};
 
@@ -17,6 +18,7 @@ use super::super::sql;
 use super::{lane_error, ms_from_secs, read, secs_from_ms, unknown_value};
 use crate::db::{AcquireDb, to_i64, to_u64};
 use crate::dispatch::DispatchOrigin;
+use crate::flows::seams::TickSink;
 use crate::follows::FollowAsk;
 use droppedneedle_auth::Role;
 use droppedneedle_catalog::discover::record::MadeFrom;
@@ -902,23 +904,23 @@ impl RequestStore {
 
     /// The library holds album `key`: settle its request and fulfil its
     /// wanted watch with `watch_outcome` in one write (see
-    /// [`settle::on_album_in_library`]). Answers the requests that reached
-    /// the library, for the caller to announce.
+    /// [`settle::on_album_in_library`]), queueing the requesters' notices
+    /// on `ticks` in it. Answers the requests that reached the library, for
+    /// the caller to announce.
     pub async fn settle_in_library(
         &self,
         key: &str,
         watch_outcome: crate::requests::ledger::WatchOutcome,
         at: u64,
+        ticks: Arc<dyn TickSink>,
     ) -> Result<Vec<Fulfilled>, RequestsError> {
         let key = key.to_owned();
         self.db
             .write_background("requests.settle_in_library", move |tx| {
-                Ok(settle::on_album_in_library(
-                    tx,
-                    &key,
-                    watch_outcome,
-                    ms_from_secs(at),
-                )?)
+                let fulfilled =
+                    settle::on_album_in_library(tx, &key, watch_outcome, ms_from_secs(at))?;
+                ticks.queue_notices(tx, &fulfilled, &[])?;
+                Ok(fulfilled)
             })
             .await
             .map_err(|error| lane_error("requests.settle_in_library", error))

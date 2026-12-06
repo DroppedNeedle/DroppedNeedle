@@ -1,5 +1,6 @@
 <script lang="ts">
 	import {
+		Bell,
 		CircleAlert,
 		FolderOpen,
 		KeyRound,
@@ -50,6 +51,7 @@
 	import AppearanceCard from '$lib/features/profile/components/AppearanceCard.svelte';
 	import ScrobblingDiscoveryCard from '$lib/features/profile/components/ScrobblingDiscoveryCard.svelte';
 	import SpotifyConnectionCard from '$lib/features/profile/components/SpotifyConnectionCard.svelte';
+	import NotificationsCard from '$lib/features/profile/components/NotificationsCard.svelte';
 	import ProfileConnectApps from '$lib/features/profile/components/ProfileConnectApps.svelte';
 	import ProfileShareLinks from '$lib/features/profile/components/ProfileShareLinks.svelte';
 	import YearReviewCard from '$lib/features/year/components/YearReviewCard.svelte';
@@ -172,6 +174,7 @@
 				: []),
 			{ id: 'scrobbling', label: 'Scrobbling', icon: RadioTower },
 			{ id: 'spotify', label: 'Spotify', icon: ListMusic },
+			{ id: 'notifications', label: 'Notifications', icon: Bell },
 			...(libraryStats.length > 0
 				? [{ id: 'libraries', label: 'Your Libraries', icon: Library }]
 				: [])
@@ -473,6 +476,17 @@
 						{/if}
 					{/snippet}
 					<SpotifyConnectionCard />
+				</ProfileSection>
+
+				<ProfileSection
+					id="notifications"
+					title="Notifications"
+					blurb="Hear on your phone when a request is ready or fails."
+					icon={Bell}
+					open={isOpen('notifications')}
+					ontoggle={(open) => setOpen('notifications', open)}
+				>
+					<NotificationsCard />
 				</ProfileSection>
 
 				{#if libraryStats.length > 0}

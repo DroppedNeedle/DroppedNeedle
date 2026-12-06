@@ -1,4 +1,5 @@
-//! Acquisition events for `subscriber` plugins and the live event stream.
+//! Acquisition events for `subscriber` plugins, the live event stream and
+//! people's notices.
 //!
 //! The download worker reports `download_started`, `download_completed`
 //! and `download_failed`; request intake reports `request_created`; the
@@ -6,11 +7,17 @@
 //! to the plugin host in the background: a slow
 //! plugin never delays the flow that raised the event. Flow notices for a
 //! user (`wanted_*`, `auto_download_enqueued`, `request_imported`) go to
-//! the event hub.
+//! the event hub. The notices about settled requests are queued on the
+//! jobs table in the settling write ([`crate::notifications`]).
 
 use std::sync::Arc;
 
+use rusqlite::Transaction;
+
 use super::flows::seams::{FlowEvent, TickSink};
+use super::requests::settle::Fulfilled;
+use droppedneedle_kernel::db::DbError;
+use droppedneedle_kernel::jobs::queue::JobQueue;
 use droppedneedle_plugins::host::PluginHost;
 use droppedneedle_plugins::runtime::{
     DownloadTaskEvent, EventKind, EventPayload, ImportEvent, PluginEvent, RequestEvent,
@@ -47,22 +54,41 @@ pub fn download_event(
 }
 
 /// Flow ticks: logged as before, the outcomes plugins care about go to
-/// them, and user notices go to the live event stream.
+/// them, user notices go to the live event stream, and the notices about
+/// settled requests are queued on the jobs table.
 pub struct FlowTicks {
     plugins: Arc<PluginHost>,
     events: droppedneedle_kernel::events::EventHub,
+    jobs: JobQueue,
 }
 
 impl FlowTicks {
-    /// Tick sink over the plugin host and the event hub.
-    pub fn new(plugins: Arc<PluginHost>, events: droppedneedle_kernel::events::EventHub) -> Self {
-        Self { plugins, events }
+    /// Tick sink over the plugin host, the event hub and the jobs table.
+    pub fn new(
+        plugins: Arc<PluginHost>,
+        events: droppedneedle_kernel::events::EventHub,
+        jobs: JobQueue,
+    ) -> Self {
+        Self {
+            plugins,
+            events,
+            jobs,
+        }
     }
 }
 
 impl TickSink for FlowTicks {
     fn emit(&self, kind: &str, detail: &str, at: i64) {
         tracing::debug!(kind, detail, at, "flow tick");
+    }
+
+    fn queue_notices(
+        &self,
+        tx: &Transaction<'_>,
+        fulfilled: &[Fulfilled],
+        failed: &[String],
+    ) -> Result<(), DbError> {
+        crate::notifications::queue_settled(&self.jobs, tx, fulfilled, failed)
     }
 
     fn announce(&self, event: FlowEvent) {

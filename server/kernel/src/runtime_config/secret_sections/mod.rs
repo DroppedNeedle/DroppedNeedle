@@ -24,12 +24,14 @@ mod advanced;
 mod downloads;
 mod library;
 mod media_servers;
+mod notifications;
 
 pub use accounts::*;
 pub use advanced::*;
 pub use downloads::*;
 pub use library::*;
 pub use media_servers::*;
+pub use notifications::*;
 
 use crate::runtime_config::effects::Effect;
 use crate::runtime_config::error::ConfigError;

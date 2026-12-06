@@ -18,7 +18,9 @@
 //! rows, which every client shares, so each class stays well below its row:
 //! one unauthenticated client cannot keep a row dry and turn real sign-ins
 //! away. Plex's refill sits under the row's 1/s and over the browser's one
-//! PIN poll every two seconds.
+//! PIN poll every two seconds. A person's notice test spends the `ntfy` and
+//! `discord` rows their real notices wait on, so it gets two tries and then
+//! one every half a minute.
 //!
 //! Login is also limited per username inside the login handler, across all
 //! clients: the wall a password guesser rotating addresses meets. That
@@ -274,6 +276,10 @@ pub const RATE_CLASSES: &[(PathMatch, RateClass)] = &[
         class("recovery-reset", 2.0, 5),
     ),
     (PathMatch::Prefix("/api/v3/auth/oidc"), OIDC_CLASS),
+    (
+        PathMatch::Exact("/api/v3/me/notifications/test"),
+        class("notifications-test", 1.0 / 30.0, 2),
+    ),
     (
         PathMatch::Exact("/api/v3/auth/device-sessions"),
         class("device-sessions", 2.0, 5),
@@ -618,7 +624,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sign_in_class_stays_under_the_provider_row_it_spends() {
+    fn a_class_stays_under_the_provider_row_it_spends() {
         use droppedneedle_providers::rates::{self, Rate};
 
         for (path, source) in [
@@ -626,6 +632,8 @@ mod tests {
             ("/api/v3/auth/oidc/callback", "oidc"),
             ("/api/v3/auth/plex/start", "plextv"),
             ("/api/v3/auth/plex/poll/login", "plextv"),
+            ("/api/v3/me/notifications/test", "ntfy"),
+            ("/api/v3/me/notifications/test", "discord"),
         ] {
             let row = rates::row(source).unwrap();
             let Rate::Fixed(refill) = row.per_second else {

@@ -25,6 +25,7 @@ const settingsTabLoaders: Record<string, SettingsLoader> = {
 	listenbrainz: () => import('./SettingsListenBrainz.svelte'),
 	spotify: () => import('./SettingsSpotify.svelte'),
 	events: () => import('./SettingsEvents.svelte'),
+	notifications: () => import('./SettingsNotifications.svelte'),
 	'get-it': () => import('./SettingsGetIt.svelte'),
 	editions: () => import('./SettingsEditions.svelte'),
 	settings: () => import('./SettingsPreferences.svelte'),

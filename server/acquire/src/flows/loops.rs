@@ -228,7 +228,7 @@ async fn check_watch(
     if deps.library.contains(&watch.key).await {
         let fulfilled = deps
             .ledger
-            .settle_in_library(&watch.key, WatchOutcome::InLibrary, at)
+            .settle_in_library(&watch.key, WatchOutcome::InLibrary, at, deps.ticks.clone())
             .await?;
         announce_fulfilled(deps.ticks.as_ref(), fulfilled, now);
         notify_wanted(deps, watch, UserNotice::WantedFulfilled, |_| {});
@@ -1425,7 +1425,12 @@ pub async fn sync_tick(now: i64, deps: &SyncDeps) -> SyncSummary {
         }
         match deps
             .ledger
-            .settle_in_library(&key, WatchOutcome::InLibrary, epoch(now))
+            .settle_in_library(
+                &key,
+                WatchOutcome::InLibrary,
+                epoch(now),
+                deps.ticks.clone(),
+            )
             .await
         {
             Ok(fulfilled) => {

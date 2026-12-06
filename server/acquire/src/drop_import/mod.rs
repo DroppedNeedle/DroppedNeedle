@@ -1891,7 +1891,12 @@ impl DropImports {
         };
         match self
             .ledger
-            .settle_in_library(&group, crate::requests::ledger::WatchOutcome::Imported, at)
+            .settle_in_library(
+                &group,
+                crate::requests::ledger::WatchOutcome::Imported,
+                at,
+                self.ticks.clone(),
+            )
             .await
         {
             Ok(fulfilled) => {

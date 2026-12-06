@@ -316,6 +316,7 @@ mod tests {
             "backups",
             "personalization",
             "custom_cards",
+            "notification_settings",
             // This install's own id.
             "instance_id",
         ];

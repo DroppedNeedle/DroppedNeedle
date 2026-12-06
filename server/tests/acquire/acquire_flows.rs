@@ -201,7 +201,11 @@ async fn notices(events: &EventHub, user: &str) -> Vec<&'static str> {
 /// The production tick sink over `events`, with a plugin host that
 /// launches nothing.
 async fn ticks(db: &AcquireDb, events: &EventHub) -> Arc<dyn TickSink> {
-    Arc::new(FlowTicks::new(idle_host_over(db).await, events.clone()))
+    Arc::new(FlowTicks::new(
+        idle_host_over(db).await,
+        events.clone(),
+        droppedneedle_kernel::jobs::queue::JobQueue::new(db.db().clone(), db.clock().clone()),
+    ))
 }
 
 struct Wanted {
