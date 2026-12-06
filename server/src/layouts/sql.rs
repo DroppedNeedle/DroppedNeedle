@@ -3,6 +3,8 @@
 
 use droppedneedle_kernel::db::time::Millis;
 
+use crate::cards::models::{CardStock, CustomCardKind, CustomCardScope};
+
 droppedneedle_kernel::sql! {
     /// Playlist `p` is readable by user `?1` and visible in the web UI
     /// (excluding hidden `discover-list:` app playlists for everyone and
@@ -125,6 +127,20 @@ droppedneedle_kernel::sql! {
     pub(super) CHECK_SMART_PLAYLIST_OWNER = "SELECT 1 FROM catalog_smart_playlists \
         WHERE user_id = ?1 AND id = ?2";
 
+    /// Custom card metadata and declared capabilities checked during layout saves.
+    pub(super) GET_CARD_META_BY_ID = "SELECT id, owner_user_id, scope, kind, stock, capabilities_json \
+        FROM app_custom_cards WHERE id = ?1";
+
+    /// Batched custom card resolution for placed `BoardItem::Card` slots:
+    /// `?1` = viewer user id, `?2` = shared layout rules (0/1),
+    /// `?3` = card ids JSON array. Omits `definition_json`.
+    pub(super) RESOLVE_LIVE_CARDS = "SELECT \
+        c.id, c.scope, c.kind, c.stock, c.title, c.content_hash, c.capabilities_json \
+        FROM app_custom_cards c \
+        JOIN json_each(?3) q ON c.id = q.value \
+        WHERE (?2 = 0 AND ((c.scope = 'personal' AND c.owner_user_id = ?1) OR c.scope = 'house')) \
+           OR (?2 != 0 AND c.scope = 'house')";
+
     /// Single-snapshot batched liveness check across all custom widget source
     /// kinds: `?1` = viewer user id, `?2` = shared playlist rules (0/1),
     /// `?3` = playlist ids JSON array, `?4` = smart playlist ids JSON array,
@@ -160,6 +176,27 @@ droppedneedle_kernel::sql! {
     pub(super) row LiveSourceRow for [CHECK_LIVE_SOURCES] {
         kind: String,
         id: String,
+    }
+
+    /// Card metadata row checked on layout saves.
+    pub(super) row CardMetaRow for [GET_CARD_META_BY_ID] {
+        id: String,
+        owner_user_id: Option<String>,
+        scope: CustomCardScope,
+        kind: CustomCardKind,
+        stock: CardStock,
+        capabilities_json: String,
+    }
+
+    /// Live card metadata returned by [`RESOLVE_LIVE_CARDS`].
+    pub(super) row LiveCardRow for [RESOLVE_LIVE_CARDS] {
+        id: String,
+        scope: CustomCardScope,
+        kind: CustomCardKind,
+        stock: CardStock,
+        title: String,
+        content_hash: String,
+        capabilities_json: String,
     }
 
     /// Effective personal + shared snapshot for one user and page.

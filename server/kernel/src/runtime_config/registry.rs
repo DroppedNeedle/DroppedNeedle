@@ -115,6 +115,7 @@ section_list! {
         Appearance,
         Backups,
         Personalization,
+        CustomCards,
     ],
     secret: [
         YouTubeConnection,

@@ -1,18 +1,25 @@
 //! SQLite store for `app_page_layouts` and `app_shared_page_layouts`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_kernel::db::{Db, DbError, Lane};
 use droppedneedle_kernel::layouts::PageKey;
+use droppedneedle_kernel::runtime_config::sections::CodeCardsPolicy;
 use rusqlite::{OptionalExtension as _, params};
 
-use super::models::{BoardItem, CustomWidgetConfig, PageLayoutDocument};
+use super::models::{BoardItem, CustomWidgetConfig, PageLayoutDocument, WidgetWidth};
 use super::service::LayoutError;
-use super::sql::{self, EffectiveRow, LiveSourceRow, SharedWithCountRow, StoredLayoutRow};
+use super::sql::{
+    self, CardMetaRow, EffectiveRow, LiveCardRow, LiveSourceRow, SharedWithCountRow,
+    StoredLayoutRow,
+};
 use super::validate::decode_lenient;
+use crate::cards::models::{
+    CardCapabilities, CustomCardKind, CustomCardScope, MAX_CODE_CARDS_PER_BOARD, ResolvedCardMeta,
+};
 
 /// One stored personal or shared layout snapshot read from SQLite.
 #[derive(Debug, Clone)]
@@ -71,64 +78,72 @@ pub struct ResetAllResult {
     pub shared_revision: i64,
 }
 
-/// Unique custom-widget references collected from a layout document for batched
-/// `SourceGone` resolution.
+/// Unique custom-widget and card references collected from a layout document
+/// for batched availability resolution.
 #[derive(Debug, Default)]
 pub struct SourceRefs {
     pub playlist_ids: Vec<String>,
     pub smart_playlist_ids: Vec<String>,
     pub artist_ids: Vec<String>,
+    pub card_ids: Vec<String>,
 }
 
 impl SourceRefs {
-    /// Collect every unique playlist, smart playlist, and artist reference
-    /// appearing in `doc.items`.
+    /// Collect every unique playlist, smart playlist, artist, and custom card
+    /// reference appearing in `doc.items`.
     #[must_use]
     pub fn collect(doc: &PageLayoutDocument) -> Self {
         let mut playlists = HashSet::new();
         let mut smart_playlists = HashSet::new();
         let mut artists = HashSet::new();
+        let mut cards = HashSet::new();
         for item in &doc.items {
-            let BoardItem::Custom { config, .. } = item else {
-                continue;
-            };
-            match config {
-                CustomWidgetConfig::PlaylistShelf { playlist_ids, .. } => {
-                    playlists.extend(playlist_ids.iter().cloned());
+            match item {
+                BoardItem::Custom { config, .. } => match config {
+                    CustomWidgetConfig::PlaylistShelf { playlist_ids, .. } => {
+                        playlists.extend(playlist_ids.iter().cloned());
+                    }
+                    CustomWidgetConfig::SmartPlaylistShelf {
+                        smart_playlist_ids, ..
+                    } => {
+                        smart_playlists.extend(smart_playlist_ids.iter().cloned());
+                    }
+                    CustomWidgetConfig::ArtistSpotlight { artist_id, .. } => {
+                        artists.insert(artist_id.clone());
+                    }
+                    _ => {}
+                },
+                BoardItem::Card { card_id, .. } => {
+                    cards.insert(card_id.clone());
                 }
-                CustomWidgetConfig::SmartPlaylistShelf {
-                    smart_playlist_ids, ..
-                } => {
-                    smart_playlists.extend(smart_playlist_ids.iter().cloned());
-                }
-                CustomWidgetConfig::ArtistSpotlight { artist_id, .. } => {
-                    artists.insert(artist_id.clone());
-                }
-                _ => {}
+                BoardItem::Builtin { .. } => {}
             }
         }
         Self {
             playlist_ids: playlists.into_iter().collect(),
             smart_playlist_ids: smart_playlists.into_iter().collect(),
             artist_ids: artists.into_iter().collect(),
+            card_ids: cards.into_iter().collect(),
         }
     }
 
-    /// True when the document has no custom widget references to check.
+    /// True when the document has no custom widget or card references to check.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.playlist_ids.is_empty()
             && self.smart_playlist_ids.is_empty()
             && self.artist_ids.is_empty()
+            && self.card_ids.is_empty()
     }
 }
 
-/// Live reference sets resolved in a single batched SQLite read.
+/// Live reference sets and resolved card metadata fetched in one SQLite snapshot.
 #[derive(Debug, Default)]
 pub struct LiveSources {
     pub playlists: HashSet<String>,
     pub smart_playlists: HashSet<String>,
     pub artists: HashSet<String>,
+    pub cards: HashMap<String, ResolvedCardMeta>,
 }
 
 /// Persistence layer over `app_page_layouts` and `app_shared_page_layouts`.
@@ -194,8 +209,8 @@ impl LayoutStore {
             .await
     }
 
-    /// Batch-check which referenced playlists, smart playlists, and artists are
-    /// still live for `viewer_user_id` in a single `UNION ALL` snapshot query.
+    /// Batch-check which referenced playlists, smart playlists, artists, and
+    /// custom cards are still live for `viewer_user_id` in one SQLite snapshot.
     /// Returns immediately with zero DB hits when `refs` is empty.
     pub async fn check_live_sources(
         &self,
@@ -207,40 +222,72 @@ impl LayoutStore {
             return Ok(LiveSources::default());
         }
         let viewer_user_id = viewer_user_id.to_owned();
+        let has_widget_sources = !refs.playlist_ids.is_empty()
+            || !refs.smart_playlist_ids.is_empty()
+            || !refs.artist_ids.is_empty();
+        let has_cards = !refs.card_ids.is_empty();
         let playlists_json =
             serde_json::to_string(&refs.playlist_ids).unwrap_or_else(|_| "[]".to_owned());
         let smart_json =
             serde_json::to_string(&refs.smart_playlist_ids).unwrap_or_else(|_| "[]".to_owned());
         let artists_json =
             serde_json::to_string(&refs.artist_ids).unwrap_or_else(|_| "[]".to_owned());
+        let cards_json = serde_json::to_string(&refs.card_ids).unwrap_or_else(|_| "[]".to_owned());
         self.db
             .read("layouts.check_live_sources", move |conn| {
-                // Single `UNION ALL` statement so every source check sees one consistent snapshot.
-                let mut stmt = conn.prepare_cached(sql::CHECK_LIVE_SOURCES.text())?;
-                let rows = stmt.query_map(
-                    params![
-                        &viewer_user_id,
-                        shared_playlist_rules,
-                        &playlists_json,
-                        &smart_json,
-                        &artists_json,
-                    ],
-                    LiveSourceRow::read,
-                )?;
+                // Widget source checks and custom card metadata share one read
+                // snapshot so a layout's availability flags are mutually consistent.
                 let mut live = LiveSources::default();
-                for row in rows {
-                    let row = row?;
-                    match row.kind.as_str() {
-                        "playlist" => {
-                            live.playlists.insert(row.id);
+                if has_widget_sources {
+                    let mut stmt = conn.prepare_cached(sql::CHECK_LIVE_SOURCES.text())?;
+                    let rows = stmt.query_map(
+                        params![
+                            &viewer_user_id,
+                            shared_playlist_rules,
+                            &playlists_json,
+                            &smart_json,
+                            &artists_json,
+                        ],
+                        LiveSourceRow::read,
+                    )?;
+                    for row in rows {
+                        let row = row?;
+                        match row.kind.as_str() {
+                            "playlist" => {
+                                live.playlists.insert(row.id);
+                            }
+                            "smart_playlist" => {
+                                live.smart_playlists.insert(row.id);
+                            }
+                            "artist" => {
+                                live.artists.insert(row.id);
+                            }
+                            _ => {}
                         }
-                        "smart_playlist" => {
-                            live.smart_playlists.insert(row.id);
-                        }
-                        "artist" => {
-                            live.artists.insert(row.id);
-                        }
-                        _ => {}
+                    }
+                }
+                if has_cards {
+                    let mut stmt = conn.prepare_cached(sql::RESOLVE_LIVE_CARDS.text())?;
+                    let rows = stmt.query_map(
+                        params![&viewer_user_id, shared_playlist_rules, &cards_json],
+                        LiveCardRow::read,
+                    )?;
+                    for row in rows {
+                        let row = row?;
+                        let capabilities =
+                            decode_card_capabilities_lenient(&row.id, &row.capabilities_json);
+                        live.cards.insert(
+                            row.id.clone(),
+                            ResolvedCardMeta {
+                                id: row.id,
+                                scope: row.scope,
+                                kind: row.kind,
+                                stock: row.stock,
+                                title: row.title,
+                                content_hash: row.content_hash,
+                                capabilities,
+                            },
+                        );
                     }
                 }
                 Ok::<_, DbError>(live)
@@ -248,8 +295,10 @@ impl LayoutStore {
             .await
     }
 
-    /// Atomically verify optimistic revision, check role and visibility on
-    /// newly added items only, and persist the caller's personal layout.
+    /// Atomically verify optimistic revision, check role, policy, stock, and
+    /// visibility on placed widgets and cards, and persist the caller's
+    /// personal layout.
+    #[allow(clippy::too_many_arguments)]
     pub async fn save_personal(
         &self,
         user_id: &str,
@@ -259,6 +308,7 @@ impl LayoutStore {
         document_json: String,
         is_admin: bool,
         inherit_shared_baseline: bool,
+        code_cards_policy: CodeCardsPolicy,
     ) -> Result<SavedPersonal, LayoutError> {
         let user_id = user_id.to_owned();
         let now = self.clock.now_ms();
@@ -273,71 +323,156 @@ impl LayoutStore {
                     return Err(LayoutError::StaleRevision { current_revision });
                 }
 
-                let baseline = match &existing {
-                    Some(row) => Some(decode_lenient(page, &row.document_json).document),
-                    None if inherit_shared_baseline => tx
-                        .prepare_cached(sql::GET_SHARED_DOCUMENT.text())?
+                let shared_doc = if inherit_shared_baseline {
+                    tx.prepare_cached(sql::GET_SHARED_DOCUMENT.text())?
                         .query_row(params![page], |row| row.get::<_, String>(0))
                         .optional()?
-                        .map(|raw| decode_lenient(page, &raw).document),
-                    None => None,
+                        .map(|raw| decode_lenient(page, &raw).document)
+                } else {
+                    None
+                };
+                let active_house_card_ids: HashSet<String> = shared_doc
+                    .as_ref()
+                    .map(|doc| {
+                        doc.items
+                            .iter()
+                            .filter_map(|item| match item {
+                                BoardItem::Card { card_id, .. } => Some(card_id.clone()),
+                                _ => None,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                let baseline = match &existing {
+                    Some(row) => Some(decode_lenient(page, &row.document_json).document),
+                    None => shared_doc,
                 };
                 let prior = PriorRefs::from_doc(baseline.as_ref());
 
+                let mut code_card_spots: u32 = 0;
+
                 for item in &document.items {
-                    let BoardItem::Custom { id, config, .. } = item else {
-                        continue;
-                    };
-                    match config {
-                        CustomWidgetConfig::AdminDownloads { .. } => {
-                            if !is_admin && !prior.admin_download_ids.contains(id) {
-                                return Err(LayoutError::AdminWidgetForbidden {
-                                    item_id: id.clone(),
-                                });
-                            }
-                        }
-                        CustomWidgetConfig::PlaylistShelf { playlist_ids, .. } => {
-                            for pid in playlist_ids {
-                                if prior.playlist_ids.contains(pid) {
-                                    continue;
+                    match item {
+                        BoardItem::Builtin { .. } => {}
+                        BoardItem::Custom { id, config, .. } => match config {
+                            CustomWidgetConfig::AdminDownloads { .. } => {
+                                if !is_admin && !prior.admin_download_ids.contains(id) {
+                                    return Err(LayoutError::AdminWidgetForbidden {
+                                        item_id: id.clone(),
+                                    });
                                 }
-                                let readable = tx
-                                    .prepare_cached(sql::CHECK_PLAYLIST_READABLE.text())?
-                                    .query_row(params![&user_id, pid], |_| Ok(()))
-                                    .optional()?
-                                    .is_some();
+                            }
+                            CustomWidgetConfig::PlaylistShelf { playlist_ids, .. } => {
+                                for pid in playlist_ids {
+                                    if prior.playlist_ids.contains(pid) {
+                                        continue;
+                                    }
+                                    let readable = tx
+                                        .prepare_cached(sql::CHECK_PLAYLIST_READABLE.text())?
+                                        .query_row(params![&user_id, pid], |_| Ok(()))
+                                        .optional()?
+                                        .is_some();
+                                    if !readable {
+                                        return Err(LayoutError::InvalidWidgetReference {
+                                            message:
+                                                "One or more selected playlists are not available."
+                                                    .to_owned(),
+                                            item_id: id.clone(),
+                                        });
+                                    }
+                                }
+                            }
+                            CustomWidgetConfig::SmartPlaylistShelf {
+                                smart_playlist_ids, ..
+                            } => {
+                                for spid in smart_playlist_ids {
+                                    if prior.smart_playlist_ids.contains(spid) {
+                                        continue;
+                                    }
+                                    let owned = tx
+                                        .prepare_cached(sql::CHECK_SMART_PLAYLIST_OWNER.text())?
+                                        .query_row(params![&user_id, spid], |_| Ok(()))
+                                        .optional()?
+                                        .is_some();
+                                    if !owned {
+                                        return Err(LayoutError::InvalidWidgetReference {
+                                            message:
+                                                "One or more selected smart playlists are not available."
+                                                    .to_owned(),
+                                            item_id: id.clone(),
+                                        });
+                                    }
+                                }
+                            }
+                            _ => {}
+                        },
+                        BoardItem::Card {
+                            id,
+                            card_id,
+                            width,
+                            rows,
+                            ..
+                        } => {
+                            let is_prior = prior.has_card_spot(id, card_id);
+                            let unchanged_geometry =
+                                prior.is_unchanged_card_spot(id, card_id, *width, *rows);
+                            let card = tx
+                                .prepare_cached(sql::GET_CARD_META_BY_ID.text())?
+                                .query_row(params![card_id], CardMetaRow::read)
+                                .optional()?;
+                            let Some(card) = card else {
+                                if !is_prior {
+                                    return Err(LayoutError::InvalidWidgetReference {
+                                        message: "Selected custom card was not found.".to_owned(),
+                                        item_id: id.clone(),
+                                    });
+                                }
+                                continue;
+                            };
+                            if !is_prior {
+                                let readable = card.scope == CustomCardScope::House
+                                    || card.owner_user_id.as_deref() == Some(user_id.as_str());
                                 if !readable {
                                     return Err(LayoutError::InvalidWidgetReference {
-                                        message: "One or more selected playlists are not available."
+                                        message: "Selected custom card is not available."
                                             .to_owned(),
                                         item_id: id.clone(),
                                     });
                                 }
                             }
-                        }
-                        CustomWidgetConfig::SmartPlaylistShelf {
-                            smart_playlist_ids, ..
-                        } => {
-                            for spid in smart_playlist_ids {
-                                if prior.smart_playlist_ids.contains(spid) {
-                                    continue;
-                                }
-                                let owned = tx
-                                    .prepare_cached(sql::CHECK_SMART_PLAYLIST_OWNER.text())?
-                                    .query_row(params![&user_id, spid], |_| Ok(()))
-                                    .optional()?
-                                    .is_some();
-                                if !owned {
-                                    return Err(LayoutError::InvalidWidgetReference {
-                                        message:
-                                            "One or more selected smart playlists are not available."
-                                                .to_owned(),
-                                        item_id: id.clone(),
+                            if !unchanged_geometry {
+                                validate_card_spot_geometry(id, &card, *width, *rows)?;
+                            }
+                            if card.kind == CustomCardKind::Code {
+                                code_card_spots += 1;
+                                if code_card_spots > MAX_CODE_CARDS_PER_BOARD {
+                                    return Err(LayoutError::InvalidLayout {
+                                        message: format!(
+                                            "A board may hold at most {MAX_CODE_CARDS_PER_BOARD} code cards."
+                                        ),
+                                        item_id: Some(id.clone()),
                                     });
+                                }
+                                if !is_prior {
+                                    let allowed = match card.scope {
+                                        CustomCardScope::Personal => {
+                                            code_cards_policy.allows_author(is_admin)
+                                        }
+                                        CustomCardScope::House => {
+                                            code_cards_policy != CodeCardsPolicy::Off
+                                                && (code_cards_policy.allows_author(is_admin)
+                                                    || active_house_card_ids.contains(card_id))
+                                        }
+                                    };
+                                    if !allowed {
+                                        return Err(LayoutError::CodeCardsForbidden {
+                                            item_id: id.clone(),
+                                        });
+                                    }
                                 }
                             }
                         }
-                        _ => {}
                     }
                 }
 
@@ -402,8 +537,8 @@ impl LayoutStore {
     }
 
     /// Atomically verify optimistic revision, check shareability on newly added
-    /// playlists (plus reject personal smart-playlist shelves), and save the
-    /// shared house layout.
+    /// playlists and custom cards (refusing personal cards and smart playlists),
+    /// and save the shared house layout.
     pub async fn save_shared(
         &self,
         admin_user_id: &str,
@@ -411,6 +546,7 @@ impl LayoutStore {
         expected_revision: i64,
         document: PageLayoutDocument,
         document_json: String,
+        code_cards_policy: CodeCardsPolicy,
     ) -> Result<SavedShared, LayoutError> {
         let admin_user_id = admin_user_id.to_owned();
         let now = self.clock.now_ms();
@@ -430,44 +566,96 @@ impl LayoutStore {
                     .map(|row| decode_lenient(page, &row.document_json).document);
                 let prior = PriorRefs::from_doc(baseline.as_ref());
 
+                let mut code_card_spots: u32 = 0;
+
                 for item in &document.items {
-                    let BoardItem::Custom { id, config, .. } = item else {
-                        continue;
-                    };
-                    match config {
-                        CustomWidgetConfig::SmartPlaylistShelf { .. } => {
-                            return Err(LayoutError::PrivateWidgetNotShared {
-                                message: "Smart playlists are personal and cannot be saved to the shared house layout.".to_owned(),
-                                item_id: id.clone(),
-                            });
-                        }
-                        CustomWidgetConfig::PlaylistShelf { playlist_ids, .. } => {
-                            for pid in playlist_ids {
-                                if prior.playlist_ids.contains(pid) {
-                                    continue;
-                                }
-                                let eligible = tx
-                                    .prepare_cached(sql::CHECK_PLAYLIST_SHARED_ELIGIBLE.text())?
-                                    .query_row(params![pid], |row| row.get::<_, bool>(0))
-                                    .optional()?;
-                                match eligible {
-                                    Some(true) => {}
-                                    Some(false) => {
-                                        return Err(LayoutError::PrivateWidgetNotShared {
-                                            message: "Only public playlists can be saved to the shared house layout.".to_owned(),
-                                            item_id: id.clone(),
-                                        });
+                    match item {
+                        BoardItem::Builtin { .. } => {}
+                        BoardItem::Custom { id, config, .. } => match config {
+                            CustomWidgetConfig::SmartPlaylistShelf { .. } => {
+                                return Err(LayoutError::PrivateWidgetNotShared {
+                                    message: "Smart playlists are personal and cannot be saved to the shared house layout.".to_owned(),
+                                    item_id: id.clone(),
+                                });
+                            }
+                            CustomWidgetConfig::PlaylistShelf { playlist_ids, .. } => {
+                                for pid in playlist_ids {
+                                    if prior.playlist_ids.contains(pid) {
+                                        continue;
                                     }
-                                    None => {
-                                        return Err(LayoutError::InvalidWidgetReference {
-                                            message: "One or more selected playlists were not found.".to_owned(),
-                                            item_id: id.clone(),
-                                        });
+                                    let eligible = tx
+                                        .prepare_cached(sql::CHECK_PLAYLIST_SHARED_ELIGIBLE.text())?
+                                        .query_row(params![pid], |row| row.get::<_, bool>(0))
+                                        .optional()?;
+                                    match eligible {
+                                        Some(true) => {}
+                                        Some(false) => {
+                                            return Err(LayoutError::PrivateWidgetNotShared {
+                                                message: "Only public playlists can be saved to the shared house layout.".to_owned(),
+                                                item_id: id.clone(),
+                                            });
+                                        }
+                                        None => {
+                                            return Err(LayoutError::InvalidWidgetReference {
+                                                message: "One or more selected playlists were not found.".to_owned(),
+                                                item_id: id.clone(),
+                                            });
+                                        }
                                     }
                                 }
                             }
+                            _ => {}
+                        },
+                        BoardItem::Card {
+                            id,
+                            card_id,
+                            width,
+                            rows,
+                            ..
+                        } => {
+                            let is_prior = prior.has_card_spot(id, card_id);
+                            let unchanged_geometry =
+                                prior.is_unchanged_card_spot(id, card_id, *width, *rows);
+                            let card = tx
+                                .prepare_cached(sql::GET_CARD_META_BY_ID.text())?
+                                .query_row(params![card_id], CardMetaRow::read)
+                                .optional()?;
+                            let Some(card) = card else {
+                                if !is_prior {
+                                    return Err(LayoutError::InvalidWidgetReference {
+                                        message: "Selected custom card was not found.".to_owned(),
+                                        item_id: id.clone(),
+                                    });
+                                }
+                                continue;
+                            };
+                            if card.scope != CustomCardScope::House {
+                                return Err(LayoutError::PrivateWidgetNotShared {
+                                    message: "Only house cards can be saved to the shared house layout."
+                                        .to_owned(),
+                                    item_id: id.clone(),
+                                });
+                            }
+                            if !unchanged_geometry {
+                                validate_card_spot_geometry(id, &card, *width, *rows)?;
+                            }
+                            if card.kind == CustomCardKind::Code {
+                                code_card_spots += 1;
+                                if code_card_spots > MAX_CODE_CARDS_PER_BOARD {
+                                    return Err(LayoutError::InvalidLayout {
+                                        message: format!(
+                                            "A board may hold at most {MAX_CODE_CARDS_PER_BOARD} code cards."
+                                        ),
+                                        item_id: Some(id.clone()),
+                                    });
+                                }
+                                if !is_prior && code_cards_policy == CodeCardsPolicy::Off {
+                                    return Err(LayoutError::CodeCardsForbidden {
+                                        item_id: id.clone(),
+                                    });
+                                }
+                            }
                         }
-                        _ => {}
                     }
                 }
 
@@ -587,14 +775,67 @@ fn effective_from_row(row: EffectiveRow) -> EffectiveStored {
     }
 }
 
+fn decode_card_capabilities_lenient(card_id: &str, raw: &str) -> CardCapabilities {
+    match serde_json::from_str::<CardCapabilities>(raw) {
+        Ok(capabilities) => capabilities,
+        Err(err) => {
+            tracing::warn!(
+                card_id = %card_id,
+                error = %err,
+                "stored card capabilities_json failed to decode; using default"
+            );
+            CardCapabilities::default()
+        }
+    }
+}
+
+fn validate_card_spot_geometry(
+    item_id: &str,
+    card: &CardMetaRow,
+    width: WidgetWidth,
+    rows: Option<u8>,
+) -> Result<(), LayoutError> {
+    if width == WidgetWidth::Full && !card.stock.allows_full_width() {
+        return Err(LayoutError::InvalidLayout {
+            message: "Full-width cards cannot use paper or torn stock.".to_owned(),
+            item_id: Some(item_id.to_owned()),
+        });
+    }
+    let capabilities = decode_card_capabilities_lenient(&card.id, &card.capabilities_json);
+    if !capabilities.sizes.is_empty() && !capabilities.sizes.contains(&width) {
+        return Err(LayoutError::InvalidLayout {
+            message: format!("Width '{}' is not supported by this card.", width.as_str()),
+            item_id: Some(item_id.to_owned()),
+        });
+    }
+    let effective_rows = rows.unwrap_or(1);
+    if !capabilities.rows.is_empty() && !capabilities.rows.contains(&effective_rows) {
+        return Err(LayoutError::InvalidLayout {
+            message: format!("Row height {effective_rows} is not supported by this card."),
+            item_id: Some(item_id.to_owned()),
+        });
+    }
+    Ok(())
+}
+
+/// Baseline geometry of a custom card spot already on the board, so later card
+/// edits narrowing `stock`, `sizes`, or `rows` never block unrelated layout saves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PriorCardSpot {
+    card_id: String,
+    width: WidgetWidth,
+    rows: u8,
+}
+
 /// References already present in the caller's previous layout document so
 /// rearranging or saving unaffected slots never fails when an older playlist
-/// was later deleted or an admin was demoted.
+/// was later deleted, an admin was demoted, or a placed card's stock/sizes changed.
 #[derive(Default)]
 struct PriorRefs {
     playlist_ids: HashSet<String>,
     smart_playlist_ids: HashSet<String>,
     admin_download_ids: HashSet<String>,
+    card_spots: HashMap<String, PriorCardSpot>,
 }
 
 impl PriorRefs {
@@ -604,25 +845,59 @@ impl PriorRefs {
         };
         let mut refs = Self::default();
         for item in &doc.items {
-            let BoardItem::Custom { id, config, .. } = item else {
-                continue;
-            };
-            match config {
-                CustomWidgetConfig::PlaylistShelf { playlist_ids, .. } => {
-                    refs.playlist_ids.extend(playlist_ids.iter().cloned());
-                }
-                CustomWidgetConfig::SmartPlaylistShelf {
-                    smart_playlist_ids, ..
+            match item {
+                BoardItem::Custom { id, config, .. } => match config {
+                    CustomWidgetConfig::PlaylistShelf { playlist_ids, .. } => {
+                        refs.playlist_ids.extend(playlist_ids.iter().cloned());
+                    }
+                    CustomWidgetConfig::SmartPlaylistShelf {
+                        smart_playlist_ids, ..
+                    } => {
+                        refs.smart_playlist_ids
+                            .extend(smart_playlist_ids.iter().cloned());
+                    }
+                    CustomWidgetConfig::AdminDownloads { .. } => {
+                        refs.admin_download_ids.insert(id.clone());
+                    }
+                    _ => {}
+                },
+                BoardItem::Card {
+                    id,
+                    card_id,
+                    width,
+                    rows,
+                    ..
                 } => {
-                    refs.smart_playlist_ids
-                        .extend(smart_playlist_ids.iter().cloned());
+                    refs.card_spots.insert(
+                        id.clone(),
+                        PriorCardSpot {
+                            card_id: card_id.clone(),
+                            width: *width,
+                            rows: rows.unwrap_or(1),
+                        },
+                    );
                 }
-                CustomWidgetConfig::AdminDownloads { .. } => {
-                    refs.admin_download_ids.insert(id.clone());
-                }
-                _ => {}
+                BoardItem::Builtin { .. } => {}
             }
         }
         refs
+    }
+
+    fn has_card_spot(&self, item_id: &str, card_id: &str) -> bool {
+        self.card_spots
+            .get(item_id)
+            .is_some_and(|spot| spot.card_id == card_id)
+    }
+
+    fn is_unchanged_card_spot(
+        &self,
+        item_id: &str,
+        card_id: &str,
+        width: WidgetWidth,
+        rows: Option<u8>,
+    ) -> bool {
+        self.card_spots.get(item_id).is_some_and(|spot| {
+            spot.card_id == card_id && spot.width == width && spot.rows == rows.unwrap_or(1)
+        })
     }
 }

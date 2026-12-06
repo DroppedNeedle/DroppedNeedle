@@ -53,6 +53,9 @@ use droppedneedle_kernel::{
         // The `details` of a refused custom CSS sheet.
         crate::appearance::models::CssRefusal,
         crate::appearance::check::CssProblem,
+        // Custom card list scope query enum: a query parameter names its
+        // schema, but the path macro does not collect it.
+        crate::cards::models::CardListScope,
     )),
     info(
         title = "DroppedNeedle v3",

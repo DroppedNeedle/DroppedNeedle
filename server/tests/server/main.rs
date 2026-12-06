@@ -17,6 +17,7 @@ mod boot;
 mod caller_groups;
 mod config_secrets;
 mod contract;
+mod custom_cards;
 mod disk_full;
 mod envelope;
 mod events_stream;

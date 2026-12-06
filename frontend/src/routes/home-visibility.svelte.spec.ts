@@ -57,6 +57,9 @@ function layout(items: ResolvedBoardItem[], extra: Partial<Layout> = {}): Layout
 	return {
 		page: 'home',
 		mode: 'allow',
+		code_cards_policy: 'admins_only',
+		can_author_code_cards: false,
+		csp_enforced: true,
 		source: 'own',
 		edit_targets: ['own'],
 		has_personal_layout: true,

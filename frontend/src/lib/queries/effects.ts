@@ -16,7 +16,7 @@ import { DiscoverQueryKeyFactory } from '$lib/features/discover/queries/Discover
 import { DownloadQueryKeyFactory } from '$lib/features/downloads/queries/DownloadQueryKeyFactory';
 import { FollowQueryKeyFactory } from '$lib/features/following/queries/FollowQueryKeyFactory';
 import { HomeQueryKeyFactory } from '$lib/queries/featureKeys';
-import { LayoutQueryKeyFactory } from '$lib/queries/featureKeys';
+import { CardQueryKeyFactory, LayoutQueryKeyFactory } from '$lib/queries/featureKeys';
 import { DropImportQueryKeyFactory } from '$lib/queries/featureKeys';
 import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQueryKeyFactory';
 import { LOCAL_KEYS } from '$lib/features/library/queries/LocalV3Keys';
@@ -530,13 +530,33 @@ export const EFFECTS = {
 		...(page === 'home' ? [{ key: HomeQueryKeyFactory.home(userId) }] : [])
 	],
 	/**
-	 * The admins' personalization mode changed: which board everyone sees
-	 * and who may arrange it, so every board and Home with them.
+	 * The admins' personalization mode or code cards policy changed: which board
+	 * everyone sees, who may arrange it, and which code cards run, so every
+	 * board, Home, and custom card query refreshes with it.
 	 */
 	personalizationChanged: (): Sweep[] => [
 		{ key: LayoutQueryKeyFactory.personalization() },
 		{ everyScope: [LayoutQueryKeyFactory.feature] },
-		{ everyScope: [HomeQueryKeyFactory.feature, 'page'] }
+		{ everyScope: [HomeQueryKeyFactory.feature, 'page'] },
+		{ everyScope: [CardQueryKeyFactory.feature, 'list'] },
+		{ key: CardQueryKeyFactory.settings() },
+		{ key: CardQueryKeyFactory.usage() }
+	],
+	/** The caller's custom card library changed (created, updated, deleted, duplicated or imported). */
+	cardsChanged: (userId: UserId): Sweep[] => [
+		{ key: CardQueryKeyFactory.lists(userId) },
+		{ key: CardQueryKeyFactory.usage() },
+		{ key: LayoutQueryKeyFactory.me(userId, 'home') }
+	],
+	/** A shared house custom card changed: refresh every card list, admin usage, and board layouts. */
+	houseCardsChanged: (): Sweep[] => [
+		{ everyScope: [CardQueryKeyFactory.feature, 'list'] },
+		{ key: CardQueryKeyFactory.usage() },
+		{ everyScope: [LayoutQueryKeyFactory.feature] }
+	],
+	/** One card's caller-private KV state changed. */
+	cardStateChanged: (userId: UserId, cardId: string): Sweep[] => [
+		{ key: CardQueryKeyFactory.state(userId, cardId) }
 	],
 	/** The caller's playlist list. */
 	playlistListChanged: (userId: UserId): Sweep[] => [{ key: PlaylistQueryKeyFactory.list(userId) }],
@@ -795,6 +815,9 @@ export const anyFollowChanged = fact('anyFollowChanged');
 export const homeChanged = fact('homeChanged');
 export const layoutChanged = fact('layoutChanged');
 export const personalizationChanged = fact('personalizationChanged');
+export const cardsChanged = fact('cardsChanged');
+export const houseCardsChanged = fact('houseCardsChanged');
+export const cardStateChanged = fact('cardStateChanged');
 export const playlistListChanged = fact('playlistListChanged');
 export const playlistFoldersChanged = fact('playlistFoldersChanged');
 export const playlistRotationChanged = fact('playlistRotationChanged');

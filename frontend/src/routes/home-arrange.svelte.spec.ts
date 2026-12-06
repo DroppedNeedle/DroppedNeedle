@@ -78,6 +78,9 @@ function layout(items: ResolvedBoardItem[], extra: Partial<Layout> = {}): Layout
 	return {
 		page: 'home',
 		mode: 'allow',
+		code_cards_policy: 'admins_only',
+		can_author_code_cards: false,
+		csp_enforced: true,
 		source: 'own',
 		edit_targets: ['own'],
 		has_personal_layout: true,
@@ -94,6 +97,9 @@ function house(items: ResolvedBoardItem[]): House {
 	return {
 		page: 'home',
 		mode: 'force',
+		code_cards_policy: 'admins_only',
+		can_author_code_cards: true,
+		csp_enforced: true,
 		is_customized: true,
 		personal_override_count: 0,
 		revision: 7,

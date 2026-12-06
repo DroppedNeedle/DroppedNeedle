@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::layouts::PageKey;
-use crate::runtime_config::sections::PersonalizationMode;
+use crate::runtime_config::sections::{CodeCardsPolicy, PersonalizationMode};
 
 /// One live session, already privacy-projected (same JSON as the
 /// `discover` now-playing shape, so clients see no difference).
@@ -462,12 +462,15 @@ pub struct CacheSyncProgress {
     pub processed_albums: u64,
 }
 
-/// `layout.policy_changed`: an admin saved the personalization mode. Sent to
-/// everyone so open tabs refresh their effective layout and edit affordances.
+/// `layout.policy_changed`: an admin saved the personalization mode or custom
+/// card policy. Sent to everyone so open tabs refresh their effective layout
+/// and edit affordances.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct LayoutPolicyChanged {
     /// The active personalization mode.
     pub mode: PersonalizationMode,
+    /// The active code cards policy.
+    pub code_cards_policy: CodeCardsPolicy,
 }
 
 /// `layout.shared_changed`: an admin saved or reset the shared house layout,

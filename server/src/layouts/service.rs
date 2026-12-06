@@ -10,7 +10,8 @@ use droppedneedle_kernel::events::{Event, EventHub, LayoutSharedChanged};
 use droppedneedle_kernel::layouts::PageKey;
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::sections::{
-    ListenBrainzSettings, Personalization, PersonalizationMode, listenbrainz_reads_on,
+    CodeCardsPolicy, ContentSecurityPolicyMode, CustomCards, ListenBrainzSettings, Personalization,
+    PersonalizationMode, SecuritySettings, listenbrainz_reads_on,
 };
 
 use super::models::{
@@ -22,6 +23,7 @@ use super::models::{
 };
 use super::store::{EffectiveStored, LayoutStore, LiveSources, SourceRefs};
 use super::validate::{DecodedLayout, decode_lenient, validate_and_serialize};
+use crate::cards::models::{CustomCardKind, CustomCardScope};
 
 /// Typed errors produced by [`LayoutService`]. Mapped to HTTP status codes only
 /// in `handlers.rs`.
@@ -56,6 +58,9 @@ pub enum LayoutError {
     /// Non-admin attempted to add a new `admin_downloads` custom widget.
     #[error("admin widget forbidden on {item_id}")]
     AdminWidgetForbidden { item_id: String },
+    /// Caller attempted to place a Code Card disallowed by server policy.
+    #[error("code card forbidden on {item_id}")]
+    CodeCardsForbidden { item_id: String },
     /// `expected_revision` did not match the stored revision.
     #[error("stale layout revision (current: {current_revision})")]
     StaleRevision { current_revision: i64 },
@@ -75,22 +80,28 @@ impl From<rusqlite::Error> for LayoutError {
 pub struct LayoutService {
     store: LayoutStore,
     personalization: Live<Personalization>,
+    custom_cards: Live<CustomCards>,
+    security: Live<SecuritySettings>,
     listenbrainz: Live<ListenBrainzSettings>,
     events: EventHub,
 }
 
 impl LayoutService {
-    /// Build over the layout store, live personalization and ListenBrainz
+    /// Build over the layout store, live policy, security, and ListenBrainz
     /// settings, and event hub.
     pub fn new(
         store: LayoutStore,
         personalization: Live<Personalization>,
+        custom_cards: Live<CustomCards>,
+        security: Live<SecuritySettings>,
         listenbrainz: Live<ListenBrainzSettings>,
         events: EventHub,
     ) -> Self {
         Self {
             store,
             personalization,
+            custom_cards,
+            security,
             listenbrainz,
             events,
         }
@@ -120,6 +131,35 @@ impl LayoutService {
             .ok_or(LayoutError::PolicyUnavailable)
     }
 
+    /// Read code cards policy for read-only requests, failing closed to `Off`
+    /// if the section cannot be read.
+    fn read_code_cards_policy_lenient(&self) -> CodeCardsPolicy {
+        match self.custom_cards.read() {
+            Some(section) => section.code_cards_policy,
+            None => {
+                tracing::warn!(
+                    "custom_cards section could not be read; defaulting GET policy to off"
+                );
+                CodeCardsPolicy::Off
+            }
+        }
+    }
+
+    /// Read code cards policy for mutating requests, failing closed if unreadable.
+    fn require_code_cards_policy(&self) -> Result<CodeCardsPolicy, LayoutError> {
+        self.custom_cards
+            .read()
+            .map(|section| section.code_cards_policy)
+            .ok_or(LayoutError::PolicyUnavailable)
+    }
+
+    /// Whether the parent web app enforces CSP framing rules (`!= Off`).
+    fn csp_enforced(&self) -> bool {
+        self.security.read().map_or(true, |section| {
+            section.content_security_policy != ContentSecurityPolicyMode::Off
+        })
+    }
+
     /// Compute viewer service availability matching `section_prefs.rs`:
     /// ListenBrainz requires both the admin master switch and a linked account;
     /// the native library is always present.
@@ -143,8 +183,9 @@ impl LayoutService {
         page: PageKey,
     ) -> Result<PageLayoutResponse, LayoutError> {
         let mode = self.read_mode_lenient();
+        let code_cards_policy = self.read_code_cards_policy_lenient();
         let stored = self.store.read_effective(caller.user_id(), page).await?;
-        self.build_personal_response(page, mode, caller, stored)
+        self.build_personal_response(page, mode, code_cards_policy, caller, stored)
             .await
     }
 
@@ -157,6 +198,7 @@ impl LayoutService {
         page: PageKey,
     ) -> Result<InheritedPageLayoutResponse, LayoutError> {
         let mode = self.read_mode_lenient();
+        let code_cards_policy = self.read_code_cards_policy_lenient();
         let stored = self.store.read_effective(caller.user_id(), page).await?;
         let viewer = ViewerRoles::from_principal(caller);
         let services = self.service_availability(stored.listenbrainz_linked);
@@ -182,7 +224,13 @@ impl LayoutService {
             .await?;
         Ok(InheritedPageLayoutResponse {
             page,
-            document: project_document(decoded.document, viewer, services, &live),
+            document: project_document(
+                decoded.document,
+                viewer,
+                services,
+                code_cards_policy,
+                &live,
+            ),
         })
     }
 
@@ -194,6 +242,7 @@ impl LayoutService {
         request: SavePageLayoutRequest,
     ) -> Result<PageLayoutResponse, LayoutError> {
         let mode = self.require_mode()?;
+        let code_cards_policy = self.require_code_cards_policy()?;
         if mode == PersonalizationMode::Force {
             return Err(LayoutError::LayoutLocked);
         }
@@ -214,6 +263,7 @@ impl LayoutService {
                 json,
                 caller.is_admin(),
                 mode == PersonalizationMode::HouseDefault,
+                code_cards_policy,
             )
             .await?;
 
@@ -228,13 +278,16 @@ impl LayoutService {
         Ok(PageLayoutResponse {
             page,
             mode,
+            code_cards_policy,
+            can_author_code_cards: code_cards_policy.allows_author(viewer.is_admin),
+            csp_enforced: self.csp_enforced(),
             source: LayoutSource::Own,
             edit_targets: edit_targets(mode, viewer.is_admin),
             has_personal_layout: true,
             revision: saved.revision,
             shared_revision: saved.shared_revision,
             updated_at: Some(saved.updated_at),
-            document: project_document(doc, viewer, services, &live),
+            document: project_document(doc, viewer, services, code_cards_policy, &live),
             builtins,
         })
     }
@@ -247,11 +300,12 @@ impl LayoutService {
         page: PageKey,
     ) -> Result<PageLayoutResponse, LayoutError> {
         let mode = self.require_mode()?;
+        let code_cards_policy = self.read_code_cards_policy_lenient();
         if mode == PersonalizationMode::Force {
             return Err(LayoutError::LayoutLocked);
         }
         let stored = self.store.delete_personal(caller.user_id(), page).await?;
-        self.build_personal_response(page, mode, caller, stored)
+        self.build_personal_response(page, mode, code_cards_policy, caller, stored)
             .await
     }
 
@@ -262,6 +316,7 @@ impl LayoutService {
         page: PageKey,
     ) -> Result<SharedPageLayoutResponse, LayoutError> {
         let mode = self.read_mode_lenient();
+        let code_cards_policy = self.read_code_cards_policy_lenient();
         let stored = self.store.read_shared(admin.user_id(), page).await?;
         let viewer = ViewerRoles::from_principal(admin);
         let services = self.service_availability(stored.listenbrainz_linked);
@@ -291,15 +346,25 @@ impl LayoutService {
             )
             .await?;
         let builtins = builtin_catalog(viewer, services, &decoded.auto_merged);
+        let csp_enforced = self.csp_enforced();
         Ok(SharedPageLayoutResponse {
             page,
             mode,
+            code_cards_policy,
+            can_author_code_cards: code_cards_policy.allows_author(viewer.is_admin),
+            csp_enforced,
             is_customized,
             revision,
             updated_at,
             updated_by_user_id: stored.updated_by_user_id,
             personal_override_count: stored.personal_override_count,
-            document: project_document(decoded.document, viewer, services, &live),
+            document: project_document(
+                decoded.document,
+                viewer,
+                services,
+                code_cards_policy,
+                &live,
+            ),
             builtins,
         })
     }
@@ -313,6 +378,7 @@ impl LayoutService {
         request: SavePageLayoutRequest,
     ) -> Result<SharedPageLayoutResponse, LayoutError> {
         let mode = self.require_mode()?;
+        let code_cards_policy = self.require_code_cards_policy()?;
         if request.expected_revision < 0 {
             return Err(LayoutError::InvalidLayout {
                 message: "expected_revision must be 0 or greater.".to_owned(),
@@ -328,6 +394,7 @@ impl LayoutService {
                 request.expected_revision,
                 doc.clone(),
                 json,
+                code_cards_policy,
             )
             .await?;
 
@@ -345,15 +412,19 @@ impl LayoutService {
             .check_live_sources(admin.user_id(), true, SourceRefs::collect(&doc))
             .await?;
         let builtins = builtin_catalog(viewer, services, &auto_merged);
+        let csp_enforced = self.csp_enforced();
         Ok(SharedPageLayoutResponse {
             page,
             mode,
+            code_cards_policy,
+            can_author_code_cards: code_cards_policy.allows_author(viewer.is_admin),
+            csp_enforced,
             is_customized: true,
             revision: saved.revision,
             updated_at: Some(saved.updated_at),
             updated_by_user_id: Some(admin.user_id().to_owned()),
             personal_override_count: saved.personal_override_count,
-            document: project_document(doc, viewer, services, &live),
+            document: project_document(doc, viewer, services, code_cards_policy, &live),
             builtins,
         })
     }
@@ -366,6 +437,7 @@ impl LayoutService {
         page: PageKey,
     ) -> Result<SharedPageLayoutResponse, LayoutError> {
         let mode = self.require_mode()?;
+        let code_cards_policy = self.read_code_cards_policy_lenient();
         let deleted = self.store.delete_shared(admin.user_id(), page).await?;
         self.events
             .publish(Event::LayoutSharedChanged(LayoutSharedChanged {
@@ -377,15 +449,25 @@ impl LayoutService {
         let empty = HashSet::new();
         let builtins = builtin_catalog(viewer, services, &empty);
         let live = LiveSources::default();
+        let csp_enforced = self.csp_enforced();
         Ok(SharedPageLayoutResponse {
             page,
             mode,
+            code_cards_policy,
+            can_author_code_cards: code_cards_policy.allows_author(viewer.is_admin),
+            csp_enforced,
             is_customized: false,
             revision: 0,
             updated_at: None,
             updated_by_user_id: None,
             personal_override_count: deleted.personal_override_count,
-            document: project_document(default_document(page), viewer, services, &live),
+            document: project_document(
+                default_document(page),
+                viewer,
+                services,
+                code_cards_policy,
+                &live,
+            ),
             builtins,
         })
     }
@@ -416,6 +498,7 @@ impl LayoutService {
         &self,
         page: PageKey,
         mode: PersonalizationMode,
+        code_cards_policy: CodeCardsPolicy,
         caller: &Principal,
         stored: EffectiveStored,
     ) -> Result<PageLayoutResponse, LayoutError> {
@@ -478,13 +561,22 @@ impl LayoutService {
         Ok(PageLayoutResponse {
             page,
             mode,
+            code_cards_policy,
+            can_author_code_cards: code_cards_policy.allows_author(viewer.is_admin),
+            csp_enforced: self.csp_enforced(),
             source,
             edit_targets: edit_targets(mode, viewer.is_admin),
             has_personal_layout,
             revision: personal_revision,
             shared_revision,
             updated_at,
-            document: project_document(decoded.document, viewer, services, &live),
+            document: project_document(
+                decoded.document,
+                viewer,
+                services,
+                code_cards_policy,
+                &live,
+            ),
             builtins,
         })
     }
@@ -568,12 +660,13 @@ fn project_document(
     doc: PageLayoutDocument,
     viewer: ViewerRoles,
     services: ServiceAvailability,
+    code_cards_policy: CodeCardsPolicy,
     live: &LiveSources,
 ) -> ResolvedPageLayoutDocument {
     let items = doc
         .items
         .into_iter()
-        .map(|item| project_item(item, viewer, services, live))
+        .map(|item| project_item(item, viewer, services, code_cards_policy, live))
         .collect();
     ResolvedPageLayoutDocument {
         version: doc.version,
@@ -587,8 +680,10 @@ fn project_item(
     item: BoardItem,
     viewer: ViewerRoles,
     services: ServiceAvailability,
+    code_cards_policy: CodeCardsPolicy,
     live: &LiveSources,
 ) -> ResolvedBoardItem {
+    let mut card_meta = None;
     let unavailable_reason = match &item {
         BoardItem::Builtin { widget, .. } => builtin_unavailable_reason(*widget, viewer, services),
         BoardItem::Custom { config, .. } => match config {
@@ -615,7 +710,27 @@ fn project_item(
             }
             _ => None,
         },
+        BoardItem::Card { card_id, .. } => match live.cards.get(card_id) {
+            None => Some(UnavailableReason::SourceGone),
+            Some(card) => {
+                card_meta = Some(card);
+                match card.kind {
+                    CustomCardKind::Visual => None,
+                    CustomCardKind::Code => match code_cards_policy {
+                        CodeCardsPolicy::Off => Some(UnavailableReason::PolicyOff),
+                        CodeCardsPolicy::AdminsOnly => {
+                            if viewer.is_admin || card.scope == CustomCardScope::House {
+                                None
+                            } else {
+                                Some(UnavailableReason::PolicyOff)
+                            }
+                        }
+                        CodeCardsPolicy::AllUsers => None,
+                    },
+                }
+            }
+        },
     };
     let available = unavailable_reason.is_none();
-    item.resolve(available, unavailable_reason)
+    item.resolve(available, unavailable_reason, card_meta)
 }

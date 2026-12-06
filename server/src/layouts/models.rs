@@ -1,12 +1,16 @@
 //! Domain enums, document types, defaults and HTTP DTOs for customizable
 //! page layouts.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use droppedneedle_kernel::layouts::PageKey;
-use droppedneedle_kernel::runtime_config::sections::PersonalizationMode;
+use droppedneedle_kernel::runtime_config::sections::{CodeCardsPolicy, PersonalizationMode};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+
+use crate::cards::models::{
+    CardCapabilities, CardStock, CustomCardKind, CustomCardScope, ResolvedCardMeta,
+};
 
 /// Current page layout document schema version.
 pub const DOCUMENT_VERSION: u8 = 1;
@@ -33,6 +37,22 @@ pub enum WidgetWidth {
     ThreeQuarter,
     /// Full 4 tracks on desktop, 2 of 2 on tablet, full width on phone.
     Full,
+}
+
+droppedneedle_kernel::spelled!(WidgetWidth {
+    Quarter => "quarter",
+    Half => "half",
+    ThreeQuarter => "three_quarter",
+    Full => "full",
+});
+
+/// Typed per-spot setting value on a placed custom card (`Eq`-preserving).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum CardSettingValue {
+    Bool(bool),
+    Int(i64),
+    Text(String),
 }
 
 impl WidgetWidth {
@@ -407,6 +427,25 @@ pub enum BoardItem {
         row: Option<u16>,
         config: CustomWidgetConfig,
     },
+    /// A reusable custom card placed from `app_custom_cards`.
+    Card {
+        id: String,
+        card_id: String,
+        width: WidgetWidth,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rows: Option<u8>,
+        /// Desktop column the widget starts on (`0..=3`), set with `row`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(maximum = 3)]
+        col: Option<u8>,
+        /// Desktop grid row (`0..=200`), set with `col`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(maximum = 200)]
+        row: Option<u16>,
+        /// Optional per-spot setting overrides (max 6 entries, <= 4096 B JSON).
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        settings: BTreeMap<String, CardSettingValue>,
+    },
 }
 
 impl BoardItem {
@@ -414,7 +453,7 @@ impl BoardItem {
     #[must_use]
     pub fn id(&self) -> &str {
         match self {
-            Self::Builtin { id, .. } | Self::Custom { id, .. } => id,
+            Self::Builtin { id, .. } | Self::Custom { id, .. } | Self::Card { id, .. } => id,
         }
     }
 
@@ -422,7 +461,9 @@ impl BoardItem {
     #[must_use]
     pub const fn width(&self) -> WidgetWidth {
         match self {
-            Self::Builtin { width, .. } | Self::Custom { width, .. } => *width,
+            Self::Builtin { width, .. } | Self::Custom { width, .. } | Self::Card { width, .. } => {
+                *width
+            }
         }
     }
 
@@ -430,7 +471,9 @@ impl BoardItem {
     #[must_use]
     pub const fn rows(&self) -> Option<u8> {
         match self {
-            Self::Builtin { rows, .. } | Self::Custom { rows, .. } => *rows,
+            Self::Builtin { rows, .. } | Self::Custom { rows, .. } | Self::Card { rows, .. } => {
+                *rows
+            }
         }
     }
 
@@ -438,7 +481,9 @@ impl BoardItem {
     #[must_use]
     pub const fn place(&self) -> (Option<u8>, Option<u16>) {
         match self {
-            Self::Builtin { col, row, .. } | Self::Custom { col, row, .. } => (*col, *row),
+            Self::Builtin { col, row, .. }
+            | Self::Custom { col, row, .. }
+            | Self::Card { col, row, .. } => (*col, *row),
         }
     }
 
@@ -449,19 +494,23 @@ impl BoardItem {
             None => (None, None),
         };
         match self {
-            Self::Builtin { col, row, .. } | Self::Custom { col, row, .. } => {
+            Self::Builtin { col, row, .. }
+            | Self::Custom { col, row, .. }
+            | Self::Card { col, row, .. } => {
                 *col = new_col;
                 *row = new_row;
             }
         }
     }
 
-    /// Annotate this item with viewer availability without removing saved slots.
+    /// Annotate this item with viewer availability and lightweight card
+    /// metadata without removing saved slots.
     #[must_use]
     pub fn resolve(
         self,
         available: bool,
         unavailable_reason: Option<UnavailableReason>,
+        card: Option<&ResolvedCardMeta>,
     ) -> ResolvedBoardItem {
         match self {
             Self::Builtin {
@@ -498,6 +547,31 @@ impl BoardItem {
                 available,
                 unavailable_reason,
             },
+            Self::Card {
+                id,
+                card_id,
+                width,
+                rows,
+                col,
+                row,
+                settings,
+            } => ResolvedBoardItem::Card {
+                id,
+                card_id,
+                width,
+                rows,
+                col,
+                row,
+                settings,
+                card_kind: card.map(|c| c.kind),
+                card_title: card.map(|c| c.title.clone()),
+                card_hash: card.map(|c| c.content_hash.clone()),
+                card_stock: card.map(|c| c.stock),
+                card_scope: card.map(|c| c.scope),
+                card_capabilities: card.map(|c| c.capabilities.clone()),
+                available,
+                unavailable_reason,
+            },
         }
     }
 }
@@ -530,6 +604,8 @@ pub enum UnavailableReason {
     SourceGone,
     /// The plugin providing this widget is disabled or uninstalled.
     PluginOff,
+    /// Code cards are turned off or restricted by the server's custom card policy.
+    PolicyOff,
 }
 
 /// A board item returned on GET/PUT/DELETE responses, annotated with viewer
@@ -571,6 +647,39 @@ pub enum ResolvedBoardItem {
         #[schema(maximum = 200)]
         row: Option<u16>,
         config: CustomWidgetConfig,
+        available: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unavailable_reason: Option<UnavailableReason>,
+    },
+    /// A reusable custom card with lightweight metadata and viewer availability.
+    Card {
+        id: String,
+        card_id: String,
+        width: WidgetWidth,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rows: Option<u8>,
+        /// Desktop column the widget starts on (`0..=3`), set with `row`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(maximum = 3)]
+        col: Option<u8>,
+        /// Desktop grid row (`0..=200`), set with `col`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(maximum = 200)]
+        row: Option<u16>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        settings: BTreeMap<String, CardSettingValue>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_kind: Option<CustomCardKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_hash: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_stock: Option<CardStock>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_scope: Option<CustomCardScope>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_capabilities: Option<CardCapabilities>,
         available: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unavailable_reason: Option<UnavailableReason>,
@@ -641,6 +750,12 @@ pub struct PageLayoutResponse {
     pub page: PageKey,
     /// Active instance-wide personalization policy.
     pub mode: PersonalizationMode,
+    /// Active server policy for sandboxed Code Cards.
+    pub code_cards_policy: CodeCardsPolicy,
+    /// Whether this viewer may author, import, duplicate, or place personal Code Cards.
+    pub can_author_code_cards: bool,
+    /// True while the parent app enforces CSP framing rules (`content_security_policy != off`).
+    pub csp_enforced: bool,
     /// Where `document` came from (`own`, `house`, or `default`).
     pub source: LayoutSource,
     /// Layout targets this viewer may edit from the page chrome. Admins can
@@ -677,6 +792,12 @@ pub struct SharedPageLayoutResponse {
     pub page: PageKey,
     /// Active instance-wide personalization policy.
     pub mode: PersonalizationMode,
+    /// Active server policy for sandboxed Code Cards.
+    pub code_cards_policy: CodeCardsPolicy,
+    /// Whether this viewer may author, import, duplicate, or place personal Code Cards.
+    pub can_author_code_cards: bool,
+    /// True while the parent app enforces CSP framing rules (`content_security_policy != off`).
+    pub csp_enforced: bool,
     /// True when an admin has saved a house layout row; false when showing default.
     pub is_customized: bool,
     /// Optimistic concurrency revision of the shared row (`0` when none).
@@ -767,7 +888,7 @@ pub fn merge_missing_builtins(doc: &mut PageLayoutDocument) -> HashSet<BuiltinHo
         .iter()
         .filter_map(|item| match item {
             BoardItem::Builtin { widget, .. } => Some(*widget),
-            BoardItem::Custom { .. } => None,
+            BoardItem::Custom { .. } | BoardItem::Card { .. } => None,
         })
         .collect();
     let hidden: HashSet<BuiltinHomeWidget> = doc.hidden.iter().copied().collect();

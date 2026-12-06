@@ -18,6 +18,7 @@ use super::models::{
 };
 use super::service::{LayoutError, LayoutService};
 use super::wiring::LayoutsSetup;
+use crate::cards::handlers::CODE_CARDS_FORBIDDEN;
 
 /// Structural or per-widget capability violation on a layout document.
 pub const INVALID_LAYOUT: &str = "INVALID_LAYOUT";
@@ -69,6 +70,12 @@ impl From<LayoutError> for ApiError {
                 StatusCode::FORBIDDEN,
                 ADMIN_WIDGET_FORBIDDEN,
                 "Only admins can add the Downloads widget.",
+            )
+            .with_details(json!({ "item_id": item_id })),
+            LayoutError::CodeCardsForbidden { item_id } => ApiError::new(
+                StatusCode::FORBIDDEN,
+                CODE_CARDS_FORBIDDEN,
+                "Code cards are restricted by your server's custom card policy.",
             )
             .with_details(json!({ "item_id": item_id })),
             LayoutError::StaleRevision { current_revision } => ApiError::new(

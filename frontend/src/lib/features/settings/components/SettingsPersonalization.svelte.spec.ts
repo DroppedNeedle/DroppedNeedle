@@ -9,6 +9,9 @@ type House = RouteData<'GET /api/v3/admin/layouts/{page}'>;
 const house = (overrides: number): House => ({
 	page: 'home',
 	mode: 'house_default',
+	code_cards_policy: 'admins_only',
+	can_author_code_cards: true,
+	csp_enforced: true,
 	is_customized: true,
 	personal_override_count: overrides,
 	revision: 2,

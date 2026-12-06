@@ -95,6 +95,7 @@
 			};
 		}
 		if (entry.kind === 'custom') return { available: true };
+		if (entry.kind !== 'builtin') return { available: false };
 		switch (entry.widget) {
 			case 'your_music_card':
 			case 'import_card':
@@ -306,7 +307,7 @@
 				home={homeData}
 				eager={eager.has(item.id)}
 			/>
-		{:else}
+		{:else if item.entry.kind === 'custom'}
 			<LazySection minHeight={item.rows > 1 ? '20rem' : '10rem'}>
 				<CustomWidget config={item.entry.config} {look} rows={item.rows} {perRow} />
 			</LazySection>

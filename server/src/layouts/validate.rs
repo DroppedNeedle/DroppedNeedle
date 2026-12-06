@@ -1,14 +1,14 @@
 //! Strict write validation and lenient read decoding for page layout documents.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use droppedneedle_kernel::layouts::PageKey;
 use serde::Deserialize;
 
 use super::models::{
-    BoardItem, BuiltinHomeWidget, CustomWidgetConfig, DESKTOP_TRACKS, DOCUMENT_VERSION,
-    LibraryShelfEntity, LibraryShelfSort, MAX_ROW, PageLayoutDocument, ShortcutTarget, StatMetric,
-    WidgetWidth, default_document, merge_missing_builtins,
+    BoardItem, BuiltinHomeWidget, CardSettingValue, CustomWidgetConfig, DESKTOP_TRACKS,
+    DOCUMENT_VERSION, LibraryShelfEntity, LibraryShelfSort, MAX_ROW, PageLayoutDocument,
+    ShortcutTarget, StatMetric, WidgetWidth, default_document, merge_missing_builtins,
 };
 use super::service::LayoutError;
 
@@ -30,6 +30,12 @@ const MAX_FORMAT_BYTES: usize = 16;
 const MAX_REF_ID_CHARS: usize = 128;
 /// Maximum playlist or smart-playlist ids per shelf widget.
 const MAX_PLAYLIST_IDS: usize = 12;
+/// Maximum per-spot setting overrides on a placed custom card.
+const MAX_CARD_SETTINGS: usize = 6;
+/// Maximum serialized byte size of a placed custom card's `settings` map.
+const MAX_CARD_SETTINGS_BYTES: usize = 4_096;
+/// Maximum row height for a placed custom card.
+const MAX_CARD_ROWS: u8 = 3;
 /// Minimum and maximum shortcut targets per shortcuts widget.
 const MIN_SHORTCUTS: usize = 2;
 const MAX_SHORTCUTS: usize = 6;
@@ -145,6 +151,20 @@ pub fn validate_and_serialize(
                 }
                 validate_rows(rows, config.max_rows(), &id)?;
                 validate_custom_config(config, &id)?;
+            }
+            BoardItem::Card {
+                card_id, settings, ..
+            } => {
+                custom_count += 1;
+                if custom_count > MAX_CUSTOM_WIDGETS {
+                    return Err(invalid(
+                        format!("A board may hold at most {MAX_CUSTOM_WIDGETS} custom widgets."),
+                        Some(&id),
+                    ));
+                }
+                validate_ref_id(card_id, "card_id", &id)?;
+                validate_rows(rows, MAX_CARD_ROWS, &id)?;
+                validate_card_settings(settings, &id)?;
             }
         }
     }
@@ -365,6 +385,60 @@ fn validate_genre(raw: &mut String, item_id: &str) -> Result<(), LayoutError> {
         ));
     }
     *raw = trimmed.to_owned();
+    Ok(())
+}
+
+fn validate_card_settings(
+    settings: &BTreeMap<String, CardSettingValue>,
+    item_id: &str,
+) -> Result<(), LayoutError> {
+    if settings.len() > MAX_CARD_SETTINGS {
+        return Err(invalid(
+            format!("A placed card may override at most {MAX_CARD_SETTINGS} settings."),
+            Some(item_id),
+        ));
+    }
+    for (key, value) in settings {
+        let valid_key = (1..=32).contains(&key.len())
+            && key.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        if !valid_key {
+            return Err(invalid(
+                format!("Card setting key '{key}' is not valid."),
+                Some(item_id),
+            ));
+        }
+        if let CardSettingValue::Text(text) = value {
+            if text.chars().any(char::is_control) {
+                return Err(invalid(
+                    format!("Card setting '{key}' may not contain control characters."),
+                    Some(item_id),
+                ));
+            }
+            if text.chars().count() > 140 {
+                return Err(invalid(
+                    format!("Card setting '{key}' must be at most 140 characters."),
+                    Some(item_id),
+                ));
+            }
+        }
+    }
+    let encoded_len = serde_json::to_string(settings)
+        .map_err(|err| {
+            invalid(
+                format!("Card settings could not be encoded: {err}"),
+                Some(item_id),
+            )
+        })?
+        .len();
+    if encoded_len > MAX_CARD_SETTINGS_BYTES {
+        return Err(invalid(
+            format!("Card settings exceed the {MAX_CARD_SETTINGS_BYTES}-byte limit."),
+            Some(item_id),
+        ));
+    }
     Ok(())
 }
 
@@ -688,12 +762,57 @@ enum LenientBoardItem {
         row: Option<serde_json::Value>,
         config: LenientCustomWidgetConfig,
     },
+    Card {
+        id: String,
+        card_id: String,
+        width: WidgetWidth,
+        #[serde(default)]
+        rows: Option<u8>,
+        #[serde(default)]
+        col: Option<serde_json::Value>,
+        #[serde(default)]
+        row: Option<serde_json::Value>,
+        #[serde(default)]
+        settings: BTreeMap<String, serde_json::Value>,
+    },
 }
 
 /// A stored coordinate that does not read as a whole number in range reads
 /// as unset, so a damaged place leaves the widget unplaced, never unreadable.
 fn lenient_coord<N: TryFrom<u64>>(raw: Option<serde_json::Value>) -> Option<N> {
     raw?.as_u64().and_then(|value| N::try_from(value).ok())
+}
+
+fn lenient_card_settings(
+    card_id: &str,
+    raw: BTreeMap<String, serde_json::Value>,
+) -> BTreeMap<String, CardSettingValue> {
+    let mut kept = BTreeMap::new();
+    for (key, value) in raw {
+        if kept.len() >= MAX_CARD_SETTINGS {
+            tracing::warn!(
+                card_id = %card_id,
+                key = %key,
+                max = MAX_CARD_SETTINGS,
+                "stored card spot has more settings than allowed; dropping extra key"
+            );
+            break;
+        }
+        match serde_json::from_value::<CardSettingValue>(value) {
+            Ok(typed) => {
+                kept.insert(key, typed);
+            }
+            Err(err) => {
+                tracing::warn!(
+                    card_id = %card_id,
+                    key = %key,
+                    error = %err,
+                    "stored card setting value failed to decode; dropping key"
+                );
+            }
+        }
+    }
+    kept
 }
 
 impl From<LenientBoardItem> for BoardItem {
@@ -729,6 +848,26 @@ impl From<LenientBoardItem> for BoardItem {
                 row: lenient_coord(row),
                 config: config.into(),
             },
+            LenientBoardItem::Card {
+                id,
+                card_id,
+                width,
+                rows,
+                col,
+                row,
+                settings,
+            } => {
+                let settings = lenient_card_settings(&card_id, settings);
+                Self::Card {
+                    id,
+                    card_id,
+                    width,
+                    rows,
+                    col: lenient_coord(col),
+                    row: lenient_coord(row),
+                    settings,
+                }
+            }
         }
     }
 }
@@ -888,6 +1027,26 @@ fn normalize_lenient_item(page: PageKey, item: &mut BoardItem) {
                 }
             }
         }
+        BoardItem::Card { id, rows, .. } => {
+            if let Some(count) = *rows {
+                if count == 0 {
+                    tracing::warn!(
+                        page = page.as_str(),
+                        id = id.as_str(),
+                        "clearing zero rows on stored custom card"
+                    );
+                    *rows = None;
+                } else if count > MAX_CARD_ROWS {
+                    tracing::warn!(
+                        page = page.as_str(),
+                        id = id.as_str(),
+                        max_rows = MAX_CARD_ROWS,
+                        "clamping out-of-range stored rows on custom card"
+                    );
+                    *rows = Some(MAX_CARD_ROWS);
+                }
+            }
+        }
     }
 }
 
@@ -988,7 +1147,7 @@ pub fn decode_lenient(page: PageKey, raw: &str) -> DecodedLayout {
                             continue;
                         }
                     }
-                    BoardItem::Custom { .. } => {
+                    BoardItem::Custom { .. } | BoardItem::Card { .. } => {
                         if custom_count >= MAX_CUSTOM_WIDGETS {
                             tracing::warn!(
                                 page = page.as_str(),

@@ -16,6 +16,7 @@ import type {
 } from '../queries/layouts.svelte';
 
 const ALL_WIDTHS: readonly BoardWidth[] = ['quarter', 'half', 'three_quarter', 'full'];
+const NON_FULL_WIDTHS: readonly BoardWidth[] = ['quarter', 'half', 'three_quarter'];
 
 interface WidgetRule {
 	title: string;
@@ -83,10 +84,38 @@ export interface HomeBoardItem extends BoardItemMeta {
 	entry: ResolvedBoardItem;
 }
 
-export function ruleOf(entry: Pick<ResolvedBoardItem, 'kind'> & Partial<ResolvedBoardItem>) {
-	return entry.kind === 'builtin'
-		? BUILTIN_RULES[(entry as { widget: BuiltinHomeWidget }).widget]
-		: CUSTOM_RULES[(entry as { config: CustomWidgetConfig }).config.widget];
+export function ruleOf(
+	entry: Pick<ResolvedBoardItem, 'kind'> & Partial<ResolvedBoardItem>
+): WidgetRule {
+	if (entry.kind === 'builtin') {
+		return BUILTIN_RULES[(entry as { widget: BuiltinHomeWidget }).widget];
+	}
+	if (entry.kind === 'card') {
+		const item = entry as Extract<ResolvedBoardItem, { kind: 'card' }>;
+		const stockAllowsFull = item.card_stock !== 'paper' && item.card_stock !== 'torn';
+		const declaredSizes = item.card_capabilities?.sizes;
+		const baseWidths =
+			declaredSizes && declaredSizes.length > 0
+				? declaredSizes.filter((w) => stockAllowsFull || w !== 'full')
+				: stockAllowsFull
+					? ALL_WIDTHS
+					: NON_FULL_WIDTHS;
+		const validWidths = baseWidths.length > 0 ? baseWidths : NON_FULL_WIDTHS;
+		const allowedWidths =
+			item.width && !validWidths.includes(item.width)
+				? ALL_WIDTHS.filter((w) => validWidths.includes(w) || w === item.width)
+				: validWidths;
+		const declaredRows = item.card_capabilities?.rows;
+		const declaredMaxRows =
+			declaredRows && declaredRows.length > 0 ? Math.min(Math.max(...declaredRows), 3) : 3;
+		const maxRows = Math.min(Math.max(declaredMaxRows, item.rows ?? 1, 1), 3);
+		return {
+			title: item.card_title ?? 'Custom card',
+			allowedWidths,
+			maxRows
+		};
+	}
+	return CUSTOM_RULES[(entry as { config: CustomWidgetConfig }).config.widget];
 }
 
 /** A custom widget's name: the title its maker gave it, else what it shows. */
@@ -98,7 +127,9 @@ export function customTitle(config: CustomWidgetConfig): string {
 }
 
 export function titleOf(entry: ResolvedBoardItem): string {
-	return entry.kind === 'builtin' ? BUILTIN_RULES[entry.widget].title : customTitle(entry.config);
+	if (entry.kind === 'builtin') return BUILTIN_RULES[entry.widget].title;
+	if (entry.kind === 'card') return entry.card_title ?? 'Custom card';
+	return customTitle(entry.config);
 }
 
 const SOURCE_GONE: Partial<Record<CustomWidgetKind, string>> = {
@@ -133,12 +164,16 @@ export function unavailableText(
 		case 'source_gone':
 			return {
 				unavailableReason:
-					(entry.kind === 'custom' && SOURCE_GONE[entry.config.widget]) || 'Its source is gone'
+					entry.kind === 'card'
+						? 'This card was deleted'
+						: (entry.kind === 'custom' && SOURCE_GONE[entry.config.widget]) || 'Its source is gone'
 			};
 		case 'role':
 			return { unavailableReason: 'Not shown to everyone' };
 		case 'plugin_off':
 			return { unavailableReason: 'Its plugin is off' };
+		case 'policy_off':
+			return { unavailableReason: 'Code cards are turned off' };
 		default:
 			return {};
 	}
@@ -155,6 +190,7 @@ export function hiddenForRole(
 ): boolean {
 	if (entry.unavailable_reason === 'role') return true;
 	if (entry.kind === 'builtin') return entry.widget === 'import_card' && !viewer.isCurator;
+	if (entry.kind === 'card') return false;
 	return entry.config.widget === 'admin_downloads' && !viewer.isAdmin;
 }
 
@@ -189,9 +225,28 @@ export function toDocumentItem(
 	const { entry } = item;
 	const rows = ruleOf(entry).maxRows > 1 ? item.rows : null;
 	const place = { col: item.col ?? null, row: item.row ?? null };
-	return entry.kind === 'builtin'
-		? { kind: 'builtin', id: entry.id, widget: entry.widget, width: item.width, rows, ...place }
-		: { kind: 'custom', id: entry.id, config: entry.config, width: item.width, rows, ...place };
+	if (entry.kind === 'builtin') {
+		return {
+			kind: 'builtin',
+			id: entry.id,
+			widget: entry.widget,
+			width: item.width,
+			rows,
+			...place
+		};
+	}
+	if (entry.kind === 'card') {
+		return {
+			kind: 'card',
+			id: entry.id,
+			card_id: entry.card_id,
+			width: item.width,
+			rows,
+			settings: entry.settings,
+			...place
+		};
+	}
+	return { kind: 'custom', id: entry.id, config: entry.config, width: item.width, rows, ...place };
 }
 
 // Keys sorted and empty values left out, so two spellings of one widget match.

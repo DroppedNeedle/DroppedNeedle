@@ -170,9 +170,10 @@ export class HomeArrangeSession {
 	}
 
 	get customCount(): number {
+		const isCustom = (entry: ResolvedBoardItem) => entry.kind === 'custom' || entry.kind === 'card';
 		return (
-			this.items.filter((item) => item.entry.kind === 'custom').length +
-			this.#kept.filter(({ entry }) => entry.kind === 'custom').length
+			this.items.filter((item) => isCustom(item.entry)).length +
+			this.#kept.filter(({ entry }) => isCustom(entry)).length
 		);
 	}
 

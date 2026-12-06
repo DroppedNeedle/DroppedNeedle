@@ -211,8 +211,18 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	personalizationChanged: [
 		key('admin', 'layouts', 'personalization'),
 		every('layouts'),
-		every('home', 'page')
+		every('home', 'page'),
+		every('cards', 'list'),
+		key('admin', 'cards', 'settings'),
+		key('admin', 'cards', 'usage')
 	],
+	cardsChanged: [
+		key(U, 'cards', 'list'),
+		key('admin', 'cards', 'usage'),
+		key(U, 'layouts', 'home')
+	],
+	houseCardsChanged: [every('cards', 'list'), key('admin', 'cards', 'usage'), every('layouts')],
+	cardStateChanged: [key(U, 'cards', 'state', 'job')],
 	playlistListChanged: [key(U, 'playlists', 'list')],
 	playlistFoldersChanged: [key(U, 'playlists', 'folders')],
 	playlistRotationChanged: [key(U, 'playlists', 'rotation'), key(U, 'playlists', 'list')],

@@ -94,6 +94,9 @@ app_page_layouts kept: their customizable page layout preferences, not listening
 app_shared_page_layouts kept: the admin shared house layout; updated_by_user_id clears via SET NULL
 app_user_appearances kept: their theme and look
 app_custom_css_saves kept: their saved custom CSS
+app_custom_cards kept: user-authored custom cards and admin house cards; personal cards cascade on account delete
+app_custom_card_state kept: per-card widget preferences and state chosen by the user; cascades on account delete
+app_card_feeds kept: admin-configured external card feeds; updated_by_user_id clears via SET NULL
 
 # A change counter.
 download_activity_user_revisions not_personal
