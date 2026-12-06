@@ -91,8 +91,9 @@ droppedneedle_kernel::sql! {
     pub(super) FILL_EMPTY_LOCAL_CREDENTIAL = "UPDATE auth_providers SET provider_uid = ?1, \
         password_hash = ?2, hash_scheme = ?3 \
         WHERE user_id = ?4 AND provider = 'local' AND password_hash IS NULL";
-    /// Bound provider names of one account.
-    pub(super) USER_PROVIDERS = "SELECT provider FROM auth_providers WHERE user_id = ?1 \
+    /// Bound provider names of one account, each once: one account may hold
+    /// several subjects of the same provider.
+    pub(super) USER_PROVIDERS = "SELECT DISTINCT provider FROM auth_providers WHERE user_id = ?1 \
         ORDER BY provider ASC";
     /// One account's local credential row.
     pub(super) LOCAL_CREDENTIAL = "SELECT id, hash_scheme, password_hash FROM auth_providers \
