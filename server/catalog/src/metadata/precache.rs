@@ -19,6 +19,7 @@ use droppedneedle_kernel::runtime_config::secret_sections::AdvancedSettings;
 use droppedneedle_kernel::runtime_config::sections::ListenSource;
 
 use super::Catalog;
+use super::artist::ArtistDetail;
 use super::error::CatalogError;
 use crate::discover::facts::WantOrder;
 use crate::discover::listening::similar;
@@ -332,25 +333,42 @@ impl Catalog {
         candidates
     }
 
-    /// The pictures of the one Wikidata item whose MusicBrainz artist id
-    /// (P434) is `mbid`: Deezer's picture by the item's Deezer artist id
-    /// (P2722), else its Commons image (P18). Matched by exact id, never by
-    /// name.
+    /// The pictures of the artist's Wikidata item: prefers the cached
+    /// `artist_detail.wikidata_id` when present, else falls back to a cached
+    /// P434 MusicBrainz-id lookup. Reads P2722 (Deezer) and P18 (Commons) from
+    /// the shared `wikidata:artist_picture_ids:<qid>` cache.
     async fn wikidata_artist_pictures(
         &self,
         mbid: &str,
         priority: droppedneedle_providers::RequestPriority,
     ) -> WikidataPictures {
         let wiki = self.upstream().wikidata();
-        let item = match wiki.item_for_musicbrainz_artist(mbid, priority).await {
-            Ok(Some(item)) => item,
-            Ok(None) => return WikidataPictures::NoMatch { failed: false },
-            Err(error) => {
-                tracing::debug!(artist = mbid, %error, "artist image: Wikidata search failed");
-                return WikidataPictures::NoMatch { failed: true };
-            }
+        let cached_qid = self
+            .upstream()
+            .cache()
+            .peek::<ArtistDetail>(&self.artist_detail_key(mbid))
+            .await
+            .flatten()
+            .and_then(|detail| {
+                detail.wikidata_id.or_else(|| {
+                    detail
+                        .wiki_url
+                        .as_deref()
+                        .and_then(droppedneedle_providers::wikidata::extract_wikidata_id)
+                })
+            });
+        let item = match cached_qid {
+            Some(qid) => qid,
+            None => match self.wikidata_item_for_mbid(mbid, priority).await {
+                Ok(Some(item)) => item,
+                Ok(None) => return WikidataPictures::NoMatch { failed: false },
+                Err(error) => {
+                    tracing::debug!(artist = mbid, %error, "artist image: Wikidata search failed");
+                    return WikidataPictures::NoMatch { failed: true };
+                }
+            },
         };
-        let ids = match wiki.artist_picture_ids(&item, priority).await {
+        let ids = match self.wikidata_picture_ids(&item, priority).await {
             Ok(ids) => ids.unwrap_or_default(),
             Err(error) => {
                 tracing::debug!(artist = mbid, %error, "artist image: Wikidata claims failed");
@@ -487,8 +505,7 @@ impl CatalogPrecache {
             return false;
         }
         let artist = [artist_mbid.to_owned()];
-        let (facts, cache) = (self.catalog.facts(), self.catalog.upstream().cache());
-        similar::want(facts, cache, &artist, WantOrder::Library).await;
+        similar::want(self.catalog.facts(), &artist, WantOrder::Library).await;
         true
     }
 }

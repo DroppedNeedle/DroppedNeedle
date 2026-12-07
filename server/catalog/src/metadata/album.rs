@@ -324,12 +324,18 @@ struct EditionsPage {
 impl Catalog {
     pub(super) fn group_key(&self, mbid: &str) -> CacheKey {
         let (_, namespace) = self.upstream().musicbrainz(RequestPriority::UserInitiated);
-        CacheKey::new(Source::MusicBrainz, &[&namespace, "rg", mbid])
+        CacheKey::new(
+            Source::MusicBrainz,
+            &[&namespace, "rg", &mbid.to_ascii_lowercase()],
+        )
     }
 
     fn release_key(&self, mbid: &str) -> CacheKey {
         let (_, namespace) = self.upstream().musicbrainz(RequestPriority::UserInitiated);
-        CacheKey::new(Source::MusicBrainz, &[&namespace, "release", mbid])
+        CacheKey::new(
+            Source::MusicBrainz,
+            &[&namespace, "release", &mbid.to_ascii_lowercase()],
+        )
     }
 
     /// Cache key of TheAudioDB's album art.
@@ -340,7 +346,10 @@ impl Catalog {
     /// Cache key of the album's Wikipedia summary.
     fn album_bio_key(&self, mbid: &str) -> CacheKey {
         let (_, namespace) = self.upstream().musicbrainz(RequestPriority::UserInitiated);
-        CacheKey::new(Source::Wikidata, &[&namespace, "album_bio", mbid])
+        CacheKey::new(
+            Source::Wikidata,
+            &[&namespace, "album_bio", &mbid.to_ascii_lowercase()],
+        )
     }
 
     /// The cached release-group detail. Sources that hand over a release
@@ -1180,7 +1189,13 @@ impl Catalog {
             release_group_genres_key(&id),
         ];
         keys.extend(region.iter().map(|region| self.purchase_key(&id, region)));
-        if let Ok(Some(group)) = self.group_detail(&id).await {
+        if let Some(group) = self
+            .upstream()
+            .cache()
+            .peek::<GroupDetail>(&self.group_key(&id))
+            .await
+            .flatten()
+        {
             keys.push(self.group_key(&group.mbid));
             keys.push(self.editions_key(&group.mbid));
             keys.push(self.editions_page_one_key(&group.mbid));

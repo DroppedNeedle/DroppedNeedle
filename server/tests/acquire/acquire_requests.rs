@@ -1767,7 +1767,6 @@ async fn a_weekly_mix_tops_up_with_the_persons_own_link() {
             db.db().clone(),
             db.clock().clone(),
         ),
-        &providers.cache,
         &providers.listenbrainz,
         RADIOHEAD,
         10,

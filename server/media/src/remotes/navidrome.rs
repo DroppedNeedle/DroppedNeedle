@@ -29,6 +29,11 @@
 //! Payloads decode into the typed shapes in [`super::navidrome_models`]; a
 //! payload missing an item id is an upstream error, not an empty item.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use droppedneedle_kernel::clock::{Clock, SystemClock};
+
 use super::source::{AdapterError, AlbumBrowse, ArtistBrowse, RemotePage, TrackBrowse};
 
 use super::models::{
@@ -49,6 +54,55 @@ const CLIENT_NAME: &str = "droppedneedle";
 /// Stats album scan batch size.
 const STATS_BATCH: i64 = 500;
 
+/// How long a Navidrome library stats scan is reused in memory.
+pub const STATS_CACHE_TTL_MS: i64 = 60_000;
+
+/// Cache key for Navidrome stats: server identity (sha256 of lowercased
+/// base URL), account username, and normalized folder scope.
+type StatsCacheKey = (String, String, Option<Vec<String>>);
+
+struct CachedStats {
+    fetched_at_ms: i64,
+    stats: StatsView,
+}
+
+/// In-memory 60s cache of Navidrome library stats, keyed by server identity,
+/// username, and folder scope so settings changes or different folder
+/// preferences never return stale totals.
+#[derive(Default)]
+pub struct NavidromeStatsCache {
+    entries: Mutex<HashMap<StatsCacheKey, CachedStats>>,
+}
+
+impl NavidromeStatsCache {
+    /// Cached stats for `key` while fresh at `now_ms`.
+    pub fn get(&self, key: &StatsCacheKey, now_ms: i64) -> Option<StatsView> {
+        self.lock()
+            .get(key)
+            .filter(|cached| now_ms - cached.fetched_at_ms < STATS_CACHE_TTL_MS)
+            .map(|cached| cached.stats.clone())
+    }
+
+    /// Store freshly computed stats, dropping stale entries.
+    pub fn put(&self, key: StatsCacheKey, now_ms: i64, stats: StatsView) {
+        let mut entries = self.lock();
+        entries.retain(|_, cached| now_ms - cached.fetched_at_ms < STATS_CACHE_TTL_MS);
+        entries.insert(
+            key,
+            CachedStats {
+                fetched_at_ms: now_ms,
+                stats,
+            },
+        );
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<StatsCacheKey, CachedStats>> {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 /// Query pairs, owned.
 type Params = Vec<(String, String)>;
 
@@ -60,13 +114,15 @@ fn params(pairs: &[(&str, &str)]) -> Params {
 }
 
 /// Navidrome browse client. Built per request from the caller's resolved
-/// connection plus their folder scope; holds no cache.
+/// connection plus their folder scope.
 pub struct NavidromeAdapter {
     http: RemoteHttp,
     base_url: String,
     username: String,
     password: String,
     folder_ids: Option<Vec<String>>,
+    stats_cache: Arc<NavidromeStatsCache>,
+    clock: Arc<dyn Clock>,
 }
 
 impl std::fmt::Debug for NavidromeAdapter {
@@ -95,15 +151,19 @@ impl NavidromeAdapter {
             base_url,
             username,
             password,
+            Arc::default(),
+            Arc::new(SystemClock),
         )
     }
 
-    /// The same, over a configured HTTP layer.
+    /// The same, over a configured HTTP layer and shared stats cache.
     pub(crate) fn over(
         http: RemoteHttp,
         base_url: String,
         username: String,
         password: String,
+        stats_cache: Arc<NavidromeStatsCache>,
+        clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             http,
@@ -111,6 +171,8 @@ impl NavidromeAdapter {
             username,
             password,
             folder_ids: None,
+            stats_cache,
+            clock,
         }
     }
 
@@ -165,15 +227,22 @@ impl NavidromeAdapter {
         if self.scope_is_empty() {
             return Ok(empty_hub());
         }
-        let preview_browse = AlbumBrowse {
-            limit: 12,
-            ..AlbumBrowse::default()
+        let preview_fetch = async {
+            let raw = self
+                .album_list("alphabeticalByName", 12, 0, None, None)
+                .await?;
+            Ok::<Vec<AlbumView>, AdapterError>(
+                raw.iter()
+                    .filter(|album| known_name(album.display_name()))
+                    .map(album_view)
+                    .collect(),
+            )
         };
         let (stats, recent, favorites, preview, genres) = tokio::join!(
             self.stats(),
             self.recent(20),
             self.favorites(50),
-            self.albums(&preview_browse),
+            preview_fetch,
             self.genres(),
         );
         let failures = [
@@ -200,9 +269,19 @@ impl NavidromeAdapter {
             favorites: favorites.albums,
             favorite_artists: favorites.artists,
             most_played_artists: Vec::new(),
-            all_albums_preview: preview.map(|page| page.items).unwrap_or_default(),
+            all_albums_preview: preview.unwrap_or_default(),
             genres: genres.unwrap_or_default(),
         })
+    }
+
+    /// Cache key for stats, normalized over folder ids.
+    fn stats_cache_key(&self) -> StatsCacheKey {
+        let folders = self.folder_ids.as_ref().map(|ids| {
+            let mut sorted = ids.clone();
+            sorted.sort();
+            sorted
+        });
+        (self.server_identity(), self.username.clone(), folders)
     }
 
     /// Library totals: artist count plus a 500-row album scan summing
@@ -211,6 +290,10 @@ impl NavidromeAdapter {
         self.require_configured()?;
         if self.scope_is_empty() {
             return Ok(zero_stats());
+        }
+        let cache_key = self.stats_cache_key();
+        if let Some(cached) = self.stats_cache.get(&cache_key, self.clock.now_ms()) {
+            return Ok(cached);
         }
         let artists = self.artist_list().await?;
         let mut total_albums: i64 = 0;
@@ -233,11 +316,14 @@ impl NavidromeAdapter {
             }
             offset += STATS_BATCH;
         }
-        Ok(StatsView {
+        let stats = StatsView {
             total_albums,
             total_artists: artists.len() as i64,
             total_tracks,
-        })
+        };
+        self.stats_cache
+            .put(cache_key, self.clock.now_ms(), stats.clone());
+        Ok(stats)
     }
 
     /// One page of albums. Quirk (v2): the total is the stats total
@@ -887,6 +973,8 @@ impl NavidromeAdapter {
             username: self.username.clone(),
             password: self.password.clone(),
             folder_ids: Some(vec![folder.to_owned()]),
+            stats_cache: Arc::clone(&self.stats_cache),
+            clock: Arc::clone(&self.clock),
         }
     }
 

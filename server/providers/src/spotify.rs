@@ -10,8 +10,10 @@
 //! `spotify/models.rs`; the playlist covers come through
 //! [`ImageClient::spotify_cover`](crate::images::ImageClient::spotify_cover).
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
+
+use tokio::sync::Mutex;
 
 use base64::Engine as _;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -291,7 +293,8 @@ impl SpotifyClient {
         priority: RequestPriority,
     ) -> Result<String, ProviderError> {
         let app = format!("{client_id}:{}", CacheKey::secret_tag(client_secret));
-        if let Some(token) = self.held_app_token().as_ref()
+        let mut held = self.app_token.lock().await;
+        if let Some(token) = held.as_ref()
             && token.app == app
             && token.replace_at > tokio::time::Instant::now()
         {
@@ -306,7 +309,7 @@ impl SpotifyClient {
             )
             .await?;
         let lifetime = Duration::from_secs(u64::try_from(grant.expires_in_secs).unwrap_or(0));
-        *self.held_app_token() = Some(AppToken {
+        *held = Some(AppToken {
             app,
             access_token: grant.access_token.clone(),
             replace_at: tokio::time::Instant::now() + lifetime.saturating_sub(APP_TOKEN_MARGIN),
@@ -331,18 +334,12 @@ impl SpotifyClient {
         let token = self.app_token(client_id, client_secret, priority).await?;
         let read = self.track(&token, track_id, priority).await;
         if matches!(read, Err(ProviderError::Unauthorized { .. })) {
-            let mut held = self.held_app_token();
+            let mut held = self.app_token.lock().await;
             if held.as_ref().is_some_and(|held| held.access_token == token) {
                 *held = None;
             }
         }
         read
-    }
-
-    fn held_app_token(&self) -> std::sync::MutexGuard<'_, Option<AppToken>> {
-        self.app_token
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// One Basic-auth grant on the accounts host.
