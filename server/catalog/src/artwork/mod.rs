@@ -283,6 +283,10 @@ pub struct ArtworkService {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CoverPending;
 
+/// The archive could not answer, so it is safe to use another source while
+/// keeping a missing result retryable.
+struct ArchiveUnavailable;
+
 /// What one fetch or resolve learned.
 #[derive(Debug, Clone)]
 enum Fetched {
@@ -748,9 +752,9 @@ impl ArtworkService {
             .remote_cover(EntityKind::Release, &mbid, None, PRECACHE_WAIT, priority)
             .await
         {
-            CoverLookup::Found(cover) => Ok(Some(cover)),
-            CoverLookup::Missing => Ok(None),
-            CoverLookup::Warming => Err(CoverPending),
+            Ok(CoverLookup::Found(cover)) => Ok(Some(cover)),
+            Ok(CoverLookup::Missing) => Ok(None),
+            Ok(CoverLookup::Warming) | Err(ArchiveUnavailable) => Err(CoverPending),
         }
     }
 
@@ -1058,13 +1062,15 @@ impl ArtworkService {
         if prefer_local && let Some(cover) = self.local_cover(entity, &mbid, size, exact).await {
             return CoverLookup::Found(cover);
         }
-        match self.remote_cover(entity, &mbid, size, wait, priority).await {
-            CoverLookup::Missing => {}
+        let archive_unavailable = match self.remote_cover(entity, &mbid, size, wait, priority).await
+        {
+            Ok(CoverLookup::Missing) => false,
             // Compat callers cannot poll. After their longer wait, a known
             // local cover still gives them something to show.
-            CoverLookup::Warming if wait == COMPAT_WAIT => {}
-            other => return other,
-        }
+            Ok(CoverLookup::Warming) if wait == COMPAT_WAIT => false,
+            Ok(cover) => return cover,
+            Err(ArchiveUnavailable) => true,
+        };
         if !prefer_local && let Some(cover) = self.local_cover(entity, &mbid, size, exact).await {
             return CoverLookup::Found(cover);
         }
@@ -1079,7 +1085,11 @@ impl ArtworkService {
         {
             return CoverLookup::Found(self.sized(cover, size).await);
         }
-        CoverLookup::Missing
+        if archive_unavailable && wait != COMPAT_WAIT {
+            CoverLookup::Warming
+        } else {
+            CoverLookup::Missing
+        }
     }
 
     async fn local_cover(
@@ -1326,14 +1336,19 @@ impl ArtworkService {
         size: Option<&str>,
         wait: Duration,
         priority: RequestPriority,
-    ) -> CoverLookup {
+    ) -> Result<CoverLookup, ArchiveUnavailable> {
         let (file, scaled) = archive_source(size);
-        match self.archive_file(entity, mbid, file, wait, priority).await {
-            CoverLookup::Found(cover) if scaled => {
-                CoverLookup::Found(self.sized(cover, size).await)
-            }
-            other => other,
-        }
+        Ok(
+            match self
+                .archive_file(entity, mbid, file, wait, priority)
+                .await?
+            {
+                CoverLookup::Found(cover) if scaled => {
+                    CoverLookup::Found(self.sized(cover, size).await)
+                }
+                other => other,
+            },
+        )
     }
 
     /// One archive file (the original or a thumbnail width) through the
@@ -1347,28 +1362,28 @@ impl ArtworkService {
         size: DownloadSize,
         wait: Duration,
         priority: RequestPriority,
-    ) -> CoverLookup {
+    ) -> Result<CoverLookup, ArchiveUnavailable> {
         let remote = self.remote.clone();
-        let key = format!("caa:{}:{mbid}:{}", entity.path(), size.label());
+        let key = caa_key(entity, mbid, size);
         let shared_miss = caa_miss_key(entity, mbid);
         match self.cache.key(&key).await {
             Some(KeyEntry::Hit { hash, content_type }) => {
                 if let Some(bytes) = self.cache.blob(&hash).await {
-                    return CoverLookup::Found(CoverBytes {
+                    return Ok(CoverLookup::Found(CoverBytes {
                         bytes,
                         content_type,
                         source: CAA_SOURCE.to_owned(),
                         origin: CoverOrigin::Remote,
                         hash,
                         version: None,
-                    });
+                    }));
                 }
             }
             Some(KeyEntry::Miss { until }) if until > self.cache.unix_now() => {
-                return CoverLookup::Missing;
+                return Ok(CoverLookup::Missing);
             }
             Some(KeyEntry::Unreachable { until }) if until > self.cache.unix_now() => {
-                return CoverLookup::Warming;
+                return Err(ArchiveUnavailable);
             }
             _ => {}
         }
@@ -1376,7 +1391,7 @@ impl ArtworkService {
             self.cache.key(&shared_miss).await,
             Some(KeyEntry::Miss { until }) if until > self.cache.unix_now()
         ) {
-            return CoverLookup::Missing;
+            return Ok(CoverLookup::Missing);
         }
         let flights = self.flights.clone();
         let cache = self.cache.clone();
@@ -1391,7 +1406,7 @@ impl ArtworkService {
         // once rather than waiting out another `wait`. Only the web routes,
         // which poll a 202; compat callers wait and join the flight.
         if priority.is_user_facing() && wait <= WARM_WAIT && flights.is_running(&flight_key).await {
-            return CoverLookup::Warming;
+            return Ok(CoverLookup::Warming);
         }
         // Spawned so a fetch the caller stops waiting for still lands in
         // the cache for the next request.
@@ -1427,16 +1442,19 @@ impl ArtworkService {
                 .await
         });
         match tokio::time::timeout(wait, flight).await {
-            Ok(Ok(Ok(fetched))) => fetched.lookup(),
+            Ok(Ok(Ok(fetched))) => match fetched.as_ref() {
+                Fetched::Unreachable => Err(ArchiveUnavailable),
+                other => Ok(other.lookup()),
+            },
             Ok(Ok(Err(error))) => {
                 tracing::warn!(%error, "cover fetch failed");
-                CoverLookup::Missing
+                Ok(CoverLookup::Missing)
             }
             Ok(Err(error)) => {
                 tracing::error!(%error, "cover fetch task failed");
-                CoverLookup::Missing
+                Ok(CoverLookup::Missing)
             }
-            Err(_) => CoverLookup::Warming,
+            Err(_) => Ok(CoverLookup::Warming),
         }
     }
 }

@@ -709,6 +709,15 @@ async fn album_cover_addresses_follow_the_preference_even_after_caching() {
         PNG_BYTES
     );
 
+    // Keep local art visible during an archive outage.
+    let cache = ArtworkCache::new(rig.dir.join("covers"), 1024 * 1024, Arc::new(SystemClock));
+    let archive_key = format!("caa:release-group:{RG}:500");
+    cache.forget_keys(std::slice::from_ref(&archive_key)).await;
+    cache.put_unreachable(&archive_key, 60).await;
+    let (status, headers, body) = get(rig.app(false), uri).await;
+    assert_eq!((status, body), (StatusCode::OK, embedded.clone()));
+    assert_eq!(header(&headers, "x-cover-source"), Some("embedded"));
+
     let missing_group = "33333333-3333-4333-8333-333333333333";
     rig.archive
         .wire
