@@ -142,6 +142,7 @@ compat_bookmarks
 compat_jellyfin_ids
 compat_play_queue_items
 compat_play_queues
+compat_share_guests
 compat_share_tracks
 compat_shares
 compat_user_settings

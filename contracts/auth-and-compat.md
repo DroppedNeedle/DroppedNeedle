@@ -95,7 +95,11 @@ readiness/held-queue change. Read `AGENTS.md` first.
 - `/share/` signed share links (`compat/src/shares.rs`, `subsonic/share.rs`)
   work whenever share links are enabled (independent of OpenSubsonic toggle).
   Constant-time HMAC check runs BEFORE any DB read; every refusal returns the
-  same empty 404.
+  same empty 404. A Jam's guest link (`subsonic/guest.rs`) is the one share
+  page that takes forms (join, suggest, remove): each needs its link's own
+  `SameSite=Strict` guest cookie (only its hash stored) but join, refuses a
+  cross-site `Sec-Fetch-Site`, and the page allows one inline script by its
+  hash. Ten wrong codes stop new guests only. Guests never get audio.
 - App similar songs / instant mix (`getSimilarSongs`, `sonicSimilarity`,
   Jellyfin `Similar`/`InstantMix`) use library sound search (library tracks
   only, 0 provider calls, nothing marked wanted) once sound analysis covers

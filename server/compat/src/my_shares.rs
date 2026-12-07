@@ -21,10 +21,11 @@ use utoipa::ToSchema;
 use crate::library::api_error;
 use crate::settings::LiveSettings;
 use crate::shared::address::{ListenerConfig, share_address};
-use crate::shares::{MAX_SHARE_TRACKS, ShareKind, ShareRow};
+use crate::shares::{GUEST_LINK_MS, MAX_SHARE_TRACKS, ShareKind, ShareRow, new_passcode};
 use crate::subsonic::ids::IdKind;
 use crate::subsonic::share::{Unshareable, clamp_expiry, role_may_share, songs_for};
 use crate::subsonic::store::SubsonicStore;
+use droppedneedle_media::playback::jam::{JamError, JamView};
 
 /// A new share.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -73,6 +74,44 @@ pub struct MyShares {
     pub max_days: i64,
     /// Their shares, newest first.
     pub shares: Vec<MyShare>,
+}
+
+/// A Jam's guest link, as its host sees it.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct GuestLink {
+    /// The full link on the server's stated `https` public address; null
+    /// when none is stated, and the web UI builds it from `path`.
+    pub url: Option<String>,
+    /// The link below the server's address: `/share/<id>?sig=<signature>`.
+    pub path: String,
+    /// The 6-digit code a guest gives to join. A QR code of the link with
+    /// `#code=<code>` after it joins without typing it.
+    pub code: String,
+    /// When it stops opening, unix milliseconds.
+    pub expires_at: i64,
+    /// It took too many wrong codes and opens no more; a new link replaces it.
+    pub locked: bool,
+    /// The guests who joined, first joined first.
+    pub guests: Vec<JamGuest>,
+}
+
+/// Someone who joined a Jam through its guest link.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct JamGuest {
+    /// The guest.
+    pub id: i64,
+    /// The name they gave.
+    pub name: String,
+}
+
+/// A Jam's guest link, and whether its host may make one.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct JamGuestLink {
+    /// True when the host may make a guest link now: share links are on,
+    /// and they are an admin or trusted user who may download.
+    pub can_share: bool,
+    /// The link; null when the Jam has none.
+    pub link: Option<GuestLink>,
 }
 
 /// What the share routes read.
@@ -139,6 +178,69 @@ impl ShareLinks {
                 }
             })
             .collect())
+    }
+}
+
+impl ShareLinks {
+    /// Jam `jam_id`, which `user_id` must host.
+    async fn hosted(&self, user_id: &str, jam_id: &str) -> Result<JamView, ApiError> {
+        let jam = self
+            .store
+            .jams()
+            .get(user_id, jam_id)
+            .await
+            .map_err(|error| match error {
+                JamError::NotFound => ApiError::not_found(),
+                other => ApiError::internal(format!("Jam read failed: {other}")),
+            })?;
+        if !jam.you_host {
+            return Err(ApiError::forbidden("Only the host can do that"));
+        }
+        Ok(jam)
+    }
+
+    /// The guests of Jam `jam_id`'s guest link, if it has one.
+    async fn guest_ids(&self, jam_id: &str) -> Result<Vec<i64>, ApiError> {
+        let shares = self.store.shares();
+        let Some(row) = shares.guest_link(jam_id).await.map_err(store)? else {
+            return Ok(Vec::new());
+        };
+        let guests = shares.guests(row.id).await.map_err(store)?;
+        Ok(guests.into_iter().map(|guest| guest.id).collect())
+    }
+
+    /// Takes the waiting songs of guests no longer on Jam `jam_id` out.
+    async fn guests_gone(&self, jam_id: &str, guest_ids: Vec<i64>) -> Result<(), ApiError> {
+        self.store
+            .jams()
+            .guests_gone(jam_id, guest_ids)
+            .await
+            .map_err(|error| ApiError::internal(format!("guest songs not taken out: {error}")))
+    }
+
+    /// Jam `jam_id`'s guest link as its host sees it.
+    async fn guest_link(&self, jam_id: &str) -> Result<Option<GuestLink>, ApiError> {
+        let shares = self.store.shares();
+        let Some(row) = shares.guest_link(jam_id).await.map_err(store)? else {
+            return Ok(None);
+        };
+        let guests = shares.guests(row.id).await.map_err(store)?;
+        let base = share_address(&self.settings, &self.listener, None);
+        let path = self.store.share_links().link("", row.id);
+        Ok(Some(GuestLink {
+            url: base.map(|base| format!("{base}{path}")),
+            path,
+            code: row.passcode.clone().unwrap_or_default(),
+            expires_at: row.expires_at,
+            locked: !crate::subsonic::guest::is_open_guest_link(&row),
+            guests: guests
+                .into_iter()
+                .map(|guest| JamGuest {
+                    id: guest.id,
+                    name: guest.name,
+                })
+                .collect(),
+        }))
     }
 }
 
@@ -275,11 +377,157 @@ pub async fn delete_my_share(
     }
 }
 
+/// The guest link of a Jam you host, and whether you may make one.
+#[utoipa::path(
+    get,
+    tag = "jams",
+    path = "/api/v3/jams/{jam_id}/guest-link",
+    params(("jam_id" = String, Path, description = "The Jam")),
+    responses(
+        (status = 200, description = "The Jam's guest link", body = JamGuestLink),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Only the host can do that (FORBIDDEN)"),
+        (status = 404, description = "No such Jam has the caller in it (NOT_FOUND)"),
+    )
+)]
+pub async fn get_guest_link(
+    State(links): State<ShareLinks>,
+    User(caller): User,
+    Path(jam_id): Path<String>,
+) -> Result<Json<JamGuestLink>, ApiError> {
+    links.hosted(caller.user_id(), &jam_id).await?;
+    Ok(Json(JamGuestLink {
+        can_share: links.may_share(caller.role().as_str()),
+        link: links.guest_link(&jam_id).await?,
+    }))
+}
+
+/// Make a guest link to a Jam you host, with a new code, in place of the
+/// one it had: that link stops opening, and its guests are cut off.
+#[utoipa::path(
+    post,
+    tag = "jams",
+    path = "/api/v3/jams/{jam_id}/guest-link",
+    params(("jam_id" = String, Path, description = "The Jam")),
+    responses(
+        (status = 201, description = "The new guest link", body = GuestLink),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Sharing is off, the caller may not share, or is not the host (FORBIDDEN)"),
+        (status = 404, description = "No such Jam has the caller in it (NOT_FOUND)"),
+    )
+)]
+pub async fn make_guest_link(
+    State(links): State<ShareLinks>,
+    caller: Curator,
+    Path(jam_id): Path<String>,
+) -> Result<(StatusCode, Json<GuestLink>), ApiError> {
+    let caller = caller.into_principal();
+    let jam = links.hosted(caller.user_id(), &jam_id).await?;
+    if !links.may_share(caller.role().as_str()) {
+        return Err(ApiError::forbidden(
+            "Share links are off, or only admins and trusted users who may download can share",
+        ));
+    }
+    let replaced = links.guest_ids(&jam_id).await?;
+    let now = links.store.clock().now_ms();
+    let longest = clamp_expiry(&links.settings.subsonic(), now, None)
+        .ok_or_else(|| ApiError::internal("no expiry for a new guest link"))?;
+    let code = new_passcode().map_err(|_| ApiError::internal("no random source for a code"))?;
+    links
+        .store
+        .shares()
+        .make_guest_link(
+            caller.user_id(),
+            &jam_id,
+            &format!("Guest link: {}", jam.name),
+            &code,
+            now,
+            longest.min(now + GUEST_LINK_MS),
+        )
+        .await
+        .map_err(store)?;
+    links.guests_gone(&jam_id, replaced).await?;
+    let link = links
+        .guest_link(&jam_id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    Ok((StatusCode::CREATED, Json(link)))
+}
+
+/// Turn off the guest link of a Jam you host: it stops opening, and its
+/// guests are cut off. Their songs the host let in stay in the Jam; those
+/// still waiting for the host's OK go.
+#[utoipa::path(
+    delete,
+    tag = "jams",
+    path = "/api/v3/jams/{jam_id}/guest-link",
+    params(("jam_id" = String, Path, description = "The Jam")),
+    responses(
+        (status = 204, description = "Turned off, or there was none"),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Only the host can do that (FORBIDDEN)"),
+        (status = 404, description = "No such Jam has the caller in it (NOT_FOUND)"),
+    )
+)]
+pub async fn end_guest_link(
+    State(links): State<ShareLinks>,
+    User(caller): User,
+    Path(jam_id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    links.hosted(caller.user_id(), &jam_id).await?;
+    let gone = links.guest_ids(&jam_id).await?;
+    links
+        .store
+        .shares()
+        .end_guest_link(&jam_id)
+        .await
+        .map_err(store)?;
+    links.guests_gone(&jam_id, gone).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Take a guest off the guest link of a Jam you host: they are cut off at
+/// once. Their songs the host let in stay in the Jam; those still waiting
+/// for the host's OK go.
+#[utoipa::path(
+    delete,
+    tag = "jams",
+    path = "/api/v3/jams/{jam_id}/guest-link/guests/{guest_id}",
+    params(
+        ("jam_id" = String, Path, description = "The Jam"),
+        ("guest_id" = i64, Path, description = "The guest"),
+    ),
+    responses(
+        (status = 204, description = "Taken off, or they were not on it"),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Only the host can do that (FORBIDDEN)"),
+        (status = 404, description = "No such Jam has the caller in it (NOT_FOUND)"),
+    )
+)]
+pub async fn remove_guest(
+    State(links): State<ShareLinks>,
+    User(caller): User,
+    Path((jam_id, guest_id)): Path<(String, i64)>,
+) -> Result<StatusCode, ApiError> {
+    links.hosted(caller.user_id(), &jam_id).await?;
+    let shares = links.store.shares();
+    if let Some(row) = shares.guest_link(&jam_id).await.map_err(store)? {
+        shares.remove_guest(row.id, guest_id).await.map_err(store)?;
+        links.guests_gone(&jam_id, vec![guest_id]).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// The caller's own share links: anyone signed in lists and deletes their
-/// own, and only a curator makes one.
+/// own, and only a curator makes one. A Jam's host manages its guest link,
+/// which only a curator who may share makes, as a share link.
 pub fn routes() -> Routes<ShareLinks> {
     Routes::new()
         .user(routes!(list_my_shares))
         .curator(routes!(create_my_share))
         .user(routes!(delete_my_share))
+        .user(routes!(get_guest_link))
+        .curator(routes!(make_guest_link))
+        .user(routes!(end_guest_link))
+        .user(routes!(remove_guest))
 }

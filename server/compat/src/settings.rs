@@ -42,6 +42,12 @@ impl LiveSettings {
         }
     }
 
+    /// The server's stated public addresses, read live, for a guest's
+    /// cookie to be marked `Secure` as a sign-in's is.
+    pub fn stated(&self) -> droppedneedle_auth::session::stated::StatedAddresses {
+        droppedneedle_auth::session::stated::StatedAddresses::new(self.public_address.clone())
+    }
+
     /// The section, or the defaults (both protocols off) when it cannot
     /// be read: a broken config must never open the compat APIs. The
     /// failure is logged once per revision.

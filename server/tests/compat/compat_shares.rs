@@ -575,3 +575,431 @@ async fn the_web_app_makes_lists_and_deletes_share_links() {
     assert_eq!(status, StatusCode::FORBIDDEN, "shares off");
     rig.stop().await;
 }
+
+/// A Jam's guest link: the host, who may share, makes one; someone with
+/// the link and its code joins under a name and suggests songs, which wait
+/// for the host's OK, and takes out only their own. They never listen,
+/// reach nothing else, and have at most ten songs still to play. Ten wrong
+/// codes stop new guests, a new link replaces it, and the host taking a
+/// guest off (with their waiting songs), deleting the link from an app or
+/// ending the Jam cuts guests off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_jam_guest_link_lets_people_without_an_account_suggest_songs() {
+    use droppedneedle_compat::subsonic::ids::decode;
+    use serde_json::json;
+
+    let rig = CompatApp::start("jam-guests").await;
+    let tina_secret = rig.trusted_secret("tina").await;
+    let songs = call(&rig, "tina", &tina_secret, "search3?query=&songCount=5").await;
+    let song = |at: usize| {
+        let song = &songs["searchResult3"]["song"][at];
+        let (_, id) = decode(song["id"].as_str().expect("a song")).expect("song id");
+        (id, song["title"].as_str().expect("title").to_owned())
+    };
+    let ((first, _), (second, second_title)) = (song(0), song(1));
+    let (status, signed_in) = rig
+        .app
+        .call_through_busy(
+            "POST",
+            "/api/v3/auth/login",
+            &[],
+            Some(json!({
+                "username": "tina",
+                "password": "tina-password-1234",
+                "transport": "bearer",
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{signed_in}");
+    let tina = format!("Bearer {}", signed_in["token"].as_str().expect("token"));
+    let tina = [("authorization", tina.as_str())];
+    let bob = rig.app.login_user("bob").await;
+    let bob = [("authorization", bob.authorization.as_str())];
+    let (status, jam) = rig
+        .app
+        .call_through_busy(
+            "POST",
+            "/api/v3/jams",
+            &tina,
+            Some(json!({"track_ids": [first], "playing_index": 0})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{jam}");
+    let jam_id = jam["id"].as_str().expect("jam id").to_owned();
+    let link_uri = format!("/api/v3/jams/{jam_id}/guest-link");
+
+    // Off until an admin turns share links on, and only the host's.
+    let (status, link) = rig
+        .app
+        .call_through_busy("GET", &link_uri, &tina, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{link}");
+    assert_eq!(
+        (&link["can_share"], &link["link"]),
+        (&json!(false), &Value::Null)
+    );
+    let (status, _) = rig
+        .app
+        .call_through_busy("POST", &link_uri, &tina, None)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    rig.set_connect_apps(json!({"shares_enabled": true})).await;
+    let (status, _) = rig
+        .app
+        .call_through_busy("POST", &link_uri, &bob, None)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a plain user makes none");
+    let (status, _) = rig
+        .app
+        .call_through_busy("GET", &link_uri, &bob, None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "not bob's Jam");
+
+    let (status, link) = rig
+        .app
+        .call_through_busy("POST", &link_uri, &tina, None)
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{link}");
+    let code = link["code"].as_str().expect("code").to_owned();
+    assert!(
+        code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()),
+        "{code}"
+    );
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as i64;
+    assert!(
+        link["expires_at"].as_i64().expect("expiry") <= now_ms + 24 * 60 * 60 * 1000,
+        "a day at most: {link}"
+    );
+    let page = link["path"].as_str().expect("path").to_owned();
+    let (id, sig) = parts(&page);
+    let form = |action: &str| format!("/share/{id}/{action}?sig={sig}");
+    let post = |uri: String, body: String, cookie: Option<String>| {
+        let rig = &rig;
+        async move {
+            let mut headers = vec![(
+                "content-type",
+                "application/x-www-form-urlencoded".to_owned(),
+            )];
+            if let Some(cookie) = cookie {
+                headers.push(("cookie", cookie));
+            }
+            let headers: Vec<(&str, &str)> = headers
+                .iter()
+                .map(|(name, value)| (*name, value.as_str()))
+                .collect();
+            rig.app
+                .raw_bytes("POST", &uri, &headers, body.into_bytes())
+                .await
+        }
+    };
+
+    // The link alone asks for a name and the code, and names no Jam.
+    let (status, _, body) = open(&rig, &page, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let body = String::from_utf8(body).expect("html");
+    assert!(
+        body.contains("Join a Jam") && !body.contains("tina"),
+        "{body}"
+    );
+
+    // A wrong code is turned away; the right one sets the guest's cookie.
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    let (status, headers, _) = post(form("join"), format!("name=Sam&code={wrong}"), None).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(headers.get("set-cookie").is_none());
+    assert!(
+        headers["location"]
+            .to_str()
+            .unwrap_or("")
+            .ends_with("&wrong=1")
+    );
+    let (status, headers, _) = post(form("join"), format!("name=Sam&code={code}"), None).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let set = headers
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find(|line| line.starts_with("droppedneedle_guest="))
+        .expect("the guest's cookie")
+        .to_owned();
+    assert!(
+        set.contains("HttpOnly")
+            && set.contains("SameSite=Strict")
+            && set.contains(&format!("Path=/share/{id}")),
+        "{set}"
+    );
+    let cookie = set.split(';').next().expect("value").to_owned();
+    let as_guest = [("cookie", cookie.as_str())];
+    let (status, _, body) = open(&rig, &page, &as_guest).await;
+    assert_eq!(status, StatusCode::OK);
+    let body = String::from_utf8(body).expect("html");
+    assert!(
+        body.contains("tina&#39;s Jam") && body.contains("You're Sam"),
+        "{body}"
+    );
+
+    // A search finds a song to suggest; it waits for the host's OK.
+    let query = second_title.replace(' ', "+");
+    let (status, _, body) = open(&rig, &format!("{page}&q={query}"), &as_guest).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        String::from_utf8_lossy(&body).contains(&second),
+        "the song is offered"
+    );
+    let (status, _, _) = post(
+        form("suggest"),
+        format!("track={second}"),
+        Some(cookie.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let (_, jam) = rig
+        .app
+        .call_through_busy("GET", &format!("/api/v3/jams/{jam_id}"), &tina, None)
+        .await;
+    let suggested = &jam["songs"][1];
+    assert_eq!(
+        (
+            &suggested["track_id"],
+            &suggested["state"],
+            &suggested["guest_name"]
+        ),
+        (&json!(second), &json!("suggested"), &json!("Sam")),
+        "{jam}"
+    );
+    let (_, _, body) = open(&rig, &page, &as_guest).await;
+    assert!(String::from_utf8_lossy(&body).contains("Waiting for the host"));
+
+    // Only their own song comes out, and they never listen or reach the API.
+    let host_song = jam["songs"][0]["item_id"].to_string();
+    let theirs = suggested["item_id"].to_string();
+    let (status, _, _) = post(
+        form("remove"),
+        format!("item={host_song}"),
+        Some(cookie.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = post(
+        form("remove"),
+        format!("item={theirs}"),
+        Some(cookie.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let (_, jam) = rig
+        .app
+        .call_through_busy("GET", &format!("/api/v3/jams/{jam_id}"), &tina, None)
+        .await;
+    assert_eq!(jam["songs"].as_array().map(Vec::len), Some(1), "{jam}");
+    let (status, _, _) = open(&rig, &format!("/share/{id}/0?sig={sig}"), &as_guest).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "no audio");
+    let (status, _, _) = open(&rig, "/api/v3/jams/mine", &as_guest).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // The host sees the guest and takes them off: their cookie opens
+    // nothing, and their song still waiting for the host goes with them.
+    let (status, _, _) = post(
+        form("suggest"),
+        format!("track={second}"),
+        Some(cookie.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let (_, link) = rig
+        .app
+        .call_through_busy("GET", &link_uri, &tina, None)
+        .await;
+    let guest_id = link["link"]["guests"][0]["id"].as_i64().expect("guest");
+    assert_eq!(link["link"]["guests"][0]["name"], "Sam");
+    let (status, _, _) = rig
+        .app
+        .raw(
+            "DELETE",
+            &format!("{link_uri}/guests/{guest_id}"),
+            &tina,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, _) = post(
+        form("suggest"),
+        format!("track={second}"),
+        Some(cookie.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, jam) = rig
+        .app
+        .call_through_busy("GET", &format!("/api/v3/jams/{jam_id}"), &tina, None)
+        .await;
+    assert_eq!(jam["songs"].as_array().map(Vec::len), Some(1), "{jam}");
+
+    // Another guest, each step from an address of its own, as phones at a
+    // party are; a form from another site is refused.
+    let kim = |client: u8, action: &str, body: String, cookie: Option<String>| {
+        let (rig, uri, client) = (&rig, form(action), format!("10.0.1.{client}"));
+        async move {
+            let mut headers = vec![
+                (
+                    "content-type",
+                    "application/x-www-form-urlencoded".to_owned(),
+                ),
+                ("x-forwarded-for", client),
+            ];
+            if let Some(cookie) = cookie {
+                headers.push(("cookie", cookie));
+            }
+            let headers: Vec<(&str, &str)> = headers
+                .iter()
+                .map(|(name, value)| (*name, value.as_str()))
+                .collect();
+            rig.app
+                .raw_bytes("POST", &uri, &headers, body.into_bytes())
+                .await
+        }
+    };
+    let (status, headers, _) = kim(1, "join", format!("name=Kim&code={code}"), None).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let kim_cookie = headers
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find(|line| line.starts_with("droppedneedle_guest="))
+        .and_then(|line| line.split(';').next())
+        .expect("Kim's cookie")
+        .to_owned();
+    let (status, _, _) = rig
+        .app
+        .raw_bytes(
+            "POST",
+            &form("suggest"),
+            &[
+                ("content-type", "application/x-www-form-urlencoded"),
+                ("cookie", kim_cookie.as_str()),
+                ("sec-fetch-site", "cross-site"),
+                ("x-forwarded-for", "10.0.1.2"),
+            ],
+            format!("track={second}").into_bytes(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "a form from another site");
+
+    // Ten wrong codes lock the link, however many addresses they come
+    // from; a new link replaces it.
+    let from = |client: u8, code: &str| {
+        let (rig, uri, client) = (&rig, form("join"), format!("10.0.0.{client}"));
+        let body = format!("name=Eve&code={code}").into_bytes();
+        async move {
+            let headers = [
+                ("content-type", "application/x-www-form-urlencoded"),
+                ("x-forwarded-for", client.as_str()),
+            ];
+            rig.app.raw_bytes("POST", &uri, &headers, body).await
+        }
+    };
+    for client in 1..=9 {
+        let (status, _, _) = from(client, wrong).await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "a wrong code is told so");
+    }
+    let (status, headers, _) = from(10, &code).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "locked, even to the right code"
+    );
+    assert!(headers.get("set-cookie").is_none());
+    let (_, link) = rig
+        .app
+        .call_through_busy("GET", &link_uri, &tina, None)
+        .await;
+    assert_eq!(link["link"]["locked"], true, "{link}");
+
+    // The lock stops new guests only: Kim, already in, suggests on, up to
+    // ten songs still to play.
+    let kim_page = [("cookie", kim_cookie.as_str())];
+    let (status, _, body) = open(&rig, &page, &kim_page).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(String::from_utf8_lossy(&body).contains("You're Kim"));
+    for client in 3..=12 {
+        let (status, headers, _) = kim(
+            client,
+            "suggest",
+            format!("track={second}"),
+            Some(kim_cookie.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert!(!headers["location"].to_str().unwrap_or("").contains("full"));
+    }
+    let (status, headers, _) = kim(
+        13,
+        "suggest",
+        format!("track={second}"),
+        Some(kim_cookie.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(
+        headers["location"]
+            .to_str()
+            .unwrap_or("")
+            .ends_with("&full=1"),
+        "an eleventh is turned away"
+    );
+    let (_, jam) = rig
+        .app
+        .call_through_busy("GET", &format!("/api/v3/jams/{jam_id}"), &tina, None)
+        .await;
+    assert_eq!(jam["songs"].as_array().map(Vec::len), Some(11), "{jam}");
+    let (status, fresh) = rig
+        .app
+        .call_through_busy("POST", &link_uri, &tina, None)
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{fresh}");
+    let (status, _, _) = open(&rig, &page, &[]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "the old link is gone");
+
+    // An app lists the link with the host's shares, and deleting it there
+    // turns it off.
+    let fresh_page = fresh["path"].as_str().expect("path").to_owned();
+    let (fresh_id, _) = parts(&fresh_page);
+    let listed = call(&rig, "tina", &tina_secret, "getShares").await;
+    assert!(
+        listed
+            .to_string()
+            .contains(&format!("/share/{fresh_id}?sig=")),
+        "{listed}"
+    );
+    let deleted = call(
+        &rig,
+        "tina",
+        &tina_secret,
+        &format!("deleteShare?id={fresh_id}"),
+    )
+    .await;
+    assert_eq!(deleted["status"], "ok", "{deleted}");
+    let (_, link) = rig
+        .app
+        .call_through_busy("GET", &link_uri, &tina, None)
+        .await;
+    assert_eq!(link["link"], Value::Null, "{link}");
+
+    // Ending the Jam takes its link along.
+    let (_, again) = rig
+        .app
+        .call_through_busy("POST", &link_uri, &tina, None)
+        .await;
+    let again = again["path"].as_str().expect("path").to_owned();
+    let (status, _, _) = rig
+        .app
+        .raw("POST", &format!("/api/v3/jams/{jam_id}/end"), &tina, None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, _) = open(&rig, &again, &[]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    rig.stop().await;
+}

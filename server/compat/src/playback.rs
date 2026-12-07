@@ -292,7 +292,8 @@ impl CompatPlayback {
         }
     }
 
-    /// The Jams, whose host may play theirs from an app.
+    /// The Jams, whose host may play theirs from an app, and which guests
+    /// reach through a guest link.
     pub fn jams(&self) -> &JamService {
         &self.deps.jams
     }

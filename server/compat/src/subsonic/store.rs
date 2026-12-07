@@ -294,7 +294,8 @@ impl SubsonicStore {
         }
     }
 
-    /// The Jams, which members reach as a playlist.
+    /// The Jams, which members reach as a playlist and guests through a
+    /// guest link.
     pub fn jams(&self) -> &droppedneedle_media::playback::jam::JamService {
         self.playback.jams()
     }

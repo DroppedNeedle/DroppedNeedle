@@ -25,6 +25,7 @@ function song(itemId: number, title: string, addedBy: string, state: JamSong['st
 		album: 'Something',
 		duration_seconds: 180,
 		added_by: addedBy,
+		guest_name: null,
 		state,
 		album_id: 'a-1',
 		artist_id: null,

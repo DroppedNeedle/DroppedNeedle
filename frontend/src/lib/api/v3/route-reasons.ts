@@ -92,5 +92,15 @@ export const ROUTE_REASONS: readonly { method: string; path: string; reason: str
 		method: 'GET',
 		path: '/api/v3/jams/{jam_id}',
 		reason: 'for other clients; the web app follows its Jam through /jams/mine'
+	},
+	...['GET', 'POST', 'DELETE'].map((method) => ({
+		method,
+		path: '/api/v3/jams/{jam_id}/guest-link',
+		reason: 'guest links have no web screen yet'
+	})),
+	{
+		method: 'DELETE',
+		path: '/api/v3/jams/{jam_id}/guest-link/guests/{guest_id}',
+		reason: 'guest links have no web screen yet'
 	}
 ];

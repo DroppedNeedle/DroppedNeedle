@@ -812,6 +812,27 @@ const PATH_ID_ROWS: &[(Owned, &str, &str, u16, u16)] = &[
         404,
         404,
     ),
+    (
+        Owned::Jam,
+        "GET",
+        "/api/v3/jams/{jam_id}/guest-link",
+        404,
+        404,
+    ),
+    (
+        Owned::Jam,
+        "DELETE",
+        "/api/v3/jams/{jam_id}/guest-link",
+        404,
+        404,
+    ),
+    (
+        Owned::Jam,
+        "DELETE",
+        "/api/v3/jams/{jam_id}/guest-link/guests/{guest_id}",
+        404,
+        404,
+    ),
     (Owned::Jam, "POST", "/api/v3/jams/{jam_id}/end", 404, 404),
 ];
 
@@ -905,6 +926,12 @@ const EXACT_EXEMPTIONS: &[(&str, &str, &str)] = &[
         "POST",
         "/api/v3/jams/{jam_id}/join",
         "only an invitee joins, never the host or a stranger (media_jams checks it)",
+    ),
+    (
+        "POST",
+        "/api/v3/jams/{jam_id}/guest-link",
+        "a curator's, so a plain owner is refused too: only the host makes one, which \
+         a_jam_guest_link_lets_people_without_an_account_suggest_songs checks",
     ),
     (
         "DELETE",
@@ -1438,6 +1465,8 @@ async fn seed(app: &TestApp, kind: Owned, owner: &Who, n: u32) -> Ids {
             ids.insert("item_id", song["item_id"].to_string());
             ids.insert("user_id", guest.id);
             ids.insert("jam_id", jam_id);
+            // Anyone but the host is refused before a guest is looked up.
+            ids.insert("guest_id", "1".to_owned());
         }
         Owned::PlaylistFolder => {
             let name = format!("Folder {n}");

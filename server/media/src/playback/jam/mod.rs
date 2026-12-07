@@ -31,6 +31,8 @@ pub use service::{JamError, JamService};
 
 /// Most songs one Jam holds, as a saved play queue does.
 pub const MAX_SONGS: usize = 500;
+/// Most songs one guest has in a Jam still to play.
+pub const MAX_GUEST_SONGS: usize = 10;
 /// Most people one Jam invites, the host aside.
 pub const MAX_PEOPLE: usize = 20;
 /// How long a Jam lasts after its last change, in milliseconds.
@@ -146,8 +148,10 @@ pub struct JamSong {
     pub album: String,
     /// Its length in seconds, when known.
     pub duration_seconds: Option<f64>,
-    /// Who added it; null once their account is gone.
+    /// Who added it; null once their account is gone, and for a guest.
     pub added_by: Option<String>,
+    /// The name a guest gave, when a guest added it.
+    pub guest_name: Option<String>,
     /// Queued, or waiting for the host's OK.
     pub state: JamSongState,
     /// Its library album.
@@ -195,4 +199,34 @@ pub struct AppQueue {
     pub position_ms: i64,
     /// When the Jam last changed, in milliseconds.
     pub changed_ms: i64,
+}
+
+/// A Jam as its guests see it, through its guest link: no accounts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GuestJam {
+    /// Its name.
+    pub name: String,
+    /// Whether guests' songs wait for the host's OK.
+    pub approval: JamApproval,
+    /// The song playing now.
+    pub playing_item_id: Option<i64>,
+    /// Its songs in play order, those waiting included.
+    pub songs: Vec<GuestSong>,
+}
+
+/// One song of a Jam as its guests see it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GuestSong {
+    /// Its place in the Jam.
+    pub item_id: i64,
+    /// The library track.
+    pub track_id: String,
+    /// Its title.
+    pub title: String,
+    /// Its artist, when the files name one.
+    pub artist: Option<String>,
+    /// Queued, or waiting for the host's OK.
+    pub state: JamSongState,
+    /// The guest who added it, when one did.
+    pub guest_id: Option<i64>,
 }

@@ -12893,6 +12893,274 @@
         ]
       }
     },
+    "/api/v3/jams/{jam_id}/guest-link": {
+      "get": {
+        "tags": [
+          "jams"
+        ],
+        "summary": "The guest link of a Jam you host, and whether you may make one.",
+        "operationId": "get_guest_link",
+        "parameters": [
+          {
+            "name": "jam_id",
+            "in": "path",
+            "description": "The Jam",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The Jam's guest link",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JamGuestLink"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the host can do that (FORBIDDEN)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such Jam has the caller in it (NOT_FOUND)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "jams"
+        ],
+        "summary": "Make a guest link to a Jam you host, with a new code, in place of the\none it had: that link stops opening, and its guests are cut off.",
+        "operationId": "make_guest_link",
+        "parameters": [
+          {
+            "name": "jam_id",
+            "in": "path",
+            "description": "The Jam",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "The new guest link",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuestLink"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sharing is off, the caller may not share, or is not the host (FORBIDDEN)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such Jam has the caller in it (NOT_FOUND)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "curator"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "jams"
+        ],
+        "summary": "Turn off the guest link of a Jam you host: it stops opening, and its\nguests are cut off. Their songs the host let in stay in the Jam; those\nstill waiting for the host's OK go.",
+        "operationId": "end_guest_link",
+        "parameters": [
+          {
+            "name": "jam_id",
+            "in": "path",
+            "description": "The Jam",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Turned off, or there was none"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the host can do that (FORBIDDEN)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such Jam has the caller in it (NOT_FOUND)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/jams/{jam_id}/guest-link/guests/{guest_id}": {
+      "delete": {
+        "tags": [
+          "jams"
+        ],
+        "summary": "Take a guest off the guest link of a Jam you host: they are cut off at\nonce. Their songs the host let in stay in the Jam; those still waiting\nfor the host's OK go.",
+        "operationId": "remove_guest",
+        "parameters": [
+          {
+            "name": "jam_id",
+            "in": "path",
+            "description": "The Jam",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "guest_id",
+            "in": "path",
+            "description": "The guest",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Taken off, or they were not on it"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the host can do that (FORBIDDEN)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such Jam has the caller in it (NOT_FOUND)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/jams/{jam_id}/invites": {
       "post": {
         "tags": [
@@ -61337,6 +61605,50 @@
           }
         }
       },
+      "GuestLink": {
+        "type": "object",
+        "description": "A Jam's guest link, as its host sees it.",
+        "required": [
+          "path",
+          "code",
+          "expires_at",
+          "locked",
+          "guests"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The 6-digit code a guest gives to join. A QR code of the link with\n`#code=<code>` after it joins without typing it."
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it stops opening, unix milliseconds."
+          },
+          "guests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JamGuest"
+            },
+            "description": "The guests who joined, first joined first."
+          },
+          "locked": {
+            "type": "boolean",
+            "description": "It took too many wrong codes and opens no more; a new link replaces it."
+          },
+          "path": {
+            "type": "string",
+            "description": "The link below the server's address: `/share/<id>?sig=<signature>`."
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The full link on the server's stated `https` public address; null\nwhen none is stated, and the web UI builds it from `path`."
+          }
+        }
+      },
       "HandBackAllResponse": {
         "type": "object",
         "description": "Answer to handing every album back.",
@@ -62977,6 +63289,49 @@
           }
         }
       },
+      "JamGuest": {
+        "type": "object",
+        "description": "Someone who joined a Jam through its guest link.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The guest."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name they gave."
+          }
+        }
+      },
+      "JamGuestLink": {
+        "type": "object",
+        "description": "A Jam's guest link, and whether its host may make one.",
+        "required": [
+          "can_share"
+        ],
+        "properties": {
+          "can_share": {
+            "type": "boolean",
+            "description": "True when the host may make a guest link now: share links are on,\nand they are an admin or trusted user who may download."
+          },
+          "link": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GuestLink"
+              }
+            ],
+            "description": "The link; null when the Jam has none."
+          }
+        }
+      },
       "JamInvite": {
         "type": "object",
         "description": "An invitation to a Jam.",
@@ -63116,7 +63471,7 @@
               "string",
               "null"
             ],
-            "description": "Who added it; null once their account is gone."
+            "description": "Who added it; null once their account is gone, and for a guest."
           },
           "album": {
             "type": "string",
@@ -63160,6 +63515,13 @@
           "format": {
             "type": "string",
             "description": "Its codec, as the library's track reads give it."
+          },
+          "guest_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name a guest gave, when a guest added it."
           },
           "item_id": {
             "type": "integer",

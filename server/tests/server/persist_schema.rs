@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 229);
+    assert_eq!(table_names(&connection).len(), 230);
     assert_eq!(
         scalar(
             &connection,
@@ -633,6 +633,14 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0215_media_jams.sql",
         "8b75d790247b8ea3f50f80a9fb099f4e388aad3bd3c6cb32c9ecc80daccbd129",
+    ),
+    (
+        "0217_media_jam_guest_songs.sql",
+        "2e062008ccb045b012dd6184ee8cba7f408ee171777503951631408b68b0d0fb",
+    ),
+    (
+        "0218_compat_guest_links.sql",
+        "831b94ecd407baca718072d728038ad003e9b7c5318b7ffb2882ff96213232c6",
     ),
 ];
 
@@ -6081,7 +6089,9 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("compat_bookmarks", "user_id", "auth_users", "CASCADE"),
     ("compat_play_queue_items", "user_id", "compat_play_queues", "CASCADE"),
     ("compat_play_queues", "user_id", "auth_users", "CASCADE"),
+    ("compat_share_guests", "share_id", "compat_shares", "CASCADE"),
     ("compat_share_tracks", "share_id", "compat_shares", "CASCADE"),
+    ("compat_shares", "jam_id", "media_jams", "CASCADE"),
     ("compat_shares", "user_id", "auth_users", "CASCADE"),
     ("compat_user_settings", "user_id", "auth_users", "CASCADE"),
     ("download_idempotency_keys", "task_id", "download_tasks", "CASCADE"),
@@ -11431,6 +11441,115 @@ fn media_jams_upgrade_adds_empty_tables() {
     assert_eq!(scalar(&connection, "SELECT COUNT(*) FROM media_jams"), 0);
     assert_eq!(
         scalar(&connection, "SELECT COUNT(*) FROM media_jam_items"),
+        0
+    );
+}
+
+/// 0217 lets a Jam's song name the guest who added it: a song a member
+/// added before it names no guest.
+#[test]
+fn media_jam_guest_songs_upgrade_keeps_songs_without_a_guest() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 217)
+        .expect("migration 0217 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, created_at) VALUES ('host', 'Host', 1);
+             INSERT INTO media_jams (id, host_user_id, name, created_at, expires_at)
+             VALUES ('j', 'host', 'Road', 1, 2);
+             INSERT INTO media_jam_items (jam_id, track_id, position, added_by, state, added_at)
+             VALUES ('j', 't', 1.0, 'host', 'queued', 1);",
+        )
+        .unwrap();
+
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 217);
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM media_jam_items WHERE guest_id IS NULL AND guest_name IS NULL"
+        ),
+        1
+    );
+    connection
+        .execute(
+            "INSERT INTO media_jam_items \
+             (jam_id, track_id, position, state, added_at, guest_id, guest_name) \
+             VALUES ('j', 't', 2.0, 'suggested', 1, 7, 'Sam')",
+            [],
+        )
+        .unwrap();
+}
+
+/// 0218 adds guest links: a share may name a Jam, one link a Jam, which
+/// takes the link and its guests along when it ends. Shares made before
+/// it name no Jam and have no code.
+#[test]
+fn compat_guest_links_upgrade_keeps_shares_and_follows_the_jam() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 218)
+        .expect("migration 0218 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, created_at) VALUES ('host', 'Host', 1);
+             INSERT INTO compat_shares (user_id, created_at, expires_at) VALUES ('host', 1, 2);
+             INSERT INTO media_jams (id, host_user_id, name, created_at, expires_at)
+             VALUES ('j', 'host', 'Road', 1, 2);",
+        )
+        .unwrap();
+
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 218);
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM compat_shares \
+             WHERE jam_id IS NULL AND passcode IS NULL AND missed_codes = 0"
+        ),
+        1
+    );
+    assert_eq!(
+        scalar(&connection, "SELECT COUNT(*) FROM compat_share_guests"),
+        0
+    );
+
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             INSERT INTO compat_shares (user_id, created_at, expires_at, jam_id, passcode)
+             VALUES ('host', 1, 2, 'j', '123456');
+             INSERT INTO compat_share_guests (share_id, name, token_hash, created_at)
+             VALUES (last_insert_rowid(), 'Sam', 'h', 1);",
+        )
+        .unwrap();
+    assert!(
+        connection
+            .execute(
+                "INSERT INTO compat_shares (user_id, created_at, expires_at, jam_id) \
+                 VALUES ('host', 1, 2, 'j')",
+                []
+            )
+            .is_err(),
+        "one link a Jam"
+    );
+    connection
+        .execute("DELETE FROM media_jams WHERE id = 'j'", [])
+        .unwrap();
+    assert_eq!(scalar(&connection, "SELECT COUNT(*) FROM compat_shares"), 1);
+    assert_eq!(
+        scalar(&connection, "SELECT COUNT(*) FROM compat_share_guests"),
         0
     );
 }

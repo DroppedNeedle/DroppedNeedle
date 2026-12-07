@@ -118,3 +118,15 @@ A share link is a link to songs that anyone can open, with no account. It opens 
 - **The address:** links use the first `https` address under Settings > Security > [Public address](reverse-proxy-and-security.md#public-address), else the address the app or browser used. For links that work outside your network, your reverse proxy only has to publish addresses that start with `/share/` (after any `BASE_PATH`); the rest of the server can stay private.
 
 The page counts its visits, at most one a minute, which the app can show; a chat app fetching its preview counts as one. Each address may open share pages at the rate limit for requests without sign-in.
+
+### Guest links
+
+A Jam's host can make a guest link, for people at the party without an account. It's a share link with a 6-digit code: the link asks for a name and the code, and a QR code of the link with `#code=` and the code after it fills the code in. A guest sees what the Jam plays and what's next, searches the library and suggests songs, which wait for the host's OK while the host approves songs, and takes out their own. Guests don't listen, and see nothing else on the server. The host sees each guest's name on their songs.
+
+- **The same rules as share links:** off until an admin turns share links on, and only admins and trusted users who may download make one. It shows in your share links, and in an app's, where deleting it turns it off.
+- **It lasts a day at most,** and stops when the Jam ends or the host turns it off. One Jam has one link: a new link replaces the old one and its guests.
+- **Ten wrong codes lock it** to new guests, and the host makes a new one. Guests already in carry on.
+- **Fair shares:** a guest has at most 10 songs still to play, and a link takes 50 guests.
+- **Cut off at once:** a guest the host takes off, or every guest of a link turned off, is turned away on their next step. Their songs the host let in stay in the Jam, and those still waiting go.
+
+Until the web app has a guest link screen, the host makes one through the API: `POST /api/v3/jams/{jam_id}/guest-link` answers the link's `path` and `code`, `GET` on the same address lists its guests, `DELETE` turns it off, and `DELETE .../guest-link/guests/{guest_id}` takes one guest off.

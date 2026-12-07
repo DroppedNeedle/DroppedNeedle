@@ -51,15 +51,23 @@ droppedneedle_kernel::sql! {
         VALUES (?1, ?2, ?3)";
     /// One share, with its owner's role.
     pub(super) SHARE = "SELECT share.id, share.user_id, share.description, share.created_at, \
-        share.expires_at, share.last_visited_at, share.visit_count, owner.role, share.kind \
+        share.expires_at, share.last_visited_at, share.visit_count, owner.role, share.kind, share.jam_id, \
+        share.passcode, share.missed_codes \
         FROM compat_shares share JOIN auth_users owner ON owner.id = share.user_id \
         WHERE share.id = ?1";
     /// A user's shares, newest first, with their role.
     pub(super) SHARES_OF = "SELECT share.id, share.user_id, share.description, share.created_at, \
-        share.expires_at, share.last_visited_at, share.visit_count, owner.role, share.kind \
+        share.expires_at, share.last_visited_at, share.visit_count, owner.role, share.kind, share.jam_id, \
+        share.passcode, share.missed_codes \
         FROM compat_shares share JOIN auth_users owner ON owner.id = share.user_id \
         WHERE share.user_id = ?1 ORDER BY share.created_at DESC, share.id DESC";
-    pub(super) row ShareColumns for [SHARE, SHARES_OF] {
+    /// Jam ?1's guest link, with its owner's role.
+    pub(super) GUEST_LINK = "SELECT share.id, share.user_id, share.description, \
+        share.created_at, share.expires_at, share.last_visited_at, share.visit_count, owner.role, \
+        share.kind, share.jam_id, share.passcode, share.missed_codes \
+        FROM compat_shares share JOIN auth_users owner ON owner.id = share.user_id \
+        WHERE share.jam_id = ?1";
+    pub(super) row ShareColumns for [SHARE, SHARES_OF, GUEST_LINK] {
         id: i64,
         user_id: String,
         description: String,
@@ -69,7 +77,37 @@ droppedneedle_kernel::sql! {
         visit_count: i64,
         role: String,
         kind: Option<crate::shares::ShareKind>,
+        jam_id: Option<String>,
+        passcode: Option<String>,
+        missed_codes: i64,
     }
+    /// Turn off Jam ?1's guest link; its guests go with it.
+    pub(super) DELETE_GUEST_LINK = "DELETE FROM compat_shares WHERE jam_id = ?1";
+    /// Make a guest link by ?1 to Jam ?5, described ?2, at ?3, until ?4,
+    /// with code ?6.
+    pub(super) PUT_GUEST_LINK = "INSERT INTO compat_shares \
+        (user_id, description, created_at, expires_at, jam_id, passcode) \
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+    /// Count one more wrong code given to guest link ?1.
+    pub(super) MISS_CODE = "UPDATE compat_shares SET missed_codes = missed_codes + 1 \
+        WHERE id = ?1";
+    /// Guest ?2 joins guest link ?1, known by token hash ?3, at ?4;
+    /// answers their id.
+    pub(super) PUT_GUEST = "INSERT INTO compat_share_guests \
+        (share_id, name, token_hash, created_at) VALUES (?1, ?2, ?3, ?4) RETURNING id";
+    /// How many guests link ?1 has.
+    pub(super) GUEST_COUNT = "SELECT COUNT(*) FROM compat_share_guests WHERE share_id = ?1";
+    /// The guest of link ?1 known by token hash ?2.
+    pub(super) GUEST = "SELECT id, name FROM compat_share_guests \
+        WHERE share_id = ?1 AND token_hash = ?2";
+    /// Guest link ?1's guests, first joined first.
+    pub(super) GUESTS = "SELECT id, name FROM compat_share_guests WHERE share_id = ?1 ORDER BY id";
+    pub(super) row GuestColumns for [GUEST, GUESTS] {
+        id: i64,
+        name: String,
+    }
+    /// Take guest ?2 off guest link ?1.
+    pub(super) DELETE_GUEST = "DELETE FROM compat_share_guests WHERE share_id = ?1 AND id = ?2";
     /// The songs of all of a user's shares, by share and in order.
     pub(super) SHARE_TRACKS_OF = "SELECT track.share_id, track.file_id \
         FROM compat_share_tracks track JOIN compat_shares share ON share.id = track.share_id \
@@ -85,9 +123,9 @@ droppedneedle_kernel::sql! {
     pub(super) SHARE_TRACK_AT = "SELECT file_id FROM compat_share_tracks \
         WHERE share_id = ?1 AND position = ?2";
     /// Change a share's description and expiry, when ?4 may: its owner, or
-    /// any share when ?5 is 1 (an admin).
+    /// any share when ?5 is 1 (an admin). A guest link keeps its 24 hours.
     pub(super) UPDATE_SHARE = "UPDATE compat_shares SET description = ?2, expires_at = ?3 \
-        WHERE id = ?1 AND (user_id = ?4 OR ?5 = 1)";
+        WHERE id = ?1 AND (user_id = ?4 OR ?5 = 1) AND jam_id IS NULL";
     /// Delete a share, when ?2 may: its owner, or any share when ?3 is 1.
     pub(super) DELETE_SHARE = "DELETE FROM compat_shares WHERE id = ?1 AND (user_id = ?2 OR ?3 = 1)";
     /// Count a visit to a share's page at ?2, unless one was counted less

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 mod app;
+mod guests;
 
 use super::merge::Item;
 use super::sql::{self, HostedRow, ItemRow, JamRow, MemberRow, OrderRow};
@@ -1027,6 +1028,7 @@ fn view(conn: &Connection, user_id: &str, jam_id: &str, now: i64) -> Result<JamV
                 album: row.album_title,
                 duration_seconds: row.duration_seconds,
                 added_by: row.added_by,
+                guest_name: row.guest_name,
                 state: row.state,
                 art_missing: !row.own_art
                     && row

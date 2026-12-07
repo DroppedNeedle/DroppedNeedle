@@ -165,7 +165,9 @@ function createJamSession() {
 		/** Who added a song, by name, when it was someone other than this person. */
 		addedBy(itemId: number | null): string | null {
 			if (!view || itemId === null) return null;
-			const by = view.songs.find((song) => song.item_id === itemId)?.added_by;
+			const song = view.songs.find((song) => song.item_id === itemId);
+			if (song?.guest_name) return `${song.guest_name} (guest)`;
+			const by = song?.added_by;
 			if (!by || by === authStore.user?.id) return null;
 			if (by === view.host.user_id) return view.host.display_name;
 			return view.members.find((member) => member.user_id === by)?.display_name ?? null;

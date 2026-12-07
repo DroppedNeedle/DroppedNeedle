@@ -55,7 +55,8 @@ droppedneedle_kernel::sql! {
          ELSE t.file_format END AS format, \
          ae.release_group_mbid, COALESCE(w.source IN ('folder', 'embedded'), 0) AS own_art, \
          (SELECT ta.local_artist_id FROM local_track_artists ta \
-          WHERE ta.local_track_id = t.id ORDER BY ta.position LIMIT 1) AS artist_id \
+          WHERE ta.local_track_id = t.id ORDER BY ta.position LIMIT 1) AS artist_id, \
+         i.guest_id, i.guest_name \
          FROM media_jam_items i JOIN local_tracks t ON t.id = i.track_id \
          LEFT JOIN local_album_external_identities ae \
          ON ae.local_album_id = t.local_album_id AND ae.provider = 'musicbrainz' \
@@ -78,6 +79,8 @@ droppedneedle_kernel::sql! {
         release_group_mbid: Option<String>,
         own_art: bool,
         artist_id: Option<String>,
+        guest_id: Option<i64>,
+        guest_name: Option<String>,
     }
     /// The live Jams person `?1` is invited to at `?2`, with their hosts'
     /// names, newest first.
@@ -109,6 +112,24 @@ droppedneedle_kernel::sql! {
     pub(super) INSERT_ITEM = "INSERT INTO media_jam_items \
          (jam_id, track_id, position, added_by, state, added_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING item_id";
+    /// Add guest `?4`'s song `?2`, under the name `?5`, to Jam `?1` at
+    /// position `?3` in state `?6` at `?7`.
+    pub(super) INSERT_GUEST_ITEM = "INSERT INTO media_jam_items \
+         (jam_id, track_id, position, state, added_at, guest_id, guest_name) \
+         VALUES (?1, ?2, ?3, ?6, ?7, ?4, ?5)";
+    /// How many of guest `?2`'s songs in Jam `?1` are still to play: waiting
+    /// for the host's OK, or queued after the song playing (all of them
+    /// while none plays).
+    pub(super) GUEST_UNPLAYED = "SELECT COUNT(*) FROM media_jam_items i \
+         WHERE i.jam_id = ?1 AND i.guest_id = ?2 AND (i.state = 'suggested' OR i.position > \
+         COALESCE((SELECT p.position FROM media_jams j JOIN media_jam_items p \
+         ON p.item_id = j.playing_item_id WHERE j.id = ?1), -1e308))";
+    /// Take guest `?2`'s songs waiting for the host's OK out of Jam `?1`.
+    pub(super) DELETE_GUEST_WAITING = "DELETE FROM media_jam_items \
+         WHERE jam_id = ?1 AND guest_id = ?2 AND state = 'suggested'";
+    /// Take guest `?3`'s song `?2` out of Jam `?1`.
+    pub(super) DELETE_GUEST_ITEM = "DELETE FROM media_jam_items \
+         WHERE jam_id = ?1 AND item_id = ?2 AND guest_id = ?3";
     /// How many songs Jam `?1` holds.
     pub(super) ITEM_COUNT = "SELECT COUNT(*) FROM media_jam_items WHERE jam_id = ?1";
     /// One song of Jam `?1`: `(added_by, state, position)`.
