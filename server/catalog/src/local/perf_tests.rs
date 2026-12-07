@@ -2233,6 +2233,21 @@ async fn assert_filter_plans(db: &Db) {
         "SMART_RATING_SUMMARY must not scan tracks, albums, or ratings without ANALYZE: {plan:?}"
     );
 
+    for (descending, index) in [
+        (true, "idx_local_albums_release_sort_newest"),
+        (false, "idx_local_albums_release_sort_oldest"),
+    ] {
+        let text = sql::album_page(AlbumSort::Year, descending, false);
+        let plan = explain_unbound(db, &text).await;
+        assert!(
+            plan.iter().any(|line| line.contains(index))
+                && !plan
+                    .iter()
+                    .any(|line| line.contains("TEMP B-TREE FOR ORDER BY")),
+            "original release date order walks {index}: {plan:?}"
+        );
+    }
+
     let plan = explain(db, sql::ALBUM_FORMAT_COUNTS.text(), &[]).await;
     assert!(
         !plan.iter().any(|line| line.contains("local_tracks")),

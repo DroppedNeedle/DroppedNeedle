@@ -614,7 +614,55 @@ const SHIPPED: &[(&str, &str)] = &[
         "0210_local_track_isrcs.sql",
         "0d330b86563a4056366cf822647f4824fd11dadfca320e34d62e28bebd74a84e",
     ),
+    (
+        "0211_album_original_sort_date.sql",
+        "64f96a087db0fa7c37be77c1f508af98e6fec8d1924a2964eb333db28053d756",
+    ),
 ];
+
+/// Release-date indexes can be added to a populated library.
+#[test]
+fn original_release_sort_upgrade_keeps_existing_album_dates() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 211)
+        .unwrap();
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+             VALUES ('artist', 'Artist', 'artist', 'person', 1, 1);
+         INSERT INTO local_albums
+            (id, root_id, grouping_key, title, title_folded, year, original_release_date,
+             album_artist_id, grouping_source, created_at, updated_at)
+         VALUES ('album', 'root', 'album', 'Album', 'album', 2016, '1976-08-25',
+                 'artist', 'automatic', 1, 1);",
+    )
+    .unwrap();
+    let conn = migrate(conn, &Chain::new(MIGRATIONS, None)).unwrap();
+    let original: (i64, String, String) = conn.query_row(
+        "SELECT year, original_release_date, release_sort_date FROM local_albums WHERE id = 'album'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).unwrap();
+    assert_eq!(original, (2016, "1976-08-25".into(), "1976-08-25".into()));
+    conn.execute(
+        "UPDATE local_albums SET original_release_date = 'unknown' WHERE id = 'album'",
+        [],
+    )
+    .unwrap();
+    let fallback: String = conn
+        .query_row(
+            "SELECT release_sort_date FROM local_albums WHERE id = 'album'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(fallback, "2016");
+}
 
 /// Upgrading an instance keeps existing sessions valid and outside the
 /// replacement namespace reserved for newly connected apps.
