@@ -13594,7 +13594,7 @@ export interface components {
          * @description How the artist list is sorted.
          * @enum {string}
          */
-        ArtistListSort: "name" | "album_count" | "appearance_count" | "my_plays" | "date_added";
+        ArtistListSort: "name" | "album_count" | "appearance_count" | "my_plays" | "server_plays" | "date_added";
         /** @description A previewed artist merge to apply. */
         ArtistMergeApplyBody: {
             expected_revisions?: {
@@ -13679,6 +13679,10 @@ export interface components {
              */
             play_stats?: {
                 [key: string]: components["schemas"]["PlayStatView"];
+            } | null;
+            /** @description Aggregate server play counts by artist ID, when requested by an admin. */
+            server_plays?: {
+                [key: string]: number;
             } | null;
             /**
              * Format: int64
@@ -44759,6 +44763,8 @@ export interface operations {
                  *     item on this page.
                  */
                 include_play_stats?: boolean;
+                /** @description Include this page's server play counts. Administrators only. */
+                include_server_plays?: boolean;
             };
             header?: never;
             path?: never;

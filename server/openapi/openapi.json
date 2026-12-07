@@ -16898,6 +16898,15 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "include_server_plays",
+            "in": "query",
+            "description": "Include this page's server play counts. Administrators only.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -48886,6 +48895,7 @@
           "album_count",
           "appearance_count",
           "my_plays",
+          "server_plays",
           "date_added"
         ]
       },
@@ -49098,6 +49108,21 @@
             "description": "The caller's plays filed under each artist on this page, keyed by\nartist ID: with `include_play_stats`, or sorted by `my_plays`.",
             "additionalProperties": {
               "$ref": "#/components/schemas/PlayStatView"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "server_plays": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Aggregate server play counts by artist ID, when requested by an admin.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
             },
             "propertyNames": {
               "type": "string"

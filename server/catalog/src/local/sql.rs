@@ -2078,7 +2078,7 @@ pub(crate) fn artist_keys(scope: ArtistScope, sort: ArtistSort, descending: bool
         (ArtistSort::Name, ..) => return vec![("r.folded_name", d), ("r.id", d)],
         (ArtistSort::DateAdded, ..) => return vec![("r.created_at", d), ("r.id", d)],
         (ArtistSort::Favorited, ..) => return vec![("fav.created_at", d), ("r.id", d)],
-        (ArtistSort::MyPlays, ..) => "COALESCE(plays.total, 0)",
+        (ArtistSort::MyPlays | ArtistSort::ServerPlays, ..) => "COALESCE(plays.total, 0)",
         (ArtistSort::AlbumCount, true, true) => "s.album_count_neg",
         (ArtistSort::AlbumCount, false, true) => "s.album_count",
         (ArtistSort::AppearanceCount, true, true) => "s.appearance_count_neg",
@@ -2430,6 +2430,11 @@ fn artist_from(sort: ArtistSort, favorites: bool) -> String {
         ArtistSort::MyPlays => {
             " LEFT JOIN (SELECT local_artist_id, COUNT(*) AS total \
             FROM library_play_history WHERE user_id = ? AND local_artist_id IS NOT NULL \
+            GROUP BY local_artist_id) plays ON plays.local_artist_id = r.id"
+        }
+        ArtistSort::ServerPlays => {
+            " LEFT JOIN (SELECT local_artist_id, COUNT(*) AS total \
+            FROM library_play_history WHERE local_artist_id IS NOT NULL \
             GROUP BY local_artist_id) plays ON plays.local_artist_id = r.id"
         }
         ArtistSort::Name | ArtistSort::DateAdded | ArtistSort::Favorited => "",

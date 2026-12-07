@@ -236,6 +236,7 @@ fn artist_sort(sort: Option<ArtistListSort>, favorites: bool) -> ArtistSort {
         Some(ArtistListSort::AppearanceCount) => ArtistSort::AppearanceCount,
         Some(ArtistListSort::DateAdded) => ArtistSort::DateAdded,
         Some(ArtistListSort::MyPlays) => ArtistSort::MyPlays,
+        Some(ArtistListSort::ServerPlays) => ArtistSort::ServerPlays,
     }
 }
 
@@ -900,6 +901,7 @@ pub async fn list_artists(
     paging: &ListPageQuery,
     query: &ArtistQuery,
     include_play_stats: bool,
+    include_server_plays: bool,
 ) -> Result<ArtistPage, LibraryFailure> {
     let (limit, _) = page(paging.limit, None, 50, 200)?;
     let q = clean_q(query.q.as_deref());
@@ -912,9 +914,11 @@ pub async fn list_artists(
     // most come first; the tag turns a cursor from before them into a 400.
     let kept = match sort {
         ArtistSort::AlbumCount | ArtistSort::AppearanceCount => "/kept",
-        ArtistSort::Name | ArtistSort::DateAdded | ArtistSort::Favorited | ArtistSort::MyPlays => {
-            ""
-        }
+        ArtistSort::Name
+        | ArtistSort::DateAdded
+        | ArtistSort::Favorited
+        | ArtistSort::MyPlays
+        | ArtistSort::ServerPlays => "",
     };
     let order = list_order(
         format!("artists/{scope:?}/{sort:?}/{descending}{kept}"),
@@ -943,6 +947,11 @@ pub async fn list_artists(
     let ids: Vec<String> = page.items.iter().map(|record| record.id.clone()).collect();
     let favorites = favorites_for(deps, user_id, "artist", &ids).await?;
     let missing = artists_missing_art(deps, &page.items).await?;
+    let server_plays = if include_server_plays || sort == ArtistSort::ServerPlays {
+        Some(super::play_totals::artist_totals(deps, ids.clone()).await?)
+    } else {
+        None
+    };
     let play_stats = if include_play_stats || sort == ArtistSort::MyPlays {
         Some(page_play_stats(deps, user_id, "artist", ids).await?)
     } else {
@@ -963,6 +972,7 @@ pub async fn list_artists(
         contributor_total,
         next: next_cursor(order, &after, page.next),
         play_stats,
+        server_plays,
     })
 }
 
