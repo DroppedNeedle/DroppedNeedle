@@ -28,29 +28,24 @@ macro_rules! not_app_kept {
     };
 }
 
-/// The cover of the entry over an alias. One with none stored that plays
-/// from the library takes its album's own art, else its album's release
-/// group's cover, as a new entry from the library does: an import before
-/// that took a cover only from the album's own art. `import_entry` in
-/// `service/playlists.rs` stores the same rule for new entries; the tile
-/// reads (`LIST_COVERS`, `PLAYLIST_COVERS`) use stored covers only.
+/// An entry linked to a library file uses its album's preferred cover.
+/// Other entries use their saved provider artwork, when present.
 macro_rules! library_entry_cover {
     ($entry:literal) => {
         concat!(
-            "COALESCE(NULLIF(",
-            $entry,
-            ".cover_url, ''), (SELECT CASE WHEN w.local_album_id IS NOT NULL \
-             THEN '/api/v3/library/albums/' || t.local_album_id || '/artwork?size=250&v=' \
-             || w.version WHEN trim(ae.release_group_mbid) != '' \
-             THEN '/api/v3/covers/release-group/' || lower(trim(ae.release_group_mbid)) \
-             || '?size=250' END FROM local_tracks t \
-             LEFT JOIN local_album_artwork w ON w.local_album_id = t.local_album_id \
+            "COALESCE((SELECT CASE WHEN w.local_album_id IS NOT NULL OR trim(ae.release_group_mbid) != '' \
+             THEN '/api/v3/covers/album/' || linked.local_album_id || '?size=250' \
+             || COALESCE('&v=' || w.version, '') END FROM local_tracks linked \
+             JOIN local_albums a ON a.id = linked.local_album_id AND a.retired_into_album_id IS NULL \
+             LEFT JOIN local_album_artwork w ON w.local_album_id = linked.local_album_id \
              AND w.source IN ('folder', 'embedded') \
              LEFT JOIN local_album_external_identities ae \
-             ON ae.local_album_id = t.local_album_id AND ae.provider = 'musicbrainz' \
-             WHERE t.id = ",
+             ON ae.local_album_id = linked.local_album_id AND ae.provider = 'musicbrainz' \
+             WHERE linked.availability = 'indexed' AND linked.id = ",
             $entry,
-            ".library_file_id))"
+            ".library_file_id), NULLIF(",
+            $entry,
+            ".cover_url, ''))"
         )
     };
 }
@@ -94,10 +89,8 @@ droppedneedle_kernel::sql! {
            t.title_folded AS title_folded, \
            t.id AS track_id, \
            CASE \
-             WHEN w.local_album_id IS NOT NULL \
-               THEN '/api/v3/library/albums/' || a.id || '/artwork?size=250&v=' || w.version \
-             WHEN trim(COALESCE(ae.release_group_mbid, '')) != '' \
-               THEN '/api/v3/covers/release-group/' || lower(trim(ae.release_group_mbid)) || '?size=250' \
+             WHEN w.local_album_id IS NOT NULL OR trim(ae.release_group_mbid) != '' \
+               THEN '/api/v3/covers/album/' || a.id || '?size=250' || COALESCE('&v=' || w.version, '') \
              ELSE NULL \
            END AS cover_url, \
            CASE \
@@ -199,11 +192,12 @@ droppedneedle_kernel::sql! {
     /// The playlists the caller may read.
     pub(super) LIST_READABLE = PLAYLIST_COLUMNS + PLAYLIST_FROM + " WHERE " + READABLE + BY_NAME;
     /// The first `?2` entry covers of each playlist the caller may read.
-    pub(super) LIST_COVERS = "SELECT r.playlist_id, r.cover_url FROM (SELECT t.playlist_id, \
-         t.cover_url, ROW_NUMBER() OVER (PARTITION BY t.playlist_id ORDER BY t.position) AS rank \
-         FROM catalog_playlist_tracks t \
-         WHERE t.playlist_id IN (SELECT p.id FROM catalog_playlists p WHERE " + READABLE + ") \
-         AND t.cover_url IS NOT NULL AND t.cover_url != '') r \
+    pub(super) LIST_COVERS = "SELECT r.playlist_id, r.cover_url FROM (SELECT c.playlist_id, \
+         c.cover_url, ROW_NUMBER() OVER (PARTITION BY c.playlist_id ORDER BY c.position) AS rank \
+         FROM (SELECT t.playlist_id, t.position, " + (library_entry_cover!("t"))
+        + " AS cover_url FROM catalog_playlist_tracks t \
+         WHERE t.playlist_id IN (SELECT p.id FROM catalog_playlists p WHERE " + READABLE + ")) c \
+         WHERE c.cover_url IS NOT NULL) r \
          WHERE r.rank <= ?2 ORDER BY r.playlist_id, r.rank";
     /// One playlist `?2` the caller may read.
     pub(super) GET_READABLE = PLAYLIST_COLUMNS + PLAYLIST_FROM
@@ -218,9 +212,9 @@ droppedneedle_kernel::sql! {
     pub(super) READABLE_EDITOR = "SELECT " + EDITABLE + " FROM catalog_playlists p \
          WHERE p.id = ?2 AND " + READABLE;
     /// The first `?2` entry covers of one playlist `?1`.
-    pub(super) PLAYLIST_COVERS = "SELECT cover_url FROM catalog_playlist_tracks \
-         WHERE playlist_id = ?1 AND cover_url IS NOT NULL AND cover_url != '' \
-         ORDER BY position LIMIT ?2";
+    pub(super) PLAYLIST_COVERS = "SELECT c.cover_url FROM (SELECT t.position, "
+        + (library_entry_cover!("t")) + " AS cover_url FROM catalog_playlist_tracks t \
+         WHERE t.playlist_id = ?1) c WHERE c.cover_url IS NOT NULL ORDER BY c.position LIMIT ?2";
     /// The entries of playlist `?2`, which the caller may read.
     pub(super) TRACKS_READABLE = TRACK_COLUMNS
         + " WHERE playlist_id = (SELECT p.id FROM catalog_playlists p WHERE p.id = ?2 AND "
