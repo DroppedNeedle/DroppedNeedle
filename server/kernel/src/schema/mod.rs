@@ -103,6 +103,7 @@ pub static MIGRATIONS: &[Migration<'static>] = &[
     migration!(215, "0215_media_jams.sql"),
     migration!(217, "0217_media_jam_guest_songs.sql"),
     migration!(218, "0218_compat_guest_links.sql"),
+    migration!(219, "0219_media_jam_members_control.sql"),
 ];
 
 /// The stamp of a database made by the migration chain the baseline

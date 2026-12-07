@@ -12831,6 +12831,88 @@
         ]
       }
     },
+    "/api/v3/jams/{jam_id}/control": {
+      "post": {
+        "tags": [
+          "jams"
+        ],
+        "summary": "Ask the device playing the Jam to skip or seek (the host, or members\nwhile they control the Jam). The host's devices hear `jam_control`.",
+        "operationId": "control_jam",
+        "parameters": [
+          {
+            "name": "jam_id",
+            "in": "path",
+            "description": "The Jam",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ControlJam"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Asked"
+          },
+          "400": {
+            "description": "A seek with no place",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Members don't control this Jam",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such Jam has you in it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/jams/{jam_id}/end": {
       "post": {
         "tags": [
@@ -13553,7 +13635,7 @@
         "tags": [
           "jams"
         ],
-        "summary": "Rename the Jam and set whether songs wait for your OK (host).",
+        "summary": "Rename the Jam, set whether songs wait for your OK and whether members\nskip and move songs (host).",
         "operationId": "jam_settings",
         "parameters": [
           {
@@ -13879,7 +13961,7 @@
         "tags": [
           "jams"
         ],
-        "summary": "Move a song (host).",
+        "summary": "Move a song (the host, or members while they control the Jam).",
         "operationId": "move_song",
         "parameters": [
           {
@@ -13944,7 +14026,7 @@
             }
           },
           "403": {
-            "description": "Only the host moves songs",
+            "description": "Only the host moves songs while members don't control the Jam",
             "content": {
               "application/json": {
                 "schema": {
@@ -54123,6 +54205,27 @@
           }
         }
       },
+      "ControlJam": {
+        "type": "object",
+        "description": "What to ask the device playing a Jam.",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/JamAction",
+            "description": "Skip to the next or previous song, or seek."
+          },
+          "position_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Where to go, for a seek, in milliseconds."
+          }
+        }
+      },
       "ControlRequest": {
         "type": "string",
         "description": "A control the running worker has not acted on yet.",
@@ -63243,6 +63346,15 @@
           }
         }
       },
+      "JamAction": {
+        "type": "string",
+        "description": "What a Jam's member asks the host's device to do.",
+        "enum": [
+          "next",
+          "previous",
+          "seek"
+        ]
+      },
       "JamApproval": {
         "type": "string",
         "description": "Whether members' songs wait for the host's OK.",
@@ -63286,6 +63398,32 @@
             "type": "integer",
             "format": "int64",
             "description": "Milliseconds since the epoch, by the server's clock."
+          }
+        }
+      },
+      "JamControl": {
+        "type": "object",
+        "description": "`jam_control`: a member of the host's Jam asks the device playing it to\nskip or seek, while the host lets members do so. Never replayed: a\ndevice acts on it as it comes, and a skip heard again later would\nskip twice.",
+        "required": [
+          "jam_id",
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/JamAction",
+            "description": "What to do."
+          },
+          "jam_id": {
+            "type": "string",
+            "description": "The Jam."
+          },
+          "position_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Where to go, for a seek, in milliseconds."
           }
         }
       },
@@ -63437,12 +63575,17 @@
         "description": "The host's settings.",
         "required": [
           "name",
-          "approval"
+          "approval",
+          "members_control"
         ],
         "properties": {
           "approval": {
             "$ref": "#/components/schemas/JamApproval",
             "description": "Whether members' songs wait for the host's OK."
+          },
+          "members_control": {
+            "type": "boolean",
+            "description": "Whether members may skip songs and move them, as the host does."
           },
           "name": {
             "type": "string",
@@ -63600,6 +63743,7 @@
           "host",
           "you_host",
           "approval",
+          "members_control",
           "revision",
           "created_at",
           "changed_at",
@@ -63635,6 +63779,10 @@
               "$ref": "#/components/schemas/JamMember"
             },
             "description": "Everyone else in it, and the people invited."
+          },
+          "members_control": {
+            "type": "boolean",
+            "description": "Whether members may skip songs and move them, as the host does."
           },
           "name": {
             "type": "string",
@@ -87786,6 +87934,26 @@
                 "type": "string",
                 "enum": [
                   "jam_timeline"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "To one user: a member asks the device playing their Jam to skip or\nseek.",
+            "required": [
+              "data",
+              "event"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/JamControl",
+                "description": "To one user: a member asks the device playing their Jam to skip or\nseek."
+              },
+              "event": {
+                "type": "string",
+                "enum": [
+                  "jam_control"
                 ]
               }
             }

@@ -25,6 +25,7 @@ export type JamView = components['schemas']['JamView'];
 export type JamSong = components['schemas']['JamSong'];
 export type MyJams = components['schemas']['MyJams'];
 export type JamTimeline = components['schemas']['JamTimeline'];
+export type JamControl = components['schemas']['JamControl'];
 
 /** This device listens along to the Jam of this id, kept for the browser. */
 const LISTEN_KEY = 'dn:jam-listen';
@@ -119,6 +120,7 @@ function createJamSession() {
 	let view = $state<JamView | null>(null);
 	let timeline = $state<JamTimeline | null>(null);
 	let listening = $state(false);
+	let control = $state<JamControl | null>(null);
 	let offsetMs = 0;
 
 	return {
@@ -135,6 +137,17 @@ function createJamSession() {
 		/** A member's device: the host's device plays the Jam and says what plays. */
 		get remote() {
 			return view !== null && !view.you_host;
+		},
+		/** A member whom the host lets skip and move songs. */
+		get steers() {
+			return view !== null && !view.you_host && view.members_control;
+		},
+		/** The last skip or seek a member asked of the host's device. */
+		get control() {
+			return control;
+		},
+		applyControl(next: JamControl) {
+			if (view?.id === next.jam_id && view.you_host) control = next;
 		},
 		/** Where the Jam's song is, as the host's device last said. */
 		get timeline() {
@@ -279,6 +292,23 @@ export const jamQueueCalls = {
 			() => api.v3.POST(v3('/api/v3/jams/{jam_id}/clear', { path: { jam_id } })),
 			'Could not clear the Jam'
 		);
+	},
+
+	/** Asks the host's device to skip or seek, as a member the host lets. */
+	async control(action: JamControl['action'], positionMs?: number): Promise<void> {
+		const jam_id = jamId();
+		if (!jam_id) return;
+		try {
+			await api.v3.POST(v3('/api/v3/jams/{jam_id}/control', { path: { jam_id } }), {
+				action,
+				position_ms: positionMs ?? null
+			});
+		} catch (error) {
+			toastStore.notify(
+				error instanceof ApiError && error.message ? error.message : 'Could not reach the host',
+				'error'
+			);
+		}
 	},
 
 	/** Tells the Jam which song the host's device plays. */

@@ -87,10 +87,16 @@ export const createRemoveJamMemberMutation = () =>
 
 export const createJamSettingsMutation = () =>
 	createAppMutation(() => ({
-		mutationFn: (vars: { jamId: string; name: string; approval: JamApproval }) =>
+		mutationFn: (vars: {
+			jamId: string;
+			name: string;
+			approval: JamApproval;
+			membersControl: boolean;
+		}) =>
 			api.v3.PUT(v3('/api/v3/jams/{jam_id}/settings', { path: { jam_id: vars.jamId } }), {
 				name: vars.name,
-				approval: vars.approval
+				approval: vars.approval,
+				members_control: vars.membersControl
 			}),
 		onSuccess: (jam) => keepJam(jam),
 		effects: changed

@@ -1723,7 +1723,7 @@ async fn a_jam_host_plays_the_jam_from_a_subsonic_app() {
         &host,
         "PUT",
         at("/settings"),
-        Some(json!({"name": "Ours", "approval": "direct"})),
+        Some(json!({"name": "Ours", "approval": "direct", "members_control": false})),
     )
     .await;
     call(

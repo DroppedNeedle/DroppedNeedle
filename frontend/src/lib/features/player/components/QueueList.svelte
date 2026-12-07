@@ -69,6 +69,7 @@
 	const upcomingCount = $derived(playerStore.upcomingQueueLength);
 	const floor = $derived(skipByRating.floor);
 	const remote = $derived(jamSession.remote);
+	const steers = $derived(jamSession.steers);
 	const displayOrder = $derived(
 		playerStore.shuffleEnabled ? playerStore.shuffleOrder : queue.map((_, i) => i)
 	);
@@ -331,7 +332,7 @@
 				{@const item = queue[queueIndex]}
 				{@const isCurrent = queueIndex === currentIndex}
 				{@const isPlayed = displayPosition < currentDisplayPosition}
-				{@const isReorderable = displayPosition > currentDisplayPosition && !remote}
+				{@const isReorderable = displayPosition > currentDisplayPosition && (!remote || steers)}
 				{@const addedBy = jamSession.addedBy(jamItemId(item))}
 				{@const unplayable = playerStore.unplayableReasonFor(item)}
 				{@const skipsAt = isReorderable

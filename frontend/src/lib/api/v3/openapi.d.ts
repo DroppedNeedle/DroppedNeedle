@@ -3901,6 +3901,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/jams/{jam_id}/control": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask the device playing the Jam to skip or seek (the host, or members
+         *     while they control the Jam). The host's devices hear `jam_control`.
+         */
+        post: operations["control_jam"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/jams/{jam_id}/end": {
         parameters: {
             query?: never;
@@ -4058,7 +4078,10 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Rename the Jam and set whether songs wait for your OK (host). */
+        /**
+         * Rename the Jam, set whether songs wait for your OK and whether members
+         *     skip and move songs (host).
+         */
         put: operations["jam_settings"];
         post?: never;
         delete?: never;
@@ -4127,7 +4150,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Move a song (host). */
+        /** Move a song (the host, or members while they control the Jam). */
         post: operations["move_song"];
         delete?: never;
         options?: never;
@@ -15907,6 +15930,16 @@ export interface components {
             field: string;
             message: string;
         };
+        /** @description What to ask the device playing a Jam. */
+        ControlJam: {
+            /** @description Skip to the next or previous song, or seek. */
+            action: components["schemas"]["JamAction"];
+            /**
+             * Format: int64
+             * @description Where to go, for a seek, in milliseconds.
+             */
+            position_ms?: number | null;
+        };
         /**
          * @description A control the running worker has not acted on yet.
          * @enum {string}
@@ -19977,6 +20010,11 @@ export interface components {
             user_ids: string[];
         };
         /**
+         * @description What a Jam's member asks the host's device to do.
+         * @enum {string}
+         */
+        JamAction: "next" | "previous" | "seek";
+        /**
          * @description Whether members' songs wait for the host's OK.
          * @enum {string}
          */
@@ -20004,6 +20042,23 @@ export interface components {
              * @description Milliseconds since the epoch, by the server's clock.
              */
             now_ms: number;
+        };
+        /**
+         * @description `jam_control`: a member of the host's Jam asks the device playing it to
+         *     skip or seek, while the host lets members do so. Never replayed: a
+         *     device acts on it as it comes, and a skip heard again later would
+         *     skip twice.
+         */
+        JamControl: {
+            /** @description What to do. */
+            action: components["schemas"]["JamAction"];
+            /** @description The Jam. */
+            jam_id: string;
+            /**
+             * Format: int64
+             * @description Where to go, for a seek, in milliseconds.
+             */
+            position_ms?: number | null;
         };
         /** @description Someone who joined a Jam through its guest link. */
         JamGuest: {
@@ -20070,6 +20125,8 @@ export interface components {
         JamSettings: {
             /** @description Whether members' songs wait for the host's OK. */
             approval: components["schemas"]["JamApproval"];
+            /** @description Whether members may skip songs and move them, as the host does. */
+            members_control: boolean;
             /** @description Its name, 1 to 80 characters. */
             name: string;
         };
@@ -20169,6 +20226,8 @@ export interface components {
             id: string;
             /** @description Everyone else in it, and the people invited. */
             members: components["schemas"]["JamMember"][];
+            /** @description Whether members may skip songs and move them, as the host does. */
+            members_control: boolean;
             /** @description Its name. */
             name: string;
             /**
@@ -30919,6 +30978,14 @@ export interface components {
             data: components["schemas"]["JamTimeline"];
             /** @enum {string} */
             event: "jam_timeline";
+        } | {
+            /**
+             * @description To one user: a member asks the device playing their Jam to skip or
+             *     seek.
+             */
+            data: components["schemas"]["JamControl"];
+            /** @enum {string} */
+            event: "jam_control";
         };
         /**
          * @description `stream.hello`: sent once immediately when an SSE stream opens so a
@@ -42602,6 +42669,67 @@ export interface operations {
             };
         };
     };
+    control_jam: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Jam */
+                jam_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ControlJam"];
+            };
+        };
+        responses: {
+            /** @description Asked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A seek with no place */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Members don't control this Jam */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such Jam has you in it */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     end_jam: {
         parameters: {
             query?: never;
@@ -43390,7 +43518,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Only the host moves songs */
+            /** @description Only the host moves songs while members don't control the Jam */
             403: {
                 headers: {
                     [name: string]: unknown;

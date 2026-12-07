@@ -642,6 +642,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0218_compat_guest_links.sql",
         "831b94ecd407baca718072d728038ad003e9b7c5318b7ffb2882ff96213232c6",
     ),
+    (
+        "0219_media_jam_members_control.sql",
+        "18cfcaf1e95788ad68d8465757bf71288a9785b156b6ca0c062fc9215dd76862",
+    ),
 ];
 
 /// 0214 adds the kind of thing a share was made from: a share made before
@@ -11551,5 +11555,43 @@ fn compat_guest_links_upgrade_keeps_shares_and_follows_the_jam() {
     assert_eq!(
         scalar(&connection, "SELECT COUNT(*) FROM compat_share_guests"),
         0
+    );
+}
+
+/// 0219 adds the host's switch letting members skip and move songs: off
+/// for every Jam already going, and only on or off.
+#[test]
+fn media_jam_members_control_upgrade_starts_off() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 219)
+        .expect("migration 0219 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, created_at) VALUES ('host', 'Host', 1);
+             INSERT INTO media_jams (id, host_user_id, name, created_at, expires_at)
+             VALUES ('j', 'host', 'Road', 1, 2);",
+        )
+        .unwrap();
+
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 219);
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM media_jams WHERE members_control = 0"
+        ),
+        1
+    );
+    assert!(
+        connection
+            .execute("UPDATE media_jams SET members_control = 2", [])
+            .is_err(),
+        "on or off"
     );
 }

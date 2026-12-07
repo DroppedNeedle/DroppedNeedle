@@ -13,6 +13,7 @@ const JOIN = 'POST /api/v3/jams/{jam_id}/join';
 const SONGS = 'POST /api/v3/jams/{jam_id}/songs';
 const APPROVE = 'POST /api/v3/jams/{jam_id}/songs/{item_id}/approve';
 const CLOCK = 'GET /api/v3/jams/clock';
+const CONTROL = 'POST /api/v3/jams/{jam_id}/control';
 
 type Jam = RouteData<typeof JOIN>;
 
@@ -48,6 +49,7 @@ function jam(me: 'u-ada' | 'u-bob', songs: JamSong[]): Jam {
 		revision: 2,
 		created_at: 0,
 		changed_at: 0,
+		members_control: false,
 		members: [{ user_id: 'u-bob', display_name: 'Bob', state: 'joined' }],
 		songs: [song(1, 'First', 'u-ada', 'queued'), ...songs],
 		timeline: null
@@ -147,6 +149,29 @@ describe('JamBand.svelte', () => {
 
 		await expect.element(page.getByText('Waiting for your OK')).not.toBeInTheDocument();
 		expect(api.calls(APPROVE).map((call) => call.params.item_id)).toEqual(['2']);
+	});
+
+	it("sends a member's skip to the host's device only while the host lets members steer", async () => {
+		signIn('u-bob');
+		const api = serve({ [CONTROL]: () => undefined });
+		const held = jam('u-bob', []);
+		jamSession.apply(held);
+		playerStore.mirrorJam(held);
+		await renderWithQuery(JamBand, {});
+
+		playerStore.nextTrack();
+		expect(api.calls(CONTROL)).toHaveLength(0);
+
+		jamSession.apply({ ...held, members_control: true });
+		playerStore.nextTrack();
+		playerStore.seekTo(42);
+
+		await expect
+			.poll(() => api.calls(CONTROL).map((call) => call.body))
+			.toEqual([
+				{ action: 'next', position_ms: null },
+				{ action: 'seek', position_ms: 42_000 }
+			]);
 	});
 
 	it("listens along when a member presses play, after lining up with the server's clock", async () => {

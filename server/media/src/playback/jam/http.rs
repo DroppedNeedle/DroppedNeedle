@@ -12,6 +12,7 @@ use super::{JamApproval, JamView, MyJams};
 use droppedneedle_auth::User;
 use droppedneedle_kernel::db::DbError;
 use droppedneedle_kernel::error::{ApiError, Unavailable};
+use droppedneedle_kernel::events::JamAction;
 use droppedneedle_kernel::extract::ValidJson;
 use droppedneedle_kernel::mount::{Routes, routes};
 
@@ -37,6 +38,7 @@ where
         .user(routes!(approve_song))
         .user(routes!(set_playing))
         .user(routes!(jam_settings))
+        .user(routes!(control_jam))
         .user(routes!(clear_jam))
 }
 
@@ -89,6 +91,17 @@ pub struct JamSettings {
     pub name: String,
     /// Whether members' songs wait for the host's OK.
     pub approval: JamApproval,
+    /// Whether members may skip songs and move them, as the host does.
+    pub members_control: bool,
+}
+
+/// What to ask the device playing a Jam.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct ControlJam {
+    /// Skip to the next or previous song, or seek.
+    pub action: JamAction,
+    /// Where to go, for a seek, in milliseconds.
+    pub position_ms: Option<i64>,
 }
 
 /// Start a Jam from your queue.
@@ -315,7 +328,7 @@ pub async fn remove_song(
         .map_err(map)
 }
 
-/// Move a song (host).
+/// Move a song (the host, or members while they control the Jam).
 #[utoipa::path(post, tag = "jams", path = "/api/v3/jams/{jam_id}/songs/{item_id}/move",
     params(("jam_id" = String, Path, description = "The Jam"),
         ("item_id" = i64, Path, description = "The song's place in the Jam")),
@@ -324,7 +337,7 @@ pub async fn remove_song(
         (status = 200, description = "The Jam", body = JamView),
         (status = 400, description = "A song can't follow itself"),
         (status = 401, description = "Not authenticated"),
-        (status = 403, description = "Only the host moves songs"),
+        (status = 403, description = "Only the host moves songs while members don't control the Jam"),
         (status = 404, description = "No such Jam has you in it, or no such song"),
     ))]
 pub async fn move_song(
@@ -383,7 +396,32 @@ pub async fn set_playing(
         .map_err(map)
 }
 
-/// Rename the Jam and set whether songs wait for your OK (host).
+/// Ask the device playing the Jam to skip or seek (the host, or members
+/// while they control the Jam). The host's devices hear `jam_control`.
+#[utoipa::path(post, tag = "jams", path = "/api/v3/jams/{jam_id}/control",
+    params(("jam_id" = String, Path, description = "The Jam")),
+    request_body = ControlJam,
+    responses(
+        (status = 204, description = "Asked"),
+        (status = 400, description = "A seek with no place"),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Members don't control this Jam"),
+        (status = 404, description = "No such Jam has you in it"),
+    ))]
+pub async fn control_jam(
+    State(jams): State<JamService>,
+    User(user): User,
+    Path(jam_id): Path<String>,
+    ValidJson(body): ValidJson<ControlJam>,
+) -> Result<StatusCode, ApiError> {
+    jams.control(user.user_id(), &jam_id, body.action, body.position_ms)
+        .await
+        .map(|()| StatusCode::NO_CONTENT)
+        .map_err(map)
+}
+
+/// Rename the Jam, set whether songs wait for your OK and whether members
+/// skip and move songs (host).
 #[utoipa::path(put, tag = "jams", path = "/api/v3/jams/{jam_id}/settings",
     params(("jam_id" = String, Path, description = "The Jam")),
     request_body = JamSettings,
@@ -400,10 +438,16 @@ pub async fn jam_settings(
     Path(jam_id): Path<String>,
     ValidJson(body): ValidJson<JamSettings>,
 ) -> Result<Json<JamView>, ApiError> {
-    jams.settings(user.user_id(), &jam_id, &body.name, body.approval)
-        .await
-        .map(Json)
-        .map_err(map)
+    jams.settings(
+        user.user_id(),
+        &jam_id,
+        &body.name,
+        body.approval,
+        body.members_control,
+    )
+    .await
+    .map(Json)
+    .map_err(map)
 }
 
 /// Empty what is next: every song after the one playing (host).

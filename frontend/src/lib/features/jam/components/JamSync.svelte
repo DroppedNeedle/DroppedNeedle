@@ -1,7 +1,8 @@
 <!--
 	Keeps the Jam this person is in, from the server's last answer: shows it
 	as the player's queue. The host's device tells the Jam which of its songs
-	plays, and reports at once when it plays or pauses; a member's device
+	plays, reports at once when it plays or pauses, and skips or seeks when a
+	member the host lets asks it to while it plays; a member's device
 	listening along plays where the host's does, and checks every few seconds
 	that it still does. Mounted once, by the shell.
 -->
@@ -43,6 +44,17 @@
 		untrack(() => {
 			void playing;
 			nowPlayingReporter.reportNow();
+		});
+	});
+
+	$effect(() => {
+		const control = jamSession.control;
+		// Only the device playing acts on it, so an idle tab never starts.
+		if (!control || !jamSession.hosting || !untrack(() => playerStore.isPlaying)) return;
+		untrack(() => {
+			if (control.action === 'next') playerStore.nextTrack();
+			else if (control.action === 'previous') playerStore.previousTrack();
+			else if (control.position_ms != null) playerStore.seekTo(control.position_ms / 1000);
 		});
 	});
 

@@ -796,6 +796,13 @@ const PATH_ID_ROWS: &[(Owned, &str, &str, u16, u16)] = &[
         404,
         404,
     ),
+    (
+        Owned::Jam,
+        "POST",
+        "/api/v3/jams/{jam_id}/control",
+        404,
+        404,
+    ),
     (Owned::Jam, "POST", "/api/v3/jams/{jam_id}/leave", 404, 404),
     (
         Owned::Jam,
@@ -1288,8 +1295,9 @@ fn body(method: &str, template: &str, ids: &Ids) -> Option<Value> {
             Some(json!({"after_item_id": null}))
         }
         ("PUT", "/api/v3/jams/{jam_id}/playing") => Some(json!({"item_id": null})),
+        ("POST", "/api/v3/jams/{jam_id}/control") => Some(json!({"action": "next"})),
         ("PUT", "/api/v3/jams/{jam_id}/settings") => {
-            Some(json!({"name": "Renamed", "approval": "direct"}))
+            Some(json!({"name": "Renamed", "approval": "direct", "members_control": false}))
         }
         ("PUT", "/api/v3/playlists/{playlist_id}/rotation") => Some(json!({"pinned": true})),
         ("PATCH", "/api/v3/playlists/{playlist_id}/visibility") => {

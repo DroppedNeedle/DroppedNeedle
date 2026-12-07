@@ -6,10 +6,10 @@ use super::{JamApproval, JamMemberState, JamSongState};
 droppedneedle_kernel::sql! {
     /// The live Jam `?1` (not past its expiry `?2`).
     pub(super) JAM = "SELECT id, host_user_id, name, approval, playing_item_id, revision, \
-         created_at, expires_at FROM media_jams WHERE id = ?1 AND expires_at >= ?2";
+         created_at, expires_at, members_control FROM media_jams WHERE id = ?1 AND expires_at >= ?2";
     /// The live Jam person `?1` hosts or has joined, at `?2`.
     pub(super) JAM_OF = "SELECT j.id, j.host_user_id, j.name, j.approval, j.playing_item_id, \
-         j.revision, j.created_at, j.expires_at FROM media_jams j \
+         j.revision, j.created_at, j.expires_at, j.members_control FROM media_jams j \
          WHERE j.expires_at >= ?2 AND (j.host_user_id = ?1 OR EXISTS ( \
              SELECT 1 FROM media_jam_members m \
              WHERE m.jam_id = j.id AND m.user_id = ?1 AND m.state = 'joined'))";
@@ -22,6 +22,7 @@ droppedneedle_kernel::sql! {
         revision: i64,
         created_at: i64,
         expires_at: i64,
+        members_control: bool,
     }
     /// Person `?1`'s role in live Jam `?2` at `?3`: `host`, `joined` or
     /// `invited`; no row when they are not in it.
@@ -173,8 +174,9 @@ droppedneedle_kernel::sql! {
     pub(super) LEAVE = "DELETE FROM media_jam_members WHERE jam_id = ?1 AND user_id = ?2";
     /// The song now playing in Jam `?1` is `?2` (or none).
     pub(super) SET_PLAYING = "UPDATE media_jams SET playing_item_id = ?2 WHERE id = ?1";
-    /// Jam `?1`'s name and approval.
-    pub(super) SET_SETTINGS = "UPDATE media_jams SET name = ?2, approval = ?3 WHERE id = ?1";
+    /// Jam `?1`'s name, approval, and whether members skip and move songs.
+    pub(super) SET_SETTINGS = "UPDATE media_jams SET name = ?2, approval = ?3, \
+         members_control = ?4 WHERE id = ?1";
     /// Bump Jam `?1`'s revision and push its expiry to `?2`; answers the
     /// new revision.
     pub(super) TOUCH = "UPDATE media_jams SET revision = revision + 1, expires_at = ?2 \

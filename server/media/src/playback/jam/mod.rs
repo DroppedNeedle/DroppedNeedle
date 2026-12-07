@@ -96,6 +96,8 @@ pub struct JamView {
     pub you_host: bool,
     /// Whether members' songs wait for the host's OK.
     pub approval: JamApproval,
+    /// Whether members may skip songs and move them, as the host does.
+    pub members_control: bool,
     /// The song playing now, when the host's device has said.
     pub playing_item_id: Option<i64>,
     /// Bumped by every change.

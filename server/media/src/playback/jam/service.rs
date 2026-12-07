@@ -17,7 +17,7 @@ use super::{
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::{Db, DbError, Lane};
 use droppedneedle_kernel::events::{
-    EventHub, JamChanged, JamInvited, JamTimeline, UserNotice, new_event_id,
+    EventHub, JamAction, JamChanged, JamControl, JamInvited, JamTimeline, UserNotice, new_event_id,
 };
 use droppedneedle_kernel::ids::IdGenerator;
 
@@ -575,35 +575,46 @@ impl JamService {
         .await
     }
 
-    /// The host moves a song right after `after` (an item id), or to the
-    /// top of what is next when none.
+    /// The host, or a member while the host lets members control the Jam,
+    /// moves a song right after `after` (an item id), or to the top of what
+    /// is next when none.
     ///
     /// # Errors
     ///
-    /// `NotAllowed` for anyone but the host, `NotFound` for an unknown song.
+    /// `NotAllowed` for a member while members don't control the Jam,
+    /// `NotFound` for an unknown song.
     pub async fn move_song(
         &self,
-        host: &str,
+        user_id: &str,
         jam_id: &str,
         item_id: i64,
         after: Option<i64>,
     ) -> Result<JamView, JamError> {
-        self.change(host, jam_id, "jam.move_song", Need::Host, move |tx, ctx| {
-            song(tx, &ctx.jam.id, item_id)?;
-            if after == Some(item_id) {
-                return Err(JamError::Invalid("A song can't follow itself".to_owned()));
-            }
-            let anchor = match after {
-                Some(after) => song(tx, &ctx.jam.id, after)?.position,
-                None => playing_position(tx, &ctx.jam)?.unwrap_or(f64::MIN),
-            };
-            let position = between(tx, &ctx.jam.id, anchor)?;
-            tx.execute(
-                sql::MOVE_ITEM.text(),
-                params![ctx.jam.id, item_id, position],
-            )?;
-            Ok(Done::default())
-        })
+        self.change(
+            user_id,
+            jam_id,
+            "jam.move_song",
+            Need::Member,
+            move |tx, ctx| {
+                if !ctx.is_host && !ctx.jam.members_control {
+                    return Err(JamError::NotAllowed("Only the host moves songs"));
+                }
+                song(tx, &ctx.jam.id, item_id)?;
+                if after == Some(item_id) {
+                    return Err(JamError::Invalid("A song can't follow itself".to_owned()));
+                }
+                let anchor = match after {
+                    Some(after) => song(tx, &ctx.jam.id, after)?.position,
+                    None => playing_position(tx, &ctx.jam)?.unwrap_or(f64::MIN),
+                };
+                let position = between(tx, &ctx.jam.id, anchor)?;
+                tx.execute(
+                    sql::MOVE_ITEM.text(),
+                    params![ctx.jam.id, item_id, position],
+                )?;
+                Ok(Done::default())
+            },
+        )
         .await
     }
 
@@ -683,7 +694,8 @@ impl JamService {
         })
     }
 
-    /// The host renames the Jam and sets whether songs wait for their OK.
+    /// The host renames the Jam, sets whether songs wait for their OK and
+    /// whether members skip and move songs.
     ///
     /// # Errors
     ///
@@ -694,17 +706,66 @@ impl JamService {
         jam_id: &str,
         name: &str,
         approval: JamApproval,
+        members_control: bool,
     ) -> Result<JamView, JamError> {
         let name = name.to_owned();
         self.change(host, jam_id, "jam.settings", Need::Host, move |tx, ctx| {
             let name = valid_name(&name)?;
             tx.execute(
                 sql::SET_SETTINGS.text(),
-                params![ctx.jam.id, name, approval],
+                params![ctx.jam.id, name, approval, members_control],
             )?;
             Ok(Done::default())
         })
         .await
+    }
+
+    /// The host, or a member while the host lets members control the Jam,
+    /// asks the host's devices to skip or seek. Nothing is written: the
+    /// device playing the Jam acts on it and says what plays, as ever.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` unless the caller hosts or joined it, `NotAllowed` for a
+    /// member while members don't control it, `Invalid` for a seek with no
+    /// place.
+    pub async fn control(
+        &self,
+        user_id: &str,
+        jam_id: &str,
+        action: JamAction,
+        position_ms: Option<i64>,
+    ) -> Result<(), JamError> {
+        if action == JamAction::Seek && position_ms.is_none_or(|at| at < 0) {
+            return Err(JamError::Invalid("A seek needs a place".to_owned()));
+        }
+        let (user, jam) = (user_id.to_owned(), jam_id.to_owned());
+        let now = self.clock.now_ms();
+        // One snapshot: the role must agree with the switch it is held to.
+        let host = self
+            .db
+            .read("jam.control", move |conn| {
+                let is_host = match role(conn, &user, &jam, now)?.as_deref() {
+                    Some("host") => true,
+                    Some("joined") => false,
+                    _ => return Err(JamError::NotFound),
+                };
+                let row = jam_row(conn, &jam, now)?.ok_or(JamError::NotFound)?;
+                if !is_host && !row.members_control {
+                    return Err(JamError::NotAllowed("Only the host controls this Jam"));
+                }
+                Ok(row.host_user_id)
+            })
+            .await?;
+        self.events.notify(
+            &host,
+            UserNotice::JamControl(JamControl {
+                jam_id: jam_id.to_owned(),
+                action,
+                position_ms: position_ms.filter(|_| action == JamAction::Seek),
+            }),
+        );
+        Ok(())
     }
 
     /// The host empties what is next: every song after the one playing.
@@ -1053,6 +1114,7 @@ fn view(conn: &Connection, user_id: &str, jam_id: &str, now: i64) -> Result<JamV
         id: jam.id,
         name: jam.name,
         approval: jam.approval,
+        members_control: jam.members_control,
         playing_item_id: jam.playing_item_id,
         revision: jam.revision,
         created_at: jam.created_at,

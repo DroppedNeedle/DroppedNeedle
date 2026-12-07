@@ -183,6 +183,9 @@ export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
 	},
 	jam_timeline: {
 		handle: (data) => jamSession.applyTimeline(data)
+	},
+	jam_control: {
+		handle: (data) => jamSession.applyControl(data)
 	}
 };
 

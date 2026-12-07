@@ -606,10 +606,14 @@ function createPlayerStore() {
 		});
 	}
 
-	/** A member's player plays nothing while the host's device plays the Jam. */
-	function hostPlays(): boolean {
+	/**
+	 * A member's player plays nothing while the host's device plays the Jam.
+	 * A member the host lets steer sends `action` to the host's device.
+	 */
+	function hostPlays(action?: Parameters<typeof jamQueueCalls.control>): boolean {
 		if (!jamSession.remote) return false;
-		toastStore.notify("The host's device plays this Jam", 'info');
+		if (action && jamSession.steers) void jamQueueCalls.control(...action);
+		else toastStore.notify("The host's device plays this Jam", 'info');
 		return true;
 	}
 
@@ -1291,14 +1295,14 @@ function createPlayerStore() {
 		},
 
 		nextTrack(): void {
-			if (hostPlays()) return;
+			if (hostPlays(['next'])) return;
 			pick('next', ({ step }) => {
 				if (step !== null) advance(step);
 			});
 		},
 
 		previousTrack(): void {
-			if (hostPlays()) return;
+			if (hostPlays(['previous'])) return;
 			pick('previous', ({ step }) => {
 				if (step !== null) void loadQueueItem(step.index);
 			});
@@ -1592,7 +1596,7 @@ function createPlayerStore() {
 			}
 		},
 		seekTo(seconds: number): void {
-			if (!isSeekable || hostPlays()) return;
+			if (!isSeekable || hostPlays(['seek', Math.round(seconds * 1000)])) return;
 			transition.interrupt();
 			currentSource?.seekTo(seconds);
 			progress = seconds;

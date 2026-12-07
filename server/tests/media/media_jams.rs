@@ -205,7 +205,7 @@ async fn a_jam_is_shared_with_the_people_invited_and_cut_off_when_they_go() {
         (
             "PUT",
             "/settings".to_owned(),
-            Some(json!({"name": "Mine now", "approval": "direct"})),
+            Some(json!({"name": "Mine now", "approval": "direct", "members_control": false})),
         ),
         ("DELETE", format!("/songs/{host_song}"), None),
         ("POST", "/clear".to_owned(), None),
@@ -224,7 +224,7 @@ async fn a_jam_is_shared_with_the_people_invited_and_cut_off_when_they_go() {
         h,
         "PUT",
         &at("/settings"),
-        Some(json!({"name": "Road Trip", "approval": "direct"})),
+        Some(json!({"name": "Road Trip", "approval": "direct", "members_control": false})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -414,4 +414,112 @@ async fn a_member_hears_where_the_host_device_plays_the_jam() {
         jam["timeline"], paused,
         "a member who opens the Jam finds it too"
     );
+}
+
+#[tokio::test]
+async fn members_skip_and_move_songs_only_while_the_host_lets_them() {
+    let app = TestApp::start("media-jam-control").await;
+    app.seed(SONGS).await;
+    let host = app.login_user("host").await;
+    let guest = app.login_user("guest").await;
+    let (h, g) = (host.authorization.as_str(), guest.authorization.as_str());
+    let (status, jam) = call(
+        &app,
+        h,
+        "POST",
+        "/api/v3/jams",
+        Some(json!({"track_ids": ["song-1", "song-2", "song-3"], "playing_index": 0})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{jam}");
+    assert_eq!(jam["members_control"], false, "off to start with");
+    let id = jam["id"].as_str().expect("id").to_owned();
+    let at = |rest: &str| format!("/api/v3/jams/{id}{rest}");
+    let last = jam["songs"][2]["item_id"].clone();
+    for (who, rest, body) in [
+        (h, "/invites", Some(json!({"user_ids": [guest.user_id]}))),
+        (g, "/join", None),
+    ] {
+        let (status, answer) = call(&app, who, "POST", &at(rest), body).await;
+        assert_eq!(status, StatusCode::OK, "{rest}: {answer}");
+    }
+    let mut host_stream = app.state().events.subscribe(&host.user_id);
+    let skip = json!({"action": "next"});
+    let move_up = json!({"after_item_id": null});
+
+    // While the switch is off, a member neither skips nor moves.
+    let (status, _) = call(&app, g, "POST", &at("/control"), Some(skip.clone())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call(
+        &app,
+        g,
+        "POST",
+        &at(&format!("/songs/{last}/move")),
+        Some(move_up.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // With it on, a member's skip reaches the host's device, and they move songs.
+    let (status, jam) = call(
+        &app,
+        h,
+        "PUT",
+        &at("/settings"),
+        Some(json!({"name": "Ours", "approval": "direct", "members_control": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{jam}");
+    assert_eq!(jam["members_control"], true);
+    let (status, body) = call(&app, g, "POST", &at("/control"), Some(skip)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let control = heard(&mut host_stream, "jam_control").await;
+    assert_eq!(
+        control,
+        json!({"jam_id": id, "action": "next", "position_ms": null})
+    );
+    let (status, body) = call(
+        &app,
+        g,
+        "POST",
+        &at("/control"),
+        Some(json!({"action": "seek"})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a seek needs a place: {body}"
+    );
+    let (status, jam) = call(
+        &app,
+        g,
+        "POST",
+        &at(&format!("/songs/{last}/move")),
+        Some(move_up),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{jam}");
+    assert_eq!(
+        order(&jam)
+            .into_iter()
+            .map(|(track, _)| track)
+            .collect::<Vec<_>>(),
+        ["song-1", "song-3", "song-2"],
+        "moved up next"
+    );
+
+    // A skip is never replayed to a device that opens later.
+    let mut later = app.state().events.subscribe(&host.user_id);
+    let replayed = tokio::time::timeout(Duration::from_millis(300), async {
+        loop {
+            match later.next().await {
+                Some(frame) if frame.name() == "jam_control" => return true,
+                Some(_) => {}
+                None => return false,
+            }
+        }
+    })
+    .await;
+    assert!(!replayed.unwrap_or(false), "no skip replayed");
 }

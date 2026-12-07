@@ -41,6 +41,7 @@
 	let editing = $state(false);
 	let name = $state('');
 	let approves = $state(true);
+	let steer = $state(false);
 
 	const jam = $derived(jamSession.view);
 	const invites = $derived(jam ? [] : (mine.data?.invites ?? []));
@@ -50,6 +51,7 @@
 		if (!jam) return;
 		name = jam.name;
 		approves = jam.approval === 'host_approves';
+		steer = jam.members_control;
 		editing = !editing;
 	}
 
@@ -60,7 +62,12 @@
 	function save() {
 		if (!jam) return;
 		saveSettings.mutate(
-			{ jamId: jam.id, name: name.trim(), approval: approves ? 'host_approves' : 'direct' },
+			{
+				jamId: jam.id,
+				name: name.trim(),
+				approval: approves ? 'host_approves' : 'direct',
+				membersControl: steer
+			},
 			{ onSuccess: () => (editing = false), onError: failed('save the Jam') }
 		);
 	}
@@ -143,6 +150,11 @@
 					label="Host approves songs"
 					description="Members' songs wait for your OK before they join the queue."
 					bind:checked={approves}
+				/>
+				<ToggleRow
+					label="Members skip and move songs"
+					description="Members can skip, seek and reorder what your device plays."
+					bind:checked={steer}
 				/>
 				<div class="flex justify-end">
 					<Button

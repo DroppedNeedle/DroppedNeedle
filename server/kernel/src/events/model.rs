@@ -96,6 +96,8 @@ pub mod names {
     pub const JAM_CHANGED: &str = "jam_changed";
     /// Where a Jam's song is, as the device playing it last said.
     pub const JAM_TIMELINE: &str = "jam_timeline";
+    /// A member of a Jam asks the host's device to skip or seek.
+    pub const JAM_CONTROL: &str = "jam_control";
     /// The download queue changed (a task was added, moved status,
     /// switched source or was removed, or a held file came or went).
     pub const DOWNLOADS_CHANGED: &str = "downloads.changed";
@@ -107,7 +109,7 @@ pub mod names {
     pub const LAYOUT_SHARED_CHANGED: &str = "layout.shared_changed";
 
     /// Every event name the stream sends.
-    pub const ALL: [&str; 24] = [
+    pub const ALL: [&str; 25] = [
         STREAM_HELLO,
         ACTIVITY_CHANGED,
         NOW_PLAYING,
@@ -128,6 +130,7 @@ pub mod names {
         JAM_INVITED,
         JAM_CHANGED,
         JAM_TIMELINE,
+        JAM_CONTROL,
         DOWNLOADS_CHANGED,
         CACHE_SYNC,
         LAYOUT_POLICY_CHANGED,
@@ -224,6 +227,10 @@ pub enum StreamEvent {
     /// To one user: where the song of a Jam they are in is.
     #[serde(rename = "jam_timeline")]
     JamTimeline(JamTimeline),
+    /// To one user: a member asks the device playing their Jam to skip or
+    /// seek.
+    #[serde(rename = "jam_control")]
+    JamControl(JamControl),
 }
 
 /// A fresh id the web UI uses to drop an event it has already shown (a
@@ -353,6 +360,32 @@ pub struct JamTimeline {
     pub at_ms: i64,
     /// Whether it plays, or is paused.
     pub playing: bool,
+}
+
+/// What a Jam's member asks the host's device to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JamAction {
+    /// Play the next song.
+    Next,
+    /// Play the song before.
+    Previous,
+    /// Go to `position_ms` in the song playing.
+    Seek,
+}
+
+/// `jam_control`: a member of the host's Jam asks the device playing it to
+/// skip or seek, while the host lets members do so. Never replayed: a
+/// device acts on it as it comes, and a skip heard again later would
+/// skip twice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct JamControl {
+    /// The Jam.
+    pub jam_id: String,
+    /// What to do.
+    pub action: JamAction,
+    /// Where to go, for a seek, in milliseconds.
+    pub position_ms: Option<i64>,
 }
 
 /// `requests_decided`: an admin decided one of the user's approval cards,
@@ -598,6 +631,8 @@ pub enum UserNotice {
     JamChanged(JamChanged),
     /// `jam_timeline`.
     JamTimeline(JamTimeline),
+    /// `jam_control`.
+    JamControl(JamControl),
 }
 
 impl UserNotice {
@@ -621,6 +656,15 @@ impl UserNotice {
             Self::JamInvited(_) => names::JAM_INVITED,
             Self::JamChanged(_) => names::JAM_CHANGED,
             Self::JamTimeline(_) => names::JAM_TIMELINE,
+            Self::JamControl(_) => names::JAM_CONTROL,
+        }
+    }
+
+    /// How long it replays to new streams: a command, never.
+    fn replay(&self) -> Replay {
+        match self {
+            Self::JamControl(_) => Replay::Never,
+            _ => Replay::Notice,
         }
     }
 
@@ -643,6 +687,7 @@ impl UserNotice {
             Self::JamInvited(payload) => serde_json::to_string(payload),
             Self::JamChanged(payload) => serde_json::to_string(payload),
             Self::JamTimeline(payload) => serde_json::to_string(payload),
+            Self::JamControl(payload) => serde_json::to_string(payload),
         }
     }
 }
@@ -689,6 +734,8 @@ pub(super) enum Replay {
     /// A one-off notice: replays only for a short while, so a tab that
     /// was hidden when it happened still hears about it.
     Notice,
+    /// A command a device acts on as it comes: never replays.
+    Never,
 }
 
 /// One event, encoded once for every stream that receives it.
@@ -744,7 +791,7 @@ impl Frame {
             ),
             Event::User { user_id, notice } => (
                 Audience::User(user_id),
-                Replay::Notice,
+                notice.replay(),
                 notice.name(),
                 notice.to_json()?,
             ),
