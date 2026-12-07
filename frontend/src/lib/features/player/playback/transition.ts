@@ -411,5 +411,3 @@ export function createTransition(hooks: TransitionHooks) {
 		}
 	};
 }
-
-export type Transition = ReturnType<typeof createTransition>;

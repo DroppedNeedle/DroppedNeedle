@@ -13,9 +13,6 @@ type V3LowerMethod = 'get' | 'post' | 'put' | 'patch' | 'delete' | 'head';
 /** The generated contract as an openapi-fetch client shape (JSON only, like the spec). */
 type V3ClientShape = Client<paths, 'application/json'>;
 
-/** Every route that answers one method. */
-export type V3PathsWith<M extends V3LowerMethod> = ClientPathsWithMethod<V3ClientShape, M>;
-
 type V3SuccessCodes = 200 | 201 | 202 | 203 | 205 | 206 | 207 | 208 | 226;
 
 type V3HasSuccessBody<T extends V3Path, M extends V3LowerMethod> =

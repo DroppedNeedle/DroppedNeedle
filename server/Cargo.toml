@@ -180,6 +180,11 @@ tracing-subscriber.workspace = true
 url.workspace = true
 zip.workspace = true
 
+[package.metadata.cargo-machete]
+# Used by shared integration test helper `tests/common/sources.rs`, included via
+# `#[path = "../common/mod.rs"]` which cargo-machete does not walk.
+ignored = ["toml"]
+
 # The profile the shipped binaries are built with (the dev image and
 # releases): no symbols or debug info, and no cross-crate link-time
 # optimisation. Each crate is still fully optimised, without carrying

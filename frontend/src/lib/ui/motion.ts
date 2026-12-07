@@ -6,11 +6,9 @@ import { prefersReducedMotion } from 'svelte/motion';
 import {
 	fade as svelteFade,
 	fly as svelteFly,
-	scale as svelteScale,
 	slide as svelteSlide,
 	type FadeParams,
 	type FlyParams,
-	type ScaleParams,
 	type SlideParams,
 	type TransitionConfig
 } from 'svelte/transition';
@@ -29,10 +27,6 @@ export function fly(node: Element, params?: FlyParams): TransitionConfig {
 
 export function slide(node: Element, params?: SlideParams): TransitionConfig {
 	return svelteSlide(node, still(params));
-}
-
-export function scale(node: Element, params?: ScaleParams): TransitionConfig {
-	return svelteScale(node, still(params));
 }
 
 export function flip(
