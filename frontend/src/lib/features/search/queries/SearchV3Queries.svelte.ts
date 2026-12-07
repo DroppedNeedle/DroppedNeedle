@@ -13,6 +13,7 @@ import {
 	type SearchV3UserId
 } from './SearchQueryKeyFactory';
 import { PROVIDER } from '$lib/queries/persistedCache';
+import { STALE_SLOW } from '$lib/queries/staleTime';
 
 export type SearchResponseV3 = components['schemas']['SearchResponse'];
 export type SearchBucketResponseV3 = components['schemas']['SearchBucketResponse'];
@@ -39,6 +40,9 @@ export const getUnifiedSearchV3QueryOptions = (
 ) =>
 	queryOptions({
 		enabled: enabled(userId, query),
+		meta: PROVIDER,
+		staleTime: STALE_SLOW,
+		refetchOnWindowFocus: false,
 		queryKey: SearchQueryKeyFactory.v3.unified(userId, query, limits, buckets),
 		queryFn: ({ signal }) =>
 			api.v3.GET(
@@ -67,6 +71,9 @@ export const getSearchBucketV3QueryOptions = (
 ) =>
 	queryOptions({
 		enabled: enabled(userId, query),
+		meta: PROVIDER,
+		staleTime: STALE_SLOW,
+		refetchOnWindowFocus: false,
 		// The bucket status mirrors the v1 values, so the v1 helper reads it.
 		queryKey: SearchQueryKeyFactory.v3.bucket(userId, bucket, query, limit, offset),
 		queryFn: ({ signal }) =>
@@ -106,6 +113,9 @@ export const getSearchSuggestionsV3Query = (
 		const query = getQuery().trim();
 		return {
 			enabled: getEnabled() && enabled(authStore.user?.id, query),
+			meta: PROVIDER,
+			staleTime: STALE_SLOW,
+			refetchOnWindowFocus: false,
 			queryKey: SearchQueryKeyFactory.v3.suggest(authStore.user?.id, query, limit),
 			queryFn: ({ signal }: { signal?: AbortSignal }) =>
 				api.v3.GET(v3('/api/v3/search/suggest', { query: { q: query.trim(), limit } }), { signal })
@@ -124,6 +134,8 @@ const getSearchEnrichBatchV3QueryOptions = (
 	queryOptions({
 		enabled: Boolean(userId && (body.artists?.length || body.albums?.length)),
 		meta: PROVIDER,
+		staleTime: STALE_SLOW,
+		refetchOnWindowFocus: false,
 		queryKey: SearchQueryKeyFactory.v3.enrich(userId, enrichFingerprint(body)),
 		queryFn: ({ signal }) => api.v3.POST(v3('/api/v3/search/enrich/batch'), body, { signal })
 	});

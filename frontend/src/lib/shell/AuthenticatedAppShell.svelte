@@ -13,7 +13,16 @@
 	import { libraryStore } from '$lib/stores/library';
 	import { getIntegrationStatusQuery } from '$lib/features/home/queries/home.svelte';
 	import { provideAlbumCardAccess } from '$lib/features/album/queries/albumCardAccess.svelte';
-	import { loadAdvancedSettings } from '$lib/features/settings/queries/AdvancedSettingsReads.svelte';
+	import {
+		loadAdvancedSettings,
+		setDirectRemoteImagesEnabled
+	} from '$lib/features/settings/queries/AdvancedSettingsReads.svelte';
+	import { getDownloadActivitySummaryQuery } from '$lib/features/downloads/queries/DownloadQueries.svelte';
+	import {
+		createDownloadActivityObservation,
+		reconcileDownloadActivity,
+		refreshAfterDownloadActivity
+	} from '$lib/features/downloads/queries/downloadActivitySync';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import { scrobbleManager } from '$lib/features/player/state/scrobble.svelte';
@@ -104,7 +113,31 @@
 	// Session-wide reads: the sidebar, page gates, album cards and images use them.
 	getIntegrationStatusQuery();
 	provideAlbumCardAccess();
-	loadAdvancedSettings();
+	const advancedSettings = loadAdvancedSettings();
+	$effect(() => {
+		setDirectRemoteImagesEnabled(advancedSettings.data?.direct_remote_images_enabled ?? true);
+		return () => setDirectRemoteImagesEnabled(true);
+	});
+	// Kept in the shell so download landing reconciliation still runs on mobile when SidebarNav is unmounted.
+	const downloadActivityQuery = getDownloadActivitySummaryQuery();
+	const downloadActivityObserved = createDownloadActivityObservation();
+	let downloadActivityFromSse = false;
+	$effect(() => {
+		void downloadActivityQuery.dataUpdatedAt;
+		const userId = authStore.user?.id ?? null;
+		const actions = reconcileDownloadActivity(
+			downloadActivityObserved,
+			userId,
+			downloadActivityQuery.data
+		);
+		const fromSse = downloadActivityFromSse;
+		downloadActivityFromSse = false;
+		for (const mbid of actions.landedMbids) libraryStore.addMbid(mbid);
+
+		if (actions.refreshDetails && userId) {
+			void refreshAfterDownloadActivity(userId, actions, { fromSse });
+		}
+	});
 	const viewer = $derived({ isAdmin: authStore.isAdmin, isCurator: authStore.isTrusted });
 	// The account's theme, sidebar state, the site's CSS and the person's own, swapped when the account changes.
 	applyAppearance();
@@ -346,6 +379,11 @@
 		if (!sessionUserId) return;
 		// The lock screen's song or sample and its buttons, cleared at sign-out.
 		const stopMediaSession = untrack(() => startLockScreen(playerStore));
+		const unsubDownloadsChanged = untrack(() =>
+			serverEvents.on('downloads.changed', () => {
+				downloadActivityFromSse = true;
+			})
+		);
 		untrack(() => {
 			serverEvents.start({ userId: sessionUserId, isAdmin: authStore.isAdmin });
 			// presence is server-driven now (the backend polls upstream servers itself),
@@ -357,9 +395,11 @@
 			// once via the first open instead of doubling with a direct
 			// refresh. syncStatus connects deferred after this on purpose - its
 			// seed/generation guard covers either order.
-			muxEventStream.connect();
+			muxEventStream.connect(sessionUserId);
 		});
 		return () => {
+			unsubDownloadsChanged();
+			downloadActivityFromSse = false;
 			serverEvents.stop();
 			nowPlayingStore.stop();
 			nowPlayingReporter.stop();
@@ -424,15 +464,17 @@
 		</div>
 	</div>
 
-	<SidebarNav
-		{currentPath}
-		{viewer}
-		updateAvailable={versionUpdateAvailable}
-		onsearch={() => (searchOpen = true)}
-		ontoggle={() => {
-			if (isDesktopSidebar) saveSidebar(!sidebarStore.expanded);
-		}}
-	/>
+	{#if isDesktopSidebar}
+		<SidebarNav
+			{currentPath}
+			{viewer}
+			updateAvailable={versionUpdateAvailable}
+			onsearch={() => (searchOpen = true)}
+			ontoggle={() => {
+				if (isDesktopSidebar) saveSidebar(!sidebarStore.expanded);
+			}}
+		/>
+	{/if}
 </div>
 
 <BottomNav

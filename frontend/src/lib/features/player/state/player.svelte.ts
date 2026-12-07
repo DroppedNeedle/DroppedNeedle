@@ -216,10 +216,10 @@ function createPlayerStore() {
 	let progress = $state(0);
 	let duration = $state(0);
 	let isPlayerVisible = $state(false);
-	let queue = $state<QueueItem[]>([]);
+	let queue = $state.raw<QueueItem[]>([]);
 	let currentIndex = $state(0);
 	let shuffleEnabled = $state(false);
-	let shuffleOrder = $state<number[]>([]);
+	let shuffleOrder = $state.raw<number[]>([]);
 	// Whether the server converts, as last read; null until read, or when it could not be.
 	let conversion = $state<Conversion | null>(null);
 	// Queue items that failed to play here, by source and id, with why.

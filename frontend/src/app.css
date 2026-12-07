@@ -50,6 +50,15 @@
 	}
 }
 
+@keyframes crate-ring-drain {
+	from {
+		stroke-dashoffset: 0;
+	}
+	to {
+		stroke-dashoffset: var(--crate-ring-circumference);
+	}
+}
+
 @keyframes library-work-indeterminate {
 	from {
 		transform: translateX(-110%);

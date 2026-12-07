@@ -7,7 +7,8 @@ import type { QueueItem } from '$lib/features/player/playback/types';
 // Keep album covers on their initial source: these specs have no image server.
 vi.mock('$lib/media/lazyImage', () => ({
 	lazyImage: () => ({ destroy() {} }),
-	resetLazyImage: () => {}
+	resetLazyImage: () => {},
+	swapEagerImage: () => {}
 }));
 
 // The queue never loads audio here: a source that does nothing.

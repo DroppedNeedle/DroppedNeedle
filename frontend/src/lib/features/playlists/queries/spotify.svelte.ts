@@ -12,7 +12,8 @@ export const getSpotifyPlaylistsQuery = () =>
 		gcTime: 10 * 60_000,
 		refetchOnWindowFocus: false,
 		queryKey: SpotifyQueryKeyFactory.playlists(authStore.user?.id),
-		queryFn: () => api.v3.GET(v3('/api/v3/acquire/spotify/playlists')),
+		queryFn: ({ signal }: { signal: AbortSignal }) =>
+			api.v3.GET(v3('/api/v3/acquire/spotify/playlists'), { signal }),
 		retry: false
 	}));
 

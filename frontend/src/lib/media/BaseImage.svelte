@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { coverSrc, coverSrcset, type CoverKind } from '$lib/api/covers';
-	import { useDirectRemoteImages } from '$lib/features/settings/queries/AdvancedSettingsReads.svelte';
+	import { directRemoteImages } from '$lib/features/settings/queries/AdvancedSettingsReads.svelte';
 	import { onDestroy } from 'svelte';
 	import { lazyImage, resetLazyImage, swapEagerImage } from '$lib/media/lazyImage';
 	import { coverRefreshToken } from '$lib/media/coverRefresh.svelte';
@@ -15,8 +15,6 @@
 		type CoverWarmUpdate
 	} from '$lib/media/coverWarmCoordinator';
 	import CoverPlaceholder from '$lib/ui/CoverPlaceholder.svelte';
-
-	const directRemoteImages = useDirectRemoteImages();
 
 	interface Props {
 		mbid: string;
@@ -231,8 +229,18 @@
 		}
 	});
 
-	$effect(() => {
+	// Eager images start loading on mount; lazy images wait until lazyImage assigns img.src.
+	const lazyImageOptions = { onLoadStart: handleLazyLoadStart };
+	const eagerImageOptions = { eager: true };
+
+	function handleLazyLoadStart() {
 		if (hasSource && showPlaceholder && !imgLoaded && !visualSettled) {
+			scheduleVisualSettlement();
+		}
+	}
+
+	$effect(() => {
+		if (eager && hasSource && showPlaceholder && !imgLoaded && !visualSettled) {
 			scheduleVisualSettlement();
 		}
 	});
@@ -401,7 +409,7 @@
 					class:opacity-0={!imgLoaded}
 					referrerpolicy="no-referrer"
 					decoding="async"
-					use:lazyImage
+					use:lazyImage={lazyImageOptions}
 					onerror={onRemoteError}
 					onload={onImgLoad}
 				/>
@@ -417,7 +425,7 @@
 				{alt}
 				class="relative w-full h-full object-cover opacity-0 transition-opacity duration-300"
 				decoding="async"
-				use:lazyImage
+				use:lazyImage={lazyImageOptions}
 				use:bindImgElement
 				onerror={onImgError}
 				onload={onImgLoad}
@@ -435,7 +443,7 @@
 				loading="eager"
 				fetchpriority={fetchPriority}
 				decoding="async"
-				use:lazyImage={{ eager: true }}
+				use:lazyImage={eagerImageOptions}
 				use:bindImgElement
 				onerror={onImgError}
 				onload={onImgLoad}

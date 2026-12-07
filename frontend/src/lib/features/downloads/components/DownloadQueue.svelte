@@ -16,8 +16,9 @@
 	import {
 		bucketSections,
 		collapseRetryChains,
+		indexLiveTwins,
 		isSettled,
-		liveTwin
+		liveTwinFromIndex
 	} from '$lib/features/downloads/queries/downloadStatus';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import Button from '$lib/ui/Button.svelte';
@@ -70,6 +71,7 @@
 		collapseRetryChains(query.data?.items ?? []).filter((task) => !heldTaskIds.has(task.id))
 	);
 	const sections = $derived(bucketSections(tasks));
+	const liveTwins = $derived(indexLiveTwins(tasks));
 
 	const hero = $derived(sections.now_spinning[0] ?? null);
 	const spinningRest = $derived(sections.now_spinning.slice(1));
@@ -260,7 +262,10 @@
 						{#if historyOpen}
 							<div class="space-y-3">
 								{#each sections.history as task (task.id)}
-									<DownloadItem {task} liveTaskId={liveTwin(task, tasks)?.id ?? null} />
+									<DownloadItem
+										{task}
+										liveTaskId={liveTwinFromIndex(task, liveTwins)?.id ?? null}
+									/>
 								{/each}
 							</div>
 						{/if}

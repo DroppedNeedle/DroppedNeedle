@@ -71,7 +71,6 @@ const advanced = section<AdvancedSettings>(
 	(signal) => api.v3.GET(v3('/api/v3/settings/advanced'), { signal }),
 	(body) => api.v3.PUT(v3('/api/v3/settings/advanced'), body)
 );
-export const AdvancedSettingsQueryKeyFactory = advanced.keys;
 export const getAdvancedSettingsQuery = advanced.query;
 export const createSaveAdvancedSettingsMutation = advanced.save;
 

@@ -3,6 +3,7 @@ import {
 	type CreateMutationOptions,
 	createMutation,
 	type DefaultError,
+	type Query,
 	type QueryClient,
 	type QueryKey
 } from '@tanstack/svelte-query';
@@ -136,6 +137,21 @@ export const EFFECTS = {
 		{ key: DiscoverQueryKeyFactory.v3.newReleases(userId) },
 		{ key: HomeQueryKeyFactory.home(userId) },
 		...cardReads(userId)
+	],
+	/**
+	 * An intermediate download tick moved request status: actively refresh
+	 * request lists and mark slow Discover, Home and card views stale without
+	 * triggering active refetches on every tick.
+	 */
+	downloadRequestsChanged: (userId: UserId): Sweep[] => [
+		{ key: RequestQueryKeyFactory.all(userId) },
+		{ key: DiscoverQueryKeyFactory.v3.week(userId), mark: true },
+		{ key: DiscoverQueryKeyFactory.v3.pastWeeks(userId), mark: true },
+		{ key: DiscoverQueryKeyFactory.v3.found(userId), mark: true },
+		{ key: DiscoverQueryKeyFactory.v3.newReleases(userId), mark: true },
+		{ key: HomeQueryKeyFactory.home(userId), mark: true },
+		{ key: CardQueryKeyFactory.reads(userId), mark: true },
+		{ key: CardQueryKeyFactory.visuals(userId), mark: true }
 	],
 	/** One manual album search moved. */
 	searchJobChanged: (userId: UserId, jobId: string): Sweep[] => [
@@ -769,6 +785,7 @@ export const libraryOperationsChanged = fact('libraryOperationsChanged');
 export const localChanged = fact('localChanged');
 export const downloadsChanged = fact('downloadsChanged');
 export const requestsChanged = fact('requestsChanged');
+export const downloadRequestsChanged = fact('downloadRequestsChanged');
 export const searchJobChanged = fact('searchJobChanged');
 export const searchJobsChanged = fact('searchJobsChanged');
 export const dropImportsChanged = fact('dropImportsChanged');
@@ -919,13 +936,30 @@ function isFavoritesListQuery(query: { queryKey: QueryKey }): boolean {
 	);
 }
 
-function filterFor(sweep: Sweep) {
-	if ('everyScope' in sweep) return everyScope(...sweep.everyScope);
+export interface ApplyEffectsOptions {
+	/** Skip invalidating queries already updated at or after this epoch ms timestamp. */
+	updatedBefore?: number;
+}
+
+function filterFor(sweep: Sweep, updatedBefore?: number) {
+	const base =
+		'everyScope' in sweep
+			? everyScope(...sweep.everyScope)
+			: {
+					queryKey: sweep.key,
+					...(sweep.exact ? { exact: true } : {}),
+					...(sweep.mark ? { refetchType: 'none' as const } : {}),
+					...(sweep.favoritesLists ? { predicate: isFavoritesListQuery } : {})
+				};
+	if (updatedBefore === undefined) return base;
+	const prevPredicate = 'predicate' in base ? base.predicate : undefined;
 	return {
-		queryKey: sweep.key,
-		...(sweep.exact ? { exact: true } : {}),
-		...(sweep.mark ? { refetchType: 'none' as const } : {}),
-		...(sweep.favoritesLists ? { predicate: isFavoritesListQuery } : {})
+		...base,
+		predicate: (query: Query) => {
+			if (prevPredicate && !prevPredicate(query)) return false;
+			const updatedAt = query.state?.dataUpdatedAt;
+			return typeof updatedAt !== 'number' || updatedAt < updatedBefore;
+		}
 	};
 }
 
@@ -935,7 +969,8 @@ function filterFor(sweep: Sweep) {
  */
 export async function applyEffectsIn(
 	client: QueryClient | undefined,
-	effects: readonly Effect[]
+	effects: readonly Effect[],
+	options?: ApplyEffectsOptions
 ): Promise<void> {
 	const sweeps = new Map<string, Sweep>();
 	for (const { sweeps: list } of effects) {
@@ -944,8 +979,9 @@ export async function applyEffectsIn(
 	await Promise.all(
 		[...sweeps.values()].map((sweep) => {
 			const dropSaved = 'key' in sweep && sweep.dropSaved;
-			if (!client && !dropSaved) return invalidateQueriesWithPersister(filterFor(sweep));
-			return invalidateQueriesWithPersister(filterFor(sweep), undefined, {
+			const filter = filterFor(sweep, options?.updatedBefore);
+			if (!client && !dropSaved) return invalidateQueriesWithPersister(filter);
+			return invalidateQueriesWithPersister(filter, undefined, {
 				...(client ? { client } : {}),
 				...(dropSaved ? { removePersisted: true } : {})
 			});

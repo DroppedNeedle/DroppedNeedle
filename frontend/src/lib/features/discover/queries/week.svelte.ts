@@ -12,6 +12,8 @@ import {
 	discoverPrefsChanged,
 	requestsChanged
 } from '$lib/queries/effects';
+import { PERSIST } from '$lib/queries/persistedCache';
+import { STALE_SLOW } from '$lib/queries/staleTime';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { libraryStore } from '$lib/stores/library';
 import { toastStore } from '$lib/stores/toast';
@@ -32,6 +34,9 @@ export const MORE_PAGE = 20;
 export const getWeekQueryOptions = (userId: string | null | undefined) =>
 	queryOptions({
 		enabled: Boolean(userId),
+		meta: PERSIST,
+		staleTime: STALE_SLOW,
+		refetchOnWindowFocus: false,
 		queryKey: DiscoverQueryKeyFactory.v3.week(userId),
 		queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/discover/week'), { signal })
 	});
