@@ -41,11 +41,23 @@ droppedneedle_kernel::sql! {
     /// A person's name, as a Jam shows it.
     pub(super) NAME = "SELECT COALESCE(NULLIF(TRIM(display_name), ''), NULLIF(TRIM(username), ''), id) \
          FROM auth_users WHERE id = ?1";
-    /// A Jam's songs still in the library, in play order, with what the
-    /// queue shows of each.
+    /// A Jam's songs still in the library, in play order, with what a
+    /// player shows and needs of each. The format is the codec, as the
+    /// library's own track reads give it: an MP4 file with a bit depth is
+    /// ALAC. A song's cover comes from its album's own art, else its
+    /// release group.
     pub(super) ITEMS = "SELECT i.item_id, i.track_id, t.title, t.artist_name, t.album_title, \
-         t.duration_seconds, i.added_by, i.state, i.position \
+         t.duration_seconds, i.added_by, i.state, i.position, t.local_album_id AS album_id, \
+         t.disc_number, t.track_number, \
+         CASE WHEN t.file_format = 'm4a' AND t.bit_depth IS NOT NULL THEN 'alac' \
+         ELSE t.file_format END AS format, \
+         ae.release_group_mbid, COALESCE(w.source IN ('folder', 'embedded'), 0) AS own_art, \
+         (SELECT ta.local_artist_id FROM local_track_artists ta \
+          WHERE ta.local_track_id = t.id ORDER BY ta.position LIMIT 1) AS artist_id \
          FROM media_jam_items i JOIN local_tracks t ON t.id = i.track_id \
+         LEFT JOIN local_album_external_identities ae \
+         ON ae.local_album_id = t.local_album_id AND ae.provider = 'musicbrainz' \
+         LEFT JOIN local_album_artwork w ON w.local_album_id = t.local_album_id \
          WHERE i.jam_id = ?1 ORDER BY i.position, i.item_id";
     pub(super) row ItemRow for [ITEMS] {
         item_id: i64,
@@ -57,6 +69,13 @@ droppedneedle_kernel::sql! {
         added_by: Option<String>,
         state: JamSongState,
         position: f64,
+        album_id: String,
+        disc_number: i64,
+        track_number: i64,
+        format: String,
+        release_group_mbid: Option<String>,
+        own_art: bool,
+        artist_id: Option<String>,
     }
     /// The live Jams person `?1` is invited to at `?2`, with their hosts'
     /// names, newest first.

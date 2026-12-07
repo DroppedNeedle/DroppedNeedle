@@ -63051,7 +63051,12 @@
           "track_id",
           "title",
           "album",
-          "state"
+          "state",
+          "album_id",
+          "disc_number",
+          "track_number",
+          "format",
+          "art_missing"
         ],
         "properties": {
           "added_by": {
@@ -63065,12 +63070,32 @@
             "type": "string",
             "description": "Its album."
           },
+          "album_id": {
+            "type": "string",
+            "description": "Its library album."
+          },
+          "art_missing": {
+            "type": "boolean",
+            "description": "Whether its album is known to have no cover."
+          },
           "artist": {
             "type": [
               "string",
               "null"
             ],
             "description": "Its artist, when the files name one."
+          },
+          "artist_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its first credited library artist, when it has one."
+          },
+          "disc_number": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its disc number."
           },
           "duration_seconds": {
             "type": [
@@ -63079,6 +63104,10 @@
             ],
             "format": "double",
             "description": "Its length in seconds, when known."
+          },
+          "format": {
+            "type": "string",
+            "description": "Its codec, as the library's track reads give it."
           },
           "item_id": {
             "type": "integer",
@@ -63096,6 +63125,11 @@
           "track_id": {
             "type": "string",
             "description": "The library track."
+          },
+          "track_number": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its track number; 0 when the files give none."
           }
         }
       },

@@ -22,6 +22,7 @@ import {
 } from '../playback/playbackGateway';
 import { buildDiscoveryQueueFromLocal } from '../playback/queueHelpers';
 import type { NowPlaying, PlaybackState, QueueItem } from '../playback/types';
+import { jamSession } from './jamSession.svelte';
 import { buildNowPlayingMetadata } from './playerSourceResolver';
 import { getStoredSession, storeSessionData, type StoredSession } from './playerUtils';
 
@@ -149,7 +150,8 @@ function sessionOf(queue: PlayQueue, userId: string): StoredSession | null {
  * A closed player (null) drops what was waiting, so it never saves.
  */
 export function queueChanged(session: StoredSession | null): void {
-	next = session && (placed(session)?.save ?? null);
+	// A Jam's queue is everyone's: the person's own saved queue waits for it to end.
+	next = session && !jamSession.active ? (placed(session)?.save ?? null) : null;
 	if (next && shapeOf(next) === sentShape) return;
 	if (timer) clearTimeout(timer);
 	timer = next ? setTimeout(() => saveNow(), SAVE_DELAY_MS) : null;
@@ -187,7 +189,7 @@ export async function followSavedQueue(
 ): Promise<boolean> {
 	const userId = authStore.user?.id;
 	await saving;
-	if (!userId || !idle(player.playbackState)) return false;
+	if (!userId || !idle(player.playbackState) || jamSession.active) return false;
 	if (live && !player.isPlayerVisible) return false;
 	// A page open skips a save this browser already saved, took or undid.
 	if (!live) own = Math.max(own, seenBy(userId));

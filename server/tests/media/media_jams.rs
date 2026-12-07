@@ -97,7 +97,17 @@ async fn a_jam_is_shared_with_the_people_invited_and_cut_off_when_they_go() {
     assert_eq!(jam["name"], json!("host's Jam"));
     assert_eq!(jam["you_host"], json!(true));
     assert_eq!(jam["approval"], json!("host_approves"));
-    let first = jam["songs"][0]["item_id"].clone();
+    let first_song = &jam["songs"][0];
+    assert_eq!(
+        (
+            &first_song["album_id"],
+            &first_song["format"],
+            &first_song["art_missing"]
+        ),
+        (&json!("j-album"), &json!("flac"), &json!(true)),
+        "a song carries what a player needs: {first_song}"
+    );
+    let first = first_song["item_id"].clone();
     assert_eq!(jam["playing_item_id"], first);
     let (status, body) = call(
         &app,

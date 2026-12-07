@@ -861,6 +861,16 @@ fn view(conn: &Connection, user_id: &str, jam_id: &str, now: i64) -> Result<JamV
                 duration_seconds: row.duration_seconds,
                 added_by: row.added_by,
                 state: row.state,
+                art_missing: !row.own_art
+                    && row
+                        .release_group_mbid
+                        .as_deref()
+                        .is_none_or(|mbid| mbid.trim().is_empty()),
+                album_id: row.album_id,
+                artist_id: row.artist_id,
+                disc_number: row.disc_number,
+                track_number: row.track_number,
+                format: row.format,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;

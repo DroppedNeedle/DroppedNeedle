@@ -141,6 +141,18 @@ pub struct JamSong {
     pub added_by: Option<String>,
     /// Queued, or waiting for the host's OK.
     pub state: JamSongState,
+    /// Its library album.
+    pub album_id: String,
+    /// Its first credited library artist, when it has one.
+    pub artist_id: Option<String>,
+    /// Its disc number.
+    pub disc_number: i64,
+    /// Its track number; 0 when the files give none.
+    pub track_number: i64,
+    /// Its codec, as the library's track reads give it.
+    pub format: String,
+    /// Whether its album is known to have no cover.
+    pub art_missing: bool,
 }
 
 /// The caller's Jam and the Jams they are invited to.

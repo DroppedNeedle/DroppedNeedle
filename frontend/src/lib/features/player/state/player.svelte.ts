@@ -43,6 +43,13 @@ import { goto } from '$app/navigation';
 import { toastStore } from '$lib/stores/toast';
 import { radioSession } from '$lib/features/player/state/radioSession.svelte';
 import {
+	jamItemId,
+	jamQueue,
+	jamQueueCalls,
+	jamSession,
+	type JamView
+} from '$lib/features/player/state/jamSession.svelte';
+import {
 	getStoredVolume,
 	storeVolume,
 	storeSessionData,
@@ -528,6 +535,80 @@ function createPlayerStore() {
 	}
 	function persist(): void {
 		doPersistSession(nowPlaying, queue, currentIndex, progress, shuffleEnabled, shuffleOrder);
+	}
+
+	/**
+	 * Shows a Jam's queued songs as the queue, with shuffle off: the Jam's
+	 * order is everyone's. The host's device carries on with the song it
+	 * plays while that song is still in the Jam, and moves on to the song
+	 * after it when it left. A member's device, and a host's that is not
+	 * playing, waits on the Jam's song without playing it.
+	 */
+	function mirrorJam(view: JamView): void {
+		const items = jamQueue(view, queue);
+		shuffleEnabled = false;
+		shuffleOrder = [];
+		if (items.length === 0) {
+			void session.end(progress);
+			recovery.generation++;
+			applyResetState();
+			return;
+		}
+		const remote = !view.you_host;
+		const current = currentSource ? queue[currentIndex] : undefined;
+		let kept = current
+			? items.findIndex((item) => item.playlistTrackId === current.playlistTrackId)
+			: -1;
+		const named = items.findIndex((item) => jamItemId(item) === view.playing_item_id);
+		// A queue that just became a Jam: the song it plays is the Jam's song playing.
+		if (!remote && current && kept < 0 && items[named]?.trackSourceId === current.trackSourceId) {
+			items[named] = { ...current, playlistTrackId: items[named].playlistTrackId };
+			kept = named;
+		}
+		if (!remote && kept >= 0) {
+			queue = items;
+			currentIndex = kept;
+			persist();
+			return;
+		}
+		const last = items.length - 1;
+		if (!remote && currentSource) {
+			queue = items;
+			void loadQueueItem(Math.min(currentIndex, last));
+			return;
+		}
+		const index = named >= 0 ? named : 0;
+		if (currentSource) {
+			currentSource.pause();
+			void session.end(progress);
+		}
+		transition.reset();
+		currentSource = null;
+		queue = items;
+		currentIndex = index;
+		nowPlaying = buildNowPlayingMetadata(items[index]);
+		playbackState = 'paused';
+		listenerPaused = true;
+		isPlayerVisible = true;
+		progress = 0;
+		duration = items[index].duration ?? 0;
+		persist();
+	}
+
+	/** Sends a queue change to the Jam and shows the Jam it answers. */
+	function toJam(call: Promise<JamView | null>, then?: () => void): void {
+		void call.then((view) => {
+			if (!view) return;
+			mirrorJam(view);
+			then?.();
+		});
+	}
+
+	/** A member's player plays nothing while the host's device plays the Jam. */
+	function hostPlays(): boolean {
+		if (!jamSession.remote) return false;
+		toastStore.notify("The host's device plays this Jam", 'info');
+		return true;
 	}
 
 	function applyResetState(): void {
@@ -1124,6 +1205,9 @@ function createPlayerStore() {
 
 		unplayableReasonFor,
 
+		/** Shows the Jam this person is in as the queue. */
+		mirrorJam,
+
 		playAlbum(source: PlaybackSource, metadata: NowPlaying): void {
 			radioSession.end();
 			void resumeAudioEngine();
@@ -1149,6 +1233,15 @@ function createPlayerStore() {
 
 		playQueue(items: QueueItem[], startIndex: number = 0, shuffle: boolean = false): void {
 			if (items.length === 0) return;
+			if (jamSession.active) {
+				// In a Jam, playing something puts it in the Jam: the host plays it now,
+				// a member's goes to the end.
+				const hosting = jamSession.hosting;
+				toJam(jamQueueCalls.add(items.slice(startIndex), hosting), () => {
+					if (hosting) this.nextTrack();
+				});
+				return;
+			}
 			if (!items.some((item) => item.playlistTrackId?.startsWith('radio:'))) {
 				radioSession.end();
 			}
@@ -1166,25 +1259,27 @@ function createPlayerStore() {
 		},
 
 		nextTrack(): void {
+			if (hostPlays()) return;
 			pick('next', ({ step }) => {
 				if (step !== null) advance(step);
 			});
 		},
 
 		previousTrack(): void {
+			if (hostPlays()) return;
 			pick('previous', ({ step }) => {
 				if (step !== null) void loadQueueItem(step.index);
 			});
 		},
 
 		nextAlbum(): void {
-			if (!hasNextAlbum) return;
+			if (!hasNextAlbum || hostPlays()) return;
 			const idx = computeNextAlbumIndex(queue, currentIndex);
 			if (idx !== null) advance({ index: idx, lap: null });
 		},
 
 		previousAlbum(): void {
-			if (!hasPreviousAlbum) return;
+			if (!hasPreviousAlbum || hostPlays()) return;
 			const idx = computePreviousAlbumIndex(queue, currentIndex);
 			if (idx !== null) void loadQueueItem(idx);
 		},
@@ -1195,16 +1290,22 @@ function createPlayerStore() {
 		},
 
 		toggleShuffle(): void {
+			if (jamSession.active) {
+				toastStore.notify("A Jam plays in everyone's order", 'info');
+				return;
+			}
 			const r = computeToggleShuffle(queue.length, currentIndex, shuffleEnabled);
 			shuffleEnabled = r.shuffleEnabled;
 			shuffleOrder = r.shuffleOrder;
 		},
 
 		jumpToTrack(index: number): void {
+			if (hostPlays()) return;
 			if (index >= 0 && index < queue.length) void loadQueueItem(index);
 		},
 
 		addToQueue(item: QueueItem): void {
+			if (jamSession.active) return toJam(jamQueueCalls.add([item], false));
 			if (queue.length === 0) {
 				this.playQueue([stampSingleOrigin(item, 'manual')], 0, false);
 				showQueueMutationToast('queue', 1);
@@ -1219,6 +1320,7 @@ function createPlayerStore() {
 
 		addMultipleToQueue(items: QueueItem[]): void {
 			if (items.length === 0) return;
+			if (jamSession.active) return toJam(jamQueueCalls.add(items, false));
 			if (queue.length === 0) {
 				this.playQueue(stampOrigin(items, 'manual'), 0, false);
 				showQueueMutationToast('queue', items.length);
@@ -1232,7 +1334,7 @@ function createPlayerStore() {
 		},
 
 		appendQueueSilent(items: QueueItem[]): void {
-			if (items.length === 0) return;
+			if (items.length === 0 || jamSession.active) return;
 			const r = addMultipleItems(queue, items, shuffleEnabled, shuffleOrder);
 			queue = r.newQueue;
 			shuffleOrder = r.newShuffleOrder;
@@ -1264,6 +1366,7 @@ function createPlayerStore() {
 		},
 
 		playNext(item: QueueItem): void {
+			if (jamSession.active) return toJam(jamQueueCalls.add([item], true));
 			if (queue.length === 0) {
 				this.playQueue([stampSingleOrigin(item, 'manual')], 0, false);
 				showQueueMutationToast('next', 1);
@@ -1278,6 +1381,7 @@ function createPlayerStore() {
 
 		playMultipleNext(items: QueueItem[]): void {
 			if (items.length === 0) return;
+			if (jamSession.active) return toJam(jamQueueCalls.add(items, true));
 			if (queue.length === 0) {
 				this.playQueue(stampOrigin(items, 'manual'), 0, false);
 				showQueueMutationToast('next', items.length);
@@ -1312,6 +1416,10 @@ function createPlayerStore() {
 
 		removeFromQueue(index: number): void {
 			if (index < 0 || index >= queue.length) return;
+			const itemId = jamItemId(queue[index]);
+			if (jamSession.active && itemId !== null) {
+				return toJam(jamQueueCalls.remove(itemId));
+			}
 			if (queue.length <= 1) {
 				this.stop();
 				return;
@@ -1328,6 +1436,15 @@ function createPlayerStore() {
 		},
 
 		reorderQueue(fromIndex: number, toIndex: number): void {
+			if (jamSession.active) {
+				const r = performReorder(queue, fromIndex, toIndex, currentIndex);
+				const moved = jamItemId(queue[fromIndex]);
+				const at = r.newQueue.findIndex((item) => jamItemId(item) === moved);
+				// Right after the song playing is the Jam's "no song before it".
+				const after = at - 1 <= r.newCurrentIndex ? null : jamItemId(r.newQueue[at - 1]);
+				if (moved !== null && at >= 0) toJam(jamQueueCalls.move(moved, after));
+				return;
+			}
 			const r = performReorder(queue, fromIndex, toIndex, currentIndex);
 			queue = r.newQueue;
 			currentIndex = r.newCurrentIndex;
@@ -1340,6 +1457,7 @@ function createPlayerStore() {
 		},
 
 		clearQueue(): void {
+			if (jamSession.active) return toJam(jamQueueCalls.clear());
 			radioSession.end();
 			if (queue.length === 0 || !queue[currentIndex]) {
 				this.stop();
@@ -1403,6 +1521,12 @@ function createPlayerStore() {
 		},
 
 		play(): void {
+			if (hostPlays()) return;
+			// The Jam's song waits on a host's device that has not played it yet.
+			if (!currentSource && playbackState === 'paused' && queue[currentIndex]) {
+				void loadQueueItem(currentIndex);
+				return;
+			}
 			listenerPaused = false;
 			void resumeAudioEngine();
 			currentSource?.play();
@@ -1417,6 +1541,7 @@ function createPlayerStore() {
 		},
 
 		togglePlay(): void {
+			if (!isPlaying) return this.play();
 			listenerPaused = isPlaying;
 			if (isPlaying) {
 				currentSource?.pause();
@@ -1429,7 +1554,7 @@ function createPlayerStore() {
 			}
 		},
 		seekTo(seconds: number): void {
-			if (!isSeekable) return;
+			if (!isSeekable || hostPlays()) return;
 			transition.interrupt();
 			currentSource?.seekTo(seconds);
 			progress = seconds;

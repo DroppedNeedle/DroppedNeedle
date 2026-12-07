@@ -19963,13 +19963,26 @@ export interface components {
             added_by?: string | null;
             /** @description Its album. */
             album: string;
+            /** @description Its library album. */
+            album_id: string;
+            /** @description Whether its album is known to have no cover. */
+            art_missing: boolean;
             /** @description Its artist, when the files name one. */
             artist?: string | null;
+            /** @description Its first credited library artist, when it has one. */
+            artist_id?: string | null;
+            /**
+             * Format: int64
+             * @description Its disc number.
+             */
+            disc_number: number;
             /**
              * Format: double
              * @description Its length in seconds, when known.
              */
             duration_seconds?: number | null;
+            /** @description Its codec, as the library's track reads give it. */
+            format: string;
             /**
              * Format: int64
              * @description This song's place in the Jam; the same song added twice has two.
@@ -19981,6 +19994,11 @@ export interface components {
             title: string;
             /** @description The library track. */
             track_id: string;
+            /**
+             * Format: int64
+             * @description Its track number; 0 when the files give none.
+             */
+            track_number: number;
         };
         /**
          * @description Where a song stands in a Jam.

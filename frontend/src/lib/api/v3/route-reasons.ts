@@ -88,35 +88,9 @@ export const ROUTE_REASONS: readonly { method: string; path: string; reason: str
 		path: '/api/v3/library/albums/{album_id}/undo-automatic-edition',
 		reason: 'kept while awaiting album-page undo UI so automatic scan editions stay undoable'
 	},
-	{ method: 'POST', path: '/api/v3/jams', reason: 'Jams have no web screen yet' },
-	{ method: 'GET', path: '/api/v3/jams/mine', reason: 'Jams have no web screen yet' },
-	{ method: 'GET', path: '/api/v3/jams/{jam_id}', reason: 'Jams have no web screen yet' },
-	{ method: 'POST', path: '/api/v3/jams/{jam_id}/clear', reason: 'Jams have no web screen yet' },
-	{ method: 'POST', path: '/api/v3/jams/{jam_id}/end', reason: 'Jams have no web screen yet' },
-	{ method: 'POST', path: '/api/v3/jams/{jam_id}/invites', reason: 'Jams have no web screen yet' },
-	{ method: 'POST', path: '/api/v3/jams/{jam_id}/join', reason: 'Jams have no web screen yet' },
-	{ method: 'POST', path: '/api/v3/jams/{jam_id}/leave', reason: 'Jams have no web screen yet' },
 	{
-		method: 'DELETE',
-		path: '/api/v3/jams/{jam_id}/members/{user_id}',
-		reason: 'Jams have no web screen yet'
-	},
-	{ method: 'PUT', path: '/api/v3/jams/{jam_id}/playing', reason: 'Jams have no web screen yet' },
-	{ method: 'PUT', path: '/api/v3/jams/{jam_id}/settings', reason: 'Jams have no web screen yet' },
-	{ method: 'POST', path: '/api/v3/jams/{jam_id}/songs', reason: 'Jams have no web screen yet' },
-	{
-		method: 'DELETE',
-		path: '/api/v3/jams/{jam_id}/songs/{item_id}',
-		reason: 'Jams have no web screen yet'
-	},
-	{
-		method: 'POST',
-		path: '/api/v3/jams/{jam_id}/songs/{item_id}/approve',
-		reason: 'Jams have no web screen yet'
-	},
-	{
-		method: 'POST',
-		path: '/api/v3/jams/{jam_id}/songs/{item_id}/move',
-		reason: 'Jams have no web screen yet'
+		method: 'GET',
+		path: '/api/v3/jams/{jam_id}',
+		reason: 'for other clients; the web app follows its Jam through /jams/mine'
 	}
 ];
