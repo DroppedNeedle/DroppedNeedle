@@ -76,6 +76,8 @@ New Usenet downloads go to one client. With both turned on that is SABnzbd, and 
 
 An NZB is only known by its title, file count and size until it downloads, so DroppedNeedle ranks the releases an indexer lists. Those that name the album and artist come first, then those whose file count fits the album's tracks, then those no bigger than the album can be. A discography pack, a box set or a video that carries the album's name is far bigger than its playing time allows at the format the release names (lossless, MP3 or hi-res), so it is tried after the plausibly sized release, and only if that one fails. Size never rules a release out by itself; the size limit (`max_size_mb`, off by default, see [Choosing a copy](downloads.md#choosing-a-copy)) does that. The same order is used when you pick a source by hand.
 
+A song is fetched through its album's release. Only when no release of the album is left does DroppedNeedle go on to the releases an indexer lists for the song's own title, and it orders those by size against the song's length, at the same rates, so a single usually goes before an album and an album before a discography. A song DroppedNeedle could not place on an album, or one with no known length, keeps the indexer's order.
+
 Indexers added one by one are asked at most about once a second each. Many cap API calls and NZB grabs per day and report how much is used; DroppedNeedle keeps to those caps, skipping an indexer that has used up its day until its allowance comes back, and waits out any slow-down an indexer asks for. More in [Indexer limits](downloads.md#indexer-limits).
 
 ## Deemix

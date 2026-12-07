@@ -8,7 +8,7 @@
 //! is left out for it (the download settings' size limit does that). Ties
 //! keep the indexer's order, so the list is the same on every failover.
 
-use super::SearchTarget;
+use super::{SearchTarget, TrackWant};
 use crate::downloads::plan::ExpectedTrack;
 use crate::landing::specs::{EditionMarkerSeverity, preflight_edition_marker};
 use crate::usenet::newznab::{IndexerResult, UsenetRelease};
@@ -126,11 +126,9 @@ pub fn release_fit(
     }
 }
 
-/// The release's size against the most its tracklist can weigh at the
-/// format it holds, read from the Newznab category (3040 lossless, 3010
-/// MP3) or from the words of the title, less the artist and album asked
-/// for. A release that names no format, or both, is judged at the lossless
-/// rate, so only one that says it is lossy is held to the lower rate.
+/// The release's size against the most its tracklist can weigh. A track
+/// with no length counts as the average of the rest, and a tracklist with
+/// no lengths at all leaves nothing to weigh.
 fn size_fit(release: &UsenetRelease, names: &[&str], tracklist: &[ExpectedTrack]) -> SizeFit {
     let lengths: Vec<f64> = tracklist
         .iter()
@@ -140,8 +138,16 @@ fn size_fit(release: &UsenetRelease, names: &[&str], tracklist: &[ExpectedTrack]
     if lengths.is_empty() {
         return SizeFit::Plausible;
     }
-    // A track with no length weighs as much as the average of the rest.
     let seconds = lengths.iter().sum::<f64>() / lengths.len() as f64 * tracklist.len() as f64;
+    size_fit_for(release, names, seconds)
+}
+
+/// The release's size against the most `seconds` of audio can weigh at the
+/// format it holds, read from the Newznab category (3040 lossless, 3010
+/// MP3) or from the words of the title, less the artist and album asked
+/// for. A release that names no format, or both, is judged at the lossless
+/// rate, so only one that says it is lossy is held to the lower rate.
+fn size_fit_for(release: &UsenetRelease, names: &[&str], seconds: f64) -> SizeFit {
     let inferred = infer_usenet_quality(&release.category_ids, &release.title, names);
     let rate = if inferred.is_above_cd() {
         HI_RES_BYTE_RATE
@@ -164,6 +170,23 @@ pub fn order_releases(
     policy: &UsenetPolicy,
 ) -> Vec<IndexerResult> {
     hits.sort_by_key(|hit| release_fit(hit, target, policy));
+    hits
+}
+
+/// Order the releases found for a track's own title, which is searched when
+/// no release of its album is left, or when it has no album. Those no larger
+/// than the track can weigh at the format they name, at the same rates as
+/// for an album, come first in the indexer's order; the rest follow,
+/// smallest first. So a single usually goes before an album and an album
+/// before a discography. Without a length for the track (a track with no
+/// album has none) there is nothing to weigh, and the order is the
+/// indexer's.
+pub fn order_track_releases(mut hits: Vec<IndexerResult>, track: &TrackWant) -> Vec<IndexerResult> {
+    let Some(seconds) = track.duration_seconds.filter(|seconds| *seconds > 0.0) else {
+        return hits;
+    };
+    let asked_names = [track.artist.as_str(), track.title.as_str()];
+    hits.sort_by_key(|hit| size_fit_for(&hit.usenet, &asked_names, seconds));
     hits
 }
 
@@ -400,6 +423,54 @@ mod tests {
                 "Portishead - Dummy (1994)",
             ]
         );
+    }
+
+    fn song(length: Option<f64>) -> TrackWant {
+        TrackWant {
+            artist: "Portishead".to_owned(),
+            title: "Glory Box".to_owned(),
+            duration_seconds: length,
+            no_album: None,
+        }
+    }
+
+    // The releases found for a track's own title are weighed against the
+    // track's length, at the rates an album's releases are: 30 MiB is too
+    // much for four minutes of MP3 but not of FLAC, and 300 MiB is not too
+    // much for 24-bit. The plausibly sized ones keep the indexer's order,
+    // the rest follow, smallest first, so a single goes before an album and
+    // an album before a discography. With no length, the order is the
+    // indexer's.
+    #[test]
+    fn track_releases_are_ordered_by_size_against_the_tracks_length() {
+        let listed = || {
+            vec![
+                release("Portishead - Discography [FLAC]", &[3040], 9000, None),
+                release("Portishead - Dummy (1994) [FLAC]", &[3040], 340, None),
+                release("Portishead - Glory Box [MP3 320]", &[3010], 30, None),
+                release("Portishead - Glory Box [24bit FLAC]", &[3040], 300, None),
+                release("Portishead - Glory Box [FLAC]", &[3040], 40, None),
+            ]
+        };
+        let ordered = |track: &TrackWant| -> Vec<String> {
+            order_track_releases(listed(), track)
+                .into_iter()
+                .map(|hit| hit.usenet.title)
+                .collect()
+        };
+        assert_eq!(
+            ordered(&song(Some(240.0))),
+            [
+                "Portishead - Glory Box [24bit FLAC]",
+                "Portishead - Glory Box [FLAC]",
+                "Portishead - Glory Box [MP3 320]",
+                "Portishead - Dummy (1994) [FLAC]",
+                "Portishead - Discography [FLAC]",
+            ]
+        );
+        let as_listed = ordered(&song(None));
+        assert_eq!(as_listed[0], "Portishead - Discography [FLAC]");
+        assert_eq!(ordered(&song(Some(0.0))), as_listed);
     }
 
     #[test]
