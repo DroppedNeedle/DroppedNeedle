@@ -7,6 +7,7 @@
 	import Button from '$lib/ui/Button.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import RequestRow from './RequestRow.svelte';
+	import { formatEta } from './requestItems';
 
 	interface Props {
 		item: WantedRetryingItem;
@@ -16,13 +17,6 @@
 	let { item, ownerName }: Props = $props();
 
 	onMount(() => startSharedClock());
-
-	function formatEta(seconds: number): string {
-		if (seconds <= 60) return 'any moment now';
-		if (seconds < 3600) return `in ${Math.round(seconds / 60)} min`;
-		if (seconds < 86400) return `in ${Math.round(seconds / 3600)} h`;
-		return `in ${Math.round(seconds / 86400)} d`;
-	}
 
 	const nextTryLabel = $derived(
 		item.next_retry_at == null ? null : formatEta(item.next_retry_at - nowSeconds())

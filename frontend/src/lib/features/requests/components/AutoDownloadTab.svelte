@@ -28,11 +28,11 @@
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
+	import { formatRelativeTime } from '$lib/utils/formatting';
 	import RequestRow from './RequestRow.svelte';
 	import RequestsAlert from './RequestsAlert.svelte';
 	import RequestsEmpty from './RequestsEmpty.svelte';
 	import RequestSkeleton from './RequestSkeleton.svelte';
-	import { timeAgo } from './requestItems';
 
 	interface Props {
 		active: boolean;
@@ -40,6 +40,12 @@
 	}
 
 	let { active, oncount }: Props = $props();
+
+	const timeAgo = (epochSeconds: number) =>
+		formatRelativeTime(new Date(epochSeconds * 1000), {
+			lowercaseJustNow: true,
+			fallbackAfterDays: null
+		});
 
 	// All three load on every admin visit, not only on this tab, so its count is live.
 	// Artist auto-download standing approvals.

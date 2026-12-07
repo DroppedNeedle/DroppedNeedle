@@ -54,11 +54,11 @@
 	let strip = $state<HTMLElement | null>(null);
 
 	// The section whose top has passed the strip, else the first.
-	function inView(): string {
-		if (!browser || sections.length === 0) return '';
+	function inView(list: JumpSection[]): string {
+		if (!browser || list.length === 0) return '';
 		const line = 160;
-		let found = sections[0].id;
-		for (const section of sections) {
+		let found = list[0].id;
+		for (const section of list) {
 			const element = document.getElementById(section.id);
 			if (!element) continue;
 			if (element.getBoundingClientRect().top - line <= 0) found = section.id;
@@ -68,13 +68,15 @@
 	}
 
 	$effect(() => {
-		// eslint-disable-next-line @typescript-eslint/no-unused-expressions
-		sections;
-		if (!browser) return;
+		const list = sections;
+		if (!browser || list.length === 0) {
+			current = '';
+			return;
+		}
 		let frame = 0;
 		const update = () => {
 			frame = 0;
-			current = inView();
+			current = inView(list);
 		};
 		const schedule = () => {
 			if (!frame) frame = requestAnimationFrame(update);

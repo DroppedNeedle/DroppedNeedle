@@ -3,6 +3,7 @@
 	import type { LibraryContribution, ReleaseDraft } from '$lib/features/library/queries/types';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
+	import { formatDurationSec } from '$lib/utils/formatting';
 
 	type ComparisonField =
 		| 'title'
@@ -73,11 +74,9 @@
 	);
 
 	function durationLabel(seconds: number | null | undefined): string {
-		if (!seconds || seconds <= 0) return 'Duration not listed';
-		const minutes = Math.floor(seconds / 60);
-		return `${minutes}:${Math.round(seconds % 60)
-			.toString()
-			.padStart(2, '0')}`;
+		return seconds && seconds > 0
+			? formatDurationSec(Math.round(seconds), 'Duration not listed')
+			: 'Duration not listed';
 	}
 </script>
 

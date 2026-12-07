@@ -6,7 +6,6 @@ import { v3 } from '$lib/api/v3/endpoint';
 import type { components } from '$lib/api/v3/openapi';
 import { setQueryDataWithPersister } from '$lib/queries/QueryClient';
 import {
-	cardStateChanged,
 	cardsChanged,
 	createAppMutation,
 	houseCardsChanged,
@@ -48,9 +47,6 @@ export type DuplicateCustomCardRequest = Schemas['DuplicateCustomCardRequest'];
 export type ExportCustomCardResponse = Schemas['ExportCustomCardResponse'];
 export type ImportCustomCardRequest = Schemas['ImportCustomCardRequest'];
 export type CustomCardUsageResponse = Schemas['CustomCardUsageResponse'];
-export type CardStateResponse = Schemas['CardStateResponse'];
-export type SetCardStateRequest = Schemas['SetCardStateRequest'];
-export type SetCardStateResponse = Schemas['SetCardStateResponse'];
 export type CodeCardsPolicy = Schemas['CodeCardsPolicy'];
 export type CustomCards = Schemas['CustomCards'];
 
@@ -61,12 +57,6 @@ const cardEndpoint = (cardId: string) =>
 
 const houseCardEndpoint = (cardId: string) =>
 	v3('/api/v3/admin/custom-cards/{card_id}', { path: { card_id: cardId } });
-
-const cardStateEndpoint = (cardId: string) =>
-	v3('/api/v3/custom-cards/{card_id}/state', { path: { card_id: cardId } });
-
-const cardStateKeyEndpoint = (cardId: string, key: string) =>
-	v3('/api/v3/custom-cards/{card_id}/state/{key}', { path: { card_id: cardId, key } });
 
 /** List the caller's personal cards and/or shared house cards (omits definitions). */
 export const getMyCardsQuery = (
@@ -102,21 +92,6 @@ export const getCardQuery = (
 			enabled: Boolean(uid && id && hash),
 			staleTime: Infinity,
 			queryFn: ({ signal }) => api.v3.GET(cardEndpoint(id), { signal })
-		};
-	});
-
-/** Read all caller-private KV state entries for one card. */
-export const getCardStateQuery = (
-	getCardId: () => string | null | undefined,
-	getEnabled: () => boolean = () => true
-) =>
-	createQuery(() => {
-		const id = getCardId() ?? '';
-		const uid = userId();
-		return {
-			queryKey: CardQueryKeyFactory.state(uid, id),
-			enabled: Boolean(uid && id) && getEnabled(),
-			queryFn: ({ signal }) => api.v3.GET(cardStateEndpoint(id), { signal })
 		};
 	});
 
@@ -216,26 +191,6 @@ export const createCloneCardToHouseMutation = () =>
 			),
 		onSuccess: keepCardDetail,
 		effects: () => [houseCardsChanged()]
-	}));
-
-export const createSetCardStateKeyMutation = () =>
-	createAppMutation(() => ({
-		mutationFn: ({ cardId, key, value }: { cardId: string; key: string; value: unknown }) =>
-			api.v3.PUT(cardStateKeyEndpoint(cardId, key), { value } satisfies SetCardStateRequest),
-		effects: (_data, { cardId }) => [cardStateChanged(userId(), cardId)]
-	}));
-
-export const createDeleteCardStateKeyMutation = () =>
-	createAppMutation(() => ({
-		mutationFn: ({ cardId, key }: { cardId: string; key: string }) =>
-			api.v3.DELETE(cardStateKeyEndpoint(cardId, key)),
-		effects: (_data, { cardId }) => [cardStateChanged(userId(), cardId)]
-	}));
-
-export const createClearCardStateMutation = () =>
-	createAppMutation(() => ({
-		mutationFn: (cardId: string) => api.v3.DELETE(cardStateEndpoint(cardId)),
-		effects: (_data, cardId) => [cardStateChanged(userId(), cardId)]
 	}));
 
 export const createSaveCustomCardsSettingsMutation = () =>

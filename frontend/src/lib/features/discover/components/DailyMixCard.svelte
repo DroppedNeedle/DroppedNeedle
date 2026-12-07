@@ -20,6 +20,7 @@
 	import CoverPlaceholder from '$lib/ui/CoverPlaceholder.svelte';
 	import { tilt } from '$lib/actions/tilt';
 	import { slide } from '$lib/ui/motion';
+	import { formatDurationSec } from '$lib/utils/formatting';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
@@ -117,8 +118,7 @@
 	const place = (at: number) => String(at + 1).padStart(2, '0');
 
 	function clock(seconds: number | null | undefined) {
-		if (!seconds) return '';
-		return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+		return seconds ? formatDurationSec(seconds, '') : '';
 	}
 
 	const TILT_TRANSITION =

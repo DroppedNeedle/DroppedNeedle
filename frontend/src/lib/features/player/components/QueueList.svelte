@@ -7,7 +7,7 @@
 	empties what is upcoming and calls `oncleared`, which shuts the drawer.
 -->
 <script lang="ts">
-	import { isValidMbid } from '$lib/utils/formatting';
+	import { formatDurationSec, isValidMbid } from '$lib/utils/formatting';
 	import { tick } from 'svelte';
 	import {
 		formatLabel,
@@ -273,13 +273,6 @@
 		const why = reason === 'converting_off' ? 'transcoding is off' : "the server can't convert it";
 		return `This browser can't play ${formatLabel(format)}, and ${why}`;
 	}
-
-	function formatDuration(seconds?: number): string {
-		if (!seconds || isNaN(seconds)) return '';
-		const m = Math.floor(seconds / 60);
-		const s = Math.floor(seconds % 60);
-		return `${m}:${s.toString().padStart(2, '0')}`;
-	}
 </script>
 
 {#if queue.length === 0}
@@ -410,7 +403,9 @@
 						</span>
 					{/if}
 					{#if item.duration}
-						<span class="dn-queue-time">{formatDuration(item.duration)}</span>
+						<span class="dn-queue-time">
+							{item.duration ? formatDurationSec(item.duration, '') : ''}
+						</span>
 					{/if}
 					<StatusChip size="xs">{sourceLabels[item.sourceType]}</StatusChip>
 

@@ -1,49 +1,39 @@
-/* eslint-disable @typescript-eslint/no-namespace */
 import type { PlaybackSource, PlaybackState } from './types';
+
+interface YouTubePlayer {
+	playVideo(): void;
+	pauseVideo(): void;
+	seekTo(seconds: number, allowSeekAhead: boolean): void;
+	setVolume(volume: number): void;
+	getCurrentTime(): number;
+	getDuration(): number;
+	getPlayerState(): number;
+	destroy(): void;
+}
+
+interface YouTubePlayerOptions {
+	height?: string | number;
+	width?: string | number;
+	videoId?: string;
+	playerVars?: Record<string, number | string>;
+	events?: {
+		onReady?: (event: { target: YouTubePlayer }) => void;
+		onStateChange?: (event: { data: number }) => void;
+		onError?: (event: { data: number }) => void;
+	};
+}
+
+interface YouTubeApi {
+	Player: new (elementId: string, options: YouTubePlayerOptions) => YouTubePlayer;
+}
 
 declare global {
 	interface Window {
-		YT: typeof YT;
+		YT: YouTubeApi;
 		onYouTubeIframeAPIReady: (() => void) | undefined;
 	}
 }
 
-declare namespace YT {
-	class Player {
-		constructor(elementId: string, options: PlayerOptions);
-		playVideo(): void;
-		pauseVideo(): void;
-		seekTo(seconds: number, allowSeekAhead: boolean): void;
-		setVolume(volume: number): void;
-		getCurrentTime(): number;
-		getDuration(): number;
-		getPlayerState(): number;
-		destroy(): void;
-	}
-
-	interface PlayerOptions {
-		height?: string | number;
-		width?: string | number;
-		videoId?: string;
-		playerVars?: Record<string, number | string>;
-		events?: {
-			onReady?: (event: { target: Player }) => void;
-			onStateChange?: (event: { data: number }) => void;
-			onError?: (event: { data: number }) => void;
-		};
-	}
-
-	enum PlayerState {
-		UNSTARTED = -1,
-		ENDED = 0,
-		PLAYING = 1,
-		PAUSED = 2,
-		BUFFERING = 3,
-		CUED = 5
-	}
-}
-
-// YT.PlayerState is ambient-only, so it has no runtime value to compare against.
 const YT_STATE_PLAYING = 1;
 
 let apiLoaded = false;
@@ -105,7 +95,7 @@ function loadYouTubeAPI(): Promise<void> {
 export class YouTubePlaybackSource implements PlaybackSource {
 	readonly type = 'youtube' as const;
 
-	private player: YT.Player | null = null;
+	private player: YouTubePlayer | null = null;
 	private elementId: string;
 	private progressInterval: ReturnType<typeof setInterval> | null = null;
 	private stateCallbacks: ((state: PlaybackState) => void)[] = [];

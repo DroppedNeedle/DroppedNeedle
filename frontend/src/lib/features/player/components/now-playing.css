@@ -57,7 +57,3 @@
 .vinyl-spin {
 	animation: spin-vinyl 4.2s linear infinite;
 }
-
-.vinyl-spin.is-paused {
-	animation-play-state: paused;
-}

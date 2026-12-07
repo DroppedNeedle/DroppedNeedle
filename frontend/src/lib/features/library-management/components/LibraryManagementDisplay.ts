@@ -557,11 +557,45 @@ export function managementQuantity(value: number, singular: string, plural = `${
 	return `${value.toLocaleString()} ${value === 1 ? singular : plural}`;
 }
 
-export function formatManagementBytes(value: number): string {
-	if (value < 1024) return `${value} B`;
-	if (value < 1024 ** 2) return `${(value / 1024).toFixed(1)} KiB`;
-	if (value < 1024 ** 3) return `${(value / 1024 ** 2).toFixed(1)} MiB`;
-	return `${(value / 1024 ** 3).toFixed(1)} GiB`;
+const TAG_FIELD_LABELS: Record<string, string> = {
+	acoustid_fingerprint: 'AcoustID fingerprint',
+	acoustid_id: 'AcoustID',
+	album_artist: 'Album artist',
+	track_number: 'Track number',
+	disc_number: 'Disc number',
+	total_tracks: 'Total tracks',
+	total_discs: 'Total discs',
+	original_date: 'Original date',
+	catalog_number: 'Catalog number'
+};
+
+export function formatTagFieldLabel(field: string): string {
+	const mapped = TAG_FIELD_LABELS[field];
+	if (mapped) return mapped;
+	const cleaned = field.replaceAll('_', ' ').trim();
+	if (!cleaned) return 'Tag';
+	return (cleaned.charAt(0).toUpperCase() + cleaned.slice(1))
+		.replace(/\bMusicbrainz\b/gi, 'MusicBrainz')
+		.replace(/\bAcoustid\b/gi, 'AcoustID')
+		.replace(/\bIsrc\b/gi, 'ISRC')
+		.replace(/\bId\b/g, 'ID');
+}
+
+export function isOpaqueTagField(field: string, values: string[]): boolean {
+	if (
+		field === 'acoustid_fingerprint' ||
+		field === 'acoustid_id' ||
+		field.startsWith('musicbrainz_')
+	) {
+		return true;
+	}
+	return values.some((value) => value.length > 48 && !value.includes(' '));
+}
+
+export function opaqueTagAction(before: string[], after: string[]): string {
+	if (before.length === 0) return 'added';
+	if (after.length === 0) return 'removed';
+	return 'updated';
 }
 
 /** A server time in seconds; no time means the preview never expires. */

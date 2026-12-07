@@ -9,6 +9,7 @@
 	import { ArrowRight, ArrowUp } from 'lucide-svelte';
 	import SectionHead from '$lib/ui/SectionHead.svelte';
 	import type { BoardLook } from '$lib/ui/board/layout';
+	import { formatListenCount } from '$lib/utils/formatting';
 	import GenreTile from './GenreTile.svelte';
 
 	interface Props {
@@ -28,12 +29,6 @@
 	const folds = $derived(all.length > FIRST + 1);
 	let open = $state(false);
 	const shown = $derived(folds && !open ? all.slice(0, FIRST) : all);
-
-	function formatCount(n: number): string {
-		if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-		if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-		return n.toString();
-	}
 </script>
 
 <section>
@@ -48,7 +43,7 @@
 		{#each shown as genre (genre.name)}
 			<GenreTile
 				name={genre.name}
-				plays={genre.listen_count ? formatCount(genre.listen_count) : null}
+				plays={genre.listen_count ? formatListenCount(genre.listen_count, true) : null}
 			/>
 		{/each}
 		{#if folds}

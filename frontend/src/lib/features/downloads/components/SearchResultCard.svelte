@@ -12,6 +12,7 @@
 </script>
 
 <script lang="ts">
+	import { formatBytes } from '$lib/utils/formatting';
 	import {
 		AudioLines,
 		BadgeCheck,
@@ -61,12 +62,6 @@
 			? `${candidate.length_misses} ${candidate.length_misses === 1 ? 'length' : 'lengths'} off`
 			: null
 	);
-
-	function sizeLabel(bytes: number): string {
-		if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
-		if (bytes >= 1024 ** 2) return `${Math.round(bytes / 1024 ** 2)} MB`;
-		return `${Math.max(0, Math.round(bytes / 1024))} KB`;
-	}
 
 	const ageLabel = $derived.by(() => {
 		if (!candidate.posted_at) return '';
@@ -159,7 +154,7 @@
 					</span>
 				{/if}
 				{#if candidate.size_bytes > 0}
-					<span class="badge badge-ghost badge-sm">{sizeLabel(candidate.size_bytes)}</span>
+					<span class="badge badge-ghost badge-sm">{formatBytes(candidate.size_bytes)}</span>
 				{/if}
 				{#if isUsenet}
 					{#if candidate.indexer}

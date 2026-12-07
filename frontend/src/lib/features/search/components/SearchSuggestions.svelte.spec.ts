@@ -4,7 +4,8 @@ import { render } from 'vitest-browser-svelte';
 import SearchSuggestionsTestHarness from './SearchSuggestionsTestHarness.svelte';
 import type { SuggestResultV3 } from '$lib/features/search/queries/SearchV3Adapters';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { resetQueryCacheForUserSwitch } from '$lib/queries/QueryClient';
+import { clearPersistedQueryCache } from '$lib/queries/IndexedDbPersister.svelte';
+import { queryClient } from '$lib/queries/QueryClient';
 
 const mockRows: SuggestResultV3[] = [
 	{
@@ -63,7 +64,8 @@ describe('SearchSuggestions.svelte', () => {
 
 	beforeEach(async () => {
 		originalFetch = globalThis.fetch;
-		await resetQueryCacheForUserSwitch();
+		queryClient.clear();
+		await clearPersistedQueryCache();
 		authStore.setUser({
 			id: 'suggest-user',
 			display_name: 'Suggest User',
@@ -79,7 +81,8 @@ describe('SearchSuggestions.svelte', () => {
 
 	afterEach(async () => {
 		globalThis.fetch = originalFetch;
-		await resetQueryCacheForUserSwitch();
+		queryClient.clear();
+		await clearPersistedQueryCache();
 		authStore.clear();
 		vi.useRealTimers();
 	});

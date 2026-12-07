@@ -5,7 +5,7 @@
 	import { getSourcePlaylistDetailQuery } from '$lib/features/remote-library/queries/source-playlists.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import { withBasePath } from '$lib/utils/basePath';
-	import { formatTotalDurationSec } from '$lib/utils/formatting';
+	import { formatDurationSec, formatTotalDurationSec } from '$lib/utils/formatting';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import { Download } from 'lucide-svelte';
@@ -168,9 +168,7 @@
 								<td class="text-muted">{track.album_name}</td>
 								<td class="text-right text-muted">
 									{#if track.duration_secs}
-										{Math.floor(track.duration_secs / 60)}:{String(
-											track.duration_secs % 60
-										).padStart(2, '0')}
+										{formatDurationSec(track.duration_secs, '')}
 									{/if}
 								</td>
 							</tr>

@@ -7,9 +7,9 @@ import {
 	invalidateMusicBrainzProviderQueries,
 	invalidateQueriesWithPersister,
 	queryClient,
-	resetQueryCacheForUserSwitch,
 	setQueryDataWithPersister
 } from './QueryClient';
+import { clearUserSessionState } from '$lib/utils/userSessionCleanup';
 import {
 	PERSIST,
 	PERSIST_PROVIDER,
@@ -146,7 +146,7 @@ it('retains persisted data for ordinary invalidation and removes it for an expli
 it('clears memory and persisted user data on account switch', async () => {
 	const key = LibraryQueryKeyFactory.catalog.stats('old-user');
 	const storageKey = await savedQuery(key, { albums: 1 });
-	await resetQueryCacheForUserSwitch();
+	await clearUserSessionState();
 	expect(queryClient.getQueryData(key)).toBeUndefined();
 	expect(await get(storageKey)).toBeUndefined();
 });
