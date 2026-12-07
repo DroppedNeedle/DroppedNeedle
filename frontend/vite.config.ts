@@ -50,9 +50,264 @@ function cardRuntimeTestMiddleware(): Plugin {
 	};
 }
 
-function manualChunks(id: string): string | undefined {
-	const path = id.replace(/\\/g, '/');
-	if (path.includes('/node_modules/lucide-svelte/')) return 'icons';
+type ModuleInfoLike = {
+	importers?: readonly string[];
+	dynamicImporters?: readonly string[];
+	importedIds?: readonly string[];
+	exportedBindings?: Record<string, string[]> | null;
+	ast?: { body?: readonly unknown[] } | null;
+};
+
+type GetModuleInfo = (id: string) => ModuleInfoLike | null;
+
+// Minimal modules needed by root +layout and shell-free routes (/login, /setup).
+// Kept strictly independent of shell-core so boot pages never pull the app shell.
+const BOOT_CORE_PATHS = new Set([
+	'/src/lib/media/icons/JellyfinIcon.svelte',
+	'/src/lib/media/icons/PlexIcon.svelte',
+	'/src/lib/queries/IndexedDbPersister.svelte.ts',
+	'/src/lib/queries/QueryClient.ts',
+	'/src/lib/queries/QueryProvider.svelte',
+	'/src/lib/queries/events/MuxEventStream.ts',
+	'/src/lib/queries/keys.ts',
+	'/src/lib/queries/musicbrainz/sourceScope.svelte.ts',
+	'/src/lib/queries/persistedCache.ts',
+	'/src/lib/queries/staleTime.ts',
+	'/src/lib/stores/authStore.svelte.ts',
+	'/src/lib/stores/serviceStatus.ts',
+	'/src/lib/stores/theme.svelte.ts',
+	'/src/lib/utils/basePath.ts',
+	'/src/lib/utils/fullPageLoad.ts',
+	'/src/lib/utils/pageErrors.ts',
+	'/src/lib/utils/serviceError.ts',
+	'/src/lib/utils/signInReturn.ts',
+	'/src/lib/utils/userSessionCleanup.ts'
+]);
+
+// Authenticated shell / Home shared modules (events, effects, stores, shared
+// media, core utils). Route-only media and utility files are intentionally
+// omitted so Rollup chunks them naturally with their routes.
+const SHELL_CORE_PATHS = new Set([
+	'/src/lib/media/AlbumImage.svelte',
+	'/src/lib/media/ArtistImage.svelte',
+	'/src/lib/media/BaseImage.svelte',
+	'/src/lib/media/MediaTile.svelte',
+	'/src/lib/media/coverRefresh.svelte.ts',
+	'/src/lib/media/coverWarmCoordinator.ts',
+	'/src/lib/media/icons/GitHubIcon.svelte',
+	'/src/lib/media/icons/NavidromeIcon.svelte',
+	'/src/lib/media/icons/YouTubeIcon.svelte',
+	'/src/lib/media/imageSuffix.ts',
+	'/src/lib/media/lazyImage.ts',
+	'/src/lib/queries/effects.ts',
+	'/src/lib/queries/events/dispatcher.ts',
+	'/src/lib/queries/featureKeys.ts',
+	'/src/lib/queries/readNow.ts',
+	'/src/lib/queries/remotes/params.ts',
+	'/src/lib/stores/customCss.svelte.ts',
+	'/src/lib/stores/customCssRules.json',
+	'/src/lib/stores/library.ts',
+	'/src/lib/stores/sidebar.svelte.ts',
+	'/src/lib/stores/syncStatus.svelte.ts',
+	'/src/lib/stores/toast.ts',
+	'/src/lib/stores/version.svelte.ts',
+	'/src/lib/utils/entityRoutes.ts',
+	'/src/lib/utils/errorHandling.ts',
+	'/src/lib/utils/formatting.ts',
+	'/src/lib/utils/logout.ts'
+]);
+
+const LUCIDE_ICON_FILE_RE =
+	/\/node_modules\/lucide-svelte\/dist\/icons\/(?!index\.js$)([a-z0-9-]+)\.(?:svelte|js)$/;
+const LUCIDE_SPEC_SLUG_RE = /(?:^|\/)([a-z0-9-]+)\.(?:svelte|js)$/;
+const sharedIconCache = new WeakMap<GetModuleInfo, Set<string>>();
+
+function normalizePath(id: string): string {
+	return id.replace(/\\/g, '/').split('?', 1)[0];
+}
+
+function isSharedIconHost(normalized: string): boolean {
+	return (
+		normalized.includes('/src/lib/shell/') ||
+		(normalized.includes('/src/lib/ui/') && !normalized.includes('/src/lib/ui/board/')) ||
+		normalized.endsWith('/src/routes/+layout.svelte') ||
+		normalized.endsWith('/src/routes/+page.svelte')
+	);
+}
+
+/**
+ * Computes which Lucide icon slugs belong in the shared `icons` chunk for this
+ * Rollup build: icons used by the shell, `lib/ui`, root layout, or 2+ routes.
+ * Single-route icons return `undefined` in `manualChunks` so they stay in their
+ * route's chunk instead of loading on Home.
+ */
+function getSharedLucideSlugs(iconId: string, getModuleInfo: GetModuleInfo): Set<string> {
+	const cached = sharedIconCache.get(getModuleInfo);
+	if (cached) return cached;
+
+	const shared = new Set<string>();
+	sharedIconCache.set(getModuleInfo, shared);
+
+	// Find the lucide-svelte barrel by walking up importers inside lucide-svelte.
+	let barrelId: string | null = null;
+	const seenUp = new Set<string>();
+	const queue = [iconId];
+	while (queue.length > 0) {
+		const cur = queue.shift()!;
+		if (seenUp.has(cur)) continue;
+		seenUp.add(cur);
+		const norm = normalizePath(cur);
+		if (norm.endsWith('/node_modules/lucide-svelte/dist/lucide-svelte.js')) {
+			barrelId = cur;
+			break;
+		}
+		if (!norm.includes('/node_modules/lucide-svelte/')) continue;
+		for (const imp of getModuleInfo(cur)?.importers ?? []) {
+			if (!seenUp.has(imp)) queue.push(imp);
+		}
+	}
+	if (!barrelId) return shared;
+
+	// Map every exported icon/alias symbol name to its canonical icon slug.
+	const exportToSlug = new Map<string, string>();
+	const seenDown = new Set<string>();
+	const downQueue = [barrelId];
+	while (downQueue.length > 0) {
+		const cur = downQueue.shift()!;
+		if (seenDown.has(cur)) continue;
+		seenDown.add(cur);
+		const norm = normalizePath(cur);
+		if (!norm.includes('/node_modules/lucide-svelte/dist/')) continue;
+		if (LUCIDE_ICON_FILE_RE.test(norm)) continue;
+		const info = getModuleInfo(cur);
+		if (!info) continue;
+		const bindings = info.exportedBindings;
+		if (bindings) {
+			for (const [spec, names] of Object.entries(bindings)) {
+				const match = LUCIDE_SPEC_SLUG_RE.exec(spec);
+				if (!match || match[1] === 'index') continue;
+				const slug = match[1];
+				for (const name of names) {
+					if (name !== '*') exportToSlug.set(name, slug);
+				}
+			}
+		}
+		for (const dep of info.importedIds ?? []) {
+			if (!seenDown.has(dep)) downQueue.push(dep);
+		}
+	}
+
+	// Collect direct app importers per icon slug from each importer's parsed AST.
+	const slugConsumers = new Map<string, Set<string>>();
+	const addConsumer = (slug: string, appId: string) => {
+		let set = slugConsumers.get(slug);
+		if (!set) {
+			set = new Set();
+			slugConsumers.set(slug, set);
+		}
+		set.add(appId);
+	};
+
+	for (const importerId of getModuleInfo(barrelId)?.importers ?? []) {
+		const norm = normalizePath(importerId);
+		if (norm.includes('/node_modules/lucide-svelte/')) continue;
+		const body = getModuleInfo(importerId)?.ast?.body;
+		if (!Array.isArray(body)) continue;
+		for (const node of body) {
+			if (
+				!node ||
+				typeof node !== 'object' ||
+				(node as { type?: string }).type !== 'ImportDeclaration'
+			) {
+				continue;
+			}
+			const decl = node as {
+				source?: { value?: unknown };
+				specifiers?: readonly {
+					type?: string;
+					imported?: { name?: string; value?: string };
+				}[];
+			};
+			if (decl.source?.value !== 'lucide-svelte') continue;
+			for (const spec of decl.specifiers ?? []) {
+				if (spec.type !== 'ImportSpecifier') continue;
+				const name = spec.imported?.name ?? spec.imported?.value;
+				if (!name) continue;
+				const slug = exportToSlug.get(name);
+				if (slug) addConsumer(slug, importerId);
+			}
+		}
+	}
+
+	// Check whether an app module is statically reachable from the shell,
+	// shared lib/ui kit, root layout, or Home.
+	const sharedHostCache = new Map<string, boolean>();
+	function reachesSharedHost(modId: string): boolean {
+		const hit = sharedHostCache.get(modId);
+		if (hit !== undefined) return hit;
+
+		let found = false;
+		const visited = new Set<string>();
+		const stack = [modId];
+		while (stack.length > 0) {
+			const cur = stack.pop()!;
+			if (visited.has(cur)) continue;
+			visited.add(cur);
+			const norm = normalizePath(cur);
+			if (isSharedIconHost(norm)) {
+				found = true;
+				break;
+			}
+			for (const parent of getModuleInfo(cur)?.importers ?? []) {
+				if (!visited.has(parent)) stack.push(parent);
+			}
+		}
+		sharedHostCache.set(modId, found);
+		return found;
+	}
+
+	for (const [slug, consumers] of slugConsumers) {
+		for (const consumer of consumers) {
+			if (reachesSharedHost(consumer)) {
+				shared.add(slug);
+				break;
+			}
+		}
+	}
+
+	return shared;
+}
+
+function manualChunks(id: string, meta: { getModuleInfo: GetModuleInfo }): string | undefined {
+	const path = normalizePath(id);
+	if (path.includes('/node_modules/lucide-svelte/')) {
+		// Barrel and alias re-export files are side-effect free and tree-shaken away.
+		if (
+			path.endsWith('/lucide-svelte/dist/lucide-svelte.js') ||
+			path.endsWith('/lucide-svelte/dist/icons/index.js') ||
+			path.includes('/lucide-svelte/dist/aliases/')
+		) {
+			return undefined;
+		}
+		const iconMatch = LUCIDE_ICON_FILE_RE.exec(path);
+		if (iconMatch) {
+			const slug = iconMatch[1];
+			// Direct imports of `lucide-svelte/icons/<name>` bypass the barrel: check importers directly.
+			const info = meta.getModuleInfo(id);
+			const directAppImporters = (info?.importers ?? []).filter(
+				(imp) => !normalizePath(imp).includes('/node_modules/lucide-svelte/')
+			);
+			if (
+				directAppImporters.length > 0 &&
+				directAppImporters.some((imp) => isSharedIconHost(normalizePath(imp)))
+			) {
+				return 'icons';
+			}
+			return getSharedLucideSlugs(id, meta.getModuleInfo).has(slug) ? 'icons' : undefined;
+		}
+		// Shared Lucide runtime (`Icon.svelte`, `defaultAttributes.js`, `utils/`).
+		return 'icons';
+	}
 	if (
 		path.includes('/node_modules/@tanstack/') &&
 		!path.includes('/node_modules/@tanstack/svelte-query-devtools')
@@ -60,13 +315,12 @@ function manualChunks(id: string): string | undefined {
 		return 'query';
 	}
 	if (path.includes('/node_modules/svelte/')) return 'svelte';
-	if (
-		path.includes('/src/lib/media/') ||
-		path.includes('/src/lib/utils/') ||
-		path.includes('/src/lib/stores/') ||
-		path.includes('/src/lib/queries/')
-	) {
-		return 'core';
+
+	const srcIndex = path.indexOf('/src/lib/');
+	if (srcIndex >= 0) {
+		const rel = path.slice(srcIndex);
+		if (BOOT_CORE_PATHS.has(rel)) return 'boot-core';
+		if (SHELL_CORE_PATHS.has(rel)) return 'shell-core';
 	}
 	return undefined;
 }

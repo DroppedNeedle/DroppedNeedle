@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { slide, fly } from '$lib/ui/motion';
+	import { fly } from '$lib/ui/motion';
 	import type { PlaylistDetail, PlaylistTrack } from '$lib/api/playlists';
 	import {
 		createRemovePlaylistTrackV3Mutation,
@@ -46,6 +46,7 @@
 	import Button from '$lib/ui/Button.svelte';
 	import VinylRecord from '$lib/ui/VinylRecord.svelte';
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
+	import VirtualRows from '$lib/ui/VirtualRows.svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 
 	interface Props {
@@ -142,6 +143,8 @@
 	let dragOverIndex = $state<number | null>(null);
 	let removingTrackIds = $state<Set<string>>(new Set());
 	let liveMessage = $state('');
+	let virtualList = $state<VirtualRows>();
+	const ROW_PITCH = 60;
 
 	let reorderTimeout: ReturnType<typeof setTimeout> | null = null;
 	let pendingReorderTrackId: string | null = null;
@@ -381,9 +384,11 @@
 		let newIndex: number | null = null;
 		if (e.key === 'ArrowUp' && index > 0) {
 			e.preventDefault();
+			e.stopPropagation();
 			newIndex = index - 1;
 		} else if (e.key === 'ArrowDown' && index < playlist.tracks.length - 1) {
 			e.preventDefault();
+			e.stopPropagation();
 			newIndex = index + 1;
 		}
 		if (newIndex === null) return;
@@ -399,9 +404,19 @@
 		newTracks.splice(newIndex, 0, track);
 		playlist.tracks = newTracks;
 
+		const movedTo = newIndex;
 		tick().then(() => {
-			const handles = document.querySelectorAll<HTMLElement>('[aria-label="Drag to reorder"]');
-			handles[newIndex!]?.focus();
+			const row = document.querySelector<HTMLElement>(`[data-track-index="${movedTo}"]`);
+			const rect = row?.getBoundingClientRect();
+			if (!rect || rect.top < 80 || rect.bottom > window.innerHeight) {
+				virtualList?.scrollToIndex(movedTo);
+			}
+			tick().then(() => {
+				const handle = document.querySelector<HTMLElement>(
+					`[data-track-index="${movedTo}"] [aria-label="Drag to reorder"]`
+				);
+				handle?.focus();
+			});
 		});
 
 		liveMessage = `Track moved to position ${newIndex + 1}`;
@@ -530,171 +545,181 @@
 				<span class="pl-row__menu" aria-hidden="true"></span>
 			</div>
 		{/snippet}
-		<ul class="divide-y divide-paper-border">
-			{#each playlist.tracks as track, i (track.id)}
-				{@const isCurrentlyPlaying =
-					playerStore.isPlaying &&
-					(playerStore.currentQueueItem?.playlistTrackId
-						? playerStore.currentQueueItem.playlistTrackId === track.id
-						: playerStore.currentQueueItem?.trackSourceId === track.track_source_id &&
-							playerStore.currentQueueItem?.sourceType === track.source_type)}
-				{@const albumLinked = isValidMbid(track.album_id)}
-				{@const entry = entries.get(track.id)}
-				{@const chip = entry ? ENTRY_CHIPS[entry.state] : null}
-				<li
-					transition:slide={{ duration: 200 }}
-					class="pl-row group {selectedIds.has(track.id)
-						? 'pl-row--selected'
-						: isCurrentlyPlaying
-							? 'pl-row--playing'
-							: ''}"
-					class:opacity-50={dragIndex === i}
-					class:pl-row--drop={dragOverIndex === i && dragIndex !== null && dragIndex !== i}
-					draggable={!selectionMode && !readonly}
-					ondragstart={(e) => handleDragStart(e, i)}
-					ondragover={(e) => handleDragOver(e, i)}
-					ondragleave={handleDragLeave}
-					ondrop={(e) => void handleDrop(e, i)}
-					ondragend={handleDragEnd}
-					role="listitem"
-					aria-roledescription="sortable"
-				>
-					{#if !readonly}
-						<button
-							type="button"
-							class="pl-row__grip cursor-grab touch-none transition-opacity active:cursor-grabbing {selectionMode
-								? 'pointer-events-none opacity-0'
-								: 'pl-reveal'}"
-							aria-label="Drag to reorder"
-							onkeydown={(e) => void handleTrackKeydown(e, i)}
-							tabindex={selectionMode ? -1 : 0}
-							aria-hidden={selectionMode ? 'true' : undefined}
-						>
-							<GripVertical class="size-4" />
-						</button>
-
-						<span class="pl-row__check">
-							<input
-								type="checkbox"
-								class="checkbox checkbox-sm transition-opacity {selectionMode ? '' : 'pl-reveal'}"
-								checked={selectedIds.has(track.id)}
-								onclick={(e: MouseEvent) => {
-									e.stopPropagation();
-									toggleTrackSelection(track.id, i, e.shiftKey);
-								}}
-								aria-label="Select {track.track_name}"
-							/>
-						</span>
-					{/if}
-
-					<span class="pl-row__num">
-						{#if isCurrentlyPlaying}
-							<NowPlayingIndicator color="bg-primary" />
-						{:else}
-							<span class="pl-row__index">{i + 1}</span>
+		<VirtualRows
+			bind:this={virtualList}
+			count={playlist.tracks.length}
+			pitch={ROW_PITCH}
+			label="Playlist tracks"
+			class="divide-y divide-paper-border"
+		>
+			{#snippet item(i)}
+				{@const track = playlist.tracks[i]}
+				{#if track}
+					{@const isCurrentlyPlaying =
+						playerStore.isPlaying &&
+						(playerStore.currentQueueItem?.playlistTrackId
+							? playerStore.currentQueueItem.playlistTrackId === track.id
+							: playerStore.currentQueueItem?.trackSourceId === track.track_source_id &&
+								playerStore.currentQueueItem?.sourceType === track.source_type)}
+					{@const albumLinked = isValidMbid(track.album_id)}
+					{@const entry = entries.get(track.id)}
+					{@const chip = entry ? ENTRY_CHIPS[entry.state] : null}
+					<div
+						data-track-index={i}
+						class="pl-row group {selectedIds.has(track.id)
+							? 'pl-row--selected'
+							: isCurrentlyPlaying
+								? 'pl-row--playing'
+								: ''}"
+						class:opacity-50={dragIndex === i}
+						class:pl-row--drop={dragOverIndex === i && dragIndex !== null && dragIndex !== i}
+						draggable={!selectionMode && !readonly}
+						ondragstart={(e) => handleDragStart(e, i)}
+						ondragover={(e) => handleDragOver(e, i)}
+						ondragleave={handleDragLeave}
+						ondrop={(e) => void handleDrop(e, i)}
+						ondragend={handleDragEnd}
+						role="cell"
+						tabindex={-1}
+						aria-roledescription="sortable"
+					>
+						{#if !readonly}
 							<button
 								type="button"
-								class="pl-row__play"
-								aria-label="Play {track.track_name}"
-								onclick={(e) => {
-									e.stopPropagation();
-									onplaytrack?.(i);
-								}}
+								class="pl-row__grip cursor-grab touch-none transition-opacity active:cursor-grabbing {selectionMode
+									? 'pointer-events-none opacity-0'
+									: 'pl-reveal'}"
+								aria-label="Drag to reorder"
+								onkeydown={(e) => void handleTrackKeydown(e, i)}
+								tabindex={selectionMode ? -1 : 0}
+								aria-hidden={selectionMode ? 'true' : undefined}
 							>
-								<Play class="size-4 fill-current" />
+								<GripVertical class="size-4" />
 							</button>
-						{/if}
-					</span>
 
-					<AlbumImage
-						customUrl={track.cover_url ?? null}
-						alt=""
-						size="full"
-						requestSize={250}
-						rounded="sm"
-						className="pl-row__art size-10 shrink-0"
-					/>
+							<span class="pl-row__check">
+								<input
+									type="checkbox"
+									class="checkbox checkbox-sm transition-opacity {selectionMode ? '' : 'pl-reveal'}"
+									checked={selectedIds.has(track.id)}
+									onclick={(e: MouseEvent) => {
+										e.stopPropagation();
+										toggleTrackSelection(track.id, i, e.shiftKey);
+									}}
+									aria-label="Select {track.track_name}"
+								/>
+							</span>
+						{/if}
 
-					<span class="pl-row__title">
-						{#if albumLinked}
-							<a href={withBasePath(`/album/${track.album_id}`)} class="pl-row__name">
-								{track.track_name}
-							</a>
-						{:else}
-							<span class="pl-row__name">{track.track_name}</span>
-						{/if}
-						{#if chip}
-							<StatusChip tone={chip.tone} size="xs" class="self-start">{chip.label}</StatusChip>
-						{/if}
-						<span class="pl-row__sub">
-							{#if track.artist_id}
-								<a href={withBasePath(`/artist/${track.artist_id}`)} class="hover:underline">
-									{track.artist_name}
+						<span class="pl-row__num">
+							{#if isCurrentlyPlaying}
+								<NowPlayingIndicator color="bg-primary" />
+							{:else}
+								<span class="pl-row__index">{i + 1}</span>
+								<button
+									type="button"
+									class="pl-row__play"
+									aria-label="Play {track.track_name}"
+									onclick={(e) => {
+										e.stopPropagation();
+										onplaytrack?.(i);
+									}}
+								>
+									<Play class="size-4 fill-current" />
+								</button>
+							{/if}
+						</span>
+
+						<AlbumImage
+							customUrl={track.cover_url ?? null}
+							alt=""
+							size="full"
+							requestSize={250}
+							rounded="sm"
+							className="pl-row__art size-10 shrink-0"
+						/>
+
+						<span class="pl-row__title">
+							{#if albumLinked}
+								<a href={withBasePath(`/album/${track.album_id}`)} class="pl-row__name">
+									{track.track_name}
 								</a>
 							{:else}
-								{track.artist_name}
+								<span class="pl-row__name">{track.track_name}</span>
 							{/if}
-							{#if track.album_name}
-								<span class="md:hidden">
-									<span aria-hidden="true"> · </span>
-									{#if albumLinked}
-										<a href={withBasePath(`/album/${track.album_id}`)} class="hover:underline">
+							{#if chip}
+								<StatusChip tone={chip.tone} size="xs" class="self-start">{chip.label}</StatusChip>
+							{/if}
+							<span class="pl-row__sub">
+								{#if track.artist_id}
+									<a href={withBasePath(`/artist/${track.artist_id}`)} class="hover:underline">
+										{track.artist_name}
+									</a>
+								{:else}
+									{track.artist_name}
+								{/if}
+								{#if track.album_name}
+									<span class="md:hidden">
+										<span aria-hidden="true"> · </span>
+										{#if albumLinked}
+											<a href={withBasePath(`/album/${track.album_id}`)} class="hover:underline">
+												{track.album_name}
+											</a>
+										{:else}
 											{track.album_name}
-										</a>
-									{:else}
-										{track.album_name}
-									{/if}
+										{/if}
+									</span>
+								{/if}
+							</span>
+							{#if entry?.listed_on}
+								<span class="pl-row__listed pl-row__listed--phone">
+									Spotify lists it on {entry.listed_on}
 								</span>
 							{/if}
 						</span>
-						{#if entry?.listed_on}
-							<span class="pl-row__listed pl-row__listed--phone">
-								Spotify lists it on {entry.listed_on}
+
+						{#if !readonly}
+							<span class="pl-row__source">
+								<!-- A song with no source yet has none to show or switch. -->
+								{#if track.source_type}
+									<SourcePickerDropdown
+										currentSource={playlistRowSource(track) ?? track.source_type}
+										availableSources={chipSources(track)}
+										onchange={(src) => void handleSourceChange(track, src)}
+									/>
+								{/if}
 							</span>
 						{/if}
-					</span>
 
-					{#if !readonly}
-						<span class="pl-row__source">
-							<!-- A song with no source yet has none to show or switch. -->
-							{#if track.source_type}
-								<SourcePickerDropdown
-									currentSource={playlistRowSource(track) ?? track.source_type}
-									availableSources={chipSources(track)}
-									onchange={(src) => void handleSourceChange(track, src)}
-								/>
+						<span class="pl-row__album">
+							{#if track.album_name}
+								{#if albumLinked}
+									<a href={withBasePath(`/album/${track.album_id}`)} class="hover:underline">
+										{track.album_name}
+									</a>
+								{:else}
+									{track.album_name}
+								{/if}
+							{/if}
+							{#if entry?.listed_on}
+								<span class="pl-row__listed">Spotify lists it on {entry.listed_on}</span>
 							{/if}
 						</span>
-					{/if}
 
-					<span class="pl-row__album">
-						{#if track.album_name}
-							{#if albumLinked}
-								<a href={withBasePath(`/album/${track.album_id}`)} class="hover:underline">
-									{track.album_name}
-								</a>
-							{:else}
-								{track.album_name}
-							{/if}
-						{/if}
-						{#if entry?.listed_on}
-							<span class="pl-row__listed">Spotify lists it on {entry.listed_on}</span>
-						{/if}
-					</span>
+						<span class="pl-row__time">{formatDurationSec(track.duration)}</span>
 
-					<span class="pl-row__time">{formatDurationSec(track.duration)}</span>
-
-					<span class="pl-row__menu">
-						<ContextMenu
-							items={getTrackMenuItems(track)}
-							position="end"
-							size="xs"
-							label="More actions for {track.track_name}"
-						/>
-					</span>
-				</li>
-			{/each}
-		</ul>
+						<span class="pl-row__menu">
+							<ContextMenu
+								items={getTrackMenuItems(track)}
+								position="end"
+								size="xs"
+								label="More actions for {track.track_name}"
+							/>
+						</span>
+					</div>
+				{/if}
+			{/snippet}
+		</VirtualRows>
 	</PaperPanel>
 
 	{#if selectionMode}

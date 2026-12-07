@@ -9,6 +9,7 @@ import { resolveCoverRoute } from './covers';
 import { handleCardFeedRpc } from './feeds';
 import { CARD_BRIDGE_HOST_SENTINEL, createCardBridgeHost } from './host.svelte';
 import { handleCardPluginRpc } from './plugins';
+import { getCardReadQueryOptions } from './reads';
 
 function makeCaps(overrides: Partial<CardCapabilities> = {}): CardCapabilities {
 	return {
@@ -532,5 +533,76 @@ describe('validateOpenPath', () => {
 		]) {
 			expect(() => validateOpenPath(bad)).toThrow();
 		}
+	});
+});
+
+describe('getCardReadQueryOptions', () => {
+	it('reuses canonical feature keys with scope prefix and keeps card-only reads scoped by feed id', () => {
+		expect(getCardReadQueryOptions('library.stats', {}, 'u1')?.queryKey).toEqual([
+			'user:u1',
+			'library',
+			'catalog',
+			'stats'
+		]);
+		expect(getCardReadQueryOptions('library.artist', { id: 'a1' }, 'u1')?.queryKey).toEqual([
+			'user:u1',
+			'library',
+			'catalog',
+			'artist-detail',
+			'a1'
+		]);
+		expect(getCardReadQueryOptions('library.artist_gap', { id: 'a1' }, 'u1')?.queryKey).toEqual([
+			'user:u1',
+			'library',
+			'catalog',
+			'artist-gap',
+			'a1'
+		]);
+		expect(
+			getCardReadQueryOptions('library.artist_gap', { id: 'a1', limit: 10 }, 'u1')?.queryKey
+		).toEqual(['user:u1', 'cards', 'read', 'library.artist_gap', { id: 'a1', limit: 10 }]);
+		expect(getCardReadQueryOptions('following.concerts', { limit: 3 }, 'u1')?.queryKey).toEqual([
+			'user:u1',
+			'following',
+			'concerts'
+		]);
+		expect(getCardReadQueryOptions('requests.mine', { limit: 5 }, 'u1')?.queryKey).toEqual([
+			'user:u1',
+			'requests',
+			'active-mine'
+		]);
+		expect(getCardReadQueryOptions('discover.week', {}, 'u1')?.queryKey).toEqual([
+			'user:u1',
+			'discover',
+			'week'
+		]);
+		expect(getCardReadQueryOptions('discover.later', { limit: 4 }, 'u1')?.queryKey).toEqual([
+			'user:u1',
+			'discover',
+			'later'
+		]);
+		expect(getCardReadQueryOptions('smart_playlists.list', {}, 'u1')?.queryKey).toEqual([
+			'user:u1',
+			'playlists',
+			'smart-list'
+		]);
+		expect(getCardReadQueryOptions('playlists.tracks', { id: 'p1' }, 'u1')?.queryKey).toEqual([
+			'user:u1',
+			'playlists',
+			'detail',
+			'p1'
+		]);
+		expect(getCardReadQueryOptions('listening.recent', {}, 'u1')?.queryKey).toEqual([
+			'user:u1',
+			'home',
+			'page'
+		]);
+		expect(getCardReadQueryOptions('library.albums', { limit: 4 }, 'u1')?.queryKey[0]).toBe(
+			'user:u1'
+		);
+		expect(getCardReadQueryOptions('library.albums', { limit: 4 }, undefined)?.queryKey[0]).toBe(
+			'signed-out'
+		);
+		expect(getCardReadQueryOptions('player.now', {}, 'u1')).toBeNull();
 	});
 });

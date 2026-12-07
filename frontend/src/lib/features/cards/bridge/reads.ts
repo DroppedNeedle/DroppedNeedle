@@ -3,13 +3,28 @@
 // the typed v3 client so cards share cache with Home, never duplicate network
 // requests, and never trigger ListenBrainz/MetaBrainz upstream calls.
 
+import type { QueryKey, QueryMeta } from '@tanstack/svelte-query';
 import { api } from '$lib/api/client';
 import { v3 } from '$lib/api/v3/endpoint';
 import type { components } from '$lib/api/v3/openapi';
+import { DiscoverQueryKeyFactory } from '$lib/features/discover/queries/DiscoverQueryKeyFactory';
+import { LATER_PAGE } from '$lib/features/discover/queries/later.svelte';
+import { getWeekQueryOptions } from '$lib/features/discover/queries/week.svelte';
+import { DownloadQueryKeyFactory } from '$lib/features/downloads/queries/DownloadQueryKeyFactory';
+import { FollowQueryKeyFactory } from '$lib/features/following/queries/FollowQueryKeyFactory';
 import { getHomeQueryOptions } from '$lib/features/home/queries/home.svelte';
+import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQueryKeyFactory';
 import { playerStore } from '$lib/features/player/state/player.svelte';
+import { PlaylistQueryKeyFactory } from '$lib/features/playlists/queries/PlaylistQueryKeyFactory';
+import { RequestQueryKeyFactory } from '$lib/features/requests/queries/RequestQueryKeyFactory';
 import { queryClient } from '$lib/queries/QueryClient';
-import { CardQueryKeyFactory } from '$lib/queries/featureKeys';
+import {
+	CardQueryKeyFactory,
+	ProblemsQueryKeyFactory,
+	SystemQueryKeyFactory,
+	YearReviewQueryKeyFactory
+} from '$lib/queries/featureKeys';
+import { PERSIST } from '$lib/queries/persistedCache';
 import { STALE_DEFAULT, STALE_LIVE, STALE_SLOW } from '$lib/queries/staleTime';
 import { authStore } from '$lib/stores/authStore.svelte';
 import type { CanonicalReadId } from '../runtime/manifest';
@@ -139,29 +154,42 @@ export function readPlayerSnapshot(): DnPlayerState {
 	};
 }
 
+export interface CardReadQueryOptions {
+	readonly queryKey: QueryKey;
+	readonly staleTime: number;
+	readonly meta?: QueryMeta;
+	readonly refetchOnWindowFocus?: boolean;
+	readonly queryFn: (context: { signal: AbortSignal }) => Promise<unknown>;
+	readonly select?: (data: unknown) => unknown;
+}
+
 /**
- * Dispatch one declared canonical read feed (`dn.read(id, params)`).
- * Capability checks happen in the bridge host before calling this function.
- * Never forwards a single card's unmount AbortSignal into shared `fetchQuery`
- * entries so unmounting one card never aborts a shared Home/sibling query.
+ * Builds TanStack Query options for a single-query canonical card read,
+ * reusing canonical feature query keys (and matching `staleTime`/`meta`)
+ * wherever endpoint and response shape match an existing feature query.
+ * Returns `null` for live player snapshots (`player.now`) and multi-query
+ * admin composites (`admin.downloads`, `admin.health`).
  */
-export async function executeCardRead(
+export function getCardReadQueryOptions(
 	readId: CanonicalReadId,
-	rawParams: Record<string, unknown> = {}
-): Promise<unknown> {
-	const userId = authStore.user?.id;
+	rawParams: Record<string, unknown> = {},
+	userId: string | null | undefined = authStore.user?.id
+): CardReadQueryOptions | null {
 	const params = rawParams ?? {};
 
 	switch (readId) {
 		case 'player.now':
-			return readPlayerSnapshot();
+		case 'admin.downloads':
+		case 'admin.health':
+			return null;
 
 		case 'library.stats':
-			return queryClient.fetchQuery({
-				queryKey: cardReadKey(userId, readId),
+			return {
+				queryKey: LibraryQueryKeyFactory.catalog.stats(userId),
+				meta: PERSIST,
 				staleTime: STALE_DEFAULT,
 				queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/library/stats'), { signal })
-			});
+			};
 
 		case 'library.albums': {
 			const query = {
@@ -188,11 +216,11 @@ export async function executeCardRead(
 						: undefined,
 				favorites: optionalBool(params.favorites)
 			};
-			return queryClient.fetchQuery({
+			return {
 				queryKey: cardReadKey(userId, readId, query),
 				staleTime: STALE_DEFAULT,
 				queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/library/albums', { query }), { signal })
-			});
+			};
 		}
 
 		case 'library.artists': {
@@ -208,11 +236,11 @@ export async function executeCardRead(
 				favorites: optionalBool(params.favorites),
 				include_play_stats: optionalBool(params.include_play_stats)
 			};
-			return queryClient.fetchQuery({
+			return {
 				queryKey: cardReadKey(userId, readId, query),
 				staleTime: STALE_DEFAULT,
 				queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/library/artists', { query }), { signal })
-			});
+			};
 		}
 
 		case 'library.tracks': {
@@ -234,127 +262,139 @@ export async function executeCardRead(
 				favorites: optionalBool(params.favorites),
 				include_play_stats: optionalBool(params.include_play_stats)
 			};
-			return queryClient.fetchQuery({
+			return {
 				queryKey: cardReadKey(userId, readId, query),
 				staleTime: STALE_DEFAULT,
 				queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/library/tracks', { query }), { signal })
-			});
+			};
 		}
 
 		case 'library.genres':
-			return queryClient.fetchQuery({
+			return {
 				queryKey: cardReadKey(userId, readId),
 				staleTime: STALE_SLOW,
 				queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/library/genres'), { signal })
-			});
+			};
 
 		case 'library.decades':
-			return queryClient.fetchQuery({
+			return {
 				queryKey: cardReadKey(userId, readId),
 				staleTime: STALE_SLOW,
 				queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/library/decades'), { signal })
-			});
+			};
 
 		case 'library.formats':
-			return queryClient.fetchQuery({
+			return {
 				queryKey: cardReadKey(userId, readId),
 				staleTime: STALE_SLOW,
 				queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/library/albums/formats'), { signal })
-			});
+			};
 
 		case 'library.album_tracks': {
 			const id = requireId(params, 'album_id', 'id');
+			const offset = optionalInt(params.offset, 0, 10_000);
 			const query = {
 				limit: clampLimit(params.limit, MAX_CARD_READ_LIMIT),
-				offset: optionalInt(params.offset, 0, 10_000)
+				...(offset !== undefined ? { offset } : {})
 			};
-			return queryClient.fetchQuery({
-				queryKey: cardReadKey(userId, readId, { id, ...query }),
+			return {
+				queryKey: LibraryQueryKeyFactory.catalog.albumTracks(userId, id, query),
+				meta: PERSIST,
 				staleTime: STALE_DEFAULT,
 				queryFn: ({ signal }) =>
 					api.v3.GET(v3('/api/v3/library/albums/{id}/tracks', { path: { id }, query }), { signal })
-			});
+			};
 		}
 
 		case 'library.artist': {
 			const id = requireId(params, 'artist_id', 'id');
-			return queryClient.fetchQuery({
-				queryKey: cardReadKey(userId, readId, { id }),
+			return {
+				queryKey: LibraryQueryKeyFactory.catalog.artistDetail(userId, id),
+				meta: PERSIST,
 				staleTime: STALE_DEFAULT,
 				queryFn: ({ signal }) =>
 					api.v3.GET(v3('/api/v3/library/artists/{id}', { path: { id } }), { signal })
-			});
+			};
 		}
 
 		case 'library.artist_albums': {
 			const id = requireId(params, 'artist_id', 'id');
 			const query = { limit: clampLimit(params.limit, 12) };
-			return queryClient.fetchQuery({
-				queryKey: cardReadKey(userId, readId, { id, ...query }),
+			return {
+				queryKey: LibraryQueryKeyFactory.catalog.artistAlbums(userId, id, query),
+				meta: PERSIST,
 				staleTime: STALE_DEFAULT,
 				queryFn: ({ signal }) =>
 					api.v3.GET(v3('/api/v3/library/artists/{id}/albums', { path: { id }, query }), {
 						signal
 					})
-			});
+			};
 		}
 
 		case 'library.artist_gap': {
 			const id = requireId(params, 'artist_id', 'id');
-			const query = { limit: clampLimit(params.limit, 6, 12) };
-			return queryClient.fetchQuery({
-				queryKey: cardReadKey(userId, readId, { id, ...query }),
+			const limit = clampLimit(params.limit, 6, 12);
+			const query = { limit };
+			return {
+				queryKey:
+					limit === 6
+						? LibraryQueryKeyFactory.catalog.artistGap(userId, id)
+						: cardReadKey(userId, readId, { id, ...query }),
 				staleTime: STALE_SLOW,
 				queryFn: ({ signal }) =>
 					api.v3.GET(v3('/api/v3/library/artists/{id}/gap', { path: { id }, query }), { signal })
-			});
+			};
 		}
 
 		case 'playlists.list': {
 			const limit = clampLimit(params.limit, MAX_CARD_READ_LIMIT);
-			const data = await queryClient.fetchQuery({
+			return {
 				queryKey: cardReadKey(userId, readId),
-				staleTime: STALE_DEFAULT,
-				queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/playlists'), { signal })
-			});
-			return Array.isArray(data) ? data.slice(0, limit) : data;
+				staleTime: STALE_LIVE,
+				queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/playlists'), { signal }),
+				select: (data) => (Array.isArray(data) ? data.slice(0, limit) : data)
+			};
 		}
 
 		case 'playlists.tracks': {
 			const playlistId = requireId(params, 'playlist_id', 'id');
 			const limit = clampLimit(params.limit, MAX_CARD_READ_LIMIT);
-			const detail = await queryClient.fetchQuery({
-				queryKey: cardReadKey(userId, readId, { playlistId }),
-				staleTime: STALE_DEFAULT,
+			return {
+				queryKey: PlaylistQueryKeyFactory.detail(userId, playlistId),
+				staleTime: STALE_LIVE,
+				refetchOnWindowFocus: false,
 				queryFn: ({ signal }) =>
 					api.v3.GET(v3('/api/v3/playlists/{playlist_id}', { path: { playlist_id: playlistId } }), {
 						signal
-					})
-			});
-			return {
-				id: detail.id,
-				name: detail.name,
-				track_count: detail.track_count,
-				items: detail.tracks.slice(0, limit)
+					}),
+				select: (raw) => {
+					const detail = raw as Schemas['PlaylistDetail'];
+					return {
+						id: detail.id,
+						name: detail.name,
+						track_count: detail.track_count,
+						items: detail.tracks.slice(0, limit)
+					};
+				}
 			};
 		}
 
 		case 'smart_playlists.list': {
 			const limit = clampLimit(params.limit, MAX_CARD_READ_LIMIT);
-			const data = await queryClient.fetchQuery({
-				queryKey: cardReadKey(userId, readId),
-				staleTime: STALE_DEFAULT,
-				queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/smart-playlists'), { signal })
-			});
-			return Array.isArray(data) ? data.slice(0, limit) : data;
+			return {
+				queryKey: PlaylistQueryKeyFactory.smartList(userId),
+				staleTime: STALE_LIVE,
+				queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/smart-playlists'), { signal }),
+				select: (data) => (Array.isArray(data) ? data.slice(0, limit) : data)
+			};
 		}
 
 		case 'smart_playlists.tracks': {
 			const playlistId = requireId(params, 'playlist_id', 'id');
 			const query = { limit: clampLimit(params.limit, MAX_CARD_READ_LIMIT) };
-			return queryClient.fetchQuery({
+			return {
 				queryKey: cardReadKey(userId, readId, { playlistId, ...query }),
-				staleTime: STALE_DEFAULT,
+				staleTime: STALE_LIVE,
 				queryFn: ({ signal }) =>
 					api.v3.GET(
 						v3('/api/v3/smart-playlists/{playlist_id}/tracks', {
@@ -363,28 +403,50 @@ export async function executeCardRead(
 						}),
 						{ signal }
 					)
-			});
+			};
 		}
 
 		case 'listening.recent': {
 			const limit = clampLimit(params.limit, 12);
-			const home = await queryClient.fetchQuery(getHomeQueryOptions(userId));
-			const section = home.sections.find((s) => s.key === 'recently_played');
-			const shelf = section?.content.shape === 'shelf' ? section.content.shelf : null;
+			const homeOptions = getHomeQueryOptions(userId);
+			const fetchHomeFn = homeOptions.queryFn;
 			return {
-				title: shelf?.title ?? 'Recently Played',
-				items: (shelf?.items ?? []).slice(0, limit)
+				queryKey: homeOptions.queryKey,
+				staleTime: STALE_SLOW,
+				meta: homeOptions.meta,
+				queryFn: async (ctx) =>
+					typeof fetchHomeFn === 'function' ? await fetchHomeFn(ctx as never) : null,
+				select: (raw) => {
+					const home = raw as Schemas['HomeResponse'];
+					const section = home.sections.find((s) => s.key === 'recently_played');
+					const shelf = section?.content.shape === 'shelf' ? section.content.shelf : null;
+					return {
+						title: shelf?.title ?? 'Recently Played',
+						items: (shelf?.items ?? []).slice(0, limit)
+					};
+				}
 			};
 		}
 
 		case 'listening.top_albums': {
 			const limit = clampLimit(params.limit, 12);
-			const home = await queryClient.fetchQuery(getHomeQueryOptions(userId));
-			const section = home.sections.find((s) => s.key === 'your_top_albums');
-			const shelf = section?.content.shape === 'shelf' ? section.content.shelf : null;
+			const homeOptions = getHomeQueryOptions(userId);
+			const fetchHomeFn = homeOptions.queryFn;
 			return {
-				title: shelf?.title ?? 'Your Top Albums',
-				items: (shelf?.items ?? []).slice(0, limit)
+				queryKey: homeOptions.queryKey,
+				staleTime: STALE_SLOW,
+				meta: homeOptions.meta,
+				queryFn: async (ctx) =>
+					typeof fetchHomeFn === 'function' ? await fetchHomeFn(ctx as never) : null,
+				select: (raw) => {
+					const home = raw as Schemas['HomeResponse'];
+					const section = home.sections.find((s) => s.key === 'your_top_albums');
+					const shelf = section?.content.shape === 'shelf' ? section.content.shelf : null;
+					return {
+						title: shelf?.title ?? 'Your Top Albums',
+						items: (shelf?.items ?? []).slice(0, limit)
+					};
+				}
 			};
 		}
 
@@ -392,48 +454,67 @@ export async function executeCardRead(
 			const year = optionalInt(params.year, 1900, 9999) ?? new Date().getFullYear();
 			const zone = browserTimeZone();
 			const query = zone ? { zone } : undefined;
-			return queryClient.fetchQuery({
-				queryKey: cardReadKey(userId, readId, { year, zone }),
+			return {
+				queryKey: YearReviewQueryKeyFactory.year(userId, year, zone ?? ''),
 				staleTime: STALE_SLOW,
 				queryFn: ({ signal }) =>
 					api.v3.GET(
 						v3('/api/v3/me/year-in-review/{year}', { path: { year: String(year) }, query }),
 						{ signal }
 					)
-			});
+			};
 		}
 
 		case 'discover.pick': {
-			const home = await queryClient.fetchQuery(getHomeQueryOptions(userId));
-			return home.discover_preview ?? null;
+			const homeOptions = getHomeQueryOptions(userId);
+			const fetchHomeFn = homeOptions.queryFn;
+			return {
+				queryKey: homeOptions.queryKey,
+				staleTime: STALE_SLOW,
+				meta: homeOptions.meta,
+				queryFn: async (ctx) =>
+					typeof fetchHomeFn === 'function' ? await fetchHomeFn(ctx as never) : null,
+				select: (raw) => (raw as Schemas['HomeResponse']).discover_preview ?? null
+			};
 		}
 
-		case 'discover.week':
-			return queryClient.fetchQuery({
-				queryKey: cardReadKey(userId, readId),
+		case 'discover.week': {
+			const weekOptions = getWeekQueryOptions(userId);
+			const fetchWeekFn = weekOptions.queryFn;
+			return {
+				queryKey: weekOptions.queryKey,
 				staleTime: STALE_SLOW,
-				queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/discover/week'), { signal })
-			});
+				meta: weekOptions.meta,
+				refetchOnWindowFocus: false,
+				queryFn: async (ctx) =>
+					typeof fetchWeekFn === 'function' ? await fetchWeekFn(ctx as never) : null
+			};
+		}
 
 		case 'discover.later': {
-			const query = { limit: clampLimit(params.limit, 12) };
-			return queryClient.fetchQuery({
-				queryKey: cardReadKey(userId, readId, query),
+			const limit = clampLimit(params.limit, 12);
+			return {
+				queryKey: DiscoverQueryKeyFactory.v3.later(userId),
 				staleTime: STALE_DEFAULT,
-				queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/discover/later', { query }), { signal })
-			});
+				queryFn: ({ signal }) =>
+					api.v3.GET(v3('/api/v3/discover/later', { query: { limit: LATER_PAGE } }), { signal }),
+				select: (raw) => {
+					const data = raw as Schemas['Page_LaterAlbum'];
+					return { ...data, items: data.items.slice(0, limit) };
+				}
+			};
 		}
 
 		case 'following.concerts': {
 			const limit = clampLimit(params.limit, 12);
-			const data = await queryClient.fetchQuery({
-				queryKey: cardReadKey(userId, readId),
-				staleTime: STALE_SLOW,
-				queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/following/concerts'), { signal })
-			});
 			return {
-				...data,
-				items: data.items.slice(0, limit)
+				queryKey: FollowQueryKeyFactory.concerts(userId),
+				staleTime: STALE_SLOW,
+				queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/following/concerts'), { signal }),
+				select: (raw) => {
+					const data = raw as Schemas['ConcertsResponse'];
+					return { ...data, items: data.items.slice(0, limit) };
+				}
 			};
 		}
 
@@ -443,65 +524,99 @@ export async function executeCardRead(
 				days: optionalInt(params.days, 1, 365),
 				include_owned: optionalBool(params.include_owned)
 			};
-			return queryClient.fetchQuery({
+			return {
 				queryKey: cardReadKey(userId, readId, query),
 				staleTime: STALE_SLOW,
 				queryFn: ({ signal }) =>
 					api.v3.GET(v3('/api/v3/following/new-releases/recent', { query }), { signal })
-			});
+			};
 		}
 
 		case 'requests.mine': {
 			const limit = clampLimit(params.limit, MAX_CARD_READ_LIMIT);
-			const data = await queryClient.fetchQuery({
-				queryKey: cardReadKey(userId, readId, { mine_only: true }),
+			return {
+				queryKey: RequestQueryKeyFactory.activeMine(userId),
 				staleTime: STALE_LIVE,
 				queryFn: ({ signal }) =>
-					api.v3.GET(v3('/api/v3/requests/active', { query: { mine_only: true } }), { signal })
-			});
-			return { ...data, items: data.items.slice(0, limit) };
-		}
-
-		case 'admin.downloads': {
-			if (!authStore.isAdmin) {
-				throw new CardBridgeError('unavailable', 'Admin access is required to read downloads.');
-			}
-			const pageSize = clampLimit(params.limit, 20, MAX_CARD_READ_LIMIT);
-			const status = optionalString(params.status, 32);
-			const taskQuery = { page: 1, page_size: pageSize, status };
-			const [summary, tasks] = await Promise.all([
-				queryClient.fetchQuery({
-					queryKey: cardReadKey(userId, readId, { part: 'summary' }),
-					staleTime: STALE_LIVE,
-					queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/downloads/activity-summary'), { signal })
-				}),
-				queryClient.fetchQuery({
-					queryKey: cardReadKey(userId, readId, { part: 'tasks', ...taskQuery }),
-					staleTime: STALE_LIVE,
-					queryFn: ({ signal }) =>
-						api.v3.GET(v3('/api/v3/downloads/tasks', { query: taskQuery }), { signal })
-				})
-			]);
-			return { summary, tasks };
-		}
-
-		case 'admin.health': {
-			if (!authStore.isAdmin) {
-				throw new CardBridgeError('unavailable', 'Admin access is required to read server health.');
-			}
-			const [health, problems] = await Promise.all([
-				queryClient.fetchQuery({
-					queryKey: cardReadKey(userId, readId, { part: 'health' }),
-					staleTime: STALE_LIVE,
-					queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/system/health'), { signal })
-				}),
-				queryClient.fetchQuery({
-					queryKey: cardReadKey(userId, readId, { part: 'problems' }),
-					staleTime: STALE_LIVE,
-					queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/admin/problems'), { signal })
-				})
-			]);
-			return { health, problems };
+					api.v3.GET(v3('/api/v3/requests/active', { query: { mine_only: true } }), { signal }),
+				select: (raw) => {
+					const data = raw as Schemas['ActiveRequestsResponse'];
+					return { ...data, items: data.items.slice(0, limit) };
+				}
+			};
 		}
 	}
+}
+
+/**
+ * Dispatch one declared canonical read feed (`dn.read(id, params)`).
+ * Capability checks happen in the bridge host before calling this function.
+ * Never forwards a single card's unmount AbortSignal into shared `fetchQuery`
+ * entries so unmounting one card never aborts a shared Home/sibling query.
+ */
+export async function executeCardRead(
+	readId: CanonicalReadId,
+	rawParams: Record<string, unknown> = {}
+): Promise<unknown> {
+	const userId = authStore.user?.id;
+	const params = rawParams ?? {};
+
+	if (readId === 'player.now') return readPlayerSnapshot();
+
+	if (readId === 'admin.downloads') {
+		if (!authStore.isAdmin) {
+			throw new CardBridgeError('unavailable', 'Admin access is required to read downloads.');
+		}
+		const pageSize = clampLimit(params.limit, 20, MAX_CARD_READ_LIMIT);
+		const status = optionalString(params.status, 32);
+		const taskQuery = { page: 1, page_size: pageSize, status };
+		const useRecentKey = pageSize === 20 && status === undefined;
+		const [summary, tasks] = await Promise.all([
+			queryClient.fetchQuery({
+				queryKey: DownloadQueryKeyFactory.activity(userId),
+				staleTime: STALE_LIVE,
+				queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/downloads/activity-summary'), { signal })
+			}),
+			queryClient.fetchQuery({
+				queryKey: useRecentKey
+					? DownloadQueryKeyFactory.recent(userId)
+					: cardReadKey(userId, readId, { part: 'tasks', ...taskQuery }),
+				staleTime: STALE_LIVE,
+				queryFn: ({ signal }) =>
+					api.v3.GET(v3('/api/v3/downloads/tasks', { query: taskQuery }), { signal })
+			})
+		]);
+		return { summary, tasks };
+	}
+
+	if (readId === 'admin.health') {
+		if (!authStore.isAdmin) {
+			throw new CardBridgeError('unavailable', 'Admin access is required to read server health.');
+		}
+		const [health, problems] = await Promise.all([
+			queryClient.fetchQuery({
+				queryKey: SystemQueryKeyFactory.health(),
+				staleTime: STALE_LIVE,
+				queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/system/health'), { signal })
+			}),
+			queryClient.fetchQuery({
+				queryKey: ProblemsQueryKeyFactory.list(),
+				staleTime: STALE_LIVE,
+				queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/admin/problems'), { signal })
+			})
+		]);
+		return { health, problems };
+	}
+
+	const options = getCardReadQueryOptions(readId, params, userId);
+	if (!options) {
+		throw new CardBridgeError('unavailable', `Unknown card read '${readId}'.`);
+	}
+	const raw = await queryClient.fetchQuery({
+		queryKey: options.queryKey,
+		staleTime: options.staleTime,
+		meta: options.meta,
+		queryFn: options.queryFn
+	});
+	return options.select ? options.select(raw) : raw;
 }
