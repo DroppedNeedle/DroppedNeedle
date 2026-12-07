@@ -48,7 +48,7 @@ use super::slskd::folders::{RankRequest, rank_listing};
 use super::slskd::query::LadderStage;
 use super::slskd::{EnqueueFile, ReqwestSlskdHttp, SlskdRepository};
 use super::target::reasons::TrackReason;
-use super::target::releases::order_releases;
+use super::target::releases::{order_releases, order_track_releases};
 use super::target::soulseek::{self, SoulseekMiss};
 use super::target::{SearchTarget, TargetError, Targets};
 use super::usenet::indexer::{Indexer, IndexerQuery};
@@ -1400,9 +1400,10 @@ impl UsenetSource {
     /// already tried, in preference order. Usenet has no folder search, so
     /// a single track is fetched as part of an album release; only when
     /// every album release is used up does the walk go on to releases
-    /// found for the track alone, with the reason recorded. Nothing to
-    /// take answers why: [`Reason::NothingAllowed`] when the settings
-    /// refused what was listed.
+    /// found for the track alone, ordered by size against the track's
+    /// length, with the reason recorded. Nothing to take answers why:
+    /// [`Reason::NothingAllowed`] when the settings refused what was
+    /// listed.
     async fn pick(
         &self,
         task: &TaskRow,
@@ -2205,6 +2206,7 @@ async fn pick_usenet_releases(
     if found.is_empty() {
         return Err(miss(&refused, &not_upgrade));
     }
+    let found = order_track_releases(found, track);
     let reason = match (track.no_album, album_count) {
         (Some(reason), _) => reason,
         (None, 0) => TrackReason::NoAlbumRelease,
@@ -2281,13 +2283,19 @@ mod tests {
         let tried = HashSet::new();
 
         // Single-track fallback records NoAlbumRelease (not AlbumReleasesExhausted)
-        // when only [Discography] / [Karaoke] album releases existed.
+        // when only [Discography] / [Karaoke] album releases existed, and orders
+        // the track's own releases by size against its length: a discography
+        // listed first goes after the single.
+        let mut discography = hit("Portishead - Discography [FLAC]", &[3040]);
+        discography.usenet.size_bytes = 9_000_000_000;
+        let mut single = hit("Portishead - Sour Times [FLAC]", &[3040]);
+        single.usenet.size_bytes = 40_000_000;
         let track_indexer: Arc<dyn Indexer> = Arc::new(StaticIndexer {
             album_hits: vec![
                 hit("Portishead - Dummy [Discography] [FLAC]", &[3040]),
                 hit("Portishead - Dummy [Karaoke] [FLAC]", &[3040]),
             ],
-            track_hits: vec![hit("Portishead - Sour Times [FLAC]", &[3040])],
+            track_hits: vec![discography, single],
         });
         let mut single_track = base_target();
         single_track.track = Some(TrackWant {
@@ -2306,7 +2314,8 @@ mod tests {
         )
         .await
         .expect("falls back to single track");
-        assert_eq!(picked.len(), 1);
+        assert_eq!(picked.len(), 2);
+        assert_eq!(picked[0].usenet.title, "Portishead - Sour Times [FLAC]");
         assert_eq!(lone_reason, Some(TrackReason::NoAlbumRelease));
 
         // [Discography] [OGG] is filtered by Hard marker before refusals,
