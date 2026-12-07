@@ -544,21 +544,25 @@ impl Catalog {
     }
 
     /// Whether background MusicBrainz reads still have room under today's
-    /// ceiling. Only official MusicBrainz is metered; mirrors/BrainzMash
-    /// always have room.
+    /// ceiling. Unreadable MusicBrainz settings fail closed; mirrors and
+    /// BrainzMash always have room; only official MusicBrainz is metered.
     pub(super) async fn has_background_mb_budget(&self) -> bool {
-        let official = self
-            .upstream()
-            .settings()
-            .musicbrainz()
-            .is_some_and(|settings| settings.source_mode == MbSourceMode::Official);
-        if !official {
+        let Some(settings) = self.upstream().settings().musicbrainz() else {
+            return false;
+        };
+        if settings.source_mode != MbSourceMode::Official {
             return true;
         }
-        crate::discover::facts::plan::room(self.facts())
-            .await
-            .unwrap_or(0)
-            > 0
+        match crate::discover::facts::plan::room(self.facts()).await {
+            Ok(room) => room > 0,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "the day's reads unreadable; skipping background MusicBrainz read"
+                );
+                false
+            }
+        }
     }
 
     /// TheAudioDB images as a settled answer: `Some(None)` when AudioDB has
@@ -900,10 +904,10 @@ impl Catalog {
         Ok(Fetched::Found(list))
     }
 
-    /// Count one discography page read at `priority` against Discover's
+    /// Count one background MusicBrainz read at `priority` against Discover's
     /// daily ceiling on background reads, while the official MusicBrainz
     /// service answers them. A page a person waits on is not counted.
-    async fn count_page(&self, priority: RequestPriority) {
+    pub(super) async fn count_page(&self, priority: RequestPriority) {
         let official = self
             .upstream()
             .settings()

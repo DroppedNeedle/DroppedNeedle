@@ -2377,6 +2377,482 @@ async fn warm_song_group_falls_back_to_search_for_compilation_only_recording() {
 }
 
 #[tokio::test]
+async fn warm_releases_and_song_groups_meter_and_stop_at_daily_budget() {
+    use droppedneedle_catalog::discover::facts::plan;
+    use droppedneedle_kernel::db::Lane;
+    use droppedneedle_kernel::runtime_config::sections::ListenSource;
+    use droppedneedle_providers::test_support::ScriptedWire;
+    use droppedneedle_providers::{ProviderEndpoints, listenbrainz};
+
+    const ARTIST_1: &str = "11111111-1111-4111-8111-111111111111";
+    const ARTIST_2: &str = "22222222-2222-4222-8222-222222222222";
+    const ARTIST_3: &str = "33333333-3333-4333-8333-333333333333";
+    const ARTIST_4: &str = "44444444-4444-4444-8444-444444444444";
+    const ARTIST_5: &str = "55555555-5555-4555-8555-555555555555";
+
+    const REL_1: &str = "a1111111-1111-4111-8111-111111111111";
+    const REC_1: &str = "b1111111-1111-4111-8111-111111111111";
+    const COMP_RG: &str = "c1111111-1111-4111-8111-111111111111";
+
+    const REL_2A: &str = "a2222222-2222-4222-8222-222222222221";
+    const REL_2B: &str = "a2222222-2222-4222-8222-222222222222";
+    const REC_2A: &str = "b2222222-2222-4222-8222-222222222221";
+    const REC_2B: &str = "b2222222-2222-4222-8222-222222222222";
+
+    const REC_3A: &str = "b3333333-3333-4333-8333-333333333331";
+    const REC_3B: &str = "b3333333-3333-4333-8333-333333333332";
+
+    const REL_4: &str = "a4444444-4444-4444-8444-444444444444";
+    const REC_4: &str = "b4444444-4444-4444-8444-444444444444";
+
+    const REL_5: &str = "a5555555-5555-4555-8555-555555555555";
+    const REC_5: &str = "b5555555-5555-4555-8555-555555555555";
+
+    let mb = "http://127.0.0.1:9/musicbrainz/ws/2";
+    let wire = Arc::new(ScriptedWire::new());
+    let answer_top = |artist: &str, body: Value| {
+        wire.answer(
+            &format!(
+                "{}/1/popularity/top-recordings-for-artist/{artist}",
+                listenbrainz::DEFAULT_BASE_URL
+            ),
+            200,
+            &[],
+            body.to_string(),
+        );
+    };
+    let answer_release = |rel: &str, rec: &str| {
+        wire.answer(
+            &format!("{mb}/release/{rel}"),
+            200,
+            &[],
+            json!({
+                "id": rel,
+                "title": "Album",
+                "media": [{
+                    "position": 1,
+                    "tracks": [{
+                        "id": "rt-1",
+                        "position": 1,
+                        "title": "Track",
+                        "recording": {"id": rec, "title": "Track"}
+                    }]
+                }]
+            })
+            .to_string(),
+        );
+    };
+    let answer_comp_recording = |rec: &str, title: &str| {
+        wire.answer(
+            &format!("{mb}/recording/{rec}"),
+            200,
+            &[],
+            json!({
+                "id": rec,
+                "title": title,
+                "releases": [{
+                    "id": REL_1,
+                    "title": "Greatest Hits",
+                    "status": "Official",
+                    "date": "2008-01-01",
+                    "release-group": {
+                        "id": COMP_RG,
+                        "primary-type": "Album",
+                        "secondary-types": ["Compilation"]
+                    }
+                }]
+            })
+            .to_string(),
+        );
+    };
+
+    // Artist 1: 1 uncached release + 1 compilation-only song (1 release + 1 recording + 1 search = 3 MB calls).
+    answer_top(
+        ARTIST_1,
+        json!([{
+            "recording_mbid": REC_1,
+            "recording_name": "Karma Police",
+            "artist_name": "Radiohead",
+            "release_mbid": REL_1,
+            "total_listen_count": 300
+        }]),
+    );
+    answer_release(REL_1, REC_1);
+    answer_comp_recording(REC_1, "Karma Police");
+    wire.answer(
+        &format!("{mb}/recording"),
+        200,
+        &[],
+        json!({
+            "count": 2,
+            "offset": 0,
+            "recordings": [
+                {
+                    "id": REC_1,
+                    "title": "Karma Police",
+                    "releases": [{
+                        "id": RELEASE_CD,
+                        "title": "OK Computer",
+                        "status": "Official",
+                        "date": "1997-06-16",
+                        "release-group": {"id": OK_COMPUTER, "primary-type": "Album", "secondary-types": []}
+                    }]
+                },
+                {
+                    "id": REC_3A,
+                    "title": "Mid Budget Song",
+                    "releases": [{
+                        "id": RELEASE_CD,
+                        "title": "OK Computer",
+                        "status": "Official",
+                        "date": "1997-06-16",
+                        "release-group": {"id": OK_COMPUTER, "primary-type": "Album", "secondary-types": []}
+                    }]
+                }
+            ]
+        })
+        .to_string(),
+    );
+
+    // Artist 2: 2 uncached releases with recording groups already mapped in LB (so only warm_releases runs).
+    answer_top(
+        ARTIST_2,
+        json!([
+            {
+                "recording_mbid": REC_2A,
+                "recording_name": "Song 2A",
+                "artist_name": "Artist 2",
+                "release_mbid": REL_2A,
+                "total_listen_count": 200
+            },
+            {
+                "recording_mbid": REC_2B,
+                "recording_name": "Song 2B",
+                "artist_name": "Artist 2",
+                "release_mbid": REL_2B,
+                "total_listen_count": 100
+            }
+        ]),
+    );
+    wire.on(
+        droppedneedle_providers::executor::Method::Post,
+        &format!("{}/1/metadata/recording/", listenbrainz::DEFAULT_BASE_URL),
+        droppedneedle_providers::test_support::Scripted::Answer {
+            status: 200,
+            headers: Vec::new(),
+            body: json!({
+                REC_2A: {"release": {"release_group_mbid": OK_COMPUTER}},
+                REC_2B: {"release": {"release_group_mbid": KID_A}}
+            })
+            .to_string()
+            .into_bytes(),
+        },
+    );
+    answer_release(REL_2A, REC_2A);
+    answer_release(REL_2B, REC_2B);
+
+    // Artist 3: 2 unowned songs with no original_release_mbid (only warm_song_group runs).
+    // REC_3A is compilation-only (wants 2 MB calls: lookup_recording + search_recordings_query).
+    answer_top(
+        ARTIST_3,
+        json!([
+            {
+                "recording_mbid": REC_3A,
+                "recording_name": "Mid Budget Song",
+                "artist_name": "Artist 3",
+                "total_listen_count": 200
+            },
+            {
+                "recording_mbid": REC_3B,
+                "recording_name": "Second Song",
+                "artist_name": "Artist 3",
+                "total_listen_count": 100
+            }
+        ]),
+    );
+    answer_comp_recording(REC_3A, "Mid Budget Song");
+    answer_comp_recording(REC_3B, "Second Song");
+
+    // Artist 4: needs both warm_releases and warm_song_group while budget == 0.
+    answer_top(
+        ARTIST_4,
+        json!([{
+            "recording_mbid": REC_4,
+            "recording_name": "Zero Budget Song",
+            "artist_name": "Artist 4",
+            "release_mbid": REL_4,
+            "total_listen_count": 100
+        }]),
+    );
+    answer_release(REL_4, REC_4);
+    answer_comp_recording(REC_4, "Zero Budget Song");
+
+    // Artist 5: single cold page needing both warm_releases and warm_song_group at room == 1.
+    answer_top(
+        ARTIST_5,
+        json!([{
+            "recording_mbid": REC_5,
+            "recording_name": "Combined Budget Song",
+            "artist_name": "Artist 5",
+            "release_mbid": REL_5,
+            "total_listen_count": 100
+        }]),
+    );
+    answer_release(REL_5, REC_5);
+    answer_comp_recording(REC_5, "Combined Budget Song");
+
+    let rig = AuthRig::new("reads-catalog-mb-budget").await;
+    rig.seed_user("ada", Role::User).await;
+    rig.sign_in(USER, TOKEN).await;
+    link_listenbrainz(&rig).await;
+
+    let providers = Arc::new(Providers::unpaced_on(
+        wire.clone(),
+        rig.platform.clock.clone(),
+        ProviderEndpoints {
+            musicbrainz: mb.to_owned(),
+            listenbrainz: listenbrainz::DEFAULT_BASE_URL.to_owned(),
+            ..ProviderEndpoints::closed()
+        },
+    ));
+    let catalog = Catalog::new(
+        Upstream::new(
+            providers.clone(),
+            Arc::new(
+                crate::common::bundles::TestCatalogSettings::official().with_listenbrainz(true),
+            ),
+            crate::common::listening_store(&rig.platform),
+        ),
+        LocalCatalog::new(rig.platform.db.clone()),
+        crate::common::bundles::quiet_page_sources(&rig.platform.db, rig.platform.clock.clone()),
+    );
+
+    let today = rig.platform.clock.now_ms().div_euclid(86_400_000);
+    let ceiling = i64::try_from(plan::ceiling(1)).unwrap();
+    let mb_reads = || {
+        let db = rig.platform.db.clone();
+        async move {
+            db.read("test.mb_reads", move |conn| {
+                conn.query_row(
+                    "SELECT COALESCE(SUM(reads), 0) FROM catalog_background_read_days \
+                     WHERE day = ?1 AND source = 'musicbrainz'",
+                    [today],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(droppedneedle_kernel::db::DbError::from)
+            })
+            .await
+            .unwrap()
+        }
+    };
+    let set_mb_reads = |reads: i64| {
+        let db = rig.platform.db.clone();
+        async move {
+            db.write(Lane::Foreground, "test.set_mb_reads", move |tx| {
+                tx.execute(
+                    "INSERT INTO catalog_background_read_days (day, source, reads) \
+                     VALUES (?1, 'musicbrainz', ?2) \
+                     ON CONFLICT (day, source) DO UPDATE SET reads = excluded.reads",
+                    rusqlite::params![today, reads],
+                )?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            })
+            .await
+            .unwrap();
+        }
+    };
+    let mb_calls = || {
+        wire.sent()
+            .into_iter()
+            .filter(|s| s.url.path().starts_with("/musicbrainz/"))
+            .count()
+    };
+
+    // 1) Budget available: 1 release + 1 recording lookup + 1 recording search = 3 calls counted.
+    catalog
+        .artist_page_top_songs(USER, ARTIST_1, 5, Some(ListenSource::Listenbrainz))
+        .await
+        .unwrap();
+    for _ in 0..200 {
+        providers.cache.forget(&[]).await;
+        if mb_reads().await >= 3 {
+            let mb_rows = providers
+                .cache
+                .stats()
+                .await
+                .iter()
+                .find(|stats| stats.source == droppedneedle_providers::Source::MusicBrainz)
+                .map_or(0, |stats| stats.rows);
+            if mb_rows >= 2 {
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    assert_eq!(mb_calls(), 3, "expected 1 release + 2 song_group MB calls");
+    assert_eq!(
+        mb_reads().await,
+        3,
+        "all 3 outbound MB calls must be metered"
+    );
+
+    // Repeat call hits cache: 0 new MB calls and 0 budget burned.
+    let cached = catalog
+        .artist_page_top_songs(USER, ARTIST_1, 5, Some(ListenSource::Listenbrainz))
+        .await
+        .unwrap();
+    assert_eq!(cached.songs[0].track_number, Some(1));
+    assert_eq!(
+        cached.songs[0].release_group_mbid.as_deref(),
+        Some(OK_COMPUTER)
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    assert_eq!(mb_calls(), 3, "cache hits must not dial MusicBrainz");
+    assert_eq!(mb_reads().await, 3, "cache hits must not burn MB budget");
+
+    // 2) room == 1 for warm_releases (2 uncached releases): sends exactly 1, stops at ceiling.
+    set_mb_reads(ceiling - 1).await;
+    let before = mb_calls();
+    catalog
+        .artist_page_top_songs(USER, ARTIST_2, 5, Some(ListenSource::Listenbrainz))
+        .await
+        .unwrap();
+    for _ in 0..200 {
+        if mb_reads().await >= ceiling {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    assert_eq!(
+        mb_calls() - before,
+        1,
+        "warm_releases with room == 1 must send only 1 release lookup"
+    );
+    assert_eq!(
+        mb_reads().await,
+        ceiling,
+        "warm_releases must not overshoot ceiling"
+    );
+
+    // 3) room == 1 for warm_song_group (compilation-only song wanting 2 calls + second song):
+    //    sends only 1 lookup_recording, skips search_recordings_query and second song, and
+    //    never poisons the cache with a partial miss.
+    set_mb_reads(ceiling - 1).await;
+    let before = mb_calls();
+    catalog
+        .artist_page_top_songs(USER, ARTIST_3, 5, Some(ListenSource::Listenbrainz))
+        .await
+        .unwrap();
+    for _ in 0..200 {
+        if mb_reads().await >= ceiling {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    providers.cache.forget(&[]).await;
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    assert_eq!(
+        mb_calls() - before,
+        1,
+        "warm_song_group with room == 1 must send only 1 MB call and stop before fallback search"
+    );
+    assert_eq!(
+        mb_reads().await,
+        ceiling,
+        "warm_song_group must not overshoot ceiling"
+    );
+    // Verify no partial entry was cached while budget is still 0, then restore budget and
+    // confirm a retry completes the fallback search and resolves OK_COMPUTER.
+    let uncached = catalog
+        .artist_page_top_songs(USER, ARTIST_3, 5, Some(ListenSource::Listenbrainz))
+        .await
+        .unwrap();
+    assert_eq!(
+        uncached.songs[0].release_group_mbid, None,
+        "mid-lookup budget exhaustion must not cache a partial compilation group"
+    );
+    set_mb_reads(0).await;
+    let mut resolved = None;
+    for _ in 0..200 {
+        let retry = catalog
+            .artist_page_top_songs(USER, ARTIST_3, 5, Some(ListenSource::Listenbrainz))
+            .await
+            .unwrap();
+        if retry.songs[0].release_group_mbid.is_some()
+            && retry.songs[1].release_group_mbid.is_some()
+            && mb_reads().await >= 4
+        {
+            resolved = retry.songs[0].release_group_mbid.clone();
+            break;
+        }
+        providers.cache.forget(&[]).await;
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    assert_eq!(
+        resolved.as_deref(),
+        Some(OK_COMPUTER),
+        "restoring budget must let the unpoisoned song_to_rg entry retry and resolve OK_COMPUTER"
+    );
+
+    // 4) Single cold artist page needing both warm_releases and warm_song_group at room == 1:
+    //    both run sequentially in one warm task, so exactly 1 MB call goes out (no overshoot).
+    set_mb_reads(ceiling - 1).await;
+    let before = mb_calls();
+    catalog
+        .artist_page_top_songs(USER, ARTIST_5, 5, Some(ListenSource::Listenbrainz))
+        .await
+        .unwrap();
+    let mut combined_track = None;
+    for _ in 0..200 {
+        providers.cache.forget(&[]).await;
+        if mb_reads().await >= ceiling {
+            let check = catalog
+                .artist_page_top_songs(USER, ARTIST_5, 5, Some(ListenSource::Listenbrainz))
+                .await
+                .unwrap();
+            if check.songs[0].track_number == Some(1) {
+                combined_track = check.songs[0].track_number;
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        combined_track,
+        Some(1),
+        "combined cold page must warm its release track number"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    assert_eq!(
+        mb_calls() - before,
+        1,
+        "combined cold page with room == 1 must send only 1 MB call across releases and song groups"
+    );
+    assert_eq!(
+        mb_reads().await,
+        ceiling,
+        "combined cold page must not overshoot ceiling"
+    );
+
+    // 5) Budget exhausted (room == 0): artist_page_top_songs still succeeds and sends 0 MB calls.
+    let before = mb_calls();
+    let page = catalog
+        .artist_page_top_songs(USER, ARTIST_4, 5, Some(ListenSource::Listenbrainz))
+        .await
+        .unwrap();
+    assert_eq!(page.songs.len(), 1);
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    assert_eq!(
+        mb_calls() - before,
+        0,
+        "exhausted MB budget must skip both warm_releases and warm_song_group"
+    );
+    assert_eq!(mb_reads().await, ceiling);
+}
+
+#[tokio::test]
 async fn precache_library_since_filters_by_watermark() {
     use droppedneedle_kernel::db::Lane;
 
