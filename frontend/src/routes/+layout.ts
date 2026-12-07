@@ -129,7 +129,12 @@ export const load: LayoutLoad = async ({ url }) => {
 
 	if (!setupRequired && !isAuthFree && !authStore.isAuthenticated) {
 		// come back here once signed in (an app asking at /connect needs it)
-		if (browser) rememberSignInReturn(path + url.search);
+		if (browser) {
+			// A QR link carries only the short code in the fragment. Keep it in
+			// this tab across login without sending it through the identity provider.
+			const fragment = path === '/connect/device' ? window.location.hash : '';
+			rememberSignInReturn(path + url.search + fragment);
+		}
 		throw redirect(302, withBasePath('/login'));
 	}
 

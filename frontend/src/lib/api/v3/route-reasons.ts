@@ -33,16 +33,6 @@ export const ROUTE_REASONS: readonly { method: string; path: string; reason: str
 		reason: 'a registered native client starts device authorization here'
 	},
 	{
-		method: 'POST',
-		path: '/api/v3/auth/app-connect/device/request',
-		reason: 'the approval page lands with the device-linking web change'
-	},
-	{
-		method: 'POST',
-		path: '/api/v3/auth/app-connect/device/decision',
-		reason: 'the approval page lands with the device-linking web change'
-	},
-	{
 		method: 'GET',
 		path: '/api/v3/auth/oidc/callback',
 		reason: 'the identity provider sends the browser back here'
