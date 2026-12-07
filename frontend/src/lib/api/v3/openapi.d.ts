@@ -5845,6 +5845,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/library/play-totals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Read the server's aggregate play counts for at most 250 local items. */
+        post: operations["lookup_play_totals"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/library/recently-added": {
         parameters: {
             query?: never;
@@ -24340,6 +24357,25 @@ export interface components {
              * @description Number of plays, including zero for an unplayed item.
              */
             play_count: number;
+        };
+        PlayTotals: {
+            albums: {
+                [key: string]: number;
+            };
+            artists: {
+                [key: string]: number;
+            };
+            tracks: {
+                [key: string]: number;
+            };
+        };
+        PlayTotalsRequest: {
+            /** @description Local album IDs. */
+            albums?: string[];
+            /** @description Local artist IDs. */
+            artists?: string[];
+            /** @description Local track IDs. */
+            tracks?: string[];
         };
         /** @description Whether the web player's format asks are converted. */
         PlaybackConversion: {
@@ -48522,6 +48558,57 @@ export interface operations {
             };
             /** @description Stale revision or reused idempotency key */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    lookup_play_totals: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlayTotalsRequest"];
+            };
+        };
+        responses: {
+            /** @description Server play counts keyed by local item ID; zero counts are omitted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlayTotals"];
+                };
+            };
+            /** @description Too many item IDs or invalid body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not an administrator */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

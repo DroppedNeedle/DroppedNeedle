@@ -24,6 +24,7 @@ pub mod lookups;
 pub mod models;
 #[cfg(test)]
 mod perf_tests;
+mod play_totals;
 pub mod player;
 pub mod services;
 pub(crate) mod sql;
@@ -85,6 +86,7 @@ pub fn routes() -> Routes<LibraryDeps> {
         .user(routes!(track_letters))
         .user(routes!(get_lyrics))
         .user(routes!(get_stats))
+        .admin(routes!(play_totals::lookup_play_totals))
         .user(routes!(list_recently_added))
         .user(routes!(match_album))
         .user(routes!(list_genres))
