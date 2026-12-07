@@ -23,7 +23,7 @@
 //! tag itself (reads only; AAC stays read-only for writes).
 
 use std::fs::File;
-use std::io::{BufReader, Read as _, Seek as _};
+use std::io::{BufReader, Read as _, Seek as _, SeekFrom};
 use std::path::Path;
 
 use lofty::config::{ParseOptions, ParsingMode};
@@ -868,13 +868,45 @@ fn gain(values: &[String], positive: bool) -> Option<f64> {
 // APEv2 reads for AAC (lofty sees no tag there at all).
 // ---------------------------------------------------------------------------
 
+/// Largest APEv2 tag read from the end of an AAC file. It can hold a
+/// cover, so it is allowed more room than text items alone.
+const MAX_APE_TAG_BYTES: u64 = 32 * 1024 * 1024;
+
+/// The APEv2 tag at the end of `file`, footer included, or nothing when
+/// the file does not end in one. Only the 32-byte EOF footer is read first;
+/// the tag payload is sought and read only when a valid footer is present
+/// and within [`MAX_APE_TAG_BYTES`].
+pub(super) fn ape_tail(file: &mut File) -> std::io::Result<Vec<u8>> {
+    let length = file.seek(SeekFrom::End(0))?;
+    if length < 32 {
+        return Ok(Vec::new());
+    }
+    let mut footer = [0u8; 32];
+    file.seek(SeekFrom::End(-32))?;
+    file.read_exact(&mut footer)?;
+    if &footer[..8] != b"APETAGEX" {
+        return Ok(Vec::new());
+    }
+    let tag_size = u64::from(u32::from_le_bytes([
+        footer[12], footer[13], footer[14], footer[15],
+    ]));
+    let item_count = u32::from_le_bytes([footer[16], footer[17], footer[18], footer[19]]);
+    if tag_size < 32 || tag_size > length || tag_size > MAX_APE_TAG_BYTES || item_count > 256 {
+        return Ok(Vec::new());
+    }
+    file.seek(SeekFrom::Start(length - tag_size))?;
+    let mut bytes = Vec::with_capacity((tag_size as usize).min(64 * 1024));
+    file.take(tag_size).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// Parse the APEv2 tag lofty ignores and map it through lofty's own APE
 /// key table, so the one mapping above serves AAC too. Unmapped keys and
 /// non-text items are skipped; a missing tag reads as untagged.
 fn read_ape_tag(at: TrackFile<'_>) -> Result<AudioTag, TagsError> {
-    let mut bytes = Vec::new();
-    at.open()
-        .and_then(|mut file| file.read_to_end(&mut bytes))
+    let bytes = at
+        .open()
+        .and_then(|mut file| ape_tail(&mut file))
         .map_err(|source| TagsError::Io {
             path: at.path().display().to_string(),
             source,

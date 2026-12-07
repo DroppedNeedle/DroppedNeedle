@@ -472,11 +472,10 @@ droppedneedle_kernel::sql! {
     pub(super) TRACK_TO_EDIT = "SELECT t.id AS track_id, t.local_album_id AS album_id, t.root_id, t.relative_path, \
                  t.row_revision AS track_revision, a.row_revision AS album_revision FROM local_tracks t JOIN local_albums a ON a.id = t.local_album_id \
                  WHERE t.id = ?1 AND t.availability = 'indexed'";
-    pub(super) SAVED_OVERRIDES = "SELECT subject_kind, field_name, id, mode, row_revision \
+    pub(super) SAVED_OVERRIDES = "SELECT subject_kind, field_name, id, mode, row_revision, value_json \
                  FROM library_management_overrides \
                  WHERE (subject_kind = 'album' AND local_album_id = ?1) \
                  OR (subject_kind = 'track' AND local_track_id = ?2)";
-    pub(super) CREATE_TAG_EDIT = "SELECT value_json FROM library_management_overrides WHERE id = ?1";
     pub(super) STATE_REVISIONS = "SELECT s.local_track_id, s.row_revision FROM library_track_management_state s \
          JOIN local_tracks t ON t.id = s.local_track_id WHERE t.local_album_id = ?1";
     pub(super) CHANGED_OUTSIDE = "SELECT row_revision FROM library_track_management_state \
@@ -1325,6 +1324,7 @@ droppedneedle_kernel::sql! {
         id: String,
         mode: OverrideMode,
         row_revision: i64,
+        value_json: String,
     }
     pub(super) row StateRevision for [STATE_REVISIONS] {
         local_track_id: String,

@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{DownloadWorker, Pass, handled_count, live_attempt};
+use super::{Attempt, DownloadWorker, Pass, handled_count, live_attempt};
 use crate::downloads::quarantine::{QUARANTINE_TTL_SECONDS, QuarantineReason, failover_identities};
 use crate::downloads::source_tag::SourceTag;
 use crate::downloads::sources::{DownloadSource, SourceError, SourceHandle, TransferProgress};
@@ -204,7 +204,7 @@ impl DownloadWorker {
         }
         // Grouped by the source of each task's live attempt, the client its
         // poll asks.
-        let mut rounds: HashMap<Option<SourceTag>, Vec<&TaskRow>> = HashMap::new();
+        let mut rounds: HashMap<Option<SourceTag>, Vec<(&TaskRow, Vec<Attempt>)>> = HashMap::new();
         let mut live_attempt_ids: HashSet<String> = HashSet::new();
         let mut all_attempts_read = true;
         for task in &tasks {
@@ -216,7 +216,7 @@ impl DownloadWorker {
                 live_attempt_ids.insert(attempt.row.id.clone());
             }
             let tag = live_attempt(&attempts).map(|attempt| attempt.row.source.clone());
-            rounds.entry(tag).or_default().push(task);
+            rounds.entry(tag).or_default().push((task, attempts));
         }
         if all_attempts_read && let Ok(mut waits) = self.landing_waits.lock() {
             waits.retain(|attempt_id, _| live_attempt_ids.contains(attempt_id));
@@ -234,9 +234,9 @@ impl DownloadWorker {
     /// answer backs that client off; its other tasks wait for a later pass,
     /// and their stall clocks keep running. The source's other clients'
     /// tasks are still polled.
-    async fn poll_round(self: &Arc<Self>, pass: &Pass, tasks: Vec<&TaskRow>) {
-        for task in tasks {
-            match self.poll_one(pass, task).await {
+    async fn poll_round(self: &Arc<Self>, pass: &Pass, tasks: Vec<(&TaskRow, Vec<Attempt>)>) {
+        for (task, attempts) in tasks {
+            match self.poll_one(pass, task, &attempts).await {
                 Polled::Answered => {}
                 Polled::Unavailable(lane) => {
                     if let Ok(mut backoff) = self.poll_backoff.lock() {
@@ -266,7 +266,12 @@ impl DownloadWorker {
     /// Poll one live task: judge the sample, then complete, fail over, or
     /// keep waiting. Poll errors never fail the task directly; the stall
     /// math ages a dead client out into failover instead.
-    async fn poll_one(self: &Arc<Self>, pass: &Pass, task: &TaskRow) -> Polled {
+    async fn poll_one(
+        self: &Arc<Self>,
+        pass: &Pass,
+        task: &TaskRow,
+        attempts: &[Attempt],
+    ) -> Polled {
         let now = pass.now;
         if self.landing_in_flight(&task.id) {
             return Polled::Answered;
@@ -282,12 +287,8 @@ impl DownloadWorker {
             }
         };
         let task = &task;
-        let Some(attempts) = self.attempts(&task.id).await else {
-            // A read failure is not "no attempt": leave the task alone.
-            return Polled::Answered;
-        };
         if task.status == TaskStatus::Processing {
-            if !self.resume_landing(pass, task, &attempts).await {
+            if !self.resume_landing(pass, task, attempts).await {
                 // No handle-bearing attempt exists at all: back to queued for a
                 // fresh enqueue.
                 let task_id = task.id.clone();
@@ -298,7 +299,7 @@ impl DownloadWorker {
             }
             return Polled::Answered;
         }
-        let Some(attempt) = live_attempt(&attempts).cloned() else {
+        let Some(attempt) = live_attempt(attempts).cloned() else {
             // No pollable attempt: back to queued for a fresh enqueue.
             let task_id = task.id.clone();
             self.step("downloads.requeue", move |store| {

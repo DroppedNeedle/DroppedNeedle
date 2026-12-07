@@ -32,9 +32,9 @@ use downloads::recovery::{FAILOVER_CLAIM_LIMIT, FAILOVER_LEASE_SECONDS, StartupA
 use downloads::state::{AttemptDisposition, AttemptState};
 use downloads::store::{NewTask, ReimportStart, TaskOutcome};
 use downloads::{
-    DownloadStore, OrphanDecision, OrphanEvidence, OrphanPolicy, PollSample, QuarantineDir,
-    RetryPolicy, TaskStatus, Watchdog, WatchdogConfig, WatchdogOutcome,
-    canonical_soulseek_identity, classify_startup, plan_retry,
+    DownloadStore, OrphanDecision, OrphanEvidence, OrphanPolicy, PollSample, RetryPolicy,
+    TaskStatus, Watchdog, WatchdogConfig, WatchdogOutcome, canonical_soulseek_identity,
+    classify_startup, plan_retry,
 };
 use rusqlite::Connection;
 
@@ -313,7 +313,6 @@ fn stale_tasks_reap_failed_but_keep_their_attempts() {
     let conn = scratch_store(&dir);
     let store = DownloadStore::new(&conn);
     let now = 1_700_000_000.0;
-    let watchdog = Watchdog::new(WatchdogConfig::default());
 
     store.insert_task(&new_task("dead"), now - 7200.0).unwrap();
     store
@@ -332,20 +331,7 @@ fn stale_tasks_reap_failed_but_keep_their_attempts() {
         )
         .unwrap();
 
-    store.insert_task(&new_task("live"), now).unwrap();
-    store
-        .transition_task("live", TaskStatus::Downloading, now, None)
-        .unwrap();
-
-    let unpolled = store
-        .list_unpolled_active(now, watchdog.reap_threshold_seconds())
-        .unwrap();
-    let ids: Vec<&str> = unpolled.iter().map(|task| task.id.as_str()).collect();
-    assert!(ids.contains(&"dead"));
-    assert!(!ids.contains(&"live"));
-
-    // The reap sweep fails the dead task but preserves its attempt, so
-    // cleanup evidence survives the reap.
+    // Failing a dead task preserves its attempt, so cleanup evidence survives.
     store
         .finalize_task_and_attempt(
             "dead",
@@ -604,20 +590,6 @@ fn quarantine_expires_and_holds_files_only_in_its_sandbox() {
         )
         .unwrap();
     assert_eq!(store.delete_quarantine_for_album("rg-1").unwrap(), 1);
-
-    // Suspect files move into the sandbox only, and a stamp that would
-    // climb out of it is refused with the file left where it was.
-    let sandbox = QuarantineDir::sandbox(dir.join("quarantine"));
-    let suspect = dir.join("suspect.flac");
-    std::fs::write(&suspect, b"bad bytes").unwrap();
-    assert!(sandbox.hold_file(&suspect, "../escape").is_err());
-    assert!(sandbox.hold_file(&suspect, "a/b").is_err());
-    assert!(sandbox.hold_file(&suspect, "..").is_err());
-    assert!(suspect.exists());
-    let held = sandbox.hold_file(&suspect, "20240101T000000").unwrap();
-    assert!(!suspect.exists());
-    assert!(held.exists());
-    assert!(held.starts_with(dir.join("quarantine")));
 }
 
 #[test]

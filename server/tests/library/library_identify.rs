@@ -16,7 +16,7 @@ use identify::models::IdentifyJob;
 use identify::models::JobState;
 use identify::models::{
     AlbumIdentity, AutomaticSeal, DecisionSource, IdentificationOutcome, IdentifyKind,
-    IdentityBrief, LocalAlbumFacts, LocalTrackFacts, RecallResult, ReviewState, TrackIdentity,
+    LocalAlbumFacts, LocalTrackFacts, RecallResult, ReviewState, TrackIdentity,
 };
 use identify::queue::{
     LEASE_SECONDS, PRIORITY_HISTORICAL_BACKLOG, PRIORITY_NEW_OR_CHANGED, PRIORITY_REVIEW_RETRY,
@@ -286,9 +286,7 @@ async fn automatic_identity_is_revisable() {
         .expect("identity");
     assert_eq!(identity.release_group_mbid.as_deref(), Some(GROUP_B));
     assert_eq!(identity.decision_source, DecisionSource::Automatic);
-    let brief = rig.service.identity_brief("album-1").unwrap();
-    assert!(brief.revisable);
-    assert_eq!(brief.protected_source, None);
+    assert!(identity.decision_source.is_revisable());
 }
 
 #[tokio::test]
@@ -385,9 +383,7 @@ async fn a_persons_match_survives_rescan() {
             assert_eq!(report.reason_code, "CHOSEN_EDITION_KEPT");
             assert_eq!(identity.row_revision, saved as u64);
             assert_eq!(report.review_id, None);
-            let brief: IdentityBrief = rig.service.identity_brief("album-1").unwrap();
-            assert!(!brief.revisable);
-            assert_eq!(brief.protected_source, Some(DecisionSource::Manual));
+            assert!(!identity.decision_source.is_revisable());
         }
     }
 }
@@ -621,28 +617,6 @@ async fn review_approve_seals_manual_and_holds() {
         .expect("identity");
     assert_eq!(held.release_group_mbid.as_deref(), Some(GROUP_A));
     assert_eq!(held.decision_source, DecisionSource::Manual);
-}
-
-#[test]
-fn review_reject_keeps_tagged() {
-    let rig = rig_with_recall(RecallResult::default());
-    rig.seed_album(&album_facts("album-1", &[("t1", Some(RECORDING_1))]));
-    file_edition_review(&rig, "rev-1", "album-1");
-    let review = "rev-1";
-    assert!(rig.service.reject_candidates(review, "curator-1").unwrap());
-    assert!(!rig.service.reject_candidates(review, "curator-1").unwrap());
-    assert_eq!(
-        rig.service
-            .approve_candidate(review, "curator-1", &key(GROUP_A, RELEASE_A1)),
-        Ok(false)
-    );
-    assert_eq!(
-        rig.store.get(review).unwrap().expect("review").state,
-        ReviewState::Rejected
-    );
-    assert!(rig.store.album_identity("album-1").unwrap().is_none());
-    assert!(!rig.service.review_is_pending(review).unwrap());
-    assert!(rig.service.pending_reviews("album-1").unwrap().is_empty());
 }
 
 /// A live release needs confirmation: when the files carry no

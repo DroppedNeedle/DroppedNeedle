@@ -106,12 +106,4 @@ impl Identification {
             Lane::Foreground,
         )?)
     }
-
-    /// Pending reviews for one album, oldest first.
-    pub fn pending_reviews(
-        &self,
-        album_id: &str,
-    ) -> Result<Vec<super::identify::models::ReviewItem>, ServiceError> {
-        Ok(self.identify.pending_reviews(album_id)?)
-    }
 }

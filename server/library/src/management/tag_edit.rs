@@ -213,8 +213,8 @@ struct Subject {
     album_revision: i64,
 }
 
-/// A saved override: (subject kind, field) -> (id, mode, row revision).
-type SavedOverrides = BTreeMap<(TagScope, String), (String, OverrideMode, i64)>;
+/// A saved override: (subject kind, field) -> (id, mode, row revision, value_json).
+type SavedOverrides = BTreeMap<(TagScope, String), (String, OverrideMode, i64, String)>;
 
 impl Management {
     fn subject(&self, track_id: &str) -> Result<Subject, ManagementError> {
@@ -253,7 +253,7 @@ impl Management {
                         row.map(|row| {
                             (
                                 (row.subject_kind, row.field_name),
-                                (row.id, row.mode, row.row_revision),
+                                (row.id, row.mode, row.row_revision, row.value_json),
                             )
                         })
                     })
@@ -327,9 +327,9 @@ impl Management {
                         field,
                         doc.managed.field(field).map_or(&[], Vec::as_slice),
                     ),
-                    override_id: saved.map(|(id, _, _)| id.clone()),
-                    override_mode: saved.map(|(_, mode, _)| *mode),
-                    override_row_revision: saved.map(|(_, _, revision)| *revision),
+                    override_id: saved.map(|(id, _, _, _)| id.clone()),
+                    override_mode: saved.map(|(_, mode, _, _)| *mode),
+                    override_row_revision: saved.map(|(_, _, revision, _)| *revision),
                 }
             })
             .collect();
@@ -479,26 +479,10 @@ impl Management {
                 field_name: name,
                 subject_kind: field_scope,
                 values,
-                override_id: existing.map(|(id, _, _)| id.clone()),
-                expected_override_row_revision: existing.map(|(_, _, revision)| *revision),
-                previous: match existing {
-                    Some((id, mode, _)) => {
-                        self.parts
-                            .db
-                            .read_blocking("management.create_tag_edit", |conn| {
-                                Ok::<_, ManagementError>(
-                                    conn.query_row(
-                                        crate::management::sql::CREATE_TAG_EDIT.text(),
-                                        params![id],
-                                        |row| row.get::<_, String>(0),
-                                    )
-                                    .optional()?
-                                    .map(|value| (value, mode.as_str().to_owned())),
-                                )
-                            })?
-                    }
-                    None => None,
-                },
+                override_id: existing.map(|(id, _, _, _)| id.clone()),
+                expected_override_row_revision: existing.map(|(_, _, revision, _)| *revision),
+                previous: existing
+                    .map(|(_, mode, _, value)| (value.clone(), mode.as_str().to_owned())),
             });
         }
         let tag_edit_intent = TagEditIntent {
