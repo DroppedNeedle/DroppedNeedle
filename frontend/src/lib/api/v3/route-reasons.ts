@@ -73,5 +73,15 @@ export const ROUTE_REASONS: readonly { method: string; path: string; reason: str
 		method: 'GET',
 		path: '/api/v3/admin/discover/health',
 		reason: 'admin read with no screen yet'
+	},
+	{
+		method: 'GET',
+		path: '/api/v3/library/scan/runs/{id}/diagnostics',
+		reason: 'admin API diagnostics export'
+	},
+	{
+		method: 'POST',
+		path: '/api/v3/library/albums/{album_id}/undo-automatic-edition',
+		reason: 'kept while awaiting album-page undo UI so automatic scan editions stay undoable'
 	}
 ];

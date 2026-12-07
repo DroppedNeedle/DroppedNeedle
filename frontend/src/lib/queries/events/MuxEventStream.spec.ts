@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createMuxEventStream } from './MuxEventStream';
+import { clearStoredMuxCursor, createMuxEventStream } from './MuxEventStream';
 
 class FakeEventSource {
 	static instances: FakeEventSource[] = [];
@@ -181,5 +181,76 @@ describe('createMuxEventStream', () => {
 
 		expect(staleCalls).toEqual([true, false, true, true]);
 		mux.disconnect();
+	});
+
+	it('persists (epoch, seq) per user in localStorage, skips stale reload, and resets on user switch or logout', () => {
+		const store = new Map<string, string>();
+		vi.stubGlobal('localStorage', {
+			getItem: (key: string) => store.get(key) ?? null,
+			setItem: (key: string, value: string) => {
+				store.set(key, value);
+			},
+			removeItem: (key: string) => {
+				store.delete(key);
+			}
+		});
+
+		const first = createMuxEventStream();
+		const firstCalls: boolean[] = [];
+		first.onConnect((stale) => firstCalls.push(stale));
+		first.on('snapshot', () => undefined);
+		first.connect('user-1');
+		FakeEventSource.instances[0].emit('stream.hello', { epoch: 'e1', seq: 5 }, '5');
+		FakeEventSource.instances[0].emit('snapshot', { sessions: [] }, '7');
+		first.disconnect();
+		expect(firstCalls).toEqual([true]);
+
+		// Reload for same user with unchanged (e1, 7): skips reconnect invalidation.
+		const reloaded = createMuxEventStream();
+		const reloadCalls: boolean[] = [];
+		reloaded.onConnect((stale) => reloadCalls.push(stale));
+		reloaded.connect('user-1');
+		FakeEventSource.instances[1].emit('stream.hello', { epoch: 'e1', seq: 7 }, '7');
+		reloaded.disconnect();
+		expect(reloadCalls).toEqual([false]);
+
+		// Switch to another user: stored cursor for user-1 is discarded.
+		const otherUser = createMuxEventStream();
+		const otherCalls: boolean[] = [];
+		otherUser.onConnect((stale) => otherCalls.push(stale));
+		otherUser.connect('user-2');
+		FakeEventSource.instances[2].emit('stream.hello', { epoch: 'e1', seq: 7 }, '7');
+		otherUser.disconnect();
+		expect(otherCalls).toEqual([true]);
+
+		// Explicit logout clears stored cursor even if same user logs back in.
+		clearStoredMuxCursor();
+		const afterLogout = createMuxEventStream();
+		const logoutCalls: boolean[] = [];
+		afterLogout.onConnect((stale) => logoutCalls.push(stale));
+		afterLogout.connect('user-2');
+		FakeEventSource.instances[3].emit('stream.hello', { epoch: 'e1', seq: 7 }, '7');
+		afterLogout.disconnect();
+		expect(logoutCalls).toEqual([true]);
+
+		// Throwing localStorage degrades cleanly.
+		vi.stubGlobal('localStorage', {
+			getItem: () => {
+				throw new Error('blocked');
+			},
+			setItem: () => {
+				throw new Error('blocked');
+			},
+			removeItem: () => {
+				throw new Error('blocked');
+			}
+		});
+		const restricted = createMuxEventStream();
+		const restrictedCalls: boolean[] = [];
+		restricted.onConnect((stale) => restrictedCalls.push(stale));
+		restricted.connect('user-1');
+		FakeEventSource.instances[4].emit('stream.hello', { epoch: 'e1', seq: 7 }, '7');
+		restricted.disconnect();
+		expect(restrictedCalls).toEqual([true]);
 	});
 });

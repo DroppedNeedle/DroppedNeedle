@@ -348,6 +348,8 @@ impl SearchJobs {
             track: None,
             edition_mode,
             tracklist_unread: false,
+            is_upgrade: false,
+            held_tier: None,
         };
         let policy_revision = self.worker.policy_revision();
         let sources = self.worker.sources_now();

@@ -18,8 +18,12 @@ pub const PREFIXES: [&str; 3] = ["/subsonic", "/jellyfin", "/share/"];
 /// Whether a path falls under compat case handling (matched
 /// case-insensitively).
 pub fn is_compat_path(path: &str) -> bool {
-    let folded = path.to_lowercase();
-    PREFIXES.iter().any(|prefix| folded.starts_with(prefix))
+    let bytes = path.as_bytes();
+    PREFIXES.iter().any(|prefix| {
+        bytes
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+    })
 }
 
 /// Canonicalize `path` against registered route templates (`{name}`

@@ -269,6 +269,10 @@ pub struct SearchAlbum {
     pub id: u64,
     pub title: String,
     pub artist: Artist,
+    /// Track count reported by Deezer's album search (verified against
+    /// deemix-webui 4.8.0 / deemix 3.14.1 fixture `search_album.json`).
+    #[serde(default)]
+    pub nb_tracks: Option<u32>,
 }
 
 /// An album's artist, by name.
@@ -719,5 +723,31 @@ fn deezer_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error
             .parse()
             .map_err(|_| D::Error::custom("a Deezer id out of range")),
         Id::Text(_) => Err(D::Error::custom("a Deezer id that is not a number")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_album_decodes_nb_tracks_from_recorded_fixture() {
+        let answer: SearchAnswer = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/deemix/search_album.json"
+        ))
+        .expect("recorded search_album.json decodes");
+        assert_eq!(answer.data.len(), 3);
+        assert_eq!(answer.data[0].id, 14_880_659);
+        assert_eq!(answer.data[0].nb_tracks, Some(10));
+        assert_eq!(answer.data[1].id, 14_880_561);
+        assert_eq!(answer.data[1].nb_tracks, Some(8));
+        assert_eq!(answer.data[2].id, 1_108_512);
+        assert_eq!(answer.data[2].nb_tracks, Some(11));
+
+        let missing: SearchAlbum = serde_json::from_str(
+            r#"{"id": 42, "title": "Untitled", "artist": {"name": "Artist"}}"#,
+        )
+        .expect("missing nb_tracks decodes to None");
+        assert_eq!(missing.nb_tracks, None);
     }
 }

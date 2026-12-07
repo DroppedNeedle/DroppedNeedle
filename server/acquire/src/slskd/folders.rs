@@ -41,6 +41,9 @@ use crate::downloads::plan::{ExpectedTrack, TrackPosition};
 use crate::edition::EditionMode;
 use crate::landing::quality::{RecipeFit, worst};
 use crate::landing::specs::{EditionMarkerSeverity, preflight_edition_marker};
+use crate::search_jobs::candidates::CandidateRefusal;
+use crate::settings::{has_ignored_term, missing_required_term};
+use crate::usenet::policy::QualityTier;
 use droppedneedle_library::matching::strings::{
     artist_subset, fold, string_dist, strip_edition_words, undecorated,
 };
@@ -89,6 +92,9 @@ pub struct RankRequest<'a> {
     pub edition_mode: EditionMode,
     /// Lowercased Soulseek peer usernames currently in failure cooldown.
     pub cooled_down_peers: &'a HashSet<String>,
+    /// Worst quality tier currently held in the library when upgrading;
+    /// folders that cannot strictly beat it are flagged `not_an_upgrade`.
+    pub held_tier: Option<QualityTier>,
 }
 
 /// One ranked folder.
@@ -134,6 +140,12 @@ pub struct FolderPick {
     /// What the search shows of a file to fetch is outside the band or the
     /// recipe.
     pub out_of_band: bool,
+    /// Every policy rule this folder fails (quality band/recipe, size cap,
+    /// ignored or required terms). Empty when allowed.
+    pub refusals: Vec<CandidateRefusal>,
+    /// On an upgrade, the folder's best possible tier cannot strictly beat the
+    /// library copy's `held_tier`.
+    pub not_an_upgrade: bool,
     /// Edition marker found on the leaf folder name (absent from the requested
     /// artist and album).
     pub(crate) edition_marker: Option<EditionMarkerSeverity>,
@@ -187,9 +199,56 @@ fn transferability_tier(has_free_slot: bool, queue_length: i64, upload_speed: i6
     }
 }
 
+pub(crate) fn max_possible_tier(
+    format: &str,
+    bitrate: Option<i32>,
+    bit_depth: Option<i32>,
+) -> QualityTier {
+    let lower = format.to_ascii_lowercase();
+    if matches!(lower.as_str(), "m4a" | "mp4" | "m4b")
+        && bit_depth.is_none()
+        && bitrate.is_none_or(|rate| rate > 320)
+    {
+        return QualityTier::Lossless;
+    }
+    if let Some(tier) = search_tier(format, bitrate, bit_depth).and_then(QualityTier::parse) {
+        return tier;
+    }
+    match lower.as_str() {
+        "flac" | "wav" | "ape" | "wv" | "aiff" | "aif" | "alac" | "m4a" | "mp4" | "m4b" => {
+            QualityTier::Lossless
+        }
+        _ => QualityTier::Mp3_320,
+    }
+}
+
+/// Leaf folder name plus audio file basenames, separated by newlines, so term
+/// rules match what the release is called without bridging entries or tripping
+/// on ancestor share directories such as `D:\Share\...`.
+pub(crate) fn term_haystack<'a>(
+    folder: &str,
+    filenames: impl IntoIterator<Item = &'a str>,
+) -> String {
+    let leaf = folder
+        .rsplit(['\\', '/'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(folder);
+    let mut haystack = String::from(leaf);
+    for filename in filenames {
+        if let Some(base) = filename.rsplit(['\\', '/']).find(|part| !part.is_empty()) {
+            if !haystack.is_empty() {
+                haystack.push('\n');
+            }
+            haystack.push_str(base);
+        }
+    }
+    haystack
+}
+
 /// Rank folders best first for an automatic pick. Folders that cannot
-/// serve the wanted positions, whose known quality is outside the band or
-/// the recipe, or whose leaf folder carries a hard edition marker are left out.
+/// serve the wanted positions, fail quality/size/term policy rules,
+/// cannot beat `held_tier`, or carry a hard edition marker on the leaf
+/// folder are left out.
 pub fn rank_folders(
     hits: &[SearchResult],
     request: RankRequest<'_>,
@@ -199,6 +258,8 @@ pub fn rank_folders(
         .into_iter()
         .filter(|pick| {
             !pick.out_of_band
+                && pick.refusals.is_empty()
+                && !pick.not_an_upgrade
                 && !pick.holds_nothing()
                 && !matches!(pick.edition_marker, Some(EditionMarkerSeverity::Hard(_)))
         })
@@ -206,8 +267,7 @@ pub fn rank_folders(
 }
 
 /// Rank folders for a person to pick from: every folder that can serve the
-/// wanted positions, best first, with those outside the band after all
-/// the others.
+/// wanted positions, best first, with refused folders after all the others.
 pub fn rank_listing(
     hits: &[SearchResult],
     request: RankRequest<'_>,
@@ -215,7 +275,7 @@ pub fn rank_listing(
 ) -> Vec<FolderPick> {
     let (mut listing, outside): (Vec<_>, Vec<_>) = ranked(hits, request, policy)
         .into_iter()
-        .partition(|pick| !pick.out_of_band);
+        .partition(|pick| pick.refusals.is_empty());
     listing.extend(outside);
     listing
 }
@@ -353,62 +413,68 @@ fn join_disc_folders<'a>(
     album_title: &str,
 ) {
     let all: BTreeSet<i64> = tracklist.iter().map(|track| track.disc_number).collect();
-    let covered: HashMap<(String, String), BTreeSet<i64>> = groups
-        .iter()
-        .map(|(key, files)| {
-            (
-                key.clone(),
-                paired_discs(files, tracklist, artist_name, album_title),
-            )
-        })
-        .collect();
-    let meta: HashMap<(String, String), (String, String)> = groups
-        .keys()
-        .map(|key| (key.clone(), folder_parent_and_stem(&key.1)))
-        .collect();
-    let sigs: HashMap<(String, String), Option<FormatSignature>> = groups
-        .iter()
-        .map(|(key, files)| (key.clone(), format_signature(files)))
-        .collect();
-    let mut keys: Vec<(String, String)> = groups.keys().cloned().collect();
-    keys.sort();
+    if all.len() <= 1 {
+        return;
+    }
+    // Only sibling folders from the same peer under the same parent with the
+    // same non-empty stem can ever merge, so bucket first in O(G) and skip
+    // singletons before paying for `paired_discs`.
+    let mut buckets: HashMap<(String, String, String), Vec<(String, String)>> = HashMap::new();
+    for key in groups.keys() {
+        let (parent, stem) = folder_parent_and_stem(&key.1);
+        if stem.is_empty() {
+            continue;
+        }
+        buckets
+            .entry((key.0.clone(), parent, stem))
+            .or_default()
+            .push(key.clone());
+    }
     let mut absorbed: HashSet<(String, String)> = HashSet::new();
     let mut joined: Vec<((String, String), Vec<&'a SearchResult>)> = Vec::new();
-    for key in &keys {
-        if absorbed.contains(key) {
+    for mut bucket in buckets.into_values() {
+        if bucket.len() < 2 {
             continue;
         }
-        let mut have = covered[key].clone();
-        if have.is_empty() || have == all {
-            continue;
-        }
-        let (parent_k, stem_k) = &meta[key];
-        if stem_k.is_empty() {
-            continue;
-        }
-        let sig_k = sigs[key];
-        let mut extra: Vec<&'a SearchResult> = Vec::new();
-        for other in &keys {
-            if other.0 != key.0 || other == key || absorbed.contains(other) {
+        bucket.sort();
+        let covered: Vec<BTreeSet<i64>> = bucket
+            .iter()
+            .map(|key| paired_discs(&groups[key], tracklist, artist_name, album_title))
+            .collect();
+        let sigs: Vec<Option<FormatSignature>> = bucket
+            .iter()
+            .map(|key| format_signature(&groups[key]))
+            .collect();
+        let mut absorbed_local = vec![false; bucket.len()];
+        for i in 0..bucket.len() {
+            if absorbed_local[i] {
                 continue;
             }
-            let theirs = &covered[other];
-            if theirs.is_empty() || !theirs.is_disjoint(&have) {
+            let mut have = covered[i].clone();
+            if have.is_empty() || have == all {
                 continue;
             }
-            let (parent_o, stem_o) = &meta[other];
-            if parent_o != parent_k || stem_o != stem_k {
-                continue;
+            let sig_k = sigs[i];
+            let mut extra: Vec<&'a SearchResult> = Vec::new();
+            for j in 0..bucket.len() {
+                if j == i || absorbed_local[j] {
+                    continue;
+                }
+                let theirs = &covered[j];
+                if theirs.is_empty() || !theirs.is_disjoint(&have) {
+                    continue;
+                }
+                if !formats_compatible(sig_k, sigs[j]) {
+                    continue;
+                }
+                have.extend(theirs.iter().copied());
+                extra.extend(groups[&bucket[j]].iter().copied());
+                absorbed_local[j] = true;
+                absorbed.insert(bucket[j].clone());
             }
-            if !formats_compatible(sig_k, sigs[other]) {
-                continue;
+            if !extra.is_empty() {
+                joined.push((bucket[i].clone(), extra));
             }
-            have.extend(theirs.iter().copied());
-            extra.extend(groups[other].iter().copied());
-            absorbed.insert(other.clone());
-        }
-        if !extra.is_empty() {
-            joined.push((key.clone(), extra));
         }
     }
     for (key, extra) in joined {
@@ -637,6 +703,44 @@ fn judge(
             policy.recipe_fit(format, hit.bitrate, hit.bit_depth, hit.sample_rate)
                 == RecipeFit::Outside
         });
+    let mut refusals = Vec::new();
+    if out_of_band {
+        refusals.push(CandidateRefusal::QualityOutsideRange);
+    }
+    if policy.max_size_mb > 0 {
+        let size_bytes: u64 = to_fetch
+            .iter()
+            .filter_map(|hit| u64::try_from(hit.size).ok())
+            .fold(0_u64, u64::saturating_add);
+        if size_bytes > policy.max_size_mb.saturating_mul(1024 * 1024) {
+            refusals.push(CandidateRefusal::OverSizeCap);
+        }
+    }
+    if !policy.ignored_terms.is_empty() || !policy.required_terms.is_empty() {
+        let haystack = term_haystack(&folder, to_fetch.iter().map(|hit| hit.filename.as_str()));
+        if has_ignored_term(&haystack, &policy.ignored_terms) {
+            refusals.push(CandidateRefusal::IgnoredTerm);
+        }
+        if missing_required_term(&haystack, &policy.required_terms) {
+            refusals.push(CandidateRefusal::RequiredTermMissing);
+        }
+    }
+    let worst_possible = audio_to_fetch()
+        .map(|(format, hit)| max_possible_tier(format, hit.bitrate, hit.bit_depth))
+        .min()
+        .or_else(|| {
+            audio
+                .iter()
+                .filter_map(|file| {
+                    landing_format(&file.hit.extension).map(|format| {
+                        max_possible_tier(format, file.hit.bitrate, file.hit.bit_depth)
+                    })
+                })
+                .min()
+        });
+    let not_an_upgrade = request
+        .held_tier
+        .is_some_and(|held| worst_possible.is_some_and(|best_possible| best_possible <= held));
     let unknown_quality = tiers.iter().any(Option::is_none);
     let quality = audio_to_fetch()
         .map(|(format, hit)| {
@@ -691,6 +795,8 @@ fn judge(
         lone_track,
         held,
         out_of_band,
+        refusals,
+        not_an_upgrade,
         edition_marker,
         cooled_down,
         folder_audio_count: audio.len(),
@@ -1430,6 +1536,7 @@ mod tests {
                 album_title: "Album",
                 edition_mode,
                 cooled_down_peers: &no_cooldown,
+                held_tier: None,
             };
             for picks in [
                 rank_folders(&hits, request, &policy),
@@ -1474,6 +1581,7 @@ mod tests {
                 album_title: "Album",
                 edition_mode: EditionMode::Pinned,
                 cooled_down_peers: &no_cooldown,
+                held_tier: None,
             };
             for picks in [
                 rank_folders(&hits, request, &policy),
@@ -1529,6 +1637,7 @@ mod tests {
             album_title: "Blue Lines",
             edition_mode: EditionMode::Pinned,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let policy = DownloadPolicy::default();
 
@@ -1630,6 +1739,7 @@ mod tests {
                 album_title: "Blue Lines",
                 edition_mode: EditionMode::Pinned,
                 cooled_down_peers: &no_cooldown,
+                held_tier: None,
             },
             &DownloadPolicy::default(),
         );
@@ -1670,6 +1780,7 @@ mod tests {
                 album_title: "Album",
                 edition_mode: EditionMode::Pinned,
                 cooled_down_peers: &no_cooldown,
+                held_tier: None,
             },
             &DownloadPolicy::default(),
         );
@@ -1705,6 +1816,7 @@ mod tests {
                 album_title: "Album",
                 edition_mode: EditionMode::Pinned,
                 cooled_down_peers: &no_cooldown,
+                held_tier: None,
             },
             &DownloadPolicy::default(),
         );
@@ -1745,6 +1857,7 @@ mod tests {
                 album_title: "Album",
                 edition_mode: EditionMode::Pinned,
                 cooled_down_peers: &no_cooldown,
+                held_tier: None,
             },
             &DownloadPolicy::default(),
         );
@@ -1789,6 +1902,7 @@ mod tests {
             album_title: "Album",
             edition_mode: EditionMode::Pinned,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let picks = rank_folders(&hits, request, &DownloadPolicy::default());
         let order: Vec<_> = picks
@@ -1886,6 +2000,7 @@ mod tests {
             album_title: "Rumours",
             edition_mode: EditionMode::AnyOfGroup,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let picks = rank_listing(&hits, request, &DownloadPolicy::default());
         assert_eq!(picks.len(), 2);
@@ -1930,6 +2045,7 @@ mod tests {
             album_title: "Album",
             edition_mode: EditionMode::AnyOfGroup,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let picks = rank_listing(&hits, request, &DownloadPolicy::default());
         assert_eq!(picks.len(), 1);
@@ -1955,6 +2071,7 @@ mod tests {
             album_title: "Pray",
             edition_mode: EditionMode::AnyOfGroup,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let policy = DownloadPolicy::default();
 
@@ -2060,6 +2177,7 @@ mod tests {
             album_title: "1989",
             edition_mode: EditionMode::AnyOfGroup,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let year_hits = vec![
             hit(
@@ -2098,6 +2216,7 @@ mod tests {
             album_title: "Rumours",
             edition_mode: EditionMode::AnyOfGroup,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let policy = DownloadPolicy::default();
 
@@ -2241,6 +2360,7 @@ mod tests {
             album_title: "Live at Leeds",
             edition_mode: EditionMode::AnyOfGroup,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let mut live_picks = rank_folders(&live_album_hits, live_req, &policy);
         assert_eq!(live_picks.len(), 1);
@@ -2248,7 +2368,7 @@ mod tests {
         let mut pick = live_picks.remove(0);
         pick.total = 3;
         let mut cand =
-            Candidate::from_listed_folder(pick, &policy, "The Who", "Live at Leeds", false);
+            Candidate::from_listed_folder(pick, &policy, "The Who", "Live at Leeds", false, None);
         assert!(
             cand.fit_edition(&live_album_tracks, EditionMode::AnyOfGroup)
                 .is_some(),
@@ -2303,6 +2423,7 @@ mod tests {
             album_title: "Album",
             edition_mode: EditionMode::AnyOfGroup,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let picks = rank_folders(&hits, request, &DownloadPolicy::default());
         assert_eq!(picks.len(), 1);
@@ -2421,6 +2542,7 @@ mod tests {
                 album_title: "The Dark Side of the Moon",
                 edition_mode: EditionMode::AnyOfGroup,
                 cooled_down_peers: &no_cooldown,
+                held_tier: None,
             },
             &DownloadPolicy::default(),
         );
@@ -2471,6 +2593,7 @@ mod tests {
             album_title: "Album",
             edition_mode: EditionMode::Pinned,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let policy = DownloadPolicy::default();
 
@@ -2530,6 +2653,7 @@ mod tests {
             album_title: "Album",
             edition_mode: EditionMode::Pinned,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let hits = vec![
             SearchResult {
@@ -2624,6 +2748,7 @@ mod tests {
             album_title: "Album",
             edition_mode: EditionMode::Pinned,
             cooled_down_peers: &active,
+            held_tier: None,
         };
         let picks = rank_folders(&hits, req, &DownloadPolicy::default());
         assert_eq!(picks[0].username, "SlowHealthy");
@@ -2643,5 +2768,239 @@ mod tests {
         let picks_after = rank_folders(&hits, req_after, &DownloadPolicy::default());
         assert_eq!(picks_after[0].username, "FastFailed");
         assert!(!picks_after[0].cooled_down);
+    }
+
+    #[test]
+    fn upgrade_refuses_equal_or_lower_and_unknown_mp3_over_mp3_320() {
+        let tracklist = vec![ExpectedTrack {
+            track_number: 1,
+            disc_number: 1,
+            duration_seconds: Some(200.0),
+            recording_mbid: None,
+            title: Some("Alpha".to_owned()),
+            release_track_mbid: None,
+            isrcs: Vec::new(),
+        }];
+        let file =
+            |peer: &str, ext: &str, bitrate: Option<i32>, bit_depth: Option<i32>| SearchResult {
+                username: peer.to_owned(),
+                filename: format!("Music\\Album\\01 Alpha.{ext}"),
+                parent_directory: String::new(),
+                size: 10_000_000,
+                extension: ext.to_owned(),
+                bitrate,
+                bit_depth,
+                sample_rate: Some(44_100),
+                duration: Some(200.0),
+                has_free_slot: true,
+                upload_speed: 500_000,
+                queue_length: 0,
+            };
+        let policy = DownloadPolicy {
+            quality_min: "low".to_owned(),
+            quality_max: "lossless".to_owned(),
+            quality_recipe: droppedneedle_kernel::runtime_config::sections::recipe_for_range(
+                "low",
+                "lossless",
+                &[],
+            ),
+            ..DownloadPolicy::default()
+        };
+        let no_cooldown = HashSet::new();
+        let hits = vec![
+            file("mp3-320", "mp3", Some(320), None),
+            file("mp3-256", "mp3", Some(256), None),
+            file("mp3-unknown", "mp3", None, None),
+            file("flac-peer", "flac", None, Some(16)),
+        ];
+        let req_320 = RankRequest {
+            tracklist: &tracklist,
+            wanted: &[],
+            single_track: false,
+            artist_name: "Artist",
+            album_title: "Album",
+            edition_mode: EditionMode::Pinned,
+            cooled_down_peers: &no_cooldown,
+            held_tier: Some(QualityTier::Mp3_320),
+        };
+        let listed = rank_listing(&hits, req_320, &policy);
+        let flagged: HashMap<&str, bool> = listed
+            .iter()
+            .map(|pick| (pick.username.as_str(), pick.not_an_upgrade))
+            .collect();
+        assert_eq!(flagged["mp3-320"], true);
+        assert_eq!(flagged["mp3-256"], true);
+        assert_eq!(flagged["mp3-unknown"], true);
+        assert_eq!(flagged["flac-peer"], false);
+
+        let auto = rank_folders(&hits, req_320, &policy);
+        let auto_peers: Vec<&str> = auto.iter().map(|pick| pick.username.as_str()).collect();
+        assert_eq!(auto_peers, ["flac-peer"]);
+
+        // With held_tier = Mp3_192, known FLAC and MP3 320 outrank unknown-bitrate MP3,
+        // while MP3 192 is excluded.
+        let hits_192 = vec![
+            file("mp3-unknown", "mp3", None, None),
+            file("mp3-192", "mp3", Some(192), None),
+            file("mp3-320", "mp3", Some(320), None),
+            file("flac-peer", "flac", None, Some(16)),
+        ];
+        let req_192 = RankRequest {
+            held_tier: Some(QualityTier::Mp3_192),
+            ..req_320
+        };
+        let ranked_192 = rank_folders(&hits_192, req_192, &policy);
+        let peers_192: Vec<&str> = ranked_192
+            .iter()
+            .map(|pick| pick.username.as_str())
+            .collect();
+        assert_eq!(peers_192, ["flac-peer", "mp3-320", "mp3-unknown"]);
+
+        // Bit-depth-less ALAC .m4a (> 320 kbps) can still be lossless, while 256 kbps AAC .m4a cannot.
+        assert_eq!(
+            max_possible_tier("m4a", Some(900), None),
+            QualityTier::Lossless
+        );
+        assert_eq!(
+            max_possible_tier("m4a", Some(256), None),
+            QualityTier::Mp3_256
+        );
+    }
+
+    #[test]
+    fn soulseek_enforces_max_size_mb_ignored_terms_and_required_terms_on_leaf_and_files() {
+        use crate::reason::Reason;
+        use crate::target::soulseek::{SoulseekMiss, miss};
+
+        let tracklist = vec![ExpectedTrack {
+            track_number: 1,
+            disc_number: 1,
+            duration_seconds: Some(200.0),
+            recording_mbid: None,
+            title: Some("Alpha".to_owned()),
+            release_track_mbid: None,
+            isrcs: Vec::new(),
+        }];
+        let make = |peer: &str, path: &str, size: i64| SearchResult {
+            username: peer.to_owned(),
+            filename: path.to_owned(),
+            parent_directory: String::new(),
+            size,
+            extension: "flac".to_owned(),
+            bitrate: None,
+            bit_depth: Some(16),
+            sample_rate: Some(44_100),
+            duration: Some(200.0),
+            has_free_slot: true,
+            upload_speed: 500_000,
+            queue_length: 0,
+        };
+        let mb = 1024 * 1024_i64;
+        let policy = DownloadPolicy {
+            max_size_mb: 100,
+            ignored_terms: vec!["vinyl".to_owned()],
+            required_terms: vec!["web".to_owned()],
+            ..DownloadPolicy::default()
+        };
+        let no_cooldown = HashSet::new();
+        let req = RankRequest {
+            tracklist: &tracklist,
+            wanted: &[],
+            single_track: false,
+            artist_name: "Artist",
+            album_title: "Album",
+            edition_mode: EditionMode::Pinned,
+            cooled_down_peers: &no_cooldown,
+            held_tier: None,
+        };
+
+        // Ancestor share folder "Vinyl" must NOT trip ignored_terms; leaf "(WEB)"
+        // satisfies required_terms; 30 MB fits inside the 100 MB cap.
+        let clean = make(
+            "clean",
+            r"D:\Share\Vinyl\Artist\Album (WEB)\01 Alpha.flac",
+            30 * mb,
+        );
+        let ignored_leaf = make(
+            "ignored-leaf",
+            r"D:\Share\Artist\Album (WEB) (Vinyl Rip)\01 Alpha.flac",
+            30 * mb,
+        );
+        let ignored_file = make(
+            "ignored-file",
+            r"D:\Share\Artist\Album (WEB)\01 Alpha (Vinyl).flac",
+            30 * mb,
+        );
+        // Ancestor share folder "WEB" must NOT satisfy required_terms when absent
+        // from leaf folder and file basenames.
+        let missing_req = make(
+            "missing-req",
+            r"D:\Share\WEB\Artist\Album (CD)\01 Alpha.flac",
+            30 * mb,
+        );
+        let over_cap = make(
+            "over-cap",
+            r"D:\Share\Artist\Album (WEB)\01 Alpha.flac",
+            150 * mb,
+        );
+
+        let all_hits = vec![
+            over_cap.clone(),
+            ignored_leaf.clone(),
+            ignored_file.clone(),
+            missing_req.clone(),
+            clean.clone(),
+        ];
+
+        // Automatic picks exclude all refused folders and keep only the clean folder.
+        let auto = rank_folders(&all_hits, req, &policy);
+        let auto_peers: Vec<&str> = auto.iter().map(|pick| pick.username.as_str()).collect();
+        assert_eq!(auto_peers, ["clean"]);
+
+        // Manual listing keeps clean first and partitions refused folders to the end
+        // with exact refusal codes.
+        let listed = rank_listing(&all_hits, req, &policy);
+        assert_eq!(listed[0].username, "clean");
+        assert!(listed[0].refusals.is_empty());
+        let refusal_map: HashMap<&str, Vec<CandidateRefusal>> = listed[1..]
+            .iter()
+            .map(|pick| (pick.username.as_str(), pick.refusals.clone()))
+            .collect();
+        assert_eq!(refusal_map["over-cap"], vec![CandidateRefusal::OverSizeCap]);
+        assert_eq!(
+            refusal_map["ignored-leaf"],
+            vec![CandidateRefusal::IgnoredTerm]
+        );
+        assert_eq!(
+            refusal_map["ignored-file"],
+            vec![CandidateRefusal::IgnoredTerm]
+        );
+        assert_eq!(
+            refusal_map["missing-req"],
+            vec![CandidateRefusal::RequiredTermMissing]
+        );
+
+        // When only size-capped or term-refused folders exist, miss reports NothingAllowed.
+        for only in [&over_cap, &ignored_leaf, &missing_req] {
+            let SoulseekMiss::Nothing { reason, .. } = miss(
+                std::slice::from_ref(only),
+                req,
+                &policy,
+                Reason::NoSource,
+                "none",
+            ) else {
+                panic!("expected miss");
+            };
+            assert_eq!(reason, Reason::NothingAllowed, "peer {}", only.username);
+        }
+
+        // u64::MAX max_size_mb does not overflow.
+        let huge_cap = DownloadPolicy {
+            max_size_mb: u64::MAX,
+            ..DownloadPolicy::default()
+        };
+        let huge_picks = rank_folders(std::slice::from_ref(&over_cap), req, &huge_cap);
+        assert_eq!(huge_picks.len(), 1);
+        assert!(huge_picks[0].refusals.is_empty());
     }
 }

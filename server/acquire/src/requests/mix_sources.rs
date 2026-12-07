@@ -153,29 +153,22 @@ impl MixSources for LiveMixSources {
         limit: usize,
     ) -> BoxFuture<'a, Vec<Result<Vec<SimilarArtist>, String>>> {
         Box::pin(async move {
-            shared::similar_artists_each(
-                &self.facts,
-                &self.cache,
-                &self.client,
-                artist_mbids,
-                limit,
-                PRIORITY,
-            )
-            .await
-            .into_iter()
-            .map(|rows| {
-                Ok(settle(rows)?
-                    .into_iter()
-                    .filter_map(|row| {
-                        Some(SimilarArtist {
-                            artist_mbid: row.artist.mbid?,
-                            artist_name: row.artist.name,
-                            listen_count: row.artist.listen_count.unwrap_or_default(),
+            shared::similar_artists_each(&self.facts, &self.client, artist_mbids, limit, PRIORITY)
+                .await
+                .into_iter()
+                .map(|rows| {
+                    Ok(settle(rows)?
+                        .into_iter()
+                        .filter_map(|row| {
+                            Some(SimilarArtist {
+                                artist_mbid: row.artist.mbid?,
+                                artist_name: row.artist.name,
+                                listen_count: row.artist.listen_count.unwrap_or_default(),
+                            })
                         })
-                    })
-                    .collect())
-            })
-            .collect()
+                        .collect())
+                })
+                .collect()
         })
     }
 

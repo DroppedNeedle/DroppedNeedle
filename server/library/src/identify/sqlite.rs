@@ -20,17 +20,15 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use droppedneedle_kernel::clock::Clock;
-use droppedneedle_kernel::db::statement::Statement;
-use droppedneedle_kernel::db::{Db, DbError, Lane};
+use droppedneedle_kernel::db::{CancelFlag, Db, DbError, Lane};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use sha2::{Digest as _, Sha256};
 
 use super::artist_links::{self, ArtistLink, ArtistLinkError};
 use super::merged_ids;
 use super::models::{
-    AlbumIdentity, Alias, AliasKind, AutomaticSeal, CandidateEvidence, FingerprintState,
-    IdentifyJob, IdentifyKind, JobState, LocalAlbumFacts, LocalTrackFacts, MatchFlag, ReviewItem,
-    ReviewState, TrackIdentity,
+    AlbumIdentity, AutomaticSeal, CandidateEvidence, FingerprintState, IdentifyJob, IdentifyKind,
+    JobState, LocalAlbumFacts, LocalTrackFacts, MatchFlag, ReviewItem, ReviewState, TrackIdentity,
 };
 pub(crate) use super::queue::bump_identification_stream;
 use super::queue::{
@@ -962,17 +960,23 @@ impl SqliteIdentifyStore {
             });
         }
         let cursor = self.cursor_guard().clone();
-        let (rows, due) = self.db.read_blocking("identify.linked_artists", |conn| {
-            let rows =
-                artist_links::automatic_links_after(conn, &cursor, artist_links::SWEEP_BATCH)?;
-            let mut due = Vec::new();
-            for artist in &rows {
-                if !artist_links::plan(conn, std::slice::from_ref(artist))?.is_empty() {
-                    due.push(artist.clone());
-                }
-            }
-            Ok::<_, StoreError>((rows, due))
-        })?;
+        let (rows, due) =
+            self.db
+                .read_long("identify.linked_artists", &CancelFlag::never(), |conn| {
+                    let rows = artist_links::automatic_links_after(
+                        conn,
+                        &cursor,
+                        artist_links::SWEEP_BATCH,
+                    )?;
+                    let due: HashSet<String> = artist_links::plan(conn, &rows)?
+                        .into_iter()
+                        .map(|change| match change {
+                            artist_links::LinkChange::Link { artist, .. }
+                            | artist_links::LinkChange::Unlink { artist, .. } => artist,
+                        })
+                        .collect();
+                    Ok::<_, StoreError>((rows, due))
+                })?;
         *self.cursor_guard() = match rows.last() {
             Some(last) if rows.len() == artist_links::SWEEP_BATCH => last.clone(),
             _ => String::new(),
@@ -1571,36 +1575,6 @@ fn hex_sha256(bytes: &[u8]) -> String {
 }
 
 /// The aliases of one alias kind that name a surviving id.
-fn aliases_of(kind: AliasKind) -> Statement {
-    match kind {
-        AliasKind::MergedAlbum => crate::identify::sql::ALBUM_ALIASES,
-        AliasKind::MergedArtist => crate::identify::sql::ARTIST_ALIASES,
-    }
-}
-
-const ALIAS_KINDS: [AliasKind; 2] = [AliasKind::MergedAlbum, AliasKind::MergedArtist];
-
-/// Retired-id aliases.
-impl SqliteIdentifyStore {
-    pub fn aliases_for(&self, surviving_id: &str) -> Result<Vec<Alias>, StoreError> {
-        self.db.read_blocking("identify.aliases", |conn| {
-            let mut out = Vec::new();
-            for kind in ALIAS_KINDS {
-                let mut stmt = conn.prepare(aliases_of(kind).text())?;
-                let retired = stmt
-                    .query_map(params![surviving_id], |row| row.get::<_, String>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                out.extend(retired.into_iter().map(|retired_id| Alias {
-                    retired_id,
-                    surviving_id: surviving_id.to_owned(),
-                    kind,
-                }));
-            }
-            Ok(out)
-        })
-    }
-}
-
 /// Durable identification queue.
 impl SqliteIdentifyStore {
     /// Store a job, on the caller's lane. When a live job already holds
@@ -1854,48 +1828,6 @@ impl SqliteIdentifyStore {
                 .optional()?
                 .flatten())
         })
-    }
-
-    pub fn pending_for_album(&self, local_album_id: &str) -> Result<Vec<ReviewItem>, StoreError> {
-        self.db.read_blocking("identify.pending_reviews", |conn| {
-            let mut stmt = conn.prepare(crate::identify::sql::PENDING_FOR_ALBUM.text())?;
-            let rows = stmt.query_map(params![local_album_id], map_review)?;
-            Ok(rows
-                .collect::<rusqlite::Result<Vec<_>>>()?
-                .into_iter()
-                .flatten()
-                .collect())
-        })
-    }
-
-    /// Settle a review from a request. `false` when no row changed.
-    pub fn set_state(
-        &self,
-        review_id: &str,
-        state: ReviewState,
-        by_user_id: Option<&str>,
-        selected_key: Option<&str>,
-    ) -> Result<bool, StoreError> {
-        self.db
-            .write_blocking(Lane::Foreground, "identify.settle_review", |tx| {
-                changing(tx, |tx| {
-                    let changed = tx.execute(
-                        crate::identify::sql::SET_STATE.text(),
-                        params![
-                            state,
-                            by_user_id,
-                            selected_key,
-                            self.clock.now_ms(),
-                            review_id
-                        ],
-                    )?;
-                    if changed == 1 {
-                        bump_identification_stream(tx)?;
-                    }
-                    Ok(changed == 1)
-                })
-            })
-            .map(|written| self.landed(written))
     }
 
     /// Settle a pending review as approved and make its candidate the

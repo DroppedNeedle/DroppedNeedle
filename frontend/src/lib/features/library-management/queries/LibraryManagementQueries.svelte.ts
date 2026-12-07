@@ -12,7 +12,6 @@ import {
 } from '@tanstack/svelte-query';
 import type { Getter } from 'runed';
 
-import { getApiUrl } from '$lib/api/api-utils';
 import { api } from '$lib/api/client';
 import {
 	toHistory,
@@ -480,16 +479,3 @@ export const getLibraryManagementSampleReceiptQuery = (
 		placeholderData: keepPreviousData
 	}));
 };
-
-/** URL for an embedded/external artwork thumbnail cached on a management preview item. */
-export function libraryManagementPreviewArtworkUrl(
-	jobId: string,
-	ordinal: number,
-	sha256: string
-): string {
-	return getApiUrl(
-		v3('/api/v3/library/management/previews/{job_id}/items/{ordinal}/artwork/{sha256}', {
-			path: { job_id: jobId, ordinal, sha256 }
-		})
-	);
-}

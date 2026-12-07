@@ -6,7 +6,7 @@
 //! upgrade worklist and the admin directory are read from their owners'
 //! tables (the catalog, the accounts) on every call.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Mutex;
 
 use futures_util::future::BoxFuture;
@@ -17,7 +17,9 @@ use crate::db::AcquireDb;
 use crate::held::store::HeldRows;
 use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_kernel::db::{Db, DbError};
-use droppedneedle_kernel::runtime_config::sections::{DownloadPolicy, tier_rank};
+use droppedneedle_kernel::runtime_config::sections::{
+    DownloadPolicy, TIER_KEYS_WORST_FIRST, tier_rank,
+};
 
 /// A flows store failure, already logged by the caller with its context.
 #[derive(Debug, thiserror::Error)]
@@ -124,18 +126,6 @@ fn upgrade_backoff(history: &[&str]) -> i64 {
     (DAY << doublings.min(BACKOFF_MAX_DOUBLINGS)).min(BACKOFF_CAP)
 }
 
-/// One indexed track of an identified album, with its quality facts.
-type CatalogTrack = (
-    String,
-    String,
-    Option<String>,
-    Option<i64>,
-    Option<String>,
-    String,
-    Option<i64>,
-    Option<i64>,
-);
-
 fn tier_of(format: &str, bitrate: Option<i64>, depth: Option<i64>) -> &'static str {
     crate::landing::quality::tier_for(
         format,
@@ -163,43 +153,35 @@ impl UpgradeWorklist {
         let Some(cutoff_rank) = tier_rank(cutoff) else {
             return Ok(Vec::new());
         };
-        let rows: Vec<CatalogTrack> = read(self.db.db(), "upgrades.cutoff_unmet", |conn| {
-            read_rows(conn, sql::IDENTIFIED_TRACKS.text(), [], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                ))
+        let cutoff_rank = i64::try_from(cutoff_rank).unwrap_or(i64::MAX);
+        let rows = self
+            .db
+            .db()
+            .read_long_async("upgrades.cutoff_unmet", move |conn| {
+                read_rows(conn, sql::CUTOFF_UNMET.text(), [cutoff_rank], |row| {
+                    sql::CutoffUnmetRow::read(row)
+                })
+                .map_err(DbError::from)
             })
-        })
-        .await?;
-        let mut albums: HashMap<String, UpgradeItem> = HashMap::new();
-        for (rg_mbid, title, artist, year, artist_mbid, format, bitrate, depth) in rows {
-            let tier = tier_of(&format, bitrate, depth);
-            let album = albums
-                .entry(rg_mbid.clone())
-                .or_insert_with(|| UpgradeItem {
-                    rg_mbid,
-                    artist: artist.unwrap_or_default(),
-                    title,
+            .await
+            .map_err(|error| lane_failure("upgrades.cutoff_unmet", error))?;
+        let mut items: Vec<UpgradeItem> = rows
+            .into_iter()
+            .map(|row| {
+                let tier = usize::try_from(row.worst_rank)
+                    .ok()
+                    .and_then(|rank| TIER_KEYS_WORST_FIRST.get(rank).copied())
+                    .unwrap_or("low");
+                UpgradeItem {
+                    rg_mbid: row.group_mbid,
+                    artist: row.album_artist_name.unwrap_or_default(),
+                    title: row.title,
                     current_tier: tier,
-                    track_count: 0,
-                    year,
-                    artist_mbid,
-                });
-            album.track_count += 1;
-            if tier_rank(tier) < tier_rank(album.current_tier) {
-                album.current_tier = tier;
-            }
-        }
-        let mut items: Vec<UpgradeItem> = albums
-            .into_values()
-            .filter(|album| tier_rank(album.current_tier).is_some_and(|rank| rank < cutoff_rank))
+                    track_count: row.track_count,
+                    year: row.year,
+                    artist_mbid: row.provider_artist_id,
+                }
+            })
             .collect();
         items.sort_by(|a, b| {
             tier_rank(a.current_tier)

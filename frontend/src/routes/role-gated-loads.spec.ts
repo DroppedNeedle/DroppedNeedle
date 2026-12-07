@@ -5,6 +5,7 @@ import { load as legacyLibrarySettingsLoad } from './settings/library/+page';
 import { load as libraryManagementLoad } from './library/management/+layout';
 
 const admin = { id: 'admin-1', role: 'admin' };
+const trusted = { id: 'trusted-1', role: 'trusted' };
 const regular = { id: 'user-1', role: 'user' };
 
 function delayedParent(user: typeof admin | typeof regular) {
@@ -37,6 +38,15 @@ describe('role-gated loads', () => {
 		await expect(reviewLoad({ parent: async () => ({ user: regular }) } as never)).resolves.toEqual(
 			{}
 		);
+	});
+
+	it('admits administrators to Library Management and redirects trusted users', async () => {
+		await expect(
+			libraryManagementLoad({ parent: async () => ({ user: admin }) } as never)
+		).resolves.toEqual({});
+		await expect(
+			libraryManagementLoad({ parent: async () => ({ user: trusted }) } as never)
+		).rejects.toMatchObject({ status: 302, location: '/library' });
 	});
 
 	it('sends an administrator through the legacy library-settings redirect', async () => {

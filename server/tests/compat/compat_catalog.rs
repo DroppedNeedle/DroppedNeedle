@@ -1178,9 +1178,9 @@ async fn jellyfin_ids_resolve_after_a_restart_without_reading_the_catalog() {
     .await;
     let (before, _) = booted(&rig, 7).await;
     let handed = [
-        before.to_jf("album", "alb-1").await,
-        before.to_jf("track", "trk-1").await,
-        before.to_jf("playlist", "pl-1").await,
+        before.to_jf("album", "alb-1"),
+        before.to_jf("track", "trk-1"),
+        before.to_jf("playlist", "pl-1"),
         CatalogIds::derive("album", "alb-1"),
     ];
     drop(before);
@@ -1226,8 +1226,8 @@ async fn jellyfin_ids_resolve_after_a_restart_without_reading_the_catalog() {
 async fn stored_jellyfin_ids_survive_a_new_data_key() {
     let rig = Rig::open().await;
     let (seven, _) = booted(&rig, 7).await;
-    let album = seven.to_jf("album", "alb-1").await;
-    let artist = seven.to_jf("artist", "art-1").await;
+    let album = seven.to_jf("album", "alb-1");
+    let artist = seven.to_jf("artist", "art-1");
     assert_eq!(album, "99b1c37e25c6afcbaa3b4632f29459bd");
     assert_eq!(
         CatalogIds::derive("album", "alb-1"),
@@ -1236,8 +1236,8 @@ async fn stored_jellyfin_ids_survive_a_new_data_key() {
 
     let (eight, ids) = booted(&rig, 8).await;
     assert_ne!(eight.id_for("album", "alb-1"), album);
-    assert_eq!(eight.to_jf("album", "alb-1").await, album);
-    assert_eq!(eight.to_jf("artist", "art-1").await, artist);
+    assert_eq!(eight.to_jf("album", "alb-1"), album);
+    assert_eq!(eight.to_jf("artist", "art-1"), artist);
     assert_eq!(eight.from_jf(&album).await, Ok(named("album", "alb-1")));
     assert_eq!(
         eight.from_jf_anonymous(&artist).await,
@@ -1246,7 +1246,7 @@ async fn stored_jellyfin_ids_survive_a_new_data_key() {
 
     write_catalog(&rig, SECOND_ALBUM).await;
     ids.fill().pass().await.unwrap();
-    let added = eight.to_jf("album", "alb-2").await;
+    let added = eight.to_jf("album", "alb-2");
     assert_eq!(added, eight.id_for("album", "alb-2"));
     assert_ne!(added, seven.id_for("album", "alb-2"));
     assert_eq!(
@@ -1262,7 +1262,7 @@ async fn stored_jellyfin_ids_survive_a_new_data_key() {
     ] {
         assert_eq!(seven.id_for(kind, internal), eight.id_for(kind, internal));
         assert_eq!(
-            eight.to_jf(kind, internal).await,
+            eight.to_jf(kind, internal),
             CatalogIds::derive(kind, internal)
         );
     }
@@ -1625,7 +1625,7 @@ async fn an_id_handed_out_before_turning_off_survives_a_new_data_key() {
 
     write_catalog(&rig, SECOND_ALBUM).await;
     let seven = CatalogIds::new(ids.clone(), rig.catalog_setup.local.catalog.clone());
-    let handed = seven.to_jf("album", "alb-2").await;
+    let handed = seven.to_jf("album", "alb-2");
     switch_jellyfin(&rig, false);
     eventually("the last pass commits and the fill rests", || async {
         !ids.ready()
@@ -1634,6 +1634,6 @@ async fn an_id_handed_out_before_turning_off_survives_a_new_data_key() {
 
     let (eight, _) = booted(&rig, 8).await;
     assert_ne!(eight.id_for("album", "alb-2"), handed);
-    assert_eq!(eight.to_jf("album", "alb-2").await, handed);
+    assert_eq!(eight.to_jf("album", "alb-2"), handed);
     assert_eq!(eight.from_jf(&handed).await, Ok(named("album", "alb-2")));
 }

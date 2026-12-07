@@ -26,7 +26,7 @@ pub const MAX_CACHED_EDITION_CHECKS: usize = 12;
 /// whatever they answer.
 pub const MAX_EDITION_READS: usize = 4;
 
-/// A folder recommended for another edition of the album.
+/// A Soulseek folder or Deezer album recommended for another edition of the album.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fitted {
     /// Its place among the candidates after re-ranking and re-numbering.
@@ -141,12 +141,13 @@ fn score_edition(
 }
 
 /// For an album whose edition is `AnyOfGroup` and that no candidate fits:
-/// look for a Soulseek folder that holds another edition of the album whole.
-/// Checks cached tracklists first (0 MB calls, up to `MAX_CACHED_EDITION_CHECKS`),
-/// then up to `MAX_EDITION_READS` preference-sorted uncached editions, scoring
-/// clones across editions to prefer the best quality step and early-exiting on
-/// top recipe quality (`quality == 0`). Re-sorts the Soulseek group and
-/// re-numbers `candidate_index` sequentially when a winning edition is found.
+/// look for a Soulseek folder or Deezer album that holds another edition of
+/// the album whole. Checks cached tracklists first (0 MB calls, up to
+/// `MAX_CACHED_EDITION_CHECKS`), then up to `MAX_EDITION_READS`
+/// preference-sorted uncached editions, scoring clones across editions to
+/// prefer the best quality step and early-exiting on top recipe quality
+/// (`quality == 0`). Re-sorts any matched source group and re-numbers
+/// `candidate_index` sequentially when a winning edition is found.
 pub async fn fit_other_edition(
     targets: &Targets,
     release_group_mbid: &str,
@@ -274,47 +275,58 @@ pub async fn fit_other_edition(
         quality_by_pos.insert(pos, quality);
     }
 
-    let slsk_start = candidates
-        .iter()
-        .position(|candidate| SourceTag::Soulseek == candidate.view.source)
-        .unwrap_or(0);
-    let slsk_end = slsk_start
-        + candidates[slsk_start..]
+    for tag in [SourceTag::Soulseek, SourceTag::Deezer] {
+        let Some(start) = candidates
             .iter()
-            .take_while(|candidate| SourceTag::Soulseek == candidate.view.source)
-            .count();
-
-    let mut ranked_slsk: Vec<((u8, usize, bool, usize), Candidate)> = (slsk_start..slsk_end)
-        .map(|pos| {
-            let candidate = candidates[pos].clone();
-            let key = match quality_by_pos.get(&pos) {
-                Some(&quality) => (
-                    0u8,
-                    quality,
-                    candidate.view.note.code == CandidateNoteCode::MinorLengthDrift,
-                    pos,
-                ),
-                None => (1u8, usize::MAX, false, pos),
-            };
-            (key, candidate)
-        })
-        .collect();
-    ranked_slsk.sort_by_key(|(key, _)| *key);
-    for (slot, (_, candidate)) in candidates[slsk_start..slsk_end].iter_mut().zip(ranked_slsk) {
-        *slot = candidate;
+            .position(|candidate| tag == candidate.view.source)
+        else {
+            continue;
+        };
+        let end = start
+            + candidates[start..]
+                .iter()
+                .take_while(|candidate| tag == candidate.view.source)
+                .count();
+        if !(start..end).any(|pos| quality_by_pos.contains_key(&pos)) {
+            continue;
+        }
+        let mut ranked: Vec<((u8, usize, bool, usize), Candidate)> = (start..end)
+            .map(|pos| {
+                let candidate = candidates[pos].clone();
+                let key = match quality_by_pos.get(&pos) {
+                    Some(&quality) => (
+                        0u8,
+                        quality,
+                        candidate.view.note.code == CandidateNoteCode::MinorLengthDrift,
+                        pos,
+                    ),
+                    None => (1u8, usize::MAX, false, pos),
+                };
+                (key, candidate)
+            })
+            .collect();
+        ranked.sort_by_key(|(key, _)| *key);
+        for (slot, (_, candidate)) in candidates[start..end].iter_mut().zip(ranked) {
+            *slot = candidate;
+        }
     }
 
     for (index, candidate) in candidates.iter_mut().enumerate() {
         candidate.view.candidate_index = index;
     }
 
+    let first_recommended = candidates
+        .iter()
+        .position(|candidate| candidate.view.tier == CandidateTier::Recommended)
+        .unwrap_or(0);
+
     tracing::info!(
         release_group_mbid = %group,
         release_mbid = %winner.release_mbid,
-        "search review: a folder holds another edition of the album whole"
+        "search review: a candidate holds another edition of the album whole"
     );
     Some(Fitted {
-        index: slsk_start,
+        index: first_recommended,
         release_mbid: winner.release_mbid,
         tracks: winner.tracks,
     })
@@ -367,6 +379,7 @@ mod tests {
             album_title: "Album",
             edition_mode: EditionMode::Pinned,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         rank_listing(hits, request, &DownloadPolicy::default())
             .into_iter()

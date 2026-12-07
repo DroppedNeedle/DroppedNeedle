@@ -329,37 +329,3 @@ pub fn plan_baseline_restore(
     }
     BaselineRestorePlan { eligible, blocked }
 }
-
-/// Exact confirmation phrase for baseline purge.
-pub const PURGE_PHRASE: &str = "PURGE BASELINES";
-
-/// Confirm a global baseline purge: requires the exact phrase, the
-/// matching impact token, and zero nonterminal journals or active
-/// restores. Returns the purgeable baseline count.
-pub fn confirm_baseline_purge(
-    phrase: &str,
-    presented_token: &str,
-    expected_token: &str,
-    baseline_count: usize,
-    active_journals: usize,
-) -> Result<usize, PublishError> {
-    if phrase != PURGE_PHRASE {
-        return Err(PublishError::Validation(
-            "baseline purge needs the exact phrase".into(),
-        ));
-    }
-    if presented_token != expected_token || expected_token.is_empty() {
-        return Err(PublishError::Validation(
-            "baseline purge token mismatch".into(),
-        ));
-    }
-    if active_journals > 0 {
-        return Err(PublishError::Validation(
-            "active journals block baseline purge".into(),
-        ));
-    }
-    if baseline_count == 0 {
-        return Err(PublishError::Validation("no baselines to purge".into()));
-    }
-    Ok(baseline_count)
-}

@@ -9,7 +9,8 @@ import { v3 } from '$lib/api/v3/endpoint';
 import { createInfiniteQuery, createQuery } from '@tanstack/svelte-query';
 import { api } from '$lib/api/client';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { PERSIST } from '$lib/queries/persistedCache';
+import { PERSIST_PROVIDER } from '$lib/queries/persistedCache';
+import { STALE_SLOW } from '$lib/queries/staleTime';
 
 /** The three ranked chart pages under /home. */
 export type ChartKind = 'trending-artists' | 'popular-albums' | 'your-top-albums';
@@ -82,7 +83,9 @@ export const getChartOverviewQuery = (
 	getSource: Getter<ListenSource | null>
 ) =>
 	createQuery(() => ({
-		meta: PERSIST,
+		meta: PERSIST_PROVIDER,
+		staleTime: STALE_SLOW,
+		refetchOnWindowFocus: false,
 		queryKey: ChartQueryKeyFactory.overview(authStore.user?.id, getChart(), getSource()),
 		queryFn: async ({ signal }): Promise<ChartOverview> => {
 			const chart = getChart();
@@ -107,7 +110,9 @@ export const getChartRangeQuery = (
 	getRange: Getter<StatsRange | null>
 ) =>
 	createInfiniteQuery(() => ({
-		meta: PERSIST,
+		meta: PERSIST_PROVIDER,
+		staleTime: STALE_SLOW,
+		refetchOnWindowFocus: false,
 		queryKey: ChartQueryKeyFactory.range(
 			authStore.user?.id,
 			getChart(),

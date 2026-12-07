@@ -504,7 +504,7 @@ impl DropImports {
                 None => Some(self.root.join(&file.path)),
             };
             let Some(path) = path else { continue };
-            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            let Ok(meta) = tokio::fs::symlink_metadata(&path).await else {
                 continue;
             };
             if !meta.is_file() {
@@ -1944,9 +1944,10 @@ impl DropImports {
         paths: Vec<PathBuf>,
         beneath: Option<&Path>,
     ) -> Landing {
-        let libraries = canonical_dirs(&library.library_dirs());
+        let library_dirs = library.library_dirs();
         let beneath = beneath.map(Path::to_path_buf);
         match tokio::task::spawn_blocking(move || {
+            let libraries = canonical_dirs(&library_dirs);
             probe_beneath(&paths, &libraries, beneath.as_deref())
         })
         .await

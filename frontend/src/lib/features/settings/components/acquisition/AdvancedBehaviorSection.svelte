@@ -46,6 +46,7 @@
 		<div class="grid gap-4 sm:grid-cols-2">
 			<NumberField
 				label="Auto-accept score (≥)"
+				help="Plugin download sources only."
 				size="sm"
 				step={0.05}
 				min={0}
@@ -55,6 +56,7 @@
 			/>
 			<NumberField
 				label="Manual-review score (≥)"
+				help="Plugin download sources only."
 				size="sm"
 				step={0.05}
 				min={0}

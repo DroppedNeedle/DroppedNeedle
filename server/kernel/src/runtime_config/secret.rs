@@ -119,13 +119,4 @@ mod tests {
         assert!(!shown.contains("hunter2-live-key"));
         assert!(shown.contains("[redacted]"));
     }
-
-    #[test]
-    fn is_blank_treats_empty_and_whitespace_as_blank() {
-        assert!(Secret::new("").is_blank());
-        assert!(Secret::new("   ").is_blank());
-        assert!(Secret::new("\t\r\n").is_blank());
-        assert!(!Secret::new("token").is_blank());
-        assert!(!Secret::new(" token ").is_blank());
-    }
 }

@@ -1,5 +1,5 @@
 //! Scan controls: requests by kind and scope, the policy guard,
-//! estimates, history pages, failure lists, and pause, resume and stop.
+//! history pages, failure lists, and pause, resume and stop.
 //! The scan and watcher loop turns are in `loops`.
 //!
 //! A request names roots
@@ -12,7 +12,6 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 use super::scan::coordinator::ScanRequestError;
 use super::scan::models::{
@@ -56,7 +55,7 @@ pub struct ControlledRun {
 }
 
 /// What kind of folder a mass-missing hold covers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HeldScopeKind {
     Root,
@@ -197,15 +196,6 @@ impl Scans {
                 policy_revision: registry.fingerprint().to_owned(),
             })
             .map_err(request_error)
-    }
-
-    /// Approximate file count for a scan over the selected scopes, and
-    /// when it was taken. Blocking.
-    pub fn estimate_scan(&self, scope_ids: &[String]) -> Result<(u64, f64), ServiceError> {
-        let (settings, registry) = self.guarded_registry(None)?;
-        let scopes = select_scopes(&registry, scope_ids)
-            .map_err(|unknown| unknown_scopes(&settings, unknown))?;
-        self.coordinator.estimate(&scopes).map_err(store_error)
     }
 
     /// The run holding the worker and the next queued one. Blocking.

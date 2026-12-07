@@ -8,31 +8,16 @@ export function formatListenCount(count: number | null, compact = false): string
 }
 
 export function formatListenedAt(timestamp: string | null): string {
-	if (!timestamp) return '';
-	const date = new Date(timestamp);
-	const now = new Date();
-	const diffMs = now.getTime() - date.getTime();
-	const diffMins = Math.floor(diffMs / 60000);
-	const diffHours = Math.floor(diffMins / 60);
-	const diffDays = Math.floor(diffHours / 24);
-
-	if (diffMins < 1) return 'Just now';
-	if (diffMins < 60) return `${diffMins}m ago`;
-	if (diffHours < 24) return `${diffHours}h ago`;
-	if (diffDays < 7) return `${diffDays}d ago`;
-	return date.toLocaleDateString();
+	return timestamp ? formatRelativeTime(new Date(timestamp)) : '';
 }
 
-export function formatDuration(ms?: number | null): string {
-	if (!ms) return '--:--';
-	const totalSeconds = Math.floor(ms / 1000);
-	const minutes = Math.floor(totalSeconds / 60);
-	const seconds = totalSeconds % 60;
-	return `${minutes}:${seconds.toString().padStart(2, '0')}`;
+export function formatDuration(ms?: number | null, fallback = '--:--'): string {
+	if (ms == null || !Number.isFinite(ms) || ms <= 0) return fallback;
+	return formatDurationSec(Math.floor(ms / 1000), fallback);
 }
 
-export function formatDurationSec(sec?: number | null): string {
-	if (!sec && sec !== 0) return '--:--';
+export function formatDurationSec(sec?: number | null, fallback = '--:--'): string {
+	if (sec == null || !Number.isFinite(sec) || sec < 0) return fallback;
 	const total = Math.floor(sec);
 	const minutes = Math.floor(total / 60);
 	const seconds = total % 60;
@@ -62,17 +47,20 @@ export function formatTotalDurationSec(sec?: number | null): string {
 	return `${minutes} min`;
 }
 
-export function formatRelativeTime(date: Date): string {
-	const now = new Date();
-	const diffMs = now.getTime() - date.getTime();
+export function formatRelativeTime(
+	date: Date,
+	options?: { lowercaseJustNow?: boolean; fallbackAfterDays?: number | null }
+): string {
+	const diffMs = Date.now() - date.getTime();
 	const diffMins = Math.floor(diffMs / 60000);
 	const diffHours = Math.floor(diffMins / 60);
 	const diffDays = Math.floor(diffHours / 24);
 
-	if (diffMins < 1) return 'Just now';
+	if (diffMins < 1) return options?.lowercaseJustNow ? 'just now' : 'Just now';
 	if (diffMins < 60) return `${diffMins}m ago`;
 	if (diffHours < 24) return `${diffHours}h ago`;
-	if (diffDays < 7) return `${diffDays}d ago`;
+	const limit = options?.fallbackAfterDays === undefined ? 7 : options.fallbackAfterDays;
+	if (limit === null || diffDays < limit) return `${diffDays}d ago`;
 	return date.toLocaleDateString();
 }
 
@@ -83,16 +71,7 @@ export function isValidMbid(id: string | null | undefined): boolean {
 }
 
 export function formatLastUpdated(date: Date | null): string {
-	if (!date) return '';
-	const now = new Date();
-	const diffMs = now.getTime() - date.getTime();
-	const diffMins = Math.floor(diffMs / 60000);
-
-	if (diffMins < 1) return 'Just now';
-	if (diffMins < 60) return `${diffMins}m ago`;
-	const diffHours = Math.floor(diffMins / 60);
-	if (diffHours < 24) return `${diffHours}h ago`;
-	return date.toLocaleDateString();
+	return date ? formatRelativeTime(date, { fallbackAfterDays: 1 }) : '';
 }
 
 export function formatBytes(bytes: number | null | undefined): string {

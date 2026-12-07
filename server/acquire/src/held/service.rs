@@ -2302,8 +2302,13 @@ fn hash_held(path: &Path, relative: &str) -> std::io::Result<String> {
 
 /// Read files off the async workers, never entering the library.
 async fn probe_files(library: &dyn LandingLibrary, paths: Vec<PathBuf>) -> Landing {
-    let libraries = canonical_dirs(&library.library_dirs());
-    match tokio::task::spawn_blocking(move || probe::probe(&paths, &libraries)).await {
+    let library_dirs = library.library_dirs();
+    match tokio::task::spawn_blocking(move || {
+        let libraries = canonical_dirs(&library_dirs);
+        probe::probe(&paths, &libraries)
+    })
+    .await
+    {
         Ok(landing) => landing,
         Err(error) => {
             tracing::error!(%error, "held file probe did not run");

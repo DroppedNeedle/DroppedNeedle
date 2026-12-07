@@ -11,7 +11,6 @@ import {
 	type Updater
 } from '@tanstack/svelte-query';
 import {
-	clearPersistedQueryCache,
 	createIDBStorage,
 	removePersistedQueries,
 	type PersistedQueryPredicate
@@ -159,15 +158,6 @@ subscribeDownloadRoleChange((userId) => {
 	void queryClient.cancelQueries(filters);
 	queryClient.removeQueries(filters);
 });
-
-/**
- * Drop ALL cached query data on login / logout / user-switch. Keys are scoped
- * by user, so this is the backstop, not the only guard.
- */
-export const resetQueryCacheForUserSwitch = async (): Promise<void> => {
-	queryClient.clear();
-	await clearPersistedQueryCache();
-};
 
 // Long enough for the first page to paint from the saved answers first.
 const GC_DELAY_MS = 5_000;

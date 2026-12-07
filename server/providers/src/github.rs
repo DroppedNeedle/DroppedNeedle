@@ -202,17 +202,21 @@ impl GitHubClient {
     }
 
     /// The release list from the memo, else fetched and remembered. A
-    /// failure is logged and never remembered.
+    /// failure is logged and never remembered. Holding the memo lock across
+    /// the check and fetch singleflights concurrent cold callers.
     async fn releases(
         &self,
         priority: RequestPriority,
     ) -> Result<Vec<GitHubRelease>, ProviderError> {
-        if let Some(cached) = self.memo_get().await {
-            return Ok(cached);
+        let mut memo = self.memo.lock().await;
+        if let Some((fetched_at, releases)) = memo.as_ref()
+            && fetched_at.elapsed() < RELEASES_CACHE_TTL
+        {
+            return Ok(releases.clone());
         }
         match self.fetch(priority).await {
             Ok(releases) => {
-                self.memo_put(releases.clone()).await;
+                *memo = Some((Instant::now(), releases.clone()));
                 Ok(releases)
             }
             // The executor has already logged an outage once; only what it
@@ -226,23 +230,6 @@ impl GitHubClient {
                 Err(error)
             }
         }
-    }
-
-    /// Fresh memoized list when still inside the TTL.
-    async fn memo_get(&self) -> Option<Vec<GitHubRelease>> {
-        let memo = self.memo.lock().await;
-        match memo.as_ref() {
-            Some((fetched_at, releases)) if fetched_at.elapsed() < RELEASES_CACHE_TTL => {
-                Some(releases.clone())
-            }
-            _ => None,
-        }
-    }
-
-    /// Remember a freshly fetched list.
-    async fn memo_put(&self, releases: Vec<GitHubRelease>) {
-        let mut memo = self.memo.lock().await;
-        *memo = Some((Instant::now(), releases));
     }
 
     /// One uncached fetch of the releases list. Every failure is typed here;

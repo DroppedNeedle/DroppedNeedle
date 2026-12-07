@@ -523,13 +523,6 @@ const PATH_ID_ROWS: &[(Owned, &str, &str, u16, u16)] = &[
     ),
     (
         Owned::CustomCard,
-        "POST",
-        "/api/v3/custom-cards/{card_id}/duplicate",
-        404,
-        404,
-    ),
-    (
-        Owned::CustomCard,
         "PUT",
         "/api/v3/custom-cards/{card_id}",
         404,
@@ -1201,7 +1194,6 @@ fn body(method: &str, template: &str, ids: &Ids) -> Option<Value> {
                 }]
             }
         })),
-        ("POST", "/api/v3/custom-cards/{card_id}/duplicate") => Some(json!({})),
         ("PUT", "/api/v3/custom-cards/{card_id}/state/{key}") => {
             Some(json!({"value": {"count": 2}}))
         }

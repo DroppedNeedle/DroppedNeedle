@@ -1,5 +1,4 @@
 import type {
-	DuplicateCollisionKind,
 	LibraryManagementPlanItem,
 	LibraryManagementProfile,
 	LibraryManagementPreviewDetailResponse,
@@ -14,14 +13,6 @@ export interface ManagementFieldDiff {
 	before: unknown;
 	after: unknown;
 	representationLoss: string | null;
-}
-
-export interface ManagementCollision {
-	classification: string;
-	requestKind: DuplicateCollisionKind | null;
-	existingRootId: string | null;
-	existingRelativePath: string | null;
-	existingLocalTrackId: string | null;
 }
 
 export interface ManagementRestorationArtwork {
@@ -388,47 +379,6 @@ export function managementSidecars(
 	return Array.isArray(value) ? value.filter(isRecord) : [];
 }
 
-function collisionRequestKind(classification: string): DuplicateCollisionKind | null {
-	const exact: DuplicateCollisionKind[] = [
-		'same_path_same_content',
-		'same_path_different_content',
-		'same_release_position_different_content',
-		'normalized_path_collision',
-		'sidecar_collision',
-		'destination_created_after_preview'
-	];
-	if (exact.includes(classification as DuplicateCollisionKind)) {
-		return classification as DuplicateCollisionKind;
-	}
-	if (classification === 'normalized_catalog_path_collision') return 'normalized_path_collision';
-	if (classification === 'sidecar_path_collision') return 'sidecar_collision';
-	return null;
-}
-
-export function managementCollisions(item: LibraryManagementPlanItem): ManagementCollision[] {
-	return item.collisions.flatMap((value) => {
-		if (!isRecord(value) || typeof value.classification !== 'string') return [];
-		return [
-			{
-				classification: value.classification,
-				requestKind: collisionRequestKind(value.classification),
-				existingRootId:
-					stringOrNull(value.existing_root_id) ??
-					stringOrNull(value.destination_root_id) ??
-					item.destination_root_id ??
-					null,
-				existingRelativePath:
-					stringOrNull(value.existing_relative_path) ??
-					stringOrNull(value.destination_relative_path) ??
-					item.destination_relative_path ??
-					null,
-				existingLocalTrackId:
-					stringOrNull(value.existing_local_track_id) ?? stringOrNull(value.catalog_track_id)
-			}
-		];
-	});
-}
-
 export function formatManagementValue(value: unknown): string {
 	if (value === null || value === undefined || value === '') return 'Empty';
 	if (Array.isArray(value))
@@ -557,11 +507,45 @@ export function managementQuantity(value: number, singular: string, plural = `${
 	return `${value.toLocaleString()} ${value === 1 ? singular : plural}`;
 }
 
-export function formatManagementBytes(value: number): string {
-	if (value < 1024) return `${value} B`;
-	if (value < 1024 ** 2) return `${(value / 1024).toFixed(1)} KiB`;
-	if (value < 1024 ** 3) return `${(value / 1024 ** 2).toFixed(1)} MiB`;
-	return `${(value / 1024 ** 3).toFixed(1)} GiB`;
+const TAG_FIELD_LABELS: Record<string, string> = {
+	acoustid_fingerprint: 'AcoustID fingerprint',
+	acoustid_id: 'AcoustID',
+	album_artist: 'Album artist',
+	track_number: 'Track number',
+	disc_number: 'Disc number',
+	total_tracks: 'Total tracks',
+	total_discs: 'Total discs',
+	original_date: 'Original date',
+	catalog_number: 'Catalog number'
+};
+
+export function formatTagFieldLabel(field: string): string {
+	const mapped = TAG_FIELD_LABELS[field];
+	if (mapped) return mapped;
+	const cleaned = field.replaceAll('_', ' ').trim();
+	if (!cleaned) return 'Tag';
+	return (cleaned.charAt(0).toUpperCase() + cleaned.slice(1))
+		.replace(/\bMusicbrainz\b/gi, 'MusicBrainz')
+		.replace(/\bAcoustid\b/gi, 'AcoustID')
+		.replace(/\bIsrc\b/gi, 'ISRC')
+		.replace(/\bId\b/g, 'ID');
+}
+
+export function isOpaqueTagField(field: string, values: string[]): boolean {
+	if (
+		field === 'acoustid_fingerprint' ||
+		field === 'acoustid_id' ||
+		field.startsWith('musicbrainz_')
+	) {
+		return true;
+	}
+	return values.some((value) => value.length > 48 && !value.includes(' '));
+}
+
+export function opaqueTagAction(before: string[], after: string[]): string {
+	if (before.length === 0) return 'added';
+	if (after.length === 0) return 'removed';
+	return 'updated';
 }
 
 /** A server time in seconds; no time means the preview never expires. */

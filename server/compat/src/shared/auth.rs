@@ -26,17 +26,19 @@ pub fn jellyfin_is_anonymous(method: &str, template: &str) -> bool {
 
 /// `GET /Items/{id}/Images/{type}[/{index}]`, served without auth.
 pub(crate) fn is_image_route(low: &str) -> bool {
-    let segs: Vec<&str> = low.split('/').collect();
-    if segs.len() != 6 && segs.len() != 7 {
+    let Some(rest) = low.strip_prefix("/jellyfin/items/") else {
+        return false;
+    };
+    let Some((id, rest)) = rest.split_once("/images/") else {
+        return false;
+    };
+    if id.is_empty() || id.contains('/') {
         return false;
     }
-    segs[0].is_empty()
-        && segs[1] == "jellyfin"
-        && segs[2] == "items"
-        && !segs[3].is_empty()
-        && segs[4] == "images"
-        && !segs[5].is_empty()
-        && (segs.len() == 6 || !segs[6].is_empty())
+    match rest.split_once('/') {
+        None => !rest.is_empty(),
+        Some((kind, index)) => !kind.is_empty() && !index.is_empty() && !index.contains('/'),
+    }
 }
 
 /// Rate-limit principal label: the authed user

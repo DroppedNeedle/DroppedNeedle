@@ -11,7 +11,8 @@ vi.mock('$lib/media/lazyImage', () => ({
 		if (options.eager && img.dataset.src) img.src = img.dataset.src;
 		return { destroy() {} };
 	},
-	resetLazyImage: () => {}
+	resetLazyImage: () => {},
+	swapEagerImage: () => {}
 }));
 
 import SearchPage from './+page.svelte';

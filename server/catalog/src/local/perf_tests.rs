@@ -606,6 +606,66 @@ async fn album_primary_bitrate_averages_primary_format_positive_bitrates() {
     }
 }
 
+/// Single-pass `owned_isrcs_in` splits comma-separated ISRCs with whitespace,
+/// handles arbitrary quotes/backslashes/newlines without JSON syntax errors,
+/// ignores empty/NULL tags, and excludes non-indexed tracks.
+#[tokio::test]
+async fn owned_isrcs_in_handles_multi_whitespace_quotes_and_missing() {
+    let fixture = seed_small().await;
+    write_batch(
+        &fixture,
+        "seed isrc edge cases",
+        "INSERT INTO local_tracks (\
+            id, local_album_id, root_id, file_path, relative_path, path_hash, \
+            file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+            artist_name, artist_name_folded, album_title, album_title_folded, \
+            album_artist_name, album_artist_name_folded, disc_number, track_number, \
+            year, duration_seconds, file_format, availability, ingest_source, \
+            imported_at, membership_source) VALUES \
+         ('isrc-1', 'al1', 'r1', '/m/isrc1.flac', 'isrc1.flac', 'ph-i1', 100, 1, 's1', 'I1', 'i1', \
+          'Aurora', 'aurora', 'Al1', 'al1', 'Aurora', 'aurora', 1, 90, 2020, 120.0, 'flac', 'indexed', 'scan', 1000, 'automatic'), \
+         ('isrc-2', 'al1', 'r1', '/m/isrc2.flac', 'isrc2.flac', 'ph-i2', 100, 1, 's2', 'I2', 'i2', \
+          'Aurora', 'aurora', 'Al1', 'al1', 'Aurora', 'aurora', 1, 91, 2020, 120.0, 'flac', 'indexed', 'scan', 1000, 'automatic'), \
+         ('isrc-3', 'al1', 'r1', '/m/isrc3.flac', 'isrc3.flac', 'ph-i3', 100, 1, 's3', 'I3', 'i3', \
+          'Aurora', 'aurora', 'Al1', 'al1', 'Aurora', 'aurora', 1, 92, 2020, 120.0, 'flac', 'indexed', 'scan', 1000, 'automatic'), \
+         ('isrc-missing', 'al1', 'r1', '/m/isrcm.flac', 'isrcm.flac', 'ph-im', 100, 1, 'sm', 'IM', 'im', \
+          'Aurora', 'aurora', 'Al1', 'al1', 'Aurora', 'aurora', 1, 93, 2020, 120.0, 'flac', 'missing', 'scan', 1000, 'automatic');\n\
+         INSERT INTO local_track_edition_tags (local_track_id, isrcs) VALUES \
+         ('isrc-1', 'USABC2400001, gbxyz2400002 , ,'), \
+         ('isrc-2', '\"bad\"\\tag\n,USQUO2400003'), \
+         ('isrc-3', ''), \
+         ('isrc-missing', 'USMIS2400004');"
+            .to_owned(),
+    )
+    .await;
+
+    let asked = vec![
+        "USABC2400001".to_owned(),
+        "gbxyz2400002".to_owned(),
+        "USQUO2400003".to_owned(),
+        "USMIS2400004".to_owned(),
+        "USNOT2400005".to_owned(),
+        String::new(),
+    ];
+    let found = fixture
+        .catalog
+        .owned_songs(&asked, &[])
+        .await
+        .expect("owned_songs succeeds even with quotes/backslashes/newlines in tags");
+    assert!(found.contains("USABC2400001"));
+    assert!(found.contains("GBXYZ2400002"));
+    assert!(found.contains("USQUO2400003"));
+    assert!(
+        !found.contains("USMIS2400004"),
+        "missing track must not match"
+    );
+    assert!(
+        !found.contains("USNOT2400005"),
+        "unowned ISRC must not match"
+    );
+    assert!(!found.contains(""), "empty token must not match");
+}
+
 /// A filtered player total runs its count once per catalog revision: a
 /// change made without moving the revision is not counted again, and the
 /// next revision counts afresh.
@@ -1732,9 +1792,9 @@ async fn assert_hot_plans(db: &Db) {
         "album id page never table-scans: {plan:?}"
     );
 
-    // The page reads the primary format from the kept column and probes
-    // each album's tracks for the primary-format average bitrate; that probe
-    // must stay on the album index, never an availability scan.
+    // The page reads the primary format from the kept column and computes the
+    // primary-format average bitrate inline over the already-joined `t`, with
+    // no extra correlated probe of `local_tracks`.
     let plan = explain(
         db,
         &sql::album_rows(ListLen::new(2)),
@@ -1744,17 +1804,63 @@ async fn assert_hot_plans(db: &Db) {
         ],
     )
     .await;
-    let indexed_probes = plan
+    let indexed_joins = plan
         .iter()
-        .filter(|line| line.contains("SEARCH t2 USING INDEX idx_local_tracks_album_availability"))
+        .filter(|line| line.contains("SEARCH t USING INDEX idx_local_tracks_album_availability"))
         .count();
     assert_eq!(
-        indexed_probes, 1,
-        "the bitrate probe stays on the album index: {plan:?}"
+        indexed_joins, 1,
+        "album rows join tracks once on the album index: {plan:?}"
     );
     assert!(
-        !plan.iter().any(|line| line.contains("SCAN t2")),
-        "format and bitrate probes never scan tracks: {plan:?}"
+        !plan
+            .iter()
+            .any(|line| line.contains(" t2 ") || line.contains("SCAN local_tracks")),
+        "bitrate computes inline without a second tracks probe: {plan:?}"
+    );
+
+    // Player tracks join `local_album_artwork` once rather than running two
+    // correlated subqueries per track.
+    let plan = explain(
+        db,
+        &sql::player_tracks_in(ListLen::new(2)),
+        &[ExplainBind::Text(Some("t1")), ExplainBind::Text(Some("t2"))],
+    )
+    .await;
+    let artwork_joins = plan
+        .iter()
+        .filter(|line| line.contains("local_album_artwork"))
+        .count();
+    assert_eq!(
+        artwork_joins, 1,
+        "player tracks join local_album_artwork once: {plan:?}"
+    );
+
+    // `owned_isrcs_in` scans `local_track_edition_tags` once, probes
+    // materialized `asked` by automatic index, and reaches `local_tracks` by PK.
+    let plan = explain(
+        db,
+        &sql::owned_isrcs_in(ListLen::new(3)),
+        &[
+            ExplainBind::Text(Some("USABC2400001")),
+            ExplainBind::Text(Some("USABC2400002")),
+            ExplainBind::Text(Some("USABC2400003")),
+        ],
+    )
+    .await;
+    assert!(
+        plan.iter().any(|line| line.contains("MATERIALIZE asked")),
+        "owned_isrcs_in materializes asked once: {plan:?}"
+    );
+    assert!(
+        plan.iter().any(
+            |line| line.contains("SEARCH t USING INDEX sqlite_autoindex_local_tracks_1 (id=?)")
+        ),
+        "owned_isrcs_in reaches local_tracks by key: {plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|line| line.contains("CORRELATED")),
+        "owned_isrcs_in uses a single pass with no correlated scan: {plan:?}"
     );
 
     let plan = explain_unbound(
@@ -1776,40 +1882,86 @@ async fn assert_hot_plans(db: &Db) {
         "artist page never scans the catalog: {plan:?}"
     );
 
-    // The credited scope reaches tracks from the artist's credits, one
+    // The credited scope page reaches tracks from the artist's credits, one
     // track by id each, never by walking the indexed tracks per artist.
-    for (name, text, binds) in [
-        (
-            "artist page",
-            sql::artist_page(
-                ArtistScope::All,
-                ArtistSort::Name,
-                false,
-                false,
-                false,
-                false,
-            ),
-            vec![
-                ExplainBind::Text(None),
-                ExplainBind::Text(None),
-                ExplainBind::Int(50),
-            ],
+    let plan = explain(
+        db,
+        &sql::artist_page(
+            ArtistScope::All,
+            ArtistSort::Name,
+            false,
+            false,
+            false,
+            false,
         ),
+        &[
+            ExplainBind::Text(None),
+            ExplainBind::Text(None),
+            ExplainBind::Int(50),
+        ],
+    )
+    .await;
+    let track_probes: Vec<&String> = plan
+        .iter()
+        .filter(|line| line.starts_with("SEARCH lct "))
+        .collect();
+    assert!(
+        !track_probes.is_empty() && track_probes.iter().all(|line| line.contains("(id=?)")),
+        "artist page reaches credited tracks by id: {plan:?}"
+    );
+
+    // Artist totals, favorite artist totals, stats, led/appearance counts,
+    // artist scope counts, and ARTIST_APPEARS route through trigger-kept
+    // `library_artist_counts` without touching `local_tracks` or unused
+    // external-identity joins.
+    for (name, text, binds) in [
         (
             "artist totals",
             sql::ARTIST_TOTALS.text().to_owned(),
             vec![ExplainBind::Text(None), ExplainBind::Text(None)],
         ),
+        (
+            "favorite artist totals",
+            sql::FAVORITE_ARTIST_TOTALS.text().to_owned(),
+            vec![
+                ExplainBind::Text(Some("u1")),
+                ExplainBind::Text(None),
+                ExplainBind::Text(None),
+            ],
+        ),
         ("stats", sql::STATS.text().to_owned(), Vec::new()),
+        (
+            "led album count",
+            sql::LED_ALBUM_COUNT.text().to_owned(),
+            vec![ExplainBind::Text(Some("a1"))],
+        ),
+        (
+            "appearance count",
+            sql::APPEARANCE_COUNT.text().to_owned(),
+            vec![ExplainBind::Text(Some("a1"))],
+        ),
+        (
+            "artist appears",
+            sql::ARTIST_APPEARS.text().to_owned(),
+            vec![ExplainBind::Text(Some("mbid-1"))],
+        ),
+        (
+            "artist scope count",
+            sql::artist_scope_count(ArtistScope::AlbumArtists, false, false),
+            vec![ExplainBind::Text(None), ExplainBind::Text(None)],
+        ),
     ] {
         let plan = explain(db, &text, &binds).await;
-        let track_probes: Vec<&String> = plan
-            .iter()
-            .filter(|line| line.starts_with("SEARCH lct "))
-            .collect();
         assert!(
-            !track_probes.is_empty() && track_probes.iter().all(|line| line.contains("(id=?)")),
-            "{name} reaches credited tracks by id: {plan:?}"
+            plan.iter()
+                .any(|line| line.contains("library_artist_counts")
+                    || line.contains("idx_artist_counts")
+                    || line.contains("SEARCH s USING PRIMARY KEY")),
+            "{name} reads library_artist_counts: {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|line| line.contains("local_tracks")),
+            "{name} never touches local_tracks: {plan:?}"
         );
     }
 
