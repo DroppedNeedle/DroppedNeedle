@@ -496,10 +496,10 @@ async fn what_deemix_or_the_settings_must_fix_waits() {
     assert_eq!(rig.calls("/api/addToQueue"), 1);
 }
 
-/// The barcode finds the album through Deezer's API, and an album whose
-/// every track pairs by ISRC is taken without a name search. Without a
-/// barcode the name search finds it. Either way the add sends the album's
-/// link at the account's bitrate.
+/// The barcode finds the album through Deezer's API, and a fitting barcode
+/// hit (with or without MusicBrainz ISRCs) is taken without a name search.
+/// Without a barcode the name search finds it. Either way the add sends the
+/// album's link at the account's bitrate.
 #[tokio::test]
 async fn an_album_is_found_by_barcode_else_by_name() {
     let barcode = rig().await;
@@ -517,6 +517,23 @@ async fn an_album_is_found_by_barcode_else_by_name() {
     assert_eq!(handle.job_name, "album_14880659_1:t1:0");
     assert_eq!(handle.release_identity, "deezer:album:14880659");
     assert!(!handle.adopted);
+
+    // A fitting barcode hit still short-circuits name search when MusicBrainz
+    // lacks ISRCs, and reuses the in-memory tracklist cache on the same source.
+    let mut no_isrcs = in_rainbows();
+    for track in &mut no_isrcs {
+        track.isrcs.clear();
+    }
+    barcode
+        .album_task("t2", plan(no_isrcs, Some(IN_RAINBOWS_BARCODE)))
+        .await;
+    let handle2 = barcode
+        .enqueue("t2")
+        .await
+        .expect("barcode pick without isrcs");
+    assert_eq!(barcode.calls("/api/search"), 0);
+    assert_eq!(barcode.calls("/api/getTracklist"), 1);
+    assert_eq!(handle2.release_identity, "deezer:album:14880659");
 
     let rig = rig().await;
     rig.allow_low();

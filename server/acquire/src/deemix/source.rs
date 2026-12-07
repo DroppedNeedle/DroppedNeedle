@@ -78,6 +78,10 @@ const STRANDED_MS: i64 = 60_000;
 /// Adds of one item that queued nothing and are tried again; the next one
 /// gives the item up for the task.
 const EMPTY_ADDS_WAITED: u32 = 2;
+/// How long an in-memory Deemix tracklist answer is reused.
+const TRACKLIST_CACHE_TTL_MS: i64 = 5 * 60 * 1_000;
+/// Maximum entries kept in the in-memory tracklist cache.
+const TRACKLIST_CACHE_CAP: usize = 256;
 
 const LOST: &str = "Deemix lost its Deezer sign-in. Sign in on Deemix's page.";
 const NOT_SIGNED_IN: &str = "Deemix is not signed in to Deezer.";
@@ -114,6 +118,7 @@ pub struct DeemixSource {
     parts: DeemixParts,
     connect: Memo<Connect>,
     queue: Memo<Queue>,
+    tracklists: Mutex<HashMap<u64, (i64, Option<Tracklist>)>>,
     shape_warned: AtomicBool,
 }
 
@@ -438,6 +443,7 @@ impl DeemixSource {
             parts,
             connect: Memo::default(),
             queue: Memo::default(),
+            tracklists: Mutex::new(HashMap::new()),
             shape_warned: AtomicBool::new(false),
         }
     }
@@ -615,11 +621,41 @@ impl DeemixSource {
     }
 
     async fn tracklist(&self, id: u64) -> Result<Option<Tracklist>, SourceError> {
-        self.parts
+        let now = self.now();
+        {
+            let guard = self
+                .tracklists
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((fetched_at, cached)) = guard.get(&id)
+                && now - *fetched_at < TRACKLIST_CACHE_TTL_MS
+            {
+                return Ok(cached.clone());
+            }
+        }
+        let fetched = self
+            .parts
             .client
             .album_tracklist(id)
             .await
-            .map_err(|error| self.failed(&error))
+            .map_err(|error| self.failed(&error))?;
+        let now = self.now();
+        let mut guard = self
+            .tracklists
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.retain(|_, (fetched_at, _)| now - *fetched_at < TRACKLIST_CACHE_TTL_MS);
+        if !guard.contains_key(&id) && guard.len() >= TRACKLIST_CACHE_CAP {
+            if let Some(oldest_id) = guard
+                .iter()
+                .min_by_key(|(_, (fetched_at, _))| *fetched_at)
+                .map(|(album_id, _)| *album_id)
+            {
+                guard.remove(&oldest_id);
+            }
+        }
+        guard.insert(id, (now, fetched.clone()));
+        Ok(fetched)
     }
 
     /// The albums that may be `target`'s edition, barcode hit first plus the
@@ -837,9 +873,7 @@ impl DeemixSource {
             }
             | JobCandidatePlan::LiveSearch => {}
         }
-        let at_once = |album: &Tracklist| {
-            usable(album) && pick::fit(target, album).is_ok_and(|score| score.every_pair_by_isrc())
-        };
+        let at_once = |album: &Tracklist| usable(album) && pick::fit(target, album).is_ok();
         let albums: Vec<Tracklist> = self
             .candidates(target, RequestPriority::BackgroundSync, at_once)
             .await?

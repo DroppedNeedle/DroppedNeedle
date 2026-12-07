@@ -109,25 +109,6 @@ pub struct AlbumFacts {
     pub credited_artist_mbids: Option<Vec<String>>,
 }
 
-/// The release-group facts behind a card.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ReleaseGroupFacts {
-    /// Group title.
-    pub title: String,
-    /// First credited artist id.
-    pub artist_mbid: Option<String>,
-    /// First credited artist name.
-    pub artist_name: Option<String>,
-    /// Folksonomy tags, most voted first.
-    pub tags: Vec<String>,
-    /// A YouTube link from the group's URL relationships.
-    pub youtube_url: Option<String>,
-    /// The first listed release.
-    pub first_release_id: Option<String>,
-    /// That release's date.
-    pub first_release_date: Option<String>,
-}
-
 /// An album row with the listens that rank it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RankedAlbum {

@@ -24,6 +24,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::RequestPriority;
+use crate::cache::{CacheKey, Fetched, Policy, ProviderCacheStore, Source};
 use crate::client::{decode, parse_base, unusable_base};
 use crate::error::{MAX_RETRY_AFTER, ProviderError};
 use crate::executor::{
@@ -246,6 +247,7 @@ pub struct PreviewClient {
     deezer_base: Option<Url>,
     deezer_links: Option<Url>,
     itunes: ITunesClient,
+    cache: ProviderCacheStore,
 }
 
 /// False for a picture URL with an empty image hash
@@ -330,20 +332,23 @@ fn dedup_top_tracks(
 
 impl PreviewClient {
     /// The client sending Deezer requests through `deezer` to the origin
-    /// at `deezer_base` and the short links at `deezer_links`, and iTunes
-    /// requests through `itunes`.
+    /// at `deezer_base` and the short links at `deezer_links`, iTunes
+    /// requests through `itunes`, and caching long-lived metadata lookups
+    /// (such as barcode-to-album resolution) in `cache`.
     #[must_use]
     pub fn new(
         deezer: Executor,
         deezer_base: &str,
         deezer_links: &str,
         itunes: ITunesClient,
+        cache: ProviderCacheStore,
     ) -> Self {
         Self {
             deezer,
             deezer_base: parse_base(deezer_base, DEEZER),
             deezer_links: parse_base(deezer_links, DEEZER),
             itunes,
+            cache,
         }
     }
 
@@ -433,6 +438,27 @@ impl PreviewClient {
         let Some(gtin) = gtin14(barcode).filter(|gtin| gtin.starts_with('0')) else {
             return Ok(None);
         };
+        let key = CacheKey::new(Source::Previews, &["deezer_upc", &gtin]);
+        let client = self.clone();
+        self.cache
+            .get_or_fetch(&key, Policy::DEEZER_UPC, priority, move |priority| {
+                let client = client.clone();
+                let gtin = gtin.clone();
+                async move {
+                    match client.fetch_deezer_album_by_upc(&gtin, priority).await? {
+                        Some(id) => Ok(Fetched::Found(id)),
+                        None => Ok(Fetched::Missing),
+                    }
+                }
+            })
+            .await
+    }
+
+    async fn fetch_deezer_album_by_upc(
+        &self,
+        gtin: &str,
+        priority: RequestPriority,
+    ) -> Result<Option<u64>, ProviderError> {
         let gtin13 = &gtin[1..];
         // Deezer answers the leading-zero GTIN-13 of a UPC-A with code 800
         // (probed), so the 12-digit form is asked first.
@@ -995,11 +1021,19 @@ mod tests {
             &[],
             IN_RAINBOWS,
         );
-        let found = providers(&wire)
+        let p = providers(&wire);
+        let found = p
             .previews
             .deezer_album_by_upc("634904032463", RequestPriority::UserInitiated)
             .await;
         assert_eq!(found, Ok(Some(14880659)));
+        assert_eq!(asked(&wire), ["/album/upc:634904032463"]);
+        // Equivalent 14-digit GTIN representation hits the provider cache.
+        let cached = p
+            .previews
+            .deezer_album_by_upc("00634904032463", RequestPriority::UserInitiated)
+            .await;
+        assert_eq!(cached, Ok(Some(14880659)));
         assert_eq!(asked(&wire), ["/album/upc:634904032463"]);
     }
 

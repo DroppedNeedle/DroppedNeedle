@@ -25,8 +25,10 @@
 //! Payloads decode into the typed shapes in [`super::plex_models`]; a row
 //! a view needs without its `ratingKey` is an upstream error.
 
-use std::collections::HashSet;
-use std::sync::RwLock;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+
+use droppedneedle_kernel::clock::{Clock, SystemClock};
 
 use super::source::{AdapterError, AlbumBrowse, ArtistBrowse, RemotePage, TrackBrowse};
 
@@ -47,7 +49,55 @@ use droppedneedle_auth::federated::settings::InstallIds;
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::secret_sections::PlexConnection;
 use droppedneedle_providers::plextv::{self, PlexTvClient};
-use droppedneedle_providers::{ProviderError, RequestPriority};
+use droppedneedle_providers::{CacheKey, ProviderError, RequestPriority};
+
+/// How long discovered Plex music section ids are reused in memory.
+pub const SECTION_CACHE_TTL_MS: i64 = 60_000;
+
+/// Cache key for discovered Plex music sections: lowercased base URL and
+/// a hash tag of the caller's token.
+type SectionCacheKey = (String, String);
+
+struct CachedSections {
+    fetched_at_ms: i64,
+    sections: Vec<String>,
+}
+
+/// In-memory 60s cache of discovered Plex music section ids, mirroring
+/// [`super::folders::FolderListCache`].
+#[derive(Default)]
+pub struct PlexSectionCache {
+    entries: Mutex<HashMap<SectionCacheKey, CachedSections>>,
+}
+
+impl PlexSectionCache {
+    /// Cached music section ids for `key` while fresh at `now_ms`.
+    pub fn get(&self, key: &SectionCacheKey, now_ms: i64) -> Option<Vec<String>> {
+        self.lock()
+            .get(key)
+            .filter(|cached| now_ms - cached.fetched_at_ms < SECTION_CACHE_TTL_MS)
+            .map(|cached| cached.sections.clone())
+    }
+
+    /// Store freshly discovered section ids, dropping stale entries.
+    pub fn put(&self, key: SectionCacheKey, now_ms: i64, sections: Vec<String>) {
+        let mut entries = self.lock();
+        entries.retain(|_, cached| now_ms - cached.fetched_at_ms < SECTION_CACHE_TTL_MS);
+        entries.insert(
+            key,
+            CachedSections {
+                fetched_at_ms: now_ms,
+                sections,
+            },
+        );
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<SectionCacheKey, CachedSections>> {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
 
 /// Query pairs, owned.
 type Params = Vec<(String, String)>;
@@ -67,6 +117,8 @@ pub struct PlexAdapter {
     token: String,
     client_id: String,
     section_ids: Vec<String>,
+    section_cache: Arc<PlexSectionCache>,
+    clock: Arc<dyn Clock>,
 }
 
 impl std::fmt::Debug for PlexAdapter {
@@ -109,16 +161,20 @@ impl PlexAdapter {
             token,
             client_id,
             section_ids,
+            Arc::default(),
+            Arc::new(SystemClock),
         )
     }
 
-    /// The same, over a configured HTTP layer.
+    /// The same, over a configured HTTP layer and shared section cache.
     pub(crate) fn over(
         http: RemoteHttp,
         base_url: String,
         token: String,
         client_id: String,
         section_ids: Vec<String>,
+        section_cache: Arc<PlexSectionCache>,
+        clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             http,
@@ -126,6 +182,8 @@ impl PlexAdapter {
             token,
             client_id,
             section_ids,
+            section_cache,
+            clock,
         }
     }
 
@@ -183,16 +241,24 @@ impl PlexAdapter {
     /// upstream error.
     pub async fn hub(&self) -> Result<HubView, AdapterError> {
         self.require_configured()?;
+        let sections = match self.resolve_sections().await {
+            Ok(sections) => sections,
+            Err(_) => {
+                return Err(AdapterError::Api(
+                    "All Plex hub data requests failed".to_owned(),
+                ));
+            }
+        };
         let preview_browse = AlbumBrowse {
             limit: 12,
             ..AlbumBrowse::default()
         };
         let (stats, recent, added, preview, genres) = tokio::join!(
-            self.stats(),
-            self.recent(20),
-            self.recently_added(20),
-            self.albums(&preview_browse),
-            self.genres(),
+            self.stats_in(&sections),
+            self.recent_in(&sections, 20),
+            self.recently_added_in(&sections, 20),
+            self.albums_in(&sections, &preview_browse),
+            self.taxonomy_in(&sections, "genre"),
         );
         let failures = [
             stats.is_err(),
@@ -225,12 +291,16 @@ impl PlexAdapter {
     /// Library totals summed over the resolved sections.
     pub async fn stats(&self) -> Result<StatsView, AdapterError> {
         let sections = self.resolve_sections().await?;
+        self.stats_in(&sections).await
+    }
+
+    async fn stats_in(&self, sections: &[String]) -> Result<StatsView, AdapterError> {
         let mut stats = StatsView {
             total_albums: 0,
             total_artists: 0,
             total_tracks: 0,
         };
-        for section in &sections {
+        for section in sections {
             stats.total_albums += self.count(section, 9).await?;
             stats.total_artists += self.count(section, 8).await?;
             stats.total_tracks += self.count(section, 10).await?;
@@ -245,6 +315,14 @@ impl PlexAdapter {
         browse: &AlbumBrowse,
     ) -> Result<RemotePage<AlbumView>, AdapterError> {
         let sections = self.resolve_sections().await?;
+        self.albums_in(&sections, browse).await
+    }
+
+    async fn albums_in(
+        &self,
+        sections: &[String],
+        browse: &AlbumBrowse,
+    ) -> Result<RemotePage<AlbumView>, AdapterError> {
         if sections.is_empty() {
             return Ok(empty_page());
         }
@@ -261,7 +339,7 @@ impl PlexAdapter {
             exact_year: &exact_year,
             mood: &browse.mood,
         };
-        if let [section] = sections.as_slice() {
+        if let [section] = sections {
             let container = self
                 .section_albums(section, browse.limit, browse.offset, &sort, filters)
                 .await?;
@@ -275,7 +353,7 @@ impl PlexAdapter {
         let mut merged: Vec<Metadata> = Vec::new();
         let mut seen = HashSet::new();
         let mut total: i64 = 0;
-        for section in &sections {
+        for section in sections {
             let container = self
                 .section_albums(section, fetch, 0, &sort, filters)
                 .await?;
@@ -487,18 +565,38 @@ impl PlexAdapter {
     /// Recently viewed albums, newest first, falling back to recently added
     /// when nothing was viewed yet.
     pub async fn recent(&self, limit: i64) -> Result<Vec<AlbumView>, AdapterError> {
+        let sections = self.resolve_sections().await?;
+        self.recent_in(&sections, limit).await
+    }
+
+    async fn recent_in(
+        &self,
+        sections: &[String],
+        limit: i64,
+    ) -> Result<Vec<AlbumView>, AdapterError> {
         let viewed = self
-            .album_feed("recentlyViewed", limit, |album| album.last_viewed_at)
+            .album_feed_in(sections, "recentlyViewed", limit, |album| {
+                album.last_viewed_at
+            })
             .await?;
         if !viewed.is_empty() {
             return Ok(viewed);
         }
-        self.recently_added(limit).await
+        self.recently_added_in(sections, limit).await
     }
 
     /// Recently added albums via `recentlyAdded`, newest first.
     pub async fn recently_added(&self, limit: i64) -> Result<Vec<AlbumView>, AdapterError> {
-        self.album_feed("recentlyAdded", limit, |album| album.added_at)
+        let sections = self.resolve_sections().await?;
+        self.recently_added_in(&sections, limit).await
+    }
+
+    async fn recently_added_in(
+        &self,
+        sections: &[String],
+        limit: i64,
+    ) -> Result<Vec<AlbumView>, AdapterError> {
+        self.album_feed_in(sections, "recentlyAdded", limit, |album| album.added_at)
             .await
     }
 
@@ -965,30 +1063,33 @@ impl PlexAdapter {
         }
     }
 
+    fn section_cache_key(&self) -> SectionCacheKey {
+        (
+            self.base_url().to_lowercase(),
+            CacheKey::secret_tag(&self.token),
+        )
+    }
+
     /// Pinned sections, or every music section when nothing is pinned.
     async fn resolve_sections(&self) -> Result<Vec<String>, AdapterError> {
         self.require_configured()?;
-        let sections = if self.section_ids.is_empty() {
+        if !self.section_ids.is_empty() {
+            return Ok(filter_plain_sections(self.section_ids.clone()));
+        }
+        let cache_key = self.section_cache_key();
+        if let Some(cached) = self.section_cache.get(&cache_key, self.clock.now_ms()) {
+            return Ok(cached);
+        }
+        let sections = filter_plain_sections(
             self.music_libraries()
                 .await?
                 .into_iter()
                 .map(|(key, _)| key)
-                .collect()
-        } else {
-            self.section_ids.clone()
-        };
-        // Section keys go into request paths too. They come from settings
-        // or the server's own list, and are held to the same plain-id rule.
-        Ok(sections
-            .into_iter()
-            .filter(|section| {
-                let plain = request_id(section).is_ok();
-                if !plain {
-                    tracing::warn!("skipping a Plex music section whose id is not a plain id");
-                }
-                plain
-            })
-            .collect())
+                .collect(),
+        );
+        self.section_cache
+            .put(cache_key, self.clock.now_ms(), sections.clone());
+        Ok(sections)
     }
 
     /// `totalSize` for one section and item type via a zero-size query.
@@ -1009,16 +1110,16 @@ impl PlexAdapter {
 
     /// One album feed (`recentlyViewed`, `recentlyAdded`) merged over the
     /// sections, newest first by `stamp`, named albums only.
-    async fn album_feed(
+    async fn album_feed_in(
         &self,
+        sections: &[String],
         feed: &str,
         limit: i64,
         stamp: fn(&Metadata) -> Option<i64>,
     ) -> Result<Vec<AlbumView>, AdapterError> {
-        let sections = self.resolve_sections().await?;
         let size = limit.to_string();
         let mut rows: Vec<Metadata> = Vec::new();
-        for section in &sections {
+        for section in sections {
             let container = self
                 .request(
                     &format!("/library/sections/{section}/{feed}"),
@@ -1039,8 +1140,16 @@ impl PlexAdapter {
     /// sorted.
     async fn taxonomy(&self, kind: &str) -> Result<Vec<String>, AdapterError> {
         let sections = self.resolve_sections().await?;
+        self.taxonomy_in(&sections, kind).await
+    }
+
+    async fn taxonomy_in(
+        &self,
+        sections: &[String],
+        kind: &str,
+    ) -> Result<Vec<String>, AdapterError> {
         let mut labels = HashSet::new();
-        for section in &sections {
+        for section in sections {
             let container = self
                 .request(&format!("/library/sections/{section}/{kind}"), &[])
                 .await?;
@@ -1631,6 +1740,20 @@ fn validated_part_key(raw: &str) -> Result<String, AdapterError> {
         ));
     }
     Ok(key)
+}
+
+/// Keep only plain section ids safe to interpolate into Plex request paths.
+fn filter_plain_sections(sections: Vec<String>) -> Vec<String> {
+    sections
+        .into_iter()
+        .filter(|section| {
+            let plain = request_id(section).is_ok();
+            if !plain {
+                tracing::warn!("skipping a Plex music section whose id is not a plain id");
+            }
+            plain
+        })
+        .collect()
 }
 
 #[cfg(test)]

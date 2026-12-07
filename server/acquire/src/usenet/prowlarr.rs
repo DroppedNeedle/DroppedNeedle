@@ -506,7 +506,7 @@ impl ProwlarrIndexer {
             tracing::info!("prowlarr instance in rate-limit backoff; skipping");
             return (Vec::new(), false);
         }
-        let cache_key = ("prowlarr".to_owned(), query.to_owned());
+        let cache_key = ("prowlarr".to_owned(), query.trim().to_lowercase());
         if let Ok(guard) = self.search_cache.lock()
             && let Some((until, releases)) = guard.get(&cache_key)
             && *until > now

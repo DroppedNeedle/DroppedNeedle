@@ -26,9 +26,7 @@ use droppedneedle_providers::listenbrainz::{
     ListenBrainzClient, ListenBrainzCredentials, ReleaseGroupCounts,
 };
 use droppedneedle_providers::musicbrainz::is_valid_mbid;
-use droppedneedle_providers::{
-    CacheKey, ProviderCacheStore, ProviderError, RequestPriority, Source,
-};
+use droppedneedle_providers::{ProviderError, RequestPriority};
 use tokio::sync::Semaphore;
 
 use super::network::ListeningNetwork;
@@ -169,16 +167,6 @@ impl AlbumReads for NetworkReads {
 
 fn lower(text: &str) -> String {
     text.trim().to_ascii_lowercase()
-}
-
-/// The key the provider cache kept an artist's list under before lists
-/// were kept facts: ranked by listeners, or in date order.
-fn carried_key(namespace: &str, artist: &str, ranked: bool) -> CacheKey {
-    let order = if ranked { "by_listeners" } else { "by_date" };
-    CacheKey::new(
-        Source::MusicBrainz,
-        &[namespace, "artist_album_list", artist, order],
-    )
 }
 
 /// One discography row as an album row filed under `artist`.
@@ -323,79 +311,27 @@ pub(crate) async fn fetch_counts<R: AlbumReads + ?Sized>(
     Ok(())
 }
 
-/// The list the provider cache kept for `artist` from before, kept as a
-/// fact with its counts, so an upgrade reads nothing again. False when it
-/// held none.
-async fn carry(
-    cache: &ProviderCacheStore,
-    facts: &KeptFacts,
-    namespace: &str,
-    artist: &str,
-) -> bool {
-    let (held, ranked) = match cache
-        .peek::<Vec<RankedAlbum>>(&carried_key(namespace, artist, true))
-        .await
-    {
-        Some(held) => (held, true),
-        None => match cache
-            .peek::<Vec<RankedAlbum>>(&carried_key(namespace, artist, false))
-            .await
-        {
-            Some(held) => (held, false),
-            None => return false,
-        },
-    };
-    let rows = held.unwrap_or_default();
-    let counts: HashMap<String, Counts> = rows
-        .iter()
-        .filter(|row| ranked && row.album.facts.listeners.is_some())
-        .map(|row| {
-            let counts = Counts {
-                listeners: row.album.facts.listeners,
-                listens: Some(row.listen_count),
-            };
-            (row.album.release_group_mbid.clone(), counts)
-        })
-        .collect();
-    let albums: Vec<AlbumRow> = rows.into_iter().map(|row| row.album).collect();
-    let artists = [artist.to_owned()];
-    let carried = match facts.keep_albums(artist, albums).await {
-        Ok(()) if ranked => facts.keep_album_counts(&artists, counts).await,
-        kept => kept,
-    };
-    if let Err(cause) = &carried {
-        tracing::warn!(%cause, "a cached album list was not carried");
-    }
-    carried.is_ok()
-}
-
-/// Every album `artist_mbid` may be offered by, in the list's order, from
-/// the MusicBrainz source `namespace`; `ranked` is whether ListenBrainz
-/// reads are on. `None` is "not yet": no list is kept, or its discography
-/// is still being read. A list whose counts are not read yet answers in
-/// date order, and its counts are wanted: the list itself is whole.
+/// Every album `artist_mbid` may be offered by, in the list's order;
+/// `ranked` is whether ListenBrainz reads are on. `None` is "not yet": no
+/// list is kept, or its discography is still being read. A list whose counts
+/// are not read yet answers in date order, and its counts are wanted: the
+/// list itself is whole.
 ///
 /// # Errors
 ///
 /// The discography read's failure, for a person, when no list is kept.
 pub(super) async fn artist_albums<R: AlbumReads>(
     facts: &KeptFacts,
-    cache: &ProviderCacheStore,
     reads: Arc<R>,
-    (namespace, artist_mbid): (&str, &str),
+    artist_mbid: &str,
     ranked: bool,
     priority: RequestPriority,
 ) -> Result<Option<Vec<RankedAlbum>>, R::Error> {
-    Ok(artist_albums_status(
-        facts,
-        cache,
-        reads,
-        (namespace, artist_mbid),
-        ranked,
-        priority,
+    Ok(
+        artist_albums_status(facts, reads, artist_mbid, ranked, priority)
+            .await?
+            .map(|(rows, _)| rows),
     )
-    .await?
-    .map(|(rows, _)| rows))
 }
 
 /// Like [`artist_albums`], also returning whether the returned list carries
@@ -404,9 +340,8 @@ pub(super) async fn artist_albums<R: AlbumReads>(
 /// as final).
 pub(super) async fn artist_albums_status<R: AlbumReads>(
     facts: &KeptFacts,
-    cache: &ProviderCacheStore,
     reads: Arc<R>,
-    (namespace, artist_mbid): (&str, &str),
+    artist_mbid: &str,
     ranked: bool,
     priority: RequestPriority,
 ) -> Result<Option<(Vec<RankedAlbum>, bool)>, R::Error> {
@@ -422,9 +357,6 @@ pub(super) async fn artist_albums_status<R: AlbumReads>(
     };
     let person = priority.is_user_facing();
     let (mut list, mut counted) = read().await;
-    if matches!(list.kept, Kept::Missing) && carry(cache, facts, namespace, &artist).await {
-        (list, counted) = read().await;
-    }
     if matches!(list.kept, Kept::Missing) && person {
         let _flight = facts.lock_fetch("albums_list", &artist).await;
         (list, counted) = read().await;

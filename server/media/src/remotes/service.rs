@@ -14,7 +14,8 @@ use super::connections::{
     ConnectionResolver, LinkSummary, Reads, ResolveError, ResolvedConnection, SaveError, UserLink,
 };
 use super::folders::{
-    FolderListCache, FolderSaveError, SqliteFolderStore, checked_preference, resolve_scope,
+    FolderListCache, FolderMode, FolderSaveError, SqliteFolderStore, checked_preference,
+    resolve_scope,
 };
 use super::jellyfin::{JellyfinAdapter, MixSeed};
 use super::models::{
@@ -24,6 +25,8 @@ use super::models::{
     MusicFolderView, PlaylistCollection, PlaylistDetail, SearchResults, SourceName, StatsView,
     TrackPage, TrackView,
 };
+use super::navidrome::NavidromeStatsCache;
+use super::plex::PlexSectionCache;
 use super::source::{
     AdapterError, AlbumBrowse, ArtistBrowse, ImportSink, RemoteHandle, TrackBrowse, album_page,
     artist_page, track_page, unsupported,
@@ -162,6 +165,8 @@ pub struct RemotesService {
     resolver: Arc<ConnectionResolver>,
     folders: Arc<SqliteFolderStore>,
     folder_lists: Arc<FolderListCache>,
+    navidrome_stats: Arc<NavidromeStatsCache>,
+    plex_sections: Arc<PlexSectionCache>,
     imports: Arc<dyn ImportSink>,
     index: MbidIndex,
     clock: Arc<dyn Clock>,
@@ -185,6 +190,8 @@ impl RemotesService {
             resolver,
             folders,
             folder_lists: Arc::default(),
+            navidrome_stats: Arc::default(),
+            plex_sections: Arc::default(),
             imports,
             index,
             clock,
@@ -215,6 +222,9 @@ impl RemotesService {
             .get(user_id)
             .await
             .map_err(RemotesFailure::Internal)?;
+        if preference.mode == FolderMode::All {
+            return Ok(RemoteHandle::Navidrome(adapter));
+        }
         let identity = adapter.server_identity();
         let cached = self
             .folder_lists
@@ -254,7 +264,16 @@ impl RemotesService {
             .resolve(user_id, source, PERSON_WAITING)
             .await
             .map_err(|error| resolve_failure(source, error))?;
-        Ok(self.resolver.client(&self.http, resolved, reads))
+        Ok(self.resolver.client_cached(
+            &self.http,
+            resolved,
+            reads,
+            super::connections::RemoteCaches {
+                navidrome_stats: Arc::clone(&self.navidrome_stats),
+                plex_sections: Arc::clone(&self.plex_sections),
+                clock: Arc::clone(&self.clock),
+            },
+        ))
     }
 
     /// Run one adapter call that addresses an item by id. It skips the

@@ -11,67 +11,6 @@ use std::collections::HashMap;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer};
 
-/// `GET /1/user/{user}/listens`.
-///
-/// Verified against api.listenbrainz.org/1/user/{user}/listens on 2026-11-03: tests/fixtures/listenbrainz/listens_account.json.
-/// Verified against api.listenbrainz.org/1/user/{user}/listens on 2026-11-02: tests/fixtures/listenbrainz/listens_unknown_user.json (the 404 only).
-#[derive(Debug, Clone, Deserialize)]
-pub struct ListensAnswer {
-    /// The envelope.
-    pub payload: ListensPayload,
-}
-
-/// The listens envelope.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ListensPayload {
-    /// The listens, newest first. Required: an answer without the list is
-    /// not "no listens".
-    pub listens: Vec<ListenItem>,
-}
-
-/// One listen.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ListenItem {
-    /// Listen time, unix seconds: required identity of the listen.
-    #[serde(deserialize_with = "required_count")]
-    pub listened_at: i64,
-    /// What was played.
-    pub track_metadata: TrackMetadata,
-}
-
-/// A listen's track metadata. The names are what the client submitted;
-/// `additional_info` is free-form, so its fields are read loosely.
-#[derive(Debug, Clone, Deserialize)]
-pub struct TrackMetadata {
-    /// Track title.
-    #[serde(default)]
-    pub track_name: Option<String>,
-    /// Artist name.
-    #[serde(default)]
-    pub artist_name: Option<String>,
-    /// Release title.
-    #[serde(default, deserialize_with = "loose_text")]
-    pub release_name: Option<String>,
-    /// Submitter-supplied extras.
-    #[serde(default)]
-    pub additional_info: Option<AdditionalInfo>,
-    /// ListenBrainz's own MusicBrainz mapping, when it has one.
-    #[serde(default)]
-    pub mbid_mapping: Option<MbidMapping>,
-}
-
-/// The submitter's MBIDs. Free-form upstream, so a value that is not text
-/// reads as absent.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct AdditionalInfo {
-    /// Recording MBID.
-    #[serde(default, deserialize_with = "loose_text")]
-    pub recording_mbid: Option<String>,
-    /// Release MBID.
-    #[serde(default, deserialize_with = "loose_text")]
-    pub release_mbid: Option<String>,
-}
-
 /// ListenBrainz's MusicBrainz mapping of a listen.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct MbidMapping {
@@ -472,24 +411,6 @@ pub struct RecordingStatRow {
     /// Recording MBID, when mapped.
     #[serde(default, deserialize_with = "loose_text")]
     pub recording_mbid: Option<String>,
-}
-
-/// `GET /1/user/{user}/similar-users`.
-///
-/// Verified against api.listenbrainz.org/1/user/{user}/similar-users on 2026-11-03: tests/fixtures/listenbrainz/similar_users_account.json (an empty list, for a new account).
-/// Not verified: a row, since the account has none.
-#[derive(Debug, Clone, Deserialize)]
-pub struct SimilarUsersAnswer {
-    /// The similar users, most similar first.
-    pub payload: Vec<SimilarUserRow>,
-}
-
-/// One similar user.
-#[derive(Debug, Clone, Deserialize)]
-pub struct SimilarUserRow {
-    /// The user's name. The row is skipped if it is null or blank.
-    #[serde(deserialize_with = "loose_text")]
-    pub user_name: Option<String>,
 }
 
 /// `GET /1/stats/user/{user}/genre-activity`.

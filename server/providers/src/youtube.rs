@@ -524,11 +524,6 @@ impl YouTubeClient {
         status.remaining
     }
 
-    /// True when search is configured and budget remains.
-    pub async fn search_available(&self) -> bool {
-        self.is_configured() && self.quota_remaining().await > 0
-    }
-
     /// Quota status snapshot for the UI.
     pub async fn get_quota_status(&self) -> QuotaStatus {
         self.quota_status().await

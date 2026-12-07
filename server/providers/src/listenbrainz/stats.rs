@@ -18,7 +18,7 @@ use serde::de::DeserializeOwned;
 use super::models::{
     ArtistStatRow, ArtistStatsAnswer, FeedbackAnswer, FeedbackMetadata, FeedbackRow,
     FreshReleaseRow, FreshReleasesAnswer, GenreActivityAnswer, RecordingStatRow,
-    RecordingStatsAnswer, ReleaseGroupStatRow, ReleaseGroupStatsAnswer, SimilarUsersAnswer,
+    RecordingStatsAnswer, ReleaseGroupStatRow, ReleaseGroupStatsAnswer,
 };
 use super::{ListenBrainzClient, ListenBrainzCredentials, non_blank};
 use crate::{ProviderError, RequestPriority};
@@ -256,37 +256,6 @@ impl ListenBrainzClient {
             )
             .await?
             .map_or_else(Vec::new, recording_stats))
-    }
-
-    /// Users whose listening is most like `username`'s, most similar first
-    /// (`/1/user/{user}/similar-users`). Only the user names are kept.
-    ///
-    /// # Errors
-    ///
-    /// The typed failure of the call.
-    pub async fn similar_users(
-        &self,
-        username: &str,
-        priority: RequestPriority,
-    ) -> Result<Vec<String>, ProviderError> {
-        if username.is_empty() {
-            return Ok(Vec::new());
-        }
-        let Some(answer) = self
-            .public_read::<SimilarUsersAnswer>(
-                &["1", "user", username, "similar-users"],
-                &[],
-                priority,
-            )
-            .await?
-        else {
-            return Ok(Vec::new());
-        };
-        Ok(answer
-            .payload
-            .into_iter()
-            .filter_map(|row| row.user_name)
-            .collect())
     }
 
     /// A user's listens per genre, largest first

@@ -9,6 +9,7 @@ use droppedneedle_providers::degradation::scoped;
 use droppedneedle_providers::musicbrainz::{
     Criticality, MAX_PAGE_LIMIT, MbArtist, ReleaseGroupRef,
 };
+use droppedneedle_providers::wikidata::ArtistPictureIds;
 use droppedneedle_providers::{CacheKey, Fetched, Policy, ProviderError, RequestPriority, Source};
 
 use super::error::CatalogError;
@@ -241,13 +242,73 @@ impl Catalog {
     /// Cache key of the MusicBrainz artist detail.
     pub(super) fn artist_detail_key(&self, mbid: &str) -> CacheKey {
         let (_, namespace) = self.upstream().musicbrainz(RequestPriority::UserInitiated);
-        CacheKey::new(Source::MusicBrainz, &[&namespace, "artist", mbid])
+        CacheKey::new(
+            Source::MusicBrainz,
+            &[&namespace, "artist", &mbid.to_ascii_lowercase()],
+        )
     }
 
     /// Cache key of the artist's release-group list.
     pub(super) fn release_groups_key(&self, mbid: &str) -> CacheKey {
         let (_, namespace) = self.upstream().musicbrainz(RequestPriority::UserInitiated);
-        CacheKey::new(Source::MusicBrainz, &[&namespace, "artist_rgs", mbid])
+        CacheKey::new(
+            Source::MusicBrainz,
+            &[&namespace, "artist_rgs", &mbid.to_ascii_lowercase()],
+        )
+    }
+
+    /// Cache key for Wikidata artist picture ids (`P18` + `P2722`).
+    pub(super) fn artist_picture_ids_key(qid: &str) -> CacheKey {
+        CacheKey::new(Source::Wikidata, &["artist_picture_ids", qid])
+    }
+
+    /// Cached Wikidata `P18` (Commons filename) and `P2722` (Deezer artist id)
+    /// for `qid`, shared between biography, top-songs, and artwork lookup.
+    pub(super) async fn wikidata_picture_ids(
+        &self,
+        qid: &str,
+        priority: RequestPriority,
+    ) -> Result<Option<ArtistPictureIds>, CatalogError> {
+        let key = Self::artist_picture_ids_key(qid);
+        let catalog = self.clone();
+        let qid = qid.to_owned();
+        self.cached(&key, BIOGRAPHY, priority, move |priority| async move {
+            let ids = catalog
+                .upstream()
+                .wikidata()
+                .artist_picture_ids(&qid, priority)
+                .await
+                .map_err(CatalogError::Unavailable)?;
+            Ok(match ids {
+                Some(ids) => Fetched::Found(ids),
+                None => Fetched::Missing,
+            })
+        })
+        .await
+    }
+
+    /// Cached Wikidata item id (`Q...`) matched by MusicBrainz artist id (`P434`).
+    pub(super) async fn wikidata_item_for_mbid(
+        &self,
+        mbid: &str,
+        priority: RequestPriority,
+    ) -> Result<Option<String>, CatalogError> {
+        let normalized = mbid.to_ascii_lowercase();
+        let key = CacheKey::new(Source::Wikidata, &["p434_item", &normalized]);
+        let catalog = self.clone();
+        self.cached(&key, BIOGRAPHY, priority, move |priority| async move {
+            let item = catalog
+                .upstream()
+                .wikidata()
+                .item_for_musicbrainz_artist(&normalized, priority)
+                .await
+                .map_err(CatalogError::Unavailable)?;
+            Ok(match item {
+                Some(qid) => Fetched::Found(qid),
+                None => Fetched::Missing,
+            })
+        })
+        .await
     }
 
     /// Cache key of TheAudioDB's artist art.
@@ -637,15 +698,18 @@ impl Catalog {
             return Biography::default();
         }
         let (_, namespace) = self.upstream().musicbrainz(RequestPriority::UserInitiated);
-        let key = CacheKey::new(Source::Wikidata, &[&namespace, "bio", &detail.mbid]);
+        let key = CacheKey::new(
+            Source::Wikidata,
+            &[&namespace, "bio", &detail.mbid.to_ascii_lowercase()],
+        );
         let catalog = self.clone();
         let detail = detail.clone();
         let fetched = self
             .cached(&key, BIOGRAPHY, priority, move |priority| async move {
                 let wiki = catalog.upstream().wikidata();
                 // When wiki_url points at the same Wikidata entity as wikidata_id,
-                // read sitelink and P18 claim in one EntityData round-trip instead
-                // of making a second wbgetclaims call.
+                // read sitelink, P18 and P2722 in one EntityData round-trip instead
+                // of making separate wbgetclaims calls.
                 let shared_qid = detail
                     .wiki_url
                     .as_deref()
@@ -656,18 +720,27 @@ impl Catalog {
                         .entity_sitelink_and_image(&qid, BIO_LANGUAGE, priority)
                         .await
                     {
-                        Ok((title, maybe_p18)) => {
+                        Ok((title, maybe_ids)) => {
                             let description = match title {
                                 Some(title) => {
                                     wiki.wikipedia_extract(&title, BIO_LANGUAGE, priority).await
                                 }
                                 None => Ok(None),
                             };
-                            let image = match maybe_p18 {
-                                Some(Some(filename)) => {
-                                    wiki.commons_image(&filename, priority).await
+                            let image = match maybe_ids {
+                                Some(ids) => {
+                                    catalog.upstream().cache().keep(
+                                        &Self::artist_picture_ids_key(&qid),
+                                        BIOGRAPHY,
+                                        &Fetched::Found(ids.clone()),
+                                    );
+                                    match ids.commons_file {
+                                        Some(filename) => {
+                                            wiki.commons_image(&filename, priority).await
+                                        }
+                                        None => Ok(None),
+                                    }
                                 }
-                                Some(None) => Ok(None),
                                 None => wiki.get_artist_image(&qid, priority).await,
                             };
                             (description, image)

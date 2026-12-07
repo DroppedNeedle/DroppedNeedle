@@ -63,8 +63,7 @@ use droppedneedle_catalog::discover::engine::select::{self, Exposure, Floors, Sh
 use droppedneedle_catalog::discover::listening::band_links::BandLink;
 use droppedneedle_catalog::discover::listening::{
     ArtistRow, FreshRow, JellyfinList, ListenedAlbum, ListeningError, ListeningNetwork, LovedTrack,
-    PlayedArtist, Read, ReleaseGroupFacts, SourceContext, StatsRange, TagAlbum, UserMusic,
-    WeeklyPlaylist,
+    PlayedArtist, Read, SourceContext, StatsRange, TagAlbum, UserMusic, WeeklyPlaylist,
 };
 use droppedneedle_catalog::discover::models::PickEvidence;
 use droppedneedle_catalog::discover::ports::BoxFuture;
@@ -313,13 +312,6 @@ impl ListeningNetwork for Replay {
         _: RequestPriority,
     ) -> Read<'a, Option<String>> {
         self.refuse(format!("release_group_of {release_mbid}"))
-    }
-    fn release_group<'a>(
-        &'a self,
-        mbid: &'a str,
-        _: RequestPriority,
-    ) -> Read<'a, Option<ReleaseGroupFacts>> {
-        self.refuse(format!("release_group {mbid}"))
     }
     fn jellyfin_artists<'a>(
         &'a self,

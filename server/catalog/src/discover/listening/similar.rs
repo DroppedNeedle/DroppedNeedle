@@ -23,14 +23,10 @@ use std::time::Duration;
 
 use droppedneedle_providers::listenbrainz::{
     self, ArtistPopularity, LABS_SOURCE, ListenBrainzClient, ListenBrainzCredentials,
-    SIMILAR_ARTISTS_ALGORITHM, ScoredSimilarArtist,
+    ScoredSimilarArtist,
 };
 use droppedneedle_providers::musicbrainz::is_valid_mbid;
-use droppedneedle_providers::{
-    CacheKey, IntegrationStatus, ProviderCacheStore, ProviderError, RequestPriority, Source,
-    record_current,
-};
-use serde::Deserialize;
+use droppedneedle_providers::{IntegrationStatus, ProviderError, RequestPriority, record_current};
 use tokio::sync::{Mutex, Semaphore};
 
 use super::network::ListeningNetwork;
@@ -289,84 +285,6 @@ pub(crate) async fn fetch_counts<R: SimilarReads + ?Sized>(
     Ok(counts)
 }
 
-/// The list the provider cache kept before lists were kept facts: one
-/// neighbour as kept there.
-#[derive(Deserialize)]
-struct CarriedNeighbour {
-    mbid: String,
-    name: Option<String>,
-    score: i64,
-}
-
-/// One artist's counts as the provider cache kept them.
-#[derive(Clone, Copy, Deserialize)]
-struct CarriedCounts {
-    listeners: Option<i64>,
-    listens: Option<i64>,
-}
-
-fn carried_list_key(artist: &str) -> CacheKey {
-    CacheKey::new(
-        Source::ListenBrainz,
-        &["labs_similar", SIMILAR_ARTISTS_ALGORITHM, artist],
-    )
-}
-
-fn carried_counts_key(artist: &str) -> CacheKey {
-    CacheKey::new(Source::ListenBrainz, &["artist_listeners", artist])
-}
-
-/// The list the provider cache holds for `artist` from before, kept as a
-/// fact so an upgrade reads nothing again. `None` when it holds none.
-async fn carry_list(
-    cache: &ProviderCacheStore,
-    facts: &KeptFacts,
-    artist: &str,
-) -> Option<Kept<Vec<Neighbour>>> {
-    let carried = cache
-        .peek::<Vec<CarriedNeighbour>>(&carried_list_key(artist))
-        .await?;
-    let rows: Vec<Neighbour> = carried
-        .unwrap_or_default()
-        .into_iter()
-        .map(|row| Neighbour {
-            mbid: row.mbid,
-            name: row.name,
-            score: row.score as f64,
-        })
-        .collect();
-    facts
-        .keep_neighbours(artist, rows)
-        .await
-        .map_err(|cause| tracing::warn!(%cause, "a cached similar-artists list was not carried"))
-        .ok()
-}
-
-/// The counts the provider cache holds for `ids` from before, kept as
-/// facts.
-async fn carry_counts(cache: &ProviderCacheStore, facts: &KeptFacts, ids: &[String]) {
-    let keys: Vec<CacheKey> = ids.iter().map(|id| carried_counts_key(id)).collect();
-    let held = cache.peek_many::<CarriedCounts>(&keys).await;
-    let mut asked = Vec::new();
-    let mut found = HashMap::new();
-    for (id, held) in ids.iter().zip(held) {
-        let Some(held) = held else { continue };
-        asked.push(id.clone());
-        if let Some(counts) = held {
-            let counts = Counts {
-                listeners: counts.listeners,
-                listens: counts.listens,
-            };
-            found.insert(id.clone(), counts);
-        }
-    }
-    if !asked.is_empty()
-        && let Err(cause) = facts.keep_listeners(&asked, found).await
-    {
-        tracing::warn!(%cause, "cached listener counts were not carried");
-    }
-}
-
 /// Every neighbour of `artist_mbid`, best first.
 ///
 /// # Errors
@@ -374,13 +292,12 @@ async fn carry_counts(cache: &ProviderCacheStore, facts: &KeptFacts, ids: &[Stri
 /// "Not yet" when no list is kept, or the read's failure.
 pub(super) async fn neighbours<R: SimilarReads>(
     facts: &KeptFacts,
-    cache: &ProviderCacheStore,
     reads: Arc<R>,
     artist_mbid: &str,
     priority: RequestPriority,
 ) -> Result<Vec<ScoredArtist>, R::Error> {
     let artist = [artist_mbid.to_owned()];
-    neighbours_each(facts, cache, reads, &artist, priority)
+    neighbours_each(facts, reads, &artist, priority)
         .await
         .0
         .pop()
@@ -396,7 +313,6 @@ pub(super) async fn neighbours<R: SimilarReads>(
 /// not one to keep.
 pub(super) async fn neighbours_each<R: SimilarReads>(
     facts: &KeptFacts,
-    cache: &ProviderCacheStore,
     reads: Arc<R>,
     artist_mbids: &[String],
     priority: RequestPriority,
@@ -422,10 +338,6 @@ pub(super) async fn neighbours_each<R: SimilarReads>(
     for artist in &valid {
         let looked = lists.entry(artist.clone()).or_insert_with(Looked::missing);
         if !matches!(looked.kept, Kept::Missing) {
-            continue;
-        }
-        if let Some(kept) = carry_list(cache, facts, artist).await {
-            looked.kept = kept;
             continue;
         }
         if !person || stopped {
@@ -461,7 +373,7 @@ pub(super) async fn neighbours_each<R: SimilarReads>(
         .filter(|row| seen.insert(row.mbid.clone()))
         .map(|row| row.mbid.clone())
         .collect();
-    let (counts, counted) = listeners(facts, cache, &*reads, &ids, priority).await;
+    let (counts, counted) = listeners(facts, &*reads, &ids, priority).await;
 
     let mut notes = Notes::default();
     for artist in &valid {
@@ -507,12 +419,12 @@ pub(super) async fn neighbours_each<R: SimilarReads>(
     (answers, whole)
 }
 
-/// The kept counts of `ids`, the ones kept in the provider cache from
-/// before carried over, and for a person the rest read in one read. The
-/// flag says whether every id has one, a count or "none there".
+/// The kept counts of `ids`, and for a person the rest read in one read
+/// under a fetch lock so concurrent callers coalesce instead of sending
+/// duplicate `POST /1/popularity/artist` batches. The flag says whether
+/// every id has one, a count or "none there".
 async fn listeners<R: SimilarReads + ?Sized>(
     facts: &KeptFacts,
-    cache: &ProviderCacheStore,
     reads: &R,
     ids: &[String],
     priority: RequestPriority,
@@ -540,24 +452,25 @@ async fn listeners<R: SimilarReads + ?Sized>(
             .collect()
     };
     let uncounted = missing(&counts);
-    if !uncounted.is_empty() {
-        carry_counts(cache, facts, &uncounted).await;
+    if !uncounted.is_empty() && priority.is_user_facing() && !reads.counts_down() {
+        let _flight = facts.lock_fetch("similar_listeners", "batch").await;
+        // Another read may have stored counts while this one waited.
         if let Ok(again) = facts.listeners(&uncounted).await {
             counts.extend(again);
         }
-    }
-    let uncounted = missing(&counts);
-    if !uncounted.is_empty() && priority.is_user_facing() && !reads.counts_down() {
-        let _turn = turn(reads).await;
-        match fetch_counts(facts, reads, &uncounted, priority).await {
-            Ok(_) => {
-                if let Ok(again) = facts.listeners(&uncounted).await {
-                    counts.extend(again);
+        let uncounted = missing(&counts);
+        if !uncounted.is_empty() && !reads.counts_down() {
+            let _turn = turn(reads).await;
+            match fetch_counts(facts, reads, &uncounted, priority).await {
+                Ok(_) => {
+                    if let Ok(again) = facts.listeners(&uncounted).await {
+                        counts.extend(again);
+                    }
                 }
-            }
-            Err(error) => {
-                tracing::debug!(%error, "listener counts unread; kept counts answer");
-                record_current(listenbrainz::SOURCE, IntegrationStatus::Degraded, false);
+                Err(error) => {
+                    tracing::debug!(%error, "listener counts unread; kept counts answer");
+                    record_current(listenbrainz::SOURCE, IntegrationStatus::Degraded, false);
+                }
             }
         }
     }
@@ -681,45 +594,33 @@ pub(crate) async fn held(facts: &KeptFacts, artist_mbid: &str) -> Held {
 }
 
 /// Want `artist_mbids`' lists and their neighbours' counts with `order`,
-/// for the refresh job, carrying what the provider cache kept from before.
-/// Never dials out.
-pub(crate) async fn want(
-    facts: &KeptFacts,
-    cache: &ProviderCacheStore,
-    artist_mbids: &[String],
-    order: WantOrder,
-) {
+/// for the refresh job. Never dials out.
+pub(crate) async fn want(facts: &KeptFacts, artist_mbids: &[String], order: WantOrder) {
     let now = facts.now();
     let artists: Vec<String> = artist_mbids
         .iter()
         .map(|artist| lower(artist))
         .filter(|artist| is_valid_mbid(artist))
         .collect();
-    let Ok(mut lists) = facts.neighbours(&artists).await else {
+    let Ok(lists) = facts.neighbours(&artists).await else {
         return;
     };
     let mut notes = Notes::default();
     let mut ids = Vec::new();
     for artist in &artists {
-        let Some(looked) = lists.get_mut(artist) else {
+        let Some(looked) = lists.get(artist) else {
             continue;
         };
-        if matches!(looked.kept, Kept::Missing)
-            && let Some(kept) = carry_list(cache, facts, artist).await
-        {
-            looked.kept = kept;
-        }
         if let Kept::Found(rows) = &looked.kept {
             ids.extend(rows.iter().map(|row| row.mbid.clone()));
         }
         notes.saw(now, (LISTS.0, LISTS.1, order), artist, looked);
     }
-    if !ids.is_empty() {
-        carry_counts(cache, facts, &ids).await;
-        if let Ok(counts) = facts.listeners(&ids).await {
-            for (id, looked) in &counts {
-                notes.saw(now, (COUNTS.0, COUNTS.1, order), id, looked);
-            }
+    if !ids.is_empty()
+        && let Ok(counts) = facts.listeners(&ids).await
+    {
+        for (id, looked) in &counts {
+            notes.saw(now, (COUNTS.0, COUNTS.1, order), id, looked);
         }
     }
     if let Err(cause) = facts.note(notes).await {

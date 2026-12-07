@@ -11,7 +11,8 @@
 
 use std::collections::HashSet;
 use std::future::Future;
-use std::sync::Mutex;
+
+use tokio::sync::Mutex;
 
 use super::spotify_oauth::SpotifyConnection;
 use super::spotify_store::SqliteSpotifyLinks;
@@ -199,9 +200,9 @@ impl SpotifyClient {
         Fut: Future<Output = Result<T, ProviderError>>,
     {
         let token = refresher.valid_token().await?;
-        let answer = match call(token).await {
+        let answer = match call(token.clone()).await {
             Err(ProviderError::Unauthorized { .. }) => {
-                let token = refresher.refresh_now().await?;
+                let token = refresher.refresh_after(&token).await?;
                 call(token).await
             }
             answer => answer,
@@ -488,27 +489,35 @@ impl<'a> TokenRefresher<'a> {
         }
     }
 
-    /// Current usable token, refreshing first when expired.
+    /// Current usable token, refreshing first when expired. Serializes
+    /// concurrent callers under the mutex and re-checks expiry once acquired.
     pub async fn valid_token(&self) -> Result<String, SpotifyError> {
-        let connection = self
-            .cached
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        let mut connection = self.cached.lock().await;
         let now = now_unix_secs(self.connections.clock().as_ref());
-        if SpotifyClient::is_expired(connection.expires_at_unix, now) {
-            return self.refresh_now().await;
+        if !SpotifyClient::is_expired(connection.expires_at_unix, now) {
+            return Ok(connection.access_token.clone());
         }
-        Ok(connection.access_token)
+        self.refresh_locked(&mut connection).await
     }
 
-    /// Refresh now and persist the grant.
-    pub async fn refresh_now(&self) -> Result<String, SpotifyError> {
-        let connection = self
-            .cached
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+    /// Refresh after `rejected_token` drew a 401; if a concurrent caller
+    /// already replaced `rejected_token`, reuse the new token without another
+    /// `POST /api/token`.
+    async fn refresh_after(&self, rejected_token: &str) -> Result<String, SpotifyError> {
+        let mut connection = self.cached.lock().await;
+        if connection.access_token != rejected_token {
+            let now = now_unix_secs(self.connections.clock().as_ref());
+            if !SpotifyClient::is_expired(connection.expires_at_unix, now) {
+                return Ok(connection.access_token.clone());
+            }
+        }
+        self.refresh_locked(&mut connection).await
+    }
+
+    async fn refresh_locked(
+        &self,
+        connection: &mut SpotifyConnection,
+    ) -> Result<String, SpotifyError> {
         let grant = self
             .client
             .refresh(
@@ -520,12 +529,14 @@ impl<'a> TokenRefresher<'a> {
             .await?;
         let updated = SpotifyConnection {
             access_token: grant.access_token.clone(),
-            refresh_token: grant.refresh_token.unwrap_or(connection.refresh_token),
+            refresh_token: grant
+                .refresh_token
+                .unwrap_or_else(|| connection.refresh_token.clone()),
             expires_at_unix: now_unix_secs(self.connections.clock().as_ref())
                 + grant.expires_in_secs,
-            username: connection.username,
-            spotify_user_id: connection.spotify_user_id,
-            scopes: grant.scope.unwrap_or(connection.scopes),
+            username: connection.username.clone(),
+            spotify_user_id: connection.spotify_user_id.clone(),
+            scopes: grant.scope.unwrap_or_else(|| connection.scopes.clone()),
         };
         let kept = self
             .connections
@@ -534,10 +545,7 @@ impl<'a> TokenRefresher<'a> {
         if !kept {
             return Err(SpotifyError::NotLinked);
         }
-        self.cached
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone_from(&updated);
+        connection.clone_from(&updated);
         Ok(updated.access_token)
     }
 }

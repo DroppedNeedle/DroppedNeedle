@@ -504,7 +504,7 @@ async fn youtube_quota_is_reserved_before_http_and_kept() {
     let client = youtube(&providers, &path, 1);
 
     assert_eq!(client.quota_remaining().await, 1, "exhausted");
-    assert!(client.search_available().await, "exhausted");
+    assert!(client.is_configured(), "exhausted");
     assert_eq!(
         client
             .search_video("Portishead", "Dummy", USER)
@@ -539,7 +539,6 @@ async fn youtube_quota_is_reserved_before_http_and_kept() {
         "exhausted"
     );
     assert_eq!(client.quota_remaining().await, 0, "exhausted");
-    assert!(!client.search_available().await, "exhausted");
     let status = client.get_quota_status().await;
     assert_eq!(status.used, 1, "exhausted");
     assert_eq!(status.limit, 1, "exhausted");

@@ -497,9 +497,10 @@ impl NewznabIndexer {
         };
         let effective_year = if use_music { year_param } else { None };
         let now = Instant::now();
+        let normalized_query = query.trim().to_lowercase();
         let cache_key = (
             entry.id.clone(),
-            query.to_owned(),
+            normalized_query.clone(),
             effective_year,
             use_music,
         );
@@ -571,7 +572,7 @@ impl NewznabIndexer {
         };
         let store_key = (
             entry.id.clone(),
-            query.to_owned(),
+            normalized_query,
             actual_year,
             actually_used_music,
         );

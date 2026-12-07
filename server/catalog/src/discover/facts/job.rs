@@ -76,10 +76,11 @@ impl CountedReads {
     async fn counted<T>(
         &self,
         source: MeteredSource,
+        calls: u64,
         result: Result<T, ListeningError>,
     ) -> Result<T, ListeningError> {
-        if !result.as_ref().is_err_and(ReadError::unsent) {
-            self.facts.count_read(source, 1).await;
+        if calls > 0 && !result.as_ref().is_err_and(ReadError::unsent) {
+            self.facts.count_read(source, calls).await;
         }
         result
     }
@@ -95,7 +96,7 @@ impl SimilarReads for CountedReads {
     ) -> BoxFuture<'a, Result<Vec<ScoredSimilarArtist>, ListeningError>> {
         Box::pin(async move {
             let read = self.network.scored_similar(artist_mbid, priority).await;
-            self.counted(MeteredSource::Labs, read).await
+            self.counted(MeteredSource::Labs, 1, read).await
         })
     }
 
@@ -105,8 +106,9 @@ impl SimilarReads for CountedReads {
         priority: RequestPriority,
     ) -> BoxFuture<'a, Result<HashMap<String, ArtistPopularity>, ListeningError>> {
         Box::pin(async move {
+            let calls = artist_mbids.len().div_ceil(ARTIST_POPULARITY_BATCH) as u64;
             let read = self.network.artist_listeners(artist_mbids, priority).await;
-            self.counted(MeteredSource::ListenBrainz, read).await
+            self.counted(MeteredSource::ListenBrainz, calls, read).await
         })
     }
 
@@ -132,11 +134,14 @@ impl AlbumReads for CountedReads {
         priority: RequestPriority,
     ) -> BoxFuture<'a, Result<HashMap<String, ReleaseGroupCounts>, ListeningError>> {
         Box::pin(async move {
+            let calls = release_group_mbids
+                .len()
+                .div_ceil(RELEASE_GROUP_POPULARITY_BATCH) as u64;
             let read = self
                 .network
                 .release_group_counts(release_group_mbids, priority)
                 .await;
-            self.counted(MeteredSource::ListenBrainz, read).await
+            self.counted(MeteredSource::ListenBrainz, calls, read).await
         })
     }
 }
@@ -152,7 +157,7 @@ impl BandLinkReads for CountedReads {
         Box::pin(async move {
             let read = self.network.band_links(artist_mbid, priority).await;
             if self.musicbrainz_metered {
-                self.counted(MeteredSource::MusicBrainz, read).await
+                self.counted(MeteredSource::MusicBrainz, 1, read).await
             } else {
                 read
             }

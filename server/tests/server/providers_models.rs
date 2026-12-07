@@ -87,14 +87,12 @@ enum ListenBrainzRead {
     SitewideArtists,
     SitewideReleaseGroups,
     ListenCount,
-    Listens,
     ListensAfter,
     ExportCreate,
     ExportStatus,
     ExportList,
     Feedback,
     FreshReleases,
-    SimilarUsers,
     RecommendationPlaylists,
     GenreActivity,
 }
@@ -778,20 +776,6 @@ const ROWS: &[Row] = &[
         identity: "/payload/count",
     },
     Row {
-        name: "listenbrainz /1/user/{user}/listens, list",
-        provider: Provider::ListenBrainz(ListenBrainzRead::Listens),
-        body: include_str!("../fixtures/listenbrainz/listens_account.json"),
-        kind: PayloadKind::Decode,
-        identity: "/payload/listens",
-    },
-    Row {
-        name: "listenbrainz /1/user/{user}/listens, listened_at",
-        provider: Provider::ListenBrainz(ListenBrainzRead::Listens),
-        body: include_str!("../fixtures/listenbrainz/listens_account.json"),
-        kind: PayloadKind::Decode,
-        identity: "/payload/listens/0/listened_at",
-    },
-    Row {
         name: "listenbrainz /1/user/{user}/listens after min_ts, list",
         provider: Provider::ListenBrainz(ListenBrainzRead::ListensAfter),
         body: include_str!("../fixtures/listenbrainz/listens_account.json"),
@@ -853,13 +837,6 @@ const ROWS: &[Row] = &[
         body: FRESH_RELEASES_BODY,
         kind: PayloadKind::Decode,
         identity: "/payload/releases",
-    },
-    Row {
-        name: "listenbrainz /1/user/{user}/similar-users, list",
-        provider: Provider::ListenBrainz(ListenBrainzRead::SimilarUsers),
-        body: include_str!("../fixtures/listenbrainz/similar_users_account.json"),
-        kind: PayloadKind::Decode,
-        identity: "/payload",
     },
     Row {
         name: "listenbrainz /1/user/{user}/playlists/recommendations, list",
@@ -1599,13 +1576,6 @@ async fn listenbrainz(read: ListenBrainzRead, body: &str) -> Result<bool, Provid
             })?;
             true
         }
-        ListenBrainzRead::Listens => {
-            !answer(Method::Get, "/1/user/DroppedNeedle/listens".to_owned())
-                .listenbrainz
-                .user_listens("DroppedNeedle", 3, &creds, PRIORITY)
-                .await?
-                .is_empty()
-        }
         ListenBrainzRead::ListensAfter => {
             let page = answer(Method::Get, "/1/user/DroppedNeedle/listens".to_owned())
                 .listenbrainz
@@ -1659,16 +1629,6 @@ async fn listenbrainz(read: ListenBrainzRead, body: &str) -> Result<bool, Provid
             .await?
             .is_empty(),
         // The recorded lists are empty for the new account: decoding them is the check.
-        ListenBrainzRead::SimilarUsers => {
-            answer(
-                Method::Get,
-                "/1/user/DroppedNeedle/similar-users".to_owned(),
-            )
-            .listenbrainz
-            .similar_users("DroppedNeedle", PRIORITY)
-            .await?;
-            true
-        }
         ListenBrainzRead::RecommendationPlaylists => {
             answer(
                 Method::Get,
@@ -2219,7 +2179,7 @@ async fn listenbrainz_recorded_refusals_read_as_refusals() {
         include_str!("../fixtures/listenbrainz/listens_unknown_user.json"),
     )
     .listenbrainz
-    .user_listens(user, 1, &creds, PRIORITY)
+    .listens_after(user, 1, 1, &creds, PRIORITY)
     .await;
     assert!(
         matches!(listens, Err(ProviderError::NotFound { .. })),
