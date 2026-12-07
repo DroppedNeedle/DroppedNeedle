@@ -668,6 +668,75 @@ async fn embedded_art_from_the_scan_beats_the_archive_when_preferred() {
     );
 }
 
+#[tokio::test]
+async fn album_cover_addresses_follow_the_preference_even_after_caching() {
+    let files = ScratchDir::new("preferred-album-cover");
+    let track = files.join("01.flac");
+    std::fs::copy("tests/fixtures/library/management_full.flac", &track).unwrap();
+    let embedded = droppedneedle_library::tags::read_cover_art(
+        droppedneedle_library::tags::TrackFile::new(&files, &track),
+    )
+    .unwrap()
+    .unwrap();
+    let rig = rig(Some(&track)).await;
+    let scan = SqliteScanStore::new(rig.runtime.db().clone(), Arc::new(SystemClock));
+    assert_eq!(scan.refresh_album_artwork(&|| false).unwrap().changed, 1);
+
+    let uri = "/api/v3/covers/album/al1?size=500&v=1";
+    let (status, headers, body) = get(rig.app(true), uri).await;
+    assert_eq!((status, body), (StatusCode::OK, embedded.clone()));
+    assert_eq!(header(&headers, "cache-control"), Some("private, no-cache"));
+    let etag = header(&headers, "etag").unwrap();
+    assert!(rig.archive.calls().is_empty());
+
+    let response = rig
+        .app(false)
+        .oneshot(
+            Request::builder()
+                .uri(uri)
+                .header("if-none-match", etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        axum::body::to_bytes(response.into_body(), 5 * 1024 * 1024)
+            .await
+            .unwrap()
+            .as_ref(),
+        PNG_BYTES
+    );
+
+    // Keep local art visible during an archive outage.
+    let cache = ArtworkCache::new(rig.dir.join("covers"), 1024 * 1024, Arc::new(SystemClock));
+    let archive_key = format!("caa:release-group:{RG}:500");
+    cache.forget_keys(std::slice::from_ref(&archive_key)).await;
+    cache.put_unreachable(&archive_key, 60).await;
+    let (status, headers, body) = get(rig.app(false), uri).await;
+    assert_eq!((status, body), (StatusCode::OK, embedded.clone()));
+    assert_eq!(header(&headers, "x-cover-source"), Some("embedded"));
+
+    let missing_group = "33333333-3333-4333-8333-333333333333";
+    rig.archive
+        .wire
+        .answer(&front_url(missing_group), 404, &[], "");
+    rig.runtime
+        .db()
+        .write(Lane::Foreground, "switch cover test group", move |tx| {
+            tx.execute(
+                "UPDATE local_album_external_identities SET release_group_mbid = ?1",
+                [missing_group],
+            )?;
+            Ok::<_, DbError>(())
+        })
+        .await
+        .unwrap();
+    let (status, _, body) = get(rig.app(false), uri).await;
+    assert_eq!((status, body), (StatusCode::OK, embedded));
+}
+
 /// An album row that could not be read is a failure, not "no art": a
 /// compat client would otherwise keep the placeholder for a day after
 /// one busy moment.

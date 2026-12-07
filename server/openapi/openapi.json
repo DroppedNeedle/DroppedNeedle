@@ -5962,6 +5962,106 @@
         ]
       }
     },
+    "/api/v3/covers/album/{album_id}": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "The cover for a local album, selected using the server's artwork preference.",
+        "operationId": "preferred_album_cover",
+        "parameters": [
+          {
+            "name": "album_id",
+            "in": "path",
+            "description": "Local library album id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "v",
+            "in": "query",
+            "description": "Optional local artwork version for image refresh",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "description": "Preferred size: 250, 375, 500, 1200, or original for full size",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cover bytes"
+          },
+          "202": {
+            "description": "Cover is warming; poll again"
+          },
+          "304": {
+            "description": "Cover unchanged"
+          },
+          "400": {
+            "description": "Unsupported size",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No art for this album"
+          },
+          "500": {
+            "description": "Album lookup failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Album lookup is busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/covers/artist/{artist_id}": {
       "get": {
         "tags": [
@@ -54638,7 +54738,7 @@
       },
       "DecadeShelf": {
         "type": "object",
-        "description": "One decade shelf. Shelves carry counts; fetch the shelf's albums\nthrough the album list with the same `decade` value.",
+        "description": "One decade shelf. Fetch the shelf's albums through the album list with\nthe same `decade` value.",
         "required": [
           "decade",
           "label",
@@ -54650,6 +54750,13 @@
             "format": "int64",
             "description": "Albums dated to this decade.",
             "minimum": 0
+          },
+          "cover_album_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Local album id for the shelf's cover, when one is available."
           },
           "decade": {
             "type": "integer",

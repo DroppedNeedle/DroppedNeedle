@@ -84,3 +84,7 @@ For an app password, the credential does not expire. In Subsonic apps send it as
 For AppAuth, set the authorization endpoint to `https://<server>/connect` and the token endpoint to `https://<server>/api/v3/auth/app-connect/token`. There is no discovery document.
 
 For scripts and manually issued device tokens, see [Tokens for scripts](accounts-and-sign-in.md#tokens-for-scripts).
+
+## Album covers for v3 apps
+
+Use `GET /api/v3/covers/album/{album_id}?size=500` with the local library album ID and your usual device bearer session. DroppedNeedle chooses between the album’s own artwork and the online cover according to Settings > Library > Covers. A 202 response means the cover is still loading. Retry with backoff. A 404 means no cover is available. Clients that support older servers can check the server’s OpenAPI document for this route or keep their existing artwork paths for those versions. The `/api/v3/library/albums/{id}/artwork` route serves the local file or embedded picture directly.

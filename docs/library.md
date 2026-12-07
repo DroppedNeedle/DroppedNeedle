@@ -206,6 +206,8 @@ The filter button left of Shuffle skips by rating. "Only play" a number of stars
 
 The "highest rated" album list in Subsonic apps shows the albums you rated, best first. When albums, artists or tracks are merged, their ratings move to the one that stays; if you rated both, the one that stays keeps its rating. An album rating moves the same way from an album left with no files to the copy of it that has files (see [Albums with no files](#albums-with-no-files)); if you rated both, the copy keeps its rating. Jellyfin apps don't show ratings.
 
+The Listening Room’s **By Decade** tiles show one representative album from each decade with artwork. The cover stays visible when you close the decade.
+
 ## Favorites
 
 The heart beside the stars adds an album, a track that has a file in your library, or an artist to your favorites; click it again to take it off. The Favourites tile on the Library page shows your combined count across all three and opens the Favourites section, with Albums, Artists and Tracks tabs (each showing its own count) starting on the first tab that has favorites. Each tab starts with your newest favorite, keeps its own filters apart from the main library lists, and supports search and sorting; on the Tracks tab, Play All and Shuffle play only your favorite tracks. You can also narrow the main Albums, Artists and Tracks lists with the "Favourites only" switch in the Filters menu.

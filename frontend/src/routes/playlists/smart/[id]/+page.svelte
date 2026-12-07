@@ -37,7 +37,7 @@
 		for (const track of tracks) {
 			if (urls.length === 4) break;
 			if (albums.includes(track.album_id)) continue;
-			const url = libraryCoverPath(track.album_id, track.release_group_mbid, track.art_missing);
+			const url = libraryCoverPath(track.album_id, track.art_missing);
 			if (url) {
 				albums.push(track.album_id);
 				urls.push(url);
