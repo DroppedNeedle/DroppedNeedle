@@ -629,10 +629,14 @@ droppedneedle_kernel::sql! {
              AND k.local_track_id IN (SELECT t.id FROM local_tracks t \
                  JOIN local_album_external_identities e ON e.local_album_id = t.local_album_id \
                  WHERE lower(e.release_group_mbid) = ?1)) \
-         OR EXISTS (SELECT 1 FROM library_play_history p WHERE p.user_id != ?2 AND ( \
-             lower(p.release_group_mbid) = ?1 OR p.local_album_id IN (SELECT e.local_album_id \
+         OR EXISTS (SELECT 1 FROM library_play_history p \
+             WHERE p.release_group_mbid IS NOT NULL \
+               AND lower(p.release_group_mbid) = ?1 AND p.user_id != ?2) \
+         OR EXISTS (SELECT 1 FROM library_play_history p \
+             WHERE p.local_album_id IN (SELECT e.local_album_id \
                  FROM local_album_external_identities e \
-                 WHERE lower(e.release_group_mbid) = ?1)))";
+                 WHERE lower(e.release_group_mbid) = ?1) \
+               AND p.user_id != ?2)";
 }
 
 /// `?, ?, ...` for a list of `len` values.

@@ -54,7 +54,8 @@ droppedneedle_kernel::sql! {
            AND t.id IN (SELECT local_track_id FROM local_track_external_identities \
                WHERE lower(recording_mbid) = ?1 \
              UNION ALL SELECT id FROM local_tracks \
-               WHERE lower(COALESCE(embedded_recording_mbid, '')) = ?1) \
+               WHERE embedded_recording_mbid IS NOT NULL \
+                 AND lower(embedded_recording_mbid) = ?1) \
            AND lower(COALESCE(" + (recording_mbid!("ti", "t")) + ", '')) = ?1";
     /// The quality facts of several tracks: `(id, format, bitrate, depth)`.
     family TRACK_QUALITY_IN = track_quality_in;

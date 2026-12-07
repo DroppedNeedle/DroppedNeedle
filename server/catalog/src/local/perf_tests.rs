@@ -1836,8 +1836,8 @@ async fn assert_hot_plans(db: &Db) {
         "player tracks join local_album_artwork once: {plan:?}"
     );
 
-    // `owned_isrcs_in` scans `local_track_edition_tags` once, probes
-    // materialized `asked` by automatic index, and reaches `local_tracks` by PK.
+    // `owned_isrcs_in` seeks `idx_local_track_isrcs_isrc` directly and reaches
+    // `local_tracks` by primary key with no table scan.
     let plan = explain(
         db,
         &sql::owned_isrcs_in(ListLen::new(3)),
@@ -1849,8 +1849,10 @@ async fn assert_hot_plans(db: &Db) {
     )
     .await;
     assert!(
-        plan.iter().any(|line| line.contains("MATERIALIZE asked")),
-        "owned_isrcs_in materializes asked once: {plan:?}"
+        plan.iter().any(|line| {
+            line.contains("SEARCH i USING COVERING INDEX idx_local_track_isrcs_isrc")
+        }),
+        "owned_isrcs_in seeks idx_local_track_isrcs_isrc: {plan:?}"
     );
     assert!(
         plan.iter().any(
@@ -1859,8 +1861,10 @@ async fn assert_hot_plans(db: &Db) {
         "owned_isrcs_in reaches local_tracks by key: {plan:?}"
     );
     assert!(
-        !plan.iter().any(|line| line.contains("CORRELATED")),
-        "owned_isrcs_in uses a single pass with no correlated scan: {plan:?}"
+        !plan
+            .iter()
+            .any(|line| line.contains("SCAN") || line.contains("CORRELATED")),
+        "owned_isrcs_in uses pure index seeks with no scan: {plan:?}"
     );
 
     let plan = explain_unbound(

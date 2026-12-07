@@ -298,7 +298,8 @@ droppedneedle_kernel::sql! {
                                      THEN ?5 ELSE completed_at END, \
                  updated_at = ?5, row_revision = row_revision + 1 \
              WHERE id = ?6 AND row_revision = ?7";
-    /// Lease due cleanup attempts to one worker (`?1`) until `?2`.
+    /// Lease due cleanup attempts to one worker (`?1`) until `?2` and return
+    /// the claimed rows.
     pub(super) CLAIM_CLEANUP = "UPDATE download_attempts \
              SET lease_owner = ?1, lease_expires_at = ?2, updated_at = ?3, \
                  row_revision = row_revision + 1 \
@@ -308,10 +309,8 @@ droppedneedle_kernel::sql! {
                  AND next_retry_at <= ?3 \
                  AND (lease_owner IS NULL OR lease_expires_at IS NULL \
                       OR lease_expires_at <= ?3) \
-               ORDER BY next_retry_at, created_at, id LIMIT ?4)";
-    /// The attempts one claim leased.
-    pub(super) CLAIMED_ATTEMPTS = ATTEMPT_ROW + " WHERE lease_owner = ?1 AND lease_expires_at = ?2 \
-             ORDER BY next_retry_at, created_at, id";
+               ORDER BY next_retry_at, created_at, id LIMIT ?4) \
+             RETURNING *";
     /// Defer a cleanup behind its revision, preserving `'never_started'` so
     /// a transient cleanup deferral never turns a non-destructive abort into
     /// a destructive file discard.
@@ -445,11 +444,15 @@ droppedneedle_kernel::sql! {
     pub(super) USER_REVISION = "SELECT revision FROM download_activity_user_revisions \
              WHERE user_id = ?1";
     /// Live and failed task counts for a viewer (`?1`, NULL for all); a
-    /// failure Clear hid is not counted.
+    /// failure Clear hid is not counted. Reads only the covering partial
+    /// activity index.
     pub(super) ACTIVITY_COUNTS = "SELECT \
              COALESCE(SUM(status IN ('queued', 'downloading', 'processing')), 0), \
              COALESCE(SUM(status = 'failed' AND cleared_at IS NULL), 0) \
-             FROM download_tasks WHERE (?1 IS NULL OR user_id = ?1)";
+             FROM download_tasks INDEXED BY idx_download_tasks_activity \
+             WHERE (?1 IS NULL OR user_id = ?1) \
+               AND (status IN ('queued', 'downloading', 'processing') \
+                    OR (status = 'failed' AND cleared_at IS NULL))";
     /// The 20 albums that landed most recently for a viewer (`?1`).
     pub(super) LANDED_ALBUMS = "SELECT release_group_mbid FROM download_tasks \
              WHERE status IN ('completed', 'partial') AND release_group_mbid != '' \

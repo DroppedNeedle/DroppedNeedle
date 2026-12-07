@@ -175,7 +175,8 @@ pub(super) fn song_hits_by_recording(ids: ListLen) -> String {
          WHERE {} AND lower({}) IN ({marks}) \
          AND ct.id IN (SELECT local_track_id FROM local_track_external_identities \
          WHERE lower(recording_mbid) IN ({marks}) UNION SELECT id FROM local_tracks \
-         WHERE lower(COALESCE(embedded_recording_mbid, '')) IN ({marks}))){SONG_END}",
+         WHERE embedded_recording_mbid IS NOT NULL \
+         AND lower(embedded_recording_mbid) IN ({marks}))){SONG_END}",
         musicbrainz!("ce"),
         owned_album!("cb"),
         recording_mbid!("ce", "ct"),

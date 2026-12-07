@@ -2610,20 +2610,15 @@ pub(crate) fn requested_in(ids: ListLen) -> String {
 }
 
 /// The ISRCs among `ids` (uppercase) an indexed library track's tags carry.
-/// Single pass over `local_track_edition_tags`, splitting comma-joined
-/// `isrcs` via `json_quote` + `json_each` (safe for arbitrary tag text) and
-/// probing materialized `asked` before touching `local_tracks` by key.
+/// Seeks `idx_local_track_isrcs_isrc` directly and checks `local_tracks` by
+/// primary key for `availability = 'indexed'`.
 pub(crate) fn owned_isrcs_in(ids: ListLen) -> String {
-    let asked = vec!["(?)"; ids.get()].join(",");
     format!(
-        "WITH asked(g) AS MATERIALIZED (VALUES {asked}) \
-         SELECT DISTINCT a.g \
-         FROM local_track_edition_tags h \
-         CROSS JOIN json_each('[' || replace(json_quote(h.isrcs), ',', '\",\"') || ']') j \
-         CROSS JOIN asked a ON a.g = upper(trim(j.value)) \
-         CROSS JOIN local_tracks t ON t.id = h.local_track_id \
-         WHERE h.isrcs IS NOT NULL AND h.isrcs != '' \
-         AND trim(j.value) != '' AND +t.availability = 'indexed'"
+        "SELECT DISTINCT i.isrc \
+         FROM local_track_isrcs i \
+         JOIN local_tracks t ON t.id = i.local_track_id \
+         WHERE i.isrc IN ({}) AND +t.availability = 'indexed'",
+        marks(ids)
     )
 }
 
@@ -2637,7 +2632,8 @@ pub(crate) fn owned_recordings_in(ids: ListLen) -> String {
          WHERE lower(tri.recording_mbid) = a.g AND tri.provider = 'musicbrainz' \
          AND +t.availability = 'indexed') \
          OR EXISTS (SELECT 1 FROM local_tracks t \
-         WHERE lower(COALESCE(t.embedded_recording_mbid, '')) = a.g \
+         WHERE t.embedded_recording_mbid IS NOT NULL \
+         AND lower(t.embedded_recording_mbid) = a.g \
          AND +t.availability = 'indexed' AND NOT EXISTS (SELECT 1 \
          FROM local_track_external_identities x WHERE x.local_track_id = t.id \
          AND x.provider = 'musicbrainz' AND x.recording_mbid IS NOT NULL))",
@@ -2853,7 +2849,8 @@ pub(crate) fn player_tracks_of_recordings(ids: ListLen) -> String {
          WHERE {LIVE_TRACK} AND {} AND lower({}) IN ({marks}) \
          AND t.id IN (SELECT local_track_id FROM local_track_external_identities \
          WHERE lower(recording_mbid) IN ({marks}) UNION SELECT id FROM local_tracks \
-         WHERE lower(COALESCE(embedded_recording_mbid, '')) IN ({marks})) \
+         WHERE embedded_recording_mbid IS NOT NULL \
+         AND lower(embedded_recording_mbid) IN ({marks})) \
          ORDER BY a.title_folded, a.id, t.disc_number, t.track_number, t.id",
         owned_album!("a"),
         recording_mbid!("te", "t"),

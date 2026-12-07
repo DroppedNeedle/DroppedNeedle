@@ -93,6 +93,11 @@
 # local_artists, whichever area makes it. The partial index
 # idx_local_albums_owned_leader on local_albums belongs to that refresh.
 #
+# Kept by triggers (trg_local_track_isrcs_*), not by code: no code writes
+# local_track_isrcs. The database rewrites its rows inside the transaction
+# of every write to local_track_edition_tags and cascades on local_tracks
+# delete.
+#
 # Add a table here in the commit that creates it and remove it in the
 # commit that drops it: the schema tests fail when this list and the
 # migrated schema disagree.
@@ -333,6 +338,7 @@ local_track_artists
 local_track_edition_tags
 local_track_external_identities
 local_track_genres
+local_track_isrcs
 local_track_lyrics
 local_tracks
 local_tracks_fts

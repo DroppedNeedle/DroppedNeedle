@@ -1194,15 +1194,18 @@ impl<'conn> DownloadStore<'conn> {
         lease_seconds: f64,
     ) -> Result<Vec<AttemptRow>, StoreError> {
         let expires = now + lease_seconds;
-        self.conn.execute(
+        let mut claimed = self.rows(
             sql::CLAIM_CLEANUP.text(),
             rusqlite::params![worker_id, ms(expires), ms(now), limit],
-        )?;
-        self.rows(
-            sql::CLAIMED_ATTEMPTS.text(),
-            rusqlite::params![worker_id, ms(expires)],
             AttemptRow::from_row,
-        )
+        )?;
+        claimed.sort_by(|a, b| {
+            a.next_retry_at
+                .total_cmp(&b.next_retry_at)
+                .then_with(|| a.created_at.total_cmp(&b.created_at))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(claimed)
     }
 
     /// Record a deferred cleanup: bump failures, stamp the error, and push
