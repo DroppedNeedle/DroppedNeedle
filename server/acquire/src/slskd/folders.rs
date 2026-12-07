@@ -41,6 +41,8 @@ use crate::downloads::plan::{ExpectedTrack, TrackPosition};
 use crate::edition::EditionMode;
 use crate::landing::quality::{RecipeFit, worst};
 use crate::landing::specs::{EditionMarkerSeverity, preflight_edition_marker};
+use crate::search_jobs::candidates::CandidateRefusal;
+use crate::settings::{has_ignored_term, missing_required_term};
 use crate::usenet::policy::QualityTier;
 use droppedneedle_library::matching::strings::{
     artist_subset, fold, string_dist, strip_edition_words, undecorated,
@@ -138,6 +140,9 @@ pub struct FolderPick {
     /// What the search shows of a file to fetch is outside the band or the
     /// recipe.
     pub out_of_band: bool,
+    /// Every policy rule this folder fails (quality band/recipe, size cap,
+    /// ignored or required terms). Empty when allowed.
+    pub refusals: Vec<CandidateRefusal>,
     /// On an upgrade, the folder's best possible tier cannot strictly beat the
     /// library copy's `held_tier`.
     pub not_an_upgrade: bool,
@@ -217,10 +222,33 @@ pub(crate) fn max_possible_tier(
     }
 }
 
+/// Leaf folder name plus audio file basenames, separated by newlines, so term
+/// rules match what the release is called without bridging entries or tripping
+/// on ancestor share directories such as `D:\Share\...`.
+pub(crate) fn term_haystack<'a>(
+    folder: &str,
+    filenames: impl IntoIterator<Item = &'a str>,
+) -> String {
+    let leaf = folder
+        .rsplit(['\\', '/'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(folder);
+    let mut haystack = String::from(leaf);
+    for filename in filenames {
+        if let Some(base) = filename.rsplit(['\\', '/']).find(|part| !part.is_empty()) {
+            if !haystack.is_empty() {
+                haystack.push('\n');
+            }
+            haystack.push_str(base);
+        }
+    }
+    haystack
+}
+
 /// Rank folders best first for an automatic pick. Folders that cannot
-/// serve the wanted positions, whose known quality is outside the band or
-/// the recipe, that cannot beat `held_tier`, or whose leaf folder carries a
-/// hard edition marker are left out.
+/// serve the wanted positions, fail quality/size/term policy rules,
+/// cannot beat `held_tier`, or carry a hard edition marker on the leaf
+/// folder are left out.
 pub fn rank_folders(
     hits: &[SearchResult],
     request: RankRequest<'_>,
@@ -230,6 +258,7 @@ pub fn rank_folders(
         .into_iter()
         .filter(|pick| {
             !pick.out_of_band
+                && pick.refusals.is_empty()
                 && !pick.not_an_upgrade
                 && !pick.holds_nothing()
                 && !matches!(pick.edition_marker, Some(EditionMarkerSeverity::Hard(_)))
@@ -238,8 +267,7 @@ pub fn rank_folders(
 }
 
 /// Rank folders for a person to pick from: every folder that can serve the
-/// wanted positions, best first, with those outside the band after all
-/// the others.
+/// wanted positions, best first, with refused folders after all the others.
 pub fn rank_listing(
     hits: &[SearchResult],
     request: RankRequest<'_>,
@@ -247,7 +275,7 @@ pub fn rank_listing(
 ) -> Vec<FolderPick> {
     let (mut listing, outside): (Vec<_>, Vec<_>) = ranked(hits, request, policy)
         .into_iter()
-        .partition(|pick| !pick.out_of_band);
+        .partition(|pick| pick.refusals.is_empty());
     listing.extend(outside);
     listing
 }
@@ -669,6 +697,28 @@ fn judge(
             policy.recipe_fit(format, hit.bitrate, hit.bit_depth, hit.sample_rate)
                 == RecipeFit::Outside
         });
+    let mut refusals = Vec::new();
+    if out_of_band {
+        refusals.push(CandidateRefusal::QualityOutsideRange);
+    }
+    if policy.max_size_mb > 0 {
+        let size_bytes: u64 = to_fetch
+            .iter()
+            .filter_map(|hit| u64::try_from(hit.size).ok())
+            .fold(0_u64, u64::saturating_add);
+        if size_bytes > policy.max_size_mb.saturating_mul(1024 * 1024) {
+            refusals.push(CandidateRefusal::OverSizeCap);
+        }
+    }
+    if !policy.ignored_terms.is_empty() || !policy.required_terms.is_empty() {
+        let haystack = term_haystack(&folder, to_fetch.iter().map(|hit| hit.filename.as_str()));
+        if has_ignored_term(&haystack, &policy.ignored_terms) {
+            refusals.push(CandidateRefusal::IgnoredTerm);
+        }
+        if missing_required_term(&haystack, &policy.required_terms) {
+            refusals.push(CandidateRefusal::RequiredTermMissing);
+        }
+    }
     let worst_possible = audio_to_fetch()
         .map(|(format, hit)| max_possible_tier(format, hit.bitrate, hit.bit_depth))
         .min()
@@ -739,6 +789,7 @@ fn judge(
         lone_track,
         held,
         out_of_band,
+        refusals,
         not_an_upgrade,
         edition_marker,
         cooled_down,
@@ -2808,5 +2859,142 @@ mod tests {
             max_possible_tier("m4a", Some(256), None),
             QualityTier::Mp3_256
         );
+    }
+
+    #[test]
+    fn soulseek_enforces_max_size_mb_ignored_terms_and_required_terms_on_leaf_and_files() {
+        use crate::reason::Reason;
+        use crate::target::soulseek::{SoulseekMiss, miss};
+
+        let tracklist = vec![ExpectedTrack {
+            track_number: 1,
+            disc_number: 1,
+            duration_seconds: Some(200.0),
+            recording_mbid: None,
+            title: Some("Alpha".to_owned()),
+            release_track_mbid: None,
+            isrcs: Vec::new(),
+        }];
+        let make = |peer: &str, path: &str, size: i64| SearchResult {
+            username: peer.to_owned(),
+            filename: path.to_owned(),
+            parent_directory: String::new(),
+            size,
+            extension: "flac".to_owned(),
+            bitrate: None,
+            bit_depth: Some(16),
+            sample_rate: Some(44_100),
+            duration: Some(200.0),
+            has_free_slot: true,
+            upload_speed: 500_000,
+            queue_length: 0,
+        };
+        let mb = 1024 * 1024_i64;
+        let policy = DownloadPolicy {
+            max_size_mb: 100,
+            ignored_terms: vec!["vinyl".to_owned()],
+            required_terms: vec!["web".to_owned()],
+            ..DownloadPolicy::default()
+        };
+        let no_cooldown = HashSet::new();
+        let req = RankRequest {
+            tracklist: &tracklist,
+            wanted: &[],
+            single_track: false,
+            artist_name: "Artist",
+            album_title: "Album",
+            edition_mode: EditionMode::Pinned,
+            cooled_down_peers: &no_cooldown,
+            held_tier: None,
+        };
+
+        // Ancestor share folder "Vinyl" must NOT trip ignored_terms; leaf "(WEB)"
+        // satisfies required_terms; 30 MB fits inside the 100 MB cap.
+        let clean = make(
+            "clean",
+            r"D:\Share\Vinyl\Artist\Album (WEB)\01 Alpha.flac",
+            30 * mb,
+        );
+        let ignored_leaf = make(
+            "ignored-leaf",
+            r"D:\Share\Artist\Album (WEB) (Vinyl Rip)\01 Alpha.flac",
+            30 * mb,
+        );
+        let ignored_file = make(
+            "ignored-file",
+            r"D:\Share\Artist\Album (WEB)\01 Alpha (Vinyl).flac",
+            30 * mb,
+        );
+        // Ancestor share folder "WEB" must NOT satisfy required_terms when absent
+        // from leaf folder and file basenames.
+        let missing_req = make(
+            "missing-req",
+            r"D:\Share\WEB\Artist\Album (CD)\01 Alpha.flac",
+            30 * mb,
+        );
+        let over_cap = make(
+            "over-cap",
+            r"D:\Share\Artist\Album (WEB)\01 Alpha.flac",
+            150 * mb,
+        );
+
+        let all_hits = vec![
+            over_cap.clone(),
+            ignored_leaf.clone(),
+            ignored_file.clone(),
+            missing_req.clone(),
+            clean.clone(),
+        ];
+
+        // Automatic picks exclude all refused folders and keep only the clean folder.
+        let auto = rank_folders(&all_hits, req, &policy);
+        let auto_peers: Vec<&str> = auto.iter().map(|pick| pick.username.as_str()).collect();
+        assert_eq!(auto_peers, ["clean"]);
+
+        // Manual listing keeps clean first and partitions refused folders to the end
+        // with exact refusal codes.
+        let listed = rank_listing(&all_hits, req, &policy);
+        assert_eq!(listed[0].username, "clean");
+        assert!(listed[0].refusals.is_empty());
+        let refusal_map: HashMap<&str, Vec<CandidateRefusal>> = listed[1..]
+            .iter()
+            .map(|pick| (pick.username.as_str(), pick.refusals.clone()))
+            .collect();
+        assert_eq!(refusal_map["over-cap"], vec![CandidateRefusal::OverSizeCap]);
+        assert_eq!(
+            refusal_map["ignored-leaf"],
+            vec![CandidateRefusal::IgnoredTerm]
+        );
+        assert_eq!(
+            refusal_map["ignored-file"],
+            vec![CandidateRefusal::IgnoredTerm]
+        );
+        assert_eq!(
+            refusal_map["missing-req"],
+            vec![CandidateRefusal::RequiredTermMissing]
+        );
+
+        // When only size-capped or term-refused folders exist, miss reports NothingAllowed.
+        for only in [&over_cap, &ignored_leaf, &missing_req] {
+            let SoulseekMiss::Nothing { reason, .. } = miss(
+                std::slice::from_ref(only),
+                req,
+                &policy,
+                Reason::NoSource,
+                "none",
+            ) else {
+                panic!("expected miss");
+            };
+            assert_eq!(reason, Reason::NothingAllowed, "peer {}", only.username);
+        }
+
+        // u64::MAX max_size_mb does not overflow.
+        let huge_cap = DownloadPolicy {
+            max_size_mb: u64::MAX,
+            ..DownloadPolicy::default()
+        };
+        let huge_picks = rank_folders(std::slice::from_ref(&over_cap), req, &huge_cap);
+        assert_eq!(huge_picks.len(), 1);
+        assert!(huge_picks[0].refusals.is_empty());
     }
 }

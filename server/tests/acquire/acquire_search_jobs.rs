@@ -2928,6 +2928,7 @@ async fn failover_invalidates_cached_candidates_after_download_policy_edit() {
             completion_grace: std::time::Duration::from_secs(2),
             poll_interval: std::time::Duration::from_millis(10),
             policy_revision: None,
+            ..SlskdPolicy::default()
         };
         let repo = Arc::new(SlskdRepository::new(
             SlskdClient::new(ReqwestSlskdHttp::new(

@@ -38,6 +38,53 @@ pub(crate) fn clamp_usize(value: i64) -> usize {
     usize::try_from(value.max(0)).unwrap_or(usize::MAX)
 }
 
+/// Trim, lowercase, and drop blank entries from a policy term list.
+pub(crate) fn normalise_terms(terms: &[String]) -> Vec<String> {
+    terms
+        .iter()
+        .map(|term| term.trim().to_lowercase())
+        .filter(|term| !term.is_empty())
+        .collect()
+}
+
+/// Whether `haystack` contains any non-blank term from `ignored_terms`
+/// (case-insensitive substring match).
+pub(crate) fn has_ignored_term(haystack: &str, ignored_terms: &[String]) -> bool {
+    if ignored_terms.is_empty() {
+        return false;
+    }
+    let lower = haystack.to_lowercase();
+    ignored_terms.iter().any(|term| {
+        let trimmed = term.trim();
+        if trimmed.is_empty() {
+            false
+        } else if trimmed.chars().all(|c| !c.is_uppercase()) {
+            lower.contains(trimmed)
+        } else {
+            lower.contains(&trimmed.to_lowercase())
+        }
+    })
+}
+
+/// Whether `haystack` is missing any non-blank term from `required_terms`
+/// (case-insensitive substring match).
+pub(crate) fn missing_required_term(haystack: &str, required_terms: &[String]) -> bool {
+    if required_terms.is_empty() {
+        return false;
+    }
+    let lower = haystack.to_lowercase();
+    required_terms.iter().any(|term| {
+        let trimmed = term.trim();
+        if trimmed.is_empty() {
+            false
+        } else if trimmed.chars().all(|c| !c.is_uppercase()) {
+            !lower.contains(trimmed)
+        } else {
+            !lower.contains(&trimmed.to_lowercase())
+        }
+    })
+}
+
 /// The section as stored, or the error it does not read with. [`Live::read`]
 /// logs a section that does not read, once per revision.
 fn open<S: Listed>(live: &Live<S>) -> Result<Arc<Plain<S>>, ConfigError> {
@@ -162,5 +209,43 @@ impl ConfigSpotifySettings {
             .await
             .map(|_| ())
             .map_err(settings_failed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalise_terms_trims_lowercases_and_drops_blanks() {
+        let input = vec![
+            "  Vinyl  ".to_owned(),
+            String::new(),
+            "   ".to_owned(),
+            "WEB".to_owned(),
+            "\tRemaster\n".to_owned(),
+        ];
+        assert_eq!(normalise_terms(&input), vec!["vinyl", "web", "remaster"]);
+    }
+
+    #[test]
+    fn term_helpers_match_case_insensitively() {
+        let ignored = normalise_terms(&["  Vinyl ".to_owned(), "Karaoke".to_owned()]);
+        assert!(has_ignored_term("Album (VINYL Rip)", &ignored));
+        assert!(!has_ignored_term("Album (CD Rip)", &ignored));
+        assert!(!has_ignored_term("Album (Vinyl Rip)", &[]));
+        assert!(has_ignored_term(
+            "Album (Vinyl Rip)",
+            &["  VINYL ".to_owned(), " ".to_owned()]
+        ));
+
+        let required = normalise_terms(&[" WEB ".to_owned(), "2024".to_owned()]);
+        assert!(!missing_required_term("Album [web] (2024)", &required));
+        assert!(missing_required_term("Album [web] (1994)", &required));
+        assert!(!missing_required_term("Album", &[]));
+        assert!(!missing_required_term(
+            "Album [web]",
+            &["  WEB ".to_owned(), "".to_owned()]
+        ));
     }
 }
