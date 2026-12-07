@@ -1,6 +1,7 @@
-//! The providers' rate table, held to the kernel's MusicBrainz constants
-//! and to the table in the contract. The text-only provider rules are in
-//! the gates crate's `providers_gate`.
+//! The providers' rate table, held to the kernel's MusicBrainz constants.
+//! `server/providers/src/rates.rs` is the single source of truth for provider
+//! rates and verification dates (`providers_core` checks dates and limiters;
+//! the gates crate's `providers_gate` holds the text-only provider rules).
 
 /// The kernel cannot read the providers' rate table, so its MusicBrainz
 /// rates are held equal to the rows here.
@@ -20,33 +21,4 @@ fn kernel_musicbrainz_rates_match_the_table() {
         fixed("musicbrainz"),
         Some(Rate::Fixed(OFFICIAL_MB_RATE_LIMIT))
     );
-}
-
-/// `CLAUDE.md` lists every rate row with the day it was last read, and only
-/// rows that exist.
-#[test]
-fn the_contract_lists_every_rate_with_its_date() {
-    use droppedneedle_providers::rates::RATES;
-
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../CLAUDE.md");
-    let contract = std::fs::read_to_string(path).expect("CLAUDE.md is at the repo root");
-    let listed: Vec<&str> = contract
-        .lines()
-        .map(str::trim_start)
-        .filter(|line| line.starts_with("| `"))
-        .filter(|line| line.ends_with(" |") && line.matches('|').count() == 5)
-        .collect();
-    for rate in RATES {
-        let row = format!("| `{}` |", rate.source);
-        let date = format!("| {} |", rate.verified_on);
-        assert!(
-            listed
-                .iter()
-                .any(|line| line.starts_with(&row) && line.ends_with(&date)),
-            "CLAUDE.md has no row for {} read on {}",
-            rate.source,
-            rate.verified_on
-        );
-    }
-    assert_eq!(listed.len(), RATES.len(), "CLAUDE.md lists other rate rows");
 }
