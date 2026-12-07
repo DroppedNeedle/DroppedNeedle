@@ -1942,24 +1942,28 @@ impl Imports {
             let format = placement.format;
             let format_name = format.as_str().to_owned();
             let writable = super::tags::save::writable(format);
-            let bytes = match read_source_bytes(&placement.source, open_source) {
-                Ok(bytes) => bytes,
+            let check_healing = writable
+                && pinned.profile.metadata.enabled
+                && pinned.profile.metadata.normalize_tags;
+            let opened = match open_source(&placement.source) {
+                Ok(file) => file,
                 Err(_) => return Ok((None, None)),
             };
-            let normalize_file = writable
-                && pinned.profile.metadata.enabled
-                && pinned.profile.metadata.normalize_tags
-                && super::tags::save::raw_header::needs_structural_healing(format, &bytes);
-            let doc = match super::tags::save::read_document_bytes(&placement.source, &bytes) {
+            let inspected =
+                match super::tags::save::inspect_opened(&placement.source, opened, check_healing) {
+                    Ok(inspected) => inspected,
+                    Err(_) => return Ok((None, None)),
+                };
+            let normalize_file = check_healing && inspected.needs_structural_healing();
+            let doc = match inspected.field_document() {
                 Ok(fields) => super::publish::staging::document_from_fields(fields),
                 Err(_) if normalize_file => super::publish::TagDocument::empty(),
                 Err(_) => return Ok((None, None)),
             };
             let id3v23 = if normalize_file {
-                super::tags::save::id3_lands_as_v23_bytes(&placement.source, &bytes)
-                    .unwrap_or(false)
+                inspected.id3_lands_as_v23().unwrap_or(false)
             } else {
-                match super::tags::save::id3_lands_as_v23_bytes(&placement.source, &bytes) {
+                match inspected.id3_lands_as_v23() {
                     Ok(flag) => flag,
                     Err(_) => return Ok((None, None)),
                 }
@@ -2396,18 +2400,6 @@ impl Imports {
     }
 }
 
-/// Read an import source file's bytes through the caller's opener seam.
-fn read_source_bytes(
-    path: &Path,
-    open_source: &dyn Fn(&Path) -> std::io::Result<std::fs::File>,
-) -> std::io::Result<Vec<u8>> {
-    use std::io::Read as _;
-    let mut file = open_source(path)?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
 /// Apply `import_embed_artwork` to standard (non-auto-managed) placements
 /// without altering text tags when `import_write_tags` is false.
 fn apply_standard_embedded_cover(
@@ -2430,11 +2422,10 @@ fn apply_standard_embedded_cover(
         if !super::tags::save::writable(placement.format) {
             continue;
         }
-        let existing_doc = read_source_bytes(&placement.source, open_source)
+        let existing_doc = open_source(&placement.source)
             .ok()
-            .and_then(|bytes| {
-                super::tags::save::read_document_bytes(&placement.source, &bytes).ok()
-            })
+            .and_then(|file| super::tags::save::inspect_opened(&placement.source, file, false).ok())
+            .and_then(|inspected| inspected.field_document().ok())
             .map(super::publish::staging::document_from_fields);
         let Some(doc) = existing_doc else {
             continue;
