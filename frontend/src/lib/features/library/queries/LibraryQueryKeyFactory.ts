@@ -50,6 +50,7 @@ export interface LibraryV3ArtistsParams {
 	favorites?: boolean;
 	/** The caller's play figures for each artist on a page; the letters route reads none. */
 	includePlayStats?: boolean;
+	includeServerPlays?: boolean;
 }
 
 export interface LibraryV3TracksParams {

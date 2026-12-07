@@ -74,6 +74,7 @@ droppedneedle_kernel::sql_choice! {
         AppearanceCount,
         /// The caller's plays filed under the artist.
         MyPlays,
+        ServerPlays,
         /// First import time.
         DateAdded,
         /// When the caller favorited it. Lists the caller's favourites only.

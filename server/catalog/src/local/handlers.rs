@@ -214,12 +214,21 @@ pub async fn list_artists(
     ValidQuery(query): ValidQuery<ArtistQuery>,
     ValidQuery(stats): ValidQuery<PlayStatsQuery>,
 ) -> Result<Json<ArtistPage>, ApiError> {
+    if (stats.include_server_plays
+        || query.sort == Some(super::models::ArtistListSort::ServerPlays))
+        && !caller.is_admin()
+    {
+        return Err(ApiError::from(services::LibraryFailure::Forbidden(
+            "Server play counts are available to administrators.".to_owned(),
+        )));
+    }
     services::list_artists(
         &deps,
         caller.user_id(),
         &paging,
         &query,
         stats.include_play_stats,
+        stats.include_server_plays,
     )
     .await
     .map(Json)

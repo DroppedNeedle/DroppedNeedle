@@ -13,7 +13,7 @@ use super::{LibraryDeps, services::LibraryFailure, sql, store};
 
 const MAX_ITEMS: usize = 250;
 
-#[derive(Deserialize, ToSchema)]
+#[derive(Default, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PlayTotalsRequest {
     /// Local artist IDs.
@@ -54,6 +54,21 @@ pub(super) async fn lookup_play_totals(
 ) -> Result<Json<PlayTotals>, ApiError> {
     let totals = totals(&deps, body).await?;
     Ok(Json(totals))
+}
+
+pub(super) async fn artist_totals(
+    deps: &LibraryDeps,
+    artists: Vec<String>,
+) -> Result<HashMap<String, u64>, LibraryFailure> {
+    Ok(totals(
+        deps,
+        PlayTotalsRequest {
+            artists,
+            ..Default::default()
+        },
+    )
+    .await?
+    .artists)
 }
 
 async fn totals(deps: &LibraryDeps, body: PlayTotalsRequest) -> Result<PlayTotals, LibraryFailure> {

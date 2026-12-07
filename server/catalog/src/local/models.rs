@@ -218,6 +218,8 @@ pub enum ArtistListSort {
     AppearanceCount,
     /// The caller's plays filed under the artist.
     MyPlays,
+    /// Server-wide plays filed under the artist. Administrators only.
+    ServerPlays,
     /// First import time.
     DateAdded,
 }
@@ -546,6 +548,9 @@ pub struct ArtistPage {
     /// artist ID: with `include_play_stats`, or sorted by `my_plays`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_stats: Option<HashMap<String, PlayStatView>>,
+    /// Aggregate server play counts by artist ID, when requested by an admin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_plays: Option<HashMap<String, u64>>,
 }
 
 /// Whether a list page carries the caller's play figures.
@@ -556,6 +561,9 @@ pub struct PlayStatsQuery {
     /// item on this page.
     #[serde(default)]
     pub include_play_stats: bool,
+    /// Include this page's server play counts. Administrators only.
+    #[serde(default)]
+    pub include_server_plays: bool,
 }
 
 /// Artist list filters and order.
