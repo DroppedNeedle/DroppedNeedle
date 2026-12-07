@@ -962,7 +962,7 @@ async fn the_seeded_catalog_reads_back() {
     seed(
         &fixture,
         "INSERT INTO local_album_artwork (local_album_id, source, source_locator, updated_at)
-         VALUES ('al2', 'manual', '/music/manually-chosen.jpg', 1)
+         VALUES ('al3', 'manual', '/music/manually-chosen.jpg', 1)
          ON CONFLICT (local_album_id) DO UPDATE
          SET source = excluded.source, source_locator = excluded.source_locator;",
     )
@@ -972,7 +972,7 @@ async fn the_seeded_catalog_reads_back() {
         .decades()
         .await
         .expect("decades list with manual cover");
-    assert_eq!(decades[0].cover_album_id.as_deref(), Some("al2"));
+    assert_eq!(decades[0].cover_album_id.as_deref(), Some("al3"));
     assert_eq!(decades[0].album_count, 2);
 
     let newest = fixture.catalog.newest_tracks(2).await.expect("newest");
