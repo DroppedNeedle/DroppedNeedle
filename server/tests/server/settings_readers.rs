@@ -35,10 +35,6 @@ use crate::common::sources::workspace_sources;
 /// A row whose method nothing calls counts as unread.
 const READ_THROUGH: &[(&str, &str)] = &[
     ("security_settings.frame_ancestors", "framing_sources"),
-    (
-        "security_settings.min_password_length",
-        "effective_min_password_length",
-    ),
     ("app_connect.clients[].redirect_uris", "client"),
 ];
 
@@ -91,24 +87,49 @@ fn every_stored_settings_field_has_a_reader() {
     registry::for_each(&mut fields);
     assert!(fields.paths.len() > 100, "the walk finds the stored fields");
 
-    let rust = rust_reads();
-    let web = web_words();
-    let unread: Vec<&String> = fields
-        .paths
-        .iter()
-        .filter(|path| {
-            let name = leaf(path);
-            let through = READ_THROUGH
-                .iter()
-                .any(|(field, method)| field == path && rust.contains(*method));
-            !through && !rust.contains(name) && !web.contains(name)
-        })
-        .collect();
+    let (rust, rust_not_readers_used) = rust_reads();
+    let (web, web_not_readers_used) = web_words();
+    let mut read_through_used = vec![false; READ_THROUGH.len()];
+    let mut failures: Vec<String> = Vec::new();
+    for path in &fields.paths {
+        let name = leaf(path);
+        let direct = rust.contains(name) || web.contains(name);
+        if let Some(at) = READ_THROUGH
+            .iter()
+            .position(|(field, method)| field == path && rust.contains(*method))
+        {
+            if !direct {
+                read_through_used[at] = true;
+            }
+            continue;
+        }
+        if !direct {
+            failures.push(format!("{path} has no reader"));
+        }
+    }
 
-    let failures: Vec<String> = unread
-        .iter()
-        .map(|path| format!("{path} has no reader"))
-        .collect();
+    for ((field, method), used) in READ_THROUGH.iter().zip(read_through_used) {
+        if !used {
+            failures.push(format!(
+                "READ_THROUGH entry ({field}, {method}) was not needed (missing field, uncalled method, or already read directly); remove the entry"
+            ));
+        }
+    }
+    for (prefix, used) in RUST_NOT_READERS.iter().zip(rust_not_readers_used) {
+        if !used {
+            failures.push(format!(
+                "RUST_NOT_READERS entry `{prefix}` matched no Rust source file; remove the entry"
+            ));
+        }
+    }
+    for (prefix, used) in WEB_NOT_READERS.iter().zip(web_not_readers_used) {
+        if !used {
+            failures.push(format!(
+                "WEB_NOT_READERS entry `{prefix}` matched no web source file; remove the entry"
+            ));
+        }
+    }
+
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -209,36 +230,39 @@ fn leaf(path: &str) -> &str {
 }
 
 /// Every name read as `.name` in shipping Rust outside [`RUST_NOT_READERS`].
-fn rust_reads() -> HashSet<String> {
+fn rust_reads() -> (HashSet<String>, Vec<bool>) {
     let access = Regex::new(r"\.([a-z_][a-z0-9_]*)\b").expect("pattern compiles");
     let mut names = HashSet::new();
+    let mut excluded = vec![false; RUST_NOT_READERS.len()];
     for source in workspace_sources() {
-        if RUST_NOT_READERS
+        if let Some(at) = RUST_NOT_READERS
             .iter()
-            .any(|prefix| source.path.starts_with(prefix))
+            .position(|prefix| source.path.starts_with(prefix))
         {
+            excluded[at] = true;
             continue;
         }
         for found in access.captures_iter(&source.shipping_code()) {
             names.insert(found[1].to_owned());
         }
     }
-    names
+    (names, excluded)
 }
 
 /// Every word in the web app's source outside [`WEB_NOT_READERS`], type
 /// files and specs.
-fn web_words() -> HashSet<String> {
+fn web_words() -> (HashSet<String>, Vec<bool>) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../frontend/src");
     let word = Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").expect("pattern compiles");
     let mut names = HashSet::new();
+    let mut excluded = vec![false; WEB_NOT_READERS.len()];
     let mut pending = vec![root.clone()];
     while let Some(dir) = pending.pop() {
         for entry in std::fs::read_dir(&dir).expect("web source lists") {
             let path = entry.expect("entry").path();
             if path.is_dir() {
                 pending.push(path);
-            } else if web_reader(&root, &path) {
+            } else if web_reader(&root, &path, &mut excluded) {
                 let text = std::fs::read_to_string(&path).expect("web source reads");
                 for found in word.find_iter(&text) {
                     names.insert(found.as_str().to_owned());
@@ -247,10 +271,10 @@ fn web_words() -> HashSet<String> {
         }
     }
     assert!(names.len() > 1000, "the web app's source is walked");
-    names
+    (names, excluded)
 }
 
-fn web_reader(root: &Path, path: &Path) -> bool {
+fn web_reader(root: &Path, path: &Path, excluded: &mut [bool]) -> bool {
     let relative = path
         .strip_prefix(root)
         .expect("under the web source")
@@ -260,10 +284,15 @@ fn web_reader(root: &Path, path: &Path) -> bool {
     let code = [".ts", ".svelte", ".js"]
         .iter()
         .any(|ext| file.ends_with(ext));
-    code && file != "types.ts"
-        && !file.contains(".spec.")
-        && !file.contains(".test.")
-        && !WEB_NOT_READERS
-            .iter()
-            .any(|prefix| relative.starts_with(prefix))
+    if !code || file == "types.ts" || file.contains(".spec.") || file.contains(".test.") {
+        return false;
+    }
+    if let Some(at) = WEB_NOT_READERS
+        .iter()
+        .position(|prefix| relative.starts_with(prefix))
+    {
+        excluded[at] = true;
+        return false;
+    }
+    true
 }

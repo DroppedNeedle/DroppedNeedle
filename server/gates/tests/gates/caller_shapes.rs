@@ -115,6 +115,7 @@ fn one_principal_and_three_caller_extractors() {
     )
     .unwrap();
     let mut role_checks_seen = vec![false; ROLE_CHECKS.len()];
+    let mut user_row_reads_seen = vec![false; USER_ROW_READS.len()];
 
     let mut wrong = Vec::new();
     let mut extractors_seen = Vec::new();
@@ -194,14 +195,14 @@ fn one_principal_and_three_caller_extractors() {
                 ));
             }
         }
-        if !in_auth
-            && !in_compat
-            && source.text.contains("get_by_id(")
-            && !USER_ROW_READS.iter().any(|(file, _)| *file == path)
-        {
-            wrong.push(format!(
-                "{path}: reads a user row; the caller's comes with the principal"
-            ));
+        if !in_auth && !in_compat && source.text.contains("get_by_id(") {
+            if let Some(at) = USER_ROW_READS.iter().position(|(file, _)| *file == path) {
+                user_row_reads_seen[at] = true;
+            } else {
+                wrong.push(format!(
+                    "{path}: reads a user row; the caller's comes with the principal"
+                ));
+            }
         }
         for name in GONE {
             if let Some(offset) = source.text.find(name) {
@@ -214,6 +215,13 @@ fn one_principal_and_three_caller_extractors() {
         if !seen {
             wrong.push(format!(
                 "{file}: listed for a role check by hand, but holds none; remove the entry ({why})"
+            ));
+        }
+    }
+    for ((file, why), seen) in USER_ROW_READS.iter().zip(user_row_reads_seen) {
+        if !seen {
+            wrong.push(format!(
+                "{file}: listed for a user row read, but holds none; remove the entry ({why})"
             ));
         }
     }

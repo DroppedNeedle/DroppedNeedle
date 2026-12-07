@@ -105,9 +105,9 @@ Run from the repo root (`make help` lists all targets; use `pnpm`, never `npm`):
 - Frontend checks: `make frontend-check` (svelte-check), `make frontend-lint`,
   `make frontend-test-server`, `make frontend-test-client` (browser specs).
 - Full local gate: `make check`. CI (`v3-ci.yml`, `frontend-ci.yml`) adds
-  `cargo audit`, `cargo deny check`, glibc <= 2.28 check, release contract
-  check, and container E2E. Clippy rejects `unwrap`/`expect`/`panic!` outside
-  tests. Format only files you touched.
+  `cargo deny check` (advisories and licenses), glibc <= 2.28 check, release
+  contract check, and container E2E. Clippy rejects `unwrap`/`expect`/`panic!`
+  outside tests. Format only files you touched.
 
 ## Universal never-break invariants
 
