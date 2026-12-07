@@ -9,6 +9,8 @@ use rusqlite::types::Value;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::collections::store::ratings::RatedKind;
+
 use super::{LibraryDeps, services::LibraryFailure, sql, store};
 
 const MAX_ITEMS: usize = 250;
@@ -78,34 +80,27 @@ async fn totals(deps: &LibraryDeps, body: PlayTotalsRequest) -> Result<PlayTotal
         ));
     }
     let input = serde_json::json!({
-        "artists": body.artists,
-        "albums": body.albums,
-        "tracks": body.tracks,
+        "artist": body.artists,
+        "album": body.albums,
+        "track": body.tracks,
     })
     .to_string();
     let totals = deps
         .catalog
         .read("library.play_totals", move |conn| {
             let mut totals = PlayTotals::default();
-            for (kind, id, count) in store::rows(
+            for row in store::rows(
                 conn,
                 sql::SERVER_PLAY_TOTALS.text(),
                 &[Value::Text(input)],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, i64>(2)?,
-                    ))
-                },
+                sql::ServerPlayRow::read,
             )? {
-                let group = match kind.as_str() {
-                    "artists" => &mut totals.artists,
-                    "albums" => &mut totals.albums,
-                    "tracks" => &mut totals.tracks,
-                    _ => continue,
+                let group = match row.kind {
+                    RatedKind::Artist => &mut totals.artists,
+                    RatedKind::Album => &mut totals.albums,
+                    RatedKind::Track => &mut totals.tracks,
                 };
-                group.insert(id, store::unsigned(count));
+                group.insert(row.id, store::unsigned(row.plays));
             }
             Ok(totals)
         })
