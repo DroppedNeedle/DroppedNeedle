@@ -16,9 +16,6 @@ use crate::discover::sections::{self, Dedupe, Page};
 /// warm room for the sections after them.
 const MIX_COVERS_WARMED: usize = 60;
 
-/// Rows a shelf shows at most.
-pub const SHELF_SIZE: usize = 15;
-
 /// An artist row.
 pub fn artist(mbid: Option<&str>, name: &str, listen_count: Option<i64>) -> SectionItem {
     SectionItem::Artist(ArtistRef {

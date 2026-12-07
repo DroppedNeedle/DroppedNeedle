@@ -645,14 +645,14 @@ impl DeemixSource {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.retain(|_, (fetched_at, _)| now - *fetched_at < TRACKLIST_CACHE_TTL_MS);
-        if !guard.contains_key(&id) && guard.len() >= TRACKLIST_CACHE_CAP {
-            if let Some(oldest_id) = guard
+        if !guard.contains_key(&id)
+            && guard.len() >= TRACKLIST_CACHE_CAP
+            && let Some(oldest_id) = guard
                 .iter()
                 .min_by_key(|(_, (fetched_at, _))| *fetched_at)
                 .map(|(album_id, _)| *album_id)
-            {
-                guard.remove(&oldest_id);
-            }
+        {
+            guard.remove(&oldest_id);
         }
         guard.insert(id, (now, fetched.clone()));
         Ok(fetched)

@@ -2828,10 +2828,10 @@ mod tests {
             .iter()
             .map(|pick| (pick.username.as_str(), pick.not_an_upgrade))
             .collect();
-        assert_eq!(flagged["mp3-320"], true);
-        assert_eq!(flagged["mp3-256"], true);
-        assert_eq!(flagged["mp3-unknown"], true);
-        assert_eq!(flagged["flac-peer"], false);
+        assert!(flagged["mp3-320"]);
+        assert!(flagged["mp3-256"]);
+        assert!(flagged["mp3-unknown"]);
+        assert!(!flagged["flac-peer"]);
 
         let auto = rank_folders(&hits, req_320, &policy);
         let auto_peers: Vec<&str> = auto.iter().map(|pick| pick.username.as_str()).collect();

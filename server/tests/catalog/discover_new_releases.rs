@@ -240,11 +240,18 @@ async fn each_person_sees_their_own_artists_new_releases_from_one_read() {
         groups_of(&home_section["content"]["new_releases"]["releases"]),
         groups_of(items)
     );
+    let hide_new_releases = json!({
+        "version": 1,
+        "show_year_in_review": true,
+        "items": [],
+        "hidden": ["new_from_your_artists"]
+    });
     insert(
         &db,
-        "INSERT INTO app_section_prefs (user_id, page, section_key, enabled, updated_at) \
-         VALUES ('user-1', 'home', 'new_from_your_artists', 0, 1);"
-            .to_owned(),
+        format!(
+            "INSERT INTO app_page_layouts (user_id, page, revision, document_json, updated_at) \
+             VALUES ('user-1', 'home', 1, '{hide_new_releases}', 1);"
+        ),
     )
     .await;
     let (status, hidden) = call(&ada, "GET", "/api/v3/home", None).await;

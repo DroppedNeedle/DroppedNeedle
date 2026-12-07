@@ -63,9 +63,8 @@ fn routes_are_registered_only_through_the_mount() {
             continue;
         }
         let calls = source
-            .text
+            .shipping_code()
             .lines()
-            .filter(|line| !line.trim_start().starts_with("//"))
             .map(|line| call.find_iter(line).count())
             .sum::<usize>();
         if calls == 0 {

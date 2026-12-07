@@ -2752,17 +2752,7 @@ async fn transitions_clear_stale_errors_finalize_completed_progress_and_reset_on
     .await;
 
     worker.run_once(1).await;
-    let fo_cols: (
-        i64,
-        Option<i64>,
-        i64,
-        i64,
-        i64,
-        i64,
-        Option<i64>,
-        Option<i64>,
-        i64,
-    ) = db
+    let fo_cols = db
         .db()
         .read("test.read_fo", |c| {
             Ok::<_, droppedneedle_kernel::db::DbError>(c.query_row(
@@ -2773,15 +2763,15 @@ async fn transitions_clear_stale_errors_finalize_completed_progress_and_reset_on
                 [],
                 |row| {
                     Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                        row.get(7)?,
-                        row.get(8)?,
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, i64>(5)?,
+                        row.get::<_, Option<i64>>(6)?,
+                        row.get::<_, Option<i64>>(7)?,
+                        row.get::<_, i64>(8)?,
                     ))
                 },
             )?)
@@ -3007,7 +2997,7 @@ async fn auto_retry_reimports_allowlisted_preserved_fault_before_spawning_succes
 
     // Case B: FilesMissing tries auto-reimport once on retry_count == 0, then spawns successor on retry_count == 1.
     let missing_path = downloads.join("missing/01.flac");
-    fixed.serve(&downloads, &[missing_path.clone()]);
+    fixed.serve(&downloads, std::slice::from_ref(&missing_path));
     let missing_handle = serde_json::to_string(&SourceHandle {
         job_name: "fixed-job-missing".to_owned(),
         filenames: vec![missing_path.to_string_lossy().into_owned()],
