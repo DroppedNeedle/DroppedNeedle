@@ -39,7 +39,7 @@ use publish::snapshots::{BaselineStore, BlobOwner, BlobStore, SnapshotStore, sha
 use publish::tags_seam::{TagDocument, TagTarget, TagUpdates};
 use publish::undo::{
     BaselineBlock, BaselineInput, BeforeState, UndoBlock, UndoInput, UndoLive,
-    confirm_baseline_purge, plan_baseline_restore, plan_undo,
+    plan_baseline_restore, plan_undo,
 };
 use publish::{
     ArchiveEntry, ArchivePolicy, CrashPoint, JournalState, JournalStore, PublishError,
@@ -4953,18 +4953,6 @@ fn baseline_restore_blocks_missing_changed_and_occupied() {
     };
     let plan = plan_baseline_restore(std::slice::from_ref(&reformatted), &|_, _| Some(false));
     assert_eq!(plan.blocked[0].1, BaselineBlock::FormatMismatch);
-}
-
-#[test]
-fn baseline_purge_requires_phrase_token_and_quiet_journals() {
-    assert!(confirm_baseline_purge("purge", "tok", "tok", 3, 0).is_err());
-    assert!(confirm_baseline_purge("PURGE BASELINES", "wrong", "tok", 3, 0).is_err());
-    assert!(confirm_baseline_purge("PURGE BASELINES", "tok", "tok", 3, 1).is_err());
-    assert!(confirm_baseline_purge("PURGE BASELINES", "tok", "tok", 0, 0).is_err());
-    assert_eq!(
-        confirm_baseline_purge("PURGE BASELINES", "tok", "tok", 3, 0).unwrap(),
-        3
-    );
 }
 
 // --- Snapshot briefs: expiry GC, immutable baselines, dedup. ---

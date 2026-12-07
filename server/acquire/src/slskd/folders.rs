@@ -413,62 +413,68 @@ fn join_disc_folders<'a>(
     album_title: &str,
 ) {
     let all: BTreeSet<i64> = tracklist.iter().map(|track| track.disc_number).collect();
-    let covered: HashMap<(String, String), BTreeSet<i64>> = groups
-        .iter()
-        .map(|(key, files)| {
-            (
-                key.clone(),
-                paired_discs(files, tracklist, artist_name, album_title),
-            )
-        })
-        .collect();
-    let meta: HashMap<(String, String), (String, String)> = groups
-        .keys()
-        .map(|key| (key.clone(), folder_parent_and_stem(&key.1)))
-        .collect();
-    let sigs: HashMap<(String, String), Option<FormatSignature>> = groups
-        .iter()
-        .map(|(key, files)| (key.clone(), format_signature(files)))
-        .collect();
-    let mut keys: Vec<(String, String)> = groups.keys().cloned().collect();
-    keys.sort();
+    if all.len() <= 1 {
+        return;
+    }
+    // Only sibling folders from the same peer under the same parent with the
+    // same non-empty stem can ever merge, so bucket first in O(G) and skip
+    // singletons before paying for `paired_discs`.
+    let mut buckets: HashMap<(String, String, String), Vec<(String, String)>> = HashMap::new();
+    for key in groups.keys() {
+        let (parent, stem) = folder_parent_and_stem(&key.1);
+        if stem.is_empty() {
+            continue;
+        }
+        buckets
+            .entry((key.0.clone(), parent, stem))
+            .or_default()
+            .push(key.clone());
+    }
     let mut absorbed: HashSet<(String, String)> = HashSet::new();
     let mut joined: Vec<((String, String), Vec<&'a SearchResult>)> = Vec::new();
-    for key in &keys {
-        if absorbed.contains(key) {
+    for mut bucket in buckets.into_values() {
+        if bucket.len() < 2 {
             continue;
         }
-        let mut have = covered[key].clone();
-        if have.is_empty() || have == all {
-            continue;
-        }
-        let (parent_k, stem_k) = &meta[key];
-        if stem_k.is_empty() {
-            continue;
-        }
-        let sig_k = sigs[key];
-        let mut extra: Vec<&'a SearchResult> = Vec::new();
-        for other in &keys {
-            if other.0 != key.0 || other == key || absorbed.contains(other) {
+        bucket.sort();
+        let covered: Vec<BTreeSet<i64>> = bucket
+            .iter()
+            .map(|key| paired_discs(&groups[key], tracklist, artist_name, album_title))
+            .collect();
+        let sigs: Vec<Option<FormatSignature>> = bucket
+            .iter()
+            .map(|key| format_signature(&groups[key]))
+            .collect();
+        let mut absorbed_local = vec![false; bucket.len()];
+        for i in 0..bucket.len() {
+            if absorbed_local[i] {
                 continue;
             }
-            let theirs = &covered[other];
-            if theirs.is_empty() || !theirs.is_disjoint(&have) {
+            let mut have = covered[i].clone();
+            if have.is_empty() || have == all {
                 continue;
             }
-            let (parent_o, stem_o) = &meta[other];
-            if parent_o != parent_k || stem_o != stem_k {
-                continue;
+            let sig_k = sigs[i];
+            let mut extra: Vec<&'a SearchResult> = Vec::new();
+            for j in 0..bucket.len() {
+                if j == i || absorbed_local[j] {
+                    continue;
+                }
+                let theirs = &covered[j];
+                if theirs.is_empty() || !theirs.is_disjoint(&have) {
+                    continue;
+                }
+                if !formats_compatible(sig_k, sigs[j]) {
+                    continue;
+                }
+                have.extend(theirs.iter().copied());
+                extra.extend(groups[&bucket[j]].iter().copied());
+                absorbed_local[j] = true;
+                absorbed.insert(bucket[j].clone());
             }
-            if !formats_compatible(sig_k, sigs[other]) {
-                continue;
+            if !extra.is_empty() {
+                joined.push((bucket[i].clone(), extra));
             }
-            have.extend(theirs.iter().copied());
-            extra.extend(groups[other].iter().copied());
-            absorbed.insert(other.clone());
-        }
-        if !extra.is_empty() {
-            joined.push((key.clone(), extra));
         }
     }
     for (key, extra) in joined {

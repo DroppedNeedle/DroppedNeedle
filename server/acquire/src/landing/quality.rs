@@ -17,11 +17,14 @@ const MP4_FAMILY: [&str; 3] = ["m4a", "mp4", "m4b"];
 
 /// The tier one file reaches.
 pub fn tier_for(format: &str, bitrate_kbps: Option<u32>, bit_depth: Option<u8>) -> &'static str {
-    let format = format.to_ascii_lowercase();
-    if LOSSLESS.contains(&format.as_str()) {
+    if LOSSLESS.iter().any(|fmt| format.eq_ignore_ascii_case(fmt)) {
         return "lossless";
     }
-    if MP4_FAMILY.contains(&format.as_str()) && bit_depth.is_some() {
+    if bit_depth.is_some()
+        && MP4_FAMILY
+            .iter()
+            .any(|fmt| format.eq_ignore_ascii_case(fmt))
+    {
         return "lossless";
     }
     match bitrate_kbps.unwrap_or(0) {

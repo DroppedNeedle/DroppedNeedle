@@ -595,11 +595,13 @@ fn tracks_by_isrc(local: &LocalTrack, release: &Release) -> Vec<usize> {
 }
 
 fn title_fits(file: &str, track: &str) -> bool {
+    if basic_dist(file, track) <= COMPLETE_TRACK {
+        return true;
+    }
     let (bare_file, bare_track) = (undecorated(file), undecorated(track));
-    basic_dist(file, track) <= COMPLETE_TRACK
-        || (!bare_file.is_empty()
-            && !bare_track.is_empty()
-            && basic_dist(&bare_file, &bare_track) <= COMPLETE_TRACK)
+    !bare_file.is_empty()
+        && !bare_track.is_empty()
+        && basic_dist(&bare_file, &bare_track) <= COMPLETE_TRACK
 }
 
 /// Whether the file's track number is the track's; `None` when the file

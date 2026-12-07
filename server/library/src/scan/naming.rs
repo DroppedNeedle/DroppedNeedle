@@ -89,7 +89,8 @@ pub fn artist_name_key(name: &str) -> String {
 }
 
 /// A letter of the Latin script, by its Unicode blocks.
-fn is_latin_letter(ch: char) -> bool {
+#[must_use]
+pub fn is_latin_letter(ch: char) -> bool {
     ch.is_alphabetic()
         && matches!(ch,
             'A'..='Z'

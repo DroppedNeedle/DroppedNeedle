@@ -178,7 +178,6 @@ fn worker_config(
                 * 60) as f64,
             deadline_seconds: 6.0 * 3600.0,
             materialize_seconds: 90.0,
-            reap_threshold_seconds: 1800.0,
         },
         source_order,
         orphan_roots,

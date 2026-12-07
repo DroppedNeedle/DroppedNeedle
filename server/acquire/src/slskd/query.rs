@@ -8,28 +8,8 @@
 use std::collections::HashSet;
 
 use droppedneedle_library::matching::strings::{strip_edition_words, strip_featuring_boundary};
+use droppedneedle_library::scan::naming::is_latin_letter;
 use unicode_normalization::UnicodeNormalization as _;
-
-/// A letter of the Latin script, by its Unicode blocks.
-fn is_latin_letter(ch: char) -> bool {
-    ch.is_alphabetic()
-        && matches!(
-            ch,
-            'A'..='Z'
-                | 'a'..='z'
-                | '\u{aa}'
-                | '\u{ba}'
-                | '\u{c0}'..='\u{24f}'
-                | '\u{250}'..='\u{2af}'
-                | '\u{1d00}'..='\u{1dbf}'
-                | '\u{1e00}'..='\u{1eff}'
-                | '\u{2c60}'..='\u{2c7f}'
-                | '\u{a720}'..='\u{a7ff}'
-                | '\u{ab30}'..='\u{ab6f}'
-                | '\u{ff21}'..='\u{ff3a}'
-                | '\u{ff41}'..='\u{ff5a}'
-        )
-}
 
 /// Fold Latin diacritics and non-decomposing Latin characters to ASCII
 /// equivalents while preserving case and non-Latin scripts (Cyrillic `Й`/`И`,

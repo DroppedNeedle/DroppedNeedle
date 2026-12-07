@@ -113,12 +113,16 @@ async fn library_journey_scan_identify_review() {
         );
     }
     {
-        assert!(
-            rig.identify_store
-                .pending_for_album(album_key)
-                .unwrap()
-                .is_empty()
-        );
+        let (status, body) = app
+            .call(
+                "GET",
+                &format!("/api/v3/library/reviews?album_id={album_key}"),
+                &headers,
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["items"].as_array().expect("reviews").is_empty());
     }
     // A correction that drops the album's editions leaves a review.
     file_edition_review(&rig.identify_store, album_key);
@@ -2063,9 +2067,16 @@ async fn failed_approval_leaves_the_review_pending() {
         .identify
         .set_recall(ambiguous_recall(&library.identify_store, &album));
     assert_eq!(library.identification.identify_tick().await, 1);
-    file_edition_review(&library.identify_store, &album);
-    let review = library.identification.pending_reviews(&album).unwrap();
-    assert_eq!(review.len(), 1);
+    let review_id = file_edition_review(&library.identify_store, &album);
+    assert_eq!(
+        library
+            .identify_store
+            .get(&review_id)
+            .unwrap()
+            .expect("review")
+            .state,
+        droppedneedle_library::identify::models::ReviewState::Pending
+    );
     library
         .scan_store
         .db()
@@ -2076,7 +2087,7 @@ async fn failed_approval_leaves_the_review_pending() {
         .expect("trigger installs");
 
     let refused = crate::common::library::operations(&library).approve_review(
-        &review[0].id,
+        &review_id,
         1,
         &format!("rg-1:{REL_1}"),
         "curator",
@@ -2087,11 +2098,12 @@ async fn failed_approval_leaves_the_review_pending() {
     );
     assert_eq!(
         library
-            .identification
-            .pending_reviews(&album)
+            .identify_store
+            .get(&review_id)
             .unwrap()
-            .len(),
-        1,
+            .expect("review")
+            .state,
+        droppedneedle_library::identify::models::ReviewState::Pending,
         "review stays pending"
     );
 }

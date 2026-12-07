@@ -7226,7 +7226,7 @@ const TRACK_WALKS: &[&str] = &[
     "droppedneedle_catalog::local::sql::PLAYER_TRACKS_UNPLAYED_COUNT",
     "droppedneedle_compat::jellyfin::ids::sql::NEW_TRACKS",
     "droppedneedle_compat::jellyfin::ids::sql::GENRE_NAMES",
-    "droppedneedle_acquire::flows::sql::IDENTIFIED_TRACKS",
+    "droppedneedle_acquire::flows::sql::CUTOFF_UNMET",
     "droppedneedle_acquire::flows::sql::FLAGGED_GROUPS",
     "droppedneedle_catalog::local::sql::OWNED_GROUPS",
     "droppedneedle_acquire::requests::sql::LIBRARY_BYTES",

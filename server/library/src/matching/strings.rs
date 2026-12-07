@@ -9,6 +9,8 @@
 //! bracketed suffixes, "Part 2" tails, "EP"/"single" markers) cost less
 //! than the rest of the string, with beets' weights.
 
+use std::borrow::Cow;
+
 use unicode_normalization::UnicodeNormalization as _;
 use unicode_normalization::char::is_combining_mark;
 
@@ -42,11 +44,14 @@ pub fn string_dist(left: &str, right: &str) -> f64 {
     let mut left = prepare(left);
     let mut right = prepare(right);
     let mut base = basic_dist(&left, &right);
+    if base == 0.0 {
+        return 0.0;
+    }
     let mut penalty = 0.0;
     for (strip, weight) in PATTERNS {
         let left_case = strip(&left);
         let right_case = strip(&right);
-        if left_case == left && right_case == right {
+        if left_case.as_ref() == left && right_case.as_ref() == right {
             continue;
         }
         let case_dist = basic_dist(&left_case, &right_case);
@@ -54,36 +59,53 @@ pub fn string_dist(left: &str, right: &str) -> f64 {
         if delta == 0.0 {
             continue;
         }
-        left = left_case;
-        right = right_case;
+        left = left_case.into_owned();
+        right = right_case.into_owned();
         base = case_dist;
         penalty += weight * delta;
+        if base == 0.0 {
+            break;
+        }
     }
     base + penalty
 }
+
+const TRAILING_ARTICLES: [(&str, &str); 3] = [(", the", "the"), (", a", "a"), (", an", "an")];
 
 /// Lowercase, move a trailing ", The" (or "A", "An") to the front, and
 /// spell `&` as "and".
 fn prepare(value: &str) -> String {
     let mut lowered = value.trim().to_lowercase();
-    for article in ["the", "a", "an"] {
-        let suffix = format!(", {article}");
-        if let Some(head) = lowered.strip_suffix(&suffix) {
-            lowered = format!("{article} {head}");
+    for (suffix, article) in TRAILING_ARTICLES {
+        if let Some(head) = lowered.strip_suffix(suffix) {
+            let mut moved = String::with_capacity(article.len() + 1 + head.len());
+            moved.push_str(article);
+            moved.push(' ');
+            moved.push_str(head);
+            lowered = moved;
             break;
         }
     }
-    lowered.replace('&', "and")
+    if lowered.contains('&') {
+        lowered.replace('&', "and")
+    } else {
+        lowered
+    }
 }
 
 /// Plain normalized Levenshtein distance over the folded strings, with
 /// none of beets' discounts: every bracketed part counts in full.
 pub fn basic_dist(left: &str, right: &str) -> f64 {
-    let left: Vec<char> = fold(left).chars().collect();
-    let right: Vec<char> = fold(right).chars().collect();
-    if left.is_empty() && right.is_empty() {
+    if left == right {
         return 0.0;
     }
+    let left = fold(left);
+    let right = fold(right);
+    if left == right {
+        return 0.0;
+    }
+    let left: Vec<char> = left.chars().collect();
+    let right: Vec<char> = right.chars().collect();
     levenshtein(&left, &right) as f64 / left.len().max(right.len()) as f64
 }
 
@@ -103,7 +125,7 @@ fn levenshtein(left: &[char], right: &[char]) -> usize {
     previous[right.len()]
 }
 
-type Strip = fn(&str) -> String;
+type Strip = fn(&str) -> Cow<'_, str>;
 
 /// beets' `SD_PATTERNS`, in its order, with its weights.
 const PATTERNS: [(Strip, f64); 6] = [
@@ -115,20 +137,27 @@ const PATTERNS: [(Strip, f64); 6] = [
     (strip_part, 0.2),
 ];
 
-fn strip_leading_the(value: &str) -> String {
-    value.strip_prefix("the ").unwrap_or(value).to_owned()
+fn strip_leading_the(value: &str) -> Cow<'_, str> {
+    Cow::Borrowed(value.strip_prefix("the ").unwrap_or(value))
+}
+
+fn is_release_kind_word(word: &str) -> bool {
+    let bare = word.trim_matches(|c| matches!(c, '(' | ')' | '[' | ']'));
+    bare == "ep" || bare == "single"
 }
 
 /// Drop "EP" and "single" words, bare or in brackets.
-fn strip_release_kind(value: &str) -> String {
-    value
-        .split(' ')
-        .filter(|word| {
-            let bare = word.trim_matches(|c| matches!(c, '(' | ')' | '[' | ']'));
-            bare != "ep" && bare != "single"
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+fn strip_release_kind(value: &str) -> Cow<'_, str> {
+    if !value.split(' ').any(is_release_kind_word) {
+        return Cow::Borrowed(value);
+    }
+    Cow::Owned(
+        value
+            .split(' ')
+            .filter(|word| !is_release_kind_word(word))
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }
 
 /// A credit's text before a featured-artist marker, trimmed.
@@ -213,13 +242,20 @@ pub fn strip_featuring_boundary(credit: &str) -> &str {
 }
 
 /// Drop everything from a "feat." / "ft." / "featuring" marker on.
-fn strip_featuring(value: &str) -> String {
-    strip_featuring_boundary(value).to_owned()
+fn strip_featuring(value: &str) -> Cow<'_, str> {
+    Cow::Borrowed(strip_featuring_boundary(value))
 }
 
-fn strip_enclosed(value: &str, open: char, close: char) -> String {
+fn strip_enclosed(value: &str, open: char, close: char) -> Cow<'_, str> {
+    let Some(first_open) = value.find(open) else {
+        return Cow::Borrowed(value);
+    };
+    let Some(first_len) = value[first_open..].find(close) else {
+        return Cow::Borrowed(value);
+    };
     let mut out = String::with_capacity(value.len());
-    let mut rest = value;
+    out.push_str(&value[..first_open]);
+    let mut rest = &value[first_open + first_len + close.len_utf8()..];
     while let Some(start) = rest.find(open) {
         let Some(length) = rest[start..].find(close) else {
             break;
@@ -228,7 +264,7 @@ fn strip_enclosed(value: &str, open: char, close: char) -> String {
         rest = &rest[start + length + close.len_utf8()..];
     }
     out.push_str(rest);
-    out
+    Cow::Owned(out)
 }
 
 /// A title without its parenthesized and bracketed parts, spaces
@@ -247,24 +283,24 @@ pub fn undecorated(value: &str) -> String {
     without_brackets(&strip_featuring(&value.trim().to_lowercase()))
 }
 
-fn strip_parenthesized(value: &str) -> String {
+fn strip_parenthesized(value: &str) -> Cow<'_, str> {
     strip_enclosed(value, '(', ')')
 }
 
-fn strip_bracketed(value: &str) -> String {
+fn strip_bracketed(value: &str) -> Cow<'_, str> {
     strip_enclosed(value, '[', ']')
 }
 
 /// Drop a trailing "Part ..." or "Pt. ..." (with an optional ", ").
-fn strip_part(value: &str) -> String {
+fn strip_part(value: &str) -> Cow<'_, str> {
     let mut offset = 0;
     for word in value.split(' ') {
         if (word == "part" || word == "pt.") && offset + word.len() < value.len() {
-            return value[..offset].trim_end().trim_end_matches(',').to_owned();
+            return Cow::Borrowed(value[..offset].trim_end().trim_end_matches(','));
         }
         offset += word.len() + 1;
     }
-    value.to_owned()
+    Cow::Borrowed(value)
 }
 
 /// Words that name an edition rather than an album. Album titles drop them

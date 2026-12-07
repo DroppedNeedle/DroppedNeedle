@@ -74,7 +74,7 @@ pub fn check_downloads_mount(path: &Path, library_roots: &[PathBuf]) -> MountChe
     if !path.exists() {
         return verdict(false, false, MountReason::Missing);
     }
-    if !writable(path) {
+    if !crate::library_ready::writable(path) {
         return verdict(false, false, MountReason::NotWritable);
     }
     let roots: Vec<&PathBuf> = library_roots.iter().filter(|root| root.exists()).collect();
@@ -99,16 +99,6 @@ pub fn check_downloads_mount(path: &Path, library_roots: &[PathBuf]) -> MountChe
     .find(|reason| boundaries.contains(reason))
     .unwrap_or(MountReason::StatError);
     verdict(true, false, reason)
-}
-
-fn writable(path: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt as _;
-    let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
-        return false;
-    };
-    // SAFETY: `c_path` is a valid NUL-terminated string that outlives the
-    // call; `access` only reads it.
-    unsafe { libc::access(c_path.as_ptr(), libc::W_OK) == 0 }
 }
 
 /// One row of `/proc/self/mountinfo`.

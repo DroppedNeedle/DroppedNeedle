@@ -373,8 +373,6 @@ fn split_zone(time_part: &str) -> Option<(&str, i64)> {
 // Indexer.
 // ---------------------------------------------------------------------------
 
-/// Cap on cached search entries before opportunistic eviction.
-const SEARCH_CACHE_CAP: usize = 256;
 type ProwlarrSearchCache = Mutex<HashMap<(String, String), (Instant, Vec<UsenetRelease>)>>;
 
 /// One Prowlarr instance as an indexer: either/or with the native Newznab
@@ -513,11 +511,6 @@ impl ProwlarrIndexer {
         {
             return (releases.clone(), true);
         }
-        if let Ok(mut guard) = self.search_cache.lock()
-            && guard.len() > SEARCH_CACHE_CAP
-        {
-            guard.retain(|_, (until, _)| *until > now);
-        }
         let per_call = timeout.min(self.timeout);
         let Some(client) = &self.client else {
             return (Vec::new(), false);
@@ -528,7 +521,14 @@ impl ProwlarrIndexer {
         {
             Ok(releases) => {
                 if let Ok(mut guard) = self.search_cache.lock() {
-                    guard.insert(cache_key, (now + self.search_cache_ttl, releases.clone()));
+                    let stored_at = Instant::now();
+                    super::cache_insert(
+                        &mut guard,
+                        cache_key,
+                        stored_at + self.search_cache_ttl,
+                        stored_at,
+                        releases.clone(),
+                    );
                 }
                 (releases, true)
             }

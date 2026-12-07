@@ -33,54 +33,82 @@ pub async fn hold(
     entry: &NewEntry,
     items: Vec<HoldItem>,
 ) -> usize {
+    if items.is_empty() {
+        return 0;
+    }
+    // Check which files the entry already holds in one read so retries and
+    // later candidates skip disk copies for already-held tracks.
+    let probe_entry = entry.clone();
+    let probe_files: Vec<NewFile> = items.iter().map(|item| item.file.clone()).collect();
+    let known = db
+        .db()
+        .read("downloads.held_known", move |conn| {
+            Ok::<_, DbError>(HeldRows::new(conn).already_held_files(&probe_entry, &probe_files)?)
+        })
+        .await
+        .unwrap_or_else(|_| vec![false; items.len()]);
     let mut held = 0;
-    for item in items {
-        // Already held by an earlier candidate or pass: no second copy.
-        let (probe_entry, probe_file) = (entry.clone(), item.file.clone());
-        let known = db
-            .db()
-            .read("downloads.held_known", move |conn| {
-                Ok::<_, DbError>(HeldRows::new(conn).already_held(&probe_entry, &probe_file)?)
-            })
-            .await;
-        if matches!(known, Ok(true)) {
+    let mut to_copy: Vec<HoldItem> = Vec::new();
+    for (item, is_known) in items.into_iter().zip(known) {
+        if is_known {
             held += 1;
-            continue;
+        } else {
+            to_copy.push(item);
         }
-        let dir = held_dir.to_path_buf();
-        let source = item.source.clone();
-        let folders = downloads_folders.to_vec();
-        let copied = tokio::task::spawn_blocking(move || copy_into(&dir, &folders, &source)).await;
-        let name = match copied {
-            Ok(Ok(name)) => name,
-            Ok(Err(error)) => {
-                tracing::warn!(file = %item.file.original_name, %error, "held copy failed");
-                continue;
+    }
+    if to_copy.is_empty() {
+        return held;
+    }
+    let dir = held_dir.to_path_buf();
+    let folders = downloads_folders.to_vec();
+    let copied = tokio::task::spawn_blocking(move || {
+        let mut ready = Vec::with_capacity(to_copy.len());
+        for mut item in to_copy {
+            match copy_into(&dir, &folders, &item.source) {
+                Ok(name) => {
+                    item.file.path = name;
+                    ready.push(item.file);
+                }
+                Err(error) => {
+                    tracing::warn!(file = %item.file.original_name, %error, "held copy failed");
+                }
             }
-            Err(error) => {
-                tracing::warn!(file = %item.file.original_name, %error, "held copy join failed");
-                continue;
-            }
-        };
-        let mut file = item.file;
-        file.path = name.clone();
-        let entry = entry.clone();
-        let clock = db.clock().clone();
-        let recorded = db
-            .write_background("downloads.hold_file", move |tx| {
-                let (_, held) = HeldRows::new(tx).hold(&entry, &[file], clock.now_ms())?;
-                Ok(held.first().copied().flatten())
-            })
-            .await;
-        match recorded {
-            Ok(Some(_)) => held += 1,
-            Ok(None) => {
+        }
+        ready
+    })
+    .await;
+    let files = match copied {
+        Ok(files) => files,
+        Err(error) => {
+            tracing::warn!(%error, "held copy join failed");
+            return held;
+        }
+    };
+    if files.is_empty() {
+        return held;
+    }
+    let paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
+    let entry = entry.clone();
+    let clock = db.clock().clone();
+    let recorded = db
+        .write_background("downloads.hold_file", move |tx| {
+            let (_, recorded) = HeldRows::new(tx).hold(&entry, &files, clock.now_ms())?;
+            Ok(recorded)
+        })
+        .await;
+    match recorded {
+        Ok(results) => {
+            for (path, outcome) in paths.into_iter().zip(results) {
                 held += 1;
-                remove_copy(&held_dir.join(&name));
+                if outcome.is_none() {
+                    remove_copy_async(&held_dir.join(path)).await;
+                }
             }
-            Err(error) => {
-                tracing::warn!(%error, "held row not recorded; copy removed");
-                remove_copy(&held_dir.join(&name));
+        }
+        Err(error) => {
+            tracing::warn!(%error, "held rows not recorded; copies removed");
+            for path in paths {
+                remove_copy_async(&held_dir.join(path)).await;
             }
         }
     }
@@ -113,6 +141,14 @@ fn copy_into(dir: &Path, folders: &[PathBuf], source: &Path) -> std::io::Result<
 
 fn remove_copy(path: &Path) {
     if let Err(error) = std::fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %path.display(), %error, "held copy not removed");
+    }
+}
+
+async fn remove_copy_async(path: &Path) {
+    if let Err(error) = tokio::fs::remove_file(path).await
         && error.kind() != std::io::ErrorKind::NotFound
     {
         tracing::warn!(path = %path.display(), %error, "held copy not removed");

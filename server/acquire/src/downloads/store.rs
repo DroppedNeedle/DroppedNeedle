@@ -1550,19 +1550,4 @@ impl<'conn> DownloadStore<'conn> {
             )
             .optional()?)
     }
-
-    /// Active (`downloading`/`processing`) tasks no poller has touched
-    /// within `threshold_seconds`. The reap sweep fails these; tasks with
-    /// a live owner are filtered by the caller before reaping.
-    pub fn list_unpolled_active(
-        &self,
-        now: f64,
-        threshold_seconds: f64,
-    ) -> Result<Vec<TaskRow>, StoreError> {
-        self.rows(
-            sql::UNPOLLED_ACTIVE.text(),
-            rusqlite::params![ms(now - threshold_seconds)],
-            TaskRow::from_row,
-        )
-    }
 }

@@ -214,13 +214,9 @@ pub fn title_key(title: &str) -> String {
 
 /// The indexes of the [`TOP_TAGS`] highest scores, highest first.
 fn top_tags(scores: &[u8]) -> [u8; TOP_TAGS] {
-    let mut order: Vec<u8> = (0..TAG_COUNT as u8).collect();
+    let mut order: [u8; TAG_COUNT] = std::array::from_fn(|idx| idx as u8);
     order.sort_by_key(|tag| (std::cmp::Reverse(scores[usize::from(*tag)]), *tag));
-    let mut top = [0u8; TOP_TAGS];
-    for (slot, tag) in top.iter_mut().zip(order.into_iter().take(TOP_TAGS)) {
-        *slot = tag;
-    }
-    top
+    std::array::from_fn(|idx| order[idx])
 }
 
 /// Every analysed track's sound at one version, normalised in one array.
