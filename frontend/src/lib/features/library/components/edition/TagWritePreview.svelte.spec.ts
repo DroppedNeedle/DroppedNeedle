@@ -1,9 +1,8 @@
 import { page } from 'vitest/browser';
-import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { components } from '$lib/api/v3/openapi';
 import { toAuthUser } from '$lib/features/auth/queries/types';
-import { clearPersistedQueryCache } from '$lib/queries/IndexedDbPersister.svelte';
 import { queryClient } from '$lib/queries/QueryClient';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { apiError, fakeApi, type RouteData } from '$lib/test/api';
@@ -125,7 +124,6 @@ function serve() {
 // album through it when a write finishes, and that must not reach the read
 // of the write itself.
 function show(edition: EditionStatus = status()) {
-	onTestFinished(clearPersistedQueryCache);
 	const props = {
 		name: '5th anniversary remaster',
 		status: edition,
