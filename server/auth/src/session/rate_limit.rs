@@ -255,6 +255,14 @@ pub const RATE_CLASSES: &[(PathMatch, RateClass)] = &[
         class("api-keys", 2.0, 5),
     ),
     (
+        PathMatch::Exact("/api/v3/auth/app-connect/device"),
+        class("device-authorization-start", 0.2, 4),
+    ),
+    (
+        PathMatch::Prefix("/api/v3/auth/app-connect/device"),
+        class("device-authorization-consent", 1.0 / 12.0, 5),
+    ),
+    (
         PathMatch::Prefix("/api/v3/auth/app-connect"),
         class("app-connect", 2.0, 5),
     ),

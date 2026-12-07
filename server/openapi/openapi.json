@@ -4744,6 +4744,239 @@
         ]
       }
     },
+    "/api/v3/auth/app-connect/device": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Begin device authorization for an eligible v3 client.",
+        "operationId": "app_connect_device_handler",
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceAuthorizationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Short code and private polling credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceAuthorizationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request or ineligible app",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppConnectTokenError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Configure the server's HTTPS public address or retry when a slot is free",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many starts from this address; see Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v3/auth/app-connect/device/decision": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Approve or deny the displayed device. No credential is sent to the browser.",
+        "operationId": "app_connect_device_decision_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceConsentDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Decision recorded"
+          },
+          "401": {
+            "description": "Sign in to decide a device request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only a standard session may decide",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The request is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The app registration changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many code attempts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/auth/app-connect/device/request": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Look up a displayed code in a signed-in approval page.",
+        "operationId": "app_connect_device_request_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceCodeLookup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The app and device to approve",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceConsentView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in to review a device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only a standard session may review a device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The code is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The app registration changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many code attempts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/auth/app-connect/request": {
       "get": {
         "tags": [
@@ -4868,7 +5101,7 @@
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/AppConnectTokenRequest"
+                "$ref": "#/components/schemas/TokenRequest"
               }
             }
           },
@@ -5724,6 +5957,17 @@
         ],
         "summary": "Which sign-in methods are switched on (v2 `GET /auth/providers`).",
         "operationId": "providers_handler",
+        "parameters": [
+          {
+            "name": "client_id",
+            "in": "query",
+            "description": "The app's registered client ID, for device authorization discovery.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Enabled sign-in methods",
@@ -47314,6 +47558,10 @@
             "$ref": "#/components/schemas/AppConnectCredentialKind",
             "description": "Credential shown at consent and issued after the PKCE exchange."
           },
+          "device_authorization": {
+            "type": "boolean",
+            "description": "Let this native API client ask for device approval by short code."
+          },
           "name": {
             "type": "string",
             "description": "The name the confirmation page shows and the credential's label\nstarts with, such as `My Player`. Never taken from the request."
@@ -47413,12 +47661,16 @@
       },
       "AppConnectTokenErrorCode": {
         "type": "string",
-        "description": "Why a trade was refused, as RFC 6749 section 5.2 names it.",
+        "description": "Why a trade was refused, as OAuth names it.",
         "enum": [
           "invalid_request",
           "invalid_client",
           "invalid_grant",
-          "unsupported_grant_type"
+          "unsupported_grant_type",
+          "authorization_pending",
+          "slow_down",
+          "access_denied",
+          "expired_token"
         ]
       },
       "AppConnectTokenRequest": {
@@ -49546,6 +49798,13 @@
           "min_password_length"
         ],
         "properties": {
+          "device_authorization": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Present when the requested client can link a device at this HTTPS address."
+          },
           "jellyfin": {
             "type": "boolean",
             "description": "Jellyfin sign-in is switched on and the server is set up."
@@ -54909,6 +55168,142 @@
           "far_out"
         ]
       },
+      "DeviceAuthorizationRequest": {
+        "type": "object",
+        "description": "Client registration and optional label at the device authorization endpoint.",
+        "required": [
+          "client_id"
+        ],
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "description": "A client registered by the server administrator."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional human-readable device label."
+          }
+        }
+      },
+      "DeviceAuthorizationResponse": {
+        "type": "object",
+        "description": "A new authorization. Only `user_code` is displayed to the listener.",
+        "required": [
+          "device_code",
+          "user_code",
+          "verification_uri",
+          "verification_uri_complete",
+          "expires_in",
+          "interval"
+        ],
+        "properties": {
+          "device_code": {
+            "type": "string",
+            "description": "Credential held by the requesting device."
+          },
+          "expires_in": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Lifetime in seconds."
+          },
+          "interval": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Minimum seconds between polls."
+          },
+          "user_code": {
+            "type": "string",
+            "description": "Six characters, formatted for manual entry."
+          },
+          "verification_uri": {
+            "type": "string",
+            "description": "Page where the person can type the code."
+          },
+          "verification_uri_complete": {
+            "type": "string",
+            "description": "The same page with the code prefilled, suitable for a QR code."
+          }
+        }
+      },
+      "DeviceCodeLookup": {
+        "type": "object",
+        "description": "Find the device the listener sees on their screen.",
+        "required": [
+          "user_code"
+        ],
+        "properties": {
+          "user_code": {
+            "type": "string",
+            "description": "The displayed code, case-insensitive and with optional spacing."
+          }
+        }
+      },
+      "DeviceConsentDecision": {
+        "type": "object",
+        "description": "A decision made after reviewing the named device.",
+        "required": [
+          "user_code",
+          "request_id",
+          "approved"
+        ],
+        "properties": {
+          "approved": {
+            "type": "boolean",
+            "description": "Whether the listener explicitly allowed the device."
+          },
+          "request_id": {
+            "type": "string",
+            "description": "The grant displayed on the approval screen."
+          },
+          "user_code": {
+            "type": "string",
+            "description": "The displayed code."
+          }
+        }
+      },
+      "DeviceConsentView": {
+        "type": "object",
+        "description": "The information shown before the listener can approve or deny.",
+        "required": [
+          "request_id",
+          "user_code",
+          "client_name",
+          "replaces_existing",
+          "at_limit"
+        ],
+        "properties": {
+          "at_limit": {
+            "type": "boolean",
+            "description": "Whether the account must revoke a session before approving."
+          },
+          "client_name": {
+            "type": "string",
+            "description": "Configured registration name."
+          },
+          "device_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The optional label provided by the device."
+          },
+          "replaces_existing": {
+            "type": "boolean",
+            "description": "Whether this device replaces an existing session."
+          },
+          "request_id": {
+            "type": "string",
+            "description": "Binds the decision to this grant even if a display code is reused."
+          },
+          "user_code": {
+            "type": "string",
+            "description": "The code as shown by the app."
+          }
+        }
+      },
       "DeviceSessionMint": {
         "type": "object",
         "description": "Mint a named companion token.",
@@ -54948,6 +55343,29 @@
           "token": {
             "type": "string",
             "description": "Raw Bearer token. Shown once."
+          }
+        }
+      },
+      "DeviceTokenRequest": {
+        "type": "object",
+        "description": "A poll for an RFC 8628 device grant.",
+        "required": [
+          "grant_type",
+          "device_code",
+          "client_id"
+        ],
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "description": "The app's registered client ID."
+          },
+          "device_code": {
+            "type": "string",
+            "description": "The private device code returned at initiation."
+          },
+          "grant_type": {
+            "type": "string",
+            "description": "Must be `urn:ietf:params:oauth:grant-type:device_code`."
           }
         }
       },
@@ -87173,6 +87591,19 @@
           "dark",
           "midnight"
         ]
+      },
+      "TokenRequest": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/AppConnectTokenRequest",
+            "description": "Existing authorization-code exchange with PKCE."
+          },
+          {
+            "$ref": "#/components/schemas/DeviceTokenRequest",
+            "description": "Poll a device authorization."
+          }
+        ],
+        "description": "The two supported token trades."
       },
       "TopAlbumsResponse": {
         "type": "object",

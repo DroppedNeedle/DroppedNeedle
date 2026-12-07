@@ -36,6 +36,7 @@
 //! secrets are never logged.
 
 mod codes;
+mod device;
 pub mod request;
 pub mod routes;
 pub mod token;
@@ -63,6 +64,8 @@ pub(crate) use codes::Redeemed;
 pub enum AppConnectError {
     /// No app is listed: app connect is off.
     Off,
+    /// The device code is unavailable.
+    UnknownDevice,
     /// The app or its return address is not listed.
     UnknownClient,
     /// The app is known but the request is malformed; `redirect` hands the
@@ -102,6 +105,8 @@ impl From<Rejection> for AppConnectError {
 /// Why a trade did not mint.
 #[derive(Debug)]
 pub enum TokenStepError {
+    /// There is no space for another pending device.
+    DeviceUnavailable,
     /// Refused, with the RFC's code for the app.
     Refused(AppConnectTokenErrorCode),
     /// The section does not read; no code is taken until it is saved.
@@ -121,6 +126,7 @@ impl From<UsersError> for TokenStepError {
 pub struct AppConnectService {
     users: UsersDeps,
     codes: Arc<PendingCodes>,
+    devices: Arc<device::PendingDevices>,
     settings: Live<AppConnect>,
 }
 
@@ -130,6 +136,7 @@ impl AppConnectService {
         Self {
             users,
             codes: Arc::default(),
+            devices: Arc::default(),
             settings,
         }
     }
@@ -236,6 +243,27 @@ impl AppConnectService {
         })
     }
 
+    async fn mint_connected_session(
+        &self,
+        user_id: &str,
+        label: &str,
+        key: String,
+    ) -> Result<String, TokenStepError> {
+        let token = tokens::mint_token().map_err(|error| UsersError::internal(&error))?;
+        let stored = self
+            .users
+            .sessions
+            .replace_connected_device(user_id, label, key, &tokens::hash_token(&token))
+            .await
+            .map_err(services::store_internal)?;
+        if !stored {
+            return Err(TokenStepError::Refused(
+                AppConnectTokenErrorCode::InvalidGrant,
+            ));
+        }
+        Ok(token)
+    }
+
     /// Trade a code and its verifier for the approved credential of the user who
     /// allowed it. A code the app may hold is taken only once the section
     /// reads and the app is listed; after that it is gone, whatever the
@@ -289,16 +317,13 @@ impl AppConnectService {
                 (minted.secret, None)
             }
             AppConnectCredentialKind::DeviceSession => {
-                let token = tokens::mint_token().map_err(|error| UsersError::internal(&error))?;
-                let stored = self
-                    .users
-                    .sessions
-                    .replace_connected_device(&redeemed, &tokens::hash_token(&token))
-                    .await
-                    .map_err(services::store_internal)?;
-                if !stored {
-                    return Err(TokenStepError::Refused(InvalidGrant));
-                }
+                let token = self
+                    .mint_connected_session(
+                        redeemed.user_id(),
+                        redeemed.password_name(),
+                        redeemed.device_key(),
+                    )
+                    .await?;
                 (token, Some(tokens::SESSION_MAX_AGE_SECS))
             }
         };

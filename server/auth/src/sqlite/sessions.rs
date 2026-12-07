@@ -417,12 +417,14 @@ impl Sessions {
     /// Return false when the other active devices have filled the allowance.
     pub(crate) async fn replace_connected_device(
         &self,
-        grant: &crate::app_connect::Redeemed,
+        user_id: &str,
+        label: &str,
+        device_key: String,
         token_hash: &str,
     ) -> Result<bool, StoreError> {
         let now = self.db.now_unix();
-        let session = self.companion(grant.user_id(), grant.password_name(), now, expires_at(now));
-        self.store_companion(session, token_hash, Some(grant.device_key()))
+        let session = self.companion(user_id, label, now, expires_at(now));
+        self.store_companion(session, token_hash, Some(device_key))
             .await
     }
 

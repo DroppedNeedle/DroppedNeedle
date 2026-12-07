@@ -8,6 +8,7 @@ This is the OAuth 2.0 authorization code flow with PKCE for native apps ([RFC 67
 
 - [For admins](#for-admins)
 - [For app authors](#for-app-authors)
+- [Device authorization](#device-authorization)
 
 ## For admins
 
@@ -84,3 +85,15 @@ For an app password, the credential does not expire. In Subsonic apps send it as
 For AppAuth, set the authorization endpoint to `https://<server>/connect` and the token endpoint to `https://<server>/api/v3/auth/app-connect/token`. There is no discovery document.
 
 For scripts and manually issued device tokens, see [Tokens for scripts](accounts-and-sign-in.md#tokens-for-scripts).
+
+## Device authorization
+
+A registered v3 client can ask the user's DroppedNeedle instance to approve a device without a browser callback. This works for phone apps as well as TVs and command-line clients. The existing browser flow remains available for its registered return addresses.
+
+To enable it, choose the device-session access type and allow device authorization for that registration. A device-only registration can leave its return-address list empty. Add the HTTPS origin to Settings > Security > Public address. For a reverse proxy, configure trusted proxies to forward the original host and HTTPS scheme. The approval link uses that origin and the server's configured base path.
+
+1. Read `GET /api/v3/auth/providers?client_id=<id>`. When `device_authorization` is true, the requested registration can use device linking at that address. If omitted, the client can use its existing browser sign-in.
+2. Send `client_id` and optional `name` to `POST /api/v3/auth/app-connect/device` as form data. Display `user_code` and `verification_uri`. A client with a browser can open `verification_uri_complete` or a TV can turn it into a QR code. Keep the returned `device_code` private. The link only fills the short code. The listener still signs in and approves the named device.
+3. Poll `POST /api/v3/auth/app-connect/token` with the form fields `grant_type=urn:ietf:params:oauth:grant-type:device_code`, `client_id`, and `device_code`. Wait at least `interval` seconds per attempt and add five seconds on `slow_down`. Keep waiting on `authorization_pending`, stop on `access_denied`, `expired_token`, cancellation, or expiry, and display other failures. A successful poll returns the usual revocable `device_session`. Treat verification links as trusted only when they point to the same HTTPS instance the client is connected to.
+
+Code attempts and polls are rate limited. A code expires in five minutes and a successful trade uses it once. A server restart clears pending approvals. The signed-in listener can revoke a linked device under Profile > Sessions.

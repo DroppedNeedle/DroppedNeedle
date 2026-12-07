@@ -12,6 +12,7 @@ use utoipa::ToSchema;
 
 /// The one grant type the token step trades.
 const GRANT_TYPE: &str = "authorization_code";
+const DEVICE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 /// The one body type it reads.
 const FORM: &str = "application/x-www-form-urlencoded";
 
@@ -41,7 +42,28 @@ impl std::fmt::Debug for AppConnectTokenRequest {
     }
 }
 
-/// Why a trade was refused, as RFC 6749 section 5.2 names it.
+/// A poll for an RFC 8628 device grant.
+#[derive(Deserialize, ToSchema)]
+pub struct DeviceTokenRequest {
+    /// Must be `urn:ietf:params:oauth:grant-type:device_code`.
+    pub grant_type: String,
+    /// The private device code returned at initiation.
+    pub device_code: String,
+    /// The app's registered client ID.
+    pub client_id: String,
+}
+
+/// The two supported token trades.
+#[derive(Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum TokenRequest {
+    /// Existing authorization-code exchange with PKCE.
+    AuthorizationCode(AppConnectTokenRequest),
+    /// Poll a device authorization.
+    DeviceCode(DeviceTokenRequest),
+}
+
+/// Why a trade was refused, as OAuth names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AppConnectTokenErrorCode {
@@ -54,6 +76,14 @@ pub enum AppConnectTokenErrorCode {
     InvalidGrant,
     /// The grant type is not `authorization_code`.
     UnsupportedGrantType,
+    /// The browser has not decided yet.
+    AuthorizationPending,
+    /// Increase the time between device polls by five seconds.
+    SlowDown,
+    /// The listener denied the device.
+    AccessDenied,
+    /// The device code is no longer available.
+    ExpiredToken,
 }
 
 /// A refused trade (400).
@@ -96,7 +126,7 @@ impl std::fmt::Debug for AppConnectTokenResponse {
     }
 }
 
-impl AppConnectTokenRequest {
+impl TokenRequest {
     /// Read a trade from its body. Only a form body is read; a parameter
     /// sent twice is refused and one sent empty counts as missing (RFC 6749
     /// section 3.2). Parameters the step does not use are ignored.
@@ -106,15 +136,12 @@ impl AppConnectTokenRequest {
     ) -> Result<Self, AppConnectTokenErrorCode> {
         use AppConnectTokenErrorCode::{InvalidRequest, UnsupportedGrantType};
 
-        let is_form = content_type
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.split(';').next())
-            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case(FORM));
-        if !is_form {
+        if !is_form(content_type) {
             return Err(InvalidRequest);
         }
         let mut grant_type = None;
         let mut code = None;
+        let mut device_code = None;
         let mut redirect_uri = None;
         let mut client_id = None;
         let mut code_verifier = None;
@@ -122,6 +149,7 @@ impl AppConnectTokenRequest {
             let slot = match name.as_ref() {
                 "grant_type" => &mut grant_type,
                 "code" => &mut code,
+                "device_code" => &mut device_code,
                 "redirect_uri" => &mut redirect_uri,
                 "client_id" => &mut client_id,
                 "code_verifier" => &mut code_verifier,
@@ -142,6 +170,16 @@ impl AppConnectTokenRequest {
         );
         match grant_type.as_deref() {
             None => return Err(InvalidRequest),
+            Some(DEVICE_GRANT_TYPE) => {
+                let (Some(device_code), Some(client_id)) = (given(device_code), client_id) else {
+                    return Err(InvalidRequest);
+                };
+                return Ok(Self::DeviceCode(DeviceTokenRequest {
+                    grant_type: DEVICE_GRANT_TYPE.to_owned(),
+                    device_code,
+                    client_id,
+                }));
+            }
             Some(GRANT_TYPE) => {}
             Some(_) => return Err(UnsupportedGrantType),
         }
@@ -150,12 +188,19 @@ impl AppConnectTokenRequest {
         else {
             return Err(InvalidRequest);
         };
-        Ok(Self {
+        Ok(Self::AuthorizationCode(AppConnectTokenRequest {
             grant_type: GRANT_TYPE.to_owned(),
             code,
             redirect_uri,
             client_id,
             code_verifier,
-        })
+        }))
     }
+}
+
+pub(super) fn is_form(content_type: Option<&HeaderValue>) -> bool {
+    content_type
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case(FORM))
 }

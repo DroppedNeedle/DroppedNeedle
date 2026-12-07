@@ -12,8 +12,8 @@
 
 use axum::{
     Json,
-    body::Bytes,
-    extract::State,
+    body::{Bytes, to_bytes},
+    extract::{Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -21,11 +21,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::ToSchema;
 
+use super::device::{
+    DeviceAuthorizationRequest, DeviceAuthorizationResponse, DeviceCodeLookup,
+    DeviceConsentDecision, DeviceConsentView,
+};
 use super::request::ConnectRequest;
-use super::token::{AppConnectTokenError, AppConnectTokenRequest, AppConnectTokenResponse};
+use super::token::{
+    AppConnectTokenError, AppConnectTokenErrorCode, AppConnectTokenResponse, TokenRequest, is_form,
+};
 use super::{AppConnectError, AppConnectService, TokenStepError};
 use crate::session::login::NO_STORE;
+use crate::session::middleware::{CallerChecks, effective_origin};
+use crate::session::stated::StatedAddresses;
 use crate::users::User;
+use droppedneedle_kernel::config::TrustedProxies;
 use droppedneedle_kernel::error::ApiError;
 use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 use droppedneedle_kernel::runtime_config::sections::AppConnectCredentialKind;
@@ -72,7 +81,7 @@ pub struct AppConnectRedirect {
 
 fn page_error(error: AppConnectError) -> ApiError {
     match error {
-        AppConnectError::Off => ApiError::not_found(),
+        AppConnectError::Off | AppConnectError::UnknownDevice => ApiError::not_found(),
         AppConnectError::UnknownClient => {
             ApiError::invalid_input("This app is not allowed to sign in to this server.")
         }
@@ -167,7 +176,7 @@ pub async fn app_connect_authorize_handler(
     tag = "auth",
     path = "/api/v3/auth/app-connect/token",
     request_body(
-        content = AppConnectTokenRequest,
+        content = TokenRequest,
         content_type = "application/x-www-form-urlencoded"
     ),
     responses(
@@ -181,19 +190,167 @@ pub async fn app_connect_token_handler(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let answer = match AppConnectTokenRequest::from_form(headers.get(header::CONTENT_TYPE), &body) {
-        Ok(trade) => service.exchange(trade).await,
+    let answer = match TokenRequest::from_form(headers.get(header::CONTENT_TYPE), &body) {
+        Ok(TokenRequest::AuthorizationCode(trade)) => service.exchange(trade).await,
+        Ok(TokenRequest::DeviceCode(trade)) => service.exchange_device(trade).await,
         Err(error) => Err(TokenStepError::Refused(error)),
     };
+    oauth_answer(answer)
+}
+
+fn oauth_answer<T: Serialize>(answer: Result<T, TokenStepError>) -> Result<Response, ApiError> {
     match answer {
         Ok(minted) => Ok(no_store(StatusCode::OK, minted)),
         Err(TokenStepError::Refused(error)) => Ok(no_store(
             StatusCode::BAD_REQUEST,
             AppConnectTokenError { error },
         )),
+        Err(TokenStepError::DeviceUnavailable) => Err(ApiError::conflict(
+            "Too many device sign-ins are pending. Try again shortly.",
+        )),
         Err(TokenStepError::SettingsUnreadable) => Err(ApiError::internal(
             "the app_connect settings section does not read",
         )),
         Err(TokenStepError::Users(error)) => Err(ApiError::from(error)),
     }
+}
+
+/// The advertised device approval address for this instance.
+#[derive(Clone)]
+pub struct DeviceVerificationAddress {
+    base_path: String,
+    stated: StatedAddresses,
+    trusted: TrustedProxies,
+}
+
+impl DeviceVerificationAddress {
+    pub(crate) fn new(base_path: &str, checks: &CallerChecks) -> Self {
+        Self {
+            base_path: base_path.to_owned(),
+            stated: checks.stated.clone(),
+            trusted: checks.trusted_proxies.clone(),
+        }
+    }
+
+    pub(crate) fn verification_uri(&self, request: &Request) -> Option<String> {
+        let origin = effective_origin(request, &self.trusted)?;
+        // Never turn a caller-selected Host into a link for another device.
+        if !origin.is_https() || !self.stated.origins().contains(&origin) {
+            return None;
+        }
+        Some(format!(
+            "{prop}{base}/connect/device",
+            prop = origin.serialized(),
+            base = self.base_path
+        ))
+    }
+}
+
+/// Begin device authorization for an eligible v3 client.
+#[utoipa::path(
+    post,
+    tag = "auth",
+    path = "/api/v3/auth/app-connect/device",
+    request_body(content = DeviceAuthorizationRequest, content_type = "application/x-www-form-urlencoded"),
+    responses(
+        (status = 200, description = "Short code and private polling credential", body = DeviceAuthorizationResponse),
+        (status = 400, description = "Malformed request or ineligible app", body = AppConnectTokenError),
+        (status = 409, description = "Configure the server's HTTPS public address or retry when a slot is free"),
+        (status = 429, description = "Too many starts from this address; see Retry-After")
+    )
+)]
+pub async fn app_connect_device_handler(
+    State(service): State<AppConnectService>,
+    State(address): State<DeviceVerificationAddress>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let invalid = || {
+        oauth_answer::<DeviceAuthorizationResponse>(Err(TokenStepError::Refused(
+            AppConnectTokenErrorCode::InvalidRequest,
+        )))
+    };
+    if !is_form(request.headers().get(header::CONTENT_TYPE)) {
+        return invalid();
+    }
+    let Some(verification_uri) = address.verification_uri(&request) else {
+        return Err(ApiError::conflict(
+            "Add this HTTPS origin under Settings, Security, Public address before linking devices.",
+        ));
+    };
+    let Ok(body) = to_bytes(request.into_body(), 2048).await else {
+        return invalid();
+    };
+    let mut client_id = None;
+    let mut device_name = None;
+    for (key, value) in url::form_urlencoded::parse(&body) {
+        let slot = match key.as_ref() {
+            "client_id" => &mut client_id,
+            "name" => &mut device_name,
+            _ => continue,
+        };
+        if slot.replace(value.into_owned()).is_some() {
+            return invalid();
+        }
+    }
+    let Some(client_id) = client_id.filter(|id| !id.is_empty()) else {
+        return invalid();
+    };
+    oauth_answer(service.start_device(
+        DeviceAuthorizationRequest {
+            client_id,
+            name: device_name,
+        },
+        verification_uri,
+    ))
+}
+
+/// Look up a displayed code in a signed-in approval page.
+#[utoipa::path(
+    post,
+    tag = "auth",
+    path = "/api/v3/auth/app-connect/device/request",
+    request_body = DeviceCodeLookup,
+    responses(
+        (status = 200, description = "The app and device to approve", body = DeviceConsentView),
+        (status = 401, description = "Sign in to review a device"),
+        (status = 403, description = "Only a standard session may review a device"),
+        (status = 404, description = "The code is unavailable"),
+        (status = 409, description = "The app registration changed"),
+        (status = 429, description = "Too many code attempts")
+    )
+)]
+pub async fn app_connect_device_request_handler(
+    State(service): State<AppConnectService>,
+    User(caller): User,
+    ValidJson(body): ValidJson<DeviceCodeLookup>,
+) -> Result<Response, ApiError> {
+    let view = service
+        .device_request(&caller, &body)
+        .await
+        .map_err(page_error)?;
+    Ok(no_store(StatusCode::OK, view))
+}
+
+/// Approve or deny the displayed device. No credential is sent to the browser.
+#[utoipa::path(
+    post,
+    tag = "auth",
+    path = "/api/v3/auth/app-connect/device/decision",
+    request_body = DeviceConsentDecision,
+    responses(
+        (status = 204, description = "Decision recorded"),
+        (status = 401, description = "Sign in to decide a device request"),
+        (status = 403, description = "Only a standard session may decide"),
+        (status = 404, description = "The request is unavailable"),
+        (status = 409, description = "The app registration changed"),
+        (status = 429, description = "Too many code attempts")
+    )
+)]
+pub async fn app_connect_device_decision_handler(
+    State(service): State<AppConnectService>,
+    User(caller): User,
+    ValidJson(body): ValidJson<DeviceConsentDecision>,
+) -> Result<Response, ApiError> {
+    service.decide_device(&caller, &body).map_err(page_error)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
