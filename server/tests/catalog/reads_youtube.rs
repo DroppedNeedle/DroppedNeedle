@@ -593,18 +593,18 @@ async fn phase_older_link_takes_recording_only_from_one_accepted_track(app: &Tes
     // while it is the only track holding the recording.
     let user = app.login_user("listener-1").await;
     let fits = group(1);
-    hold_album(&app, "al1", &fits, "Roads", Some(RECORDING)).await;
-    saved_link(&app, &fits, " ROADS ", None).await;
-    let listed = recording_listed_for(&app, &user, &fits).await;
+    hold_album(app, "al1", &fits, "Roads", Some(RECORDING)).await;
+    saved_link(app, &fits, " ROADS ", None).await;
+    let listed = recording_listed_for(app, &user, &fits).await;
     assert_eq!(listed, RECORDING, "one track fits");
     assert_eq!(
-        stored_recording_of(&app, &fits),
+        stored_recording_of(app, &fits),
         None,
         "reading writes nothing"
     );
-    play(&app, &user, "youtube", &listed).await;
+    play(app, &user, "youtube", &listed).await;
     assert_eq!(
-        filed(&app, &user).0.as_deref(),
+        filed(app, &user).0.as_deref(),
         Some("al1-t"),
         "one track fits"
     );
@@ -612,21 +612,21 @@ async fn phase_older_link_takes_recording_only_from_one_accepted_track(app: &Tes
     // An unconfirmed best guess is not an accepted release group, whatever
     // its files' tags say.
     let guessed = group(2);
-    hold_album(&app, "al2", &guessed, "Roads", Some(RECORDING)).await;
-    flag_unconfirmed(&app, "al2").await;
-    saved_link(&app, &guessed, "Roads", None).await;
+    hold_album(app, "al2", &guessed, "Roads", Some(RECORDING)).await;
+    flag_unconfirmed(app, "al2").await;
+    saved_link(app, &guessed, "Roads", None).await;
     assert_eq!(
-        recording_listed_for(&app, &user, &guessed).await,
+        recording_listed_for(app, &user, &guessed).await,
         Value::Null,
         "a guessed album"
     );
 
     // The same disc and number under another title is another track.
     let retitled = group(3);
-    hold_album(&app, "al3", &retitled, "Roads", Some(RECORDING)).await;
-    saved_link(&app, &retitled, "Sour Times", None).await;
+    hold_album(app, "al3", &retitled, "Roads", Some(RECORDING)).await;
+    saved_link(app, &retitled, "Sour Times", None).await;
     assert_eq!(
-        recording_listed_for(&app, &user, &retitled).await,
+        recording_listed_for(app, &user, &retitled).await,
         Value::Null,
         "another title"
     );
@@ -634,11 +634,11 @@ async fn phase_older_link_takes_recording_only_from_one_accepted_track(app: &Tes
     // Two editions with different recordings at the slot: which one the
     // link stands for cannot be told.
     let editions = group(4);
-    hold_album(&app, "al4", &editions, "Roads", Some(RECORDING)).await;
-    hold_album(&app, "al5", &editions, "Roads", Some(OTHER_RECORDING)).await;
-    saved_link(&app, &editions, "Roads", None).await;
+    hold_album(app, "al4", &editions, "Roads", Some(RECORDING)).await;
+    hold_album(app, "al5", &editions, "Roads", Some(OTHER_RECORDING)).await;
+    saved_link(app, &editions, "Roads", None).await;
     assert_eq!(
-        recording_listed_for(&app, &user, &editions).await,
+        recording_listed_for(app, &user, &editions).await,
         Value::Null,
         "editions that disagree"
     );
@@ -647,14 +647,14 @@ async fn phase_older_link_takes_recording_only_from_one_accepted_track(app: &Tes
     // play stays by name, with its id.
     let user = app.login_user("listener-5").await;
     let (shared, elsewhere) = (group(5), group(6));
-    hold_album(&app, "al6", &shared, "Roads", Some(RECORDING)).await;
-    hold_album(&app, "al7", &elsewhere, "Roads", Some(RECORDING)).await;
-    saved_link(&app, &shared, "Roads", None).await;
-    let listed = recording_listed_for(&app, &user, &shared).await;
+    hold_album(app, "al6", &shared, "Roads", Some(RECORDING)).await;
+    hold_album(app, "al7", &elsewhere, "Roads", Some(RECORDING)).await;
+    saved_link(app, &shared, "Roads", None).await;
+    let listed = recording_listed_for(app, &user, &shared).await;
     assert_eq!(listed, RECORDING, "a recording on two tracks");
-    play(&app, &user, "youtube", &listed).await;
+    play(app, &user, "youtube", &listed).await;
     assert_eq!(
-        filed(&app, &user),
+        filed(app, &user),
         (None, Some(RECORDING.to_owned())),
         "a recording on two tracks"
     );
@@ -663,12 +663,12 @@ async fn phase_older_link_takes_recording_only_from_one_accepted_track(app: &Tes
     // though its names fit a track.
     let user = app.login_user("listener-6").await;
     let untagged = group(7);
-    hold_album(&app, "al8", &untagged, "Roads", None).await;
-    saved_link(&app, &untagged, "Roads", None).await;
-    let listed = recording_listed_for(&app, &user, &untagged).await;
+    hold_album(app, "al8", &untagged, "Roads", None).await;
+    saved_link(app, &untagged, "Roads", None).await;
+    let listed = recording_listed_for(app, &user, &untagged).await;
     assert_eq!(listed, Value::Null, "no recording");
-    play(&app, &user, "youtube", &listed).await;
-    run_filing_job(&app).await;
+    play(app, &user, "youtube", &listed).await;
+    run_filing_job(app).await;
     assert_eq!(filed(app, &user), (None, None), "no recording");
 }
 
@@ -767,13 +767,13 @@ async fn phase_imported_entry_carries_recording_to_filed_play(app: &TestApp) {
     assert_eq!(detail["tracks"][1]["recording_mbid"], Value::Null);
 
     play(
-        &app,
+        app,
         &user,
         "jellyfin",
         &detail["tracks"][0]["recording_mbid"],
     )
     .await;
-    assert_eq!(filed(&app, &user).0.as_deref(), Some("al1-t"));
+    assert_eq!(filed(app, &user).0.as_deref(), Some("al1-t"));
 
     let entry_id = detail["tracks"][0]["id"].as_str().expect("entry id");
     let (status, moved) = app

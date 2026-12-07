@@ -1912,8 +1912,6 @@ async fn provider_answers_survive_a_restart() {
     app.stop().await;
 }
 
-/// The test settings with TheAudioDB's key saved as the test sets it.
-
 /// A popular song MusicBrainz cannot place is remembered for a day: the
 /// artist page does not search for it again before then, and does after.
 #[tokio::test]

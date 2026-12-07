@@ -259,7 +259,7 @@ async fn phase_counts_callers_own_plays(app: &TestApp) {
     app.seed(seed).await;
 
     let year = review(
-        &app,
+        app,
         &ada.authorization,
         "/api/v3/me/year-in-review/2025?zone=UTC",
     )
@@ -350,7 +350,7 @@ async fn phase_counts_callers_own_plays(app: &TestApp) {
     assert_eq!(year["genres"], 3, "{year}");
 
     let years = review(
-        &app,
+        app,
         &bob.authorization,
         "/api/v3/me/year-in-review?zone=UTC",
     )
@@ -368,7 +368,7 @@ async fn phase_counts_callers_own_plays(app: &TestApp) {
     app.seed("DELETE FROM library_play_history WHERE id IN ('ada-now-0', 'ada-now-1')")
         .await;
     let year = review(
-        &app,
+        app,
         &ada.authorization,
         "/api/v3/me/year-in-review/2025?zone=UTC",
     )
@@ -479,7 +479,7 @@ async fn phase_genres_uppercase_mbids_and_punctuation(app: &TestApp) {
     app.seed(seed).await;
 
     let year = review(
-        &app,
+        app,
         &ada.authorization,
         "/api/v3/me/year-in-review/2025?zone=UTC",
     )
@@ -516,14 +516,14 @@ async fn phase_zones(app: &TestApp) {
     .await;
     let base = "/api/v3/me/year-in-review";
 
-    let la = review(&app, auth, &format!("{base}/2025?zone=America/Los_Angeles")).await;
+    let la = review(app, auth, &format!("{base}/2025?zone=America/Los_Angeles")).await;
     assert_eq!(
         (la["plays"].clone(), la["zone"].clone()),
         (json!(1), json!("America/Los_Angeles"))
     );
-    let london = review(&app, auth, &format!("{base}/2026?zone=Europe/London")).await;
+    let london = review(app, auth, &format!("{base}/2026?zone=Europe/London")).await;
     assert_eq!(london["plays"], 1, "{london}");
-    let (status, body) = get(&app, auth, &format!("{base}/2025?zone=Europe/London")).await;
+    let (status, body) = get(app, auth, &format!("{base}/2025?zone=Europe/London")).await;
     assert_eq!(
         status,
         StatusCode::NOT_FOUND,
@@ -532,7 +532,7 @@ async fn phase_zones(app: &TestApp) {
     assert_eq!(body["error"]["code"], "YEAR_NOT_FOUND", "{body}");
 
     for asked in ["?zone=Mars/Olympus_Mons", "?zone=Etc/Unknown", ""] {
-        let fallen = review(&app, auth, &format!("{base}/2026{asked}")).await;
+        let fallen = review(app, auth, &format!("{base}/2026{asked}")).await;
         assert_eq!(
             (fallen["zone"].clone(), fallen["plays"].clone()),
             (json!("Asia/Tokyo"), json!(1)),
@@ -541,17 +541,17 @@ async fn phase_zones(app: &TestApp) {
     }
     let long = "A".repeat(65);
     for malformed in [long.as_str(), "Europe%2FLon%01don"] {
-        let (status, body) = get(&app, auth, &format!("{base}?zone={malformed}")).await;
+        let (status, body) = get(app, auth, &format!("{base}?zone={malformed}")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{malformed}: {body}");
     }
 
-    let years = review(&app, auth, &format!("{base}?zone=Europe/London")).await;
+    let years = review(app, auth, &format!("{base}?zone=Europe/London")).await;
     let current = years["years"][0]["year"]
         .as_i64()
         .expect("the current year");
     assert_eq!(years["zone"], "Europe/London", "{years}");
     for year in [current + 1, 99_999, 0] {
-        let (status, body) = get(&app, auth, &format!("{base}/{year}?zone=Europe/London")).await;
+        let (status, body) = get(app, auth, &format!("{base}/{year}?zone=Europe/London")).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{year}: {body}");
     }
 }
@@ -623,7 +623,7 @@ async fn phase_new_to_you(app: &TestApp) {
     app.seed(seed).await;
     let uri = "/api/v3/me/year-in-review/2025?zone=UTC";
 
-    let year = review(&app, &cy.authorization, uri).await;
+    let year = review(app, &cy.authorization, uri).await;
     let new = &year["new_artists"];
     assert_eq!(new["count"], 2, "{year}");
     let mut found = ids(&new["artists"]);
@@ -636,7 +636,7 @@ async fn phase_new_to_you(app: &TestApp) {
     assert_eq!(new["first"]["artist"]["id"], "art-fresh", "{year}");
     assert_eq!(new["first"]["date"], "2025-02-01", "{year}");
 
-    let first_year = review(&app, &dee.authorization, uri).await;
+    let first_year = review(app, &dee.authorization, uri).await;
     assert_eq!(first_year["state"], "complete", "{first_year}");
     assert_eq!(first_year["new_artists"], Value::Null, "{first_year}");
 }
@@ -692,7 +692,7 @@ async fn phase_listens_count_only_when_asked(app: &TestApp) {
     app.seed(seed).await;
 
     let (status, body) = get(
-        &app,
+        app,
         &ada.authorization,
         "/api/v3/me/year-in-review/2025?zone=UTC",
     )
@@ -700,7 +700,7 @@ async fn phase_listens_count_only_when_asked(app: &TestApp) {
     assert_eq!(status, StatusCode::NOT_FOUND, "no plays here: {body}");
 
     let year = review(
-        &app,
+        app,
         &ada.authorization,
         "/api/v3/me/year-in-review/2025?zone=UTC&listens=true",
     )
@@ -892,7 +892,7 @@ async fn phase_listens_hardened_and_stored_pref(app: &TestApp) {
     app.seed(seed).await;
 
     // Default (pref off): 2024 is absent from year list; has_imported_listens is true.
-    let (status, years_off) = get(&app, auth, "/api/v3/me/year-in-review?zone=UTC").await;
+    let (status, years_off) = get(app, auth, "/api/v3/me/year-in-review?zone=UTC").await;
     assert_eq!(status, StatusCode::OK, "{years_off}");
     assert_eq!(years_off["has_imported_listens"], true, "{years_off}");
     assert_eq!(years_off["listens_enabled"], false, "{years_off}");
@@ -920,7 +920,7 @@ async fn phase_listens_hardened_and_stored_pref(app: &TestApp) {
     assert_eq!(saved["year_review_include_listens"], true, "{saved}");
 
     // Now GET /api/v3/me/year-in-review without ?listens honors the stored pref and includes 2024.
-    let (status, years_on) = get(&app, auth, "/api/v3/me/year-in-review?zone=UTC").await;
+    let (status, years_on) = get(app, auth, "/api/v3/me/year-in-review?zone=UTC").await;
     assert_eq!(status, StatusCode::OK, "{years_on}");
     assert_eq!(years_on["has_imported_listens"], true, "{years_on}");
     assert_eq!(years_on["listens_enabled"], true, "{years_on}");
@@ -936,7 +936,7 @@ async fn phase_listens_hardened_and_stored_pref(app: &TestApp) {
     );
 
     // 2025 honors stored pref: 17 local + 1 replay + 14 + 10 + 6 = 48 plays (1 duplicate dropped, 1 replay kept).
-    let year_2025 = review(&app, auth, "/api/v3/me/year-in-review/2025?zone=UTC").await;
+    let year_2025 = review(app, auth, "/api/v3/me/year-in-review/2025?zone=UTC").await;
     assert_eq!(year_2025["has_imported_listens"], true, "{year_2025}");
     assert_eq!(year_2025["listens_enabled"], true, "{year_2025}");
     assert_eq!(year_2025["includes_listens"], true, "{year_2025}");
@@ -991,7 +991,7 @@ async fn phase_listens_hardened_and_stored_pref(app: &TestApp) {
     );
 
     // 2023 had 0 imported listens, so includes_listens is false even while listens_enabled is true.
-    let year_2023 = review(&app, auth, "/api/v3/me/year-in-review/2023?zone=UTC").await;
+    let year_2023 = review(app, auth, "/api/v3/me/year-in-review/2023?zone=UTC").await;
     assert_eq!(year_2023["has_imported_listens"], true, "{year_2023}");
     assert_eq!(year_2023["listens_enabled"], true, "{year_2023}");
     assert_eq!(year_2023["includes_listens"], false, "{year_2023}");

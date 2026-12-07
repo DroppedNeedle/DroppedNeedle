@@ -114,14 +114,15 @@ impl CoverArt for FakeCoverArt {
         &'a self,
         _target: RefreshCoverTarget,
     ) -> BoxFuture<'a, Result<RefreshCoverResult, RefreshCoverError>> {
-        let scripted = self.refresh_result.clone().unwrap_or_else(|| {
-            Ok(RefreshCoverResult {
+        let scripted = self
+            .refresh_result
+            .clone()
+            .unwrap_or(Ok(RefreshCoverResult {
                 outcome: CoverRefreshOutcome::Missing,
                 has_local_art: false,
                 prefer_local_cover_art: true,
                 cover_hash: None,
-            })
-        });
+            }));
         Box::pin(async move { scripted })
     }
 }

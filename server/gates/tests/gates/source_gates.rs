@@ -685,6 +685,11 @@ const MATCH_STATE_READS: IdentityRead = IdentityRead {
             1,
             "the retag join waits on every flag but that of a chosen edition that fitted no file",
         ),
+        (
+            "library/src/identify/sqlite/tests.rs",
+            2,
+            "a unit test seeds and asserts the person's decline flag directly",
+        ),
     ],
 };
 

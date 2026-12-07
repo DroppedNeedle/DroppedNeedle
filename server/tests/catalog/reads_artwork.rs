@@ -1764,14 +1764,14 @@ async fn refresh_album_cover_http_route_enforces_admin_validation_and_error_mapp
     rig.runtime
         .db()
         .write(Lane::Foreground, "http refresh seed", |tx| {
-            tx.execute_batch(&format!(
+            tx.execute_batch(
                 "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
                      album_artist_name, album_artist_name_folded, album_artist_id, grouping_source,
                      retired_into_album_id, created_at, updated_at) VALUES
                      ('al_retired', 'r1', 'g_ret', 'Retired', 'retired', 'Aurora', 'aurora', 'a1', 'automatic', 'al1', 1, 1);
                  INSERT INTO local_album_artwork (local_album_id, source, source_locator, content_hash, version, updated_at)
-                     VALUES ('al1', 'embedded', 'missing-track-id', 'dead-sha', 1, 10);"
-            ))
+                     VALUES ('al1', 'embedded', 'missing-track-id', 'dead-sha', 1, 10);",
+            )
             .map_err(DbError::from)
         })
         .await

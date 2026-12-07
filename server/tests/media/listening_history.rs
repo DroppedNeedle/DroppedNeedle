@@ -155,7 +155,7 @@ async fn phase_uploaded_export_lands_once(app: &TestApp) {
             ),
         )
     };
-    let plays_before = plays(&app);
+    let plays_before = plays(app);
     let listens = |app: &TestApp| {
         rows(
             app,
@@ -165,15 +165,15 @@ async fn phase_uploaded_export_lands_once(app: &TestApp) {
         )
     };
 
-    let (status, body) = upload(&app, auth, EXPORT).await;
+    let (status, body) = upload(app, auth, EXPORT).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    let history = imported(&app, auth).await;
+    let history = imported(app, auth).await;
     assert_eq!(history["imported_listens"], 4, "{history}");
     assert_eq!(history["plays"], 1, "{history}");
     assert_eq!(history["source"], "upload", "{history}");
     assert_eq!(history["oldest_listened_at"], 1_767_312_000, "{history}");
     assert_eq!(history["newest_listened_at"], 1_770_086_400, "{history}");
-    let kept = listens(&app);
+    let kept = listens(app);
     assert_eq!(
         kept,
         [
@@ -188,8 +188,8 @@ async fn phase_uploaded_export_lands_once(app: &TestApp) {
         ],
         "each listen once, the one played here left out"
     );
-    assert_eq!(plays(&app), plays_before, "no play or play count changes");
-    assert_eq!(waiting(&app), 0, "the file is deleted once read");
+    assert_eq!(plays(app), plays_before, "no play or play count changes");
+    assert_eq!(waiting(app), 0, "the file is deleted once read");
 
     // A file no import names, left by a deleted account or a crash, goes at
     // the next import run once it is an hour old; a younger one, as an
@@ -208,16 +208,16 @@ async fn phase_uploaded_export_lands_once(app: &TestApp) {
         .expect("dated two hours back");
 
     // The same file again adds nothing.
-    let (status, body) = upload(&app, auth, EXPORT).await;
+    let (status, body) = upload(app, auth, EXPORT).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    let again = imported(&app, auth).await;
+    let again = imported(app, auth).await;
     assert_eq!(again["imported_listens"], 4, "{again}");
-    assert_eq!(listens(&app), kept);
-    assert_eq!(plays(&app), plays_before);
+    assert_eq!(listens(app), kept);
+    assert_eq!(plays(app), plays_before);
     assert!(!old.exists(), "the old file no import names is swept");
     assert!(young.exists(), "a young one stays");
     std::fs::remove_file(&young).expect("removed");
-    assert_eq!(waiting(&app), 0);
+    assert_eq!(waiting(app), 0);
 
     // A hostile archive: a traversal name, an entry that is not a month
     // file and one that says it inflates past the limit give nothing; its
@@ -239,15 +239,15 @@ async fn phase_uploaded_export_lands_once(app: &TestApp) {
         ),
     ]);
     declare_size(&mut hostile, "listens/2026/4.jsonl", 100 << 20);
-    let (status, body) = upload(&app, auth, &hostile).await;
+    let (status, body) = upload(app, auth, &hostile).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    let after = imported(&app, auth).await;
+    let after = imported(app, auth).await;
     assert_eq!(after["imported_listens"], 5, "{after}");
     assert_eq!(
-        listens(&app).last().map(String::as_str),
+        listens(app).last().map(String::as_str),
         Some("1772400000000|The Real One|-|-")
     );
-    assert_eq!(waiting(&app), 0);
+    assert_eq!(waiting(app), 0);
 
     // A file that is not an export is refused and not kept.
     for (file, what) in [
@@ -257,13 +257,13 @@ async fn phase_uploaded_export_lands_once(app: &TestApp) {
             "a ZIP with no month file",
         ),
     ] {
-        let (status, body) = upload(&app, auth, &file).await;
+        let (status, body) = upload(app, auth, &file).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {body}");
         assert_eq!(
             body["error"]["message"], "That file is not a ListenBrainz export.",
             "{what}"
         );
-        assert_eq!(waiting(&app), 0, "{what} leaves nothing behind");
+        assert_eq!(waiting(app), 0, "{what} leaves nothing behind");
     }
     let (_, last) = app
         .call(
@@ -277,7 +277,7 @@ async fn phase_uploaded_export_lands_once(app: &TestApp) {
         last["state"], "current",
         "a refused file changes nothing: {last}"
     );
-    assert_eq!(plays(&app), plays_before);
+    assert_eq!(plays(app), plays_before);
 }
 
 // ---------------------------------------------------------------------------
@@ -695,11 +695,11 @@ async fn phase_link_imports_history_through_export(app: &TestApp, lb: &ListenBra
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    next_step(&app, &ada.user_id, "the export is asked for").await;
+    next_step(app, &ada.user_id, "the export is asked for").await;
     assert_eq!(lb.calls(), ["GET /1/export/list", "POST /1/export/"]);
-    assert_eq!(state(&app, &ada.user_id), "exporting|ada|123");
-    next_step(&app, &ada.user_id, "the export is still being made").await;
-    let body = imported(&app, auth).await;
+    assert_eq!(state(app, &ada.user_id), "exporting|ada|123");
+    next_step(app, &ada.user_id, "the export is still being made").await;
+    let body = imported(app, auth).await;
     assert_eq!(body["imported_listens"], 5, "{body}");
     assert_eq!(body["source"], "export", "{body}");
     assert_eq!(body["account"], "ada", "{body}");
@@ -718,8 +718,8 @@ async fn phase_link_imports_history_through_export(app: &TestApp, lb: &ListenBra
         lb.seen().iter().all(|seen| seen.token == "ada"),
         "every call carries the person's own token"
     );
-    assert_eq!(reads_counted(&app), 5, "each call counted against the day");
-    assert_eq!(waiting(&app), 0, "the download is deleted once read");
+    assert_eq!(reads_counted(app), 5, "each call counted against the day");
+    assert_eq!(waiting(app), 0, "the download is deleted once read");
 
     // Asked again after a failure, with an export already pending.
     app.seed(format!(
@@ -748,8 +748,8 @@ async fn phase_link_imports_history_through_export(app: &TestApp, lb: &ListenBra
         .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     assert_eq!(body["imported_listens"], 5, "what is kept stays: {body}");
-    next_step(&app, &ada.user_id, "the pending export is taken up").await;
-    let body = imported(&app, auth).await;
+    next_step(app, &ada.user_id, "the pending export is taken up").await;
+    let body = imported(app, auth).await;
     assert_eq!(
         body["imported_listens"], 5,
         "the same listens add none: {body}"
@@ -787,11 +787,11 @@ async fn phase_link_imports_history_through_export(app: &TestApp, lb: &ListenBra
 async fn phase_read_starts_at_newest_and_stays_quiet(app: &TestApp, lb: &ListenBrainz) {
     lb.script().pages = [(200, LISTENS.to_owned())].into();
     let history_store = app.state().media.history.clone();
-    let (queue, _) = job_table(&app);
-    let bo = linked(&app, "bowie").await;
-    let (status, body) = upload(&app, bo.authorization.as_str(), EXPORT).await;
+    let (queue, _) = job_table(app);
+    let bo = linked(app, "bowie").await;
+    let (status, body) = upload(app, bo.authorization.as_str(), EXPORT).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    imported(&app, bo.authorization.as_str()).await;
+    imported(app, bo.authorization.as_str()).await;
     let stale = |user: &str| {
         format!(
             "UPDATE media_history_imports SET last_synced_at = 1000, updated_at = 1000 \
@@ -804,7 +804,7 @@ async fn phase_read_starts_at_newest_and_stays_quiet(app: &TestApp, lb: &ListenB
     history_store.tick().await;
     let body = app
         .until("the read lands", || async {
-            let body = history(&app, bo.authorization.as_str()).await;
+            let body = history(app, bo.authorization.as_str()).await;
             (body["imported_listens"] == 8).then_some(body)
         })
         .await;
@@ -836,9 +836,9 @@ async fn phase_read_starts_at_newest_and_stays_quiet(app: &TestApp, lb: &ListenB
     lb.script().seen.clear();
     // No link.
     let cy = app.login_user("cyril").await;
-    history(&app, cy.authorization.as_str()).await;
+    history(app, cy.authorization.as_str()).await;
     // Unseen for eight days.
-    let di = linked(&app, "diane").await;
+    let di = linked(app, "diane").await;
     app.seed(format!(
         "INSERT INTO media_history_imports (user_id, state, source, account, entries_read, \
          last_synced_at, updated_at) VALUES ('{}', 'current', 'export', 'diane', 0, 1000, 1000)",
@@ -852,7 +852,7 @@ async fn phase_read_starts_at_newest_and_stays_quiet(app: &TestApp, lb: &ListenB
     ))
     .await;
     // Forgotten.
-    let ed = linked(&app, "edgar").await;
+    let ed = linked(app, "edgar").await;
     app.seed(format!(
         "INSERT INTO media_history_imports (user_id, state, entries_read, updated_at) \
          VALUES ('{}', 'forgotten', 0, 0)",
@@ -860,11 +860,11 @@ async fn phase_read_starts_at_newest_and_stays_quiet(app: &TestApp, lb: &ListenB
     ))
     .await;
     history_store.tick().await;
-    history(&app, ed.authorization.as_str()).await;
+    history(app, ed.authorization.as_str()).await;
     for user in [&cy.user_id, &di.user_id, &ed.user_id] {
         assert!(quiet(user.clone()).await, "no read queued");
     }
-    assert_eq!(state(&app, &ed.user_id), "forgotten|-|-", "a forget stays");
+    assert_eq!(state(app, &ed.user_id), "forgotten|-|-", "a forget stays");
 
     // ListenBrainz reads off: bo's next read is due, and nothing goes.
     let admin = app.login_admin().await;
@@ -880,7 +880,7 @@ async fn phase_read_starts_at_newest_and_stays_quiet(app: &TestApp, lb: &ListenB
     app.seed(stale(&bo.user_id)).await;
     let before = queue.latest(SYNC, &bo.user_id).await.expect("jobs read");
     history_store.tick().await;
-    history(&app, bo.authorization.as_str()).await;
+    history(app, bo.authorization.as_str()).await;
     assert_eq!(
         queue.latest(SYNC, &bo.user_id).await.expect("jobs read"),
         before,
@@ -912,11 +912,11 @@ async fn phase_opt_in_required(app: &TestApp, lb: &ListenBrainz) -> String {
     assert_eq!(status, StatusCode::OK, "{body}");
 
     // Another active linked user who never opted in.
-    let other_id = app_listener(&app, &admin, "listener1").await;
+    let other_id = app_listener(app, &admin, "listener1").await;
 
     // Demand tick, Profile visit, and Discover visit stay completely quiet.
     app.state().media.history.tick().await;
-    let status_body = history(&app, auth).await;
+    let status_body = history(app, auth).await;
     assert_eq!(status_body["state"], Value::Null, "{status_body}");
     let (status, body) = app
         .call(
@@ -929,7 +929,7 @@ async fn phase_opt_in_required(app: &TestApp, lb: &ListenBrainz) -> String {
     assert_eq!(status, StatusCode::OK, "{body}");
 
     for user_id in [&ada.user_id, &other_id] {
-        assert_eq!(state(&app, user_id), "none", "no import row created");
+        assert_eq!(state(app, user_id), "none", "no import row created");
         assert_eq!(
             queue.latest(IMPORT, user_id).await.expect("jobs read"),
             None,
@@ -964,8 +964,8 @@ async fn phase_opt_in_required(app: &TestApp, lb: &ListenBrainz) -> String {
             .then_some(())
     })
     .await;
-    assert_eq!(state(&app, &ada.user_id), "exporting|listener0|123");
-    assert_eq!(state(&app, &other_id), "none");
+    assert_eq!(state(app, &ada.user_id), "exporting|listener0|123");
+    assert_eq!(state(app, &other_id), "none");
     let exports = export_seen();
     assert!(!exports.is_empty(), "export calls happened");
     assert!(
@@ -979,7 +979,7 @@ async fn phase_opt_in_required(app: &TestApp, lb: &ListenBrainz) -> String {
 /// no step asks ListenBrainz for anything.
 async fn phase_forget_before_first_import(app: &TestApp, lb: &ListenBrainz) {
     let (queue, kit) = job_table(app);
-    let kim = linked(&app, "kimber").await;
+    let kim = linked(app, "kimber").await;
     let (status, body) = app
         .call(
             "DELETE",
@@ -989,7 +989,7 @@ async fn phase_forget_before_first_import(app: &TestApp, lb: &ListenBrainz) {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-    assert_eq!(state(&app, &kim.user_id), "forgotten|-|-");
+    assert_eq!(state(app, &kim.user_id), "forgotten|-|-");
 
     let steps = || async { queue.latest(IMPORT, &kim.user_id).await.expect("jobs read") };
     app.state().media.history.tick().await;
@@ -1014,9 +1014,9 @@ async fn phase_forget_before_first_import(app: &TestApp, lb: &ListenBrainz) {
 async fn phase_linking_another_account_replaces_on_yes(app: &TestApp, lb: &ListenBrainz) -> String {
     let fay = linked(app, "fay").await;
     let auth = fay.authorization.as_str();
-    let (status, body) = upload(&app, auth, EXPORT).await;
+    let (status, body) = upload(app, auth, EXPORT).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    imported(&app, auth).await;
+    imported(app, auth).await;
     app.seed(format!(
         "UPDATE media_history_imports SET account = 'fay' WHERE user_id = '{}'",
         fay.user_id
@@ -1045,7 +1045,7 @@ async fn phase_linking_another_account_replaces_on_yes(app: &TestApp, lb: &Liste
     assert_eq!(body["error"]["details"]["kept_account"], "fay");
     assert!(lb.seen().is_empty(), "nothing sent before the yes");
     assert_eq!(
-        history(&app, auth).await["imported_listens"],
+        history(app, auth).await["imported_listens"],
         5,
         "nothing replaced"
     );
@@ -1060,7 +1060,7 @@ async fn phase_linking_another_account_replaces_on_yes(app: &TestApp, lb: &Liste
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let body = history(&app, auth).await;
+    let body = history(app, auth).await;
     assert_eq!(body["imported_listens"], 0, "the kept history goes: {body}");
     assert_eq!(body["state"], "forgotten", "left forgotten: {body}");
     assert!(
@@ -1070,9 +1070,9 @@ async fn phase_linking_another_account_replaces_on_yes(app: &TestApp, lb: &Liste
     );
 
     // Re-seed listens under gus, then replace with hal + import_history: true.
-    let (status, body) = upload(&app, auth, EXPORT).await;
+    let (status, body) = upload(app, auth, EXPORT).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    imported(&app, auth).await;
+    imported(app, auth).await;
     app.seed(format!(
         "UPDATE media_history_imports SET account = 'gus' WHERE user_id = '{}'",
         fay.user_id
@@ -1089,7 +1089,7 @@ async fn phase_linking_another_account_replaces_on_yes(app: &TestApp, lb: &Liste
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let body = history(&app, auth).await;
+    let body = history(app, auth).await;
     assert_eq!(body["imported_listens"], 0, "the kept history goes: {body}");
     assert_eq!(body["account"], "hal", "{body}");
     app.until("the new account's export is asked for", || async {
@@ -1131,7 +1131,7 @@ async fn phase_refused_read_backoff(app: &TestApp, lb: &ListenBrainz) {
             .count()
     };
     app.state().media.history.tick().await;
-    let (queue, _) = job_table(&app);
+    let (queue, _) = job_table(app);
     app.until("the refused read is done", || async {
         queue
             .latest(SYNC, &gil.user_id)
@@ -1153,7 +1153,7 @@ async fn phase_refused_read_backoff(app: &TestApp, lb: &ListenBrainz) {
     // The first visit of this person, and the tick, queue nothing.
     let done = queue.latest(SYNC, &gil.user_id).await.expect("jobs read");
     assert_eq!(
-        history(&app, gil.authorization.as_str()).await["last_synced_at"],
+        history(app, gil.authorization.as_str()).await["last_synced_at"],
         synced.div_euclid(1000),
         "not marked up to date"
     );
@@ -1183,7 +1183,7 @@ async fn phase_refused_export_fails_and_is_not_asked_again(app: &TestApp, lb: &L
             .count()
     };
 
-    let hal = linked(&app, "halle").await;
+    let hal = linked(app, "halle").await;
     let (status, body) = app
         .call(
             "POST",
@@ -1193,9 +1193,9 @@ async fn phase_refused_export_fails_and_is_not_asked_again(app: &TestApp, lb: &L
         )
         .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    until_failed(&app, &hal.user_id).await;
+    until_failed(app, &hal.user_id).await;
     for _ in 0..3 {
-        history(&app, hal.authorization.as_str()).await;
+        history(app, hal.authorization.as_str()).await;
         kit.clock().advance(10 * 60_000);
         queue.wake();
     }
@@ -1207,7 +1207,7 @@ async fn phase_refused_export_fails_and_is_not_asked_again(app: &TestApp, lb: &L
         script.seen.clear();
         script.creates = [(400, ALREADY_ASKED.to_owned())].into();
     }
-    let ivy = linked(&app, "ivy").await;
+    let ivy = linked(app, "ivy").await;
     let (status, body) = app
         .call(
             "POST",
@@ -1217,8 +1217,8 @@ async fn phase_refused_export_fails_and_is_not_asked_again(app: &TestApp, lb: &L
         )
         .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    until_failed(&app, &ivy.user_id).await;
-    history(&app, ivy.authorization.as_str()).await;
+    until_failed(app, &ivy.user_id).await;
+    history(app, ivy.authorization.as_str()).await;
     assert_eq!(
         lb.calls(),
         [

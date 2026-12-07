@@ -173,9 +173,9 @@ async fn phase_five_lists_nobody_can_edit(app: &TestApp) {
     app.seed(library(&ada.user_id)).await;
     let auth = ada.authorization.as_str();
 
-    let written = refresh(&app, &ada.user_id, WEDNESDAY).await;
+    let written = refresh(app, &ada.user_id, WEDNESDAY).await;
     assert_eq!(written.created, 6, "{written:?}");
-    let lists = rotation_lists(&app, auth).await;
+    let lists = rotation_lists(app, auth).await;
     assert_eq!(
         lists.len(),
         6,
@@ -209,7 +209,7 @@ async fn phase_five_lists_nobody_can_edit(app: &TestApp) {
     assert_eq!(on_repeat["rotation"]["idea"], "on_repeat");
     assert_eq!(on_repeat["rotation"]["always_on"], true);
 
-    let (status, mine) = call(&app, auth, "GET", "/api/v3/me/rotation", None).await;
+    let (status, mine) = call(app, auth, "GET", "/api/v3/me/rotation", None).await;
     assert_eq!(status, StatusCode::OK, "{mine}");
     assert_eq!(mine["enabled"], true, "{mine}");
     assert_eq!(mine["waiting"].as_array().map(Vec::len), Some(1), "{mine}");
@@ -226,7 +226,7 @@ async fn phase_five_lists_nobody_can_edit(app: &TestApp) {
         ("bob", bob.authorization.as_str()),
         ("admin", admin.as_str()),
     ] {
-        let (status, theirs) = call(&app, auth, "GET", "/api/v3/playlists", None).await;
+        let (status, theirs) = call(app, auth, "GET", "/api/v3/playlists", None).await;
         assert_eq!(status, StatusCode::OK, "{theirs}");
         let shown: Vec<&Value> = theirs["playlists"]
             .as_array()
@@ -256,13 +256,13 @@ async fn phase_five_lists_nobody_can_edit(app: &TestApp) {
             json!({"is_public": true}),
         ),
     ] {
-        let (status, body) = call(&app, auth, method, &uri, Some(body)).await;
+        let (status, body) = call(app, auth, method, &uri, Some(body)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {body}");
     }
 
     app.set_compat(true, false).await;
     let (status, password) = call(
-        &app,
+        app,
         auth,
         "POST",
         "/api/v3/me/app-passwords",
@@ -313,7 +313,7 @@ async fn phase_five_lists_nobody_can_edit(app: &TestApp) {
             "{call_name}: {answer}"
         );
     }
-    let after = rotation_lists(&app, auth).await;
+    let after = rotation_lists(app, auth).await;
     let still = after
         .iter()
         .find(|list| list["id"] == json!(id))
@@ -334,15 +334,15 @@ async fn phase_monday_rotates_and_keeps_pinned(app: &TestApp) {
     app.seed(library(&ada.user_id)).await;
     let auth = ada.authorization.as_str();
 
-    refresh(&app, &ada.user_id, WEDNESDAY).await;
-    let before = rotation_lists(&app, auth).await;
-    let again = refresh(&app, &ada.user_id, WEDNESDAY + DAY_MS).await;
+    refresh(app, &ada.user_id, WEDNESDAY).await;
+    let before = rotation_lists(app, auth).await;
+    let again = refresh(app, &ada.user_id, WEDNESDAY + DAY_MS).await;
     assert_eq!(
         again,
         rotation::Written::default(),
         "a re-run writes nothing"
     );
-    let unchanged = rotation_lists(&app, auth).await;
+    let unchanged = rotation_lists(app, auth).await;
     let stamps = |lists: &[Value]| {
         lists
             .iter()
@@ -356,7 +356,7 @@ async fn phase_monday_rotates_and_keeps_pinned(app: &TestApp) {
         .find(|list| list["name"] == "Added recently")
         .expect("added recently");
     let (status, body) = call(
-        &app,
+        app,
         auth,
         "PUT",
         &format!(
@@ -374,7 +374,7 @@ async fn phase_monday_rotates_and_keeps_pinned(app: &TestApp) {
         .find(|list| list["name"] == json!(rotating_before[0]))
         .expect("a rotating list");
     let (status, pinned) = call(
-        &app,
+        app,
         auth,
         "PUT",
         &format!(
@@ -387,9 +387,9 @@ async fn phase_monday_rotates_and_keeps_pinned(app: &TestApp) {
     assert_eq!(status, StatusCode::OK, "{pinned}");
     assert_eq!(pinned["rotation"]["pinned"], true, "{pinned}");
 
-    let monday = refresh(&app, &ada.user_id, NEXT_MONDAY).await;
+    let monday = refresh(app, &ada.user_id, NEXT_MONDAY).await;
     assert_eq!((monday.created, monday.dropped), (1, 1), "{monday:?}");
-    let after = rotation_lists(&app, auth).await;
+    let after = rotation_lists(app, auth).await;
     let rotating_after = rotating(&after);
     assert_eq!(rotating_after.len(), 3, "{rotating_after:?}");
     assert!(
@@ -418,15 +418,15 @@ async fn phase_off_deletes_lists_and_copy_is_own(app: &TestApp) {
     let ada = app.login_user("off-ada").await;
     app.seed(library(&ada.user_id)).await;
     let auth = ada.authorization.as_str();
-    refresh(&app, &ada.user_id, WEDNESDAY).await;
-    let lists = rotation_lists(&app, auth).await;
+    refresh(app, &ada.user_id, WEDNESDAY).await;
+    let lists = rotation_lists(app, auth).await;
     let added = lists
         .iter()
         .find(|list| list["name"] == "Added recently")
         .expect("added recently");
 
     let (status, copy) = call(
-        &app,
+        app,
         auth,
         "POST",
         &format!(
@@ -448,7 +448,7 @@ async fn phase_off_deletes_lists_and_copy_is_own(app: &TestApp) {
     );
     let copy_id = copy["id"].as_str().expect("id").to_owned();
     let (status, renamed) = call(
-        &app,
+        app,
         auth,
         "PUT",
         &format!("/api/v3/playlists/{copy_id}"),
@@ -458,7 +458,7 @@ async fn phase_off_deletes_lists_and_copy_is_own(app: &TestApp) {
     assert_eq!(status, StatusCode::OK, "{renamed}");
 
     let (status, off) = call(
-        &app,
+        app,
         auth,
         "PUT",
         "/api/v3/me/rotation",
@@ -467,9 +467,9 @@ async fn phase_off_deletes_lists_and_copy_is_own(app: &TestApp) {
     .await;
     assert_eq!(status, StatusCode::OK, "{off}");
     assert_eq!(off["enabled"], false, "{off}");
-    assert!(rotation_lists(&app, auth).await.is_empty());
+    assert!(rotation_lists(app, auth).await.is_empty());
     let (status, kept) = call(
-        &app,
+        app,
         auth,
         "GET",
         &format!("/api/v3/playlists/{copy_id}"),
@@ -477,7 +477,7 @@ async fn phase_off_deletes_lists_and_copy_is_own(app: &TestApp) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "the copy stays: {kept}");
-    let quiet = refresh(&app, &ada.user_id, WEDNESDAY + DAY_MS).await;
+    let quiet = refresh(app, &ada.user_id, WEDNESDAY + DAY_MS).await;
     assert_eq!(quiet, rotation::Written::default(), "off makes nothing");
     assert!(rotation_lists(app, auth).await.is_empty());
 }
@@ -532,8 +532,8 @@ async fn phase_needle_drop_keeps_most_played_and_hands_on(app: &TestApp) {
     }
     app.seed(seed).await;
 
-    refresh(&app, &ada.user_id, WEDNESDAY).await;
-    let lists = rotation_lists(&app, auth).await;
+    refresh(app, &ada.user_id, WEDNESDAY).await;
+    let lists = rotation_lists(app, auth).await;
     let needle = lists
         .iter()
         .find(|list| list["name"] == "Needle Drop 2030")
@@ -546,7 +546,7 @@ async fn phase_needle_drop_keeps_most_played_and_hands_on(app: &TestApp) {
         3,
         "it takes none of the five: {lists:?}"
     );
-    let songs = song_names(&app, auth, &needle["id"]).await;
+    let songs = song_names(app, auth, &needle["id"]).await;
     assert_eq!(songs.len(), 13, "{songs:?}");
     assert_eq!(songs[0], "Song 12", "most played first: {songs:?}");
     assert!(
@@ -567,14 +567,14 @@ async fn phase_needle_drop_keeps_most_played_and_hands_on(app: &TestApp) {
         );
     }
     app.seed(plays).await;
-    refresh(&app, &ada.user_id, next_year).await;
+    refresh(app, &ada.user_id, next_year).await;
 
-    let lists = rotation_lists(&app, auth).await;
+    let lists = rotation_lists(app, auth).await;
     let names = names(&lists);
     assert!(names.contains(&"Needle Drop 2031".to_owned()), "{names:?}");
     assert!(!names.contains(&"Needle Drop 2030".to_owned()), "{names:?}");
     let (status, kept) = call(
-        &app,
+        app,
         auth,
         "GET",
         &format!("/api/v3/playlists/{}", last_year.as_str().expect("id")),
@@ -583,7 +583,7 @@ async fn phase_needle_drop_keeps_most_played_and_hands_on(app: &TestApp) {
     .await;
     assert_eq!(status, StatusCode::OK, "last year's list stays: {kept}");
     assert_eq!(kept["name"], "Needle Drop 2030", "{kept}");
-    let (status, mine) = call(&app, auth, "GET", "/api/v3/playlists", None).await;
+    let (status, mine) = call(app, auth, "GET", "/api/v3/playlists", None).await;
     assert_eq!(status, StatusCode::OK, "{mine}");
     let summary = mine["playlists"]
         .as_array()
@@ -626,8 +626,8 @@ async fn phase_mid_week_new_year_handoff(app: &TestApp) {
     }
     app.seed(seed).await;
 
-    refresh(&app, &ada.user_id, dec_31).await;
-    let lists = rotation_lists(&app, auth).await;
+    refresh(app, &ada.user_id, dec_31).await;
+    let lists = rotation_lists(app, auth).await;
     let needle_2030 = lists
         .iter()
         .find(|list| list["name"] == "Needle Drop 2030")
@@ -645,8 +645,8 @@ async fn phase_mid_week_new_year_handoff(app: &TestApp) {
     let id_2030 = needle_2030["id"].as_str().expect("id").to_owned();
 
     // Jan 1 with no 2031 plays yet hands off 2030 as an ordinary playlist.
-    refresh(&app, &ada.user_id, jan_01).await;
-    let lists_jan1 = rotation_lists(&app, auth).await;
+    refresh(app, &ada.user_id, jan_01).await;
+    let lists_jan1 = rotation_lists(app, auth).await;
     assert!(
         !lists_jan1
             .iter()
@@ -665,9 +665,9 @@ async fn phase_mid_week_new_year_handoff(app: &TestApp) {
         );
     }
     app.seed(jan2_plays).await;
-    refresh(&app, &ada.user_id, jan_02).await;
+    refresh(app, &ada.user_id, jan_02).await;
 
-    let lists_jan2 = rotation_lists(&app, auth).await;
+    let lists_jan2 = rotation_lists(app, auth).await;
     let needle_2031 = lists_jan2
         .iter()
         .find(|list| list["name"] == "Needle Drop 2031")
@@ -681,7 +681,7 @@ async fn phase_mid_week_new_year_handoff(app: &TestApp) {
 
     // Turning rotation off deletes live Needle Drop 2031 but keeps handed-off 2030.
     let (status, off) = call(
-        &app,
+        app,
         auth,
         "PUT",
         "/api/v3/me/rotation",
@@ -690,7 +690,7 @@ async fn phase_mid_week_new_year_handoff(app: &TestApp) {
     .await;
     assert_eq!(status, StatusCode::OK, "{off}");
     let (status_2031, _) = call(
-        &app,
+        app,
         auth,
         "GET",
         &format!("/api/v3/playlists/{id_2031}"),
@@ -699,7 +699,7 @@ async fn phase_mid_week_new_year_handoff(app: &TestApp) {
     .await;
     assert_eq!(status_2031, StatusCode::NOT_FOUND, "live 2031 deleted");
     let (status_2030, kept_2030) = call(
-        &app,
+        app,
         auth,
         "GET",
         &format!("/api/v3/playlists/{id_2030}"),
