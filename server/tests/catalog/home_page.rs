@@ -202,7 +202,7 @@ async fn home_and_genre_pages_build_from_library_and_listening() {
     assert_eq!(recent.local_id.as_deref(), Some("al1"));
     assert_eq!(
         recent.cover_url.as_deref(),
-        Some("/api/v3/library/albums/al1/artwork?size=500&v=3")
+        Some("/api/v3/covers/album/al1?size=500&v=3")
     );
     assert!(shelf_of(&first.sections, SectionKey::RecentlyPlayed).is_some());
     assert!(shelf_of(&first.sections, SectionKey::TrendingArtists).is_none());
@@ -1111,7 +1111,7 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
     assert_eq!(tracks.len(), 6);
     assert_eq!(
         tracks[0].cover_url.as_deref(),
-        Some("/api/v3/library/albums/al-1/artwork?size=250&v=4"),
+        Some("/api/v3/covers/album/al-1?size=250&v=4"),
         "local-only play carries local album artwork cover_url"
     );
     assert_eq!(tracks[0].local_album_id.as_deref(), Some("al-1"));
@@ -1125,7 +1125,7 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
     assert_eq!(tracks[1].local_artist_id.as_deref(), Some("a1"));
     assert_eq!(
         tracks[1].cover_url.as_deref(),
-        Some("/api/v3/library/albums/al-2/artwork?size=250&v=9")
+        Some("/api/v3/covers/album/al-2?size=250&v=9")
     );
 
     assert_eq!(
@@ -1136,7 +1136,7 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
     assert_eq!(tracks[2].local_artist_id.as_deref(), Some("a1"));
     assert_eq!(
         tracks[2].cover_url.as_deref(),
-        Some("/api/v3/library/albums/al-2/artwork?size=250&v=9")
+        Some("/api/v3/covers/album/al-2?size=250&v=9")
     );
 
     assert_eq!(

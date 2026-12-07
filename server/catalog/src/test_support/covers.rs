@@ -102,6 +102,19 @@ impl CoverArt for FakeCoverArt {
         Box::pin(async move { found })
     }
 
+    fn preferred_album_cover<'a>(
+        &'a self,
+        album_id: &'a str,
+        size: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<CoverLookup, StoreError>> {
+        Box::pin(async move {
+            Ok(self
+                .album_cover(album_id, size)
+                .await?
+                .map_or(CoverLookup::Missing, CoverLookup::Found))
+        })
+    }
+
     fn local_artist_art<'a>(
         &'a self,
         _artist_id: &'a str,

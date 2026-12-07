@@ -52,15 +52,9 @@ pub fn meets_subsonic_threshold(position_ms: i64, duration_ms: i64) -> bool {
     position_ms >= subsonic_scrobble_threshold_ms(duration_ms)
 }
 
-/// Presence cover URL for a resolved track: the release group's cover when
-/// the album is matched, else the album's own art from the library (a
-/// folder image or embedded picture), so every play shows a cover where
-/// the library has one.
+/// Presence cover URL for the resolved track's local album.
 pub fn presence_cover_url(track: &TrackInfo) -> String {
-    match track.rg_mbid.as_deref().filter(|mbid| !mbid.is_empty()) {
-        Some(mbid) => format!("/api/v3/covers/release-group/{mbid}"),
-        None => format!("/api/v3/library/albums/{}/artwork?size=500", track.album_id),
-    }
+    format!("/api/v3/covers/album/{}?size=500", track.album_id)
 }
 
 /// Domain failures. Forwarding and attribution failures never surface here:

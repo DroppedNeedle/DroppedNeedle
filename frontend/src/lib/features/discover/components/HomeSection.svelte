@@ -204,6 +204,7 @@
 			>
 				{#snippet art()}
 					<AlbumImage
+						albumId={item.local_id ?? undefined}
 						mbid={item.musicbrainz_id || ''}
 						alt={item.title}
 						size="full"
@@ -283,8 +284,9 @@
 			>
 				<div class="flex items-center">
 					<figure class="w-16 h-16 shrink-0 rounded-l-box">
-						{#if item.cover_url}
+						{#if item.local_album_id || item.cover_url}
 							<AlbumImage
+								albumId={item.local_album_id ?? undefined}
 								customUrl={item.cover_url}
 								alt={item.album_name || item.title}
 								size="full"
@@ -331,8 +333,9 @@
 					className="h-full w-full"
 					lazy={lazyAt(i)}
 				/>
-			{:else if item.kind === 'album' || (item.kind === 'track' && item.cover_url)}
+			{:else if item.kind === 'album' || (item.kind === 'track' && (item.local_album_id || item.cover_url))}
 				<AlbumImage
+					albumId={(item.kind === 'album' ? item.local_id : item.local_album_id) ?? undefined}
 					mbid={item.kind === 'album' ? item.musicbrainz_id || '' : ''}
 					customUrl={item.cover_url || null}
 					alt=""

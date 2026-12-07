@@ -14,8 +14,7 @@ use crate::discover::page::shelves::{album, shelf};
 /// 1440px) has headroom without starving.
 pub(super) const HOME_SHELF_SIZE: usize = 24;
 
-/// A library album row: its own art when it has some, else the release
-/// group's cover.
+/// A library album row and its preferred cover.
 pub fn library_album(row: &HomeAlbum) -> AlbumRef {
     let mut item = album(
         row.release_group_mbid.as_deref(),
@@ -24,16 +23,19 @@ pub fn library_album(row: &HomeAlbum) -> AlbumRef {
         row.artist_mbid.as_deref(),
         None,
     );
-    if let Some(version) = row.art_version {
-        item.cover_url = Some(format!(
-            "/api/v3/library/albums/{}/artwork?size=500&v={version}",
-            row.local_id
-        ));
-    }
+    item.cover_url = Some(album_cover_url(&row.local_id, 500, row.art_version));
     item.local_id = Some(row.local_id.clone());
     item.release_date = row.year.map(|year| year.to_string());
     item.in_library = true;
     item
+}
+
+fn album_cover_url(id: &str, size: u32, version: Option<i64>) -> String {
+    let mut url = format!("/api/v3/covers/album/{id}?size={size}");
+    if let Some(version) = version {
+        url.push_str(&format!("&v={version}"));
+    }
+    url
 }
 
 /// A library artist row; the count is the artist's albums.
@@ -236,11 +238,9 @@ pub fn recently_played(
             .iter()
             .take(HOME_SHELF_SIZE)
             .map(|play| {
-                let cover_url = match (play.local_album_id.as_deref(), play.art_version) {
-                    (Some(album_id), Some(version)) => Some(format!(
-                        "/api/v3/library/albums/{album_id}/artwork?size=250&v={version}"
-                    )),
-                    _ => play
+                let cover_url = match play.local_album_id.as_deref() {
+                    Some(album_id) => Some(album_cover_url(album_id, 250, play.art_version)),
+                    None => play
                         .release_group_mbid
                         .as_deref()
                         .map(str::trim)
