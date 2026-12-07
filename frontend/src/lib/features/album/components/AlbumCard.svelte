@@ -93,7 +93,7 @@
 >
 	{#snippet art()}
 		<AlbumImage
-			albumId={isLocalOnly ? (album.local_id ?? undefined) : undefined}
+			albumId={album.local_id ?? undefined}
 			mbid={isLocalOnly ? '' : album.musicbrainz_id}
 			customUrl={album.cover_url}
 			remoteUrl={album.album_thumb_url ?? null}

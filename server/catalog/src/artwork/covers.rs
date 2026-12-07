@@ -180,6 +180,12 @@ pub trait CoverArt: Send + Sync + 'static {
         album_id: &'a str,
         size: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Option<CoverBytes>, StoreError>>;
+    /// The preferred cover of a local album, with the web cover warming deadline.
+    fn preferred_album_cover<'a>(
+        &'a self,
+        album_id: &'a str,
+        size: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<CoverLookup, StoreError>>;
     /// The album's own art (folder or embedded) at `size` (`None` is full
     /// size), with its version.
     fn local_album_art<'a>(
@@ -228,6 +234,7 @@ pub fn routes() -> Routes<CoversState> {
         .user(routes!(artist_cover))
         .user(routes!(artist_cover_credit))
         .user(routes!(album_artwork))
+        .user(routes!(preferred_album_cover))
         .user(routes!(library_artist_artwork))
         .admin(routes!(refresh_album_cover))
 }
@@ -405,6 +412,52 @@ fn lookup_response(lookup: CoverLookup, headers: &HeaderMap) -> Response {
         CoverLookup::Warming => warming_response(),
         CoverLookup::Missing => missing_response(),
     }
+}
+
+/// The cover for a local album, selected using the server's artwork preference.
+#[utoipa::path(
+    get,
+    tag = "platform",
+    path = "/api/v3/covers/album/{album_id}",
+    params(
+        ("album_id" = String, Path, description = "Local library album id"),
+        ("v" = Option<i64>, Query, description = "Optional local artwork version for image refresh"),
+        ("size" = Option<String>, Query, description = "Preferred size: 250, 375, 500, 1200, or original for full size"),
+    ),
+    responses(
+        (status = 200, description = "Cover bytes"),
+        (status = 202, description = "Cover is warming; poll again"),
+        (status = 304, description = "Cover unchanged"),
+        (status = 400, description = "Unsupported size"),
+        (status = 401, description = "Not authenticated"),
+        (status = 404, description = "No art for this album"),
+        (status = 500, description = "Album lookup failed"),
+        (status = 503, description = "Album lookup is busy"),
+    )
+)]
+pub async fn preferred_album_cover(
+    State(state): State<CoversState>,
+    _user: User,
+    Path(album_id): Path<String>,
+    headers: HeaderMap,
+    ValidQuery(query): ValidQuery<AlbumArtQuery>,
+) -> Result<Response, ApiError> {
+    let size = normalize_size(&query.size).map_err(ApiError::invalid_input)?;
+    let lookup = state
+        .covers
+        .preferred_album_cover(&album_id, size.as_deref())
+        .await
+        .map_err(|error| match error {
+            StoreError::Busy(operation) => {
+                ApiError::unavailable(Unavailable::ServerBusy, operation)
+            }
+            error => ApiError::internal(error),
+        })?;
+    Ok(match lookup {
+        CoverLookup::Found(art) => art_response(art, &headers, REVALIDATE_CACHE),
+        CoverLookup::Warming => warming_response(),
+        CoverLookup::Missing => missing_response(),
+    })
 }
 
 /// Release-group cover art.

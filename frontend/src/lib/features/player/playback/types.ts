@@ -3,6 +3,8 @@ import type { components } from '$lib/api/v3/openapi';
 // The track and link shapes the player reads.
 export type LocalTrackInfo = {
 	track_file_id: string;
+	/** Server-selected cover of the track's local album, when resolved. */
+	cover_url?: string | null;
 	title: string;
 	track_number: number;
 	disc_number?: number | null;

@@ -4,7 +4,7 @@
 // `{ mime, buffer }` payload for zero-copy MessagePort transfer.
 
 import { api } from '$lib/api/client';
-import { albumArtworkPath, artistArtworkPath, coverPath } from '$lib/api/covers';
+import { preferredAlbumCoverPath, artistArtworkPath, coverPath } from '$lib/api/covers';
 import { v3 } from '$lib/api/v3/endpoint';
 import type { components } from '$lib/api/v3/openapi';
 import {
@@ -48,10 +48,10 @@ export function resolveCoverRoute(ref: DnEntityRef, size: DnCoverSize = 250): st
 
 	switch (ref.kind) {
 		case 'album': {
-			const rg = normalizeId(ref.release_group_mbid);
-			if (rg) return coverPath('release-group', rg, px);
 			const id = normalizeId(ref.id);
-			return id ? albumArtworkPath(id, undefined, px) : null;
+			if (id) return preferredAlbumCoverPath(id, px);
+			const rg = normalizeId(ref.release_group_mbid);
+			return rg ? coverPath('release-group', rg, px) : null;
 		}
 		case 'artist': {
 			const mbid = normalizeId(ref.mbid);
@@ -61,7 +61,7 @@ export function resolveCoverRoute(ref: DnEntityRef, size: DnCoverSize = 250): st
 		}
 		case 'track': {
 			const albumId = normalizeId(ref.album_id);
-			return albumId ? albumArtworkPath(albumId, undefined, px) : null;
+			return albumId ? preferredAlbumCoverPath(albumId, px) : null;
 		}
 		case 'playlist': {
 			const id = normalizeId(ref.id);

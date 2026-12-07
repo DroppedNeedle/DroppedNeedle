@@ -1037,19 +1037,35 @@ impl ArtworkService {
         wait: Duration,
         priority: RequestPriority,
     ) -> CoverLookup {
+        self.cover_for_mbid(entity, mbid, size, wait, priority, None)
+            .await
+    }
+
+    async fn cover_for_mbid(
+        &self,
+        entity: EntityKind,
+        mbid: &str,
+        size: Option<&str>,
+        wait: Duration,
+        priority: RequestPriority,
+        exact: Option<&LocalArt>,
+    ) -> CoverLookup {
         let mbid = mbid.trim().to_ascii_lowercase();
         if !is_valid_mbid(&mbid) {
             return CoverLookup::Missing;
         }
         let prefer_local = prefers_local(&self.settings);
-        if prefer_local && let Some(cover) = self.local_for(entity, &mbid, size).await {
+        if prefer_local && let Some(cover) = self.local_cover(entity, &mbid, size, exact).await {
             return CoverLookup::Found(cover);
         }
         match self.remote_cover(entity, &mbid, size, wait, priority).await {
             CoverLookup::Missing => {}
+            // Compat callers cannot poll. After their longer wait, a known
+            // local cover still gives them something to show.
+            CoverLookup::Warming if wait == COMPAT_WAIT => {}
             other => return other,
         }
-        if !prefer_local && let Some(cover) = self.local_for(entity, &mbid, size).await {
+        if !prefer_local && let Some(cover) = self.local_cover(entity, &mbid, size, exact).await {
             return CoverLookup::Found(cover);
         }
         if entity == EntityKind::ReleaseGroup
@@ -1064,6 +1080,58 @@ impl ArtworkService {
             return CoverLookup::Found(self.sized(cover, size).await);
         }
         CoverLookup::Missing
+    }
+
+    async fn local_cover(
+        &self,
+        entity: EntityKind,
+        mbid: &str,
+        size: Option<&str>,
+        exact: Option<&LocalArt>,
+    ) -> Option<CoverBytes> {
+        if let Some(art) = exact
+            && let Some(cover) = self.serve_local(art, size).await
+        {
+            return Some(cover);
+        }
+        self.local_for(entity, mbid, size).await
+    }
+
+    async fn album_cover_lookup(
+        &self,
+        album_id: &str,
+        size: Option<&str>,
+        wait: Duration,
+    ) -> Result<CoverLookup, StoreError> {
+        let Some(context) = self
+            .local
+            .album(album_id)
+            .await
+            .map_err(|error| StoreError::db("album art lookup", error))?
+        else {
+            return Ok(CoverLookup::Missing);
+        };
+        if let Some(group) = context.release_group_mbid.as_deref()
+            && is_valid_mbid(group.trim())
+        {
+            return Ok(self
+                .cover_for_mbid(
+                    EntityKind::ReleaseGroup,
+                    group,
+                    size,
+                    wait,
+                    RequestPriority::ImageFetch,
+                    context.local.as_ref(),
+                )
+                .await);
+        }
+        Ok(if let Some(art) = &context.local {
+            self.serve_local(art, size)
+                .await
+                .map_or(CoverLookup::Missing, CoverLookup::Found)
+        } else {
+            CoverLookup::Missing
+        })
     }
 
     async fn local_for(
@@ -1835,41 +1903,21 @@ impl CoverArt for ArtworkService {
         size: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Option<CoverBytes>, StoreError>> {
         Box::pin(async move {
-            let context = match self.local.album(album_id).await {
-                Ok(Some(context)) => context,
-                Ok(None) => return Ok(None),
-                Err(error) => {
-                    return Err(StoreError::db("album art lookup", error));
-                }
-            };
-            let prefer_local = prefers_local(&self.settings);
-            if prefer_local
-                && let Some(art) = &context.local
-                && let Some(cover) = self.serve_local(art, size).await
-            {
-                return Ok(Some(cover));
-            }
-            if let Some(group) = &context.release_group_mbid {
-                let group = group.trim().to_ascii_lowercase();
-                if is_valid_mbid(&group)
-                    && let CoverLookup::Found(cover) = self
-                        .remote_cover(
-                            EntityKind::ReleaseGroup,
-                            &group,
-                            size,
-                            COMPAT_WAIT,
-                            RequestPriority::ImageFetch,
-                        )
-                        .await
-                {
-                    return Ok(Some(cover));
-                }
-            }
-            Ok(match &context.local {
-                Some(art) if !prefer_local => self.serve_local(art, size).await,
-                _ => None,
-            })
+            Ok(
+                match self.album_cover_lookup(album_id, size, COMPAT_WAIT).await? {
+                    CoverLookup::Found(cover) => Some(cover),
+                    CoverLookup::Warming | CoverLookup::Missing => None,
+                },
+            )
         })
+    }
+
+    fn preferred_album_cover<'a>(
+        &'a self,
+        album_id: &'a str,
+        size: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<CoverLookup, StoreError>> {
+        Box::pin(self.album_cover_lookup(album_id, size, WARM_WAIT))
     }
 
     fn local_album_art<'a>(

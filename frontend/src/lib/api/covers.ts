@@ -51,6 +51,18 @@ export function albumArtworkPath(albumId: string, coverVersion?: number, size?: 
 	});
 }
 
+/** The server's preferred cover for a local album. */
+export function preferredAlbumCoverPath(
+	albumId: string,
+	size: CoverSize = 500,
+	coverVersion?: number
+): string {
+	return v3('/api/v3/covers/album/{album_id}', {
+		path: { album_id: albumId },
+		query: { size: String(size), v: coverVersion }
+	});
+}
+
 /**
  * Root-relative path to a library artist's picture, a mosaic of their own
  * albums' art, by local artist id. For artists with no MusicBrainz link.
@@ -69,7 +81,7 @@ export function coverSrc(kind: CoverKind, id: string, size = 500): string {
 
 /** Our own image routes, after any deployment base. */
 const OWN_IMAGE_PATH =
-	/\/api\/v3\/(?:covers\/(?:release-group|release|artist)\/[^/]+|library\/(?:albums|artists)\/[^/]+\/artwork)$/;
+	/\/api\/v3\/(?:covers\/(?:album|release-group|release|artist)\/[^/]+|library\/(?:albums|artists)\/[^/]+\/artwork)$/;
 
 /** The sizes the server keeps a cover at, smallest first. */
 const SERVER_SIZES = [250, 375, 500, 1200] as const;

@@ -26,13 +26,12 @@ let launches = 0;
 const finding = new Set<string>();
 
 /**
- * A library track's cover is its album's, as the library shows it: the release
- * group's when linked, else the album's own art. A new track's is its group's.
+ * A library track uses the server's choice for its album. A new track uses its release group.
  */
 function mixCover(track: MixTrack): string | null {
 	const { local_id, musicbrainz_id } = track.album;
 	if (track.kind !== 'new' && track.local_track_id && local_id) {
-		const path = libraryCoverPath(local_id, musicbrainz_id, false);
+		const path = libraryCoverPath(local_id, false);
 		return path ? getApiUrl(path) : null;
 	}
 	return getCoverUrl(null, musicbrainz_id ?? '');

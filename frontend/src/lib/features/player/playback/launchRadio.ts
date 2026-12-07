@@ -77,7 +77,7 @@ export function planTrackToQueueItem(
 	if (track.in_library && track.local_file_id) {
 		// A library track's cover is its album's, as the library shows it.
 		const libraryCover = track.local_album_id
-			? libraryCoverPath(track.local_album_id, track.album_mbid, false)
+			? libraryCoverPath(track.local_album_id, false)
 			: null;
 		return {
 			trackSourceId: track.local_file_id,

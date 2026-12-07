@@ -2171,7 +2171,7 @@ async fn plays_from_every_player_are_filed_under_the_track() {
     };
     assert_eq!(
         cover("compat"),
-        json!(format!("/api/v3/covers/release-group/{GROUP}"))
+        json!(format!("/api/v3/covers/album/{}?size=500", one.1))
     );
     assert_eq!(cover("compat"), cover("web"));
     let (status, body) = app

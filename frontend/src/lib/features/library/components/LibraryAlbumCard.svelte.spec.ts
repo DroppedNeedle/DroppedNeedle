@@ -48,7 +48,7 @@ describe('LibraryAlbumCard.svelte', () => {
 			identity_state: 'linked'
 		} as const;
 		const cases: [AlbumView, string | null][] = [
-			[album, `/api/v3/library/albums/${LOCAL_ALBUM_ID}/artwork?size=250`],
+			[album, `/api/v3/covers/album/${LOCAL_ALBUM_ID}?size=250`],
 			[linked, `/api/v3/covers/release-group/${releaseGroup}?size=250`],
 			[{ ...linked, art_missing: true }, null]
 		];

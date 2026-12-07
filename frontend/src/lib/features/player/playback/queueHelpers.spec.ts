@@ -237,13 +237,13 @@ describe('buildDiscoveryQueueFromLocal', () => {
 		const track = { ...nativeTrack, album_id: albumId };
 		const coverOf = (view: TrackView) => buildDiscoveryQueueFromLocal([view])[0].coverUrl;
 
-		// The release group's cover, never a release-group route built from the album id.
+		// The album id selects the server's preferred cover for either kind of album.
 		expect(coverOf({ ...track, release_group_mbid: rgMbid })).toBe(
-			`/api/v3/covers/release-group/${rgMbid}?size=250`
+			`/api/v3/covers/album/${albumId}?size=250`
 		);
 		// No release group: the library's own art for the album.
 		expect(coverOf({ ...track, release_group_mbid: null })).toBe(
-			`/api/v3/library/albums/${albumId}/artwork?size=250`
+			`/api/v3/covers/album/${albumId}?size=250`
 		);
 		// The server knows the album has no art.
 		expect(coverOf({ ...track, release_group_mbid: null, art_missing: true })).toBeNull();
