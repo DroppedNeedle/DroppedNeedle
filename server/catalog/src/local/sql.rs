@@ -1666,7 +1666,16 @@ pub(crate) fn album_keys(sort: AlbumSort, descending: bool) -> Vec<OrderKey> {
         ],
         AlbumSort::Random => vec![(shuffle_key!("a.rowid"), false), ("a.id", false)],
         AlbumSort::Favorited => vec![("fav.created_at", d), ("a.id", d)],
-        AlbumSort::ServerPlays => vec![("COALESCE(plays.total, 0)", d), ("a.id", d)],
+        AlbumSort::ServerPlays => vec![
+            (
+                "((SELECT COUNT(*) FROM local_tracks pt CROSS JOIN library_play_history ph \
+              ON ph.local_track_id = pt.id WHERE pt.local_album_id = a.id) + \
+              (SELECT COUNT(*) FROM library_play_history ah \
+               WHERE ah.local_album_id = a.id AND ah.local_track_id IS NULL))",
+                d,
+            ),
+            ("a.id", d),
+        ],
     }
 }
 
@@ -1700,19 +1709,8 @@ fn album_list_page(
     } else {
         ""
     };
-    let plays = if sort == AlbumSort::ServerPlays {
-        " LEFT JOIN (SELECT album_id, COUNT(*) AS total FROM ( \
-            SELECT t.local_album_id AS album_id FROM library_play_history h \
-            JOIN local_tracks t ON t.id = h.local_track_id \
-            UNION ALL \
-            SELECT local_album_id FROM library_play_history \
-                WHERE local_track_id IS NULL AND local_album_id IS NOT NULL) \
-            GROUP BY album_id) plays ON plays.album_id = a.id"
-    } else {
-        ""
-    };
     format!(
-        "SELECT {} FROM {albums}{seed}{plays} WHERE {ALBUM_FILTER}{} ORDER BY {} LIMIT ?",
+        "SELECT {} FROM {albums}{seed} WHERE {ALBUM_FILTER}{} ORDER BY {} LIMIT ?",
         key_columns(&keys),
         after(&keys, after_cursor),
         order_by(&keys)
