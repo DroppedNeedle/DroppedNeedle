@@ -1452,20 +1452,14 @@ droppedneedle_kernel::sql! {
     pub(crate) SERVER_PLAY_TOTALS = "WITH requested(kind, id) AS MATERIALIZED ( \
         SELECT DISTINCT groups.key, ids.value FROM json_each(?1) groups \
         CROSS JOIN json_each(groups.value) ids \
-    ), played(kind, id) AS ( \
-        SELECT q.kind, q.id FROM requested q CROSS JOIN library_play_history h \
-        ON h.local_artist_id = q.id WHERE q.kind = 'artists' \
+    ), counted AS ( \
+        SELECT q.kind, q.id, p.plays FROM requested q CROSS JOIN media_server_play_counts p \
+        ON p.kind = q.kind AND p.item_id = q.id \
         UNION ALL \
-        SELECT q.kind, q.id FROM requested q CROSS JOIN library_play_history h \
-        ON h.local_track_id = q.id WHERE q.kind = 'tracks' \
-        UNION ALL \
-        SELECT q.kind, q.id FROM requested q CROSS JOIN local_tracks t \
-        ON t.local_album_id = q.id CROSS JOIN library_play_history h \
-        ON h.local_track_id = t.id WHERE q.kind = 'albums' \
-        UNION ALL \
-        SELECT q.kind, q.id FROM requested q CROSS JOIN library_play_history h \
-        ON h.local_album_id = q.id WHERE q.kind = 'albums' AND h.local_track_id IS NULL \
-    ) SELECT kind, id, COUNT(*) FROM played GROUP BY kind, id";
+        SELECT q.kind, q.id, p.plays FROM requested q CROSS JOIN local_tracks t \
+        ON t.local_album_id = q.id CROSS JOIN media_server_play_counts p \
+        ON p.kind = 'tracks' AND p.item_id = t.id WHERE q.kind = 'albums' \
+    ) SELECT kind, id, SUM(plays) FROM counted GROUP BY kind, id";
     /// Which of some ids of one kind exist for a player.
     family PLAYER_EXISTING = player_existing;
     /// The match and tag ids of some albums.
@@ -2100,7 +2094,8 @@ pub(crate) fn artist_keys(scope: ArtistScope, sort: ArtistSort, descending: bool
         (ArtistSort::Name, ..) => return vec![("r.folded_name", d), ("r.id", d)],
         (ArtistSort::DateAdded, ..) => return vec![("r.created_at", d), ("r.id", d)],
         (ArtistSort::Favorited, ..) => return vec![("fav.created_at", d), ("r.id", d)],
-        (ArtistSort::MyPlays | ArtistSort::ServerPlays, ..) => "COALESCE(plays.total, 0)",
+        (ArtistSort::MyPlays, ..) => "COALESCE(plays.total, 0)",
+        (ArtistSort::ServerPlays, ..) => "COALESCE(server_plays.plays, 0)",
         (ArtistSort::AlbumCount, true, true) => "s.album_count_neg",
         (ArtistSort::AlbumCount, false, true) => "s.album_count",
         (ArtistSort::AppearanceCount, true, true) => "s.appearance_count_neg",
@@ -2477,9 +2472,8 @@ fn artist_from(sort: ArtistSort, favorites: bool) -> String {
             GROUP BY local_artist_id) plays ON plays.local_artist_id = r.id"
         }
         ArtistSort::ServerPlays => {
-            " LEFT JOIN (SELECT local_artist_id, COUNT(*) AS total \
-            FROM library_play_history WHERE local_artist_id IS NOT NULL \
-            GROUP BY local_artist_id) plays ON plays.local_artist_id = r.id"
+            " LEFT JOIN media_server_play_counts server_plays \
+            ON server_plays.kind = 'artists' AND server_plays.item_id = r.id"
         }
         ArtistSort::Name | ArtistSort::DateAdded | ArtistSort::Favorited => "",
     };

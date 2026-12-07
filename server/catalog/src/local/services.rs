@@ -901,7 +901,7 @@ pub async fn list_artists(
     paging: &ListPageQuery,
     query: &ArtistQuery,
     include_play_stats: bool,
-    include_server_plays: bool,
+    server_plays_admin: Option<&droppedneedle_auth::Admin>,
 ) -> Result<ArtistPage, LibraryFailure> {
     let (limit, _) = page(paging.limit, None, 50, 200)?;
     let q = clean_q(query.q.as_deref());
@@ -947,7 +947,7 @@ pub async fn list_artists(
     let ids: Vec<String> = page.items.iter().map(|record| record.id.clone()).collect();
     let favorites = favorites_for(deps, user_id, "artist", &ids).await?;
     let missing = artists_missing_art(deps, &page.items).await?;
-    let server_plays = if include_server_plays || sort == ArtistSort::ServerPlays {
+    let server_plays = if server_plays_admin.is_some() {
         Some(super::play_totals::artist_totals(deps, ids.clone()).await?)
     } else {
         None

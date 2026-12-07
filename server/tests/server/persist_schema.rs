@@ -72,13 +72,13 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 225);
+    assert_eq!(table_names(&connection).len(), 226);
     assert_eq!(
         scalar(
             &connection,
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'"
         ),
-        81
+        85
     );
 
     let catalog: (i64, i64) = connection
@@ -617,6 +617,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0211_album_original_sort_date.sql",
         "3df94bf42f5153cac46947f9d8c6918c05d4ca9543a4ede104e8f94c0fe7edeb",
+    ),
+    (
+        "0215_server_play_counts.sql",
+        "320f32d0d03403683fcdb20daa3ec5f3ec581a8dd265a6be85960434c99418ed",
     ),
 ];
 
@@ -11146,4 +11150,72 @@ fn local_track_isrcs_upgrade_backfills_triggers_and_seeks_covering_index() {
         !plan.iter().any(|line| line.contains("SCAN")),
         "owned_isrcs_in must never scan any table: {plan:?}"
     );
+}
+
+/// The backfill and triggers agree with history through edit, detach and account removal.
+#[test]
+fn server_play_counts_upgrade_and_keep_in_step_with_history() {
+    let at = MIGRATIONS.iter().position(|m| m.version == 215).unwrap();
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u','User',1), ('v','Visitor',1);
+         INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+             VALUES ('ar','Artist','artist','person',1,1), ('ar2','Other','other','person',1,1);
+         INSERT INTO local_albums (id,root_id,grouping_key,title,title_folded,album_artist_id,
+                                  grouping_source,created_at,updated_at)
+             VALUES ('a','r','a','Album','album','ar','automatic',1,1),
+                    ('b','r','b','Other','other','ar2','automatic',1,1);
+         INSERT INTO local_tracks (id,local_album_id,root_id,file_path,relative_path,path_hash,
+                                  file_size_bytes,file_mtime_ns,stat_revision,title,title_folded,
+                                  album_title,album_title_folded,file_format,ingest_source,imported_at,
+                                  membership_source)
+             VALUES ('t','a','r','/music/t.flac','t.flac','t',1,0,'s','Track','track',
+                     'Album','album','flac','scan',1,'automatic');
+         INSERT INTO library_play_history
+             (id,user_id,local_track_id,local_album_id,local_artist_id,track_name,artist_name,played_at)
+             VALUES ('p1','u','t','a','ar','Track','Artist',1000),
+                    ('p2','v',NULL,'a','ar','Album','Artist',2000),
+                    ('p3','v',NULL,NULL,NULL,'Unknown','Unknown',3000);",
+    ).unwrap();
+    let conn = migrate(conn, &CHAIN).unwrap();
+    let totals = || {
+        texts(
+            &conn,
+            "SELECT kind || ':' || item_id || ':' || plays FROM media_server_play_counts ORDER BY kind, item_id",
+            [],
+        )
+    };
+    assert_eq!(totals(), ["albums:a:1", "artists:ar:2", "tracks:t:1"]);
+    conn.execute_batch(
+        "INSERT INTO library_play_history
+             (id,user_id,local_track_id,local_album_id,local_artist_id,track_name,artist_name,played_at)
+             VALUES ('p4','v','t','a','ar','Track','Artist',4000);
+         UPDATE library_play_history SET local_track_id = 't', local_album_id = 'b',
+             local_artist_id = 'ar2' WHERE id = 'p2';
+         UPDATE library_play_history SET played_at = 9 WHERE id = 'p1';",
+    ).unwrap();
+    assert_eq!(totals(), ["artists:ar:2", "artists:ar2:1", "tracks:t:3"]);
+    conn.execute_batch(
+        "UPDATE library_play_history SET local_track_id = NULL, local_album_id = 'b'
+             WHERE id = 'p2';
+         DELETE FROM library_play_history WHERE id = 'p4';",
+    )
+    .unwrap();
+    assert_eq!(
+        totals(),
+        ["albums:b:1", "artists:ar:1", "artists:ar2:1", "tracks:t:1"]
+    );
+    conn.execute_batch("DELETE FROM auth_users WHERE id = 'v'")
+        .unwrap();
+    assert_eq!(totals(), ["artists:ar:1", "tracks:t:1"]);
+    conn.execute_batch(
+        "UPDATE library_play_history SET local_track_id = NULL, local_album_id = NULL,
+             local_artist_id = NULL WHERE id = 'p1';",
+    )
+    .unwrap();
+    assert!(totals().is_empty());
 }
