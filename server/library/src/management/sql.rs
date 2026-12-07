@@ -239,14 +239,20 @@ droppedneedle_kernel::sql! {
          WHERE local_album_id = ?1 OR local_track_id = ?2 \
          ORDER BY subject_kind, field_name, id";
     /// Whether a write staged from download folder `?1` is still open:
-    /// `?2` to `?4` are the settled states, `?5` needs attention (settled
-    /// once an admin closed its bundle).
-    pub(super) DOWNLOAD_PUBLISH_SETTLED = "SELECT EXISTS (SELECT 1 FROM library_publish_journal \
-                 WHERE bundle_id IN (SELECT bundle_id FROM library_publish_journal \
-                 WHERE substr(source_rel, 1, length(?1)) = ?1) \
-                 AND state NOT IN (?2, ?3, ?4) \
-                 AND NOT (state = ?5 AND bundle_id IN \
-                 (SELECT bundle_id FROM library_publish_resolutions)))";
+    /// open (excluding `cleanup_pending`) or unresolved `needs_attention`.
+    /// Drives from `idx_library_publish_journal_open` and
+    /// `idx_library_publish_journal_state` before probing `source_rel`.
+    pub(super) DOWNLOAD_PUBLISH_SETTLED = "SELECT EXISTS (SELECT 1 FROM ( \
+                 SELECT bundle_id FROM library_publish_journal \
+                 WHERE state NOT IN ('cleaned', 'compensated', 'needs_attention') \
+                 AND state <> 'cleanup_pending' \
+                 UNION ALL \
+                 SELECT bundle_id FROM library_publish_journal \
+                 WHERE state = 'needs_attention' \
+                 AND bundle_id NOT IN (SELECT bundle_id FROM library_publish_resolutions)) open_b \
+                 WHERE EXISTS (SELECT 1 FROM library_publish_journal s \
+                 WHERE s.bundle_id = open_b.bundle_id \
+                 AND substr(s.source_rel, 1, length(?1)) = ?1))";
     pub(super) CLEANUP_PENDING_COUNT = "SELECT COUNT(*) FROM library_publish_journal WHERE state = 'cleanup_pending'";
     pub(super) JOURNAL_COUNTS_BY_STATE = "SELECT state, COUNT(*) AS total FROM library_publish_journal GROUP BY state ORDER BY state";
     pub(super) BUNDLE_RESOLUTION = "SELECT verified_files, as_before_files, empty_files \
