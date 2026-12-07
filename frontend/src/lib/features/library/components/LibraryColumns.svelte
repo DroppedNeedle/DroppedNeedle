@@ -23,7 +23,7 @@
 
 	interface Props {
 		title: string;
-		labels: Record<Column, string>;
+		labels: Partial<Record<Column, string>>;
 		selected: Column[];
 		onchange: (columns: Column[]) => void;
 	}

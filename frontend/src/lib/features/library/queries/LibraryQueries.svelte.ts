@@ -135,6 +135,7 @@ export interface LibraryArtistsParams {
 	favorites?: boolean;
 	/** The caller's play figures for each artist on a page. */
 	includePlayStats?: boolean;
+	includeServerPlays?: boolean;
 }
 
 /** The artist list's server params for the page's `params`, `limit` rows a page. */
@@ -157,7 +158,8 @@ export function libraryArtistParams(
 				}
 			: {}),
 		...(params.favorites ? { favorites: true } : {}),
-		...(params.includePlayStats ? { includePlayStats: true } : {})
+		...(params.includePlayStats ? { includePlayStats: true } : {}),
+		...(params.includeServerPlays ? { includeServerPlays: true } : {})
 	};
 }
 
@@ -306,7 +308,11 @@ export const getLibraryArtistLettersQuery = (
 ) =>
 	createQuery(() => {
 		// The letters route reads no play figures.
-		const { includePlayStats: _plays, ...params } = lettersParams(getParams());
+		const {
+			includePlayStats: _plays,
+			includeServerPlays: _serverPlays,
+			...params
+		} = lettersParams(getParams());
 		return queryOptions({
 			enabled: getEnabled(),
 			meta: PERSIST,

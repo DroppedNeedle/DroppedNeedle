@@ -30,6 +30,7 @@
 		PlayStatView
 	} from '$lib/features/library/queries/types';
 	import { artistHref } from '$lib/utils/entityRoutes';
+	import { authStore } from '$lib/stores/authStore.svelte';
 	import { Disc3, LayoutGrid, List, Mic, Search, UsersRound, X } from 'lucide-svelte';
 	import LibraryFilterMenu, {
 		type RatingMode,
@@ -60,16 +61,18 @@
 		tracks: 'Tracks',
 		added: 'Date added',
 		plays: 'My plays',
+		serverPlays: 'Server plays',
 		lastPlayed: 'Last played'
 	};
 	type Column = keyof typeof columnLabels;
+	const canSeeServerPlays = $derived(authStore.isAdmin);
 	const tableLayout = $derived(page.url.searchParams.get('layout') === 'list');
 	const columns = $derived(
 		readColumns<Column>(page.url.searchParams.get('columns'), columnLabels, [
 			'releases',
 			'added',
 			'plays'
-		])
+		]).filter((column) => column !== 'serverPlays' || canSeeServerPlays)
 	);
 	// The table's columns stand side by side from a laptop's width; narrower,
 	// each row is the name over one line of the chosen columns.
@@ -91,6 +94,7 @@
 		const validSorts: Sort[] = [
 			...(favorites ? (['hearted'] as const) : []),
 			'my_plays',
+			...(canSeeServerPlays ? (['server_plays'] as const) : []),
 			...(scope === 'contributors'
 				? (['name', 'appearance_count', 'date_added'] as const)
 				: (['name', 'album_count', 'date_added'] as const))
@@ -115,14 +119,20 @@
 		} as const;
 	});
 
-	const labels = $derived(
-		browse.scope === 'contributors' ? { ...columnLabels, tracks: 'Appearances' } : columnLabels
-	);
+	const labels = $derived.by(() => {
+		const { serverPlays, ...personal } = columnLabels;
+		return {
+			...personal,
+			...(browse.scope === 'contributors' ? { tracks: 'Appearances' } : {}),
+			...(canSeeServerPlays ? { serverPlays } : {})
+		};
+	});
 	// The columns a heading sorts by; the others have no server order.
 	const columnSort = $derived<Partial<Record<Column, ArtistSort>>>({
 		releases: browse.scope === 'album_artists' ? 'album_count' : 'appearance_count',
 		added: 'date_added',
-		plays: 'my_plays'
+		plays: 'my_plays',
+		serverPlays: 'server_plays'
 	});
 	const params = $derived({
 		sortBy: browse.sortBy,
@@ -135,7 +145,8 @@
 		ratingMode: browse.ratingMode === 'atMost' ? ('at_most' as const) : ('at_least' as const),
 		favorites: browse.favorites,
 		// Asked for with the table whatever its columns, so ticking one keeps the list in place.
-		includePlayStats: tableLayout
+		includePlayStats: tableLayout,
+		includeServerPlays: tableLayout && columns.includes('serverPlays')
 	});
 	rememberFilters(initialMode === 'favorites' ? 'favorite-artists' : 'artists', [
 		'min_tracks',
@@ -181,13 +192,24 @@
 		return blocks[offsets.indexOf(at)]?.data?.play_stats?.[artist.id];
 	}
 
+	function serverPlaysAt(index: number, artist: ArtistView): number | undefined {
+		const at = Math.floor(index / BLOCK) * BLOCK;
+		const totals = blocks[offsets.indexOf(at)]?.data?.server_plays;
+		return totals ? (totals[artist.id] ?? 0) : undefined;
+	}
+
 	function counted(count: number, one: string, many: string): string {
 		return `${count.toLocaleString()} ${count === 1 ? one : many}`;
 	}
 
 	// A column's value in the table, or with its words on a narrow row,
 	// where an unknown value is left out.
-	function cell(column: Column, artist: ArtistView, plays: PlayStatView | undefined): string {
+	function cell(
+		column: Column,
+		artist: ArtistView,
+		plays: PlayStatView | undefined,
+		serverPlays: number | undefined
+	): string {
 		const leads = browse.scope === 'album_artists';
 		const table = wide.current;
 		switch (column) {
@@ -212,6 +234,11 @@
 				return table
 					? plays.play_count.toLocaleString()
 					: counted(plays.play_count, 'play', 'plays');
+			case 'serverPlays':
+				if (serverPlays === undefined) return '';
+				return table
+					? serverPlays.toLocaleString()
+					: `Server plays ${serverPlays.toLocaleString()}`;
 			case 'lastPlayed': {
 				if (!plays) return '';
 				if (plays.last_played == null) return table ? 'Never' : 'Never played';
@@ -387,6 +414,10 @@
 					{/if}
 					<option value="my_plays:desc">Most played by me</option>
 					<option value="my_plays:asc">Least played by me</option>
+					{#if canSeeServerPlays}
+						<option value="server_plays:desc">Most played on server</option>
+						<option value="server_plays:asc">Least played on server</option>
+					{/if}
 					<option value="date_added:desc">Recently added</option>
 					<option value="date_added:asc">Oldest added</option>
 				</select>
@@ -493,7 +524,7 @@
 							{#each columns as column (column)}
 								{@const sort = columnSort[column]}
 								<ColumnHeading
-									label={labels[column]}
+									label={labels[column] ?? columnLabels[column]}
 									order={sort && sort === browse.sortBy ? browse.sortOrder : undefined}
 									onsort={sort ? () => sortByColumn(sort) : undefined}
 								/>
@@ -520,6 +551,7 @@
 							{@const artist = artistAt(index)}
 							{#if tableLayout && artist}
 								{@const plays = playsAt(index, artist)}
+								{@const serverPlays = serverPlaysAt(index, artist)}
 								{#if wide.current}
 									<div
 										role="presentation"
@@ -536,13 +568,13 @@
 										</div>
 										{#each columns as column (column)}
 											<div role="cell" class="truncate font-mono text-xs tabular-nums text-muted">
-												{cell(column, artist, plays)}
+												{cell(column, artist, plays, serverPlays)}
 											</div>
 										{/each}
 									</div>
 								{:else}
 									{@const shown = columns
-										.map((column) => cell(column, artist, plays))
+										.map((column) => cell(column, artist, plays, serverPlays))
 										.filter(Boolean)}
 									<div role="presentation" class="flex h-14 flex-col justify-center px-3">
 										<div role="cell" class="min-w-0">

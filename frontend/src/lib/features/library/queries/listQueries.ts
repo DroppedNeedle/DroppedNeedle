@@ -83,7 +83,8 @@ export function artistsQuery(params: LibraryV3ArtistsParams, after: string | nul
 		...boundQuery(params),
 		...ratingQuery(params),
 		...(params.favorites ? { favorites: true } : {}),
-		...(params.includePlayStats ? { include_play_stats: true } : {})
+		...(params.includePlayStats ? { include_play_stats: true } : {}),
+		...(params.includeServerPlays ? { include_server_plays: true } : {})
 	};
 }
 

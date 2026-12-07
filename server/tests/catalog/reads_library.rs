@@ -136,6 +136,31 @@ async fn server_play_totals_are_aggregate_and_admin_only() {
         .await
         .unwrap();
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+    let ranked = "/api/v3/library/artists?sort=server_plays&order=desc&limit=1";
+    let (status, top) = get(
+        app(
+            deps(&rig, fixture.runtime.db(), None),
+            Some(("user-root", Role::Admin)),
+        ),
+        ranked,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{top}");
+    assert_eq!(top["items"][0]["id"], "a1");
+    assert_eq!(top["server_plays"], serde_json::json!({"a1":3}));
+    let (status, _) = get(
+        app(deps(&rig, fixture.runtime.db(), None), Some(ADA)),
+        ranked,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = get(
+        app(deps(&rig, fixture.runtime.db(), None), Some(ADA)),
+        "/api/v3/library/artists?include_server_plays=true",
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 /// Router signed in as `caller`, or anonymous when None.
