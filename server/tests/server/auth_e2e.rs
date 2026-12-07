@@ -1351,6 +1351,12 @@ const EXCEPTIONS: &[(&str, &str, Exception, &str)] = &[
     ),
     (
         "GET",
+        "/api/v3/covers/album/{album_id}",
+        Exception::Raw,
+        "covers answer image bytes",
+    ),
+    (
+        "GET",
         "/api/v3/covers/release-group/{release_group_id}",
         Exception::Raw,
         "covers answer image bytes",

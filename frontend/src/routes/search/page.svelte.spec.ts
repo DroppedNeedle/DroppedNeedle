@@ -6,7 +6,8 @@ import { renderWithQuery } from '$lib/test/render';
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 // Keep the image on its first source: the test has no server to answer it.
 // An eager image with a srcset is handed its src here, as the real module does.
-vi.mock('$lib/media/lazyImage', () => ({
+vi.mock('$lib/media/lazyImage', async (importOriginal) => ({
+	...(await importOriginal<typeof import('$lib/media/lazyImage')>()),
 	lazyImage: (img: HTMLImageElement, options: { eager?: boolean } = {}) => {
 		if (options.eager && img.dataset.src) img.src = img.dataset.src;
 		return { destroy() {} };
@@ -114,7 +115,7 @@ describe('search page album covers', () => {
 		await expect
 			.poll(() => asked)
 			.toContainEqual(expect.stringContaining('/covers/album/album-art'));
-		expect(asked).not.toContainEqual(expect.stringContaining('/library/albums/album-bare/'));
+		expect(asked).not.toContainEqual(expect.stringContaining('/covers/album/album-bare'));
 	});
 });
 
