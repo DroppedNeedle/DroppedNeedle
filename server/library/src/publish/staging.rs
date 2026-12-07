@@ -222,34 +222,38 @@ pub fn stage_normalized_tags(
         Some(bytes) => bytes,
         None => std::fs::read(temp)?,
     };
+    let original_len = original_bytes.len();
     let (raw_snapshot, raw_blob) =
         raw_header::capture_raw_header(format, &original_bytes).map_err(map_refusal)?;
     let healed_bytes =
         raw_header::heal_container_bytes(format, &original_bytes).map_err(map_refusal)?;
+    drop(original_bytes);
     overwrite_temp(temp, &healed_bytes)?;
-    let saved = if !managed_updates.is_empty()
+    let (saved, final_bytes) = if !managed_updates.is_empty()
         || pictures.is_some()
         || raw_header::needs_structural_healing(format, &healed_bytes)
     {
         let edits = tag_edits(managed_updates);
-        super::super::tags::save::save_in_place_with_bytes(
+        let saved = super::super::tags::save::save_in_place_with_bytes(
             temp,
             &edits,
             pictures,
             Some(healed_bytes),
         )
-        .map_err(|error| map_tags_error(temp, error))?
+        .map_err(|error| map_tags_error(temp, error))?;
+        let final_bytes = std::fs::read(temp)?;
+        (saved, final_bytes)
     } else {
-        saved_from_bytes(temp, format, &healed_bytes, 1)?
+        let saved = saved_from_bytes(temp, format, &healed_bytes, 1)?;
+        (saved, healed_bytes)
     };
-    let final_bytes = std::fs::read(temp)?;
     let final_digest = raw_header::core_audio_digest(format, &final_bytes).map_err(map_refusal)?;
     if final_digest != raw_snapshot.original_audio_digest {
         return Err(PublishError::TagRefused(
             "normalized file audio digest diverged from original".into(),
         ));
     }
-    let mut round_trip = Vec::with_capacity(original_bytes.len());
+    let mut round_trip = Vec::with_capacity(original_len);
     raw_header::reconstruct_raw_header(
         format,
         &raw_blob,
@@ -258,6 +262,7 @@ pub fn stage_normalized_tags(
         &mut round_trip,
     )
     .map_err(map_refusal)?;
+    drop(final_bytes);
     if super::snapshots::sha256_hex(&round_trip) != source_sha256 {
         return Err(PublishError::TagRefused(
             "raw header undo round-trip did not reproduce original file bytes".into(),

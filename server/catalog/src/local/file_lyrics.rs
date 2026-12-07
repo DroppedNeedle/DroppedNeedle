@@ -25,7 +25,7 @@ pub(crate) async fn read(
         return Ok(None);
     }
     let file = match files.locate_track(track_id).await {
-        Ok((_, file)) => file,
+        Ok(opened) => opened.located,
         Err(LocateError::Internal(cause)) => return Err(StoreError::Internal(cause)),
         Err(LocateError::Unknown | LocateError::Refused(_)) => return Ok(None),
     };

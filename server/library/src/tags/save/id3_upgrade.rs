@@ -2,13 +2,12 @@
 //! multi-valued text/`TXXX` edits, saved whole as ID3v2.4.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use super::document::FieldRead;
 use super::id3::{date_parts, frame_key, id3_read_as, id3_text, key_multiset, raw_map, text_map};
 use super::id3_bytes::{
     DeepId3, FrameStatus, Id3FrameTruth, Id3TextTruth, People, decode_people, encode_id3_strings,
-    is_key_value_id, parse_id3_deep, people_payload,
+    is_key_value_id, people_payload,
 };
 use super::id3_edit::joined_on_v23;
 use super::kept::PicturesPlan;
@@ -320,18 +319,6 @@ pub fn id3_lands_as_v23(at: TrackFile<'_>) -> Result<bool, TagsError> {
         return Ok(false);
     }
     super::inspect::inspect_file(at, false)?.id3_lands_as_v23()
-}
-
-/// Whether `bytes` from `path` will land as ID3v2.3 on save.
-pub fn id3_lands_as_v23_bytes(path: &Path, bytes: &[u8]) -> Result<bool, TagsError> {
-    if format_for_path(path)? != AudioFormat::Mp3 {
-        return Ok(false);
-    }
-    let tag = parse_id3_deep(bytes).map_err(|refusal| TagsError::TagRead {
-        path: path.display().to_string(),
-        reason: refusal.to_string(),
-    })?;
-    Ok(tag.is_some_and(|tag| tag.major == 3 && !is_mixed_v23(&tag)))
 }
 
 /// A mixed tag as ID3v2.4, and its conflict notes.

@@ -203,10 +203,29 @@ fn join_relative(root: &Path, relative: &str) -> Option<PathBuf> {
     (parts > 0).then_some(path)
 }
 
+/// A catalog file together with its already-opened regular-file handle and
+/// `fstat` metadata from the confined open, so callers avoid re-opening the
+/// path a second time.
+#[derive(Debug)]
+pub struct OpenedLocalFile {
+    /// Catalog facts for the track.
+    pub catalog: CatalogFile,
+    /// Root and path beneath it.
+    pub located: LocatedFile,
+    /// Open regular-file handle verified beneath `located.root`.
+    pub file: std::fs::File,
+    /// `fstat` metadata read from `file`.
+    pub metadata: std::fs::Metadata,
+}
+
 /// A catalog file and the library folder it is read beneath, proven to
-/// open there as a regular file. Blocking: touches the filesystem, so
-/// callers run it off the async workers.
-pub fn resolve(registry: &RootRegistry, file: &CatalogFile) -> Result<LocatedFile, PathRefusal> {
+/// open there as a regular file, together with the opened handle and its
+/// `fstat` metadata. Blocking: touches the filesystem, so callers run it
+/// off the async workers.
+pub fn resolve_opened(
+    registry: &RootRegistry,
+    file: &CatalogFile,
+) -> Result<(LocatedFile, std::fs::File, std::fs::Metadata), PathRefusal> {
     let located = match registry.resolve(&file.root_id) {
         Some(root) => LocatedFile {
             path: join_relative(&root.path, &file.relative_path).ok_or(PathRefusal::Outside)?,
@@ -232,11 +251,20 @@ pub fn resolve(registry: &RootRegistry, file: &CatalogFile) -> Result<LocatedFil
             }
         }
     };
-    match located.open() {
-        Ok(_) => Ok(located),
-        Err(error) if met_a_link(&error) => Err(PathRefusal::Outside),
-        Err(_) => Err(PathRefusal::Missing),
-    }
+    let opened = match located.open() {
+        Ok(opened) => opened,
+        Err(error) if met_a_link(&error) => return Err(PathRefusal::Outside),
+        Err(_) => return Err(PathRefusal::Missing),
+    };
+    let metadata = opened.metadata().map_err(|_| PathRefusal::Missing)?;
+    Ok((located, opened, metadata))
+}
+
+/// A catalog file and the library folder it is read beneath, proven to
+/// open there as a regular file. Blocking: touches the filesystem, so
+/// callers run it off the async workers.
+pub fn resolve(registry: &RootRegistry, file: &CatalogFile) -> Result<LocatedFile, PathRefusal> {
+    resolve_opened(registry, file).map(|(located, _, _)| located)
 }
 
 /// Why a track id cannot be served from disk.
@@ -281,12 +309,10 @@ impl LibraryFiles {
     }
 
     /// The file of one streamable catalog track, confined to the library
-    /// roots, with the format, bitrate and length the scan read from it.
-    pub async fn locate_track(
-        &self,
-        track_id: &str,
-    ) -> Result<(CatalogFile, LocatedFile), LocateError> {
-        let file = self
+    /// roots and already opened, with the format, bitrate and length the
+    /// scan read from it.
+    pub async fn locate_track(&self, track_id: &str) -> Result<OpenedLocalFile, LocateError> {
+        let catalog = self
             .catalog
             .track(track_id)
             .await
@@ -295,7 +321,12 @@ impl LibraryFiles {
         let roots = self.roots.clone();
         tokio::task::spawn_blocking(move || {
             let registry = roots.resolver().registry().clone();
-            resolve(&registry, &file).map(|path| (file, path))
+            resolve_opened(&registry, &catalog).map(|(located, file, metadata)| OpenedLocalFile {
+                catalog,
+                located,
+                file,
+                metadata,
+            })
         })
         .await
         .map_err(|error| LocateError::Internal(error.to_string()))?
