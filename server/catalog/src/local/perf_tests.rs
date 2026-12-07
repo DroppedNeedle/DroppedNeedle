@@ -1448,7 +1448,7 @@ async fn server_play_sort_uses_kept_counts() {
         assert!(
             plan.iter().any(|line| line.starts_with("SEARCH ")
                 && line.contains("PRIMARY KEY")
-                && line.contains("(kind=? AND item_id=?)")),
+                && line.contains("(item_kind=? AND item_id=?)")),
             "read counts through their composite key: {plan:?}"
         );
         assert!(

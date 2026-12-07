@@ -604,7 +604,7 @@ const SHIPPED: &[(&str, &str)] = &[
     ),
     (
         "0215_server_play_counts.sql",
-        "320f32d0d03403683fcdb20daa3ec5f3ec581a8dd265a6be85960434c99418ed",
+        "900cb261e5890fb896e64707700a82cba9d4cbb1a755bd2d6ce4a935780970e3",
     ),
 ];
 
@@ -6593,6 +6593,7 @@ fn state_columns() -> Vec<StateColumn> {
         state("catalog_taste_groups", "trend", &Trend::ALL, Trend::as_str),
         state("catalog_user_favorites", "item_kind", &FavoriteKind::ALL, FavoriteKind::as_str),
         state("catalog_user_ratings", "item_kind", &RatedKind::ALL, RatedKind::as_str),
+        state("media_server_play_counts", "item_kind", &RatedKind::ALL, RatedKind::as_str),
         state("catalog_weekly_sets", "depth", &Depth::ALL, Depth::as_str),
         state("catalog_weekly_sets", "short_reason", &ShortReason::ALL, ShortReason::as_str),
         // compat
@@ -10239,11 +10240,11 @@ fn server_play_counts_upgrade_and_keep_in_step_with_history() {
     let totals = || {
         texts(
             &conn,
-            "SELECT kind || ':' || item_id || ':' || plays FROM media_server_play_counts ORDER BY kind, item_id",
+            "SELECT item_kind || ':' || item_id || ':' || plays FROM media_server_play_counts ORDER BY item_kind, item_id",
             [],
         )
     };
-    assert_eq!(totals(), ["albums:a:1", "artists:ar:2", "tracks:t:1"]);
+    assert_eq!(totals(), ["album:a:1", "artist:ar:2", "track:t:1"]);
     conn.execute_batch(
         "INSERT INTO library_play_history
              (id,user_id,local_track_id,local_album_id,local_artist_id,track_name,artist_name,played_at)
@@ -10252,7 +10253,7 @@ fn server_play_counts_upgrade_and_keep_in_step_with_history() {
              local_artist_id = 'ar2' WHERE id = 'p2';
          UPDATE library_play_history SET played_at = 9 WHERE id = 'p1';",
     ).unwrap();
-    assert_eq!(totals(), ["artists:ar:2", "artists:ar2:1", "tracks:t:3"]);
+    assert_eq!(totals(), ["artist:ar:2", "artist:ar2:1", "track:t:3"]);
     conn.execute_batch(
         "UPDATE library_play_history SET local_track_id = NULL, local_album_id = 'b'
              WHERE id = 'p2';
@@ -10261,11 +10262,11 @@ fn server_play_counts_upgrade_and_keep_in_step_with_history() {
     .unwrap();
     assert_eq!(
         totals(),
-        ["albums:b:1", "artists:ar:1", "artists:ar2:1", "tracks:t:1"]
+        ["album:b:1", "artist:ar:1", "artist:ar2:1", "track:t:1"]
     );
     conn.execute_batch("DELETE FROM auth_users WHERE id = 'v'")
         .unwrap();
-    assert_eq!(totals(), ["artists:ar:1", "tracks:t:1"]);
+    assert_eq!(totals(), ["artist:ar:1", "track:t:1"]);
     conn.execute_batch(
         "UPDATE library_play_history SET local_track_id = NULL, local_album_id = NULL,
              local_artist_id = NULL WHERE id = 'p1';",
