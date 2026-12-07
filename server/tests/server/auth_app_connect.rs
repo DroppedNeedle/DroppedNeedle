@@ -1061,7 +1061,7 @@ async fn device_authorization_is_per_client_and_trades_once_after_browser_approv
     assert_eq!(token["username"], "owner");
     assert_eq!(
         poll_device(&app, CLIENT, &grant).await,
-        refused("expired_token")
+        refused("invalid_grant")
     );
 
     let bearer = format!("Bearer {}", token["access_token"].as_str().unwrap());

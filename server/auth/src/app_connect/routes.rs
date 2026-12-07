@@ -10,6 +10,10 @@
 //! answers of RFC 6749 section 5 rather than the native error envelope. Its
 //! 5xx still go through the request boundary.
 
+use std::net::SocketAddr;
+
+use axum::extract::ConnectInfo;
+
 use axum::{
     Json,
     body::{Bytes, to_bytes},
@@ -30,8 +34,10 @@ use super::token::{
     AppConnectTokenError, AppConnectTokenErrorCode, AppConnectTokenResponse, TokenRequest, is_form,
 };
 use super::{AppConnectError, AppConnectService, TokenStepError};
+use crate::session::client_ip::client_ip;
 use crate::session::login::NO_STORE;
 use crate::session::middleware::{CallerChecks, effective_origin};
+use crate::session::rate_limit::address_key;
 use crate::session::stated::StatedAddresses;
 use crate::users::User;
 use droppedneedle_kernel::config::TrustedProxies;
@@ -277,6 +283,11 @@ pub async fn app_connect_device_handler(
             "Add this HTTPS origin under Settings, Security, Public address before linking devices.",
         ));
     };
+    let client_address = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|peer| address_key(client_ip(peer.0, request.headers(), &address.trusted)))
+        .unwrap_or_else(|| "ip:unknown".to_owned());
     let Ok(body) = to_bytes(request.into_body(), 2048).await else {
         return invalid();
     };
@@ -301,6 +312,7 @@ pub async fn app_connect_device_handler(
             name: device_name,
         },
         verification_uri,
+        client_address,
     ))
 }
 

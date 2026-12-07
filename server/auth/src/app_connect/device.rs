@@ -21,6 +21,10 @@ const CODE_LEN: usize = 6;
 const EXPIRES_IN: i64 = 300;
 const INTERVAL: i64 = 5;
 const MAX_PENDING: usize = 256;
+const MAX_PENDING_PER_ADDRESS: usize = 8;
+const MAX_PENDING_PER_CLIENT: usize = 64;
+const RECLAIM_AFTER: i64 = 60;
+const CODE_ATTEMPTS: usize = 4;
 
 /// Client registration and optional label at the device authorization endpoint.
 #[derive(Deserialize, ToSchema)]
@@ -111,6 +115,8 @@ enum Decision {
 
 struct PendingDevice {
     device: Device,
+    address: String,
+    reviewed: bool,
     user_code_hash: String,
     request_id: String,
     expires_at: i64,
@@ -158,27 +164,63 @@ impl PendingDevices {
         &self,
         device: Device,
         verification_uri: String,
+        address: String,
         now: i64,
     ) -> Result<DeviceAuthorizationResponse, TokenStepError> {
-        let secret = tokens::mint_token().map_err(|error| UsersError::internal(&error))?;
-        let request_id = tokens::mint_token().map_err(|error| UsersError::internal(&error))?;
         let mut pending = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
         pending.retain(|_, row| row.expires_at > now);
-        if pending.len() >= MAX_PENDING {
-            return Err(TokenStepError::DeviceUnavailable);
-        }
-        let code = user_code().map_err(|error| UsersError::internal(&error))?;
-        let user_code_hash = hash_token(&code);
         if pending
             .values()
-            .any(|row| row.user_code_hash == user_code_hash)
+            .filter(|row| row.address == address)
+            .count()
+            >= MAX_PENDING_PER_ADDRESS
         {
             return Err(TokenStepError::DeviceUnavailable);
+        }
+        let same_client =
+            |row: &PendingDevice| row.device.client.client_id == device.client.client_id;
+        let client_full =
+            pending.values().filter(|row| same_client(row)).count() >= MAX_PENDING_PER_CLIENT;
+        let reclaim = if client_full || pending.len() >= MAX_PENDING {
+            // Keep recently displayed codes usable and preserve any grant already
+            // seen by a signed-in approver. Only reclaim an abandoned start.
+            let key = pending
+                .iter()
+                .filter(|(_, row)| {
+                    !row.reviewed
+                        && matches!(row.decision, Decision::Pending)
+                        && row.expires_at <= now.saturating_add(EXPIRES_IN - RECLAIM_AFTER)
+                        && (!client_full || same_client(row))
+                })
+                .min_by_key(|(_, row)| row.expires_at)
+                .map(|(key, _)| key.clone())
+                .ok_or(TokenStepError::DeviceUnavailable)?;
+            Some(key)
+        } else {
+            None
+        };
+        let secret = tokens::mint_token().map_err(|error| UsersError::internal(&error))?;
+        let request_id = tokens::mint_token().map_err(|error| UsersError::internal(&error))?;
+        let (code, user_code_hash) = (0..CODE_ATTEMPTS)
+            .map(|_| {
+                let code = user_code().map_err(|error| UsersError::internal(&error))?;
+                let hash = hash_token(&code);
+                Ok::<_, TokenStepError>((code, hash))
+            })
+            .find(|candidate| match candidate {
+                Ok((_, hash)) => !pending.values().any(|row| &row.user_code_hash == hash),
+                Err(_) => true,
+            })
+            .ok_or(TokenStepError::DeviceUnavailable)??;
+        if let Some(key) = reclaim {
+            pending.remove(&key);
         }
         pending.insert(
             hash_token(&secret),
             PendingDevice {
                 device,
+                address,
+                reviewed: false,
                 user_code_hash,
                 request_id,
                 expires_at: now.saturating_add(EXPIRES_IN),
@@ -201,12 +243,13 @@ impl PendingDevices {
     fn lookup(&self, raw: &str, now: i64) -> Option<(String, Device, String)> {
         let code = normalize(raw)?;
         let hash = hash_token(&code);
-        let pending = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
-        let row = pending.values().find(|row| {
+        let mut pending = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        let row = pending.values_mut().find(|row| {
             row.user_code_hash == hash
                 && row.expires_at > now
                 && matches!(row.decision, Decision::Pending)
         })?;
+        row.reviewed = true;
         Some((
             row.request_id.clone(),
             row.device.clone(),
@@ -241,7 +284,7 @@ impl PendingDevices {
 
         let hash = hash_token(&trade.device_code);
         let mut pending = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
-        let row = pending.get_mut(&hash).ok_or(ExpiredToken)?;
+        let row = pending.get_mut(&hash).ok_or(InvalidGrant)?;
         if row.expires_at <= now {
             pending.remove(&hash);
             return Err(ExpiredToken);
@@ -258,7 +301,7 @@ impl PendingDevices {
         if matches!(row.decision, Decision::Pending) {
             return Err(AuthorizationPending);
         }
-        let row = pending.remove(&hash).ok_or(ExpiredToken)?;
+        let row = pending.remove(&hash).ok_or(InvalidGrant)?;
         match row.decision {
             Decision::Approved(user_id) => Ok((row.device, user_id)),
             Decision::Denied => Err(AccessDenied),
@@ -278,6 +321,7 @@ impl AppConnectService {
         &self,
         request: DeviceAuthorizationRequest,
         verification_uri: String,
+        address: String,
     ) -> Result<DeviceAuthorizationResponse, TokenStepError> {
         let apps = self.apps().ok_or(TokenStepError::SettingsUnreadable)?;
         let client = apps
@@ -295,6 +339,7 @@ impl AppConnectService {
                 name,
             },
             verification_uri,
+            address,
             self.users.clock.now_unix(),
         )
     }
@@ -408,5 +453,132 @@ impl AppConnectService {
             token_type: AppConnectTokenType::Bearer,
             username: user.username_display.or(user.username).unwrap_or(user.id),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const URI: &str = "https://music.example/connect/device";
+
+    fn device(client_id: &str) -> Device {
+        Device {
+            client: AppConnectClient {
+                client_id: client_id.to_owned(),
+                ..Default::default()
+            },
+            name: None,
+        }
+    }
+
+    #[test]
+    fn pending_limit_is_shared_by_one_address_across_registrations() {
+        let grants = PendingDevices::default();
+        for n in 0..MAX_PENDING_PER_ADDRESS {
+            grants
+                .issue(
+                    device(&format!("app-{n}")),
+                    URI.to_owned(),
+                    "a".to_owned(),
+                    0,
+                )
+                .expect("an available address slot");
+        }
+        assert!(matches!(
+            grants.issue(device("another"), URI.to_owned(), "a".to_owned(), 0),
+            Err(TokenStepError::DeviceUnavailable)
+        ));
+        assert!(
+            grants
+                .issue(device("another"), URI.to_owned(), "b".to_owned(), 0)
+                .is_ok()
+        );
+        assert!(
+            grants
+                .issue(
+                    device("another"),
+                    URI.to_owned(),
+                    "a".to_owned(),
+                    EXPIRES_IN
+                )
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn saturated_client_reclaims_older_unreviewed_grants_and_keeps_reviewed_codes() {
+        let grants = PendingDevices::default();
+        let mut issued = Vec::new();
+        for n in 0..MAX_PENDING_PER_CLIENT {
+            issued.push(
+                grants
+                    .issue(device("player"), URI.to_owned(), format!("address-{n}"), 0)
+                    .expect("an available client slot"),
+            );
+        }
+
+        let reviewing = &issued[0];
+        let (review_id, _, _) = grants
+            .lookup(&reviewing.user_code, 1)
+            .expect("reviewable code");
+        let approved = &issued[1];
+        let (approval_id, _, _) = grants
+            .lookup(&approved.user_code, 1)
+            .expect("approvable code");
+        assert!(grants.decide(
+            &approved.user_code,
+            &approval_id,
+            Decision::Approved("listener".into()),
+            1
+        ));
+
+        assert!(matches!(
+            grants.issue(
+                device("player"),
+                URI.to_owned(),
+                "new-address".to_owned(),
+                RECLAIM_AFTER - 1
+            ),
+            Err(TokenStepError::DeviceUnavailable)
+        ));
+        grants
+            .issue(
+                device("other-player"),
+                URI.to_owned(),
+                "another-address".to_owned(),
+                1,
+            )
+            .expect("the first client cannot reserve the whole pool");
+        grants
+            .issue(
+                device("player"),
+                URI.to_owned(),
+                "new-address".to_owned(),
+                RECLAIM_AFTER,
+            )
+            .expect("an older code has not been viewed");
+        assert!(grants.decide(
+            &reviewing.user_code,
+            &review_id,
+            Decision::Denied,
+            RECLAIM_AFTER
+        ));
+        let trade = DeviceTokenRequest {
+            grant_type: "urn:ietf:params:oauth:grant-type:device_code".into(),
+            device_code: approved.device_code.clone(),
+            client_id: "player".into(),
+        };
+        assert_eq!(
+            grants
+                .poll(&trade, RECLAIM_AFTER)
+                .expect("approved code retained")
+                .1,
+            "listener"
+        );
+        assert!(matches!(
+            grants.poll(&trade, RECLAIM_AFTER),
+            Err(AppConnectTokenErrorCode::InvalidGrant)
+        ));
     }
 }
