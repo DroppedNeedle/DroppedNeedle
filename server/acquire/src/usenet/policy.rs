@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::landing::quality::{RecipeFit, names_format, recipe_fit};
-use crate::settings::{clamp_u32, clamp_u64};
+use crate::settings::{
+    clamp_u32, clamp_u64, has_ignored_term, missing_required_term, normalise_terms,
+};
 use droppedneedle_kernel::runtime_config::sections::{DownloadPolicy, QualityRecipeEntry};
 
 /// Words in a release title that name a format a recipe cannot list.
@@ -424,6 +426,10 @@ pub struct UsenetPolicy {
     pub retention_days: u32,
     /// Hard upper bound on one album's total size in MB (0 = unbounded).
     pub max_size_mb: u64,
+    /// Normalised terms whose appearance in a release title refuses it.
+    pub ignored_terms: Vec<String>,
+    /// Normalised terms that must all appear in a release title.
+    pub required_terms: Vec<String>,
     /// Stored `DownloadPolicy` revision this policy was built from, when read
     /// from the live config store.
     pub policy_revision: Option<i64>,
@@ -443,6 +449,8 @@ impl Default for UsenetPolicy {
             queued_timeout: Duration::from_secs(120 * 60),
             retention_days: 0,
             max_size_mb: 0,
+            ignored_terms: Vec::new(),
+            required_terms: Vec::new(),
             policy_revision: None,
         }
     }
@@ -474,6 +482,8 @@ impl UsenetPolicy {
         out.quality_recipe.clone_from(&policy.quality_recipe);
         out.retention_days = clamp_u32(policy.usenet_retention_days);
         out.max_size_mb = clamp_u64(policy.max_size_mb);
+        out.ignored_terms = normalise_terms(&policy.ignored_terms);
+        out.required_terms = normalise_terms(&policy.required_terms);
         out.stall_timeout =
             Duration::from_secs(clamp_u64(policy.download_stall_timeout_minutes).max(1) * 60);
         out.queued_timeout =
@@ -605,7 +615,17 @@ impl UsenetPolicy {
         if self.max_size_mb == 0 {
             return true;
         }
-        size_bytes <= self.max_size_mb * 1024 * 1024
+        size_bytes <= self.max_size_mb.saturating_mul(1024 * 1024)
+    }
+
+    /// Whether `title` contains any configured ignored term (case-insensitive).
+    pub fn has_ignored_term(&self, title: &str) -> bool {
+        has_ignored_term(title, &self.ignored_terms)
+    }
+
+    /// Whether `title` is missing any configured required term (case-insensitive).
+    pub fn missing_required_term(&self, title: &str) -> bool {
+        missing_required_term(title, &self.required_terms)
     }
 }
 
@@ -915,5 +935,37 @@ mod tests {
             flac_only_cd.recipe_rank_for(&[3040, 3010], "Portishead - Dummy [FLAC]", album),
             usize::MAX
         );
+    }
+
+    #[test]
+    fn usenet_policy_normalises_terms_and_guards_max_size_mb_overflow() {
+        let saved = DownloadPolicy {
+            max_size_mb: 500,
+            ignored_terms: vec!["  Vinyl  ".to_owned(), " ".to_owned()],
+            required_terms: vec!["  WEB ".to_owned(), String::new()],
+            ..DownloadPolicy::default()
+        };
+        let policy = UsenetPolicy::from_saved(&saved);
+        assert_eq!(policy.max_size_mb, 500);
+        assert_eq!(policy.ignored_terms, vec!["vinyl"]);
+        assert_eq!(policy.required_terms, vec!["web"]);
+        assert!(policy.has_ignored_term("Artist - Album [VINYL] [WEB]"));
+        assert!(!policy.has_ignored_term("Artist - Album [WEB]"));
+        assert!(!policy.missing_required_term("Artist - Album [web]"));
+        assert!(policy.missing_required_term("Artist - Album [CD]"));
+        assert!(policy.within_size_cap(500 * 1024 * 1024));
+        assert!(!policy.within_size_cap(500 * 1024 * 1024 + 1));
+
+        // Huge max_size_mb values saturate instead of overflowing.
+        let huge = UsenetPolicy {
+            max_size_mb: u64::MAX,
+            ..UsenetPolicy::v2_defaults()
+        };
+        assert!(huge.within_size_cap(u64::MAX));
+        let half_huge = UsenetPolicy {
+            max_size_mb: u64::MAX / 2,
+            ..UsenetPolicy::v2_defaults()
+        };
+        assert!(half_huge.within_size_cap(1_000_000_000));
     }
 }

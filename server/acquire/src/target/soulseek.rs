@@ -61,11 +61,11 @@ pub(crate) fn miss(
     }
     if relevant
         .iter()
-        .any(|pick| !pick.not_an_upgrade && pick.out_of_band)
+        .any(|pick| !pick.not_an_upgrade && (pick.out_of_band || !pick.refusals.is_empty()))
     {
         return SoulseekMiss::Nothing {
             reason: Reason::NothingAllowed,
-            detail: "slskd has folders for this, but none in your quality settings".to_owned(),
+            detail: "slskd has folders for this, but none in your download settings".to_owned(),
         };
     }
     if relevant.iter().all(|pick| pick.not_an_upgrade) {

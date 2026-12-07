@@ -74,6 +74,57 @@ fn cached_soulseek_allowed(
     use crate::slskd::policy::search_tier;
     use droppedneedle_library::tags::{AudioFormat, format_for_extension};
 
+    if policy.max_size_mb > 0 {
+        let file_bytes: u64 = if !candidate.view.files.is_empty() {
+            candidate
+                .view
+                .files
+                .iter()
+                .filter_map(|file| u64::try_from(file.size).ok())
+                .fold(0_u64, u64::saturating_add)
+        } else if let Pin::Soulseek { files, .. } = &candidate.pin {
+            files
+                .iter()
+                .filter_map(|file| u64::try_from(file.size).ok())
+                .fold(0_u64, u64::saturating_add)
+        } else {
+            0
+        };
+        let size_bytes = file_bytes.max(candidate.view.size_bytes);
+        if size_bytes > policy.max_size_mb.saturating_mul(1024 * 1024) {
+            return false;
+        }
+    }
+
+    if !policy.ignored_terms.is_empty() || !policy.required_terms.is_empty() {
+        let folder = match &candidate.pin {
+            Pin::Soulseek { folder, .. } if !folder.is_empty() => folder.as_str(),
+            _ => candidate.view.title.as_str(),
+        };
+        let haystack = if !candidate.view.files.is_empty() {
+            super::slskd::folders::term_haystack(
+                folder,
+                candidate
+                    .view
+                    .files
+                    .iter()
+                    .map(|file| file.filename.as_str()),
+            )
+        } else if let Pin::Soulseek { files, .. } = &candidate.pin {
+            super::slskd::folders::term_haystack(
+                folder,
+                files.iter().map(|file| file.filename.as_str()),
+            )
+        } else {
+            super::slskd::folders::term_haystack(folder, std::iter::empty())
+        };
+        if crate::settings::has_ignored_term(&haystack, &policy.ignored_terms)
+            || crate::settings::missing_required_term(&haystack, &policy.required_terms)
+        {
+            return false;
+        }
+    }
+
     let check_file = |extension: &str, bitrate: Option<i32>| -> bool {
         let Some(format) =
             format_for_extension(&extension.to_ascii_lowercase()).map(AudioFormat::as_str)
@@ -369,6 +420,7 @@ impl SlskdSource {
                     match stage {
                         LadderStage::Specific => listed.iter().any(|pick| {
                             !pick.out_of_band
+                                && pick.refusals.is_empty()
                                 && !pick.not_an_upgrade
                                 && !pick.holds_nothing()
                                 && !matches!(
@@ -1336,10 +1388,10 @@ impl UsenetSource {
         .await
     }
 
-    /// How a release is outside the download settings: a category or a
-    /// title that says the recipe does not list it, or a size over the cap.
-    /// `names` is what was asked for, which the title's words never count
-    /// against.
+    /// How a release is outside the download settings: quality outside the
+    /// recipe/band, size over the cap, an ignored term, or a missing required
+    /// term. `names` is what was asked for, which the title's words never
+    /// count against for quality checks.
     fn refusals(&self, hit: &IndexerResult, names: &[&str]) -> Vec<CandidateRefusal> {
         usenet_refusals(&self.policy, hit, names)
     }
@@ -2011,6 +2063,12 @@ fn usenet_refusals(
     }
     if !policy.within_size_cap(hit.usenet.size_bytes) {
         refusal.push(CandidateRefusal::OverSizeCap);
+    }
+    if policy.has_ignored_term(&hit.usenet.title) {
+        refusal.push(CandidateRefusal::IgnoredTerm);
+    }
+    if policy.missing_required_term(&hit.usenet.title) {
+        refusal.push(CandidateRefusal::RequiredTermMissing);
     }
     refusal
 }

@@ -489,7 +489,11 @@ impl Candidate {
                 }
                 let pick = picks.remove(0);
                 let (tier, _) = folder_note(&pick);
-                if pick.out_of_band || pick.not_an_upgrade || tier != CandidateTier::Recommended {
+                if pick.out_of_band
+                    || pick.not_an_upgrade
+                    || !pick.refusals.is_empty()
+                    || tier != CandidateTier::Recommended
+                {
                     return None;
                 }
                 let quality = pick.quality;
@@ -538,14 +542,9 @@ impl Candidate {
         }
     }
 
-    /// A ranked Soulseek folder; one whose known quality is outside the
-    /// band or the recipe is refused.
+    /// A ranked Soulseek folder; one that fails quality, size, or term policy
+    /// rules is refused.
     pub fn from_folder(pick: FolderPick) -> Self {
-        let refusal = if pick.out_of_band {
-            vec![CandidateRefusal::QualityOutsideRange]
-        } else {
-            Vec::new()
-        };
         let has_free_slot = pick.files.iter().any(|file| file.has_free_slot);
         let queue_length = pick.files.iter().map(|file| file.queue_length).min();
         let upload_speed = pick.files.iter().map(|file| file.upload_speed).max();
@@ -560,7 +559,7 @@ impl Candidate {
             .files
             .iter()
             .map(|file| u64::try_from(file.size.max(0)).unwrap_or(0))
-            .sum();
+            .fold(0_u64, u64::saturating_add);
         let format = soulseek_format(&pick.files);
         let files: Vec<CandidateFile> = pick
             .files
@@ -586,6 +585,7 @@ impl Candidate {
                 .collect(),
         };
         let known = pick.total > 0;
+        let refusal = pick.refusals;
         Self {
             view: SearchCandidateView {
                 candidate_index: 0,
@@ -1206,5 +1206,159 @@ mod tests {
         assert_eq!(candidate.view.tier, CandidateTier::Possible);
         assert_eq!(candidate.view.note.code, CandidateNoteCode::TitleUnclear);
         assert!(!candidate.is_refused());
+    }
+
+    #[test]
+    fn fit_edition_refuses_soulseek_folder_failing_size_or_term_policy() {
+        let mb = 1024 * 1024_i64;
+        let track = |n: i64, title: &str| ExpectedTrack {
+            track_number: n,
+            disc_number: 1,
+            duration_seconds: Some(200.0),
+            recording_mbid: None,
+            title: Some(title.to_owned()),
+            release_track_mbid: None,
+            isrcs: Vec::new(),
+        };
+        let edition_a = vec![track(1, "Alpha"), track(2, "Beta"), track(3, "Gamma")];
+        let edition_b = vec![track(1, "Alpha"), track(2, "Beta")];
+        let make = |folder: &str, file: &str, size: i64| SearchResult {
+            username: "peer".to_owned(),
+            filename: format!("{folder}\\{file}"),
+            parent_directory: String::new(),
+            size,
+            extension: "flac".to_owned(),
+            bitrate: None,
+            bit_depth: Some(16),
+            sample_rate: Some(44_100),
+            duration: Some(200.0),
+            has_free_slot: true,
+            upload_speed: 500_000,
+            queue_length: 0,
+        };
+        let no_cooldown = HashSet::new();
+        let req_a = RankRequest {
+            tracklist: &edition_a,
+            wanted: &[],
+            single_track: false,
+            artist_name: "Artist",
+            album_title: "Album",
+            edition_mode: EditionMode::AnyOfGroup,
+            cooled_down_peers: &no_cooldown,
+            held_tier: None,
+        };
+
+        // Case A: OverSizeCap on Edition B (60 MB + 60 MB = 120 MB > 100 MB cap).
+        let size_policy = DownloadPolicy {
+            max_size_mb: 100,
+            ..DownloadPolicy::default()
+        };
+        let size_hits = vec![
+            make("Music\\Album", "01 Alpha.flac", 60 * mb),
+            make("Music\\Album", "02 Beta.flac", 60 * mb),
+        ];
+        let picks = rank_listing(&size_hits, req_a, &size_policy);
+        assert_eq!(picks[0].refusals, vec![CandidateRefusal::OverSizeCap]);
+        let mut cand = Candidate::from_listed_folder(
+            picks[0].clone(),
+            &size_policy,
+            "Artist",
+            "Album",
+            false,
+            None,
+        );
+        assert_eq!(cand.view.tier, CandidateTier::Refused);
+        assert_eq!(cand.view.refusal, vec![CandidateRefusal::OverSizeCap]);
+        assert!(
+            cand.fit_edition(&edition_b, EditionMode::AnyOfGroup)
+                .is_none(),
+            "OverSizeCap folder must not be promoted by fit_edition"
+        );
+
+        // Case A2: Possible (title conflict on 1-track Edition 1 where only_paired = false
+        // isn't triggered, or 1-track single edition where only track 1 fits within 100 MB):
+        // refitting onto 2-track Edition B adds track 2, exceeding the 100 MB cap.
+        let single_edition = vec![track(1, "Alpha")];
+        let req_single = RankRequest {
+            tracklist: &single_edition,
+            ..req_a
+        };
+        let single_picks = rank_listing(&size_hits, req_single, &size_policy);
+        assert!(single_picks[0].refusals.is_empty());
+        let mut cand_single = Candidate::from_listed_folder(
+            single_picks[0].clone(),
+            &size_policy,
+            "Artist",
+            "Album",
+            false,
+            None,
+        );
+        assert!(!cand_single.is_refused());
+        assert!(
+            cand_single
+                .fit_edition(&edition_b, EditionMode::AnyOfGroup)
+                .is_none(),
+            "refit that crosses max_size_mb must not promote"
+        );
+
+        // Case B: IgnoredTerm on Edition B.
+        let ignored_policy = DownloadPolicy {
+            ignored_terms: vec!["vinyl".to_owned()],
+            ..DownloadPolicy::default()
+        };
+        let ignored_hits = vec![
+            make("Music\\Album", "01 Alpha.flac", 30 * mb),
+            make("Music\\Album", "02 Beta (Vinyl).flac", 30 * mb),
+        ];
+        let picks = rank_listing(&ignored_hits, req_a, &ignored_policy);
+        assert_eq!(picks[0].refusals, vec![CandidateRefusal::IgnoredTerm]);
+        let mut cand = Candidate::from_listed_folder(
+            picks[0].clone(),
+            &ignored_policy,
+            "Artist",
+            "Album",
+            false,
+            None,
+        );
+        assert_eq!(cand.view.tier, CandidateTier::Refused);
+        assert_eq!(cand.view.refusal, vec![CandidateRefusal::IgnoredTerm]);
+        assert!(
+            cand.fit_edition(&edition_b, EditionMode::AnyOfGroup)
+                .is_none(),
+            "IgnoredTerm folder must not be promoted by fit_edition"
+        );
+
+        // Case C: RequiredTermMissing on Edition B.
+        let required_policy = DownloadPolicy {
+            required_terms: vec!["web".to_owned()],
+            ..DownloadPolicy::default()
+        };
+        let missing_hits = vec![
+            make("Music\\Album (CD)", "01 Alpha.flac", 30 * mb),
+            make("Music\\Album (CD)", "02 Beta.flac", 30 * mb),
+        ];
+        let picks = rank_listing(&missing_hits, req_a, &required_policy);
+        assert_eq!(
+            picks[0].refusals,
+            vec![CandidateRefusal::RequiredTermMissing]
+        );
+        let mut cand = Candidate::from_listed_folder(
+            picks[0].clone(),
+            &required_policy,
+            "Artist",
+            "Album",
+            false,
+            None,
+        );
+        assert_eq!(cand.view.tier, CandidateTier::Refused);
+        assert_eq!(
+            cand.view.refusal,
+            vec![CandidateRefusal::RequiredTermMissing]
+        );
+        assert!(
+            cand.fit_edition(&edition_b, EditionMode::AnyOfGroup)
+                .is_none(),
+            "RequiredTermMissing folder must not be promoted by fit_edition"
+        );
     }
 }

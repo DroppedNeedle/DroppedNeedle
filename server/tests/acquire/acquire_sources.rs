@@ -3218,3 +3218,655 @@ async fn slskd_discard_skips_files_owned_by_active_sibling_attempt() {
         "same-peer sibling file must not be deleted"
     );
 }
+
+#[tokio::test]
+async fn soulseek_and_usenet_enforce_ignored_terms_required_terms_and_max_size_mb() {
+    use droppedneedle_acquire::downloads::SourceError;
+    use droppedneedle_acquire::reason::Reason;
+    use droppedneedle_acquire::search_jobs::candidates::{CandidateRefusal, CandidateTier};
+    use droppedneedle_acquire::search_jobs::store::{JobPayload, JobStatus, JobStore, NewJob};
+    use droppedneedle_kernel::runtime_config::sections::DownloadPolicy as SavedPolicy;
+
+    let mb = 1024 * 1024_i64;
+    let saved_slskd = SavedPolicy {
+        max_size_mb: 100,
+        ignored_terms: vec!["  Vinyl  ".to_owned(), String::new()],
+        required_terms: vec!["  WEB  ".to_owned()],
+        ..SavedPolicy::default()
+    };
+    let slskd_policy = DownloadPolicy {
+        search_timeout: Duration::from_secs(2),
+        completion_grace: Duration::from_secs(2),
+        poll_interval: Duration::from_millis(10),
+        ..DownloadPolicy::from_saved(&saved_slskd)
+    };
+
+    // --- Soulseek ---
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let peer_entry = |peer: &str, path: &str, size: i64| {
+        json!({
+            "username": peer,
+            "hasFreeUploadSlot": true,
+            "uploadSpeed": 1_000_000,
+            "queueLength": 0,
+            "fileCount": 1,
+            "lockedFileCount": 0,
+            "lockedFiles": [],
+            "token": 1,
+            "files": [{
+                "filename": path,
+                "size": size,
+                "extension": "flac",
+                "bitDepth": 16,
+                "sampleRate": 44_100,
+                "length": 300
+            }]
+        })
+    };
+    let clean = peer_entry(
+        "clean-peer",
+        r"D:\Share\Vinyl\Portishead\Dummy (WEB)\01 Mysterons.flac",
+        30 * mb,
+    );
+    let ignored_leaf = peer_entry(
+        "ignored-leaf",
+        r"D:\Share\Portishead\Dummy (WEB) (Vinyl Rip)\01 Mysterons.flac",
+        30 * mb,
+    );
+    let ignored_file = peer_entry(
+        "ignored-file",
+        r"D:\Share\Portishead\Dummy (WEB)\01 Mysterons (Vinyl).flac",
+        30 * mb,
+    );
+    let missing_req = peer_entry(
+        "missing-req",
+        r"D:\Share\WEB\Portishead\Dummy (CD)\01 Mysterons.flac",
+        30 * mb,
+    );
+    let over_cap = peer_entry(
+        "over-cap",
+        r"D:\Share\Portishead\Dummy (WEB)\01 Mysterons.flac",
+        150 * mb,
+    );
+
+    mock.script_responses(vec![
+        over_cap.clone(),
+        ignored_leaf.clone(),
+        ignored_file.clone(),
+        missing_req.clone(),
+        clean.clone(),
+    ]);
+
+    let dir = ScratchDir::new("policy-terms-size");
+    let mount = dir.join("downloads");
+    std::fs::create_dir_all(&mount).expect("mount");
+    let make_slskd = |policy: DownloadPolicy, journal: Arc<Journal>, targets| {
+        let repo = SlskdRepository::new(
+            SlskdClient::new(ReqwestSlskdHttp::new(
+                reqwest::Client::new(),
+                &mock.base_url(),
+                MOCK_API_KEY,
+            )),
+            &mock.base_url(),
+            MOCK_API_KEY,
+            mount.clone(),
+            policy,
+            Arc::new(ManualClock::at(1_700_000_000_000)),
+        );
+        SlskdSource::new(Arc::new(repo), journal, targets)
+    };
+
+    let journal = journal_with_task("t-slskd-auto", "Portishead", "Dummy").await;
+    let targets = no_targets(&journal).await;
+    let source = make_slskd(slskd_policy.clone(), journal.clone(), targets.clone());
+
+    // Manual search: clean candidate first, refused candidates after with exact codes.
+    let target = SearchTarget {
+        artist: "Portishead".to_owned(),
+        album_title: "Dummy".to_owned(),
+        year: Some(1994),
+        tracklist: Vec::new(),
+        barcode: None,
+        wanted: Vec::new(),
+        track: None,
+        edition_mode: droppedneedle_acquire::edition::EditionMode::Pinned,
+        tracklist_unread: false,
+        is_upgrade: false,
+        held_tier: None,
+    };
+    let listed = source.search(&target).await.expect("manual search");
+    assert_eq!(listed.len(), 5);
+    assert_eq!(listed[0].view.username.as_deref(), Some("clean-peer"));
+    assert!(!listed[0].is_refused());
+    let refused_by_peer: HashMap<&str, (CandidateTier, Vec<CandidateRefusal>)> = listed[1..]
+        .iter()
+        .map(|cand| {
+            (
+                cand.view.username.as_deref().unwrap_or_default(),
+                (cand.view.tier, cand.view.refusal.clone()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        refused_by_peer["over-cap"],
+        (CandidateTier::Refused, vec![CandidateRefusal::OverSizeCap])
+    );
+    assert_eq!(
+        refused_by_peer["ignored-leaf"],
+        (CandidateTier::Refused, vec![CandidateRefusal::IgnoredTerm])
+    );
+    assert_eq!(
+        refused_by_peer["ignored-file"],
+        (CandidateTier::Refused, vec![CandidateRefusal::IgnoredTerm])
+    );
+    assert_eq!(
+        refused_by_peer["missing-req"],
+        (
+            CandidateTier::Refused,
+            vec![CandidateRefusal::RequiredTermMissing]
+        )
+    );
+
+    // Automatic enqueue skips all refused folders and picks clean-peer.
+    let handle = source.enqueue("t-slskd-auto", 0).await.expect("auto pick");
+    assert_eq!(handle.username, "clean-peer");
+
+    // Confirmed manual pick of a refused Soulseek candidate succeeds.
+    let jobs = JobStore::new(journal.db().clone());
+    jobs.insert(NewJob {
+        id: "job-slskd-refused".to_owned(),
+        user_id: "u1".to_owned(),
+        artist_name: "Portishead".to_owned(),
+        album_title: "Dummy".to_owned(),
+        year: Some(1994),
+        release_group_mbid: Some("rg-1".to_owned()),
+        release_mbid: None,
+    })
+    .await
+    .expect("job inserts");
+    let refused_idx = listed
+        .iter()
+        .position(|c| c.view.username.as_deref() == Some("ignored-leaf"))
+        .expect("ignored-leaf listed");
+    jobs.finish(
+        "job-slskd-refused",
+        JobStatus::Completed,
+        JobPayload {
+            candidates: listed.clone(),
+            ..JobPayload::default()
+        },
+        None,
+    )
+    .await
+    .expect("job finishes");
+    journal
+        .run("test.seed_manual_slskd", move |store| {
+            store.insert_task(
+                &NewTask {
+                    id: "t-slskd-manual".to_owned(),
+                    user_id: "u1".to_owned(),
+                    artist_name: "Portishead".to_owned(),
+                    album_title: "Dummy".to_owned(),
+                    release_group_mbid: "rg-1".to_owned(),
+                    origin: "user".to_owned(),
+                    retry_count: 0,
+                },
+                1_700_000_000.0,
+            )?;
+            store.link_candidate(
+                "t-slskd-manual",
+                &SourceTag::Soulseek.to_string(),
+                Some("ignored-leaf"),
+                "job-slskd-refused",
+                refused_idx as i64,
+                true,
+                1_700_000_000.0,
+            )
+        })
+        .await
+        .expect("manual task links");
+    let manual_handle = source
+        .enqueue("t-slskd-manual", 0)
+        .await
+        .expect("confirmed manual pick succeeds");
+    assert_eq!(manual_handle.username, "ignored-leaf");
+    assert!(manual_handle.pinned);
+
+    // Cached Soulseek failover refuses a cached candidate that fails a tightened policy.
+    let loose_source = make_slskd(
+        DownloadPolicy {
+            search_timeout: Duration::from_secs(2),
+            completion_grace: Duration::from_secs(2),
+            poll_interval: Duration::from_millis(10),
+            ..DownloadPolicy::default()
+        },
+        journal.clone(),
+        targets.clone(),
+    );
+    let loose_listed = loose_source.search(&target).await.expect("loose search");
+    // Place a distinct initial candidate at index 0, followed by all 4 disallowed
+    // peers and clean-peer last, so failover walks every policy-refused peer
+    // before accepting clean-peer without falling back to a live search.
+    let mut initial = loose_listed
+        .iter()
+        .find(|c| c.view.username.as_deref() == Some("over-cap"))
+        .expect("over-cap candidate")
+        .clone();
+    initial.view.username = Some("initial-peer".to_owned());
+    if let droppedneedle_acquire::search_jobs::candidates::Pin::Soulseek { username, .. } =
+        &mut initial.pin
+    {
+        *username = "initial-peer".to_owned();
+    }
+    let mut failover_candidates = vec![initial];
+    for wanted_peer in [
+        "over-cap",
+        "ignored-leaf",
+        "ignored-file",
+        "missing-req",
+        "clean-peer",
+    ] {
+        failover_candidates.push(
+            loose_listed
+                .iter()
+                .find(|c| c.view.username.as_deref() == Some(wanted_peer))
+                .unwrap_or_else(|| panic!("missing {wanted_peer} candidate"))
+                .clone(),
+        );
+    }
+    for (idx, cand) in failover_candidates.iter_mut().enumerate() {
+        cand.view.candidate_index = idx;
+    }
+    jobs.insert(NewJob {
+        id: "job-slskd-failover".to_owned(),
+        user_id: "u1".to_owned(),
+        artist_name: "Portishead".to_owned(),
+        album_title: "Dummy".to_owned(),
+        year: Some(1994),
+        release_group_mbid: Some("rg-1".to_owned()),
+        release_mbid: None,
+    })
+    .await
+    .expect("failover job inserts");
+    jobs.finish(
+        "job-slskd-failover",
+        JobStatus::Completed,
+        JobPayload {
+            candidates: failover_candidates,
+            ..JobPayload::default()
+        },
+        None,
+    )
+    .await
+    .expect("failover job finishes");
+    journal
+        .run("test.seed_failover_slskd", move |store| {
+            store.insert_task(
+                &NewTask {
+                    id: "t-slskd-failover".to_owned(),
+                    user_id: "u1".to_owned(),
+                    artist_name: "Portishead".to_owned(),
+                    album_title: "Dummy".to_owned(),
+                    release_group_mbid: "rg-1".to_owned(),
+                    origin: "user".to_owned(),
+                    retry_count: 0,
+                },
+                1_700_000_000.0,
+            )?;
+            store.link_candidate(
+                "t-slskd-failover",
+                &SourceTag::Soulseek.to_string(),
+                Some("initial-peer"),
+                "job-slskd-failover",
+                0,
+                false,
+                1_700_000_000.0,
+            )
+        })
+        .await
+        .expect("failover task links");
+    // Reset mock with empty responses and build a fresh SlskdSource (empty 5-min
+    // search cache) so any fallback to live search fails with NoSource instead of
+    // silently passing. cached_soulseek_allowed must skip over-cap, ignored-leaf,
+    // ignored-file, and missing-req, then accept clean-peer directly from cache.
+    mock.reset();
+    let failover_source = make_slskd(slskd_policy.clone(), journal.clone(), targets.clone());
+    let failover_handle = failover_source
+        .enqueue("t-slskd-failover", 1)
+        .await
+        .expect("cached failover picks only allowed peer without live search");
+    assert_eq!(failover_handle.username, "clean-peer");
+    assert!(!failover_handle.pinned);
+    assert!(
+        mock.search_texts().is_empty(),
+        "cached failover must not trigger a live slskd search, got {:?}",
+        mock.search_texts()
+    );
+
+    // When only refused folders exist on Soulseek, automatic enqueue rejects with NothingAllowed.
+    mock.reset();
+    mock.script_responses(vec![
+        over_cap.clone(),
+        ignored_leaf.clone(),
+        missing_req.clone(),
+    ]);
+    let only_refused_journal = journal_with_task("t-slskd-none", "Portishead", "Dummy").await;
+    let only_refused_source = make_slskd(
+        slskd_policy.clone(),
+        only_refused_journal.clone(),
+        no_targets(&only_refused_journal).await,
+    );
+    let err = only_refused_source
+        .enqueue("t-slskd-none", 0)
+        .await
+        .expect_err("only refused folders");
+    assert!(
+        matches!(
+            err,
+            SourceError::Rejected {
+                reason: Reason::NothingAllowed,
+                ..
+            }
+        ),
+        "expected NothingAllowed, got {err:?}"
+    );
+
+    // Huge max_size_mb = u64::MAX does not overflow on Soulseek.
+    let huge_slskd = make_slskd(
+        DownloadPolicy {
+            max_size_mb: u64::MAX,
+            ..DownloadPolicy::default()
+        },
+        only_refused_journal.clone(),
+        no_targets(&only_refused_journal).await,
+    );
+    let huge_listed = huge_slskd.search(&target).await.expect("u64::MAX search");
+    assert!(huge_listed.iter().all(|c| !c.is_refused()));
+
+    // --- Usenet ---
+    let sab = SabnzbdMock::new();
+    let (sab_base, _sab_server) = serve_loopback(sab.router()).await.expect("sab serves");
+    let nzb_url = format!("{sab_base}/nzb/good");
+    let build_feed = |items: Vec<(&str, &str, u64)>| {
+        let mut xml = String::from(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">
+ <channel>
+  <newznab:response offset="0" total="4"/>"#,
+        );
+        for (title, guid, size) in items {
+            xml.push_str(&format!(
+                r#"
+  <item>
+   <title>{title}</title>
+   <guid>{guid}</guid>
+   <enclosure url="{nzb_url}" length="{size}" type="application/x-nzb"/>
+   <newznab:attr name="category" value="3040"/>
+   <newznab:attr name="size" value="{size}"/>
+   <newznab:attr name="files" value="12"/>
+  </item>"#
+            ));
+        }
+        xml.push_str("\n </channel>\n</rss>");
+        Router::new().route(
+            "/api",
+            get(move || {
+                let body = xml.clone();
+                async move {
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "application/rss+xml")],
+                        body,
+                    )
+                }
+            }),
+        )
+    };
+    let (feed_base, _feed_server) = serve_loopback(build_feed(vec![
+        (
+            "Portishead - Dummy (1994) [WEB] [Vinyl] [FLAC]",
+            "u-ignored",
+            300 * 1024 * 1024,
+        ),
+        (
+            "Portishead - Dummy (1994) [CD] [FLAC]",
+            "u-missing",
+            300 * 1024 * 1024,
+        ),
+        (
+            "Portishead - Dummy (1994) [WEB] [FLAC] 24bit",
+            "u-oversize",
+            700 * 1024 * 1024,
+        ),
+        (
+            "Portishead - Dummy (1994) [WEB] [FLAC]",
+            "u-clean",
+            300 * 1024 * 1024,
+        ),
+    ]))
+    .await
+    .expect("feed serves");
+
+    let usenet_policy = UsenetPolicy {
+        max_size_mb: 500,
+        ignored_terms: vec!["vinyl".to_owned()],
+        required_terms: vec!["web".to_owned()],
+        ..test_policy()
+    };
+    let build_usenet = |feed_url: &str, policy: UsenetPolicy, journal: Arc<Journal>, targets| {
+        let entry = NewznabIndexerEntry {
+            client: newznab_indexers().client("idx", "Idx", &format!("{feed_url}/api"), "KEY"),
+            id: "idx".to_owned(),
+            name: "Idx".to_owned(),
+            categories: vec![3000, 3040],
+            enabled: true,
+            priority: 1,
+            limit: 100,
+        };
+        let indexer: Arc<dyn Indexer> = Arc::new(NewznabIndexer::new(
+            vec![entry],
+            Duration::from_secs(60),
+            WAIT,
+        ));
+        let sab_client = SabnzbdClient::new(
+            reqwest::Client::new(),
+            grab_http(),
+            public_grab_http(),
+            &sab_base,
+            "SABKEY",
+            1,
+            Duration::from_millis(10),
+        );
+        let sab_queue = Arc::new(SabnzbdQueue::new(
+            sab_client,
+            &sab_base,
+            "SABKEY",
+            mount.clone(),
+            policy.clone(),
+        ));
+        UsenetSource::new(
+            UsenetClients::new(UsenetQueue::Sabnzbd(sab_queue), None),
+            vec![indexer],
+            policy,
+            journal,
+            None,
+            targets,
+        )
+    };
+
+    let u_journal = journal_with_task("t-usenet-auto", "Portishead", "Dummy").await;
+    let u_targets = no_targets(&u_journal).await;
+    let u_source = build_usenet(
+        &feed_base,
+        usenet_policy.clone(),
+        u_journal.clone(),
+        u_targets.clone(),
+    );
+
+    // Manual search: clean release first, 3 refused releases after with exact codes.
+    let u_listed = u_source.search(&target).await.expect("usenet search");
+    assert_eq!(u_listed.len(), 4);
+    assert_eq!(
+        u_listed[0].view.title,
+        "Portishead - Dummy (1994) [WEB] [FLAC]"
+    );
+    assert!(!u_listed[0].is_refused());
+    let u_refused: HashMap<&str, (CandidateTier, Vec<CandidateRefusal>)> = u_listed[1..]
+        .iter()
+        .map(|cand| {
+            (
+                cand.view.title.as_str(),
+                (cand.view.tier, cand.view.refusal.clone()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        u_refused["Portishead - Dummy (1994) [WEB] [Vinyl] [FLAC]"],
+        (CandidateTier::Refused, vec![CandidateRefusal::IgnoredTerm])
+    );
+    assert_eq!(
+        u_refused["Portishead - Dummy (1994) [CD] [FLAC]"],
+        (
+            CandidateTier::Refused,
+            vec![CandidateRefusal::RequiredTermMissing]
+        )
+    );
+    assert_eq!(
+        u_refused["Portishead - Dummy (1994) [WEB] [FLAC] 24bit"],
+        (CandidateTier::Refused, vec![CandidateRefusal::OverSizeCap])
+    );
+
+    // Automatic enqueue skips refused releases and picks the clean release.
+    let u_handle = u_source
+        .enqueue("t-usenet-auto", 0)
+        .await
+        .expect("usenet auto pick");
+    assert_eq!(
+        u_handle.release_identity,
+        usenet_identity("Portishead - Dummy (1994) [WEB] [FLAC]", 300 * 1024 * 1024)
+    );
+
+    // Confirmed manual pick of a refused Usenet candidate succeeds.
+    let u_jobs = JobStore::new(u_journal.db().clone());
+    u_jobs
+        .insert(NewJob {
+            id: "job-usenet-refused".to_owned(),
+            user_id: "u1".to_owned(),
+            artist_name: "Portishead".to_owned(),
+            album_title: "Dummy".to_owned(),
+            year: Some(1994),
+            release_group_mbid: Some("rg-1".to_owned()),
+            release_mbid: None,
+        })
+        .await
+        .expect("usenet job inserts");
+    let u_refused_idx = u_listed
+        .iter()
+        .position(|c| c.view.title == "Portishead - Dummy (1994) [WEB] [Vinyl] [FLAC]")
+        .expect("vinyl release listed");
+    u_jobs
+        .finish(
+            "job-usenet-refused",
+            JobStatus::Completed,
+            JobPayload {
+                candidates: u_listed.clone(),
+                ..JobPayload::default()
+            },
+            None,
+        )
+        .await
+        .expect("usenet job finishes");
+    u_journal
+        .run("test.seed_manual_usenet", move |store| {
+            store.insert_task(
+                &NewTask {
+                    id: "t-usenet-manual".to_owned(),
+                    user_id: "u1".to_owned(),
+                    artist_name: "Portishead".to_owned(),
+                    album_title: "Dummy".to_owned(),
+                    release_group_mbid: "rg-1".to_owned(),
+                    origin: "user".to_owned(),
+                    retry_count: 0,
+                },
+                1_700_000_000.0,
+            )?;
+            store.link_candidate(
+                "t-usenet-manual",
+                &SourceTag::Usenet.to_string(),
+                None,
+                "job-usenet-refused",
+                u_refused_idx as i64,
+                true,
+                1_700_000_000.0,
+            )
+        })
+        .await
+        .expect("manual usenet task links");
+    let u_manual = u_source
+        .enqueue("t-usenet-manual", 0)
+        .await
+        .expect("confirmed manual usenet pick succeeds");
+    assert!(u_manual.pinned);
+    assert_eq!(
+        u_manual.release_identity,
+        usenet_identity(
+            "Portishead - Dummy (1994) [WEB] [Vinyl] [FLAC]",
+            300 * 1024 * 1024
+        )
+    );
+
+    // When only refused Usenet releases exist, automatic enqueue rejects with NothingAllowed.
+    let (only_refused_feed, _only_refused_server) = serve_loopback(build_feed(vec![
+        (
+            "Portishead - Dummy (1994) [WEB] [Vinyl] [FLAC]",
+            "u-ignored",
+            300 * 1024 * 1024,
+        ),
+        (
+            "Portishead - Dummy (1994) [CD] [FLAC]",
+            "u-missing",
+            300 * 1024 * 1024,
+        ),
+        (
+            "Portishead - Dummy (1994) [WEB] [FLAC] 24bit",
+            "u-oversize",
+            700 * 1024 * 1024,
+        ),
+    ]))
+    .await
+    .expect("refused feed serves");
+    let u_none_journal = journal_with_task("t-usenet-none", "Portishead", "Dummy").await;
+    let u_none_source = build_usenet(
+        &only_refused_feed,
+        usenet_policy,
+        u_none_journal.clone(),
+        no_targets(&u_none_journal).await,
+    );
+    let u_err = u_none_source
+        .enqueue("t-usenet-none", 0)
+        .await
+        .expect_err("only refused usenet releases");
+    assert!(
+        matches!(
+            u_err,
+            SourceError::Rejected {
+                reason: Reason::NothingAllowed,
+                ..
+            }
+        ),
+        "expected NothingAllowed, got {u_err:?}"
+    );
+
+    // Huge max_size_mb = u64::MAX does not overflow on Usenet.
+    let huge_usenet = build_usenet(
+        &only_refused_feed,
+        UsenetPolicy {
+            max_size_mb: u64::MAX,
+            ..test_policy()
+        },
+        u_none_journal.clone(),
+        no_targets(&u_none_journal).await,
+    );
+    let huge_u_listed = huge_usenet.search(&target).await.expect("u64::MAX usenet");
+    assert!(huge_u_listed.iter().all(|c| !c.is_refused()));
+}

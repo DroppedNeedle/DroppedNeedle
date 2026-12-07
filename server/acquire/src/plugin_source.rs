@@ -142,20 +142,12 @@ pub fn score_plugin_releases(
     policy: &ReleasePolicy,
     blocked: &Blocklist,
 ) -> Vec<ScoredRelease> {
-    let lower_terms = |terms: &[String]| -> Vec<String> {
-        terms
-            .iter()
-            .map(|term| term.trim().to_lowercase())
-            .filter(|term| !term.is_empty())
-            .collect()
-    };
-    let ignored = lower_terms(&policy.ignored_terms);
-    let required = lower_terms(&policy.required_terms);
+    let ignored = crate::settings::normalise_terms(&policy.ignored_terms);
+    let required = crate::settings::normalise_terms(&policy.required_terms);
     let mut scored: Vec<ScoredRelease> = releases
         .into_iter()
         .filter(|release| !blocked.blocks(&release_identity(release)))
         .map(|release| {
-            let title = release.title.to_lowercase();
             let tier = QualityTier::parse(&release.quality_tier);
             let score = if release.score.is_finite() {
                 release.score.clamp(0.0, 1.0)
@@ -182,11 +174,11 @@ pub fn score_plugin_releases(
                     CandidateRefusal::OverSizeCap,
                 ),
                 (
-                    ignored.iter().any(|term| title.contains(term)),
+                    crate::settings::has_ignored_term(&release.title, &ignored),
                     CandidateRefusal::IgnoredTerm,
                 ),
                 (
-                    !required.iter().all(|term| title.contains(term)),
+                    crate::settings::missing_required_term(&release.title, &required),
                     CandidateRefusal::RequiredTermMissing,
                 ),
                 (band == Band::Rejected, CandidateRefusal::BelowMinimumScore),
