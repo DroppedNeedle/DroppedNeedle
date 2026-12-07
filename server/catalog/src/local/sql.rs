@@ -1454,11 +1454,11 @@ droppedneedle_kernel::sql! {
         CROSS JOIN json_each(groups.value) ids \
     ), counted AS ( \
         SELECT q.kind, q.id, p.plays FROM requested q CROSS JOIN media_server_play_counts p \
-        ON p.kind = q.kind AND p.item_id = q.id \
+        ON p.item_kind = q.kind AND p.item_id = q.id \
         UNION ALL \
         SELECT q.kind, q.id, p.plays FROM requested q CROSS JOIN local_tracks t \
         ON t.local_album_id = q.id CROSS JOIN media_server_play_counts p \
-        ON p.kind = 'tracks' AND p.item_id = t.id WHERE q.kind = 'albums' \
+        ON p.item_kind = 'tracks' AND p.item_id = t.id WHERE q.kind = 'albums' \
     ) SELECT kind, id, SUM(plays) FROM counted GROUP BY kind, id";
     /// Which of some ids of one kind exist for a player.
     family PLAYER_EXISTING = player_existing;
@@ -2473,7 +2473,7 @@ fn artist_from(sort: ArtistSort, favorites: bool) -> String {
         }
         ArtistSort::ServerPlays => {
             " LEFT JOIN media_server_play_counts server_plays \
-            ON server_plays.kind = 'artists' AND server_plays.item_id = r.id"
+            ON server_plays.item_kind = 'artists' AND server_plays.item_id = r.id"
         }
         ArtistSort::Name | ArtistSort::DateAdded | ArtistSort::Favorited => "",
     };
