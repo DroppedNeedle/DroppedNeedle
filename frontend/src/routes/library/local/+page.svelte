@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
-	import { SvelteMap } from 'svelte/reactivity';
 	import { browser } from '$app/environment';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import { toastStore } from '$lib/stores/toast';
@@ -98,19 +97,6 @@
 		const shelf = decades.find((d) => d.decade === openDecade) ?? null;
 		if (!shelf) return null;
 		return { ...shelf, albums: shelfAlbums };
-	});
-
-	// Face covers for closed decade cards, from the shelves already on
-	// screen. Decades with no card in either shelf render without art until
-	// opened, when the browse query supplies the face.
-	const faceByDecade = $derived.by(() => {
-		const faces = new SvelteMap<number, AlbumCardV3>();
-		for (const card of [...(recentQuery.data ?? []), ...(rediscoverQuery.data?.items ?? [])]) {
-			if (card.year == null) continue;
-			const decade = Math.floor(card.year / 10) * 10;
-			if (!faces.has(decade)) faces.set(decade, card);
-		}
-		return faces;
 	});
 
 	const crateTracks = $derived((suggestionsQuery.data?.items ?? []).map(suggestionToCrateTrack));
@@ -434,9 +420,6 @@
 				<div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-6">
 					{#each decades as shelfData (shelfData.decade)}
 						{@const active = openDecade === shelfData.decade}
-						{@const face =
-							active && shelfAlbums.length ? shelfAlbums[0] : faceByDecade.get(shelfData.decade)}
-						{@const faceCover = face ? albumCoverUrl(face) : null}
 						<button
 							type="button"
 							class="decade-card"
@@ -448,10 +431,10 @@
 							<span class="decade-card__label">{shelfData.label}</span>
 							<span class="decade-card__count">{shelfData.album_count} albums</span>
 							<ChevronDown class="decade-card__chevron" aria-hidden="true" />
-							{#if faceCover}
+							{#if shelfData.cover_album_id}
 								<span class="decade-card__sleeve" aria-hidden="true">
 									<AlbumImage
-										customUrl={faceCover}
+										albumId={shelfData.cover_album_id}
 										alt=""
 										size="full"
 										requestSize={250}

@@ -490,10 +490,20 @@ droppedneedle_kernel::sql! {
     /// The newest owned albums' ids, walking the creation index.
     pub(crate) RECENT_ALBUM_IDS = "SELECT a.id FROM local_albums a WHERE "
         + (owned_album!("a")) + " ORDER BY a.created_at DESC, a.id DESC LIMIT ?";
-    /// Owned albums per decade, oldest first; albums without a year sit out.
-    pub(crate) DECADES = "SELECT (a.year / 10 * 10) AS decade, COUNT(*) AS album_count \
-        FROM local_albums a WHERE a.year IS NOT NULL AND " + (owned_album!("a"))
-        + " GROUP BY decade ORDER BY decade ASC";
+    /// Owned albums per decade and one representative cover, oldest decade first.
+    pub(crate) DECADES = "WITH candidates AS ( \
+         SELECT a.id, (a.year / 10 * 10) AS decade, a.created_at, \
+         CASE WHEN w.local_album_id IS NOT NULL THEN 2 \
+              WHEN trim(ae.release_group_mbid) != '' THEN 1 ELSE 0 END AS art_rank \
+         FROM local_albums a \
+         LEFT JOIN local_album_artwork w ON w.local_album_id = a.id AND w.source IN ('folder', 'embedded') \
+         LEFT JOIN local_album_external_identities ae ON ae.local_album_id = a.id AND ae.provider = 'musicbrainz' \
+         WHERE a.year IS NOT NULL AND " + (owned_album!("a"))
+        + " ), ranked AS (SELECT decade, COUNT(*) OVER (PARTITION BY decade) AS album_count, \
+         CASE WHEN art_rank > 0 THEN id END AS cover_album_id, \
+         ROW_NUMBER() OVER (PARTITION BY decade ORDER BY art_rank DESC, created_at DESC, id) AS rank \
+         FROM candidates) \
+         SELECT decade, album_count, cover_album_id FROM ranked WHERE rank = 1 ORDER BY decade";
 
     /// One track's columns over [`TRACK_JOINS`].
     pub(crate) fragment TRACK_COLUMNS = (concat!(
