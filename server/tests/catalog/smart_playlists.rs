@@ -422,8 +422,8 @@ async fn phase_batched_track_counts_and_cover_urls(app: &TestApp) {
     assert_eq!(
         five["cover_urls"],
         json!([
-            "/api/v3/library/albums/alb1/artwork?size=250&v=2",
-            "/api/v3/library/albums/alb2/artwork?size=250&v=5",
+            "/api/v3/covers/album/alb1?size=250&v=2",
+            "/api/v3/covers/album/alb2?size=250&v=5",
         ]),
         "known-missing RG cover is excluded, local artwork preferred and deduped per album: {five}"
     );
@@ -441,9 +441,9 @@ async fn phase_batched_track_counts_and_cover_urls(app: &TestApp) {
     assert_eq!(
         four["cover_urls"],
         json!([
-            "/api/v3/library/albums/alb1/artwork?size=250&v=2",
-            "/api/v3/covers/release-group/33333333-3333-3333-3333-333333333333?size=250",
-            "/api/v3/library/albums/alb2/artwork?size=250&v=5",
+            "/api/v3/covers/album/alb1?size=250&v=2",
+            "/api/v3/covers/album/alb3?size=250",
+            "/api/v3/covers/album/alb2?size=250&v=5",
         ]),
         "{four}"
     );
@@ -467,7 +467,7 @@ async fn phase_batched_track_counts_and_cover_urls(app: &TestApp) {
     assert!(
         !three_covers
             .iter()
-            .any(|v| v.as_str().unwrap().contains("44444444")),
+            .any(|v| v.as_str().unwrap().contains("/alb-dead-rg?")),
         "known-missing RG cover must not occupy any slot: {three}"
     );
     let unique: HashSet<&str> = three_covers.iter().map(|v| v.as_str().unwrap()).collect();
