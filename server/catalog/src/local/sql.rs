@@ -47,6 +47,7 @@
 // is written in parentheses.
 #![allow(unused_parens, clippy::double_parens)]
 
+use crate::artwork::sql::has_art_file;
 use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_library::corrections::continuation::CURRENT_TRACK;
@@ -493,10 +494,13 @@ droppedneedle_kernel::sql! {
     /// Owned albums per decade and one representative cover, oldest decade first.
     pub(crate) DECADES = "WITH candidates AS ( \
          SELECT a.id, (a.year / 10 * 10) AS decade, a.created_at, \
-         CASE WHEN w.local_album_id IS NOT NULL THEN 2 \
+         CASE WHEN " + (has_art_file!("w", "art_track")) + " THEN \
+                   CASE WHEN w.source = 'manual' THEN 3 ELSE 2 END \
               WHEN trim(ae.release_group_mbid) != '' THEN 1 ELSE 0 END AS art_rank \
          FROM local_albums a \
-         LEFT JOIN local_album_artwork w ON w.local_album_id = a.id AND w.source IN ('folder', 'embedded') \
+         LEFT JOIN local_album_artwork w ON w.local_album_id = a.id \
+         LEFT JOIN local_tracks art_track ON w.source = 'embedded' AND art_track.id = w.source_locator \
+              AND +art_track.availability = 'indexed' \
          LEFT JOIN local_album_external_identities ae ON ae.local_album_id = a.id AND ae.provider = 'musicbrainz' \
          WHERE a.year IS NOT NULL AND " + (owned_album!("a"))
         + " ), ranked AS (SELECT decade, COUNT(*) OVER (PARTITION BY decade) AS album_count, \

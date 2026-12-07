@@ -214,8 +214,10 @@ impl LocalArtwork {
             .await?;
         let mut arts = Vec::new();
         for row in rows {
-            let (true, Some(path)) = (row.source == "folder" || row.source == "embedded", row.path)
-            else {
+            let (true, Some(path)) = (
+                matches!(row.source.as_str(), "folder" | "embedded" | "manual"),
+                row.path,
+            ) else {
                 continue;
             };
             let path = PathBuf::from(path);

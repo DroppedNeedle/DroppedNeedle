@@ -23,6 +23,26 @@ macro_rules! art_tracks {
     };
 }
 
+/// Whether an artwork row names a local file, over the artwork and embedded track.
+macro_rules! has_art_file {
+    ($art:literal, $track:literal) => {
+        concat!(
+            "((",
+            $art,
+            ".source IN ('folder', 'manual') AND ",
+            $art,
+            ".source_locator IS NOT NULL) \
+              OR (",
+            $art,
+            ".source = 'embedded' AND ",
+            $track,
+            ".file_path IS NOT NULL))"
+        )
+    };
+}
+
+pub(crate) use has_art_file;
+
 droppedneedle_kernel::sql! {
     /// One art row over a live album, with the file behind it.
     fragment ART_SELECT = "SELECT w.local_album_id AS album_id, w.source AS source, \
@@ -45,8 +65,7 @@ droppedneedle_kernel::sql! {
           LEFT JOIN local_tracks t ON t.id = w.source_locator AND w.source = 'embedded' \
           AND t.availability = 'indexed' \
           WHERE w.local_album_id = a.id \
-          AND ((w.source = 'folder' AND w.source_locator IS NOT NULL) \
-           OR (w.source = 'embedded' AND t.file_path IS NOT NULL))) AS has_local_art \
+          AND " + (has_art_file!("w", "t")) + ") AS has_local_art \
          FROM local_albums a \
          LEFT JOIN local_album_external_identities ae ON ae.local_album_id = a.id \
          WHERE a.id = ?1 AND a.retired_into_album_id IS NULL";
