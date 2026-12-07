@@ -19,7 +19,7 @@ use axum::Router;
 use axum::middleware::from_fn_with_state;
 
 use crate::audio::GatewayAudio;
-use crate::http::{CompatLimits, SubsonicState, cors_layer, limits_layer, subsonic_routes};
+use crate::http::{CompatLimits, SubsonicState, limits_layer, subsonic_routes};
 use crate::jellyfin::ids::{JellyfinIds, RESOLVE_WAIT};
 use crate::jellyfin::library::{CatalogIds, JellyfinLibrary};
 use crate::jellyfin::{JellyfinState, routes as jellyfin_routes};
@@ -247,8 +247,7 @@ impl CompatSetup {
         let router = Router::new()
             .merge(subsonic)
             .merge(jellyfin)
-            .layer(from_fn_with_state(limits.clone(), limits_layer))
-            .layer(axum::middleware::from_fn(cors_layer));
+            .layer(from_fn_with_state(limits.clone(), limits_layer));
         (router, templates.into())
     }
 }

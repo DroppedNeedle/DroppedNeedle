@@ -30,8 +30,7 @@ use super::manifest::{Capability, PLUGIN_API_VERSION, PluginManifest, load_manif
 use super::models::{PluginHealth, PluginHealthStatus, PluginSource, PluginSourceHealth};
 use super::protocol::{RpcError, codes, methods};
 use super::runtime::{
-    BoxFuture, HostServices, LaunchSpec, PluginConnection, PluginLauncher, PublishPayload,
-    RuntimeState, RuntimeStatus,
+    LaunchSpec, PluginConnection, PluginLauncher, PublishPayload, RuntimeState, RuntimeStatus,
 };
 
 /// Folder under the plugins directory holding each plugin's data folder.
@@ -427,7 +426,7 @@ impl PluginHost {
         if let Some(old) = running.remove(&manifest.name) {
             stop_in_background(old.runtime);
         }
-        let services: Arc<dyn HostServices> = Arc::new(HostRequests {
+        let services = Arc::new(HostRequests {
             host: self.me.clone(),
         });
         let runtime = self.launcher.launch(LaunchSpec {
@@ -772,8 +771,9 @@ fn stop_in_background(runtime: Arc<dyn PluginConnection>) {
     }
 }
 
-/// Answers plugin-to-host requests for every plugin of one host.
-struct HostRequests {
+/// Answers plugin-to-host requests for every plugin of one host. The host
+/// answers on behalf of the named plugin only; a plugin cannot act as another.
+pub struct HostRequests {
     host: Weak<PluginHost>,
 }
 
@@ -794,105 +794,104 @@ fn state_key(params: &Value) -> Result<String, RpcError> {
     Ok(key.to_owned())
 }
 
-impl HostServices for HostRequests {
-    fn handle<'a>(
-        &'a self,
-        plugin: &'a str,
-        method: &'a str,
+impl HostRequests {
+    /// Answer one plugin-to-host request.
+    pub async fn handle(
+        &self,
+        plugin: &str,
+        method: &str,
         params: Value,
-    ) -> BoxFuture<'a, Result<Value, RpcError>> {
-        Box::pin(async move {
-            let Some(host) = self.host.upgrade() else {
-                return Err(RpcError::new(
-                    codes::HOST_REFUSED,
-                    "server is shutting down",
-                ));
-            };
-            match method {
-                methods::HOST_PUBLISH => {
-                    let kind = params
-                        .get("kind")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    let fields: HashMap<String, String> = match params.get("payload") {
-                        None | Some(Value::Null) => HashMap::new(),
-                        Some(Value::Object(map)) => map
-                            .iter()
-                            .map(|(key, value)| {
-                                let text = match value {
-                                    Value::String(text) => text.clone(),
-                                    other => other.to_string(),
-                                };
-                                (key.clone(), text)
-                            })
-                            .collect(),
-                        Some(_) => {
-                            return Err(RpcError::new(
-                                codes::INVALID_PARAMS,
-                                "publish payload must be an object",
-                            ));
-                        }
-                    };
-                    let payload = PublishPayload::Fields(fields);
-                    let principal = format!("plugin:{plugin}");
-                    let causation = params.get("causation_id").and_then(Value::as_str);
-                    let result = host
-                        .publish_from_plugin(plugin, kind, &payload, &principal, causation)
-                        .map_err(|reason| RpcError::new(codes::INVALID_PARAMS, reason))?;
-                    serde_json::to_value(result)
-                        .map_err(|error| RpcError::new(codes::INTERNAL_ERROR, error.to_string()))
-                }
-                methods::HOST_STATE_GET => {
-                    let key = state_key(&params)?;
-                    let value = host
-                        .read_state(plugin, &key)
-                        .await
-                        .map_err(|reason| RpcError::new(codes::INTERNAL_ERROR, reason))?;
-                    let text = value.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-                    Ok(serde_json::json!({ "value": text }))
-                }
-                methods::HOST_STATE_SET => {
-                    let key = state_key(&params)?;
-                    let Some(value) = params.get("value").and_then(Value::as_str) else {
+    ) -> Result<Value, RpcError> {
+        let Some(host) = self.host.upgrade() else {
+            return Err(RpcError::new(
+                codes::HOST_REFUSED,
+                "server is shutting down",
+            ));
+        };
+        match method {
+            methods::HOST_PUBLISH => {
+                let kind = params
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let fields: HashMap<String, String> = match params.get("payload") {
+                    None | Some(Value::Null) => HashMap::new(),
+                    Some(Value::Object(map)) => map
+                        .iter()
+                        .map(|(key, value)| {
+                            let text = match value {
+                                Value::String(text) => text.clone(),
+                                other => other.to_string(),
+                            };
+                            (key.clone(), text)
+                        })
+                        .collect(),
+                    Some(_) => {
                         return Err(RpcError::new(
                             codes::INVALID_PARAMS,
-                            "value must be a string",
+                            "publish payload must be an object",
                         ));
-                    };
-                    if value.len() > STATE_VALUE_MAX {
-                        return Err(RpcError::new(codes::INVALID_PARAMS, "value is over 1 MiB"));
                     }
-                    host.write_state(plugin, &key, value.as_bytes().to_vec())
-                        .await
-                        .map_err(|reason| RpcError::new(codes::HOST_REFUSED, reason))?;
-                    Ok(serde_json::json!({}))
-                }
-                methods::HOST_LIBRARY_WRITE => {
-                    let rel_path = params
-                        .get("rel_path")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    let data = params
-                        .get("data_base64")
-                        .and_then(Value::as_str)
-                        .and_then(|text| {
-                            use base64::Engine as _;
-                            base64::engine::general_purpose::STANDARD.decode(text).ok()
-                        })
-                        .ok_or_else(|| {
-                            RpcError::new(codes::INVALID_PARAMS, "data_base64 must be base64 text")
-                        })?;
-                    let (path, bundle_id) =
-                        host.write_library_file(plugin, rel_path, data)
-                            .await
-                            .map_err(|reason| RpcError::new(codes::HOST_REFUSED, reason))?;
-                    Ok(serde_json::json!({ "path": path, "bundle_id": bundle_id }))
-                }
-                other => Err(RpcError::new(
-                    codes::METHOD_NOT_FOUND,
-                    format!("the host has no method {other}"),
-                )),
+                };
+                let payload = PublishPayload::Fields(fields);
+                let principal = format!("plugin:{plugin}");
+                let causation = params.get("causation_id").and_then(Value::as_str);
+                let result = host
+                    .publish_from_plugin(plugin, kind, &payload, &principal, causation)
+                    .map_err(|reason| RpcError::new(codes::INVALID_PARAMS, reason))?;
+                serde_json::to_value(result)
+                    .map_err(|error| RpcError::new(codes::INTERNAL_ERROR, error.to_string()))
             }
-        })
+            methods::HOST_STATE_GET => {
+                let key = state_key(&params)?;
+                let value = host
+                    .read_state(plugin, &key)
+                    .await
+                    .map_err(|reason| RpcError::new(codes::INTERNAL_ERROR, reason))?;
+                let text = value.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+                Ok(serde_json::json!({ "value": text }))
+            }
+            methods::HOST_STATE_SET => {
+                let key = state_key(&params)?;
+                let Some(value) = params.get("value").and_then(Value::as_str) else {
+                    return Err(RpcError::new(
+                        codes::INVALID_PARAMS,
+                        "value must be a string",
+                    ));
+                };
+                if value.len() > STATE_VALUE_MAX {
+                    return Err(RpcError::new(codes::INVALID_PARAMS, "value is over 1 MiB"));
+                }
+                host.write_state(plugin, &key, value.as_bytes().to_vec())
+                    .await
+                    .map_err(|reason| RpcError::new(codes::HOST_REFUSED, reason))?;
+                Ok(serde_json::json!({}))
+            }
+            methods::HOST_LIBRARY_WRITE => {
+                let rel_path = params
+                    .get("rel_path")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let data = params
+                    .get("data_base64")
+                    .and_then(Value::as_str)
+                    .and_then(|text| {
+                        use base64::Engine as _;
+                        base64::engine::general_purpose::STANDARD.decode(text).ok()
+                    })
+                    .ok_or_else(|| {
+                        RpcError::new(codes::INVALID_PARAMS, "data_base64 must be base64 text")
+                    })?;
+                let (path, bundle_id) = host
+                    .write_library_file(plugin, rel_path, data)
+                    .await
+                    .map_err(|reason| RpcError::new(codes::HOST_REFUSED, reason))?;
+                Ok(serde_json::json!({ "path": path, "bundle_id": bundle_id }))
+            }
+            other => Err(RpcError::new(
+                codes::METHOD_NOT_FOUND,
+                format!("the host has no method {other}"),
+            )),
+        }
     }
 }

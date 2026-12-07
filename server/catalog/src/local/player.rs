@@ -2046,6 +2046,68 @@ impl LocalCatalog {
         }
     }
 
+    /// [`Self::current_id`] for several ids of one `kind` in one read per
+    /// chunk. Ids that resolve to nothing are absent from the returned map.
+    pub async fn current_ids(
+        &self,
+        kind: &str,
+        ids: &[String],
+    ) -> Result<HashMap<String, String>, StoreError> {
+        let Some(item_kind) = ItemKind::named(kind) else {
+            return Ok(HashMap::new());
+        };
+        let mut unique = ids.to_vec();
+        unique.sort();
+        unique.dedup();
+        if unique.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut out = HashMap::with_capacity(unique.len());
+        let statement = match item_kind {
+            ItemKind::Album => {
+                for chunk in unique.chunks(500) {
+                    let values = id_values(chunk);
+                    let found: Vec<(String, Option<String>)> = self
+                        .read("library.lookups.direct", move |conn| {
+                            rows(
+                                conn,
+                                &sql::current_albums(ListLen::new(values.len())),
+                                &values,
+                                |row| Ok((row.get(0)?, row.get(1)?)),
+                            )
+                        })
+                        .await?;
+                    for (asked, resolved) in found {
+                        if let Some(resolved) = resolved {
+                            out.insert(asked, resolved);
+                        }
+                    }
+                }
+                return Ok(out);
+            }
+            ItemKind::Artist => sql::CURRENT_ARTIST.text(),
+            ItemKind::Track => sql::CURRENT_TRACK_ID.text(),
+        };
+        for chunk in unique.chunks(500) {
+            let chunk = chunk.to_vec();
+            let found: Vec<(String, String)> = self
+                .read("library.lookups.direct", move |conn| {
+                    let mut stmt = conn.prepare_cached(statement)?;
+                    let mut resolved = Vec::with_capacity(chunk.len());
+                    for id in chunk {
+                        let mut found_rows = stmt.query([id.as_str()])?;
+                        if let Some(row) = found_rows.next()? {
+                            resolved.push((id, row.get(0)?));
+                        }
+                    }
+                    Ok(resolved)
+                })
+                .await?;
+            out.extend(found);
+        }
+        Ok(out)
+    }
+
     /// Every year at least one album with a streamable track has,
     /// ascending.
     pub async fn album_years(&self) -> Result<Vec<i64>, StoreError> {

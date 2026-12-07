@@ -55,6 +55,12 @@ pub enum OriginDecision {
     Deny,
 }
 
+/// Whether the browser itself certified this request as same-origin via
+/// `Sec-Fetch-Site: same-origin`.
+pub fn is_same_origin_fetch(headers: &HeaderMap) -> bool {
+    header(headers, "sec-fetch-site").is_some_and(|site| site.eq_ignore_ascii_case("same-origin"))
+}
+
 /// Run the check. `target` is the origin the request was addressed to,
 /// `None` when the request carried no usable host. `stated` is the saved
 /// `public_address` list. Of `headers`, only `Sec-Fetch-Site`, `Origin` and
@@ -69,9 +75,7 @@ pub fn check_origin(
     if matches!(transport, Transport::Bearer | Transport::ApiKey) || !is_unsafe_method(method) {
         return OriginDecision::Allow;
     }
-    if header(headers, "sec-fetch-site")
-        .is_some_and(|site| site.eq_ignore_ascii_case("same-origin"))
-    {
+    if is_same_origin_fetch(headers) {
         return OriginDecision::Allow;
     }
     let Some(source) = source_header(headers) else {

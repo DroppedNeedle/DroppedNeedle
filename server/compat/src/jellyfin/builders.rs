@@ -1,6 +1,6 @@
 //! View DTO → Jellyfin `BaseItemDto` shaping.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use sha2::{Digest, Sha256};
 
@@ -265,29 +265,49 @@ pub fn music_view(library_id: &str, server_id: &str, child_count: usize) -> Base
 }
 
 /// View → DTO builder. Image tags ride the views,
-/// so shaping a page never reads the library again.
+/// so shaping a page never reads the library again. Memoizes keyed album and
+/// artist Jellyfin ids across a page so repeated items skip re-hashing.
 pub struct Builder<'a> {
     ids: &'a CatalogIds,
     server_id: &'a str,
+    album_ids: HashMap<String, String>,
+    artist_ids: HashMap<String, String>,
 }
 
 impl<'a> Builder<'a> {
     /// Borrow the id map and server id.
     pub fn new(ids: &'a CatalogIds, server_id: &'a str) -> Self {
-        Self { ids, server_id }
+        Self {
+            ids,
+            server_id,
+            album_ids: HashMap::new(),
+            artist_ids: HashMap::new(),
+        }
+    }
+
+    fn album_id(&mut self, internal: &str) -> String {
+        if let Some(id) = self.album_ids.get(internal) {
+            return id.clone();
+        }
+        let id = self.ids.to_jf("album", internal);
+        self.album_ids.insert(internal.to_owned(), id.clone());
+        id
+    }
+
+    fn artist_id(&mut self, internal: &str) -> String {
+        if let Some(id) = self.artist_ids.get(internal) {
+            return id.clone();
+        }
+        let id = self.ids.to_jf("artist", internal);
+        self.artist_ids.insert(internal.to_owned(), id.clone());
+        id
     }
 
     /// Track → `Audio` DTO.
-    pub async fn audio(&self, t: &TrackView) -> BaseItemDto {
-        let track_id = self.ids.to_jf("track", &t.file_id).await;
-        let album_id = match t.album_id.as_deref() {
-            Some(rg) => Some(self.ids.to_jf("album", rg).await),
-            None => None,
-        };
-        let artist_jf = match t.artist_id.as_deref() {
-            Some(m) => Some(self.ids.to_jf("artist", m).await),
-            None => None,
-        };
+    pub fn audio(&mut self, t: &TrackView) -> BaseItemDto {
+        let track_id = self.ids.to_jf("track", &t.file_id);
+        let album_id = t.album_id.as_deref().map(|rg| self.album_id(rg));
+        let artist_jf = t.artist_id.as_deref().map(|m| self.artist_id(m));
         let album_tag = t.album_image_tag.clone();
         let mut dto = base(track_id.clone(), t.title.clone(), self.server_id);
         dto.item_type = "Audio".to_owned();
@@ -313,16 +333,13 @@ impl<'a> Builder<'a> {
             for credit in &t.album_artists {
                 pairs.push(NameGuidPair {
                     name: credit.name.clone(),
-                    id: self.ids.to_jf("artist", &credit.artist_id).await,
+                    id: self.artist_id(&credit.artist_id),
                 });
             }
             pairs
         } else {
             let album_artist = t.album_artist_id.as_deref().or(t.artist_id.as_deref());
-            let album_artist_jf = match album_artist {
-                Some(m) => Some(self.ids.to_jf("artist", m).await),
-                None => None,
-            };
+            let album_artist_jf = album_artist.map(|m| self.artist_id(m));
             match (&t.album_artist_name, &t.artist_name, album_artist_jf) {
                 (Some(name), _, Some(id)) | (None, Some(name), Some(id)) => {
                     vec![NameGuidPair {
@@ -374,8 +391,8 @@ impl<'a> Builder<'a> {
     }
 
     /// Album → `MusicAlbum` DTO.
-    pub async fn album(&self, a: &AlbumView) -> BaseItemDto {
-        let album_id = self.ids.to_jf("album", &a.id).await;
+    pub fn album(&mut self, a: &AlbumView) -> BaseItemDto {
+        let album_id = self.album_id(&a.id);
         let tag = a.image_tag.clone();
         let mut dto = base(album_id.clone(), a.title.clone(), self.server_id);
         dto.item_type = "MusicAlbum".to_owned();
@@ -392,16 +409,13 @@ impl<'a> Builder<'a> {
             for credit in &a.album_artists {
                 pairs.push(NameGuidPair {
                     name: credit.name.clone(),
-                    id: self.ids.to_jf("artist", &credit.artist_id).await,
+                    id: self.artist_id(&credit.artist_id),
                 });
                 names.push(credit.name.clone());
             }
             (pairs, names)
         } else {
-            let artist_jf = match a.artist_id.as_deref() {
-                Some(m) => Some(self.ids.to_jf("artist", m).await),
-                None => None,
-            };
+            let artist_jf = a.artist_id.as_deref().map(|m| self.artist_id(m));
             let pairs = match (&a.artist_name, artist_jf) {
                 (Some(name), Some(id)) => vec![NameGuidPair {
                     name: name.clone(),
@@ -439,8 +453,8 @@ impl<'a> Builder<'a> {
     }
 
     /// Artist → `MusicArtist` DTO.
-    pub async fn artist(&self, ar: &ArtistView) -> BaseItemDto {
-        let artist_id = self.ids.to_jf("artist", &ar.id).await;
+    pub fn artist(&mut self, ar: &ArtistView) -> BaseItemDto {
+        let artist_id = self.artist_id(&ar.id);
         let tag = ar.image_tag.clone();
         let mut dto = base(artist_id.clone(), ar.name.clone(), self.server_id);
         dto.item_type = "MusicArtist".to_owned();
@@ -465,8 +479,8 @@ impl<'a> Builder<'a> {
     }
 
     /// Playlist → `Playlist` DTO.
-    pub async fn playlist(&self, p: &PlaylistView) -> BaseItemDto {
-        let pid = self.ids.to_jf("playlist", &p.id).await;
+    pub fn playlist(&self, p: &PlaylistView) -> BaseItemDto {
+        let pid = self.ids.to_jf("playlist", &p.id);
         let mut dto = base(pid.clone(), p.name.clone(), self.server_id);
         dto.item_type = "Playlist".to_owned();
         dto.is_folder = true;
@@ -479,12 +493,12 @@ impl<'a> Builder<'a> {
     }
 
     /// `GenreItems`: each genre with its id.
-    async fn genre_items(&self, dto: &BaseItemDto) -> Vec<NameGuidPair> {
+    fn genre_items(&self, dto: &BaseItemDto) -> Vec<NameGuidPair> {
         let mut items = Vec::new();
         for name in dto.genres.iter().flatten() {
             items.push(NameGuidPair {
                 name: name.clone(),
-                id: self.ids.to_jf("genre", &genre_slug(name)).await,
+                id: self.ids.to_jf("genre", &genre_slug(name)),
             });
         }
         items
@@ -493,13 +507,13 @@ impl<'a> Builder<'a> {
     /// One track fetched by id, with its file and audio stream as Jellyfin
     /// sends them there: no stream address and no token. `can_download` is
     /// whether the caller may download library files.
-    pub async fn audio_full(
-        &self,
+    pub fn audio_full(
+        &mut self,
         t: &TrackView,
         can_download: bool,
         supports_transcoding: bool,
     ) -> BaseItemDto {
-        let mut dto = self.audio(t).await;
+        let mut dto = self.audio(t);
         let source = media_source(t, &dto.id, supports_transcoding);
         dto.media_streams = Some(source.media_streams.clone());
         dto.media_sources = Some(vec![source]);
@@ -513,21 +527,21 @@ impl<'a> Builder<'a> {
             ("release-group", t.release_group_mbid.as_deref()),
             ("recording", t.recording_mbid.as_deref()),
         ]);
-        detail.genre_items = self.genre_items(&dto).await;
+        detail.genre_items = self.genre_items(&dto);
         dto.detail = Some(detail);
         seal(dto)
     }
 
     /// One album fetched by id: its parent is its album artist.
-    pub async fn album_full(&self, a: &AlbumView) -> BaseItemDto {
-        let mut dto = self.album(a).await;
+    pub fn album_full(&mut self, a: &AlbumView) -> BaseItemDto {
+        let mut dto = self.album(a);
         let mut detail = item_detail(type_preferences_id(&dto.item_type));
         detail.external_urls = musicbrainz_urls(&[
             ("release", a.release_mbid.as_deref()),
             ("artist", a.artist_musicbrainz_id.as_deref()),
             ("release-group", a.release_group_mbid.as_deref()),
         ]);
-        detail.genre_items = self.genre_items(&dto).await;
+        detail.genre_items = self.genre_items(&dto);
         detail.cumulative_run_time_ticks = dto.run_time_ticks;
         detail.recursive_item_count = Some(a.track_count);
         dto.parent_id = dto
@@ -542,8 +556,8 @@ impl<'a> Builder<'a> {
 
     /// One artist fetched by id: its parent is the library. Jellyfin counts
     /// albums and songs that credit the artist anywhere.
-    pub async fn artist_full(&self, ar: &ArtistView, library_id: &str) -> BaseItemDto {
-        let mut dto = self.artist(ar).await;
+    pub fn artist_full(&mut self, ar: &ArtistView, library_id: &str) -> BaseItemDto {
+        let mut dto = self.artist(ar);
         let mut detail = item_detail(type_preferences_id(&dto.item_type));
         detail.external_urls = musicbrainz_urls(&[("artist", ar.artist_mbid.as_deref())]);
         detail.cumulative_run_time_ticks = dto.run_time_ticks;
@@ -557,15 +571,15 @@ impl<'a> Builder<'a> {
     }
 
     /// One playlist fetched by id.
-    pub async fn playlist_full(&self, p: &PlaylistView) -> BaseItemDto {
-        let mut dto = self.playlist(p).await;
+    pub fn playlist_full(&self, p: &PlaylistView) -> BaseItemDto {
+        let mut dto = self.playlist(p);
         dto.detail = Some(item_detail(type_preferences_id(&dto.item_type)));
         seal(dto)
     }
 
     /// Genre → `MusicGenre` DTO.
-    pub async fn genre(&self, g: &GenreView) -> BaseItemDto {
-        let gid = self.ids.to_jf("genre", &genre_slug(&g.name)).await;
+    pub fn genre(&self, g: &GenreView) -> BaseItemDto {
+        let gid = self.ids.to_jf("genre", &genre_slug(&g.name));
         let mut dto = base(gid.clone(), g.name.clone(), self.server_id);
         dto.item_type = "MusicGenre".to_owned();
         dto.is_folder = true;

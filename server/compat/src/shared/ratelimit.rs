@@ -80,12 +80,18 @@ fn acquire(
     spec: BucketSpec,
     now: f64,
 ) -> Option<u64> {
-    let bucket = table.entry(key, now, || TokenBucket::new(spec.rate, spec.capacity, now));
-    if bucket.try_acquire(now) {
-        None
-    } else {
-        Some(bucket.retry_after(now))
-    }
+    table.access(
+        key,
+        now,
+        || TokenBucket::new(spec.rate, spec.capacity, now),
+        |bucket| {
+            if bucket.try_acquire(now) {
+                None
+            } else {
+                Some(bucket.retry_after(now))
+            }
+        },
+    )
 }
 
 /// The bucket and backoff key for the client at `ip`: an IPv4 address or
@@ -135,10 +141,8 @@ impl CompatRateLimits {
     }
 
     /// Active lockout remaining for an IP, if any. Quirk (v2): rounds up.
-    pub fn auth_failure_retry_after(&mut self, ip: &str, now: f64) -> Option<u64> {
-        let state = self
-            .auth_failures_by_ip
-            .entry(ip, now, AuthFailureState::default);
+    pub fn auth_failure_retry_after(&self, ip: &str, now: f64) -> Option<u64> {
+        let state = self.auth_failures_by_ip.get(ip, now)?;
         let remaining = state.blocked_until - now;
         if remaining > 0.0 {
             Some((remaining + 0.999).max(1.0) as u64)
@@ -159,9 +163,7 @@ impl CompatRateLimits {
     /// means reject with 429 before checking it again. Any other
     /// credential answers `None` and takes nothing.
     pub fn repeat_retry_after(&mut self, ip: &str, fingerprint: u64, now: f64) -> Option<u64> {
-        let state = self
-            .auth_failures_by_ip
-            .entry(ip, now, AuthFailureState::default);
+        let state = self.auth_failures_by_ip.get(ip, now)?;
         let cutoff = now - AUTH_REPEAT_WINDOW_SECONDS;
         let refused = state
             .counted
@@ -184,35 +186,35 @@ impl CompatRateLimits {
         fingerprint: Option<u64>,
         now: f64,
     ) -> Option<u64> {
-        let state = self
-            .auth_failures_by_ip
-            .entry(ip, now, AuthFailureState::default);
-        if let Some(fingerprint) = fingerprint {
-            let cutoff = now - AUTH_REPEAT_WINDOW_SECONDS;
-            state.counted.retain(|(_, at)| *at > cutoff);
-            if state.counted.iter().any(|(seen, _)| *seen == fingerprint) {
-                return None;
-            }
-            if state.counted.len() >= REMEMBERED_CREDENTIALS {
-                state.counted.pop_front();
-            }
-            state.counted.push_back((fingerprint, now));
-        }
-        let cutoff = now - AUTH_FAILURE_WINDOW_SECONDS;
-        while state.events.front().is_some_and(|first| *first <= cutoff) {
-            state.events.pop_front();
-        }
-        state.events.push_back(now);
-        if state.events.len() < AUTH_FAILURE_LIMIT {
-            return None;
-        }
-        state.events.clear();
-        state.strikes += 1;
-        let cooldown = (AUTH_INITIAL_COOLDOWN_SECONDS
-            * f64::from(1u32 << state.strikes.saturating_sub(1).min(30)))
-        .min(AUTH_MAX_COOLDOWN_SECONDS);
-        state.blocked_until = now + cooldown;
-        Some(cooldown as u64)
+        self.auth_failures_by_ip
+            .access(ip, now, AuthFailureState::default, |state| {
+                if let Some(fingerprint) = fingerprint {
+                    let cutoff = now - AUTH_REPEAT_WINDOW_SECONDS;
+                    state.counted.retain(|(_, at)| *at > cutoff);
+                    if state.counted.iter().any(|(seen, _)| *seen == fingerprint) {
+                        return None;
+                    }
+                    if state.counted.len() >= REMEMBERED_CREDENTIALS {
+                        state.counted.pop_front();
+                    }
+                    state.counted.push_back((fingerprint, now));
+                }
+                let cutoff = now - AUTH_FAILURE_WINDOW_SECONDS;
+                while state.events.front().is_some_and(|first| *first <= cutoff) {
+                    state.events.pop_front();
+                }
+                state.events.push_back(now);
+                if state.events.len() < AUTH_FAILURE_LIMIT {
+                    return None;
+                }
+                state.events.clear();
+                state.strikes += 1;
+                let cooldown = (AUTH_INITIAL_COOLDOWN_SECONDS
+                    * f64::from(1u32 << state.strikes.saturating_sub(1).min(30)))
+                .min(AUTH_MAX_COOLDOWN_SECONDS);
+                state.blocked_until = now + cooldown;
+                Some(cooldown as u64)
+            })
     }
 
     /// Empty all state (tests).
@@ -232,44 +234,54 @@ fn subsonic_endpoint(low: &str) -> Option<&str> {
     Some(endpoint.strip_suffix(".view").unwrap_or(endpoint))
 }
 
-/// Media paths skip the token buckets: Subsonic
-/// `stream`/`download`, Jellyfin `/audio/*`, `/items/{id}/file` and
-/// `/items/{id}/download`, and a share's songs.
-/// Matched case-insensitively on the canonical path.
-pub fn is_media_request(path: &str) -> bool {
-    let low = path.to_lowercase();
-    if let Some(endpoint) = subsonic_endpoint(&low) {
-        return matches!(endpoint, "stream" | "download");
-    }
-    if low.starts_with("/jellyfin/audio/") {
-        return true;
-    }
-    if let ["", "share", token, index] = low.split('/').collect::<Vec<_>>().as_slice() {
-        return !token.is_empty() && index.parse::<usize>().is_ok();
-    }
-    let segs: Vec<&str> = low.split('/').collect();
-    matches!(
-        segs.as_slice(),
-        ["", "jellyfin", "items", id, "file" | "download"] if !id.is_empty()
-    )
+fn is_share_song_lower(low: &str) -> bool {
+    let Some(rest) = low.strip_prefix("/share/") else {
+        return false;
+    };
+    let Some((token, index)) = rest.split_once('/') else {
+        return false;
+    };
+    !token.is_empty() && !index.contains('/') && index.parse::<usize>().is_ok()
 }
 
-/// Artwork paths skip the token buckets too: Subsonic `getCoverArt`,
-/// `getAvatar`, the open picture address and a share's covers, Jellyfin
-/// `/items/{id}/images/*`. A client paints a grid of covers at once, so a
-/// request budget would only produce blank tiles.
-pub fn is_artwork_request(path: &str) -> bool {
-    let low = path.to_lowercase();
-    if low == crate::subsonic::picture::PATH {
+fn is_jellyfin_file_lower(low: &str) -> bool {
+    let Some(rest) = low.strip_prefix("/jellyfin/items/") else {
+        return false;
+    };
+    let Some((id, tail)) = rest.split_once('/') else {
+        return false;
+    };
+    !id.is_empty() && matches!(tail, "file" | "download")
+}
+
+fn is_share_cover_lower(low: &str) -> bool {
+    let Some(rest) = low.strip_prefix("/share/") else {
+        return false;
+    };
+    let Some((token, rest)) = rest.split_once('/') else {
+        return false;
+    };
+    let Some((_index, tail)) = rest.split_once('/') else {
+        return false;
+    };
+    !token.is_empty() && tail == "cover"
+}
+
+fn is_media_request_lower(low: &str) -> bool {
+    if let Some(endpoint) = subsonic_endpoint(low) {
+        return matches!(endpoint, "stream" | "download");
+    }
+    low.starts_with("/jellyfin/audio/") || is_share_song_lower(low) || is_jellyfin_file_lower(low)
+}
+
+fn is_artwork_request_lower(low: &str) -> bool {
+    if low == crate::subsonic::picture::PATH || is_share_cover_lower(low) {
         return true;
     }
-    if let ["", "share", token, _, "cover"] = low.split('/').collect::<Vec<_>>().as_slice() {
-        return !token.is_empty();
-    }
-    if let Some(endpoint) = subsonic_endpoint(&low) {
+    if let Some(endpoint) = subsonic_endpoint(low) {
         return matches!(endpoint, "getcoverart" | "getavatar");
     }
-    super::auth::is_image_route(&low)
+    super::auth::is_image_route(low)
 }
 
 /// Subsonic `getLyricsBySongId` skips the token buckets as well. Music
@@ -277,14 +289,37 @@ pub fn is_artwork_request(path: &str) -> bool {
 /// rate, and one refusal ends its sync; metering it would also throttle
 /// the person's other apps. Its online lookups have their own cap in the
 /// lyrics service. It still needs a signed-in caller.
-pub fn is_lyrics_sync_request(path: &str) -> bool {
-    subsonic_endpoint(&path.to_lowercase()) == Some("getlyricsbysongid")
+fn is_lyrics_sync_request_lower(low: &str) -> bool {
+    subsonic_endpoint(low) == Some("getlyricsbysongid")
+}
+
+/// Media paths skip the token buckets: Subsonic
+/// `stream`/`download`, Jellyfin `/audio/*`, `/items/{id}/file` and
+/// `/items/{id}/download`, and a share's songs.
+/// Matched case-insensitively on the canonical path.
+pub fn is_media_request(path: &str) -> bool {
+    is_media_request_lower(&path.to_lowercase())
+}
+
+/// Artwork paths skip the token buckets too: Subsonic `getCoverArt`,
+/// `getAvatar`, the open picture address and a share's covers, Jellyfin
+/// `/items/{id}/images/*`. A client paints a grid of covers at once, so a
+/// request budget would only produce blank tiles.
+pub fn is_artwork_request(path: &str) -> bool {
+    is_artwork_request_lower(&path.to_lowercase())
+}
+
+/// [`skips_buckets`] over a path already lowercased by the caller.
+pub(crate) fn skips_buckets_lower(low: &str) -> bool {
+    is_media_request_lower(low)
+        || is_artwork_request_lower(low)
+        || is_lyrics_sync_request_lower(low)
 }
 
 /// Whether `path` skips the token buckets: media, artwork and the
 /// lyrics an app syncs.
 pub fn skips_buckets(path: &str) -> bool {
-    is_media_request(path) || is_artwork_request(path) || is_lyrics_sync_request(path)
+    skips_buckets_lower(&path.to_lowercase())
 }
 
 /// The Subsonic endpoints that change something, as the endpoint table
@@ -308,25 +343,29 @@ pub const SUBSONIC_WRITES: &[&str] = &[
     "startscan",
 ];
 
-/// Mutation classification: DELETE/PATCH/PUT always; POST except the
-/// login and PlaybackInfo reads. A Subsonic POST is one only for an
-/// endpoint in [`SUBSONIC_WRITES`], since an app that uses `formPost`
-/// sends its reads as POSTs too.
-pub fn is_mutation_request(method: &str, path: &str) -> bool {
-    let low = path.to_lowercase();
+/// [`is_mutation_request`] over a path already lowercased by the caller.
+pub(crate) fn is_mutation_request_lower(method: &str, low: &str) -> bool {
     if method.eq_ignore_ascii_case("POST")
-        && let Some(endpoint) = subsonic_endpoint(&low)
+        && let Some(endpoint) = subsonic_endpoint(low)
     {
         return SUBSONIC_WRITES.contains(&endpoint);
     }
-    if matches!(
-        method.to_ascii_uppercase().as_str(),
-        "DELETE" | "PATCH" | "PUT"
-    ) {
+    if method.eq_ignore_ascii_case("DELETE")
+        || method.eq_ignore_ascii_case("PATCH")
+        || method.eq_ignore_ascii_case("PUT")
+    {
         return true;
     }
     if !method.eq_ignore_ascii_case("POST") {
         return false;
     }
     !low.ends_with("/authenticatebyname") && !low.contains("/playbackinfo")
+}
+
+/// Mutation classification: DELETE/PATCH/PUT always; POST except the
+/// login and PlaybackInfo reads. A Subsonic POST is one only for an
+/// endpoint in [`SUBSONIC_WRITES`], since an app that uses `formPost`
+/// sends its reads as POSTs too.
+pub fn is_mutation_request(method: &str, path: &str) -> bool {
+    is_mutation_request_lower(method, &path.to_lowercase())
 }

@@ -79,7 +79,7 @@ pub(super) async fn create_playlist(
     };
     json(
         StatusCode::OK,
-        &serde_json::json!({ "Id": state.ids.to_jf("playlist", &internal).await }),
+        &serde_json::json!({ "Id": state.ids.to_jf("playlist", &internal) }),
     )
 }
 
@@ -100,7 +100,7 @@ pub(super) async fn get_playlist(
     let mut item_ids = Vec::new();
     for entry in &detail.entries {
         if let Some(file_id) = entry.file_id.as_deref() {
-            item_ids.push(state.ids.to_jf("track", file_id).await);
+            item_ids.push(state.ids.to_jf("track", file_id));
         }
     }
     json(
@@ -174,10 +174,10 @@ pub(super) async fn playlist_items_inner(
         })
         .collect::<Vec<_>>();
     let (served, total) = page(&served, start, limit);
-    let b = builder(state);
+    let mut b = builder(state);
     let mut items = Vec::with_capacity(served.len());
     for (entry_id, track) in served {
-        let mut dto = b.audio(track).await;
+        let mut dto = b.audio(track);
         dto.playlist_item_id = Some(entry_id);
         items.push(dto);
     }

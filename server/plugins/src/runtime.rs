@@ -380,18 +380,6 @@ pub trait PluginConnection: Send + Sync {
     fn stop(&self) -> BoxFuture<'_, ()>;
 }
 
-/// What a plugin may ask of the host. The host answers on behalf of the
-/// named plugin only; a plugin cannot act as another.
-pub trait HostServices: Send + Sync {
-    /// Answer one plugin-to-host request.
-    fn handle<'a>(
-        &'a self,
-        plugin: &'a str,
-        method: &'a str,
-        params: Value,
-    ) -> BoxFuture<'a, Result<Value, super::protocol::RpcError>>;
-}
-
 /// Everything a launcher needs to start one plugin.
 pub struct LaunchSpec {
     /// Validated manifest.
@@ -403,7 +391,7 @@ pub struct LaunchSpec {
     /// Current settings, secrets decrypted.
     pub settings: HashMap<String, String>,
     /// Plugin-to-host requests land here.
-    pub services: Arc<dyn HostServices>,
+    pub services: Arc<super::host::HostRequests>,
 }
 
 /// Starts plugin runtimes. Launching returns at once; the handshake runs

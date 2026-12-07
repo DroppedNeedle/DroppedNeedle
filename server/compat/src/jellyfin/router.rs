@@ -17,7 +17,8 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{MethodFilter, MethodRouter, on};
 use droppedneedle_auth::compat_auth::jellyfin::{
-    JellyfinDenied, JellyfinRequest, extract_client, extract_token, resolve_token, server_id,
+    JellyfinDenied, JellyfinRequest, extract_client, extract_token, finish_token, resolve_token,
+    server_id,
 };
 use droppedneedle_auth::compat_auth::prod::CompatPasswords;
 use droppedneedle_kernel::error::{ApiError, Unavailable};
@@ -26,6 +27,7 @@ use droppedneedle_kernel::mount::CompatRoutes;
 use uuid::Uuid;
 
 use crate::body::AudioBody;
+use crate::http::ResolvedToken;
 use crate::jellyfin::library::{CatalogIds, JellyfinLibrary};
 use crate::playback::CompatPlayback;
 use crate::settings::LiveSettings;
@@ -521,7 +523,12 @@ pub(super) async fn sign_in(
         let inputs = query.request(request.headers());
         (extract_token(&inputs), extract_client(&inputs))
     };
-    match resolve_token(&passwords, token.as_deref()).await {
+    let pre_matched = request.extensions_mut().remove::<ResolvedToken>();
+    let outcome = match pre_matched {
+        Some(ResolvedToken(matched)) => finish_token(&passwords, token.as_deref(), matched).await,
+        None => resolve_token(&passwords, token.as_deref()).await,
+    };
+    match outcome {
         Ok(user) => {
             request.extensions_mut().insert(Authed {
                 principal: Principal::from_user(&user, token.as_deref().unwrap_or("")),

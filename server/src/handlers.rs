@@ -1,7 +1,14 @@
 //! Thin Axum handlers. Each handler answers one route and returns typed
 //! errors; status mapping lives in `error::ApiError`.
 
-use axum::{Json, extract::State};
+use std::sync::{Arc, Mutex};
+
+use axum::{
+    Json,
+    body::Bytes,
+    extract::State,
+    http::{HeaderName, HeaderValue, header},
+};
 use serde::Serialize;
 use utoipa::{OpenApi as _, ToSchema};
 
@@ -82,6 +89,12 @@ pub async fn health(State(state): State<HealthState>) -> Result<Json<HealthRespo
     }))
 }
 
+/// Lazily cached serialized OpenAPI JSON payload so `/openapi.json` is built
+/// and encoded once on first request instead of on every hit (and at zero boot
+/// cost when never requested).
+#[derive(Debug, Clone, Default)]
+pub struct OpenApiCache(Arc<Mutex<Option<Bytes>>>);
+
 /// The generated OpenAPI document feeding the TypeScript pipeline.
 #[utoipa::path(
     get,
@@ -89,8 +102,27 @@ pub async fn health(State(state): State<HealthState>) -> Result<Json<HealthRespo
     path = "/openapi.json",
     responses((status = 200, description = "This API document", body = Object))
 )]
-pub async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
-    Json(ApiDoc::openapi())
+pub async fn openapi_json(
+    State(cache): State<OpenApiCache>,
+) -> Result<([(HeaderName, HeaderValue); 1], Bytes), ApiError> {
+    const JSON_CONTENT_TYPE: [(HeaderName, HeaderValue); 1] = [(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    )];
+    if let Ok(guard) = cache.0.lock()
+        && let Some(bytes) = guard.as_ref()
+    {
+        return Ok((JSON_CONTENT_TYPE, bytes.clone()));
+    }
+    let bytes = Bytes::from(serde_json::to_vec(&ApiDoc::openapi()).map_err(|error| {
+        ApiError::internal(format_args!(
+            "failed to serialize openapi document: {error}"
+        ))
+    })?);
+    if let Ok(mut guard) = cache.0.lock() {
+        *guard = Some(bytes.clone());
+    }
+    Ok((JSON_CONTENT_TYPE, bytes))
 }
 
 /// Unknown routes render the shared 404 envelope, never an empty body.

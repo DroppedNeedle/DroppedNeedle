@@ -38,6 +38,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot, watch};
 
+use super::host::HostRequests;
 use super::manifest::PluginManifest;
 use super::models::{PluginHealth, PluginHealthStatus};
 use super::protocol::{
@@ -45,8 +46,7 @@ use super::protocol::{
     codes, methods,
 };
 use super::runtime::{
-    BoxFuture, CallError, HostServices, LaunchSpec, PluginConnection, PluginLauncher, RuntimeState,
-    RuntimeStatus,
+    BoxFuture, CallError, LaunchSpec, PluginConnection, PluginLauncher, RuntimeState, RuntimeStatus,
 };
 
 /// Default address-space cap for one plugin process (1 GiB).
@@ -277,7 +277,7 @@ struct ChildSpec {
     plugin_dir: PathBuf,
     memory_limit_bytes: u64,
     manifest: PluginManifest,
-    services: Arc<dyn HostServices>,
+    services: Arc<HostRequests>,
 }
 
 /// State shared by the connection handle and its supervisor.
@@ -1111,7 +1111,7 @@ async fn read_output(
     name: String,
     stdout: tokio::process::ChildStdout,
     session: Arc<Session>,
-    services: Arc<dyn HostServices>,
+    services: Arc<HostRequests>,
 ) -> String {
     let mut reader = BufReader::new(stdout);
     let mut buf = Vec::new();

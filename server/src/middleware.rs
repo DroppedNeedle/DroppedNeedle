@@ -134,7 +134,10 @@ pub async fn request_scope(
     let method = request.method().clone();
     let head = method == Method::HEAD;
     // Read by the compat failure shape for `f` and `callback` only.
-    let query = request.uri().query().map(str::to_owned);
+    let compat = is_compat_path(&path);
+    let query = compat
+        .then(|| request.uri().query().map(str::to_owned))
+        .flatten();
 
     let span = tracing::info_span!(
         "request",
@@ -152,7 +155,7 @@ pub async fn request_scope(
             let status = response.status();
             let retry_after = response.headers().get(header::RETRY_AFTER).cloned();
             let fault = response.extensions_mut().remove::<Fault>();
-            if is_compat_path(&path) {
+            if compat {
                 log_fault(&request_id, &method, &path, status, fault.as_ref());
                 (state.compat_failure)(&path, head, query.as_deref(), status, retry_after)
             } else {
@@ -171,7 +174,7 @@ pub async fn request_scope(
         }
         Err(_) => {
             tracing::error!(%request_id, %method, %path, "request handler panicked");
-            if is_compat_path(&path) {
+            if compat {
                 (state.compat_failure)(
                     &path,
                     head,

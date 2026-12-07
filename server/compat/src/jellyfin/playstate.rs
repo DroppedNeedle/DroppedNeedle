@@ -23,11 +23,11 @@ async fn item_state(
     kind: &str,
     internal: &str,
 ) -> Result<Option<UserItemDataDto>, ReadFailed> {
-    let b = builder(state);
+    let mut b = builder(state);
     Ok(match state.library.item(user_id, kind, internal).await? {
-        Some(ItemView::Track(track)) => b.audio(&track).await.user_data,
-        Some(ItemView::Album(album)) => b.album(&album).await.user_data,
-        Some(ItemView::Artist(artist)) => b.artist(&artist).await.user_data,
+        Some(ItemView::Track(track)) => b.audio(&track).user_data,
+        Some(ItemView::Album(album)) => b.album(&album).user_data,
+        Some(ItemView::Artist(artist)) => b.artist(&artist).user_data,
         None => None,
     })
 }

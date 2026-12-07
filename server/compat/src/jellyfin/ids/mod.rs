@@ -194,7 +194,12 @@ impl JellyfinIds {
     /// keep it; for an album or artist it is the old id.
     pub fn derive(kind: &str, internal: &str) -> String {
         use sha2::{Digest, Sha256};
-        hex::encode(Sha256::digest(format!("{kind}:{internal}").as_bytes()))[..32].to_owned()
+        let mut hasher = Sha256::new();
+        hasher.update(kind.as_bytes());
+        hasher.update(b":");
+        hasher.update(internal.as_bytes());
+        let digest = hasher.finalize();
+        hex::encode(&digest[..16])
     }
 
     /// The id an item gets under today's data key. Album and artist ids
@@ -205,10 +210,8 @@ impl JellyfinIds {
             return Self::derive(kind, internal);
         }
         let message = [kind.as_bytes(), b"\0", internal.as_bytes()].concat();
-        self.crypto.mac(ITEM_ID_PURPOSE, &message)[..16]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        let mac = self.crypto.mac(ITEM_ID_PURPOSE, &message);
+        hex::encode(&mac[..16])
     }
 
     /// Whether a full fill pass has committed since this process started
@@ -223,11 +226,11 @@ impl JellyfinIds {
     pub fn handed_out(&self, kind: &str, internal: &str) -> String {
         let stored = IdKind::parse(kind).and_then(|named| {
             let progress = self.progress.borrow();
-            progress
-                .exceptions
-                .as_ref()?
-                .get(&(named, internal.to_owned()))
-                .cloned()
+            let exceptions = progress.exceptions.as_ref()?;
+            if exceptions.is_empty() {
+                return None;
+            }
+            exceptions.get(&(named, internal.to_owned())).cloned()
         });
         stored.unwrap_or_else(|| self.computed(kind, internal))
     }

@@ -245,6 +245,25 @@ pub async fn resolve_token(
     Ok(user)
 }
 
+/// Finish resolving a token whose [`SecretMatch`] was already read by an outer
+/// layer (the compat rate limiter). Runs the same length checks, denial
+/// mapping, and throttled `last_used_at` stamp as [`resolve_token`].
+pub async fn finish_token(
+    store: &CompatPasswords,
+    token: Option<&str>,
+    found: SecretMatch,
+) -> Result<JellyfinUser, JellyfinDenied> {
+    let Some(token) = token else {
+        return Err(JellyfinDenied::unauthorized());
+    };
+    if token.is_empty() || token.len() > MAX_AUTH_VALUE_LENGTH {
+        return Err(JellyfinDenied::unauthorized());
+    }
+    let user = live_or_denied(found)?;
+    store.note_use(token, None).await;
+    Ok(user)
+}
+
 fn live_or_denied(found: SecretMatch) -> Result<JellyfinUser, JellyfinDenied> {
     match found {
         SecretMatch::Live(user) => Ok(user),
