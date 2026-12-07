@@ -2138,34 +2138,7 @@ async fn hostile_bodies_are_refused() {
 /// Stands in for an API key. Anything that prints it has leaked a URL.
 const MARKER: &str = "MARKERKEY7f3a91";
 
-type LogBuffer = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
-
-/// Collect this thread's log output until the guard drops.
-fn capture_logs() -> (LogBuffer, tracing::subscriber::DefaultGuard) {
-    struct Capture(LogBuffer);
-    impl std::io::Write for Capture {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("log buffer").extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let buffer = LogBuffer::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer({
-            let buffer = buffer.clone();
-            move || Capture(buffer.clone())
-        })
-        .with_max_level(tracing::level_filters::LevelFilter::TRACE)
-        .finish();
-    (buffer, tracing::subscriber::set_default(subscriber))
-}
-
-fn logged(buffer: &LogBuffer) -> String {
-    String::from_utf8_lossy(&buffer.lock().expect("log buffer")).into_owned()
-}
+use crate::common::logs::{capture_guard as capture_logs, read_captured as logged};
 
 /// The error as a log line, a stored reason or a debug dump would show it.
 fn shown(error: &(impl std::fmt::Display + std::fmt::Debug)) -> String {

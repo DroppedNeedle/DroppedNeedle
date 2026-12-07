@@ -61,13 +61,13 @@ async fn get(
     (status, headers, String::from_utf8_lossy(&body).into_owned())
 }
 
-/// The page, its assets and the API share one origin without shadowing each
-/// other, a percent-encoded `index.html` still gets the page's own policy
-/// and cache rule, and `BASE_PATH` moves everything, the session gate
-/// included.
+/// At the root base path: the page, its assets and the API share one origin
+/// without shadowing each other, a percent-encoded `index.html` still gets the
+/// page's own policy and cache rule, per-user JSON is `no-store`, and a
+/// handler's own `Cache-Control` rule is kept.
 #[tokio::test]
-async fn the_spa_is_served_under_its_base_path() {
-    let (app, scratch) = web_app("root", "").await;
+async fn root_spa_and_api_cache_headers() {
+    let (app, _scratch) = web_app("root", "").await;
 
     for uri in ["/", "/library/artists/some-artist"] {
         let (status, headers, body) = get(&app, uri, None).await;
@@ -100,33 +100,9 @@ async fn the_spa_is_served_under_its_base_path() {
     assert_eq!(headers["cache-control"], "no-cache", "encoded page path");
     let policy = text(&headers, "content-security-policy").unwrap();
     assert!(policy.contains("'sha256-"), "{policy}");
-    drop(app);
-    drop(scratch);
 
-    let (app, _scratch) = web_app("base", "/music").await;
-
-    for uri in ["/music", "/music/", "/music/library?tab=albums"] {
-        let (status, _, body) = get(&app, uri, None).await;
-        assert_eq!(status, StatusCode::OK, "{uri}");
-        assert_eq!(body, page("/music"));
-    }
-    assert_eq!(get(&app, "/music/health", None).await.0, StatusCode::OK);
-    assert_eq!(
-        get(&app, "/music/api/v3/auth/sessions", None).await.0,
-        StatusCode::UNAUTHORIZED
-    );
-    for outside in ["/health", "/", "/api/v3/auth/sessions", "/musicx/health"] {
-        let (status, headers, _) = get(&app, outside, None).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{outside}");
-        assert_eq!(headers["content-type"], "application/json", "{outside}");
-    }
-}
-
-/// Per-user JSON is kept by neither a proxy nor the browser's disk cache,
-/// and an answer whose handler sets its own `Cache-Control` keeps it.
-#[tokio::test]
-async fn api_json_is_no_store_and_a_handlers_own_cache_rule_is_kept() {
-    let app = TestApp::start("web-no-store").await;
+    // Per-user JSON is kept by neither a proxy nor the browser's disk cache,
+    // and an answer whose handler sets its own `Cache-Control` keeps it.
     let user = app.login_user("listener").await;
     let auth = [("authorization", user.authorization.as_str())];
 
@@ -147,6 +123,8 @@ async fn api_json_is_no_store_and_a_handlers_own_cache_rule_is_kept() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(text(&headers, "x-cover-state"), Some("missing"));
     assert_eq!(text(&headers, "cache-control"), Some("no-store"));
+
+    app.stop().await;
 }
 
 fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -163,18 +141,32 @@ fn directive<'a>(policy: &'a str, name: &str) -> Vec<&'a str> {
         .unwrap_or_else(|| panic!("no {name} in {policy}"))
 }
 
-/// The page is the only answer that may run script, and only its own: the
-/// files it ships and the one inline script, by the hash of the text the
-/// browser gets. As installed the browser enforces it, and no directive in
-/// it allows `unsafe-inline` or `unsafe-eval`. Every other native answer
-/// runs nothing. Compat answers are
-/// compared with real servers, so they gain no header at all.
+/// Under a non-empty `BASE_PATH`: everything moves under `/music` (session gate
+/// included), the page is the only answer that may run script (by hash of the
+/// stamped inline script, no `unsafe-inline` or `unsafe-eval`), every other
+/// native answer runs nothing, and compat answers gain no CSP header at all.
 #[tokio::test]
-async fn the_page_runs_only_its_own_scripts_and_nothing_else_runs_anything() {
+async fn base_path_mounting_and_csp_policy() {
     const BARE: &str = "default-src 'none'; frame-ancestors 'none'; sandbox";
     const REPORTING: &str = "content-security-policy-report-only";
     const ENFORCED: &str = "content-security-policy";
-    let (app, _scratch) = web_app("policy", "/music").await;
+    let (app, _scratch) = web_app("base-and-policy", "/music").await;
+
+    for uri in ["/music", "/music/", "/music/library?tab=albums"] {
+        let (status, _, body) = get(&app, uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(body, page("/music"));
+    }
+    assert_eq!(get(&app, "/music/health", None).await.0, StatusCode::OK);
+    assert_eq!(
+        get(&app, "/music/api/v3/auth/sessions", None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    for outside in ["/health", "/", "/api/v3/auth/sessions", "/musicx/health"] {
+        let (status, headers, _) = get(&app, outside, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{outside}");
+        assert_eq!(headers["content-type"], "application/json", "{outside}");
+    }
 
     // Of the script as stamped: the template's text hashes differently.
     let hash = |script: String| {
@@ -243,4 +235,6 @@ async fn the_page_runs_only_its_own_scripts_and_nothing_else_runs_anything() {
             assert_eq!(text(&headers, added), None, "{uri}: {added}");
         }
     }
+
+    app.stop().await;
 }

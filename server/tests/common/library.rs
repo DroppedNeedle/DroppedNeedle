@@ -33,6 +33,95 @@ pub fn every_priority(source: Arc<dyn ReleaseSource>) -> Prioritised<Arc<dyn Rel
     Prioritised::new(source.clone(), source)
 }
 
+type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// MusicBrainz as a fixed set of releases: every search returns them all as
+/// score-100 hits.
+pub struct FixedReleases(pub Vec<droppedneedle_library::matching::Release>);
+
+impl FixedReleases {
+    /// MusicBrainz knowing one release; every search returns it.
+    pub fn one(release: droppedneedle_library::matching::Release) -> Self {
+        Self(vec![release])
+    }
+}
+
+impl ReleaseSource for FixedReleases {
+    fn search<'a>(
+        &'a self,
+        _title: &'a str,
+        _artist: &'a str,
+    ) -> BoxFut<'a, Result<Vec<droppedneedle_library::identify::sources::ReleaseHit>, SourceError>>
+    {
+        let hits = self
+            .0
+            .iter()
+            .map(
+                |release| droppedneedle_library::identify::sources::ReleaseHit {
+                    id: release.id.clone(),
+                    release_group_id: release.release_group_id.clone(),
+                    score: 100,
+                    track_count: Some(release.tracks.len() as u32),
+                    title: release.title.clone(),
+                },
+            )
+            .collect();
+        Box::pin(async move { Ok(hits) })
+    }
+
+    fn release<'a>(
+        &'a self,
+        mbid: &'a str,
+    ) -> BoxFut<'a, Result<Option<droppedneedle_library::matching::Release>, SourceError>> {
+        let found = self
+            .0
+            .iter()
+            .find(|release| release.answers_to(mbid))
+            .cloned();
+        Box::pin(async move { Ok(found) })
+    }
+
+    fn canonical_recording<'a>(
+        &'a self,
+        _mbid: &'a str,
+    ) -> BoxFut<'a, Result<Option<String>, SourceError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+/// Releases resolvable by MBID only; `search` always answers empty.
+pub struct LookupOnlyReleases(pub Vec<droppedneedle_library::matching::Release>);
+
+impl ReleaseSource for LookupOnlyReleases {
+    fn search<'a>(
+        &'a self,
+        _title: &'a str,
+        _artist: &'a str,
+    ) -> BoxFut<'a, Result<Vec<droppedneedle_library::identify::sources::ReleaseHit>, SourceError>>
+    {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn release<'a>(
+        &'a self,
+        mbid: &'a str,
+    ) -> BoxFut<'a, Result<Option<droppedneedle_library::matching::Release>, SourceError>> {
+        let found = self
+            .0
+            .iter()
+            .find(|release| release.answers_to(mbid))
+            .cloned();
+        Box::pin(async move { Ok(found) })
+    }
+
+    fn canonical_recording<'a>(
+        &'a self,
+        _mbid: &'a str,
+    ) -> BoxFut<'a, Result<Option<String>, SourceError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
 /// The identification port of a [`TestApp`](super::TestApp), answering from
 /// what the journey scripted. Nothing is found until it scripts something.
 pub struct ScriptedIdentify {

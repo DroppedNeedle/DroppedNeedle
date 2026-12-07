@@ -89,14 +89,22 @@ async fn row(
     .await
 }
 
-#[tokio::test]
-async fn two_enqueues_of_one_key_make_one_row_and_the_admin_view_counts_it() {
-    let app = start("jobs-dedupe").await;
-    let (queue, db, _) = parts(&app);
+async fn clear_idle_jobs(app: &TestApp) {
+    app.seed("DELETE FROM durable_jobs WHERE kind = 'test.idle';".to_owned())
+        .await;
+}
 
+/// Dedupe, rollback, lease heartbeat/expiry/stale-owner recovery, one-at-a-time
+/// claim skipping, exponential retry backoff, and retry folding all share one
+/// boot with distinct keys and isolated `test.idle` cleanup between phases.
+#[tokio::test]
+async fn queue_dedupe_leases_retries_and_folding() {
+    let app = start("jobs-queue").await;
+    let (queue, db, kit) = parts(&app);
+
+    // 1. Two enqueues of one key make one row and the admin view counts it.
     let first = enqueue(&db, &queue, IDLE, "k", json!({"id": 1})).await;
     let second = enqueue(&db, &queue, IDLE, "k", json!({"id": 1})).await;
-
     assert!(!first.joined);
     assert_eq!(
         second,
@@ -122,14 +130,9 @@ async fn two_enqueues_of_one_key_make_one_row_and_the_admin_view_counts_it() {
             .any(|row| row["kind"] == "test.idle" && row["queued"] == 1),
         "{stats}"
     );
-    app.stop().await;
-}
+    clear_idle_jobs(&app).await;
 
-#[tokio::test]
-async fn an_enqueue_in_a_rolled_back_transaction_leaves_nothing() {
-    let app = start("jobs-rollback").await;
-    let (queue, db, _) = parts(&app);
-
+    // 2. An enqueue in a rolled-back transaction leaves nothing.
     let writer = queue.clone();
     let rolled = db
         .write(Lane::Background, "test-rollback", move |tx| {
@@ -137,23 +140,60 @@ async fn an_enqueue_in_a_rolled_back_transaction_leaves_nothing() {
             Err::<(), _>(JobError::LeaseLost)
         })
         .await;
-
     assert!(matches!(rolled, Err(JobError::LeaseLost)));
     assert_eq!(queue.latest(IDLE, "gone").await.unwrap(), None);
-    app.stop().await;
-}
 
-#[tokio::test]
-async fn a_lease_that_runs_out_is_recovered_and_the_job_runs_once() {
-    let app = start("jobs-expiry").await;
-    let (queue, db, kit) = parts(&app);
+    // 3. A heartbeat keeps a long job from being reclaimed.
+    let spec = KindSpec::new(IDLE);
+    let start_ms = kit.clock().now_ms();
+    let held = claim_dead(&db, &queue, spec, "long", json!({})).await;
+    kit.clock().set(start_ms + 50_000);
+    queue.heartbeat(&held.lease, &spec).await.unwrap();
+    kit.clock().set(start_ms + 70_000);
+    assert_eq!(queue.recover_expired(&spec).await.unwrap(), 0);
+    kit.clock().set(start_ms + 111_000);
+    assert_eq!(queue.recover_expired(&spec).await.unwrap(), 1);
+    clear_idle_jobs(&app).await;
+
+    // 4. A stale owner's complete changes nothing and rolls back its write.
+    let stale = claim_dead(&db, &queue, spec, "stale", json!({})).await;
+    kit.clock().set(kit.clock().now_ms() + 61_000);
+    assert_eq!(queue.recover_expired(&spec).await.unwrap(), 1);
+    let current = claim(&db, &queue, spec).await.expect("reclaimed");
+    let writer = queue.clone();
+    let lease = stale.lease.clone();
+    let late = db
+        .write(Lane::Background, "test-stale-complete", move |tx| {
+            writer.enqueue(tx, IDLE, "marker", &json!({}))?;
+            writer.complete(tx, &lease)
+        })
+        .await;
+    assert!(matches!(late, Err(JobError::LeaseLost)), "{late:?}");
+    assert_eq!(queue.latest(IDLE, "marker").await.unwrap(), None);
+    let held = queue.latest(IDLE, "stale").await.unwrap().unwrap();
+    assert_eq!((held.state, held.attempts), (State::Running, 2));
+    let writer = queue.clone();
+    db.write(Lane::Background, "test-complete", move |tx| {
+        writer.complete(tx, &current.lease)
+    })
+    .await
+    .unwrap();
+    clear_idle_jobs(&app).await;
+
+    // 5. Claim skips a key that has a running row.
+    claim_dead(&db, &queue, spec, "busy-key", json!({})).await;
+    let again = enqueue(&db, &queue, IDLE, "busy-key", json!({})).await;
+    assert!(!again.joined);
+    assert!(claim(&db, &queue, spec).await.is_none());
+    clear_idle_jobs(&app).await;
+
+    // 6. A lease that runs out is recovered and the job runs once.
     // The runner is past its start recovery once a probe has run.
     enqueue(&db, &queue, SCRIPTED, "probe", json!({"answer": "done"})).await;
     row(&app, &queue, SCRIPTED, "probe", "the probe ran", |row| {
         row.state == State::Done
     })
     .await;
-
     claim_dead(
         &db,
         &queue,
@@ -164,7 +204,6 @@ async fn a_lease_that_runs_out_is_recovered_and_the_job_runs_once() {
     .await;
     kit.clock().set(kit.clock().now_ms() + 61_000);
     queue.wake();
-
     let running = row(
         &app,
         &queue,
@@ -181,64 +220,9 @@ async fn a_lease_that_runs_out_is_recovered_and_the_job_runs_once() {
     })
     .await;
     assert_eq!(kit.runs("expire"), 1);
-    app.stop().await;
-}
 
-#[tokio::test]
-async fn a_heartbeat_keeps_a_long_job_from_being_reclaimed() {
-    let app = start("jobs-heartbeat").await;
-    let (queue, db, kit) = parts(&app);
-    let spec = KindSpec::new(IDLE);
-    let start = kit.clock().now_ms();
-    let held = claim_dead(&db, &queue, spec, "long", json!({})).await;
-
-    kit.clock().set(start + 50_000);
-    queue.heartbeat(&held.lease, &spec).await.unwrap();
-    kit.clock().set(start + 70_000);
-    assert_eq!(queue.recover_expired(&spec).await.unwrap(), 0);
-    kit.clock().set(start + 111_000);
-    assert_eq!(queue.recover_expired(&spec).await.unwrap(), 1);
-    app.stop().await;
-}
-
-#[tokio::test]
-async fn a_stale_owners_complete_changes_nothing_and_rolls_back_its_write() {
-    let app = start("jobs-stale").await;
-    let (queue, db, kit) = parts(&app);
-    let spec = KindSpec::new(IDLE);
-    let stale = claim_dead(&db, &queue, spec, "stale", json!({})).await;
-    kit.clock().set(kit.clock().now_ms() + 61_000);
-    assert_eq!(queue.recover_expired(&spec).await.unwrap(), 1);
-    let current = claim(&db, &queue, spec).await.expect("reclaimed");
-
-    let writer = queue.clone();
-    let lease = stale.lease.clone();
-    let late = db
-        .write(Lane::Background, "test-stale-complete", move |tx| {
-            writer.enqueue(tx, IDLE, "marker", &json!({}))?;
-            writer.complete(tx, &lease)
-        })
-        .await;
-
-    assert!(matches!(late, Err(JobError::LeaseLost)), "{late:?}");
-    assert_eq!(queue.latest(IDLE, "marker").await.unwrap(), None);
-    let held = queue.latest(IDLE, "stale").await.unwrap().unwrap();
-    assert_eq!((held.state, held.attempts), (State::Running, 2));
-    let writer = queue.clone();
-    db.write(Lane::Background, "test-complete", move |tx| {
-        writer.complete(tx, &current.lease)
-    })
-    .await
-    .unwrap();
-    app.stop().await;
-}
-
-#[tokio::test]
-async fn retries_back_off_then_fail_for_good_at_the_limit() {
-    let app = start("jobs-retry").await;
-    let (queue, db, kit) = parts(&app);
+    // 7. Retries back off then fail for good at the limit.
     let now = kit.clock().now_ms();
-
     enqueue(
         &db,
         &queue,
@@ -254,7 +238,7 @@ async fn retries_back_off_then_fail_for_good_at_the_limit() {
     assert_eq!(asked.not_before_at, now + 5_000);
 
     enqueue(&db, &queue, SCRIPTED, "retry", json!({"answer": "retry"})).await;
-    for (attempt, first) in [(1_u32, 30_000_i64), (2, 60_000)] {
+    for (attempt, first_delay) in [(1_u32, 30_000_i64), (2, 60_000)] {
         let at = kit.clock().now_ms();
         let waiting = row(
             &app,
@@ -267,7 +251,7 @@ async fn retries_back_off_then_fail_for_good_at_the_limit() {
         .await;
         let delay = waiting.not_before_at - at;
         assert!(
-            (first..=first + first / 4).contains(&delay),
+            (first_delay..=first_delay + first_delay / 4).contains(&delay),
             "attempt {attempt}: {delay}"
         );
         assert_eq!(waiting.last_error.as_deref(), Some(RETRY_CODE));
@@ -287,13 +271,8 @@ async fn retries_back_off_then_fail_for_good_at_the_limit() {
         (failed.attempts, failed.last_error.as_deref()),
         (3, Some(RETRY_CODE))
     );
-    app.stop().await;
-}
 
-#[tokio::test]
-async fn a_retry_folds_into_a_request_made_while_it_ran() {
-    let app = start("jobs-fold").await;
-    let (queue, db, kit) = parts(&app);
+    // 8. A retry folds into a request made while it ran.
     let at = kit.clock().now_ms() + 3_600_000;
     let payload = json!({"answer": "retry", "gate": true, "at": at});
     let first = enqueue(&db, &queue, SCRIPTED, "fold", payload.clone()).await;
@@ -301,11 +280,9 @@ async fn a_retry_folds_into_a_request_made_while_it_ran() {
         row.state == State::Running
     })
     .await;
-
     let second = enqueue(&db, &queue, SCRIPTED, "fold", payload).await;
     assert!(!second.joined);
     kit.open_gate();
-
     app.until("the running row folded away", || async {
         queue.get(first.id).await.unwrap().is_none().then_some(())
     })
@@ -320,20 +297,7 @@ async fn a_retry_folds_into_a_request_made_while_it_ran() {
         ),
         (State::Queued, 1, at, Some(RETRY_CODE))
     );
-    app.stop().await;
-}
 
-#[tokio::test]
-async fn claim_skips_a_key_that_has_a_running_row() {
-    let app = start("jobs-one-at-a-time").await;
-    let (queue, db, _) = parts(&app);
-    let spec = KindSpec::new(IDLE);
-    claim_dead(&db, &queue, spec, "busy-key", json!({})).await;
-
-    let again = enqueue(&db, &queue, IDLE, "busy-key", json!({})).await;
-
-    assert!(!again.joined);
-    assert!(claim(&db, &queue, spec).await.is_none());
     app.stop().await;
 }
 

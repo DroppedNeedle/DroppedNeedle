@@ -124,7 +124,7 @@ impl FixedPlugin {
         let host = PluginHost::new(
             platform.config.plugins_dir(),
             platform.settings.clone(),
-            Arc::new(FixedLauncher(connection.clone())),
+            Arc::new(super::plugin_fakes::SingleLauncher(connection.clone())),
             droppedneedle_plugins::wiring::tick_store(platform),
             library,
         );
@@ -431,14 +431,6 @@ pub fn soulseek_peer(index: i64) -> Value {
         "lockedFiles": [], "token": 1,
         "files": [{"filename": PEER_FILE, "size": 30_000_000, "extension": "flac",
                    "bitDepth": 16, "sampleRate": 44_100, "length": 200}]})
-}
-
-struct FixedLauncher(Arc<FixedConnection>);
-
-impl PluginLauncher for FixedLauncher {
-    fn launch(&self, _spec: LaunchSpec) -> Result<Arc<dyn PluginConnection>, String> {
-        Ok(self.0.clone())
-    }
 }
 
 #[derive(Default)]

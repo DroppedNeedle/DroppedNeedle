@@ -1021,52 +1021,7 @@ const REMASTER_RELEASE: &str = "6d0b7a1e-0000-4000-8000-0000000000a6";
 const MYSTERONS: &str = "6d0b7a1e-0000-4000-8000-0000000000c0";
 const SOUR_TIMES: &str = "6d0b7a1e-0000-4000-8000-0000000000c1";
 
-/// MusicBrainz as a fixed set of releases.
-struct Releases(Vec<droppedneedle_library::matching::Release>);
-
-impl droppedneedle_library::identify::sources::ReleaseSource for Releases {
-    fn search<'a>(
-        &'a self,
-        _title: &'a str,
-        _artist: &'a str,
-    ) -> futures_util::future::BoxFuture<
-        'a,
-        Result<
-            Vec<droppedneedle_library::identify::sources::ReleaseHit>,
-            droppedneedle_library::identify::sources::SourceError,
-        >,
-    > {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
-    fn release<'a>(
-        &'a self,
-        mbid: &'a str,
-    ) -> futures_util::future::BoxFuture<
-        'a,
-        Result<
-            Option<droppedneedle_library::matching::Release>,
-            droppedneedle_library::identify::sources::SourceError,
-        >,
-    > {
-        let found = self
-            .0
-            .iter()
-            .find(|release| release.answers_to(mbid))
-            .cloned();
-        Box::pin(async move { Ok(found) })
-    }
-
-    fn canonical_recording<'a>(
-        &'a self,
-        _mbid: &'a str,
-    ) -> futures_util::future::BoxFuture<
-        'a,
-        Result<Option<String>, droppedneedle_library::identify::sources::SourceError>,
-    > {
-        Box::pin(async { Ok(None) })
-    }
-}
+use crate::common::library::LookupOnlyReleases;
 
 /// Portishead's "Dummy" with two tracks.
 fn held_release() -> droppedneedle_library::matching::Release {
@@ -1269,7 +1224,7 @@ impl HeldRig {
             .expect("root adds");
         let landing = droppedneedle_acquire::landing::library::LibraryLanding::new(
             &library,
-            crate::common::library::every_priority(Arc::new(Releases(releases))),
+            crate::common::library::every_priority(Arc::new(LookupOnlyReleases(releases))),
         );
         let acquire = crate::common::bundles::acquire_on(&platform, &library, Arc::new(landing));
         let held_dir = acquire.held.folders().held.clone();

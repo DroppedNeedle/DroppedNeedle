@@ -1608,57 +1608,18 @@ async fn a_redirected_edition_keeps_its_plan_for_later_targets() {
 const PAGE_GROUP: &str = "7a1f0c3e-2b4d-4e6f-8a9b-0c1d2e3f4a5b";
 const PAGE_RELEASE: &str = "8b2a1d4f-3c5e-4f70-9bac-1d2e3f4a5b6c";
 
-/// Catalog settings with MusicBrainz as a mirror on the scripted wire and
-/// the edition preferences reading only when `prefs`.
-struct PageSettings {
-    prefs: bool,
-}
-
-impl droppedneedle_catalog::metadata::upstream::CatalogSettings for PageSettings {
-    fn musicbrainz(
-        &self,
-    ) -> Option<droppedneedle_kernel::runtime_config::sections::MusicBrainzSettings> {
-        use droppedneedle_kernel::runtime_config::sections::{MbSourceMode, MusicBrainzSettings};
-        Some(MusicBrainzSettings {
-            source_mode: MbSourceMode::Mirror,
-            api_url: "http://127.0.0.1:9/mb/ws/2".to_owned(),
-            rate_limit: 0.0,
-            source_id: "test-source".to_owned(),
-            generation: 1,
-            ..MusicBrainzSettings::default()
-        })
-    }
-
-    fn preferences(&self) -> droppedneedle_kernel::runtime_config::sections::UserPreferences {
-        Default::default()
-    }
-
-    fn advanced(&self) -> droppedneedle_kernel::runtime_config::secret_sections::AdvancedSettings {
-        droppedneedle_catalog::metadata::upstream::audiodb_off()
-    }
-
-    fn listenbrainz_enabled(&self) -> bool {
-        false
-    }
-
-    fn store_region(&self) -> Option<String> {
-        None
-    }
-
-    fn edition_preferences(&self) -> Option<droppedneedle_library::edition_prefs::Preferences> {
-        self.prefs
-            .then(droppedneedle_library::edition_prefs::Preferences::default)
-    }
-}
-
 /// A catalog over `db` whose MusicBrainz answers one release group with one
 /// release, read through `settings`.
 fn page_catalog(
     db: &droppedneedle_kernel::db::Db,
     users: droppedneedle_auth::users::UsersDeps,
-    settings: PageSettings,
+    edition_prefs: bool,
 ) -> droppedneedle_catalog::metadata::Catalog {
     use droppedneedle_catalog::metadata::{Catalog, library::LocalCatalog, upstream::Upstream};
+    let settings =
+        crate::common::bundles::TestCatalogSettings::mirror("http://127.0.0.1:9/mb/ws/2")
+            .with_advanced(droppedneedle_catalog::metadata::upstream::audiodb_off())
+            .with_edition_preferences(edition_prefs);
     let wire = Arc::new(droppedneedle_providers::test_support::ScriptedWire::new());
     wire.answer(
         &format!("http://127.0.0.1:9/mb/ws/2/release-group/{PAGE_GROUP}"),
@@ -1832,7 +1793,7 @@ async fn an_album_asked_without_an_edition_prefers_the_page_edition() {
             Arc::new(PageTracks {
                 meanwhile: meanwhile.map(|id| (journal.clone(), id.to_owned())),
             }),
-            page_catalog(db.db(), auth.deps.clone(), PageSettings { prefs }),
+            page_catalog(db.db(), auth.deps.clone(), prefs),
         )
     };
 

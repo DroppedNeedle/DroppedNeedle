@@ -119,9 +119,7 @@ fn listen(at: i64, track: &str) -> String {
     )
 }
 
-#[tokio::test]
-async fn an_uploaded_export_lands_each_listen_once_and_never_as_a_play() {
-    let app = TestApp::start("listening-history").await;
+async fn phase_uploaded_export_lands_once(app: &TestApp) {
     let ada = app.login_user("ada").await;
     let auth = ada.authorization.as_str();
     let (status, body) = app
@@ -577,18 +575,111 @@ const IMPORT: droppedneedle_kernel::jobs::queue::JobKind =
     droppedneedle_media::history::import::KIND;
 const SYNC: droppedneedle_kernel::jobs::queue::JobKind = droppedneedle_media::history::sync::KIND;
 
+/// Wait until `user_id`'s import job has settled out of `Running` (so clearing
+/// history rows cannot race a live background request), then reset tables and
+/// the mock ListenBrainz script.
+async fn wait_import_settled(app: &TestApp, user_id: &str) {
+    use droppedneedle_kernel::jobs::queue::State;
+    let (queue, _) = job_table(app);
+    app.until("the import job settled", || async {
+        match queue.latest(IMPORT, user_id).await.expect("jobs read") {
+            Some(row) if row.state == State::Running => None,
+            _ => Some(()),
+        }
+    })
+    .await;
+}
+
+async fn reset_history_state(app: &TestApp, lb: &ListenBrainz) {
+    app.until("background jobs settle", || async {
+        let running: i64 = app
+            .db()
+            .query_row(
+                "SELECT COUNT(*) FROM durable_jobs WHERE state = 'running'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        (running == 0).then_some(())
+    })
+    .await;
+    app.seed(
+        "DELETE FROM media_history_imports;
+         DELETE FROM media_imported_listens;
+         DELETE FROM library_play_history;
+         DELETE FROM catalog_background_read_days;
+         DELETE FROM user_connections;
+         DELETE FROM durable_jobs;"
+            .to_owned(),
+    )
+    .await;
+    *lb.script() = Script::default();
+}
+
+/// Upload, opt-in guard, account replacement, Discover resume, and full export
+/// flow share one boot with clean per-phase state resets.
+#[tokio::test]
+async fn upload_opt_in_replace_discover_and_export_flows() {
+    let lb = ListenBrainz::default();
+    let app = start("history-flows", &lb).await;
+
+    phase_uploaded_export_lands_once(&app).await;
+    reset_history_state(&app, &lb).await;
+
+    let opted_user = phase_opt_in_required(&app, &lb).await;
+    wait_import_settled(&app, &opted_user).await;
+    reset_history_state(&app, &lb).await;
+
+    let replaced_user = phase_linking_another_account_replaces_on_yes(&app, &lb).await;
+    wait_import_settled(&app, &replaced_user).await;
+    reset_history_state(&app, &lb).await;
+
+    let discover_user = phase_discover_visit_keeps_in_flight_moving(&app, &lb).await;
+    wait_import_settled(&app, &discover_user).await;
+    reset_history_state(&app, &lb).await;
+
+    phase_link_imports_history_through_export(&app, &lb).await;
+    app.stop().await;
+}
+
+/// Six-hourly sync, quiet conditions, reads-off switch, and 401 refused-read
+/// backoff share one boot (running the 401 phase before toggling `reads_enabled`
+/// off).
+#[tokio::test]
+async fn sync_read_quiet_conditions_and_refused_read_backoff() {
+    let lb = ListenBrainz::default();
+    let app = start("history-sync-suite", &lb).await;
+
+    phase_refused_read_backoff(&app, &lb).await;
+    reset_history_state(&app, &lb).await;
+    phase_read_starts_at_newest_and_stays_quiet(&app, &lb).await;
+
+    app.stop().await;
+}
+
+/// Refused export requests and forgetting before the first import share one
+/// boot.
+#[tokio::test]
+async fn refused_exports_and_forget_before_first_import() {
+    let lb = ListenBrainz::default();
+    let app = start("history-refused-and-forget", &lb).await;
+
+    phase_refused_export_fails_and_is_not_asked_again(&app, &lb).await;
+    reset_history_state(&app, &lb).await;
+    phase_forget_before_first_import(&app, &lb).await;
+
+    app.stop().await;
+}
+
 /// A person who links ListenBrainz with `import_history: true` gets their
 /// history through the export: asked for, waited on, downloaded and read,
 /// each listen kept once, every call with their own token and counted.
 /// Asked again after a failure, while an export is already pending at
 /// ListenBrainz, that one is taken up rather than asked for twice, and
 /// the same listens add none.
-#[tokio::test]
-async fn a_link_imports_the_history_through_an_export() {
-    let lb = ListenBrainz::default();
+async fn phase_link_imports_history_through_export(app: &TestApp, lb: &ListenBrainz) {
     lb.script().statuses = [fresh(EXPORT_WAITING), fresh(EXPORT_COMPLETED)].into();
-    let app = start("history-export", &lb).await;
-    let ada = app.login_user("ada").await;
+    let ada = app.login_user("exp-ada").await;
     let auth = ada.authorization.as_str();
 
     let (status, body) = app
@@ -687,18 +778,14 @@ async fn a_link_imports_the_history_through_an_export() {
         StatusCode::CONFLICT,
         "a kept history is not asked for again"
     );
-    app.stop().await;
 }
 
 /// The six-hourly read asks for the listens since the newest kept, from
 /// the second before it, and keeps them. With ListenBrainz reads off,
 /// without a link, after a forget, or for a person unseen for a week,
 /// nothing is queued and no request leaves.
-#[tokio::test]
-async fn the_read_starts_at_the_newest_listen_and_stays_quiet_when_it_should() {
-    let lb = ListenBrainz::default();
+async fn phase_read_starts_at_newest_and_stays_quiet(app: &TestApp, lb: &ListenBrainz) {
     lb.script().pages = [(200, LISTENS.to_owned())].into();
-    let app = start("history-sync", &lb).await;
     let history_store = app.state().media.history.clone();
     let (queue, _) = job_table(&app);
     let bo = linked(&app, "bowie").await;
@@ -800,7 +887,6 @@ async fn the_read_starts_at_the_newest_listen_and_stays_quiet_when_it_should() {
         "nothing queued while reads are off"
     );
     assert!(lb.seen().is_empty(), "no request left: {:?}", lb.seen());
-    app.stop().await;
 }
 
 /// Linking ListenBrainz with the default `import_history: false`, running
@@ -808,11 +894,8 @@ async fn the_read_starts_at_the_newest_listen_and_stays_quiet_when_it_should() {
 /// ListenBrainz for a data export. Asking explicitly via
 /// `POST /api/v3/me/listening-history/import` starts the first import for
 /// that person only.
-#[tokio::test]
-async fn linking_visiting_and_ticking_do_not_start_an_export_without_opt_in() {
-    let lb = ListenBrainz::default();
-    let app = start("history-opt-in", &lb).await;
-    let (queue, _kit) = job_table(&app);
+async fn phase_opt_in_required(app: &TestApp, lb: &ListenBrainz) -> String {
+    let (queue, _kit) = job_table(app);
     let admin = app.login_admin().await;
     let ada = app.login_user("listener0").await;
     let auth = ada.authorization.as_str();
@@ -889,16 +972,13 @@ async fn linking_visiting_and_ticking_do_not_start_an_export_without_opt_in() {
         exports.iter().all(|seen| seen.token == "listener0"),
         "only the person who opted in: {exports:?}"
     );
-    app.stop().await;
+    ada.user_id
 }
 
 /// A forget before any import starts is kept: the tick starts none, and
 /// no step asks ListenBrainz for anything.
-#[tokio::test]
-async fn a_forget_before_the_first_import_keeps_it_from_starting() {
-    let lb = ListenBrainz::default();
-    let app = start("history-forget-first", &lb).await;
-    let (queue, kit) = job_table(&app);
+async fn phase_forget_before_first_import(app: &TestApp, lb: &ListenBrainz) {
+    let (queue, kit) = job_table(app);
     let kim = linked(&app, "kimber").await;
     let (status, body) = app
         .call(
@@ -923,8 +1003,7 @@ async fn a_forget_before_the_first_import_keeps_it_from_starting() {
         "nothing sent with the person's link: {:?}",
         lb.seen()
     );
-    assert_eq!(state(&app, &kim.user_id), "forgotten|-|-");
-    app.stop().await;
+    assert_eq!(state(app, &kim.user_id), "forgotten|-|-");
 }
 
 /// Linking another account than the one a history is kept from asks
@@ -932,11 +1011,8 @@ async fn a_forget_before_the_first_import_keeps_it_from_starting() {
 /// history is forgotten with no new export; on yes with
 /// `import_history: true`, it is replaced and the new account's export is
 /// asked for.
-#[tokio::test]
-async fn linking_another_account_asks_first_and_replaces_on_yes() {
-    let lb = ListenBrainz::default();
-    let app = start("history-replace", &lb).await;
-    let fay = linked(&app, "fay").await;
+async fn phase_linking_another_account_replaces_on_yes(app: &TestApp, lb: &ListenBrainz) -> String {
+    let fay = linked(app, "fay").await;
     let auth = fay.authorization.as_str();
     let (status, body) = upload(&app, auth, EXPORT).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
@@ -1027,21 +1103,18 @@ async fn linking_another_account_asks_first_and_replaces_on_yes() {
         "with the new account's token: {:?}",
         lb.seen()
     );
-    app.stop().await;
+    fay.user_id
 }
 
 /// A read ListenBrainz refuses (a token revoked) is noted on the import:
 /// neither the tick nor a visit asks again within six hours.
-#[tokio::test]
-async fn a_refused_read_is_not_asked_again_within_six_hours() {
-    let lb = ListenBrainz::default();
+async fn phase_refused_read_backoff(app: &TestApp, lb: &ListenBrainz) {
     lb.script().pages = [(
         401,
         r#"{"code": 401, "error": "Invalid authorization token."}"#.to_owned(),
     )]
     .into();
-    let app = start("history-refused", &lb).await;
-    let gil = linked(&app, "gilda").await;
+    let gil = linked(app, "gilda").await;
     // Brought up to date seven hours ago: its read is due.
     let synced = droppedneedle_kernel::clock::SystemClock.now_ms() - 7 * 3_600_000;
     app.seed(format!(
@@ -1090,23 +1163,19 @@ async fn a_refused_read_is_not_asked_again_within_six_hours() {
         done
     );
     assert_eq!(reads(), 1, "asked once");
-    app.stop().await;
 }
 
 /// An export request ListenBrainz refuses ends the import failed at once,
 /// visits or not; so does one it says is already pending when its list
 /// shows none. Neither is asked again by itself.
-#[tokio::test]
-async fn a_refused_export_request_fails_and_is_not_asked_again() {
-    let lb = ListenBrainz::default();
+async fn phase_refused_export_fails_and_is_not_asked_again(app: &TestApp, lb: &ListenBrainz) {
     lb.script().creates = [(
         400,
         r#"{"code": 400, "error": "start_time must be an integer UNIX timestamp in seconds."}"#
             .to_owned(),
     )]
     .into();
-    let app = start("history-refused-export", &lb).await;
-    let (queue, kit) = job_table(&app);
+    let (queue, kit) = job_table(app);
     let creates = || {
         lb.seen()
             .iter()
@@ -1159,7 +1228,6 @@ async fn a_refused_export_request_fails_and_is_not_asked_again() {
         ],
         "listed again once, then failed"
     );
-    app.stop().await;
 }
 
 /// Wait until `user_id`'s import has failed.
@@ -1173,11 +1241,8 @@ async fn until_failed(app: &TestApp, user_id: &str) {
 /// Opening Discover keeps an already-in-flight import moving (e.g. a
 /// pending row whose job was lost) without starting one for a user who
 /// has not opted in.
-#[tokio::test]
-async fn a_discover_visit_keeps_an_in_flight_import_moving() {
-    let lb = ListenBrainz::default();
-    let app = start("history-discover", &lb).await;
-    let jo = linked(&app, "jolene").await;
+async fn phase_discover_visit_keeps_in_flight_moving(app: &TestApp, lb: &ListenBrainz) -> String {
+    let jo = linked(app, "jolene").await;
     app.seed(format!(
         "INSERT INTO media_history_imports (user_id, state, source, account, entries_read, \
          updated_at) VALUES ('{}', 'pending', 'export', 'jolene', 0, 0)",
@@ -1199,6 +1264,6 @@ async fn a_discover_visit_keeps_an_in_flight_import_moving() {
             .then_some(())
     })
     .await;
-    assert_eq!(state(&app, &jo.user_id), "exporting|jolene|123");
-    app.stop().await;
+    assert_eq!(state(app, &jo.user_id), "exporting|jolene|123");
+    jo.user_id
 }

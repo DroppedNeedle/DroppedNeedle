@@ -119,15 +119,55 @@ async fn refresh(app: &TestApp, user_id: &str, at: i64) -> rotation::Written {
         .expect("the refresh runs")
 }
 
+async fn clear_rotation_tables(app: &TestApp) {
+    app.seed(
+        "DELETE FROM catalog_playlist_tracks;
+         DELETE FROM catalog_playlists;
+         DELETE FROM library_play_history;
+         DELETE FROM catalog_user_ratings;
+         DELETE FROM local_tracks;
+         DELETE FROM local_albums;
+         DELETE FROM local_artists;"
+            .to_owned(),
+    )
+    .await;
+}
+
+/// Rotation lifecycle phases (five lists + read-only web/Subsonic, Monday
+/// rotation + pinning, turning off + saved copies) share one boot using
+/// distinct users and clean seeded tables between phases.
+#[tokio::test]
+async fn rotation_lists_lifecycle_pinning_and_turn_off() {
+    let app = TestApp::start("rotation-lists-lifecycle").await;
+
+    phase_five_lists_nobody_can_edit(&app).await;
+    clear_rotation_tables(&app).await;
+    phase_monday_rotates_and_keeps_pinned(&app).await;
+    clear_rotation_tables(&app).await;
+    phase_off_deletes_lists_and_copy_is_own(&app).await;
+
+    app.stop().await;
+}
+
+/// Needle Drop year-rollover and mid-week handoff phases share one boot.
+#[tokio::test]
+async fn rotation_needle_drop_rollover_and_midweek_handoff() {
+    let app = TestApp::start("rotation-needle-drop").await;
+
+    phase_needle_drop_keeps_most_played_and_hands_on(&app).await;
+    clear_rotation_tables(&app).await;
+    phase_mid_week_new_year_handoff(&app).await;
+
+    app.stop().await;
+}
+
 /// A person with plays, ratings and a 30-song library gets the two
 /// always-on lists and three rotating ones from what qualifies, each an
 /// ordinary playlist that says it is on rotation. Nobody may change one:
 /// adding a song, renaming it or making it public is refused on the web
 /// and through Subsonic, which lists it read-only. Another person reads
 /// none of it.
-#[tokio::test]
-async fn a_person_gets_five_lists_nobody_can_edit() {
-    let app = TestApp::start("rotation-lists-five").await;
+async fn phase_five_lists_nobody_can_edit(app: &TestApp) {
     let ada = app.login_user("ada").await;
     let bob = app.login_user("bob").await;
     app.seed(library(&ada.user_id)).await;
@@ -283,17 +323,14 @@ async fn a_person_gets_five_lists_nobody_can_edit() {
         (json!("On repeat"), json!(12)),
         "{still}"
     );
-    app.stop().await;
 }
 
 /// Across a Monday the rotating lists are picked again: the one that waited
 /// comes on, a pinned one stays as it was, and an unpinned one goes. A
 /// second run in the same week writes nothing, and no list's time moves.
 /// The always-on lists cannot be pinned.
-#[tokio::test]
-async fn a_monday_rotates_the_lists_and_keeps_a_pinned_one() {
-    let app = TestApp::start("rotation-lists-monday").await;
-    let ada = app.login_user("ada").await;
+async fn phase_monday_rotates_and_keeps_pinned(app: &TestApp) {
+    let ada = app.login_user("monday-ada").await;
     app.seed(library(&ada.user_id)).await;
     let auth = ada.authorization.as_str();
 
@@ -373,15 +410,12 @@ async fn a_monday_rotates_the_lists_and_keeps_a_pinned_one() {
         1,
         "the one that waited comes on: {rotating_after:?}"
     );
-    app.stop().await;
 }
 
 /// Turning lists on rotation off deletes them and says so; a copy saved
 /// before is the person's own playlist, which they may change.
-#[tokio::test]
-async fn off_deletes_the_lists_and_a_copy_is_ones_own() {
-    let app = TestApp::start("rotation-lists-off").await;
-    let ada = app.login_user("ada").await;
+async fn phase_off_deletes_lists_and_copy_is_own(app: &TestApp) {
+    let ada = app.login_user("off-ada").await;
     app.seed(library(&ada.user_id)).await;
     let auth = ada.authorization.as_str();
     refresh(&app, &ada.user_id, WEDNESDAY).await;
@@ -445,8 +479,7 @@ async fn off_deletes_the_lists_and_a_copy_is_ones_own() {
     assert_eq!(status, StatusCode::OK, "the copy stays: {kept}");
     let quiet = refresh(&app, &ada.user_id, WEDNESDAY + DAY_MS).await;
     assert_eq!(quiet, rotation::Written::default(), "off makes nothing");
-    assert!(rotation_lists(&app, auth).await.is_empty());
-    app.stop().await;
+    assert!(rotation_lists(app, auth).await.is_empty());
 }
 
 /// One play of `track` by `user` at `at`, as `id`.
@@ -476,10 +509,8 @@ async fn song_names(app: &TestApp, auth: &str, id: &Value) -> Vec<String> {
 /// and read-only. In a new year last year's list becomes an ordinary
 /// playlist its owner may change, and the new year's starts once it has
 /// ten songs.
-#[tokio::test]
-async fn needle_drop_keeps_the_years_most_played_and_hands_last_years_on() {
-    let app = TestApp::start("rotation-needle-drop").await;
-    let ada = app.login_user("ada").await;
+async fn phase_needle_drop_keeps_most_played_and_hands_on(app: &TestApp) {
+    let ada = app.login_user("nd-ada").await;
     let auth = ada.authorization.as_str();
     let mut seed = library(&ada.user_id);
     for n in 0..5 {
@@ -566,8 +597,7 @@ async fn needle_drop_keeps_the_years_most_played_and_hands_last_years_on() {
         (json!("own"), json!(true)),
         "an ordinary playlist of hers now: {summary}"
     );
-    assert_eq!(song_names(&app, auth, &last_year).await.len(), 13);
-    app.stop().await;
+    assert_eq!(song_names(app, auth, &last_year).await.len(), 13);
 }
 
 /// When a new year starts mid-week (Tuesday 2030-12-31 -> Wednesday
@@ -576,10 +606,8 @@ async fn needle_drop_keeps_the_years_most_played_and_hands_last_years_on() {
 /// Needle Drop when the person reaches 10 plays on Jan 2. Turning rotation
 /// off deletes the live year's Needle Drop while keeping the handed-off
 /// past year's list. `rotation.year` names the year only for Needle Drop.
-#[tokio::test]
-async fn mid_week_new_year_handoff_starts_new_needle_drop_and_off_keeps_handed_off() {
-    let app = TestApp::start("rotation-needle-drop-midweek").await;
-    let ada = app.login_user("ada").await;
+async fn phase_mid_week_new_year_handoff(app: &TestApp) {
+    let ada = app.login_user("midweek-ada").await;
     let auth = ada.authorization.as_str();
     // 2030-12-31 12:00 UTC (Tuesday), 2031-01-01 12:00 UTC (Wednesday),
     // 2031-01-02 12:00 UTC (Thursday): all inside the same Mon-Sun week.
@@ -684,5 +712,4 @@ async fn mid_week_new_year_handoff_starts_new_needle_drop_and_off_keeps_handed_o
         "handed-off 2030 kept: {kept_2030}"
     );
     assert_eq!(kept_2030["kind"], "own", "{kept_2030}");
-    app.stop().await;
 }

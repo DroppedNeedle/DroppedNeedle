@@ -7,16 +7,18 @@
 //! `summary_json` in `O(album tracks)`.
 
 use std::collections::HashSet;
-use std::path::Path;
 
 use droppedneedle_kernel::db::Lane;
 use droppedneedle_kernel::runtime_config::sections::UnmatchedAlbumsPolicy;
 
-use super::duplicates::safe_relative;
+use super::duplicates::{
+    apply_alternate_destination, apply_keep_existing, check_alternate_extension,
+    hash_existing_file, safe_relative,
+};
 use super::enrich::PlanEnrichmentMode;
 use super::models::{
     DuplicateAction, Eligibility, ItemDiff, JobMode, ManagementError, PlannedAlbum, PlannedItem,
-    RecycleFirst, ReplanAction, Selection, SelectionKind, Summary, album_will_fetch_on_apply,
+    ReplanAction, Selection, SelectionKind, Summary, album_will_fetch_on_apply,
     classify_album_bucket, classify_album_risk,
 };
 use super::planner::{self, ClaimedDestinations, PlanContext};
@@ -525,35 +527,16 @@ impl Management {
         for idx in collided_indices {
             let item = &mut items[idx];
             match action {
-                DuplicateAction::KeepExisting => {
-                    item.desired.plan = None;
-                    item.dest_root = Some(item.source_root.clone());
-                    item.dest_rel = Some(item.source_rel.clone());
-                    item.diff = ItemDiff::default();
-                    item.facts
-                        .warnings
-                        .push("Both files stay where they are; nothing is written.".to_owned());
-                    item.eligibility = Eligibility::Warning;
-                }
+                DuplicateAction::KeepExisting => apply_keep_existing(item),
                 DuplicateAction::KeepIncomingAlternate => {
                     if multi_collide {
                         item.block(reasons::position_collision());
                         continue;
                     }
                     let alternate = alternate_relative_path.unwrap_or_default().to_owned();
-                    let same_extension = Path::new(&alternate)
-                        .extension()
-                        .map(|ext| ext.to_ascii_lowercase())
-                        == Path::new(&item.source_rel)
-                            .extension()
-                            .map(|ext| ext.to_ascii_lowercase());
-                    if !same_extension {
-                        item.block(ItemReason {
-                            code: "PATH_INVALID".to_owned(),
-                            message: "The other path must keep the file's extension.".to_owned(),
-                            action: "Pick a name that ends like the file does.".to_owned(),
-                        });
-                    } else if let Some(plan) = item.desired.plan.as_mut() {
+                    if let Err(reason) = check_alternate_extension(&alternate, &item.source_rel) {
+                        item.block(reason);
+                    } else if let Some(plan) = item.desired.plan.as_ref() {
                         let old_key = collision_key(&plan.dest_root, &plan.dest_rel);
                         let new_key = collision_key(&plan.dest_root, &alternate);
                         let changed_key = new_key != old_key;
@@ -563,17 +546,7 @@ impl Management {
                             if changed_key {
                                 seen.remove(&old_key);
                             }
-                            plan.dest_rel = alternate.clone();
-                            plan.kind = if plan.source_root == plan.dest_root
-                                && plan.source_rel == plan.dest_rel
-                            {
-                                PlanKind::SamePath
-                            } else {
-                                PlanKind::Move
-                            };
-                            item.dest_rel = Some(alternate);
-                            item.diff.path_changed = plan.kind == PlanKind::Move;
-                            planner::check_destination(ctx, item);
+                            apply_alternate_destination(ctx, item, alternate);
                         }
                     }
                 }
@@ -582,27 +555,7 @@ impl Management {
                         item.block(multi_track_recycle_incoming_reason());
                         continue;
                     }
-                    let bytes_needed = item
-                        .desired
-                        .plan
-                        .as_ref()
-                        .map_or(item.estimated_bytes, |plan| plan.fingerprint.size);
-                    match self.preflight_recycle_bin(&item.source_root, bytes_needed) {
-                        Ok(bin) => {
-                            item.desired.plan = None;
-                            item.desired.recycle_incoming = true;
-                            item.dest_root = None;
-                            item.dest_rel = None;
-                            item.diff = ItemDiff::default();
-                            item.diff.path_changed = true;
-                            item.facts.warnings.push(format!(
-                                "This file moves to the recycle bin at {}; the file in its way stays.",
-                                bin.display()
-                            ));
-                            item.eligibility = Eligibility::Warning;
-                        }
-                        Err(reason) => item.block(reason),
-                    }
+                    self.apply_recycle_incoming_plan(item);
                 }
                 DuplicateAction::RecycleExistingKeepIncoming => {
                     let Some(plan) = item.desired.plan.as_ref() else {
@@ -610,12 +563,8 @@ impl Management {
                     };
                     let dest_root = plan.dest_root.clone();
                     let dest_rel = plan.dest_rel.clone();
-                    let existing = ctx
-                        .sandbox
-                        .resolve_no_symlink(&dest_root, &dest_rel)
-                        .ok()
-                        .and_then(|path| crate::publish::paths::hash_regular_file(&path).ok());
-                    let Some(hashed) = existing else {
+                    let Some(hashed) = hash_existing_file(ctx.sandbox, &dest_root, &dest_rel)
+                    else {
                         item.block(reasons::path_collision(false));
                         continue;
                     };
@@ -627,22 +576,7 @@ impl Management {
                             )?)
                         },
                     )?;
-                    match self.preflight_recycle_bin(&dest_root, hashed.size) {
-                        Ok(bin) => {
-                            item.desired.recycle_first = Some(RecycleFirst {
-                                root_id: dest_root,
-                                relative_path: dest_rel.clone(),
-                                sha256: hashed.sha256,
-                                local_track_id: tracked,
-                            });
-                            item.facts.warnings.push(format!(
-                                "This file takes the place of {dest_rel}, which moves to the recycle bin at {} once this file is in place.",
-                                bin.display()
-                            ));
-                            item.eligibility = Eligibility::Warning;
-                        }
-                        Err(reason) => item.block(reason),
-                    }
+                    self.apply_recycle_existing_plan(item, dest_root, dest_rel, hashed, tracked);
                 }
             }
         }

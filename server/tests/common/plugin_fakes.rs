@@ -142,6 +142,15 @@ impl PluginConnection for FakeConnection {
     }
 }
 
+/// Launcher that always hands out one pre-built [`PluginConnection`].
+pub struct SingleLauncher(pub Arc<dyn PluginConnection>);
+
+impl PluginLauncher for SingleLauncher {
+    fn launch(&self, _spec: LaunchSpec) -> Result<Arc<dyn PluginConnection>, String> {
+        Ok(Arc::clone(&self.0))
+    }
+}
+
 /// Stands in for starting a plugin's child process: plugin names map to
 /// shared fake runtimes.
 #[derive(Default)]

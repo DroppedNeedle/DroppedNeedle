@@ -196,22 +196,7 @@ async fn adapters_map_faults_once_and_frame_by_the_plan_run() {
     );
 }
 
-/// Remote reader for a local-only gateway.
-struct NoRemote;
-
-impl droppedneedle_media::stream::gateway::RemoteReader for NoRemote {
-    async fn open_stream(
-        &self,
-        _source: droppedneedle_media::stream::engine::AudioSource,
-        _key: &str,
-        _user_id: &str,
-        _head_only: bool,
-    ) -> Result<droppedneedle_media::stream::engine::StreamMedia, StreamFault> {
-        let canned: Result<droppedneedle_media::stream::gateway::RemoteMedia, StreamFault> =
-            async { Err(StreamFault::NotFound) }.await;
-        canned.map(Into::into)
-    }
-}
+use crate::common::bundles::NoRemote;
 
 #[tokio::test]
 async fn real_gateway_streams_the_asked_span_from_the_file() {

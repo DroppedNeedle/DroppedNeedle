@@ -34,60 +34,7 @@ async fn serve(stub: Router) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// The routes: input validation
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn discover_routes_check_their_input() {
-    let app = TestApp::start("reads-discover-input").await;
-
-    let user = app.login_user("discover-input").await;
-    let auth = [("authorization", user.authorization.as_str())];
-
-    // A malformed body stays in the error envelope.
-    let (status, _, bytes) = app
-        .raw_bytes(
-            "POST",
-            "/api/v3/discover/activity",
-            &[
-                ("authorization", user.authorization.as_str()),
-                ("content-type", "application/json"),
-            ],
-            b"{not json".to_vec(),
-        )
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(error_code(&body), "INVALID_INPUT");
-
-    // An unknown range is a 400, not a silent fallback.
-    let (status, body) = app
-        .call(
-            "GET",
-            "/api/v3/home/trending/artists?range=last_eon",
-            &auth,
-            None,
-        )
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(error_code(&body), "INVALID_INPUT");
-
-    // The range is a query value; the old path pair is gone.
-    let (status, _, _) = app
-        .raw(
-            "GET",
-            "/api/v3/home/trending/artists/this_month",
-            &auth,
-            None,
-        )
-        .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-
-    app.stop().await;
-}
-
-// ---------------------------------------------------------------------------
-// Leaks: 5xx bodies are fixed strings plus an error id
+// The routes: input validation + 5xx fixed envelopes and outage reporting
 // ---------------------------------------------------------------------------
 
 /// Markers that must never reach a response body: a path, a host, a token.
@@ -129,13 +76,58 @@ async fn failing_stub() -> String {
 }
 
 #[tokio::test]
-async fn failures_answer_the_fixed_body_and_an_outage_names_its_service() {
+async fn discover_input_validation_and_failure_envelopes() {
     let origin = failing_stub().await;
     let app = TestApp::start_with(
         "reads-discover-failures",
         crate::common::outbound_at(&origin),
     )
     .await;
+
+    // 1. Input validation before dropping feedback table.
+    let input_user = app.login_user("discover-input").await;
+    let auth = [("authorization", input_user.authorization.as_str())];
+
+    // A malformed body stays in the error envelope.
+    let (status, _, bytes) = app
+        .raw_bytes(
+            "POST",
+            "/api/v3/discover/activity",
+            &[
+                ("authorization", input_user.authorization.as_str()),
+                ("content-type", "application/json"),
+            ],
+            b"{not json".to_vec(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(error_code(&body), "INVALID_INPUT");
+
+    // An unknown range is a 400, not a silent fallback.
+    let (status, body) = app
+        .call(
+            "GET",
+            "/api/v3/home/trending/artists?range=last_eon",
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error_code(&body), "INVALID_INPUT");
+
+    // The range is a query value; the old path pair is gone.
+    let (status, _, _) = app
+        .raw(
+            "GET",
+            "/api/v3/home/trending/artists/this_month",
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // 2. Fixed 5xx bodies and outage headers.
     let user = app.login_user("failures").await;
 
     // A chart ListenBrainz refuses, and a store that fails, both answer 500
@@ -484,21 +476,38 @@ async fn previewed(app: &TestApp, auth: &str, query: &str) -> Vec<(String, Value
         .collect()
 }
 
-/// The audition reads the whole track list in its one tracks call and
-/// answers the opener, the highest-ranked other track and the track nearest
-/// two thirds through. Without a rank (iTunes) the second track stands in
-/// for the best known; an album with two previews answers two. Positions
-/// start again on each disc, and the clips come from the whole album.
+/// Album previews in both `first` (default) and `audition` modes share one
+/// boot over the Deezer/iTunes stub.
 #[tokio::test]
-async fn album_preview_audition_picks_opener_best_known_and_deep_cut() {
+async fn album_preview_first_and_audition_modes() {
     let (origin, queries) = preview_stub().await;
-    let app = TestApp::start_with(
-        "album-preview-audition",
-        crate::common::outbound_at(&origin),
-    )
-    .await;
+    let app = TestApp::start_with("album-preview", crate::common::outbound_at(&origin)).await;
     let user = app.login_user("audition").await;
     let auth = user.authorization.as_str();
+
+    // 1. With no mode, or `first`, the preview is the album's first tracks in
+    // album order, read as before, with no role.
+    let first = |title: &str| (title.to_owned(), Value::Null, json!("deezer"));
+    let expected = [
+        first("Death On Two Legs (Dedicated To...)"),
+        first("Lazing On A Sunday Afternoon"),
+        first("I'm In Love With My Car"),
+        first("You're My Best Friend"),
+    ];
+    for query in [
+        "artist=Queen&album=A%20Night%20At%20The%20Opera",
+        "artist=Queen&album=A%20Night%20At%20The%20Opera&mode=first",
+    ] {
+        assert_eq!(previewed(&app, auth, query).await, expected);
+    }
+    assert_eq!(*queries.lock().unwrap(), ["limit=4", "limit=4"]);
+    queries.lock().unwrap().clear();
+
+    // 2. The audition reads the whole track list in its one tracks call and
+    // answers the opener, the highest-ranked other track and the track nearest
+    // two thirds through. Without a rank (iTunes) the second track stands in
+    // for the best known; an album with two previews answers two. Positions
+    // start again on each disc, and the clips come from the whole album.
     let row =
         |title: &str, role: &str, source: &str| (title.to_owned(), json!(role), json!(source));
 
@@ -542,33 +551,6 @@ async fn album_preview_audition_picks_opener_best_known_and_deep_cut() {
             row("You're My Best Friend", "deep_cut", "deezer"),
         ]
     );
-
-    app.stop().await;
-}
-
-/// With no mode, or `first`, the preview is the album's first tracks in
-/// album order, read as before, with no role.
-#[tokio::test]
-async fn album_preview_first_mode_answers_as_before() {
-    let (origin, queries) = preview_stub().await;
-    let app = TestApp::start_with("album-preview-first", crate::common::outbound_at(&origin)).await;
-    let user = app.login_user("first").await;
-    let auth = user.authorization.as_str();
-    let first = |title: &str| (title.to_owned(), Value::Null, json!("deezer"));
-    let expected = [
-        first("Death On Two Legs (Dedicated To...)"),
-        first("Lazing On A Sunday Afternoon"),
-        first("I'm In Love With My Car"),
-        first("You're My Best Friend"),
-    ];
-
-    for query in [
-        "artist=Queen&album=A%20Night%20At%20The%20Opera",
-        "artist=Queen&album=A%20Night%20At%20The%20Opera&mode=first",
-    ] {
-        assert_eq!(previewed(&app, auth, query).await, expected);
-    }
-    assert_eq!(*queries.lock().unwrap(), ["limit=4", "limit=4"]);
 
     app.stop().await;
 }

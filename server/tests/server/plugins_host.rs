@@ -23,11 +23,7 @@ use droppedneedle_auth::Principal;
 use droppedneedle_auth::session::store::SessionKind;
 use droppedneedle_auth::users::roles::Role;
 use droppedneedle_catalog::metadata::plugin_sources::PluginDetailsSource;
-use droppedneedle_catalog::metadata::{
-    Catalog,
-    library::LocalCatalog,
-    upstream::{CatalogSettings, Upstream},
-};
+use droppedneedle_catalog::metadata::{Catalog, library::LocalCatalog, upstream::Upstream};
 use droppedneedle_kernel::clock::SystemClock;
 use droppedneedle_kernel::db::Db;
 use droppedneedle_kernel::jobs::plugin_ticks::{
@@ -37,10 +33,6 @@ use droppedneedle_kernel::jobs::queue::JobQueue;
 use droppedneedle_kernel::platform::Platform;
 use droppedneedle_kernel::runtime_config::ConfigStore;
 use droppedneedle_kernel::runtime_config::crypto::Crypto;
-use droppedneedle_kernel::runtime_config::secret_sections::AdvancedSettings;
-use droppedneedle_kernel::runtime_config::sections::{
-    MbSourceMode, MusicBrainzSettings, UserPreferences,
-};
 use droppedneedle_library::wiring::LibraryCore;
 use droppedneedle_plugins::handlers::{ExtRateLimiter, PluginsDeps, plugin_routes};
 use droppedneedle_plugins::host::PluginHost;
@@ -1762,38 +1754,6 @@ async fn the_largest_library_file_fits_one_message() {
     assert!(!music.join("big/over.bin").exists());
 }
 
-/// Catalog settings over the recorded MusicBrainz answers.
-struct RecordedMusicBrainz;
-
-impl CatalogSettings for RecordedMusicBrainz {
-    fn musicbrainz(&self) -> Option<MusicBrainzSettings> {
-        Some(MusicBrainzSettings {
-            source_mode: MbSourceMode::Mirror,
-            api_url: musicbrainz::MB_API_BASE.to_owned(),
-            rate_limit: 0.0,
-            source_id: "test-source".to_owned(),
-            generation: 1,
-            ..MusicBrainzSettings::default()
-        })
-    }
-
-    fn preferences(&self) -> UserPreferences {
-        UserPreferences::default()
-    }
-
-    fn advanced(&self) -> AdvancedSettings {
-        AdvancedSettings::default()
-    }
-
-    fn listenbrainz_enabled(&self) -> bool {
-        false
-    }
-
-    fn store_region(&self) -> Option<String> {
-        Some("US".to_owned())
-    }
-}
-
 const DETAILS_MANIFEST: &str = "[plugin]\n\
      name = \"toy\"\n\
      version = \"1.0.0\"\n\
@@ -1833,7 +1793,10 @@ async fn a_plugin_that_runs_late_is_asked_again_and_a_whole_answer_is_kept() {
     let catalog = Catalog::new(
         Upstream::new(
             Arc::new(providers),
-            Arc::new(RecordedMusicBrainz),
+            Arc::new(
+                crate::common::bundles::TestCatalogSettings::mirror(musicbrainz::MB_API_BASE)
+                    .with_store_region(Some("US")),
+            ),
             crate::common::listening_store(&users.platform),
         ),
         LocalCatalog::new(rig.platform.db.clone()),

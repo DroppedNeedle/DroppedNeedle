@@ -103,18 +103,63 @@ fn ids(list: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// Clear seeded catalog, play, listen, and playback tables between phases on
+/// the shared boot so every phase sees a clean database.
+async fn clear_year_review_tables(app: &TestApp) {
+    app.seed(
+        "DELETE FROM library_play_history;
+         DELETE FROM media_imported_listens;
+         DELETE FROM media_playback_events;
+         DELETE FROM local_track_genres;
+         DELETE FROM local_track_artists;
+         DELETE FROM local_track_external_identities;
+         DELETE FROM local_tracks;
+         DELETE FROM local_album_external_identities;
+         DELETE FROM local_albums;
+         DELETE FROM local_artist_external_identities;
+         DELETE FROM local_artists;
+         DELETE FROM catalog_artist_genres;"
+            .to_owned(),
+    )
+    .await;
+}
+
+/// All year-in-review journeys share one boot configured with `Asia/Tokyo`
+/// server timezone (phases that pin UTC pass `?zone=UTC` explicitly), using
+/// distinct users and clearing seeded tables between phases.
+#[tokio::test]
+async fn year_in_review_counts_genres_zones_new_artists_and_listens() {
+    let app = TestApp::start_configured("year-review", |mut config| {
+        config.timezone = Some("Asia/Tokyo".to_owned());
+        config
+    })
+    .await;
+
+    phase_counts_callers_own_plays(&app).await;
+    clear_year_review_tables(&app).await;
+    phase_genres_uppercase_mbids_and_punctuation(&app).await;
+    clear_year_review_tables(&app).await;
+    phase_zones(&app).await;
+    clear_year_review_tables(&app).await;
+    phase_new_to_you(&app).await;
+    clear_year_review_tables(&app).await;
+    phase_listens_count_only_when_asked(&app).await;
+    clear_year_review_tables(&app).await;
+    phase_listens_hardened_and_stored_pref(&app).await;
+
+    app.stop().await;
+}
+
 /// Only the caller's own plays here count: not an imported listen, not a
 /// playback event, not another person's plays. A play counts for the album
 /// its track is on now, a removed album's plays count in the totals but
 /// it tops no list, a length falls back to the track's, and under 30 plays
 /// the lists are empty.
-#[tokio::test]
-async fn a_year_counts_the_callers_own_plays_here() {
+async fn phase_counts_callers_own_plays(app: &TestApp) {
     const GROUP: &str = "1f9e3a5c-7b2d-4c8e-9a6f-0d1e2b3c4a5d";
     const ARTIST: &str = "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a";
-    let app = TestApp::start("year-review-counts").await;
-    let ada = app.login_user("ada").await;
-    let bob = app.login_user("bob").await;
+    let ada = app.login_user("counts-ada").await;
+    let bob = app.login_user("counts-bob").await;
     let mut seed = [
         artist("art-1", "Ada Lovelace Band"),
         artist("art-2", "Second"),
@@ -342,18 +387,15 @@ async fn a_year_counts_the_callers_own_plays_here() {
     assert_eq!(year["songs"], 0, "{year}");
     assert_eq!(year["genres"], 0, "{year}");
     assert_eq!(year["new_artists"], Value::Null, "{year}");
-    app.stop().await;
 }
 
 /// Learned artist genres match an artist whose MusicBrainz id is stored in
 /// uppercase, and genre spellings that differ only by case or punctuation
 /// ("hip hop" vs "Hip-Hop") fold into one genre keeping the highest-play form.
-#[tokio::test]
-async fn genres_match_uppercase_mbids_and_fold_punctuation() {
+async fn phase_genres_uppercase_mbids_and_punctuation(app: &TestApp) {
     const UPPER_ARTIST: &str = "AA4C3B2A-1F0E-4D9C-8B7A-6F5E4D3C2B1A";
     const LOWER_ARTIST: &str = "aa4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a";
-    let app = TestApp::start("year-review-genres").await;
-    let ada = app.login_user("ada").await;
+    let ada = app.login_user("genres-ada").await;
     let mut seed = [
         artist("art-1", "Upper Case Artist"),
         artist("art-2", "Second"),
@@ -452,21 +494,14 @@ async fn genres_match_uppercase_mbids_and_fold_punctuation() {
         "uppercase artist MBIDs join learned genres and punctuation variants fold: {year}"
     );
     assert_eq!(year["genres"], 2, "{year}");
-    app.stop().await;
 }
 
 /// The calendar is the zone asked for: one play on New Year's morning in
 /// London is New Year's Eve in Los Angeles. A zone the server does not
 /// know falls back to the server's and says so, one that cannot be a name
 /// is refused, and a year after this one has no review.
-#[tokio::test]
-async fn the_year_follows_the_zone_asked_for() {
-    let app = TestApp::start_configured("year-review-zones", |mut config| {
-        config.timezone = Some("Asia/Tokyo".to_owned());
-        config
-    })
-    .await;
-    let ada = app.login_user("ada").await;
+async fn phase_zones(app: &TestApp) {
+    let ada = app.login_user("zones-ada").await;
     let auth = ada.authorization.as_str();
     app.seed(play(
         "new-year",
@@ -519,18 +554,15 @@ async fn the_year_follows_the_zone_asked_for() {
         let (status, body) = get(&app, auth, &format!("{base}/{year}?zone=Europe/London")).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{year}: {body}");
     }
-    app.stop().await;
 }
 
 /// An artist first played here this year is new unless an imported listen
 /// from before the year names it; an artist played here before is never
 /// new, nor a play filed by name alone; in a first year (no history before
 /// it) there is no list at all.
-#[tokio::test]
-async fn new_to_you_skips_artists_heard_before_the_year() {
-    let app = TestApp::start("year-review-new").await;
-    let cy = app.login_user("cyril").await;
-    let dee = app.login_user("deirdre").await;
+async fn phase_new_to_you(app: &TestApp) {
+    let cy = app.login_user("new-cyril").await;
+    let dee = app.login_user("new-deirdre").await;
     let heard = "6c5a1c8e-2f0b-4d8a-9b7e-3f1d2c4a5b60";
     let fresh = "7d6b2d9f-3a1c-4e9b-8c8f-4a2e3d5b6c71";
     let mut seed = [
@@ -607,7 +639,6 @@ async fn new_to_you_skips_artists_heard_before_the_year() {
     let first_year = review(&app, &dee.authorization, uri).await;
     assert_eq!(first_year["state"], "complete", "{first_year}");
     assert_eq!(first_year["new_artists"], Value::Null, "{first_year}");
-    app.stop().await;
 }
 
 /// Imported ListenBrainz listens count only when the person asks: a year
@@ -615,12 +646,10 @@ async fn new_to_you_skips_artists_heard_before_the_year() {
 /// each listen, files one whose recording a track carries under that track
 /// and its album, one whose artist id an artist carries under that artist,
 /// and the rest under their own names, with the track's length as minutes.
-#[tokio::test]
-async fn listens_count_only_when_asked() {
+async fn phase_listens_count_only_when_asked(app: &TestApp) {
     const RECORDING: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
     const ARTIST: &str = "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e";
-    let app = TestApp::start("year-review-listens").await;
-    let ada = app.login_user("ada").await;
+    let ada = app.login_user("listens-ada").await;
     let mut seed = [
         artist("art-1", "Library Band"),
         artist_mbid("art-1", ARTIST),
@@ -690,7 +719,6 @@ async fn listens_count_only_when_asked() {
     assert_eq!(year["top_artists"][0]["id"], "art-1", "{year}");
     assert_eq!(year["top_artists"][1]["id"], Value::Null, "{year}");
     assert_eq!(year["top_artists"][1]["name"], "Elsewhere One", "{year}");
-    app.stop().await;
 }
 
 /// Opt-in ListenBrainz listens deduplicate against local plays within 30
@@ -699,13 +727,11 @@ async fn listens_count_only_when_asked() {
 /// genres for matched listens, stay false on `includes_listens` when zero
 /// listens counted in a year, and follow the account-level preference saved
 /// through `PUT /api/v3/me/scrobble-preferences` across both year routes.
-#[tokio::test]
-async fn listens_dedupe_prefer_live_tracks_count_genres_and_honor_stored_pref() {
+async fn phase_listens_hardened_and_stored_pref(app: &TestApp) {
     const REC_LIVE: &str = "aaaaaaaa-1111-4111-8111-111111111111";
     const ART_LIVE_MBID: &str = "bbbbbbbb-2222-4222-8222-222222222222";
     const ART_RETIRED_MBID: &str = "cccccccc-3333-4333-8333-333333333333";
-    let app = TestApp::start("year-review-listens-hardened").await;
-    let ada = app.login_user("ada").await;
+    let ada = app.login_user("hardened-ada").await;
     let auth = ada.authorization.as_str();
 
     let mut seed = [
@@ -969,5 +995,4 @@ async fn listens_dedupe_prefer_live_tracks_count_genres_and_honor_stored_pref() 
     assert_eq!(year_2023["has_imported_listens"], true, "{year_2023}");
     assert_eq!(year_2023["listens_enabled"], true, "{year_2023}");
     assert_eq!(year_2023["includes_listens"], false, "{year_2023}");
-    app.stop().await;
 }

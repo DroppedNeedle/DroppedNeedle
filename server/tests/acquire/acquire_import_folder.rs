@@ -26,13 +26,11 @@ use droppedneedle_auth::{Role, User};
 use droppedneedle_kernel::runtime_config::sections::ImportFolder;
 use droppedneedle_kernel::runtime_config::{ConfigStore, Crypto};
 use droppedneedle_kernel::test_support::ManualClock;
-use droppedneedle_library::identify::sources::{ReleaseHit, ReleaseSource, SourceError};
 use droppedneedle_library::import::SidecarSource;
 use droppedneedle_library::matching::{CreditedArtist, Release, ReleaseMedium, ReleaseTrack};
 use droppedneedle_library::scan::EffectivePolicy;
 use droppedneedle_library::tags::TagField;
 use droppedneedle_library::tags::save::{TagEdit, save_tags};
-use futures_util::future::BoxFuture;
 
 use crate::common::ScratchDir;
 use crate::common::auth::{AuthRig, test_principal};
@@ -44,37 +42,7 @@ const RELEASE: &str = "7d0b7a1e-0000-4000-8000-000000000012";
 /// Three minutes and a second: longer than the quiet window.
 const QUIET: i64 = 181_000;
 
-/// MusicBrainz knowing one release; every search returns it.
-struct OneRelease(Release);
-
-impl ReleaseSource for OneRelease {
-    fn search<'a>(
-        &'a self,
-        _title: &'a str,
-        _artist: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>> {
-        let hit = ReleaseHit {
-            id: self.0.id.clone(),
-            release_group_id: self.0.release_group_id.clone(),
-            score: 100,
-            track_count: Some(self.0.tracks.len() as u32),
-            title: self.0.title.clone(),
-        };
-        Box::pin(async move { Ok(vec![hit]) })
-    }
-
-    fn release<'a>(&'a self, mbid: &'a str) -> BoxFuture<'a, Result<Option<Release>, SourceError>> {
-        let found = self.0.answers_to(mbid).then(|| self.0.clone());
-        Box::pin(async move { Ok(found) })
-    }
-
-    fn canonical_recording<'a>(
-        &'a self,
-        _mbid: &'a str,
-    ) -> BoxFuture<'a, Result<Option<String>, SourceError>> {
-        Box::pin(async { Ok(None) })
-    }
-}
+use crate::common::library::FixedReleases;
 
 fn release() -> Release {
     let titles = ["Mysterons", "Sour Times"];
@@ -197,7 +165,7 @@ impl Rig {
         let auth = AuthRig::on(&platform);
         let port = Arc::new(LibraryLanding::new(
             &library,
-            every_priority(Arc::new(OneRelease(release()))),
+            every_priority(Arc::new(FixedReleases::one(release()))),
         ));
         let acquire = crate::common::bundles::acquire_landing_at(
             &auth.platform,
