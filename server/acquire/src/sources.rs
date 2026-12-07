@@ -1312,45 +1312,7 @@ impl UsenetSource {
         names: &[&str],
         held_tier: Option<QualityTier>,
     ) -> bool {
-        held_tier.is_some_and(|held| {
-            crate::usenet::policy::max_possible_tier(
-                &hit.usenet.category_ids,
-                &hit.usenet.title,
-                names,
-            )
-            .is_some_and(|max_tier| max_tier <= held)
-        })
-    }
-
-    /// What an automatic pick has to go on: [`Self::listed`] split first by
-    /// whether each release can beat `held_tier`, then the upgrade-eligible
-    /// releases split into those allowed by download settings and those
-    /// refused. Nobody waits on a pick, so the indexers are asked at
-    /// background priority.
-    async fn candidates(
-        &self,
-        query: &IndexerQuery<'_>,
-        held_tier: Option<QualityTier>,
-    ) -> (Vec<IndexerResult>, Vec<IndexerResult>, Vec<IndexerResult>) {
-        let names: Vec<&str> = match query {
-            IndexerQuery::Album(target) => {
-                let mut names = vec![target.artist.as_str(), target.album_title.as_str()];
-                if let Some(track) = &target.track {
-                    names.extend([track.artist.as_str(), track.title.as_str()]);
-                }
-                names
-            }
-            IndexerQuery::Track { artist, title } => vec![*artist, *title],
-        };
-        let (upgrade_eligible, not_upgrade): (Vec<_>, Vec<_>) = self
-            .listed(query, RequestPriority::BackgroundSync)
-            .await
-            .into_iter()
-            .partition(|hit| !self.not_an_upgrade(hit, &names, held_tier));
-        let (allowed, refused): (Vec<_>, Vec<_>) = upgrade_eligible
-            .into_iter()
-            .partition(|hit| self.refusals(hit, &names).is_empty());
-        (allowed, refused, not_upgrade)
+        usenet_not_an_upgrade(hit, names, held_tier)
     }
 
     /// Search every indexer and drop what cannot be fetched: an NZB URL is
@@ -1364,27 +1326,14 @@ impl UsenetSource {
         query: &IndexerQuery<'_>,
         priority: RequestPriority,
     ) -> Vec<IndexerResult> {
-        let found = futures_util::future::join_all(
-            self.indexers
-                .iter()
-                .map(|indexer| indexer.search(query, priority)),
+        list_usenet_releases(
+            &self.indexers,
+            &self.policy,
+            self.journal.db().now_unix_f64(),
+            query,
+            priority,
         )
-        .await;
-        // The first copy of a release wins.
-        let mut seen = std::collections::HashSet::new();
-        let now = self.journal.db().now_unix_f64();
-        let hits = found
-            .into_iter()
-            .flatten()
-            .filter(|hit| seen.insert(usenet_identity(&hit.usenet.title, hit.usenet.size_bytes)))
-            .filter(|hit| !hit.usenet.nzb_url.is_empty())
-            .filter(|hit| hit.usenet.password <= 0)
-            .filter(|hit| self.policy.within_retention(hit.usenet.usenet_date, now))
-            .collect();
-        match query {
-            IndexerQuery::Album(target) => order_releases(hits, target),
-            IndexerQuery::Track { .. } => hits,
-        }
+        .await
     }
 
     /// How a release is outside the download settings: a category or a
@@ -1392,16 +1341,7 @@ impl UsenetSource {
     /// `names` is what was asked for, which the title's words never count
     /// against.
     fn refusals(&self, hit: &IndexerResult, names: &[&str]) -> Vec<CandidateRefusal> {
-        let mut refusal = Vec::new();
-        if !self.policy.accepts_categories(&hit.usenet.category_ids)
-            || !self.policy.accepts_title(&hit.usenet.title, names)
-        {
-            refusal.push(CandidateRefusal::QualityOutsideRange);
-        }
-        if !self.policy.within_size_cap(hit.usenet.size_bytes) {
-            refusal.push(CandidateRefusal::OverSizeCap);
-        }
-        refusal
+        usenet_refusals(&self.policy, hit, names)
     }
 
     /// The best releases for a task that are neither blocklisted nor
@@ -1418,54 +1358,18 @@ impl UsenetSource {
         blocked: &Blocklist,
         tried: &HashSet<String>,
     ) -> Result<Vec<IndexerResult>, Reason> {
-        let usable = |hit: &IndexerResult| {
-            let identity = usenet_identity(&hit.usenet.title, hit.usenet.size_bytes);
-            !blocked.blocks(&identity) && !tried.contains(&identity)
-        };
-        let (albums, mut refused, mut not_upgrade) = if target.has_album() {
-            self.candidates(&IndexerQuery::Album(target), target.held_tier)
-                .await
-        } else {
-            (Vec::new(), Vec::new(), Vec::new())
-        };
-        let album_count = albums.len();
-        let albums: Vec<IndexerResult> = albums.into_iter().filter(usable).collect();
-        if !albums.is_empty() {
-            return Ok(albums);
+        let (found, lone_reason) = pick_usenet_releases(
+            &self.indexers,
+            &self.policy,
+            self.journal.db().now_unix_f64(),
+            target,
+            blocked,
+            tried,
+        )
+        .await?;
+        if let Some(reason) = lone_reason {
+            self.targets.record_lone_track(task, reason);
         }
-        let miss = |refused: &[IndexerResult], not_upgrade: &[IndexerResult]| {
-            if refused.iter().any(usable) {
-                Reason::NothingAllowed
-            } else if not_upgrade.iter().any(usable) {
-                Reason::NoBetterCopy
-            } else {
-                Reason::NoSource
-            }
-        };
-        let Some(track) = target.track.as_ref() else {
-            return Err(miss(&refused, &not_upgrade));
-        };
-        let (found, more_refused, more_not_upgrade) = self
-            .candidates(
-                &IndexerQuery::Track {
-                    artist: &track.artist,
-                    title: &track.title,
-                },
-                target.held_tier,
-            )
-            .await;
-        refused.extend(more_refused);
-        not_upgrade.extend(more_not_upgrade);
-        let found: Vec<IndexerResult> = found.into_iter().filter(usable).collect();
-        if found.is_empty() {
-            return Err(miss(&refused, &not_upgrade));
-        }
-        let reason = match (track.no_album, album_count) {
-            (Some(reason), _) => reason,
-            (None, 0) => TrackReason::NoAlbumRelease,
-            (None, _) => TrackReason::AlbumReleasesExhausted,
-        };
-        self.targets.record_lone_track(task, reason);
         Ok(found)
     }
 
@@ -1513,7 +1417,9 @@ impl UsenetSource {
             .await
             .iter()
             .filter(|hit| !self.not_an_upgrade(hit, &names, target.held_tier))
-            .map(|hit| Candidate::from_release(hit, target, self.refusals(hit, &names)))
+            .map(|hit| {
+                Candidate::from_release(hit, target, &self.policy, self.refusals(hit, &names))
+            })
             .partition(|candidate| !candidate.is_refused());
         listing.extend(refused);
         listing.truncate(MAX_PER_SOURCE);
@@ -2080,5 +1986,308 @@ impl OrphanOwnership for JournalOwnership {
                 Ok(false)
             }
         }
+    }
+}
+
+fn usenet_not_an_upgrade(
+    hit: &IndexerResult,
+    names: &[&str],
+    held_tier: Option<QualityTier>,
+) -> bool {
+    held_tier.is_some_and(|held| {
+        crate::usenet::policy::max_possible_tier(&hit.usenet.category_ids, &hit.usenet.title, names)
+            .is_some_and(|max_tier| max_tier <= held)
+    })
+}
+
+fn usenet_refusals(
+    policy: &UsenetPolicy,
+    hit: &IndexerResult,
+    names: &[&str],
+) -> Vec<CandidateRefusal> {
+    let mut refusal = Vec::new();
+    if !policy.accepts_release(&hit.usenet.category_ids, &hit.usenet.title, names) {
+        refusal.push(CandidateRefusal::QualityOutsideRange);
+    }
+    if !policy.within_size_cap(hit.usenet.size_bytes) {
+        refusal.push(CandidateRefusal::OverSizeCap);
+    }
+    refusal
+}
+
+async fn list_usenet_releases(
+    indexers: &[Arc<dyn Indexer>],
+    policy: &UsenetPolicy,
+    now: f64,
+    query: &IndexerQuery<'_>,
+    priority: RequestPriority,
+) -> Vec<IndexerResult> {
+    let found = futures_util::future::join_all(
+        indexers
+            .iter()
+            .map(|indexer| indexer.search(query, priority)),
+    )
+    .await;
+    // The first copy of a release wins.
+    let mut seen = std::collections::HashSet::new();
+    let hits = found
+        .into_iter()
+        .flatten()
+        .filter(|hit| seen.insert(usenet_identity(&hit.usenet.title, hit.usenet.size_bytes)))
+        .filter(|hit| !hit.usenet.nzb_url.is_empty())
+        .filter(|hit| hit.usenet.password <= 0)
+        .filter(|hit| policy.within_retention(hit.usenet.usenet_date, now))
+        .collect();
+    match query {
+        IndexerQuery::Album(target) => order_releases(hits, target, policy),
+        IndexerQuery::Track { .. } => hits,
+    }
+}
+
+async fn usenet_candidates(
+    indexers: &[Arc<dyn Indexer>],
+    policy: &UsenetPolicy,
+    now: f64,
+    query: &IndexerQuery<'_>,
+    held_tier: Option<QualityTier>,
+) -> (Vec<IndexerResult>, Vec<IndexerResult>, Vec<IndexerResult>) {
+    let names: Vec<&str> = match query {
+        IndexerQuery::Album(target) => {
+            let mut names = vec![target.artist.as_str(), target.album_title.as_str()];
+            if let Some(track) = &target.track {
+                names.extend([track.artist.as_str(), track.title.as_str()]);
+            }
+            names
+        }
+        IndexerQuery::Track { artist, title } => vec![*artist, *title],
+    };
+    let listed = list_usenet_releases(
+        indexers,
+        policy,
+        now,
+        query,
+        RequestPriority::BackgroundSync,
+    )
+    .await
+    .into_iter()
+    .filter(|hit| match query {
+        IndexerQuery::Album(target) => !matches!(
+            super::landing::specs::preflight_edition_marker(
+                &hit.usenet.title,
+                &target.artist,
+                &target.album_title,
+            ),
+            Some(EditionMarkerSeverity::Hard(_))
+        ),
+        IndexerQuery::Track { .. } => true,
+    });
+    let (upgrade_eligible, not_upgrade): (Vec<_>, Vec<_>) =
+        listed.partition(|hit| !usenet_not_an_upgrade(hit, &names, held_tier));
+    let (allowed, refused): (Vec<_>, Vec<_>) = upgrade_eligible
+        .into_iter()
+        .partition(|hit| usenet_refusals(policy, hit, &names).is_empty());
+    (allowed, refused, not_upgrade)
+}
+
+async fn pick_usenet_releases(
+    indexers: &[Arc<dyn Indexer>],
+    policy: &UsenetPolicy,
+    now: f64,
+    target: &SearchTarget,
+    blocked: &Blocklist,
+    tried: &HashSet<String>,
+) -> Result<(Vec<IndexerResult>, Option<TrackReason>), Reason> {
+    let usable = |hit: &IndexerResult| {
+        let identity = usenet_identity(&hit.usenet.title, hit.usenet.size_bytes);
+        !blocked.blocks(&identity) && !tried.contains(&identity)
+    };
+    let (albums, mut refused, mut not_upgrade) = if target.has_album() {
+        usenet_candidates(
+            indexers,
+            policy,
+            now,
+            &IndexerQuery::Album(target),
+            target.held_tier,
+        )
+        .await
+    } else {
+        (Vec::new(), Vec::new(), Vec::new())
+    };
+    let album_count = albums.len();
+    let albums: Vec<IndexerResult> = albums.into_iter().filter(usable).collect();
+    if !albums.is_empty() {
+        return Ok((albums, None));
+    }
+    let miss = |refused: &[IndexerResult], not_upgrade: &[IndexerResult]| {
+        if refused.iter().any(usable) {
+            Reason::NothingAllowed
+        } else if not_upgrade.iter().any(usable) {
+            Reason::NoBetterCopy
+        } else {
+            Reason::NoSource
+        }
+    };
+    let Some(track) = target.track.as_ref() else {
+        return Err(miss(&refused, &not_upgrade));
+    };
+    let (found, more_refused, more_not_upgrade) = usenet_candidates(
+        indexers,
+        policy,
+        now,
+        &IndexerQuery::Track {
+            artist: &track.artist,
+            title: &track.title,
+        },
+        target.held_tier,
+    )
+    .await;
+    refused.extend(more_refused);
+    not_upgrade.extend(more_not_upgrade);
+    let found: Vec<IndexerResult> = found.into_iter().filter(usable).collect();
+    if found.is_empty() {
+        return Err(miss(&refused, &not_upgrade));
+    }
+    let reason = match (track.no_album, album_count) {
+        (Some(reason), _) => reason,
+        (None, 0) => TrackReason::NoAlbumRelease,
+        (None, _) => TrackReason::AlbumReleasesExhausted,
+    };
+    Ok((found, Some(reason)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edition::EditionMode;
+    use crate::target::TrackWant;
+    use crate::usenet::newznab::UsenetRelease;
+
+    struct StaticIndexer {
+        album_hits: Vec<IndexerResult>,
+        track_hits: Vec<IndexerResult>,
+    }
+
+    impl Indexer for StaticIndexer {
+        fn search<'a>(
+            &'a self,
+            query: &'a IndexerQuery<'a>,
+            _priority: RequestPriority,
+        ) -> BoxFuture<'a, Vec<IndexerResult>> {
+            let hits = match query {
+                IndexerQuery::Album(_) => self.album_hits.clone(),
+                IndexerQuery::Track { .. } => self.track_hits.clone(),
+            };
+            Box::pin(async move { hits })
+        }
+    }
+
+    fn hit(title: &str, category_ids: &[i32]) -> IndexerResult {
+        IndexerResult {
+            source: SourceTag::Usenet,
+            usenet: UsenetRelease {
+                indexer_id: "idx".to_owned(),
+                indexer_name: "Idx".to_owned(),
+                guid: title.to_owned(),
+                title: title.to_owned(),
+                nzb_url: "http://idx.invalid/nzb".to_owned(),
+                size_bytes: 300_000_000,
+                category_ids: category_ids.to_vec(),
+                grabs: None,
+                files: None,
+                usenet_date: None,
+                password: 0,
+            },
+        }
+    }
+
+    fn base_target() -> SearchTarget {
+        SearchTarget {
+            artist: "Portishead".to_owned(),
+            album_title: "Dummy".to_owned(),
+            year: Some(1994),
+            tracklist: Vec::new(),
+            barcode: None,
+            wanted: Vec::new(),
+            track: None,
+            edition_mode: EditionMode::Pinned,
+            tracklist_unread: false,
+            is_upgrade: false,
+            held_tier: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn edition_markers_hard_excluded_before_album_count_and_refusals() {
+        let policy = UsenetPolicy::v2_defaults();
+        let blocked = Blocklist::default();
+        let tried = HashSet::new();
+
+        // Single-track fallback records NoAlbumRelease (not AlbumReleasesExhausted)
+        // when only [Discography] / [Karaoke] album releases existed.
+        let track_indexer: Arc<dyn Indexer> = Arc::new(StaticIndexer {
+            album_hits: vec![
+                hit("Portishead - Dummy [Discography] [FLAC]", &[3040]),
+                hit("Portishead - Dummy [Karaoke] [FLAC]", &[3040]),
+            ],
+            track_hits: vec![hit("Portishead - Sour Times [FLAC]", &[3040])],
+        });
+        let mut single_track = base_target();
+        single_track.track = Some(TrackWant {
+            artist: "Portishead".to_owned(),
+            title: "Sour Times".to_owned(),
+            duration_seconds: Some(251.0),
+            no_album: None,
+        });
+        let (picked, lone_reason) = pick_usenet_releases(
+            &[track_indexer],
+            &policy,
+            1_700_000_000.0,
+            &single_track,
+            &blocked,
+            &tried,
+        )
+        .await
+        .expect("falls back to single track");
+        assert_eq!(picked.len(), 1);
+        assert_eq!(lone_reason, Some(TrackReason::NoAlbumRelease));
+
+        // [Discography] [OGG] is filtered by Hard marker before refusals,
+        // returning Reason::NoSource (never Reason::NothingAllowed).
+        let ogg_pack: Arc<dyn Indexer> = Arc::new(StaticIndexer {
+            album_hits: vec![hit("Portishead - Dummy [Discography] [OGG]", &[3000])],
+            track_hits: Vec::new(),
+        });
+        let err = pick_usenet_releases(
+            &[ogg_pack],
+            &policy,
+            1_700_000_000.0,
+            &base_target(),
+            &blocked,
+            &tried,
+        )
+        .await
+        .expect_err("no eligible album release");
+        assert_eq!(err, Reason::NoSource);
+
+        // [MP3 128] on upgrade with held_tier = Some(Mp3_320) partitions into
+        // not_upgrade before refusals, returning Reason::NoBetterCopy (not NothingAllowed).
+        let mp3_128: Arc<dyn Indexer> = Arc::new(StaticIndexer {
+            album_hits: vec![hit("Portishead - Dummy [MP3 128]", &[3010])],
+            track_hits: Vec::new(),
+        });
+        let mut upgrade = base_target();
+        upgrade.is_upgrade = true;
+        upgrade.held_tier = Some(QualityTier::Mp3_320);
+        let err = pick_usenet_releases(
+            &[mp3_128],
+            &policy,
+            1_700_000_000.0,
+            &upgrade,
+            &blocked,
+            &tried,
+        )
+        .await
+        .expect_err("not an upgrade");
+        assert_eq!(err, Reason::NoBetterCopy);
     }
 }

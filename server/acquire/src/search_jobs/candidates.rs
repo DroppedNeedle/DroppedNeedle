@@ -38,6 +38,7 @@ use crate::target::SearchTarget;
 use crate::target::releases::release_fit;
 use crate::usenet::newznab::{IndexerResult, usenet_identity};
 use crate::usenet::policy::QualityTier;
+use crate::usenet::policy::{UsenetPolicy, infer_usenet_quality};
 
 /// Candidates kept per source, at most.
 pub const MAX_PER_SOURCE: usize = 25;
@@ -503,38 +504,50 @@ impl Candidate {
         .refused(refusal)
     }
 
-    /// A Usenet release, judged on its title and file count, outside the
-    /// download settings for each reason in `refusal`.
+    /// A Usenet release, judged on its title, edition markers, recipe fit and
+    /// file count, outside the download settings for each reason in `refusal`.
     pub fn from_release(
         hit: &IndexerResult,
         target: &SearchTarget,
+        policy: &UsenetPolicy,
         refusal: Vec<CandidateRefusal>,
     ) -> Self {
-        let fit = release_fit(hit, target);
-        let (tier, note) = match fit.names {
-            0 => (
-                CandidateTier::Recommended,
-                CandidateNote::new(
-                    CandidateNoteCode::NamesAlbum,
-                    "The release title names this album and artist.".to_owned(),
-                ),
-            ),
-            1 => (
+        let fit = release_fit(hit, target, policy);
+        let (tier, note) = if fit.edition_rank == 2 {
+            (
                 CandidateTier::Possible,
                 CandidateNote::new(
                     CandidateNoteCode::TitleUnclear,
-                    "The release title names this album but not the artist.".to_owned(),
+                    "The release title looks like a different edition or pack.".to_owned(),
                 ),
-            ),
-            _ => (
-                CandidateTier::Possible,
-                CandidateNote::new(
-                    CandidateNoteCode::TitleUnclear,
-                    "The release title does not clearly name this album.".to_owned(),
+            )
+        } else {
+            match fit.names {
+                0 => (
+                    CandidateTier::Recommended,
+                    CandidateNote::new(
+                        CandidateNoteCode::NamesAlbum,
+                        "The release title names this album and artist.".to_owned(),
+                    ),
                 ),
-            ),
+                1 => (
+                    CandidateTier::Possible,
+                    CandidateNote::new(
+                        CandidateNoteCode::TitleUnclear,
+                        "The release title names this album but not the artist.".to_owned(),
+                    ),
+                ),
+                _ => (
+                    CandidateTier::Possible,
+                    CandidateNote::new(
+                        CandidateNoteCode::TitleUnclear,
+                        "The release title does not clearly name this album.".to_owned(),
+                    ),
+                ),
+            }
         };
         let release = &hit.usenet;
+        let names = [target.artist.as_str(), target.album_title.as_str()];
         Self {
             view: SearchCandidateView {
                 candidate_index: 0,
@@ -553,7 +566,7 @@ impl Candidate {
                 tracks_matched: None,
                 length_misses: None,
                 tracks_total: (!target.tracklist.is_empty()).then_some(target.tracklist.len()),
-                format: usenet_format(&release.category_ids, &release.title),
+                format: usenet_format(&release.category_ids, &release.title, &names),
                 has_free_slot: None,
                 queue_length: None,
                 upload_speed: None,
@@ -871,20 +884,30 @@ fn soulseek_format(files: &[SearchResult]) -> Option<String> {
     })
 }
 
-/// Format from the Newznab category, else from the title.
-fn usenet_format(categories: &[i32], title: &str) -> Option<String> {
-    if categories.contains(&3040) {
-        return Some("FLAC".to_owned());
+/// Format label from the Newznab category and title words (excluding the
+/// requested artist and album names).
+fn usenet_format(categories: &[i32], title: &str, names: &[&str]) -> Option<String> {
+    let quality = infer_usenet_quality(categories, title, names);
+    if quality.other_format_only {
+        return None;
     }
-    let upper = title.to_ascii_uppercase();
-    if upper.contains("FLAC") || upper.contains("LOSSLESS") || upper.contains("24BIT") {
-        return Some("FLAC".to_owned());
+    if quality.is_flac_like() {
+        return Some(
+            if quality.bit_depth.is_some_and(|depth| depth >= 24) || quality.hi_res_claimed {
+                "FLAC 24-bit".to_owned()
+            } else {
+                "FLAC".to_owned()
+            },
+        );
     }
-    if upper.contains("320") {
-        return Some("MP3 320".to_owned());
-    }
-    if categories.contains(&3010) {
-        return Some("MP3".to_owned());
+    if quality.format == Some("mp3") {
+        if quality.is_v0 {
+            return Some("MP3 V0".to_owned());
+        }
+        return Some(match quality.bitrate_kbps {
+            Some(rate) => format!("MP3 {rate}"),
+            None => "MP3".to_owned(),
+        });
     }
     None
 }
@@ -970,5 +993,106 @@ mod tests {
             candidate.unfit_for_its_edition(),
             "TitleConflict candidate must remain eligible for fit_other_edition"
         );
+    }
+
+    #[test]
+    fn usenet_format_ignores_album_title_words_and_hard_edition_demotes_to_possible() {
+        use crate::usenet::newznab::UsenetRelease;
+
+        // Album titles containing format words never produce false format badges.
+        assert_eq!(
+            usenet_format(&[3000], "Artist - 320 (2020)", &["Artist", "320"]),
+            None
+        );
+        assert_eq!(
+            usenet_format(&[3000], "Artist - FLAC (2020)", &["Artist", "FLAC"]),
+            None
+        );
+        assert_eq!(
+            usenet_format(&[3000], "Artist - V0 (2020)", &["Artist", "V0"]),
+            None
+        );
+        assert_eq!(
+            usenet_format(&[3000], "Artist - 320 [FLAC]", &["Artist", "320"]),
+            Some("FLAC".to_owned())
+        );
+
+        let names = ["Portishead", "Dummy"];
+        assert_eq!(
+            usenet_format(&[3040], "Portishead - Dummy [FLAC 24-96]", &names),
+            Some("FLAC 24-bit".to_owned())
+        );
+        assert_eq!(
+            usenet_format(&[3040], "Portishead - Dummy [FLAC]", &names),
+            Some("FLAC".to_owned())
+        );
+        assert_eq!(
+            usenet_format(&[3000], "Portishead - Dummy [MP3 320kbps 44.1kHz]", &names),
+            Some("MP3 320".to_owned())
+        );
+        assert_eq!(
+            usenet_format(&[3000], "Portishead - Dummy [256kbps]", &names),
+            Some("MP3 256".to_owned())
+        );
+        assert_eq!(
+            usenet_format(&[3000], "Portishead - Dummy [MP3 V0]", &names),
+            Some("MP3 V0".to_owned())
+        );
+        assert_eq!(
+            usenet_format(&[3000], "Portishead - Dummy [V2]", &names),
+            Some("MP3 192".to_owned())
+        );
+        assert_eq!(
+            usenet_format(&[3000], "Portishead - Dummy [128kbps]", &names),
+            Some("MP3 128".to_owned())
+        );
+        assert_eq!(
+            usenet_format(&[3010], "Portishead - Dummy", &names),
+            Some("MP3".to_owned())
+        );
+        assert_eq!(
+            usenet_format(&[3000], "Portishead - Dummy [AAC 256kbps]", &names),
+            None
+        );
+        assert_eq!(
+            usenet_format(&[3000], "Portishead - Dummy [ALAC 24-96]", &names),
+            None
+        );
+
+        // Hard-marked release demotes to Possible + TitleUnclear (never Refused).
+        let target = SearchTarget {
+            artist: "Portishead".to_owned(),
+            album_title: "Dummy".to_owned(),
+            year: Some(1994),
+            tracklist: Vec::new(),
+            barcode: None,
+            wanted: Vec::new(),
+            track: None,
+            edition_mode: EditionMode::Pinned,
+            tracklist_unread: false,
+            is_upgrade: false,
+            held_tier: None,
+        };
+        let hit = IndexerResult {
+            source: SourceTag::Usenet,
+            usenet: UsenetRelease {
+                indexer_id: "idx".to_owned(),
+                indexer_name: "Idx".to_owned(),
+                guid: "g1".to_owned(),
+                title: "Portishead - Dummy [Discography] [FLAC]".to_owned(),
+                nzb_url: "http://idx.invalid/nzb".to_owned(),
+                size_bytes: 500_000_000,
+                category_ids: vec![3040],
+                grabs: None,
+                files: None,
+                usenet_date: None,
+                password: 0,
+            },
+        };
+        let candidate =
+            Candidate::from_release(&hit, &target, &UsenetPolicy::v2_defaults(), vec![]);
+        assert_eq!(candidate.view.tier, CandidateTier::Possible);
+        assert_eq!(candidate.view.note.code, CandidateNoteCode::TitleUnclear);
+        assert!(!candidate.is_refused());
     }
 }
