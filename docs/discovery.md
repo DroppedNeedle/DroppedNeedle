@@ -301,6 +301,8 @@ Sync goes at a steady pace: each pass requests at most 25 songs, looks up at mos
 
 Liked Songs has no version for Spotify to compare, so each pass reads it newest first and stops at the first song already taken. A song unliked on Spotify while that read runs can, rarely, hide one new song from it.
 
+When a playlist entry plays from the library, its track row and the playlist mosaic use the current album cover and respect **Prefer local cover art**. A custom playlist cover takes priority over the mosaic.
+
 ## Playlist files
 
 A playlist's menu exports it as M3U (extended M3U8) or CSV, and **Import** > **From a file** on the Playlists page reads one of those files back into a new private playlist of yours, named after the file.
