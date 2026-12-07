@@ -144,13 +144,7 @@ impl Management {
             .read_blocking("management.download_publish_settled", |conn| {
                 let unsettled: bool = conn.query_row(
                     crate::management::sql::DOWNLOAD_PUBLISH_SETTLED.text(),
-                    params![
-                        folder,
-                        JournalState::Cleaned,
-                        JournalState::Compensated,
-                        JournalState::CleanupPending,
-                        JournalState::NeedsAttention,
-                    ],
+                    [&folder],
                     |row| row.get(0),
                 )?;
                 Ok(!unsettled)
@@ -180,14 +174,7 @@ impl Management {
                 };
                 diagnostics.oldest_updated_at = conn
                     .prepare_cached(crate::publish::sql::OLDEST_OPEN_WRITE.text())?
-                    .query_row(
-                        params![
-                            JournalState::Cleaned,
-                            JournalState::Compensated,
-                            JournalState::NeedsAttention,
-                        ],
-                        |row| row.get::<_, Option<i64>>(0),
-                    )?
+                    .query_row([], |row| row.get::<_, Option<i64>>(0))?
                     .map(|ms| ms as f64 / 1000.0);
                 let mut states =
                     conn.prepare(crate::management::sql::JOURNAL_COUNTS_BY_STATE.text())?;

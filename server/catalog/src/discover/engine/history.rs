@@ -92,7 +92,7 @@ impl History {
     pub(crate) async fn read(db: &Db, user_id: &str, now_ms: i64) -> Result<Self, DbError> {
         let user = user_id.to_owned();
         let recent_since = now_ms - RECENT_DAYS * DAY_MS;
-        db.read("discover.taste.history", move |conn| {
+        db.read_long_async("discover.taste.history", move |conn| {
             // A background read whose statements must agree: the plays per
             // artist, the albums played and whether the import is current
             // describe one moment of the person's history.

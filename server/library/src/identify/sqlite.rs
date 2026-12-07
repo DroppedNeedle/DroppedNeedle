@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::statement::Statement;
-use droppedneedle_kernel::db::{Db, DbError, Lane};
+use droppedneedle_kernel::db::{CancelFlag, Db, DbError, Lane};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use sha2::{Digest as _, Sha256};
 
@@ -962,17 +962,22 @@ impl SqliteIdentifyStore {
             });
         }
         let cursor = self.cursor_guard().clone();
-        let (rows, due) = self.db.read_blocking("identify.linked_artists", |conn| {
-            let rows =
-                artist_links::automatic_links_after(conn, &cursor, artist_links::SWEEP_BATCH)?;
-            let mut due = Vec::new();
-            for artist in &rows {
-                if !artist_links::plan(conn, std::slice::from_ref(artist))?.is_empty() {
-                    due.push(artist.clone());
-                }
-            }
-            Ok::<_, StoreError>((rows, due))
-        })?;
+        let (rows, due) =
+            self.db
+                .read_long("identify.linked_artists", &CancelFlag::never(), |conn| {
+                    let rows = artist_links::automatic_links_after(
+                        conn,
+                        &cursor,
+                        artist_links::SWEEP_BATCH,
+                    )?;
+                    let mut due = Vec::new();
+                    for artist in &rows {
+                        if !artist_links::plan(conn, std::slice::from_ref(artist))?.is_empty() {
+                            due.push(artist.clone());
+                        }
+                    }
+                    Ok::<_, StoreError>((rows, due))
+                })?;
         *self.cursor_guard() = match rows.last() {
             Some(last) if rows.len() == artist_links::SWEEP_BATCH => last.clone(),
             _ => String::new(),

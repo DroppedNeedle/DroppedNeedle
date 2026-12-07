@@ -281,9 +281,13 @@ droppedneedle_kernel::sql! {
     pub(super) SESSION_OWNER = "SELECT id, user_id, session_kind, expires_at FROM auth_tokens \
         WHERE token_hash = ?1 AND revoked = 0";
     /// Delete a batch of revoked or expired sessions: expiry `?1` in
-    /// milliseconds, batch size `?2`.
-    pub(super) SWEEP_DEAD_TOKENS = "DELETE FROM auth_tokens WHERE id IN (SELECT id \
-        FROM auth_tokens WHERE revoked = 1 OR expires_at <= ?1 LIMIT ?2)";
+    /// milliseconds, batch size `?2`. Each branch uses its own index
+    /// (`idx_auth_tokens_revoked` and `idx_auth_tokens_expires`).
+    pub(super) SWEEP_DEAD_TOKENS = "DELETE FROM auth_tokens WHERE id IN ( \
+        SELECT id FROM auth_tokens WHERE revoked = 1 \
+        UNION ALL \
+        SELECT id FROM auth_tokens WHERE revoked = 0 AND expires_at <= ?1 \
+        LIMIT ?2)";
 
     /// Drop OIDC states that expired by a time, in milliseconds.
     pub(super) DELETE_EXPIRED_OIDC_STATES = "DELETE FROM auth_oidc_states WHERE expires_at <= ?1";

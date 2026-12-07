@@ -495,28 +495,38 @@ droppedneedle_kernel::sql! {
              WHERE j.state IN (?3, ?4, ?5, ?6) \
              AND o.created_at <= ?1 \
              GROUP BY j.bundle_id ORDER BY j.bundle_id LIMIT ?2";
-    /// When the oldest write still open or needing attention was made: `?1`
-    /// to `?3` are the settled states, `?3` also the state that needs attention.
+    /// When the oldest write still open or needing attention was made.
+    /// Open states match `idx_library_publish_journal_open` with literals.
     pub(crate) OLDEST_OPEN_WRITE = "SELECT MIN(o.created_at) FROM library_publish_operations o \
-             WHERE o.bundle_id IN (SELECT bundle_id FROM library_publish_journal \
-             WHERE state NOT IN (?1, ?2, ?3) \
-             OR (state = ?3 AND bundle_id NOT IN \
-             (SELECT bundle_id FROM library_publish_resolutions)))";
-    /// Whether a bundle that took files from folder `?1` is unsettled: `?2`
-    /// to `?4` are the settled states, `?5` the one that needs attention.
-    pub(super) STAGING_SETTLED = "SELECT EXISTS (SELECT 1 FROM library_publish_journal \
-         WHERE bundle_id IN (SELECT bundle_id FROM library_publish_journal \
-         WHERE substr(source_rel, 1, length(?1)) = ?1) \
-         AND state NOT IN (?2, ?3, ?4) \
-         AND NOT (state = ?5 AND bundle_id IN \
-         (SELECT bundle_id FROM library_publish_resolutions)))";
-    /// Whether a bundle that took files from folder `?1` needs a person: `?2`
-    /// is the state that needs attention.
-    pub(super) STAGING_NEEDS_ATTENTION = "SELECT EXISTS (SELECT 1 FROM library_publish_journal \
-         WHERE bundle_id IN (SELECT bundle_id FROM library_publish_journal \
-         WHERE substr(source_rel, 1, length(?1)) = ?1) \
-         AND state = ?2 AND bundle_id NOT IN \
-         (SELECT bundle_id FROM library_publish_resolutions))";
+             WHERE o.bundle_id IN ( \
+             SELECT bundle_id FROM library_publish_journal \
+             WHERE state NOT IN ('cleaned', 'compensated', 'needs_attention') \
+             UNION \
+             SELECT bundle_id FROM library_publish_journal \
+             WHERE state = 'needs_attention' \
+             AND bundle_id NOT IN (SELECT bundle_id FROM library_publish_resolutions))";
+    /// Whether a bundle that took files from folder `?1` is unsettled: open
+    /// (excluding `cleanup_pending`) or unresolved `needs_attention`.
+    /// Drives from `idx_library_publish_journal_open` and
+    /// `idx_library_publish_journal_state` before probing `source_rel`.
+    pub(super) STAGING_SETTLED = "SELECT EXISTS (SELECT 1 FROM ( \
+         SELECT bundle_id FROM library_publish_journal \
+         WHERE state NOT IN ('cleaned', 'compensated', 'needs_attention') \
+         AND state <> 'cleanup_pending' \
+         UNION ALL \
+         SELECT bundle_id FROM library_publish_journal \
+         WHERE state = 'needs_attention' \
+         AND bundle_id NOT IN (SELECT bundle_id FROM library_publish_resolutions)) open_b \
+         WHERE EXISTS (SELECT 1 FROM library_publish_journal s \
+         WHERE s.bundle_id = open_b.bundle_id \
+         AND substr(s.source_rel, 1, length(?1)) = ?1))";
+    /// Whether a bundle that took files from folder `?1` needs a person.
+    pub(super) STAGING_NEEDS_ATTENTION = "SELECT EXISTS (SELECT 1 FROM library_publish_journal j \
+         WHERE j.state = 'needs_attention' \
+         AND j.bundle_id NOT IN (SELECT bundle_id FROM library_publish_resolutions) \
+         AND EXISTS (SELECT 1 FROM library_publish_journal s \
+         WHERE s.bundle_id = j.bundle_id \
+         AND substr(s.source_rel, 1, length(?1)) = ?1))";
     pub(super) LOAD_OPERATION = "SELECT bundle_json FROM library_publish_operations WHERE bundle_id = ?1";
     pub(super) APPLIED_BY = "SELECT applied_by_user_id FROM library_publish_operations WHERE bundle_id = ?1";
     pub(super) READ_REVISION = "SELECT value FROM library_catalog_revision WHERE singleton = 1";

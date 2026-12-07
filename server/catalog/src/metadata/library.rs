@@ -180,7 +180,7 @@ impl LocalCatalog {
     /// Every identified artist credited on an owned album: (lowercase MBID,
     /// display name), by name.
     pub async fn identified_artists(&self) -> Result<Vec<(String, String)>, StoreError> {
-        self.read("catalog.library.identified_artists", |conn| {
+        self.read_long("catalog.library.identified_artists", |conn| {
             rows(conn, sql::IDENTIFIED_ARTISTS.text(), &[], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })
@@ -206,7 +206,7 @@ impl LocalCatalog {
     /// Every identified owned album: (lowercase release-group MBID, title,
     /// album artist name).
     pub async fn identified_albums(&self) -> Result<Vec<(String, String, String)>, StoreError> {
-        self.read("catalog.library.identified_albums", |conn| {
+        self.read_long("catalog.library.identified_albums", |conn| {
             rows(conn, sql::IDENTIFIED_ALBUMS.text(), &[], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })
@@ -290,7 +290,7 @@ impl LocalCatalog {
     /// Every owned release-group MBID (lowercase, sorted): the unfiltered
     /// form of [`Self::owned_albums`].
     pub async fn all_owned_release_groups(&self) -> Result<Vec<String>, StoreError> {
-        self.read("catalog.library.owned_groups", |conn| {
+        self.read_long("catalog.library.owned_groups", |conn| {
             rows(conn, sql::OWNED_GROUPS.text(), &[], |row| row.get(0))
         })
         .await

@@ -26,7 +26,10 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicI64, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -220,6 +223,12 @@ pub struct CheckpointService {
     /// that owns them: this service is cloned into the relief thread.
     reads: ReadActivity,
     analyze: Option<super::analyze::AnalyzeService>,
+    /// Cached `PRAGMA page_size` (immutable for an open database), 0 until
+    /// read on the first successful pass.
+    page_size: Arc<AtomicI64>,
+    /// Dedicated fail-fast checkpoint connection reused across ticks and
+    /// closed on error or at `shutdown_truncate`.
+    connection: Arc<Mutex<Option<rusqlite::Connection>>>,
 }
 
 impl std::fmt::Debug for CheckpointService {
@@ -252,6 +261,8 @@ impl CheckpointService {
             hold,
             reads,
             analyze: None,
+            page_size: Arc::new(AtomicI64::new(0)),
+            connection: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -295,7 +306,7 @@ impl CheckpointService {
     /// One bounded `PASSIVE` pass on a dedicated fail-fast connection.
     /// Blocking; callers offload it with `spawn_blocking`.
     pub fn run_once(&self) -> CheckpointOutcome {
-        self.run_pass(CheckpointMode::Passive, false)
+        self.run_pass(CheckpointMode::Passive, false, false)
     }
 
     /// [`CheckpointService::run_once`] for the lane's relief thread, which
@@ -304,7 +315,7 @@ impl CheckpointService {
     /// for as long as a reader pins the WAL. A pass that fails says so in
     /// its outcome, and the lane puts that in its line about held writes.
     pub fn run_relief(&self) -> CheckpointOutcome {
-        self.run_pass(CheckpointMode::Passive, true)
+        self.run_pass(CheckpointMode::Passive, true, false)
     }
 
     /// Reclaim dead `-wal` allocation when the three gates hold: the last
@@ -332,7 +343,7 @@ impl CheckpointService {
         if !due {
             return None;
         }
-        let outcome = self.run_pass(CheckpointMode::Truncate, false);
+        let outcome = self.run_pass(CheckpointMode::Truncate, false, false);
         if outcome.error.is_none()
             && !outcome.busy
             && let Ok(mut guard) = self.last_truncate.lock()
@@ -343,9 +354,11 @@ impl CheckpointService {
     }
 
     /// Final reclaim at clean shutdown. Best effort: a busy lock is recorded
-    /// and the shutdown proceeds. Blocking like `run_once`.
+    /// and the shutdown proceeds. Drops the cached checkpoint connection so
+    /// SQLite unlinks `-wal` and `-shm` when the last read-write handle closes.
+    /// Blocking like `run_once`.
     pub fn shutdown_truncate(&self) -> CheckpointOutcome {
-        let outcome = self.run_pass(CheckpointMode::Truncate, false);
+        let outcome = self.run_pass(CheckpointMode::Truncate, false, true);
         if outcome.error.is_none() && !outcome.busy {
             tracing::info!("shutdown checkpoint reclaimed the WAL file");
         } else {
@@ -364,8 +377,9 @@ impl CheckpointService {
     }
 
     /// Run one pass in the given mode and record its outcome. A relief pass
-    /// that leaves the hold on is logged at debug.
-    fn run_pass(&self, mode: CheckpointMode, relief: bool) -> CheckpointOutcome {
+    /// that leaves the hold on is logged at debug. When `close_after` is true
+    /// (clean shutdown), the cached connection is dropped before returning.
+    fn run_pass(&self, mode: CheckpointMode, relief: bool, close_after: bool) -> CheckpointOutcome {
         let started = Instant::now();
         let at =
             UNIX_EPOCH + Duration::from_millis(u64::try_from(self.clock.now_ms()).unwrap_or(0));
@@ -373,7 +387,7 @@ impl CheckpointService {
             CheckpointMode::Passive => "PRAGMA wal_checkpoint(PASSIVE)",
             CheckpointMode::Truncate => "PRAGMA wal_checkpoint(TRUNCATE)",
         };
-        let outcome = self.checkpoint_once(pragma, mode, at, started, relief);
+        let outcome = self.checkpoint_once(pragma, mode, at, started, relief, close_after);
         macro_rules! recorded {
             ($level:ident) => {
                 tracing::$level!(
@@ -416,47 +430,88 @@ impl CheckpointService {
         at: SystemTime,
         started: Instant,
         relief: bool,
+        close_after: bool,
     ) -> CheckpointOutcome {
-        let connection = match rusqlite::Connection::open_with_flags(
-            &self.db_path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
-        ) {
-            Ok(connection) => connection,
-            Err(error) => {
-                return self.record(
-                    mode,
-                    at,
-                    started,
-                    false,
-                    0,
-                    0,
-                    -1,
-                    false,
-                    Some(short_error(&error)),
-                );
+        let (busy, log_frames, checkpointed_frames, measured, page_size) = {
+            let mut slot = self
+                .connection
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if slot.is_none() {
+                let opened = match rusqlite::Connection::open_with_flags(
+                    &self.db_path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+                ) {
+                    Ok(connection) => connection,
+                    Err(error) => {
+                        return self.record(
+                            mode,
+                            at,
+                            started,
+                            false,
+                            0,
+                            0,
+                            -1,
+                            false,
+                            Some(short_error(&error)),
+                        );
+                    }
+                };
+                if opened.busy_timeout(Duration::from_millis(0)).is_err() {
+                    return self.record(
+                        mode,
+                        at,
+                        started,
+                        false,
+                        0,
+                        0,
+                        -1,
+                        false,
+                        Some("checkpoint connection setup failed".to_owned()),
+                    );
+                }
+                *slot = Some(opened);
             }
-        };
-        if connection.busy_timeout(Duration::from_millis(0)).is_err() {
-            return self.record(
-                mode,
-                at,
-                started,
-                false,
-                0,
-                0,
-                -1,
-                false,
-                Some("checkpoint connection setup failed".to_owned()),
-            );
-        }
-        let (busy, log_frames, checkpointed_frames, measured) =
-            match connection.query_row(pragma, [], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            }) {
+            let result = {
+                let Some(connection) = slot.as_ref() else {
+                    return self.record(
+                        mode,
+                        at,
+                        started,
+                        false,
+                        0,
+                        0,
+                        -1,
+                        false,
+                        Some("checkpoint connection unavailable".to_owned()),
+                    );
+                };
+                let pass = connection.query_row(pragma, [], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                });
+                let cached = self.page_size.load(Ordering::Relaxed);
+                let page_size = if cached > 0 {
+                    cached
+                } else {
+                    match connection.query_row("PRAGMA page_size", [], |row| row.get::<_, i64>(0)) {
+                        Ok(size) if size > 0 => {
+                            self.page_size.store(size, Ordering::Relaxed);
+                            size
+                        }
+                        _ => 4096,
+                    }
+                };
+                (pass, page_size)
+            };
+            let (pass, page_size) = result;
+            if close_after {
+                drop(slot.take());
+            }
+            match pass {
                 // A pass that cannot take the checkpoint lock, because the
                 // writer's auto-checkpoint or another pass has it, is not an
                 // error: SQLite answers with the row (1, -1, -1). Verified
@@ -464,14 +519,17 @@ impl CheckpointService {
                 // reach the policy as a WAL with no frames in it.
                 Ok((busy, log, checkpointed)) if busy != 0 && (log < 0 || checkpointed < 0) => {
                     log_lost_lock(relief);
-                    (true, 0, 0, false)
+                    (true, 0, 0, false, page_size)
                 }
-                Ok((busy, log, checkpointed)) => (busy != 0, log, checkpointed, true),
+                Ok((busy, log, checkpointed)) => (busy != 0, log, checkpointed, true, page_size),
                 Err(error) => {
                     if super::error::rusqlite_is_busy(&error) {
                         log_lost_lock(relief);
-                        (true, 0, 0, false)
+                        (true, 0, 0, false, page_size)
                     } else {
+                        // Drop the cached connection on a non-lock failure so
+                        // the next pass opens a fresh handle.
+                        drop(slot.take());
                         // A relief pass comes round every second; the lane
                         // reports its error with the writes it left held.
                         if relief {
@@ -492,10 +550,8 @@ impl CheckpointService {
                         );
                     }
                 }
-            };
-        let page_size: i64 = connection
-            .query_row("PRAGMA page_size", [], |row| row.get(0))
-            .unwrap_or(4096);
+            }
+        };
         let active_bytes = if measured {
             (log_frames - checkpointed_frames).max(0) * page_size.max(1)
         } else {

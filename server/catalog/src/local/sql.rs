@@ -168,20 +168,22 @@ macro_rules! album_primary_format {
     };
 }
 
-/// Album `$album`'s primary bitrate: the rounded average bitrate in kbps of
-/// indexed tracks in the album's primary format (`album_primary_format!`)
-/// with a positive bitrate, NULL when none exists.
+/// Album `$album`'s primary bitrate over already-joined indexed tracks
+/// `$track`: the rounded average bitrate in kbps of indexed tracks whose
+/// codec matches the trigger-kept `$album.primary_format` with a positive
+/// bitrate, NULL when none exists.
 macro_rules! album_primary_bitrate {
-    ($album:literal) => {
+    ($album:literal, $track:literal) => {
         concat!(
-            "(SELECT CAST(ROUND(AVG(CASE WHEN t2.bit_rate > 0 THEN t2.bit_rate END)) AS INTEGER) \
-             FROM local_tracks t2 WHERE ",
-            $crate::local::sql::album_track!("t2", concat!($album, ".id")),
-            " GROUP BY ",
-            $crate::local::sql::track_codec!("t2"),
-            " ORDER BY COUNT(*) DESC, ",
-            $crate::local::sql::track_codec!("t2"),
-            " LIMIT 1)"
+            "CAST(ROUND(AVG(CASE WHEN ",
+            $track,
+            ".bit_rate > 0 AND LOWER(",
+            $crate::local::sql::track_codec!($track),
+            ") = ",
+            $album,
+            ".primary_format THEN ",
+            $track,
+            ".bit_rate END)) AS INTEGER)"
         )
     };
 }
@@ -283,7 +285,7 @@ droppedneedle_kernel::sql! {
         COALESCE(SUM(t.duration_seconds), 0.0) AS total_duration_seconds, \
         COALESCE(SUM(t.file_size_bytes), 0) AS total_size_bytes, "
         + "a.primary_format AS format, "
-        + (album_primary_bitrate!("a")) + " AS bit_rate, \
+        + (album_primary_bitrate!("a", "t")) + " AS bit_rate, \
         a.year AS year, a.is_compilation AS is_compilation, \
         COALESCE(w.source IN ('folder','embedded'), 0) AS cover_available, \
         CASE WHEN w.source IN ('folder','embedded') THEN w.version END AS art_version, \
@@ -463,30 +465,19 @@ droppedneedle_kernel::sql! {
         + " GROUP BY a.id ORDER BY a.created_at ASC, a.id ASC";
     /// A page of the listed albums an artist leads, by title.
     family LED_ALBUM_PAGE = led_album_page;
-    /// How many listed albums an artist (bound twice) leads.
-    pub(crate) LED_ALBUM_COUNT = "SELECT COUNT(*) FROM ( \
-        SELECT la.id AS id FROM local_albums la WHERE la.album_artist_id = ? \
-        UNION \
-        SELECT laa.local_album_id AS id FROM local_album_artists laa \
-        WHERE laa.local_artist_id = ?) owned \
-        JOIN local_albums a ON a.id = owned.id WHERE " + (owned_album!("a"));
-    /// Live albums an artist (bound three times) appears on without leading,
-    /// reached from the artist's credits.
-    pub(crate) fragment APPEARANCE_FILTER = (concat!(
-        live_album!("a"),
-        " AND a.album_artist_id != ? \
-         AND NOT EXISTS (SELECT 1 FROM local_album_artists laa \
-         WHERE laa.local_album_id = a.id AND laa.local_artist_id = ?) \
-         AND a.id IN \
-         (SELECT at.local_album_id FROM local_track_artists ata \
-         JOIN local_tracks at ON at.id = ata.local_track_id \
-         WHERE ata.local_artist_id = ? AND at.availability = 'indexed')"
-    ));
+    /// How many listed albums an artist leads, from the trigger-kept counts.
+    pub(crate) LED_ALBUM_COUNT = "SELECT COALESCE((SELECT album_count \
+        FROM library_artist_counts WHERE local_artist_id = ?), 0)";
+    /// Live albums an artist appears on without leading, from the kept
+    /// artist-album credit pairs (`idx_artist_album_credits_appearances`).
+    pub(crate) fragment APPEARANCE_FILTER = "a.id IN (SELECT p.local_album_id \
+        FROM library_artist_album_credits p \
+        WHERE p.local_artist_id = ? AND p.appearance = 1)";
     /// A page of an artist's appearances, by title.
     family APPEARANCE_PAGE = appearance_page;
-    /// How many albums an artist appears on.
-    pub(crate) APPEARANCE_COUNT = "SELECT COUNT(*) FROM local_albums a WHERE "
-        + APPEARANCE_FILTER;
+    /// How many albums an artist appears on, from the trigger-kept counts.
+    pub(crate) APPEARANCE_COUNT = "SELECT COALESCE((SELECT appearance_count \
+        FROM library_artist_counts WHERE local_artist_id = ?), 0)";
     /// The newest owned albums' ids, walking the creation index.
     pub(crate) RECENT_ALBUM_IDS = "SELECT a.id FROM local_albums a WHERE "
         + (owned_album!("a")) + " ORDER BY a.created_at DESC, a.id DESC LIMIT ?";
@@ -772,26 +763,30 @@ droppedneedle_kernel::sql! {
     /// Indexed credited tracks, appearance albums and appearance tracks per
     /// artist id.
     family ARTIST_CREDIT_COUNTS = artist_credit_counts;
-    /// Credited, leading and contributing artists among the rows read.
+    /// Credited, leading and contributing artists among the trigger-kept
+    /// `library_artist_counts` rows read.
     pub(crate) fragment ARTIST_TOTAL_COLUMNS = "SELECT \
-        COALESCE(SUM(CASE WHEN " + CREDITED_PREDICATE + " THEN 1 ELSE 0 END), 0) AS total, \
-        COALESCE(SUM(CASE WHEN " + LED_PREDICATE + " THEN 1 ELSE 0 END), 0) AS led, \
-        COALESCE(SUM(CASE WHEN (NOT (" + LED_PREDICATE + ") AND (" + CREDITED_PREDICATE
-        + ")) OR " + APPEARS_PREDICATE + " THEN 1 ELSE 0 END), 0) AS contributors ";
+        COUNT(*) AS total, \
+        COALESCE(SUM(CASE WHEN s.album_count > 0 THEN 1 ELSE 0 END), 0) AS led, \
+        COALESCE(SUM(CASE WHEN s.album_count = 0 OR s.appearance_count > 0 THEN 1 ELSE 0 END), 0) AS contributors ";
     /// Live artists matching the name filter (bound twice).
     pub(crate) fragment ARTIST_NAME_FILTER = " WHERE r.retired_into_artist_id IS NULL \
         AND (? IS NULL OR r.folded_name LIKE ? ESCAPE '\\')";
     /// The artist list's totals: credited, leading and contributing artists
     /// matching the name filter (bound twice).
-    pub(crate) ARTIST_TOTALS = ARTIST_TOTAL_COLUMNS + ARTIST_JOINS + ARTIST_NAME_FILTER;
+    pub(crate) ARTIST_TOTALS = ARTIST_TOTAL_COLUMNS
+        + "FROM library_artist_counts s WHERE (? IS NULL OR s.folded_name LIKE ? ESCAPE '\\')";
     /// One user's (bound) favourite artists `r`, read from the favourites
     /// `fav` first.
     pub(crate) fragment FAVORITE_ARTISTS = "catalog_user_favorites fav CROSS JOIN local_artists r \
         ON r.id = fav.item_id AND fav.item_kind = 'artist' AND fav.user_id = ?";
     /// The artist list's totals among a user's favourites: the user, then
     /// the name filter.
-    pub(crate) FAVORITE_ARTIST_TOTALS = ARTIST_TOTAL_COLUMNS + "FROM " + FAVORITE_ARTISTS + " "
-        + ARTIST_IDENTITY + ARTIST_NAME_FILTER;
+    pub(crate) FAVORITE_ARTIST_TOTALS = ARTIST_TOTAL_COLUMNS
+        + "FROM catalog_user_favorites fav \
+         CROSS JOIN library_artist_counts s ON s.local_artist_id = fav.item_id \
+         WHERE fav.item_kind = 'artist' AND fav.user_id = ? \
+         AND (? IS NULL OR s.folded_name LIKE ? ESCAPE '\\')";
     /// One page of a user's favourite artists in a scope, the user bound
     /// first.
     family FAVORITE_ARTIST_PAGE = favorite_artist_page_shapes;
@@ -822,8 +817,7 @@ droppedneedle_kernel::sql! {
     /// maintained track totals.
     pub(crate) STATS = "SELECT (SELECT COUNT(*) FROM local_albums a WHERE "
         + (owned_album!("a")) + ") AS albums, \
-        (SELECT COUNT(*) FROM local_artists r \
-         WHERE r.retired_into_artist_id IS NULL AND " + CREDITED_PREDICATE + ") AS artists, \
+        (SELECT COUNT(*) FROM library_artist_counts) AS artists, \
         (SELECT COALESCE(SUM(indexed_tracks), 0) \
          FROM catalog_track_format_stats) AS tracks, \
         (SELECT COALESCE(SUM(indexed_bytes), 0) \
@@ -1031,23 +1025,12 @@ droppedneedle_kernel::sql! {
         GROUP BY lower(e.release_group_mbid) ORDER BY 3, 2";
     /// Owned artists among a list of lowercase MBIDs.
     family OWNED_ARTISTS_IN = owned_artists_in;
-    /// Whether an artist (lowercase MBID) only appears on the library's
-    /// tracks, with no album credit of their own on that album. Tracks are
-    /// reached from the artist's credits by key: with no planner statistics
-    /// a walk of every indexed track looks as good.
+    /// Whether an artist (lowercase MBID) appears on a live album someone
+    /// else leads, from the trigger-kept `library_artist_counts`.
     pub(crate) ARTIST_APPEARS = "SELECT 1 FROM local_artist_external_identities e \
-        JOIN local_artists a ON a.id = e.local_artist_id \
-        JOIN local_track_artists credit ON credit.local_artist_id = e.local_artist_id \
-        JOIN local_tracks t INDEXED BY sqlite_autoindex_local_tracks_1 \
-        ON t.id = credit.local_track_id \
-        JOIN local_albums b ON b.id = t.local_album_id \
+        JOIN library_artist_counts s ON s.local_artist_id = e.local_artist_id \
         WHERE lower(e.provider_artist_id) = ? AND " + (musicbrainz!("e"))
-        + " AND a.retired_into_artist_id IS NULL AND " + (live_album!("b"))
-        + " AND t.availability = 'indexed' AND b.album_artist_id != credit.local_artist_id \
-        AND NOT EXISTS ( \
-        SELECT 1 FROM local_album_artists album_credit \
-        WHERE album_credit.local_album_id = t.local_album_id \
-        AND album_credit.local_artist_id = credit.local_artist_id) LIMIT 1";
+        + " AND s.appearance_count > 0 LIMIT 1";
     /// Every owned release group, lowercase and sorted.
     pub(crate) OWNED_GROUPS = "SELECT DISTINCT group_mbid FROM (" + (all_owners!())
         + ") ORDER BY 1";
@@ -1184,10 +1167,8 @@ droppedneedle_kernel::sql! {
          ae.release_group_mbid AS release_group_mbid, t.release_type AS release_type, \
          t.replaygain_track_gain AS rg_track_gain, t.replaygain_album_gain AS rg_album_gain, \
          t.replaygain_track_peak AS rg_track_peak, t.replaygain_album_peak AS rg_album_peak, \
-         EXISTS (SELECT 1 FROM local_album_artwork w WHERE w.local_album_id = a.id \
-         AND w.source IN ('folder','embedded')) AS cover_available, \
-         (SELECT w.version FROM local_album_artwork w WHERE w.local_album_id = a.id \
-         AND w.source IN ('folder','embedded')) AS art_version, \
+         COALESCE(w.source IN ('folder','embedded'), 0) AS cover_available, \
+         CASE WHEN w.source IN ('folder','embedded') THEN w.version END AS art_version, \
          EXISTS (SELECT 1 FROM local_track_lyrics l WHERE l.local_track_id = t.id) AS has_lyrics"
     ));
     /// The player track projection's joins.
@@ -1205,7 +1186,8 @@ droppedneedle_kernel::sql! {
          ON aae.local_artist_id = a.album_artist_id AND ",
         musicbrainz!("aae"),
         " LEFT JOIN local_album_external_identities ae ON ae.local_album_id = a.id AND ",
-        musicbrainz!("ae")
+        musicbrainz!("ae"),
+        " LEFT JOIN local_album_artwork w ON w.local_album_id = a.id"
     ));
     /// The player projection for some streamable track ids.
     family PLAYER_TRACKS_IN = player_tracks_in;
@@ -1737,8 +1719,7 @@ pub(crate) fn led_album_page(after_cursor: bool) -> String {
     )
 }
 
-/// A page of an artist's appearances: the artist three times, the cursor, the
-/// limit.
+/// A page of an artist's appearances: the artist, the cursor, the limit.
 pub(crate) fn appearance_page(after_cursor: bool) -> String {
     let keys = title_keys();
     format!(
@@ -2138,7 +2119,7 @@ pub(crate) fn artist_page(
     if min_tracks || rated {
         with_min_tracks(
             &keys,
-            &artist_tests(scope, false, min_tracks, rated),
+            &artist_tests(scope, ArtistIdCol::Walk, min_tracks, rated),
             |lead| page(lead, "-1"),
         )
     } else {
@@ -2168,63 +2149,85 @@ fn with_min_tracks(keys: &[OrderKey], tests: &str, page: impl FnOnce(&str) -> St
     )
 }
 
-/// The minimum-tracks test of an artist list's `scope`, over the
-/// `min_artist` column of a page's walk, or over `r.id` when `over_artist`:
+/// Which column carries the artist id in [`min_tracks_test`] and [`rating_test`].
+#[derive(Clone, Copy)]
+enum ArtistIdCol {
+    /// `min_artist` projected by a page walk subquery.
+    Walk,
+    /// `r.id` over `local_artists r`.
+    ArtistRow,
+    /// `s.local_artist_id` over `library_artist_counts s`.
+    CountsRow,
+}
+
+/// The minimum-tracks test of an artist list's `scope`, over `id_col`:
 /// album artists by their led tracks, contributors by their appearances,
 /// each the count its card shows, and the other scopes by either. Binds
 /// the minimum, then the minimum less one, twice for the other scopes.
-fn min_tracks_test(scope: ArtistScope, over_artist: bool) -> &'static str {
-    match (scope, over_artist) {
-        (ArtistScope::AlbumArtists, false) => {
+fn min_tracks_test(scope: ArtistScope, id_col: ArtistIdCol) -> &'static str {
+    match (scope, id_col) {
+        (ArtistScope::AlbumArtists, ArtistIdCol::Walk) => {
             concat!("((", artist_min_led_tracks!("min_artist"), ") = ?)")
         }
-        (ArtistScope::AlbumArtists, true) => {
+        (ArtistScope::AlbumArtists, ArtistIdCol::ArtistRow) => {
             concat!("((", artist_min_led_tracks!("r.id"), ") = ?)")
         }
-        (ArtistScope::Contributors, false) => {
+        (ArtistScope::AlbumArtists, ArtistIdCol::CountsRow) => {
+            concat!("((", artist_min_led_tracks!("s.local_artist_id"), ") = ?)")
+        }
+        (ArtistScope::Contributors, ArtistIdCol::Walk) => {
             concat!("((", artist_min_appearances!("min_artist"), ") = ?)")
         }
-        (ArtistScope::Contributors, true) => {
+        (ArtistScope::Contributors, ArtistIdCol::ArtistRow) => {
             concat!("((", artist_min_appearances!("r.id"), ") = ?)")
         }
-        (ArtistScope::All | ArtistScope::WithMusic, false) => concat!(
+        (ArtistScope::Contributors, ArtistIdCol::CountsRow) => {
+            concat!("((", artist_min_appearances!("s.local_artist_id"), ") = ?)")
+        }
+        (ArtistScope::All | ArtistScope::WithMusic, ArtistIdCol::Walk) => concat!(
             "((",
             artist_min_led_tracks!("min_artist"),
             " OR ",
             artist_min_appearances!("min_artist"),
             ") = ?)"
         ),
-        (ArtistScope::All | ArtistScope::WithMusic, true) => concat!(
+        (ArtistScope::All | ArtistScope::WithMusic, ArtistIdCol::ArtistRow) => concat!(
             "((",
             artist_min_led_tracks!("r.id"),
             " OR ",
             artist_min_appearances!("r.id"),
             ") = ?)"
         ),
+        (ArtistScope::All | ArtistScope::WithMusic, ArtistIdCol::CountsRow) => concat!(
+            "((",
+            artist_min_led_tracks!("s.local_artist_id"),
+            " OR ",
+            artist_min_appearances!("s.local_artist_id"),
+            ") = ?)"
+        ),
     }
 }
 
-/// The rating test of an artist list, over the `min_artist` column of a
-/// page's walk, or over `r.id` when `over_artist`: the user rated the
+/// The rating test of an artist list, over `id_col`: the user rated the
 /// artist within the span ([`rated_within!`]'s binds).
-fn rating_test(over_artist: bool) -> &'static str {
-    if over_artist {
-        rated_within!("artist", "r.id")
-    } else {
-        rated_within!("artist", "min_artist")
+fn rating_test(id_col: ArtistIdCol) -> &'static str {
+    match id_col {
+        ArtistIdCol::Walk => rated_within!("artist", "min_artist"),
+        ArtistIdCol::ArtistRow => rated_within!("artist", "r.id"),
+        ArtistIdCol::CountsRow => rated_within!("artist", "s.local_artist_id"),
     }
 }
 
 /// An artist list's tests after its walk or in its count, `AND`ed: the
 /// track bound ([`min_tracks_test`]) first, then the rating
 /// ([`rating_test`]). Empty when neither filters.
-fn artist_tests(scope: ArtistScope, over_artist: bool, min_tracks: bool, rated: bool) -> String {
+fn artist_tests(scope: ArtistScope, id_col: ArtistIdCol, min_tracks: bool, rated: bool) -> String {
     let mut tests = Vec::new();
     if min_tracks {
-        tests.push(min_tracks_test(scope, over_artist));
+        tests.push(min_tracks_test(scope, id_col));
     }
     if rated {
-        tests.push(rating_test(over_artist));
+        tests.push(rating_test(id_col));
     }
     tests.join(" AND ")
 }
@@ -2371,7 +2374,7 @@ fn artist_list_page(
     if min_tracks || rated {
         with_min_tracks(
             &keys,
-            &artist_tests(scope, false, min_tracks, rated),
+            &artist_tests(scope, ArtistIdCol::Walk, min_tracks, rated),
             |lead| page(lead, "-1"),
         )
     } else {
@@ -2418,15 +2421,33 @@ fn artist_from(sort: ArtistSort, favorites: bool) -> String {
     format!("{artists}{counts}")
 }
 
+/// Scope filter over `library_artist_counts s` for scopes it covers.
+fn counts_scope_filter(scope: ArtistScope) -> Option<&'static str> {
+    match scope {
+        ArtistScope::All => Some(""),
+        ArtistScope::AlbumArtists => Some(" AND s.album_count > 0"),
+        ArtistScope::Contributors => Some(" AND (s.album_count = 0 OR s.appearance_count > 0)"),
+        ArtistScope::WithMusic => None,
+    }
+}
+
 /// How many artists of one scope match the name filter (bound twice) and,
 /// with `min_tracks`, hold the scope's minimum tracks as
 /// [`min_tracks_test`] binds it.
 pub(crate) fn artist_scope_count(scope: ArtistScope, min_tracks: bool, rated: bool) -> String {
-    format!(
-        "SELECT COUNT(*) {ARTIST_JOINS}{ARTIST_NAME_FILTER} AND ({}){}",
-        artist_scope_predicate(scope),
-        scope_min_tracks(scope, min_tracks, rated)
-    )
+    if let Some(filter) = counts_scope_filter(scope) {
+        format!(
+            "SELECT COUNT(*) FROM library_artist_counts s \
+             WHERE (? IS NULL OR s.folded_name LIKE ? ESCAPE '\\'){filter}{}",
+            scope_min_tracks(scope, ArtistIdCol::CountsRow, min_tracks, rated)
+        )
+    } else {
+        format!(
+            "SELECT COUNT(*) FROM local_artists r{ARTIST_NAME_FILTER} AND ({}){}",
+            artist_scope_predicate(scope),
+            scope_min_tracks(scope, ArtistIdCol::ArtistRow, min_tracks, rated)
+        )
+    }
 }
 
 /// [`artist_scope_count`] among one user's favourites, the user bound
@@ -2436,17 +2457,32 @@ pub(crate) fn favorite_artist_scope_count(
     min_tracks: bool,
     rated: bool,
 ) -> String {
-    format!(
-        "SELECT COUNT(*) FROM {FAVORITE_ARTISTS} {ARTIST_IDENTITY}{ARTIST_NAME_FILTER} AND ({}){}",
-        artist_scope_predicate(scope),
-        scope_min_tracks(scope, min_tracks, rated)
-    )
+    if let Some(filter) = counts_scope_filter(scope) {
+        format!(
+            "SELECT COUNT(*) FROM catalog_user_favorites fav \
+             CROSS JOIN library_artist_counts s ON s.local_artist_id = fav.item_id \
+             WHERE fav.item_kind = 'artist' AND fav.user_id = ? \
+             AND (? IS NULL OR s.folded_name LIKE ? ESCAPE '\\'){filter}{}",
+            scope_min_tracks(scope, ArtistIdCol::CountsRow, min_tracks, rated)
+        )
+    } else {
+        format!(
+            "SELECT COUNT(*) FROM {FAVORITE_ARTISTS}{ARTIST_NAME_FILTER} AND ({}){}",
+            artist_scope_predicate(scope),
+            scope_min_tracks(scope, ArtistIdCol::ArtistRow, min_tracks, rated)
+        )
+    }
 }
 
-/// [`artist_tests`] over `r.id` when a count filters by either.
-fn scope_min_tracks(scope: ArtistScope, min_tracks: bool, rated: bool) -> String {
+/// [`artist_tests`] over `id_col` when a count filters by either.
+fn scope_min_tracks(
+    scope: ArtistScope,
+    id_col: ArtistIdCol,
+    min_tracks: bool,
+    rated: bool,
+) -> String {
     if min_tracks || rated {
-        format!(" AND {}", artist_tests(scope, true, min_tracks, rated))
+        format!(" AND {}", artist_tests(scope, id_col, min_tracks, rated))
     } else {
         String::new()
     }
@@ -2574,14 +2610,20 @@ pub(crate) fn requested_in(ids: ListLen) -> String {
 }
 
 /// The ISRCs among `ids` (uppercase) an indexed library track's tags carry.
-/// The tags keep a file's ISRCs comma-joined, so each asked one is looked
-/// for whole in that list.
+/// Single pass over `local_track_edition_tags`, splitting comma-joined
+/// `isrcs` via `json_quote` + `json_each` (safe for arbitrary tag text) and
+/// probing materialized `asked` before touching `local_tracks` by key.
 pub(crate) fn owned_isrcs_in(ids: ListLen) -> String {
+    let asked = vec!["(?)"; ids.get()].join(",");
     format!(
-        "{}SELECT a.g FROM asked a WHERE EXISTS (SELECT 1 FROM local_track_edition_tags h \
-         JOIN local_tracks t ON t.id = h.local_track_id WHERE +t.availability = 'indexed' \
-         AND h.isrcs IS NOT NULL AND instr(',' || h.isrcs || ',', ',' || a.g || ',') > 0)",
-        asked_groups(ids)
+        "WITH asked(g) AS MATERIALIZED (VALUES {asked}) \
+         SELECT DISTINCT a.g \
+         FROM local_track_edition_tags h \
+         CROSS JOIN json_each('[' || replace(json_quote(h.isrcs), ',', '\",\"') || ']') j \
+         CROSS JOIN asked a ON a.g = upper(trim(j.value)) \
+         CROSS JOIN local_tracks t ON t.id = h.local_track_id \
+         WHERE h.isrcs IS NOT NULL AND h.isrcs != '' \
+         AND trim(j.value) != '' AND +t.availability = 'indexed'"
     )
 }
 
