@@ -66,7 +66,7 @@ make frontend-format-check  # prettier
 make frontend-test-server   # vitest, node project
 make frontend-test-client   # vitest, browser project
 make library-file-gate      # no file changes in the library outside the publisher
-make check                  # all of the above (not cargo audit, cargo deny or the container test)
+make check                  # all of the above (not cargo deny or the container test)
 ```
 
 `python3 -I server/scripts/dead-code-scan.py server` fails on a public item nothing references; one that must stay goes in `server/scripts/dead-code-allowlist.txt` with its reason.
