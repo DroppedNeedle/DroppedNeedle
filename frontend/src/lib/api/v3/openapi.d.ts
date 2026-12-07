@@ -32664,7 +32664,7 @@ export interface components {
             album_id?: string | null;
             /** @description That album's title; null when `album_id` is. */
             album_name?: string | null;
-            /** @description True when the library has no cover to show for its album. */
+            /** @description True when there is no album artwork source to display. */
             art_missing: boolean;
             /** @description Its artist. */
             artist_name: string;
@@ -32687,6 +32687,8 @@ export interface components {
              *     UI falls back to when the album has no art of its own.
              */
             release_group_mbid?: string | null;
+            /** @description The imported listen's release, for artwork when there is no local track. */
+            release_mbid?: string | null;
         };
         /**
          * @description How far a year's review has come.

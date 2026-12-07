@@ -617,6 +617,7 @@ async fn new_to_you_skips_artists_heard_before_the_year() {
 /// and the rest under their own names, with the track's length as minutes.
 #[tokio::test]
 async fn listens_count_only_when_asked() {
+    const IMPORTED_RELEASE: &str = "12345678-1234-4234-8234-123456789012";
     const RECORDING: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
     const ARTIST: &str = "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e";
     let app = TestApp::start("year-review-listens").await;
@@ -666,6 +667,11 @@ async fn listens_count_only_when_asked() {
             seed += &listen(100 + n as i64 * 10 + k, None, None, name);
         }
     }
+    seed += &format!(
+        "UPDATE media_imported_listens SET track_name = 'Imported Original', \
+         recording_mbid = '87654321-1234-4234-8234-123456789012', \
+         release_mbid = '{IMPORTED_RELEASE}' WHERE artist_name = 'Elsewhere One';"
+    );
     app.seed(seed).await;
 
     let (status, body) = get(
@@ -693,6 +699,12 @@ async fn listens_count_only_when_asked() {
     assert_eq!(year["top_songs"][0]["id"], "trk-1", "{year}");
     assert_eq!(year["top_songs"][0]["plays"], 20, "{year}");
     assert_eq!(year["top_songs"][0]["cover_available"], true, "{year}");
+    let imported = &year["top_songs"][1];
+    assert_eq!(imported["name"], "Imported Original", "{year}");
+    assert_eq!(imported["release_mbid"], IMPORTED_RELEASE, "{year}");
+    assert_eq!(imported["id"], Value::Null, "{year}");
+    assert_eq!(imported["album_id"], Value::Null, "{year}");
+    assert_eq!(imported["art_missing"], false, "{year}");
     assert_eq!(year["top_albums"][0]["id"], "alb-1", "{year}");
     assert_eq!(year["top_artists"][0]["id"], "art-1", "{year}");
     assert_eq!(year["top_artists"][1]["id"], Value::Null, "{year}");

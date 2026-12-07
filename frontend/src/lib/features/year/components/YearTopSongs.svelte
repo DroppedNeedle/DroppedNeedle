@@ -74,14 +74,19 @@
 		{/snippet}
 		<ol class="yr-songs__list">
 			{#each shown as song, i (i)}
+				{@const releaseCover = song.release_mbid
+					? coverPath('release', song.release_mbid, 250)
+					: null}
 				<li class="yr-songs__row">
 					<span class="yr-songs__rank" aria-hidden="true">{i + 1}</span>
 					<span class="yr-songs__cover">
 						<AlbumImage
 							mbid={song.release_group_mbid ?? ''}
 							albumId={song.album_id ?? undefined}
-							available={song.cover_available}
-							artMissing={song.art_missing || (!song.album_id && !song.release_group_mbid)}
+							customUrl={releaseCover}
+							available={song.cover_available || Boolean(releaseCover)}
+							artMissing={song.art_missing ||
+								(!song.album_id && !song.release_group_mbid && !releaseCover)}
 							alt={song.name}
 							size="full"
 							requestSize={250}
