@@ -1426,6 +1426,40 @@ async fn hot_plans_avoid_scans_and_sorts() {
     assert_hot_plans(fixture.db()).await;
 }
 
+/// Ranking and rendering global totals seek aggregate rows, not listening history.
+#[tokio::test]
+async fn server_play_sort_uses_kept_counts() {
+    let fixture = seed_small().await;
+    let db = fixture.db();
+    for page in [
+        sql::artist_page(
+            ArtistScope::All,
+            ArtistSort::ServerPlays,
+            true,
+            true,
+            false,
+            false,
+        ),
+        sql::album_page(AlbumSort::ServerPlays, true, true),
+        sql::track_page_like(TrackSort::ServerPlays, true, true),
+        sql::SERVER_PLAY_TOTALS.text().to_owned(),
+    ] {
+        let plan = explain_unbound(db, &page).await;
+        assert!(
+            plan.iter().any(|line| line.starts_with("SEARCH ")
+                && line.contains("PRIMARY KEY")
+                && line.contains("(kind=? AND item_id=?)")),
+            "read counts through their composite key: {plan:?}"
+        );
+        assert!(
+            !plan
+                .iter()
+                .any(|line| line.contains("play_history") || line.contains("idx_target_history")),
+            "never touch the raw plays: {plan:?}"
+        );
+    }
+}
+
 /// Song search reads candidates through the FTS index, or for a query of
 /// short words through the title and artist-order indexes, and never
 /// scans the track table.
