@@ -13,7 +13,7 @@
 	which asks for its album at once.
 -->
 <script lang="ts">
-	import { isValidMbid } from '$lib/utils/formatting';
+	import { formatDurationSec, isValidMbid } from '$lib/utils/formatting';
 	import { part } from '$lib/ui/parts';
 	import {
 		formatLabel,
@@ -134,10 +134,7 @@
 	}
 
 	function formatTime(seconds: number): string {
-		if (!seconds || isNaN(seconds)) return '0:00';
-		const mins = Math.floor(seconds / 60);
-		const secs = Math.floor(seconds % 60);
-		return `${mins}:${secs.toString().padStart(2, '0')}`;
+		return formatDurationSec(seconds, '0:00');
 	}
 
 	// A drag moves only the thumb; the seek happens once, on release, so a

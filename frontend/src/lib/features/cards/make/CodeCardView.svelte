@@ -12,28 +12,21 @@
 -->
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
-	import { ApiError } from '$lib/api/errors';
-	import { applyEffects, cardsChanged, houseCardsChanged } from '$lib/queries/effects';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import Tabs from '$lib/ui/Tabs.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import { ClipboardPaste, Copy, RotateCw } from 'lucide-svelte';
 	import { cardConsole } from '../console/log.svelte';
-	import {
-		createCreateCardMutation,
-		createCreateHouseCardMutation,
-		createUpdateCardMutation,
-		createUpdateHouseCardMutation,
-		getCardQuery,
-		getMyCardsQuery,
-		type CardCapabilities,
-		type CreateCustomCardRequest,
-		type CustomCardDetail,
-		type CustomCardScope,
-		type UpdateCustomCardRequest
+	import type {
+		CardCapabilities,
+		CreateCustomCardRequest,
+		CustomCardDetail,
+		CustomCardScope,
+		UpdateCustomCardRequest
 	} from '../queries/cards.svelte';
 	import { parseCodeCardManifest } from '../runtime/manifest';
+	import { createCardEditorLifecycle } from '../state/editorLifecycle.svelte';
 	import AgentSkillTicket from './AgentSkillTicket.svelte';
 	import CardConsole from './CardConsole.svelte';
 	import CodeProofPlate from './CodeProofPlate.svelte';
@@ -57,13 +50,9 @@
 	import type { SheetBar } from '../state/sheetBar.svelte';
 	import { starterById, type StarterId } from './starters';
 	import {
-		GONE_LINE,
 		NEW_CARD_TITLE,
-		OPEN_FAILED_LINE,
 		OVER_LINE,
 		RELOADED_LINE,
-		SAVE_CARD,
-		STALE_LINE,
 		copiedBundleLine,
 		copiedErrorsLine,
 		errorsForAgent,
@@ -117,22 +106,15 @@
 		rows: []
 	};
 
-	const editing = untrack(() => cardId);
-	const draftId = `draft-${randomPart()}`;
-	const consoleId = editing ?? draftId;
+	const initialCardId = untrack(() => cardId);
 
-	let stage = $state<'start' | 'opening' | 'live'>(editing ? 'opening' : 'start');
 	let tab = $state<'code' | 'trust' | 'console'>('code');
 	let code = $state('');
 	let runHtml = $state('');
 	let savedCode = $state('');
-	let revision = $state(0);
 	let status = $state(
-		editing ? 'Opening the card.' : 'Pick a way to start: with an agent, or by hand.'
+		initialCardId ? 'Opening the card.' : 'Pick a way to start: with an agent, or by hand.'
 	);
-	let stale = $state(false);
-	let reseed = false;
-	let seededHash = '';
 	let proofPlate = $state<CodeProofPlate | null>(null);
 	let view = $state<ProofView>({
 		width: 'half',
@@ -141,79 +123,28 @@
 		theme: themeOfPage()
 	});
 
-	const create = createCreateCardMutation();
-	const createHouse = createCreateHouseCardMutation();
-	const update = createUpdateCardMutation();
-	const updateHouse = createUpdateHouseCardMutation();
-	const saving = $derived(
-		create.isPending || createHouse.isPending || update.isPending || updateHouse.isPending
-	);
-
-	const library = getMyCardsQuery(
-		() => 'all',
-		() => Boolean(editing)
-	);
-	const summary = $derived(library.data?.items.find((item) => item.id === editing));
-	const detail = getCardQuery(
-		() => editing,
-		() => summary?.content_hash
-	);
-	const cardScope = $derived<CustomCardScope>(summary?.scope ?? scope);
-
-	const skill = $derived(
-		buildAgentSkill({ pluginRoutes: skillRoutes(pluginRoutes, authStore.isAdmin), namedFeeds })
-	);
 	const running = $derived(parseCodeCardManifest(runHtml));
 	const current = $derived(parseCodeCardManifest(code));
 	const caps = $derived(running.ok ? running.manifest.capabilities : EMPTY_CAPS);
-	const title = $derived(running.ok ? running.manifest.name : (summary?.title ?? NEW_CARD_TITLE));
 	const bytes = $derived(cardBytes(code));
-	// errors and the bridge's refusals: both are what a person or an agent fixes
-	const problems = $derived(
-		cardConsole.lines(consoleId).filter((line) => line.level !== 'log').length
-	);
 	const dirty = $derived(code !== savedCode);
 	const liveCaps = $derived(current.ok ? current.manifest.capabilities : EMPTY_CAPS);
-	/** Why an edit cannot open: the card is gone, or it could not be read. */
-	const openProblem = $derived.by(() => {
-		if (!editing || stage !== 'opening') return null;
-		if (library.isError || detail.isError) return 'failed';
-		if (library.isSuccess && !summary) return 'missing';
-		return null;
-	});
-	const receiptContext = $derived({
-		isAdmin: authStore.isAdmin,
-		house: cardScope === 'house',
-		pluginRoutes,
-		namedFeeds
-	});
-	const sizeLine = $derived(
-		`${view.phone ? 'Phone' : PROOF_WIDTH_SHORT[view.width]} · ${view.rows} ${view.rows === 1 ? 'row' : 'rows'}`
-	);
 
-	function randomPart(): string {
-		const bytes = new Uint8Array(6);
-		crypto.getRandomValues(bytes);
-		return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-	}
-
-	// An edit opens on the card as saved; a reload after a refused save
-	// takes the newer copy over what was typed.
-	$effect(() => {
-		const loaded = detail.data;
-		if (!loaded || loaded.definition.kind !== 'code') return;
-		const html = loaded.definition.html;
-		untrack(() => {
-			if (loaded.content_hash === seededHash) return;
-			if (seededHash && dirty && !reseed) return;
-			const first = seededHash === '';
-			seededHash = loaded.content_hash;
-			reseed = false;
-			stale = false;
+	const lifecycle = createCardEditorLifecycle({
+		getBar: () => bar,
+		kind: 'code',
+		draftPrefix: 'draft',
+		initialCardId,
+		getScope: () => scope,
+		getDirty: () => dirty,
+		getBlockedLine: () => blockedLine,
+		getPlaceBlocked: () => placeBlocked,
+		getIdleStatus: () => status,
+		onSeed: (loaded, first) => {
+			if (loaded.definition.kind !== 'code') return;
+			const html = loaded.definition.html;
 			code = html;
 			savedCode = html;
-			revision = loaded.revision;
-			stage = 'live';
 			if (first) tab = loaded.source_kind === 'imported' ? 'trust' : 'code';
 			run(first ? '' : RELOADED_LINE, first);
 			if (first) {
@@ -228,13 +159,38 @@
 						? `Changes show in ${spots} spots.`
 						: `Editing ${loaded.title}. Run with Cmd+Enter.`);
 			}
-		});
+		},
+		onSave: save
 	});
 
-	function retryOpen() {
-		void library.refetch();
-		if (summary) void detail.refetch();
-	}
+	const editing = initialCardId;
+	const consoleId = editing ?? lifecycle.draftId;
+
+	const skill = $derived(
+		buildAgentSkill({ pluginRoutes: skillRoutes(pluginRoutes, authStore.isAdmin), namedFeeds })
+	);
+	const title = $derived(
+		running.ok ? running.manifest.name : (lifecycle.summary?.title ?? NEW_CARD_TITLE)
+	);
+	// errors and the bridge's refusals: both are what a person or an agent fixes
+	const problems = $derived(
+		cardConsole.lines(consoleId).filter((line) => line.level !== 'log').length
+	);
+	const receiptContext = $derived({
+		isAdmin: authStore.isAdmin,
+		house: lifecycle.cardScope === 'house',
+		pluginRoutes,
+		namedFeeds
+	});
+	const sizeLine = $derived(
+		`${view.phone ? 'Phone' : PROOF_WIDTH_SHORT[view.width]} · ${view.rows} ${view.rows === 1 ? 'row' : 'rows'}`
+	);
+	const blockedLine = $derived.by(() => {
+		if (lifecycle.stage !== 'live') return '';
+		if (!current.ok) return current.message;
+		if (bytes > CARD_MAX_BYTES) return OVER_LINE;
+		return '';
+	});
 
 	/**
 	 * Runs the code in the proof: checks the manifest and the code, then
@@ -267,7 +223,7 @@
 			return;
 		}
 		code = found.html;
-		stage = 'live';
+		lifecycle.stage = 'live';
 		if (!replace) tab = 'trust';
 		run(pastedLine(found.leftOut, replace));
 	}
@@ -286,7 +242,7 @@
 	function startCoding(id: StarterId) {
 		const starter = starterById(id);
 		code = starter.code;
-		stage = 'live';
+		lifecycle.stage = 'live';
 		tab = 'code';
 		run(`Started from ${starter.label}. Edit, then Run (Cmd+Enter).`);
 	}
@@ -349,82 +305,28 @@
 		try {
 			if (!editing) {
 				const body: CreateCustomCardRequest = { ...fields, kind: 'code', source_kind: 'authored' };
-				const made =
-					scope === 'house' ? await createHouse.mutateAsync(body) : await create.mutateAsync(body);
+				const made = await lifecycle.createCard(body);
 				onsaved(made, true);
 				return;
 			}
 			// an edit names no kind or source: the server refuses fields it does not take
-			const changes: UpdateCustomCardRequest = { ...fields, expected_revision: revision };
-			const saved =
-				cardScope === 'house'
-					? await updateHouse.mutateAsync({ cardId: editing, body: changes })
-					: await update.mutateAsync({ cardId: editing, body: changes });
-			seededHash = saved.content_hash;
+			const changes: UpdateCustomCardRequest = {
+				...fields,
+				expected_revision: lifecycle.revision
+			};
+			const saved = await lifecycle.updateCard(editing, changes);
+			lifecycle.markSaved(saved);
 			savedCode = code;
-			revision = saved.revision;
 			status = spots > 1 ? `Saved. Changes show in ${spots} spots.` : 'Saved.';
 			onsaved(saved, false);
 		} catch (error) {
-			if (error instanceof ApiError && error.status === 409) {
-				stale = true;
-				return;
-			}
-			status =
-				error instanceof ApiError && error.status < 500
-					? error.message
-					: "Couldn't save the card. Try again.";
+			const message = lifecycle.handleSaveError(error, "Couldn't save the card. Try again.");
+			if (message) status = message;
 		}
 	}
 
-	async function reloadCard() {
-		reseed = true;
-		await applyEffects(
-			cardScope === 'house' ? houseCardsChanged() : cardsChanged(authStore.user?.id)
-		);
-	}
-
-	const blockedLine = $derived.by(() => {
-		if (stage !== 'live') return '';
-		if (!current.ok) return current.message;
-		if (bytes > CARD_MAX_BYTES) return OVER_LINE;
-		return '';
-	});
-
-	$effect(() => {
-		const label = editing
-			? SAVE_CARD
-			: placeBlocked
-				? scope === 'house'
-					? 'Save to House cards'
-					: 'Save to My cards'
-				: scope === 'house'
-					? 'Add to house layout'
-					: 'Add to Home';
-		bar.label = label;
-		bar.status = stale
-			? STALE_LINE
-			: blockedLine && stage === 'live'
-				? blockedLine
-				: !editing && placeBlocked && stage === 'live'
-					? `${placeBlocked} It stays in ${scope === 'house' ? 'House cards' : 'My cards'}.`
-					: openProblem === 'missing'
-						? GONE_LINE
-						: openProblem === 'failed'
-							? OPEN_FAILED_LINE
-							: status;
-		bar.disabled =
-			stage !== 'live' || Boolean(blockedLine) || saving || stale || Boolean(editing && !dirty);
-		bar.busy = saving;
-		bar.quiet = stage !== 'live';
-		bar.reload = stale ? reloadCard : null;
-		// pasted or typed code that is not saved yet asks before it is left
-		bar.dirty = stage === 'live' && dirty;
-		bar.run = save;
-	});
-
 	onDestroy(() => {
-		if (!editing) cardConsole.clear(draftId);
+		if (!editing) cardConsole.clear(lifecycle.draftId);
 	});
 
 	const tabs = $derived([
@@ -436,7 +338,7 @@
 
 <svelte:window
 	onpaste={(event) => {
-		if (stage !== 'start') return;
+		if (lifecycle.stage !== 'start') return;
 		const text = event.clipboardData?.getData('text/plain');
 		if (!text) return;
 		event.preventDefault();
@@ -444,22 +346,24 @@
 	}}
 />
 
-{#if stage === 'opening' && openProblem}
+{#if lifecycle.stage === 'opening' && lifecycle.openProblem}
 	<Card variant="bordered" padding="md">
-		{#if openProblem === 'missing'}
+		{#if lifecycle.openProblem === 'missing'}
 			<p class="text-sm font-semibold">This card is gone</p>
 			<p class="mt-1 text-sm text-muted">It may have been deleted elsewhere.</p>
 		{:else}
 			<p class="text-sm font-semibold">Couldn't open this card</p>
 			<p class="mt-1 text-sm text-muted">The server didn't answer with it.</p>
 			<div class="mt-3">
-				<Button variant="outline" size="sm" icon={RotateCw} onclick={retryOpen}>Retry</Button>
+				<Button variant="outline" size="sm" icon={RotateCw} onclick={lifecycle.retryOpen}>
+					Retry
+				</Button>
 			</div>
 		{/if}
 	</Card>
-{:else if stage === 'opening'}
+{:else if lifecycle.stage === 'opening'}
 	<div class="dn-cc-opening" aria-busy="true" aria-label="Opening the card"></div>
-{:else if stage === 'start'}
+{:else if lifecycle.stage === 'start'}
 	<div class="dn-cc-start">
 		<AgentSkillTicket
 			{skill}

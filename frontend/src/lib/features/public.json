@@ -1,6 +1,5 @@
 {
 	"album": [
-		"components/AlbumCard.svelte",
 		"components/AlbumCardOverlay.svelte",
 		"components/DeleteAlbumModal.svelte",
 		"components/LibraryBadge.svelte",
@@ -137,7 +136,6 @@
 		"components/RecycledRemovals.svelte",
 		"components/ScriptWorkbench.svelte",
 		"components/SingleAlbumOrganizeModal.svelte",
-		"queries/DuplicateQueries.svelte.ts",
 		"queries/LibraryActivityQueries.svelte.ts",
 		"queries/LibraryManagementMutations.svelte.ts",
 		"queries/LibraryManagementPreviewTokens.ts",

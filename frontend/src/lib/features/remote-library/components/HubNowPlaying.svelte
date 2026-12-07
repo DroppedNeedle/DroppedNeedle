@@ -10,6 +10,7 @@
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import type { nowPlayingMerged } from '$lib/features/player/state/nowPlayingMerged.svelte';
 	import SectionHead from '$lib/ui/SectionHead.svelte';
+	import { formatDurationSec } from '$lib/utils/formatting';
 
 	type NowPlayingSession = ReturnType<typeof nowPlayingMerged.sessionsForSource>[number];
 
@@ -21,10 +22,7 @@
 	let { sessions, sourceLabel }: Props = $props();
 
 	function formatTime(ms: number): string {
-		const totalSeconds = Math.floor(ms / 1000);
-		const m = Math.floor(totalSeconds / 60);
-		const s = totalSeconds % 60;
-		return `${m}:${s.toString().padStart(2, '0')}`;
+		return formatDurationSec(Math.floor(ms / 1000), '0:00');
 	}
 
 	function progressPercent(session: NowPlayingSession): number | null {

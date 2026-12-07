@@ -7,7 +7,6 @@ import type {
 	PageSection,
 	SectionKey,
 	SectionState,
-	SectionZone,
 	WeeklyExploration
 } from './types';
 
@@ -22,11 +21,6 @@ function contentOf<S extends Content['shape']>(
 ): Shaped<S> | null {
 	const content = sections?.find((section) => section.key === key)?.content;
 	return content?.shape === shape ? (content as Shaped<S>) : null;
-}
-
-/** The sections of one zone, in page order. */
-export function zoneSections(sections: Sections, zone: SectionZone): PageSection[] {
-	return (sections ?? []).filter((section) => section.zone === zone);
 }
 
 /** A one-shelf section's shelf. */

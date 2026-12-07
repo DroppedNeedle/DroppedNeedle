@@ -14,6 +14,7 @@
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import MetadataPanel from '$lib/features/remote-library/components/MetadataPanel.svelte';
 	import Button from '$lib/ui/Button.svelte';
+	import { formatDurationSec } from '$lib/utils/formatting';
 	import Modal from '$lib/ui/Modal.svelte';
 	import {
 		buildQueueItem,
@@ -311,13 +312,6 @@
 		return normalizeDiscNumber(remoteTracks[index]?.disc_number);
 	}
 
-	function formatDuration(seconds?: number | null): string {
-		if (seconds == null) return '';
-		const m = Math.floor(seconds / 60);
-		const s = Math.floor(seconds % 60);
-		return `${m}:${s.toString().padStart(2, '0')}`;
-	}
-
 	function isTrackPlaying(trackNum: number, discNumber: number = 1): boolean {
 		return (
 			playerStore.nowPlaying?.albumId === (mbid ?? albumId) &&
@@ -473,7 +467,7 @@
 								</span>
 								{#if remoteTracks[i]?.duration_secs}
 									<span class="text-xs opacity-40 shrink-0">
-										{formatDuration(remoteTracks[i].duration_secs)}
+										{formatDurationSec(remoteTracks[i].duration_secs, '')}
 									</span>
 								{/if}
 								<span class={playing ? 'text-accent' : ''}>
