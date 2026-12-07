@@ -565,15 +565,36 @@ impl DeemixSource {
     /// person confirmed (`pinned`).
     async fn add_for(&self, task: &TaskRow, pinned: bool) -> Result<AddFor, SourceError> {
         let task_id = task.id.clone();
-        let plan = self
+        // Read the task row and plan in one snapshot so a newly persisted
+        // release_group_mbid (from single-track resolution) and planned_album agree.
+        let (fresh_task, plan) = self
             .parts
             .journal
-            .read("deemix.plan", move |store| store.task_plan(&task_id))
+            .read("deemix.plan", move |store| {
+                Ok((store.get_task(&task_id)?, store.task_plan(&task_id)?))
+            })
             .await
             .map_err(local)?;
+        let upgrade = task.origin == DispatchOrigin::Upgrade;
+        let group_mbid = fresh_task
+            .as_ref()
+            .map(|row| row.release_group_mbid.as_str())
+            .filter(|mbid| !mbid.is_empty())
+            .unwrap_or(task.release_group_mbid.as_str());
+        let held_tier = if upgrade && !group_mbid.is_empty() {
+            crate::landing::library::held_tier_for_group(
+                self.parts.journal.db().db(),
+                group_mbid,
+                plan.planned_album.as_ref().map(|a| a.album_id.as_str()),
+            )
+            .await
+        } else {
+            None
+        };
         Ok(AddFor {
             waived: pinned && plan.quality_waived,
-            upgrade: task.origin == DispatchOrigin::Upgrade,
+            upgrade,
+            held_tier,
         })
     }
 
@@ -794,12 +815,24 @@ impl DeemixSource {
         }
         let plain = AddFor {
             upgrade: false,
+            held_tier: None,
             ..add
         };
-        if add.upgrade && pick::choose_bitrate(account, policy, plain).is_some() {
+        if add.upgrade
+            && (pick::choose_bitrate(
+                account,
+                policy,
+                AddFor {
+                    waived: true,
+                    ..add
+                },
+            )
+            .is_none()
+                || pick::choose_bitrate(account, policy, plain).is_some())
+        {
             return Err(SourceError::rejected(
                 Reason::NoBetterCopy,
-                "Deezer has nothing above your quality cutoff for this account.",
+                "Deezer has nothing better than the library copy or above your quality cutoff for this account.",
             ));
         }
         let best = pick::choose_bitrate(
@@ -808,6 +841,7 @@ impl DeemixSource {
             AddFor {
                 waived: true,
                 upgrade: false,
+                held_tier: None,
             },
         )
         .unwrap_or(Bitrate::Mp3At128);
@@ -1258,6 +1292,41 @@ impl DeemixSource {
             .map(|connect| flags(&connect))
             .unwrap_or_default();
         let Some(lower) = pick::step_down(current, account, &policy, add) else {
+            let plain = AddFor {
+                upgrade: false,
+                held_tier: None,
+                ..add
+            };
+            let lower_exists = pick::step_down(
+                current,
+                account,
+                &policy,
+                AddFor {
+                    waived: true,
+                    upgrade: false,
+                    held_tier: None,
+                },
+            )
+            .is_some();
+            let upgrade_possible = pick::step_down(
+                current,
+                account,
+                &policy,
+                AddFor {
+                    waived: true,
+                    ..add
+                },
+            )
+            .is_some();
+            if add.upgrade
+                && ((lower_exists && !upgrade_possible)
+                    || pick::step_down(current, account, &policy, plain).is_some())
+            {
+                return Err(SourceError::rejected(
+                    Reason::NoBetterCopy,
+                    "Deezer has no file of this album better than the library copy.",
+                ));
+            }
             return Err(SourceError::rejected(
                 Reason::NothingAllowed,
                 "Deezer has no file of this album at a quality your settings allow.",
@@ -1415,19 +1484,26 @@ impl DeemixSource {
         let connect = self.connect_now().await.map_err(|e| self.failed(&e))?;
         let account = flags(&connect);
         let policy = self.quality()?;
-        let allowed = pick::choose_bitrate(account, &policy, AddFor::default());
-        let shown = allowed
-            .or_else(|| {
-                pick::choose_bitrate(
-                    account,
-                    &policy,
-                    AddFor {
-                        waived: true,
-                        upgrade: false,
-                    },
-                )
-            })
-            .unwrap_or(Bitrate::Mp3At128);
+        let add = AddFor {
+            waived: false,
+            upgrade: target.is_upgrade,
+            held_tier: target.held_tier,
+        };
+        let allowed = pick::choose_bitrate(account, &policy, add);
+        let waived_choice = allowed.or_else(|| {
+            pick::choose_bitrate(
+                account,
+                &policy,
+                AddFor {
+                    waived: true,
+                    ..add
+                },
+            )
+        });
+        if target.is_upgrade && waived_choice.is_none() {
+            return Ok(Vec::new());
+        }
+        let shown = waived_choice.unwrap_or(Bitrate::Mp3At128);
         let blocked = blocklist(&self.parts.journal, &SourceTag::Deezer).await?;
         let albums = self
             .candidates(target, RequestPriority::UserInitiated, |_| false)

@@ -367,6 +367,7 @@ mod tests {
             album_title: "Album",
             edition_mode: EditionMode::Pinned,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         rank_listing(hits, request, &DownloadPolicy::default())
             .into_iter()

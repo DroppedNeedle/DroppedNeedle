@@ -930,6 +930,8 @@ async fn a_persons_pick_skips_the_fit_and_a_review_pick_must_fit() {
         track: None,
         edition_mode: droppedneedle_acquire::edition::EditionMode::Pinned,
         tracklist_unread: false,
+        is_upgrade: false,
+        held_tier: None,
     };
     let candidates = rig.source.search(&target).await.expect("search lists");
     assert_eq!(
@@ -1216,6 +1218,8 @@ async fn a_song_search_lists_an_album_without_the_song() {
         }),
         edition_mode: droppedneedle_acquire::edition::EditionMode::Pinned,
         tracklist_unread: false,
+        is_upgrade: false,
+        held_tier: None,
     };
     let candidates = rig.source.search(&target).await.expect("search lists");
     assert_eq!(candidates.len(), 1);
@@ -1224,4 +1228,332 @@ async fn a_song_search_lists_an_album_without_the_song() {
         droppedneedle_acquire::search_jobs::candidates::CandidateTier::Possible
     );
     assert!(!candidates[0].view.note.text.is_empty());
+}
+
+#[tokio::test]
+async fn deemix_upgrade_bitrate_returns_no_better_copy_not_unavailable_and_step_down_respects_held_tier()
+ {
+    use droppedneedle_acquire::target::Targets;
+    use droppedneedle_acquire::target::lookup::{AlbumRelease, AlbumTrack, ReleaseCandidate};
+    use droppedneedle_acquire::usenet::policy::QualityTier;
+
+    let rig = rig().await;
+    // Seed a library copy of rg-in-rainbows at MP3 320.
+    rig.journal
+        .db()
+        .write("test.seed_library_mp3_320", |tx| {
+            tx.execute_batch(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+                   VALUES ('ar-rh', 'Radiohead', 'radiohead', 'group', 0, 0);
+                 INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                   album_artist_id, album_artist_name, grouping_source, has_indexed_track, created_at, updated_at)
+                   VALUES ('al-ir', 'r1', 'al-ir', 'In Rainbows', 'in rainbows', 'ar-rh', 'Radiohead', 'automatic', 1, 0, 0);
+                 INSERT INTO local_album_external_identities (local_album_id, provider,
+                   release_group_mbid, decision_source, selected_at)
+                   VALUES ('al-ir', 'musicbrainz', 'rg-in-rainbows', 'manual', 1);
+                 INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+                   path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                   album_title, album_title_folded, file_format, bit_rate, ingest_source,
+                   imported_at, membership_source, availability, embedded_release_group_mbid)
+                   VALUES ('tr-ir-1', 'al-ir', 'r1', '/m/01.mp3', '01.mp3', 'h-ir-1', 1, 0, 's',
+                     '15 Step', '15 step', 'In Rainbows', 'in rainbows', 'mp3', 320,
+                     'scan', 0, 'automatic', 'indexed', 'rg-in-rainbows');",
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("library seeds");
+
+    // Set quality_cutoff = mp3_320 so only held_tier = Mp3_320 blocks MP3 320.
+    {
+        let mut policy = (**rig
+            .settings
+            .live::<DownloadPolicy>()
+            .read()
+            .expect("policy"))
+        .clone();
+        policy.quality_min = "mp3_320".to_owned();
+        policy.quality_max = "lossless".to_owned();
+        policy.quality_cutoff = "mp3_320".to_owned();
+        policy.quality_recipe = recipe_for_range("mp3_320", "lossless", &[]);
+        rig.settings.save_blocking(policy).expect("policy saves");
+    }
+
+    // 1. MP3-320-only account upgrading held_tier = Some(Mp3_320) returns Rejected(NoBetterCopy), NOT Unavailable.
+    {
+        let mut state = rig.mock.state();
+        state.connect_signed_in["currentUser"]["can_stream_lossless"] = json!(false);
+        state.connect_signed_in["currentUser"]["can_stream_hq"] = json!(true);
+        state.account_bitrates = vec![1, 3];
+    }
+    rig.album_task_from("u-album", plan(in_rainbows(), None), "upgrade")
+        .await;
+    let err = rig
+        .enqueue("u-album")
+        .await
+        .expect_err("upgrade over mp3_320 must reject on MP3-only account");
+    match err {
+        SourceError::Rejected {
+            reason: Reason::NoBetterCopy,
+            ..
+        } => {}
+        other => panic!("expected Rejected(NoBetterCopy), got {other:?}"),
+    }
+    assert_eq!(rig.calls("/api/addToQueue"), 0);
+
+    // 2. step_down from FLAC on held_tier = Some(Mp3_320) returns NoBetterCopy instead of stepping down to MP3 320.
+    {
+        let mut state = rig.mock.state();
+        state.connect_signed_in["currentUser"]["can_stream_lossless"] = json!(true);
+        state.connect_signed_in["currentUser"]["can_stream_hq"] = json!(true);
+        state.account_bitrates = vec![1, 3, 9];
+    }
+    rig.clock.advance(2_000);
+    rig.album_task_from("u-step", plan(in_rainbows(), None), "upgrade")
+        .await;
+    let handle = rig.enqueue("u-step").await.expect("FLAC enqueues");
+    assert_eq!(handle.job_name, "album_14880659_9:u-step:0");
+    rig.journal_attempt("a-step", "u-step", &handle).await;
+    rig.queue(queue_of(
+        &[item(
+            "album_14880659_9",
+            "failed",
+            &[],
+            &["wrongBitrate", "wrongBitrateNoAlternative"],
+        )],
+        None,
+    ));
+    let step_err = rig
+        .source
+        .poll(&handle)
+        .await
+        .expect_err("step_down must not downgrade to mp3_320");
+    match step_err {
+        SourceError::Rejected {
+            reason: Reason::NoBetterCopy,
+            ..
+        } => {}
+        other => panic!("expected step_down Rejected(NoBetterCopy), got {other:?}"),
+    }
+
+    // 3. add_for reads fresh store.get_task(&task_id) so a newly resolved single-track
+    // upgrade enforces held_tier immediately on enqueue_pick.
+    let mut fixed = crate::common::acquire::FixedAlbums::default();
+    fixed.recordings.insert(
+        "rec-nude".to_owned(),
+        vec![ReleaseCandidate {
+            id: "rel-in-rainbows".to_owned(),
+            status: Some("Official".to_owned()),
+            date: Some("2007-10-10".to_owned()),
+            release_group_mbid: "rg-in-rainbows".to_owned(),
+            primary_type: Some("Album".to_owned()),
+            secondary_types: Vec::new(),
+        }],
+    );
+    fixed.releases.insert(
+        "rel-in-rainbows".to_owned(),
+        AlbumRelease {
+            id: "rel-in-rainbows".to_owned(),
+            title: "In Rainbows".to_owned(),
+            release_group_mbid: "rg-in-rainbows".to_owned(),
+            artist: "Radiohead".to_owned(),
+            various_artists: false,
+            year: Some(2007),
+            barcode: None,
+            tracks: in_rainbows()
+                .into_iter()
+                .enumerate()
+                .map(|(idx, track)| AlbumTrack {
+                    disc: u32::try_from(track.disc_number).expect("disc"),
+                    position: u32::try_from(track.track_number).expect("pos"),
+                    title: track.title.unwrap_or_default(),
+                    duration_seconds: track.duration_seconds,
+                    recording_mbid: if idx == 2 {
+                        "rec-nude".to_owned()
+                    } else {
+                        format!("rec-other-{idx}")
+                    },
+                    release_track_mbid: format!("rt-ir-{idx}"),
+                    isrcs: track.isrcs,
+                })
+                .collect(),
+        },
+    );
+    let track_targets = Arc::new(Targets::new(
+        rig.journal.clone(),
+        Arc::new(fixed),
+        crate::common::bundles::closed_catalog(rig.journal.db().db()).await,
+    ));
+    let factory = HttpClientFactory::new().expect("http client factory");
+    let (track_deemix_base, _track_deemix_server) =
+        serve_loopback(rig.mock.router()).await.expect("deemix");
+    let track_client = DeemixClient::new(
+        factory.no_redirect().clone(),
+        &track_deemix_base,
+        Arc::new(DeemixSession::new()),
+        TIMEOUT,
+    )
+    .expect("client");
+    let track_source = DeemixSource::new(DeemixParts {
+        client: track_client,
+        previews: Providers::closed().previews,
+        journal: rig.journal.clone(),
+        targets: track_targets,
+        policy: rig.settings.live(),
+        downloads_mount: rig.mount.to_path_buf(),
+        neighbours: Arc::new(|| Some(Vec::new())),
+        clock: Arc::new(rig.clock.clone()),
+        memory: Arc::default(),
+    });
+    {
+        let mut state = rig.mock.state();
+        state.connect_signed_in["currentUser"]["can_stream_lossless"] = json!(false);
+        state.connect_signed_in["currentUser"]["can_stream_hq"] = json!(true);
+        state.account_bitrates = vec![1, 3];
+    }
+    rig.clock.advance(2_000);
+    rig.journal
+        .run("test.seed_track_upgrade", |store| {
+            store.insert_track_task(
+                &NewTask {
+                    id: "u-track".to_owned(),
+                    user_id: "u1".to_owned(),
+                    artist_name: "Radiohead".to_owned(),
+                    album_title: "Nude".to_owned(),
+                    release_group_mbid: String::new(),
+                    origin: "upgrade".to_owned(),
+                    retry_count: 0,
+                },
+                "rec-nude",
+                2.0,
+            )
+        })
+        .await
+        .expect("track upgrade seeds");
+    let adds_before = rig.calls("/api/addToQueue");
+    let track_err = track_source
+        .enqueue("u-track", 0)
+        .await
+        .expect_err("newly resolved track upgrade must enforce held_tier immediately");
+    match track_err {
+        SourceError::Rejected {
+            reason: Reason::NoBetterCopy,
+            ..
+        } => {}
+        other => panic!("expected Rejected(NoBetterCopy), got {other:?}"),
+    }
+    assert_eq!(rig.calls("/api/addToQueue"), adds_before);
+
+    // 4. search_albums on an upgrade with quality_cutoff = Lossless and MP3-320-only account
+    // returns empty immediately with 0 Deemix search calls.
+    {
+        let mut policy = (**rig
+            .settings
+            .live::<DownloadPolicy>()
+            .read()
+            .expect("policy"))
+        .clone();
+        policy.quality_cutoff = "lossless".to_owned();
+        rig.settings.save_blocking(policy).expect("policy saves");
+    }
+    let searches_before = rig.calls("/api/search");
+    let upgrade_target = SearchTarget {
+        artist: "Radiohead".to_owned(),
+        album_title: "In Rainbows".to_owned(),
+        year: None,
+        tracklist: in_rainbows(),
+        barcode: None,
+        wanted: Vec::new(),
+        track: None,
+        edition_mode: droppedneedle_acquire::edition::EditionMode::Pinned,
+        tracklist_unread: false,
+        is_upgrade: true,
+        held_tier: Some(QualityTier::Mp3_192),
+    };
+    let listed = rig
+        .source
+        .search(&upgrade_target)
+        .await
+        .expect("upgrade search succeeds with empty list");
+    assert!(listed.is_empty(), "expected no unlandable upgrade cards");
+    assert_eq!(
+        rig.calls("/api/search"),
+        searches_before,
+        "must not hit Deemix search when account cannot meet upgrade cutoff"
+    );
+
+    // 5. FLAC-only policy: MP3-320-only account upgrading held_tier = Mp3_320 returns
+    // Rejected(NoBetterCopy) (not Unavailable), and paid account step_down from FLAC over
+    // held_tier = Mp3_320 returns Rejected(NoBetterCopy) (not NothingAllowed).
+    {
+        let mut policy = (**rig
+            .settings
+            .live::<DownloadPolicy>()
+            .read()
+            .expect("policy"))
+        .clone();
+        policy.quality_min = "lossless".to_owned();
+        policy.quality_max = "lossless".to_owned();
+        policy.quality_cutoff = "lossless".to_owned();
+        policy.quality_recipe = recipe_for_range("lossless", "lossless", &[]);
+        rig.settings
+            .save_blocking(policy)
+            .expect("flac policy saves");
+    }
+    rig.clock.advance(2_000);
+    rig.album_task_from("u-flac-only-mp3", plan(in_rainbows(), None), "upgrade")
+        .await;
+    let flac_only_err = rig
+        .enqueue("u-flac-only-mp3")
+        .await
+        .expect_err("FLAC-only policy on MP3-320-only account must reject as NoBetterCopy");
+    match flac_only_err {
+        SourceError::Rejected {
+            reason: Reason::NoBetterCopy,
+            ..
+        } => {}
+        other => panic!("expected Rejected(NoBetterCopy), got {other:?}"),
+    }
+
+    {
+        let mut state = rig.mock.state();
+        state.connect_signed_in["currentUser"]["can_stream_lossless"] = json!(true);
+        state.connect_signed_in["currentUser"]["can_stream_hq"] = json!(true);
+        state.account_bitrates = vec![1, 3, 9];
+    }
+    rig.journal
+        .run("test.release_u_step", |store| {
+            store.cancel_task("u-step", 10.0)
+        })
+        .await
+        .expect("u-step cancelled");
+    rig.clock.advance(2_000);
+    rig.queue(queue_of(&[], None));
+    rig.album_task_from("u-flac-only-step", plan(in_rainbows(), None), "upgrade")
+        .await;
+    let flac_handle = rig
+        .enqueue("u-flac-only-step")
+        .await
+        .expect("FLAC enqueues under FLAC-only policy");
+    rig.journal_attempt("a-flac-only-step", "u-flac-only-step", &flac_handle)
+        .await;
+    rig.queue(queue_of(
+        &[item(
+            "album_14880659_9",
+            "failed",
+            &[],
+            &["wrongBitrate", "wrongBitrateNoAlternative"],
+        )],
+        None,
+    ));
+    let flac_step_err = rig.source.poll(&flac_handle).await.expect_err(
+        "step_down under FLAC-only policy over held_tier=Mp3_320 must reject as NoBetterCopy",
+    );
+    match flac_step_err {
+        SourceError::Rejected {
+            reason: Reason::NoBetterCopy,
+            ..
+        } => {}
+        other => panic!("expected step_down Rejected(NoBetterCopy), got {other:?}"),
+    }
 }

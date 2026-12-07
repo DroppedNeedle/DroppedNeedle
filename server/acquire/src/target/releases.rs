@@ -153,6 +153,8 @@ mod tests {
             track: None,
             edition_mode: crate::edition::EditionMode::Pinned,
             tracklist_unread: false,
+            is_upgrade: false,
+            held_tier: None,
         }
     }
 

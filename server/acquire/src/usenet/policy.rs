@@ -130,6 +130,73 @@ impl QualityTier {
     }
 }
 
+/// Highest quality tier a Usenet release could plausibly hold from its Newznab
+/// categories and title words (excluding the requested artist and album names).
+/// Returns `None` when neither categories nor title identify a format/tier.
+pub(crate) fn max_possible_tier(
+    category_ids: &[i32],
+    title: &str,
+    names: &[&str],
+) -> Option<QualityTier> {
+    let said = TitleWords::new(title, names);
+    if category_ids.contains(&3040)
+        || said.says("flac")
+        || said.says("lossless")
+        || said.says_above_cd()
+    {
+        return Some(QualityTier::Lossless);
+    }
+    let mp3_context = category_ids.contains(&3010)
+        || said.says("mp3")
+        || said.says("cbr")
+        || said.says("vbr")
+        || said.says("kbps");
+    if said.says("320kbps")
+        || said.says("cbr320")
+        || said.says_pair("320", "kbps")
+        || (mp3_context && said.says("320"))
+    {
+        return Some(QualityTier::Mp3_320);
+    }
+    if said.says("256kbps")
+        || said.says("cbr256")
+        || said.says_pair("256", "kbps")
+        || said.says("v0")
+        || said.says("vbr0")
+        || said.says_pair("vbr", "0")
+        || (mp3_context && said.says("256"))
+    {
+        return Some(QualityTier::Mp3_256);
+    }
+    if said.says("192kbps")
+        || said.says("cbr192")
+        || said.says_pair("192", "kbps")
+        || said.says("v2")
+        || said.says("vbr2")
+        || said.says_pair("vbr", "2")
+        || (mp3_context && said.says("192"))
+    {
+        return Some(QualityTier::Mp3_192);
+    }
+    if said.says("128kbps")
+        || said.says("cbr128")
+        || said.says_pair("128", "kbps")
+        || (mp3_context && said.says("128"))
+    {
+        return Some(QualityTier::Low);
+    }
+    if category_ids.contains(&3010)
+        || said.says("mp3")
+        || said.says("ogg")
+        || said.says("vorbis")
+        || said.says("opus")
+        || said.says("aac")
+    {
+        return Some(QualityTier::Mp3_320);
+    }
+    None
+}
+
 /// Accepted quality range plus the Usenet timeout/retention knobs.
 ///
 /// Shipped defaults: `quality_min "mp3_320"`, `quality_max "lossless"`,
@@ -309,5 +376,106 @@ mod tests {
         for (policy, title, names, want) in rows {
             assert_eq!(policy.accepts_title(title, names), *want, "{title}");
         }
+    }
+
+    #[test]
+    fn max_possible_tier_parses_lossless_mp3_and_unknown_releases() {
+        let names: &[&str] = &["Portishead", "Dummy"];
+        let rows: &[(&[i32], &str, Option<QualityTier>)] = &[
+            (
+                &[3040],
+                "Portishead - Dummy (1994)",
+                Some(QualityTier::Lossless),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy [FLAC 24-192]",
+                Some(QualityTier::Lossless),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy [24 bit]",
+                Some(QualityTier::Lossless),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy Lossless",
+                Some(QualityTier::Lossless),
+            ),
+            (&[3010], "Portishead - Dummy", Some(QualityTier::Mp3_320)),
+            (
+                &[3000],
+                "Portishead - Dummy [MP3]",
+                Some(QualityTier::Mp3_320),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy [320kbps]",
+                Some(QualityTier::Mp3_320),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy [CBR320]",
+                Some(QualityTier::Mp3_320),
+            ),
+            (
+                &[3010],
+                "Portishead - Dummy (1994) 256",
+                Some(QualityTier::Mp3_256),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy [V0]",
+                Some(QualityTier::Mp3_256),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy [VBR0]",
+                Some(QualityTier::Mp3_256),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy [V2]",
+                Some(QualityTier::Mp3_192),
+            ),
+            (
+                &[3010],
+                "Portishead - Dummy 192",
+                Some(QualityTier::Mp3_192),
+            ),
+            (
+                &[3010],
+                "Portishead - Dummy (1994) 128",
+                Some(QualityTier::Low),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy [128kbps]",
+                Some(QualityTier::Low),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy [OGG]",
+                Some(QualityTier::Mp3_320),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy [OPUS]",
+                Some(QualityTier::Mp3_320),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy [AAC]",
+                Some(QualityTier::Mp3_320),
+            ),
+            (&[3000], "Portishead - Dummy (1994)", None),
+        ];
+        for (cats, title, want) in rows {
+            assert_eq!(max_possible_tier(cats, title, names), *want, "{title}");
+        }
+        assert_eq!(
+            max_possible_tier(&[3000], "Schiller - Opus (2013)", &["Schiller", "Opus"]),
+            None
+        );
     }
 }

@@ -912,6 +912,8 @@ fn album(artist: &str, title: &str) -> SearchTarget {
         track: None,
         edition_mode: droppedneedle_acquire::edition::EditionMode::Pinned,
         tracklist_unread: false,
+        is_upgrade: false,
+        held_tier: None,
     }
 }
 
