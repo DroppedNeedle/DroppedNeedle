@@ -12390,6 +12390,15 @@
             }
           },
           {
+            "name": "include_server_plays",
+            "in": "query",
+            "description": "Include server-wide plays for this page. Administrators only.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "missing_tracks",
             "in": "query",
             "description": "Only copies whose accepted edition has tracks no file holds, read\nfrom the release documents on file.",
@@ -12589,6 +12598,16 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "Server play totals require an administrator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -12647,6 +12666,15 @@
         "description": "Takes the list's filters, sort and order. Sorted by title (`name`) or\nalbum artist (`artist`), it answers each letter's first position and\ncount in the list's own order, the letter read from the folded text the\nlist sorts on; any other sort has no letters.",
         "operationId": "album_letters",
         "parameters": [
+          {
+            "name": "include_server_plays",
+            "in": "query",
+            "description": "Include server-wide plays for this page. Administrators only.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
           {
             "name": "missing_tracks",
             "in": "query",
@@ -27140,6 +27168,15 @@
             }
           },
           {
+            "name": "include_server_plays",
+            "in": "query",
+            "description": "Include server-wide plays for this page. Administrators only.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "sort",
             "in": "query",
             "description": "Default `title`.",
@@ -27289,6 +27326,16 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "Server play totals require an administrator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -27309,6 +27356,15 @@
         "description": "Takes the list's filters, sort and order. Sorted by title, artist or\nalbum, it answers each letter's first position and count in the list's\nown order, the letter read from the folded text the list sorts on; any\nother sort has no letters.",
         "operationId": "track_letters",
         "parameters": [
+          {
+            "name": "include_server_plays",
+            "in": "query",
+            "description": "Include server-wide plays for this page. Administrators only.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
           {
             "name": "sort",
             "in": "query",
@@ -46489,6 +46545,7 @@
         "type": "string",
         "description": "How the album list is sorted.",
         "enum": [
+          "server_plays",
           "name",
           "date_added",
           "year",
@@ -46518,6 +46575,21 @@
               "null"
             ],
             "description": "Pass as `after` for the next page; absent on the last page."
+          },
+          "server_plays": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Server-wide play totals for this page. Administrators only.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "total": {
             "type": "integer",
@@ -87904,6 +87976,21 @@
               "type": "string"
             }
           },
+          "server_plays": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Server-wide play totals for this page. Administrators only.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "total": {
             "type": "integer",
             "format": "int64",
@@ -87916,6 +88003,7 @@
         "type": "string",
         "description": "How the track list is sorted.",
         "enum": [
+          "server_plays",
           "title",
           "date_added",
           "artist",

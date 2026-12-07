@@ -22,6 +22,16 @@ use super::models::{
 };
 use super::services;
 
+fn require_server_plays_admin(is_admin: bool, requested: bool) -> Result<(), ApiError> {
+    if requested && !is_admin {
+        return Err(services::LibraryFailure::Forbidden(
+            "Server play counts are available to administrators.".to_owned(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// One page of catalog albums: the first, the one after a cursor, or the
 /// one at a position.
 #[utoipa::path(
@@ -33,6 +43,7 @@ use super::services;
         (status = 200, description = "Album page", body = AlbumPage),
         (status = 400, description = "Bad query string"),
         (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Server play totals require an administrator"),
     )
 )]
 pub async fn list_albums(
@@ -41,6 +52,10 @@ pub async fn list_albums(
     ValidQuery(paging): ValidQuery<ListPageQuery>,
     ValidQuery(query): ValidQuery<AlbumQuery>,
 ) -> Result<Json<AlbumPage>, ApiError> {
+    require_server_plays_admin(
+        caller.is_admin(),
+        query.include_server_plays || query.sort == Some(super::models::AlbumListSort::ServerPlays),
+    )?;
     services::list_albums(&deps, caller.user_id(), &paging, &query)
         .await
         .map(Json)
@@ -214,14 +229,11 @@ pub async fn list_artists(
     ValidQuery(query): ValidQuery<ArtistQuery>,
     ValidQuery(stats): ValidQuery<PlayStatsQuery>,
 ) -> Result<Json<ArtistPage>, ApiError> {
-    if (stats.include_server_plays
-        || query.sort == Some(super::models::ArtistListSort::ServerPlays))
-        && !caller.is_admin()
-    {
-        return Err(ApiError::from(services::LibraryFailure::Forbidden(
-            "Server play counts are available to administrators.".to_owned(),
-        )));
-    }
+    require_server_plays_admin(
+        caller.is_admin(),
+        stats.include_server_plays
+            || query.sort == Some(super::models::ArtistListSort::ServerPlays),
+    )?;
     services::list_artists(
         &deps,
         caller.user_id(),
@@ -376,6 +388,7 @@ pub async fn artist_gap(
         (status = 200, description = "Track page", body = TrackListPage),
         (status = 400, description = "Bad query string"),
         (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Server play totals require an administrator"),
     )
 )]
 pub async fn list_tracks(
@@ -384,6 +397,10 @@ pub async fn list_tracks(
     ValidQuery(paging): ValidQuery<ListPageQuery>,
     ValidQuery(query): ValidQuery<TrackQuery>,
 ) -> Result<Json<TrackListPage>, ApiError> {
+    require_server_plays_admin(
+        caller.is_admin(),
+        query.include_server_plays || query.sort == Some(super::models::TrackListSort::ServerPlays),
+    )?;
     services::list_tracks(&deps, caller.user_id(), &paging, &query)
         .await
         .map(Json)

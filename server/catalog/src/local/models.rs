@@ -170,6 +170,9 @@ pub struct AlbumDetailView {
 /// One page of catalog albums.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct AlbumPage {
+    /// Server-wide play totals for this page. Administrators only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_plays: Option<HashMap<String, u64>>,
     /// This page of albums.
     pub items: Vec<AlbumView>,
     /// Albums matching the filter, all pages.
@@ -192,6 +195,8 @@ pub enum ListOrder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AlbumListSort {
+    /// All listeners’ plays. Administrators only.
+    ServerPlays,
     /// Title.
     Name,
     /// Import time.
@@ -241,6 +246,8 @@ pub enum ArtistListScope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TrackListSort {
+    /// All listeners’ plays. Administrators only.
+    ServerPlays,
     /// Title.
     Title,
     /// Import time.
@@ -406,6 +413,9 @@ pub struct LetterIndex {
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct AlbumQuery {
+    /// Include server-wide plays for this page. Administrators only.
+    #[serde(default)]
+    pub include_server_plays: bool,
     /// Only copies whose accepted edition has tracks no file holds, read
     /// from the release documents on file.
     pub missing_tracks: Option<bool>,
@@ -713,6 +723,9 @@ pub struct TrackPage {
 /// One page of the track list.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct TrackListPage {
+    /// Server-wide play totals for this page. Administrators only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_plays: Option<HashMap<String, u64>>,
     /// This page of tracks.
     pub items: Vec<TrackView>,
     /// Tracks matching the filter, all pages.
@@ -737,6 +750,9 @@ pub struct PlayStatView {
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct TrackQuery {
+    /// Include server-wide plays for this page. Administrators only.
+    #[serde(default)]
+    pub include_server_plays: bool,
     /// Default `title`.
     pub sort: Option<TrackListSort>,
     /// Default `asc`.

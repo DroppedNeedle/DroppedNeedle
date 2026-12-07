@@ -161,6 +161,32 @@ async fn server_play_totals_are_aggregate_and_admin_only() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    for (scope, id, count) in [("albums", "al1", 3), ("tracks", "t1", 2)] {
+        let base = format!("/api/v3/library/{scope}");
+        let admin = || {
+            app(
+                deps(&rig, fixture.runtime.db(), None),
+                Some(("user-root", Role::Admin)),
+            )
+        };
+        let ranked = format!("{base}?sort=server_plays&order=desc&limit=1");
+        let (status, first) = get(admin(), &ranked).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        assert_eq!(first["items"][0]["id"], id);
+        assert_eq!(first["server_plays"][id], count);
+        let (status, second) = get(admin(), &format!("{ranked}&offset=1")).await;
+        assert_eq!(status, StatusCode::OK, "{second}");
+        assert_ne!(second["items"][0]["id"], id);
+        let (status, normal_order) =
+            get(admin(), &format!("{base}?include_server_plays=true")).await;
+        assert_eq!(status, StatusCode::OK, "{normal_order}");
+        assert_eq!(normal_order["server_plays"][id], count);
+        for url in [ranked, format!("{base}?include_server_plays=true")] {
+            let (status, _) =
+                get(app(deps(&rig, fixture.runtime.db(), None), Some(ADA)), &url).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+    }
 }
 
 /// Router signed in as `caller`, or anonymous when None.

@@ -52,8 +52,12 @@ pub(super) async fn lookup_play_totals(
     _caller: Admin,
     ValidJson(body): ValidJson<PlayTotalsRequest>,
 ) -> Result<Json<PlayTotals>, ApiError> {
-    let totals = totals(&deps, body).await?;
-    Ok(Json(totals))
+    if body.artists.len() + body.albums.len() + body.tracks.len() > MAX_ITEMS {
+        return Err(
+            LibraryFailure::InvalidInput("At most 250 item IDs per request.".to_owned()).into(),
+        );
+    }
+    Ok(Json(totals(&deps, body).await?))
 }
 
 pub(super) async fn artist_totals(
@@ -71,12 +75,37 @@ pub(super) async fn artist_totals(
     .artists)
 }
 
+pub(super) async fn album_totals(
+    deps: &LibraryDeps,
+    albums: Vec<String>,
+) -> Result<HashMap<String, u64>, LibraryFailure> {
+    Ok(totals(
+        deps,
+        PlayTotalsRequest {
+            albums,
+            ..Default::default()
+        },
+    )
+    .await?
+    .albums)
+}
+
+pub(super) async fn track_totals(
+    deps: &LibraryDeps,
+    tracks: Vec<String>,
+) -> Result<HashMap<String, u64>, LibraryFailure> {
+    Ok(totals(
+        deps,
+        PlayTotalsRequest {
+            tracks,
+            ..Default::default()
+        },
+    )
+    .await?
+    .tracks)
+}
+
 async fn totals(deps: &LibraryDeps, body: PlayTotalsRequest) -> Result<PlayTotals, LibraryFailure> {
-    if body.artists.len() + body.albums.len() + body.tracks.len() > MAX_ITEMS {
-        return Err(LibraryFailure::InvalidInput(
-            "At most 250 item IDs per request.".to_owned(),
-        ));
-    }
     let input = serde_json::json!({
         "artists": body.artists,
         "albums": body.albums,
