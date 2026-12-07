@@ -8,8 +8,10 @@
 
 use crate::identity::ReleaseIdentity;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
+use droppedneedle_kernel::beneath::{RootLinks, open_file_beneath};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use super::models::{
@@ -2112,9 +2114,6 @@ fn replace_cover(
     name: &str,
     format: droppedneedle_kernel::runtime_config::sections::ArtworkOutputFormat,
 ) -> Result<Option<crate::publish::GeneratedOutput>, ItemReason> {
-    use droppedneedle_kernel::beneath::{RootLinks, open_file_beneath};
-    use std::io::Read as _;
-
     let art = &ctx.pinned.profile.artwork;
     let rel = if folder.is_empty() {
         name.to_owned()
@@ -3952,14 +3951,23 @@ fn plan_folder_sidecars(
         };
         let mut rewritten: Option<FileFingerprint> = None;
         if is_playlist && !audio_moves.is_empty() {
-            let Ok(src_abs) = ctx
+            let cap = crate::publish::playlist::MAX_PLAYLIST_BYTES as u64;
+            let raw_bytes = ctx
                 .sandbox
-                .resolve_no_symlink(&plan.source_root, &source_rel)
-            else {
-                items[index].block(reasons::sidecar_unreadable());
-                return;
-            };
-            let Ok(raw_bytes) = std::fs::read(&src_abs) else {
+                .root_dir(&plan.source_root)
+                .ok()
+                .zip(
+                    ctx.sandbox
+                        .resolve_no_symlink(&plan.source_root, &source_rel)
+                        .ok(),
+                )
+                .and_then(|(dir, path)| open_file_beneath(dir, &path, RootLinks::Follow).ok())
+                .and_then(|file| {
+                    let mut bytes = Vec::new();
+                    file.take(cap + 1).read_to_end(&mut bytes).ok()?;
+                    Some(bytes)
+                });
+            let Some(raw_bytes) = raw_bytes else {
                 items[index].block(reasons::sidecar_unreadable());
                 return;
             };
@@ -4565,8 +4573,6 @@ fn load_local_folder_cover(
     tracks: &[CatalogTrack],
     extras: &mut super::enrich::AlbumExtras,
 ) {
-    use droppedneedle_kernel::beneath::{RootLinks, open_file_beneath};
-    use std::io::Read as _;
     use std::path::Component;
 
     if ctx.tag_edit.is_some()

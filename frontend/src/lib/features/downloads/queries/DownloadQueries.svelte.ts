@@ -14,7 +14,8 @@ type DownloadListResponse = components['schemas']['DownloadListResponse'];
 
 // `downloads.changed` refreshes every download query (see `queries/effects.ts`);
 // the interval is only a safety net for a missed event.
-const SAFETY_POLL_MS = 60_000;
+const ACTIVITY_SAFETY_POLL_MS = 5 * 60_000;
+const ALBUM_SAFETY_POLL_MS = 60_000;
 
 // The queue summary behind the nav badge. Byte progress arrives as
 // `download_progress` events.
@@ -27,7 +28,7 @@ export const getDownloadActivitySummaryQueryOptions = () =>
 			api.v3.GET(v3('/api/v3/downloads/activity-summary'), {
 				signal
 			}),
-		refetchInterval: SAFETY_POLL_MS,
+		refetchInterval: ACTIVITY_SAFETY_POLL_MS,
 		refetchIntervalInBackground: false,
 		// SSE `downloads.changed` + reconnectEffects (when seq moves) own freshness;
 		// skipping window-focus refetch avoids double-firing on tab return.
@@ -86,5 +87,5 @@ export const getAlbumDownloadsQuery = (
 				}
 			),
 		refetchInterval: (query: { state: { data?: DownloadListResponse | undefined } }) =>
-			hasActiveTask(query.state.data?.items ?? []) ? SAFETY_POLL_MS : false
+			hasActiveTask(query.state.data?.items ?? []) ? ALBUM_SAFETY_POLL_MS : false
 	}));

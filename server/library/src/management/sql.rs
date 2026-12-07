@@ -239,14 +239,20 @@ droppedneedle_kernel::sql! {
          WHERE local_album_id = ?1 OR local_track_id = ?2 \
          ORDER BY subject_kind, field_name, id";
     /// Whether a write staged from download folder `?1` is still open:
-    /// `?2` to `?4` are the settled states, `?5` needs attention (settled
-    /// once an admin closed its bundle).
-    pub(super) DOWNLOAD_PUBLISH_SETTLED = "SELECT EXISTS (SELECT 1 FROM library_publish_journal \
-                 WHERE bundle_id IN (SELECT bundle_id FROM library_publish_journal \
-                 WHERE substr(source_rel, 1, length(?1)) = ?1) \
-                 AND state NOT IN (?2, ?3, ?4) \
-                 AND NOT (state = ?5 AND bundle_id IN \
-                 (SELECT bundle_id FROM library_publish_resolutions)))";
+    /// open (excluding `cleanup_pending`) or unresolved `needs_attention`.
+    /// Drives from `idx_library_publish_journal_open` and
+    /// `idx_library_publish_journal_state` before probing `source_rel`.
+    pub(super) DOWNLOAD_PUBLISH_SETTLED = "SELECT EXISTS (SELECT 1 FROM ( \
+                 SELECT bundle_id FROM library_publish_journal \
+                 WHERE state NOT IN ('cleaned', 'compensated', 'needs_attention') \
+                 AND state <> 'cleanup_pending' \
+                 UNION ALL \
+                 SELECT bundle_id FROM library_publish_journal \
+                 WHERE state = 'needs_attention' \
+                 AND bundle_id NOT IN (SELECT bundle_id FROM library_publish_resolutions)) open_b \
+                 WHERE EXISTS (SELECT 1 FROM library_publish_journal s \
+                 WHERE s.bundle_id = open_b.bundle_id \
+                 AND substr(s.source_rel, 1, length(?1)) = ?1))";
     pub(super) CLEANUP_PENDING_COUNT = "SELECT COUNT(*) FROM library_publish_journal WHERE state = 'cleanup_pending'";
     pub(super) JOURNAL_COUNTS_BY_STATE = "SELECT state, COUNT(*) AS total FROM library_publish_journal GROUP BY state ORDER BY state";
     pub(super) BUNDLE_RESOLUTION = "SELECT verified_files, as_before_files, empty_files \
@@ -466,11 +472,10 @@ droppedneedle_kernel::sql! {
     pub(super) TRACK_TO_EDIT = "SELECT t.id AS track_id, t.local_album_id AS album_id, t.root_id, t.relative_path, \
                  t.row_revision AS track_revision, a.row_revision AS album_revision FROM local_tracks t JOIN local_albums a ON a.id = t.local_album_id \
                  WHERE t.id = ?1 AND t.availability = 'indexed'";
-    pub(super) SAVED_OVERRIDES = "SELECT subject_kind, field_name, id, mode, row_revision \
+    pub(super) SAVED_OVERRIDES = "SELECT subject_kind, field_name, id, mode, row_revision, value_json \
                  FROM library_management_overrides \
                  WHERE (subject_kind = 'album' AND local_album_id = ?1) \
                  OR (subject_kind = 'track' AND local_track_id = ?2)";
-    pub(super) CREATE_TAG_EDIT = "SELECT value_json FROM library_management_overrides WHERE id = ?1";
     pub(super) STATE_REVISIONS = "SELECT s.local_track_id, s.row_revision FROM library_track_management_state s \
          JOIN local_tracks t ON t.id = s.local_track_id WHERE t.local_album_id = ?1";
     pub(super) CHANGED_OUTSIDE = "SELECT row_revision FROM library_track_management_state \
@@ -1319,6 +1324,7 @@ droppedneedle_kernel::sql! {
         id: String,
         mode: OverrideMode,
         row_revision: i64,
+        value_json: String,
     }
     pub(super) row StateRevision for [STATE_REVISIONS] {
         local_track_id: String,

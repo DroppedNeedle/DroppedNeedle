@@ -131,8 +131,6 @@ pub type SpanOpener = Box<dyn FnOnce(u64, u64) -> ChunkStream + Send>;
 pub enum MediaBody {
     /// The whole object in memory.
     Bytes(Vec<u8>),
-    /// A local file, read by range when the response streams.
-    File(super::local_files::LocatedFile),
     /// An already-opened local file handle, read by range from the pinned inode.
     OpenFile(std::fs::File),
     /// Live transcode output, chunk by chunk.
@@ -148,7 +146,6 @@ impl std::fmt::Debug for MediaBody {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Bytes(bytes) => write!(f, "Bytes({} bytes)", bytes.len()),
-            Self::File(located) => write!(f, "File({})", located.path.display()),
             Self::OpenFile(_) => f.write_str("OpenFile"),
             Self::Chunks(_) => f.write_str("Chunks"),
             Self::Spans(_) => f.write_str("Spans"),

@@ -35,20 +35,8 @@ fn to_u32(value: Option<i64>) -> Option<u32> {
     value.and_then(|value| u32::try_from(value).ok())
 }
 
-/// A track as the Jellyfin builders see it. `local_first` is the local-art
-/// setting its album's picture tag is worked out under.
-fn track_view(track: PlayerTrack, local_first: bool) -> TrackView {
-    let album_image_tag =
-        (track.cover_available || track.release_group_mbid.is_some()).then(|| {
-            album_tag(
-                &track.album_id,
-                &cover_version(
-                    track.art_version,
-                    track.release_group_mbid.as_deref(),
-                    local_first,
-                ),
-            )
-        });
+/// A track as the Jellyfin builders see it, with its precomputed album image tag.
+fn track_view(track: PlayerTrack, album_image_tag: Option<String>) -> TrackView {
     TrackView {
         file_id: track.id,
         title: track.title,
@@ -84,6 +72,35 @@ fn track_view(track: PlayerTrack, local_first: bool) -> TrackView {
         album_image_tag,
         has_lyrics: track.has_lyrics,
     }
+}
+
+/// Build track views for a page, memoizing each album's SHA-256 image tag once
+/// per distinct album id.
+fn track_views(tracks: Vec<PlayerTrack>, local_first: bool) -> Vec<TrackView> {
+    let mut album_tags: HashMap<String, Option<String>> = HashMap::new();
+    tracks
+        .into_iter()
+        .map(|track| {
+            let album_image_tag = if let Some(cached) = album_tags.get(&track.album_id) {
+                cached.clone()
+            } else {
+                let tag =
+                    (track.cover_available || track.release_group_mbid.is_some()).then(|| {
+                        album_tag(
+                            &track.album_id,
+                            &cover_version(
+                                track.art_version,
+                                track.release_group_mbid.as_deref(),
+                                local_first,
+                            ),
+                        )
+                    });
+                album_tags.insert(track.album_id.clone(), tag.clone());
+                tag
+            };
+            track_view(track, album_image_tag)
+        })
+        .collect()
 }
 
 /// An album as the Jellyfin builders see it, its picture tag worked out
@@ -142,20 +159,26 @@ fn artist_view(artist: ArtistRecord) -> ArtistView {
 /// The picture tag of an artist. An unlinked artist gets it only when it
 /// has album art to draw its picture from (see `overlay_artists`).
 fn artist_tag(id: &str) -> String {
-    tag_for(&format!("artist:{id}"))
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"artist:");
+    hasher.update(id.as_bytes());
+    let digest = hasher.finalize();
+    hex::encode(&digest[..8])
 }
 
 /// The picture tag of an album: it changes with the album's cover version,
 /// so an app that sends the tag asks for the new picture. The item id
 /// stays the same.
 fn album_tag(id: &str, version: &str) -> String {
-    tag_for(&format!("album:{id}:{version}"))
-}
-
-/// Short stable etag for an image key.
-fn tag_for(key: &str) -> String {
     use sha2::{Digest, Sha256};
-    hex::encode(Sha256::digest(key.as_bytes()))[..16].to_owned()
+    let mut hasher = Sha256::new();
+    hasher.update(b"album:");
+    hasher.update(id.as_bytes());
+    hasher.update(b":");
+    hasher.update(version.as_bytes());
+    let digest = hasher.finalize();
+    hex::encode(&digest[..8])
 }
 
 /// Jellyfin library over the v3 catalog (see module docs).
@@ -291,10 +314,7 @@ impl JellyfinLibrary {
         unique.dedup();
         let found = self.library.tracks_by_ids(&unique).await?;
         let local_first = self.library.local_art_first();
-        let views = found
-            .into_iter()
-            .map(|track| track_view(track, local_first))
-            .collect();
+        let views = track_views(found, local_first);
         let views = self.overlay_tracks(user_id, views).await?;
         Ok(in_order(ids, views, |view| view.file_id.as_str()))
     }
@@ -479,10 +499,7 @@ impl JellyfinLibrary {
             (tracks, None)
         };
         let local_first = self.library.local_art_first();
-        let views = tracks
-            .into_iter()
-            .map(|track| track_view(track, local_first))
-            .collect();
+        let views = track_views(tracks, local_first);
         Ok((self.overlay_tracks(user_id, views).await?, total))
     }
 
@@ -948,7 +965,7 @@ impl CatalogIds {
     }
 
     /// Stable 32-hex id for a (kind, internal) pair. Reads nothing.
-    pub async fn to_jf(&self, kind: &str, internal: &str) -> String {
+    pub fn to_jf(&self, kind: &str, internal: &str) -> String {
         self.ids.handed_out(kind, internal)
     }
 
@@ -970,17 +987,61 @@ impl CatalogIds {
     }
 
     /// [`Self::from_jf`] for several ids, in order, waiting at most once
-    /// for all of them.
+    /// for all of them and batching catalog live-id checks by kind.
     #[allow(clippy::wrong_self_convention)]
     pub async fn from_jf_many(
         &self,
         jf_ids: &[String],
     ) -> Result<Vec<Option<(String, String)>>, ReadFailed> {
         let found = self.ids.resolve(jf_ids, true).await?;
+        let mut album_ids = Vec::new();
+        let mut artist_ids = Vec::new();
+        let mut track_ids = Vec::new();
+        for item in found.iter().flatten() {
+            match item.0 {
+                IdKind::Album => album_ids.push(item.1.clone()),
+                IdKind::Artist => artist_ids.push(item.1.clone()),
+                IdKind::Track => track_ids.push(item.1.clone()),
+                IdKind::Genre | IdKind::Playlist | IdKind::Library => {}
+            }
+        }
+        let albums = if album_ids.is_empty() {
+            HashMap::new()
+        } else {
+            self.catalog
+                .current_ids("album", &album_ids)
+                .await
+                .map_err(CompatError::from)?
+        };
+        let artists = if artist_ids.is_empty() {
+            HashMap::new()
+        } else {
+            self.catalog
+                .current_ids("artist", &artist_ids)
+                .await
+                .map_err(CompatError::from)?
+        };
+        let tracks = if track_ids.is_empty() {
+            HashMap::new()
+        } else {
+            self.catalog
+                .current_ids("track", &track_ids)
+                .await
+                .map_err(CompatError::from)?
+        };
         let mut out = Vec::with_capacity(found.len());
         for item in found {
             out.push(match item {
-                Some((kind, internal)) => self.current(kind, internal).await?,
+                Some((IdKind::Album, internal)) => albums
+                    .get(&internal)
+                    .map(|id| ("album".to_owned(), id.clone())),
+                Some((IdKind::Artist, internal)) => artists
+                    .get(&internal)
+                    .map(|id| ("artist".to_owned(), id.clone())),
+                Some((IdKind::Track, internal)) => tracks
+                    .get(&internal)
+                    .map(|id| ("track".to_owned(), id.clone())),
+                Some((kind, internal)) => Some((kind.as_str().to_owned(), internal)),
                 None => None,
             });
         }

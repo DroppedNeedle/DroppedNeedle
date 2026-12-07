@@ -1804,6 +1804,7 @@ async fn a_media_server_play_is_reported_to_its_server_and_counted_once() {
     let navidrome = serve_navidrome().await.expect("mock Navidrome starts");
     let app = TestApp::start("playback-remote-reports").await;
     let admin = app.login_admin().await;
+    let plex = app.plex().await;
     for (section, body) in [
         (
             "jellyfin",
@@ -1817,7 +1818,7 @@ async fn a_media_server_play_is_reported_to_its_server_and_counted_once() {
         ),
         (
             "plex",
-            json!({"plex_url": app.plex.base_url, "plex_token": PLEX_TOKEN, "enabled": true}),
+            json!({"plex_url": plex.base_url, "plex_token": PLEX_TOKEN, "enabled": true}),
         ),
     ] {
         let (status, saved) = app
@@ -1986,7 +1987,7 @@ async fn a_media_server_play_is_reported_to_its_server_and_counted_once() {
         .expect("the play was sent");
     assert!(query_value(counted, "time").is_some(), "{counted:?}");
 
-    let timeline = app.plex.recorder.snapshot().plex_playback;
+    let timeline = plex.recorder.snapshot().plex_playback;
     let reports: Vec<(&str, &str, &str, &str)> = timeline
         .iter()
         .filter(|(_, query)| query_value(query, "ratingKey") == Some("101"))

@@ -19,7 +19,6 @@ import type {
 	LibraryManagementBaselineRestorePreviewRequest,
 	LibraryManagementDirectOrganizeRequest,
 	LibraryManagementDirectOrganizeResponse,
-	LibraryManagementDuplicateResolutionPreviewRequest,
 	LibraryManagementDiscardRequest,
 	LibraryManagementPreviewCreateRequest,
 	LibraryManagementPreviewCreatedResponse,
@@ -37,7 +36,6 @@ import type {
 	LibraryManagementSettingsUpdateRequest,
 	LibraryManagementTagEditPreviewRequest,
 	LibraryManagementTagEditResponse,
-	LibraryManagementUndoPreviewRequest,
 	LibraryManagementUndoRequest,
 	LibraryManagementUndoResponse
 } from './types';
@@ -184,15 +182,6 @@ export const createLibraryManagementPreviewMutation = (options?: { silent?: bool
 		onError: (error: Error) => {
 			if (!options?.silent) showActionError('Could not queue the management preview')(error);
 		}
-	}));
-
-export const createLibraryManagementTagEditPreviewMutation = () =>
-	createAppMutation(() => ({
-		mutationFn: (request: LibraryManagementTagEditPreviewRequest) =>
-			api.v3.POST(v3('/api/v3/library/management/tag-edit-previews'), request),
-		effects: catalog,
-		onSuccess: showQueued('Tag edit preview queued'),
-		onError: showActionError('Could not queue the tag edit preview')
 	}));
 
 export const createApplyLibraryManagementPreviewMutation = (options?: { silent?: boolean }) =>
@@ -365,23 +354,6 @@ export const createDiscardLibraryManagementPreviewMutation = () =>
 		}
 	}));
 
-export const createLibraryManagementUndoPreviewMutation = () =>
-	createAppMutation(() => ({
-		mutationFn: (input: {
-			jobId: string;
-			request: LibraryManagementUndoPreviewRequest;
-		}): Promise<LibraryManagementPreviewCreatedResponse> =>
-			api.v3.POST(
-				v3('/api/v3/library/management/operations/{job_id}/undo-preview', {
-					path: { job_id: input.jobId }
-				}),
-				input.request
-			),
-		effects: catalog,
-		onSuccess: showQueued('Undo preview queued'),
-		onError: showActionError('Could not queue the undo preview')
-	}));
-
 export const createLibraryManagementBaselineRestorePreviewMutation = () =>
 	createAppMutation(() => ({
 		mutationFn: (request: LibraryManagementBaselineRestorePreviewRequest) =>
@@ -389,15 +361,6 @@ export const createLibraryManagementBaselineRestorePreviewMutation = () =>
 		effects: catalog,
 		onSuccess: showQueued('Baseline restore preview queued'),
 		onError: showActionError('Could not queue the baseline restore preview')
-	}));
-
-export const createLibraryManagementDuplicateResolutionMutation = () =>
-	createAppMutation(() => ({
-		mutationFn: (request: LibraryManagementDuplicateResolutionPreviewRequest) =>
-			api.v3.POST(v3('/api/v3/library/management/duplicate-resolution-previews'), request),
-		effects: catalog,
-		onSuccess: showQueued('Duplicate resolution preview queued'),
-		onError: showActionError('Could not queue the duplicate resolution preview')
 	}));
 
 export const createPreviewLibraryManagementBaselinePurgeMutation = () =>

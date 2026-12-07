@@ -3,6 +3,8 @@
 	over an acid bar. The percent is read out, and drawn by the record beside.
 -->
 <script lang="ts">
+	import { formatBytes } from '$lib/utils/formatting';
+
 	interface Props {
 		percent?: number;
 		bytesDownloaded?: number;
@@ -20,16 +22,10 @@
 
 	const clamped = $derived(Math.max(0, Math.min(100, percent)));
 
-	function fmtSize(bytes: number): string {
-		if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-		if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(0)} MB`;
-		return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-	}
-
 	const facts = $derived(
 		[
 			filesTotal > 0 ? `${filesCompleted} of ${filesTotal} tracks` : null,
-			bytesTotal > 0 ? `${fmtSize(bytesDownloaded)} / ${fmtSize(bytesTotal)}` : null
+			bytesTotal > 0 ? `${formatBytes(bytesDownloaded)} / ${formatBytes(bytesTotal)}` : null
 		].filter(Boolean)
 	);
 </script>

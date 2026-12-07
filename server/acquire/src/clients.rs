@@ -443,7 +443,11 @@ fn newznab_indexer(indexers: &NewznabIndexers, entries: &[ConfigIndexer]) -> New
             limit: 100,
         })
         .collect();
-    NewznabIndexer::new(entries, Duration::from_secs(300), Duration::from_secs(60))
+    NewznabIndexer::new(
+        entries,
+        Duration::from_secs(300),
+        Duration::from_secs(24 * 3600),
+    )
 }
 
 /// Prowlarr fan-out over the single connection.

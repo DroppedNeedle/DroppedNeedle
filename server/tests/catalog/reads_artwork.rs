@@ -1295,10 +1295,13 @@ impl droppedneedle_catalog::artwork::ArtistImageSource for NoArtistImages {
 }
 
 #[tokio::test]
-async fn fill_artist_image_skips_source_when_blob_already_cached() {
+async fn fill_artist_image_populates_source_and_skips_portrait_resolve_when_blob_cached() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct CountingArtistImages(Arc<AtomicUsize>);
+    struct CountingArtistImages {
+        fill_calls: Arc<AtomicUsize>,
+        candidate_calls: Arc<AtomicUsize>,
+    }
     impl droppedneedle_catalog::artwork::ArtistImageSource for CountingArtistImages {
         fn candidates<'a>(
             &'a self,
@@ -1308,17 +1311,19 @@ async fn fill_artist_image_skips_source_when_blob_already_cached() {
             'a,
             droppedneedle_catalog::artwork::ArtistImageCandidates,
         > {
+            self.candidate_calls.fetch_add(1, Ordering::SeqCst);
             Box::pin(async { Default::default() })
         }
 
         fn fill<'a>(&'a self, _artist_mbid: &'a str) -> futures_util::future::BoxFuture<'a, bool> {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            self.fill_calls.fetch_add(1, Ordering::SeqCst);
             Box::pin(async { true })
         }
     }
 
     let rig = rig(None).await;
     let fill_calls = Arc::new(AtomicUsize::new(0));
+    let candidate_calls = Arc::new(AtomicUsize::new(0));
     let config = crate::common::config_store(&rig.dir.join("settings-fill"));
     let cache = ArtworkCache::new(
         rig.dir.join("covers"),
@@ -1339,14 +1344,22 @@ async fn fill_artist_image_skips_source_when_blob_already_cached() {
         Arc::new(rig.archive.providers.coverart.clone()),
         config.live(),
         Arc::new(rig.archive.providers.images.clone()),
-        Arc::new(CountingArtistImages(Arc::clone(&fill_calls))),
+        Arc::new(CountingArtistImages {
+            fill_calls: Arc::clone(&fill_calls),
+            candidate_calls: Arc::clone(&candidate_calls),
+        }),
     );
 
     service.fill_artist_image(mbid).await;
     assert_eq!(
         fill_calls.load(Ordering::SeqCst),
+        1,
+        "fill_artist_image must populate the background AudioDB cache even when a portrait blob is already on disk"
+    );
+    assert_eq!(
+        candidate_calls.load(Ordering::SeqCst),
         0,
-        "cached artist portrait blob must short-circuit fill_artist_image before calling MB/AudioDB"
+        "cached artist portrait blob must still skip resolve_artist_original"
     );
 }
 

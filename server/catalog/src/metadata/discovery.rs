@@ -30,7 +30,7 @@ use super::models::{
     AlbumRef, ArtistRef, MoreByArtistResponse, ReleaseType, SimilarAlbumsResponse,
     SimilarArtistsResponse, TopAlbumsResponse, TopSong, TopSongsResponse,
 };
-use super::{BIOGRAPHY, Catalog, is_mbid, mb_error, mb_search_error};
+use super::{Catalog, is_mbid, mb_error, mb_search_error};
 use crate::artwork::warm::WarmTargets;
 use crate::cache_hold::CacheHold;
 use crate::discover::feedback::Feedback;
@@ -544,10 +544,8 @@ impl Catalog {
         let count = count as usize;
         match section {
             Section::Similar => {
-                let cache = self.upstream().cache();
                 let similar =
-                    shared::similar_artists(self.facts(), cache, client, mbid, count, priority)
-                        .await?;
+                    shared::similar_artists(self.facts(), client, mbid, count, priority).await?;
                 Ok(SectionRows {
                     similar: similar
                         .into_iter()
@@ -806,28 +804,17 @@ impl Catalog {
         )
     }
 
-    /// Cached Wikidata `P2722` Deezer artist id for `qid`.
+    /// Cached Wikidata `P2722` Deezer artist id for `qid`, reading from the
+    /// shared `wikidata:artist_picture_ids:<qid>` cache entry.
     async fn artist_deezer_id(
         &self,
         qid: &str,
         priority: RequestPriority,
     ) -> Result<Option<u64>, CatalogError> {
-        let key = CacheKey::new(Source::Wikidata, &["artist_deezer_id", qid]);
-        let catalog = self.clone();
-        let qid = qid.to_owned();
-        self.cached(&key, BIOGRAPHY, priority, move |priority| async move {
-            let ids = catalog
-                .upstream()
-                .wikidata()
-                .artist_picture_ids(&qid, priority)
-                .await
-                .map_err(CatalogError::Unavailable)?;
-            Ok(match ids.and_then(|ids| ids.deezer_artist) {
-                Some(deezer_id) => Fetched::Found(deezer_id),
-                None => Fetched::Missing,
-            })
-        })
-        .await
+        Ok(self
+            .wikidata_picture_ids(qid, priority)
+            .await?
+            .and_then(|ids| ids.deezer_artist))
     }
 
     /// Keyless artist top songs via Deezer: prefers exact Deezer artist id
@@ -1358,7 +1345,6 @@ impl Catalog {
             ],
         );
         let (lb_album, lb_artist) = (album.to_owned(), artist.to_owned());
-        let shared_rows = self.upstream().cache().clone();
         let catalog = self.clone();
         // Album pages and radio wait on this.
         let priority = RequestPriority::UserInitiated;
@@ -1370,7 +1356,6 @@ impl Catalog {
                 move |priority| async move {
                     let similar = shared::similar_artists(
                         catalog.facts(),
-                        &shared_rows,
                         &client,
                         &lb_artist,
                         SIMILAR_ALBUM_ARTISTS,

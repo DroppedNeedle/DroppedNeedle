@@ -441,20 +441,6 @@ async fn personal_card_crud_etag_revision_and_validation() {
         );
     }
 
-    // Duplicate personal card produces a new personal card.
-    let (status, dup) = call(
-        &app,
-        &ada.authorization,
-        "POST",
-        &format!("{CARDS}/{card_id}/duplicate"),
-        Some(json!({ "title": "Weekend Spins Copy" })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{dup}");
-    assert_ne!(dup["id"], json!(card_id));
-    assert_eq!(dup["title"], json!("Weekend Spins Copy"));
-    assert_eq!(dup["scope"], json!("personal"));
-
     app.stop().await;
 }
 
@@ -1002,18 +988,6 @@ async fn code_cards_policy_admins_only_all_users_and_off() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{unplaced_house}");
     let unplaced_house_id = unplaced_house["id"].as_str().expect("id").to_owned();
-
-    // Member cannot duplicate a house code card under `admins_only`.
-    let (status, err) = call(
-        &app,
-        &ada.authorization,
-        "POST",
-        &format!("{CARDS}/{placed_house_id}/duplicate"),
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{err}");
-    assert_eq!(err["error"]["code"], json!("CODE_CARDS_FORBIDDEN"));
 
     // Admin switches personalization to `house_default` and puts `placed_house_id` on the shared house layout.
     let (status, _) = call(
@@ -1975,18 +1949,6 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
     assert_eq!(err["error"]["code"], json!("PRIVATE_WIDGET_NOT_SHARED"));
 
-    // Member cannot duplicate a house visual card containing a custom block under `admins_only`.
-    let (status, err) = call(
-        &app,
-        &ada.authorization,
-        "POST",
-        &format!("{CARDS}/{house_custom_id}/duplicate"),
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{err}");
-    assert_eq!(err["error"]["code"], json!("CODE_CARDS_FORBIDDEN"));
-
     // Export house visual card with custom block; member cannot import it under `admins_only`.
     let (status, exported) = call(
         &app,
@@ -2010,7 +1972,7 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
     assert_eq!(status, StatusCode::FORBIDDEN, "{err}");
     assert_eq!(err["error"]["code"], json!("CODE_CARDS_FORBIDDEN"));
 
-    // 2. Switch policy to `all_users`: member can create, import, and duplicate visual cards with custom blocks.
+    // 2. Switch policy to `all_users`: member can create and import visual cards with custom blocks.
     let (status, _) = call(
         &app,
         &admin,
@@ -2047,20 +2009,6 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
     assert_eq!(status, StatusCode::CREATED, "{imported_custom}");
     assert_eq!(
         imported_custom["capabilities"]["has_custom_code"],
-        json!(true)
-    );
-
-    let (status, duplicated_custom) = call(
-        &app,
-        &ada.authorization,
-        "POST",
-        &format!("{CARDS}/{house_custom_id}/duplicate"),
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{duplicated_custom}");
-    assert_eq!(
-        duplicated_custom["capabilities"]["has_custom_code"],
         json!(true)
     );
 
@@ -2169,7 +2117,7 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
     assert_eq!(usage["code_spots_admin_homes"], json!(1));
     assert_eq!(usage["code_spots_member_homes"], json!(2));
     assert_eq!(usage["code_spots_house"], json!(1));
-    assert_eq!(usage["personal_visual_cards"], json!(4));
+    assert_eq!(usage["personal_visual_cards"], json!(3));
     assert_eq!(usage["personal_code_cards"], json!(1));
     assert_eq!(usage["house_visual_cards"], json!(1));
     assert_eq!(usage["house_code_cards"], json!(0));

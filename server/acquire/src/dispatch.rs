@@ -312,12 +312,12 @@ impl DownloadDispatch {
                     }
                 }
                 _ => {
-                    if release_mbid.is_some() {
-                        crate::edition::EditionMode::Pinned
-                    } else if matches!(
-                        chosen,
-                        Some(ref c) if c.basis == crate::edition::EditionBasis::Manual
-                    ) {
+                    if release_mbid.is_some()
+                        || matches!(
+                            chosen,
+                            Some(ref c) if c.basis == crate::edition::EditionBasis::Manual
+                        )
+                    {
                         crate::edition::EditionMode::Pinned
                     } else {
                         crate::edition::EditionMode::AnyOfGroup

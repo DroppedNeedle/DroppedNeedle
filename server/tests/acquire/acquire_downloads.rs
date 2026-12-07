@@ -32,9 +32,9 @@ use downloads::recovery::{FAILOVER_CLAIM_LIMIT, FAILOVER_LEASE_SECONDS, StartupA
 use downloads::state::{AttemptDisposition, AttemptState};
 use downloads::store::{NewTask, ReimportStart, TaskOutcome};
 use downloads::{
-    DownloadStore, OrphanDecision, OrphanEvidence, OrphanPolicy, PollSample, QuarantineDir,
-    RetryPolicy, TaskStatus, Watchdog, WatchdogConfig, WatchdogOutcome,
-    canonical_soulseek_identity, classify_startup, plan_retry,
+    DownloadStore, OrphanDecision, OrphanEvidence, OrphanPolicy, PollSample, RetryPolicy,
+    TaskStatus, Watchdog, WatchdogConfig, WatchdogOutcome, canonical_soulseek_identity,
+    classify_startup, plan_retry,
 };
 use rusqlite::Connection;
 
@@ -313,7 +313,6 @@ fn stale_tasks_reap_failed_but_keep_their_attempts() {
     let conn = scratch_store(&dir);
     let store = DownloadStore::new(&conn);
     let now = 1_700_000_000.0;
-    let watchdog = Watchdog::new(WatchdogConfig::default());
 
     store.insert_task(&new_task("dead"), now - 7200.0).unwrap();
     store
@@ -332,20 +331,7 @@ fn stale_tasks_reap_failed_but_keep_their_attempts() {
         )
         .unwrap();
 
-    store.insert_task(&new_task("live"), now).unwrap();
-    store
-        .transition_task("live", TaskStatus::Downloading, now, None)
-        .unwrap();
-
-    let unpolled = store
-        .list_unpolled_active(now, watchdog.reap_threshold_seconds())
-        .unwrap();
-    let ids: Vec<&str> = unpolled.iter().map(|task| task.id.as_str()).collect();
-    assert!(ids.contains(&"dead"));
-    assert!(!ids.contains(&"live"));
-
-    // The reap sweep fails the dead task but preserves its attempt, so
-    // cleanup evidence survives the reap.
+    // Failing a dead task preserves its attempt, so cleanup evidence survives.
     store
         .finalize_task_and_attempt(
             "dead",
@@ -604,20 +590,6 @@ fn quarantine_expires_and_holds_files_only_in_its_sandbox() {
         )
         .unwrap();
     assert_eq!(store.delete_quarantine_for_album("rg-1").unwrap(), 1);
-
-    // Suspect files move into the sandbox only, and a stamp that would
-    // climb out of it is refused with the file left where it was.
-    let sandbox = QuarantineDir::sandbox(dir.join("quarantine"));
-    let suspect = dir.join("suspect.flac");
-    std::fs::write(&suspect, b"bad bytes").unwrap();
-    assert!(sandbox.hold_file(&suspect, "../escape").is_err());
-    assert!(sandbox.hold_file(&suspect, "a/b").is_err());
-    assert!(sandbox.hold_file(&suspect, "..").is_err());
-    assert!(suspect.exists());
-    let held = sandbox.hold_file(&suspect, "20240101T000000").unwrap();
-    assert!(!suspect.exists());
-    assert!(held.exists());
-    assert!(held.starts_with(dir.join("quarantine")));
 }
 
 #[test]
@@ -3292,9 +3264,13 @@ async fn cancelled_task_during_enqueue_skips_client_and_emits_no_warn() {
     let cancel_a = async {
         // `max_in_flight` bumps before MockSlskd's search handler delay, whereas
         // `search_texts` is recorded only after the sleep finishes.
-        while mock.max_in_flight() == 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while mock.max_in_flight() == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("Race A search entered mock handler within 10s");
         journal
             .run("test.cancel_a", |store| {
                 store.cancel_task("t-cancel-search", 1_001.0)
@@ -3363,6 +3339,7 @@ async fn cancelled_task_during_enqueue_skips_client_and_emits_no_warn() {
         .run("test.seed_race_b", |store| {
             store.insert_task(
                 &NewTask {
+                    album_title: "album-b".to_owned(),
                     release_group_mbid: "rg-cancel-journal".to_owned(),
                     ..new_task("t-cancel-journal")
                 },
@@ -3380,9 +3357,13 @@ async fn cancelled_task_during_enqueue_skips_client_and_emits_no_warn() {
     let cancel_b = async {
         // Wait for the search to be deleted, then briefly for POST /transfers/downloads/peer-1
         // to pass the pre-enqueue check and enter MockSlskd's 350ms delayed enqueue handler.
-        while mock.deleted_searches() == 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while mock.deleted_searches() == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("Race B search completed and deleted within 10s");
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         journal
             .run("test.cancel_b", |store| {

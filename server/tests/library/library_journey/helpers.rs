@@ -99,43 +99,48 @@ impl Rig {
     }
 
     /// Pause identification as the owner. Returns the switch's revision.
+    /// Identification pause/resume has no public route, so the journey calls
+    /// the service directly.
     pub(super) async fn pause_identification(&self) -> u64 {
-        let auth = self.app.login_admin().await;
-        let headers = [("authorization", auth.as_str())];
-        let (status, body) = self
+        let _ = self.app.login_admin().await;
+        let owner: String = self
             .app
-            .call("GET", "/api/v3/library/activity", &headers, None)
-            .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        let control = control_revision(&body);
-        let (status, body) = self
-            .app
-            .call(
-                "POST",
-                "/api/v3/library/identification/pause",
-                &headers,
-                Some(json!({"expected_revision": control})),
+            .db()
+            .query_row(
+                "SELECT id FROM auth_users WHERE role = 'admin'",
+                [],
+                |row| row.get(0),
             )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        body["row_revision"].as_u64().expect("revision")
+            .expect("owner");
+        let activity = self.app.state().library_services.activity.clone();
+        tokio::task::spawn_blocking(move || activity.set_identification_paused(true, &owner, None))
+            .await
+            .expect("pause joins")
+            .expect("identification paused")
+            .row_revision
     }
 
     /// Let identification run again; the loop wakes at once. Returns the
     /// switch's revision.
     pub(super) async fn resume_identification(&self, paused_at: u64) -> u64 {
-        let auth = self.app.login_admin().await;
-        let (status, body) = self
+        let _ = self.app.login_admin().await;
+        let owner: String = self
             .app
-            .call(
-                "POST",
-                "/api/v3/library/identification/resume",
-                &[("authorization", auth.as_str())],
-                Some(json!({"expected_revision": paused_at})),
+            .db()
+            .query_row(
+                "SELECT id FROM auth_users WHERE role = 'admin'",
+                [],
+                |row| row.get(0),
             )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        body["row_revision"].as_u64().expect("revision")
+            .expect("owner");
+        let activity = self.app.state().library_services.activity.clone();
+        tokio::task::spawn_blocking(move || {
+            activity.set_identification_paused(false, &owner, Some(paused_at))
+        })
+        .await
+        .expect("resume joins")
+        .expect("identification resumed")
+        .row_revision
     }
 
     /// Queue the album for identification again, as the owner. No route

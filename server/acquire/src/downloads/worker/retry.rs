@@ -343,17 +343,3 @@ impl DownloadWorker {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn successor_ids_are_stable_32_hex() {
-        let first = hex_task_id("task-r1");
-        assert_eq!(first.len(), 32);
-        assert!(first.bytes().all(|b| b.is_ascii_hexdigit()));
-        assert_eq!(first, hex_task_id("task-r1"));
-        assert_ne!(first, hex_task_id("task-r2"));
-    }
-}

@@ -38,3 +38,31 @@ pub mod sabnzbd_models;
 /// caps document is tens of kilobytes, so 10 MB refuses nothing real and
 /// still stops an indexer from filling memory.
 pub const MAX_INDEXER_BODY_BYTES: usize = 10 * 1024 * 1024;
+
+/// Strict cap on cached Usenet search entries per indexer.
+pub(super) const SEARCH_CACHE_CAP: usize = 256;
+
+/// Insert into a bounded TTL search cache: when full for a new key, drop
+/// expired entries first and then evict the soonest-expiring entry.
+pub(super) fn cache_insert<K, V>(
+    cache: &mut std::collections::HashMap<K, (std::time::Instant, V)>,
+    key: K,
+    until: std::time::Instant,
+    now: std::time::Instant,
+    value: V,
+) where
+    K: Eq + std::hash::Hash + Clone,
+{
+    if cache.len() >= SEARCH_CACHE_CAP && !cache.contains_key(&key) {
+        cache.retain(|_, (expires, _)| *expires > now);
+        if cache.len() >= SEARCH_CACHE_CAP
+            && let Some(evict_key) = cache
+                .iter()
+                .min_by_key(|(_, (expires, _))| *expires)
+                .map(|(k, _)| k.clone())
+        {
+            cache.remove(&evict_key);
+        }
+    }
+    cache.insert(key, (until, value));
+}

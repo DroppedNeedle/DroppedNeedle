@@ -51,17 +51,46 @@
 	let eraDecade = $state<number | undefined>(undefined);
 
 	const CRATE_REFRESH_MS = 35_000;
-	let crateDeadline = $state(0);
-	let crateNow = $state(0);
-	const countdownFraction = $derived(
-		crateDeadline ? Math.max(0, Math.min(1, (crateDeadline - crateNow) / CRATE_REFRESH_MS)) : 1
-	);
+	let crateCycle = $state(0);
+	let cratePaused = $state(browser ? document.hidden : false);
+	let crateDeadline = 0;
+	let crateRemainingMs = CRATE_REFRESH_MS;
+	let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
-	// local `now` (not crateNow) avoids a reactive read that self-triggers callers in $effect
+	function clearCrateTimer() {
+		if (refreshTimer) {
+			clearTimeout(refreshTimer);
+			refreshTimer = null;
+		}
+	}
+
+	function scheduleCrateRefresh(delayMs: number) {
+		clearCrateTimer();
+		if (!browser || document.hidden) {
+			crateRemainingMs = Math.max(0, delayMs);
+			return;
+		}
+		const waitMs = Math.max(0, delayMs);
+		crateDeadline = Date.now() + waitMs;
+		crateRemainingMs = waitMs;
+		refreshTimer = setTimeout(() => {
+			refreshTimer = null;
+			if (document.hidden) {
+				crateRemainingMs = 0;
+				return;
+			}
+			if (!suggestionsQuery.isFetching) {
+				resetCrateCountdown();
+				void suggestionsQuery.refetch();
+			} else {
+				scheduleCrateRefresh(CRATE_REFRESH_MS);
+			}
+		}, waitMs);
+	}
+
 	function resetCrateCountdown() {
-		const now = Date.now();
-		crateNow = now;
-		crateDeadline = now + CRATE_REFRESH_MS;
+		crateCycle += 1;
+		scheduleCrateRefresh(CRATE_REFRESH_MS);
 	}
 
 	const recentQuery = getLocalRecentV3Query(() => 20);
@@ -265,7 +294,6 @@
 
 	let heroEl: HTMLElement;
 	let observer: IntersectionObserver | null = null;
-	let refreshTimer: ReturnType<typeof setInterval> | null = null;
 
 	onMount(() => {
 		if (!browser) return;
@@ -283,17 +311,23 @@
 		if (heroEl) observer.observe(heroEl);
 
 		// countdown freezes while the tab is hidden so a refresh never fires unseen
-		resetCrateCountdown();
-		refreshTimer = setInterval(() => {
-			if (document.hidden) return;
-			crateNow = Date.now();
-			if (crateNow >= crateDeadline && !suggestionsQuery.isFetching) {
-				resetCrateCountdown();
-				void suggestionsQuery.refetch();
+		const onVisibility = () => {
+			cratePaused = document.hidden;
+			if (document.hidden) {
+				if (crateDeadline > 0) crateRemainingMs = Math.max(0, crateDeadline - Date.now());
+				clearCrateTimer();
+			} else {
+				scheduleCrateRefresh(crateRemainingMs);
 			}
-		}, 250);
+		};
+		cratePaused = document.hidden;
+		resetCrateCountdown();
+		document.addEventListener('visibilitychange', onVisibility);
 
-		return () => mq.removeEventListener('change', onMq);
+		return () => {
+			mq.removeEventListener('change', onMq);
+			document.removeEventListener('visibilitychange', onVisibility);
+		};
 	});
 
 	// no self-mutating counter: that would loop the effect (keyed on dataUpdatedAt)
@@ -304,7 +338,7 @@
 	onDestroy(() => {
 		setQueueMutationToastsSuppressed(false);
 		observer?.disconnect();
-		if (refreshTimer) clearInterval(refreshTimer);
+		clearCrateTimer();
 		deckFocus.set(false);
 	});
 
@@ -338,8 +372,8 @@
 					tracks={crateTracks}
 					isLoading={suggestionsQuery.isLoading || suggestionsQuery.isFetching}
 					{reducedMotion}
-					{countdownFraction}
-					refreshNonce={suggestionsQuery.dataUpdatedAt ?? 0}
+					countdownPaused={cratePaused}
+					refreshNonce={crateCycle}
 					refreshIntervalMs={CRATE_REFRESH_MS}
 					{upcomingCount}
 					onRefresh={() => suggestionsQuery.refetch()}

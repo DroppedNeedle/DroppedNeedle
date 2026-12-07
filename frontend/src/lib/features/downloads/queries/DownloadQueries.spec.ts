@@ -72,7 +72,7 @@ describe('download queue queries', () => {
 		mockAddRequested.mockClear();
 	});
 
-	it('polls the compact summary every 60 s and gives the detailed list no competing interval', async () => {
+	it('polls the compact summary every 5 min and gives the detailed list no competing interval', async () => {
 		const summary = getDownloadActivitySummaryQueryOptions() as unknown as {
 			queryFn: (a: { signal?: AbortSignal }) => unknown;
 			refetchInterval: number;
@@ -92,7 +92,7 @@ describe('download queue queries', () => {
 
 		expect(mockGet.mock.calls.at(-1)?.[0]).toBe('/api/v3/downloads/activity-summary');
 		expect(summary).toMatchObject({
-			refetchInterval: 60_000,
+			refetchInterval: 300_000,
 			refetchIntervalInBackground: false,
 			refetchOnReconnect: 'always',
 			staleTime: 0

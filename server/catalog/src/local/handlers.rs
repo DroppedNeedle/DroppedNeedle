@@ -7,7 +7,7 @@ use axum::{
     Json,
     extract::{Path, State},
 };
-use droppedneedle_auth::User;
+use droppedneedle_auth::{Admin, Principal, User};
 use droppedneedle_kernel::error::ApiError;
 use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 
@@ -22,14 +22,11 @@ use super::models::{
 };
 use super::services;
 
-fn require_server_plays_admin(is_admin: bool, requested: bool) -> Result<(), ApiError> {
-    if requested && !is_admin {
-        return Err(services::LibraryFailure::Forbidden(
-            "Server play counts are available to administrators.".to_owned(),
-        )
-        .into());
-    }
-    Ok(())
+fn server_plays_access(caller: &Principal, requested: bool) -> Result<Option<Admin>, ApiError> {
+    requested
+        .then(|| Admin::try_from(caller.clone()))
+        .transpose()
+        .map_err(ApiError::from)
 }
 
 /// One page of catalog albums: the first, the one after a cursor, or the
@@ -52,14 +49,20 @@ pub async fn list_albums(
     ValidQuery(paging): ValidQuery<ListPageQuery>,
     ValidQuery(query): ValidQuery<AlbumQuery>,
 ) -> Result<Json<AlbumPage>, ApiError> {
-    require_server_plays_admin(
-        caller.is_admin(),
+    let server_plays_admin = server_plays_access(
+        &caller,
         query.include_server_plays || query.sort == Some(super::models::AlbumListSort::ServerPlays),
     )?;
-    services::list_albums(&deps, caller.user_id(), &paging, &query)
-        .await
-        .map(Json)
-        .map_err(ApiError::from)
+    services::list_albums(
+        &deps,
+        caller.user_id(),
+        &paging,
+        &query,
+        server_plays_admin.as_ref(),
+    )
+    .await
+    .map(Json)
+    .map_err(ApiError::from)
 }
 
 /// The album list's letter index: where each first letter's rows start.
@@ -229,8 +232,8 @@ pub async fn list_artists(
     ValidQuery(query): ValidQuery<ArtistQuery>,
     ValidQuery(stats): ValidQuery<PlayStatsQuery>,
 ) -> Result<Json<ArtistPage>, ApiError> {
-    require_server_plays_admin(
-        caller.is_admin(),
+    let server_plays_admin = server_plays_access(
+        &caller,
         stats.include_server_plays
             || query.sort == Some(super::models::ArtistListSort::ServerPlays),
     )?;
@@ -240,7 +243,7 @@ pub async fn list_artists(
         &paging,
         &query,
         stats.include_play_stats,
-        stats.include_server_plays,
+        server_plays_admin.as_ref(),
     )
     .await
     .map(Json)
@@ -397,14 +400,20 @@ pub async fn list_tracks(
     ValidQuery(paging): ValidQuery<ListPageQuery>,
     ValidQuery(query): ValidQuery<TrackQuery>,
 ) -> Result<Json<TrackListPage>, ApiError> {
-    require_server_plays_admin(
-        caller.is_admin(),
+    let server_plays_admin = server_plays_access(
+        &caller,
         query.include_server_plays || query.sort == Some(super::models::TrackListSort::ServerPlays),
     )?;
-    services::list_tracks(&deps, caller.user_id(), &paging, &query)
-        .await
-        .map(Json)
-        .map_err(ApiError::from)
+    services::list_tracks(
+        &deps,
+        caller.user_id(),
+        &paging,
+        &query,
+        server_plays_admin.as_ref(),
+    )
+    .await
+    .map(Json)
+    .map_err(ApiError::from)
 }
 
 /// The track list's letter index: where each first letter's rows start.

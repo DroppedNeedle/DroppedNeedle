@@ -2097,26 +2097,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v3/custom-cards/{card_id}/duplicate": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Duplicate a caller's personal card or any shared house card into a new
-         *     personal card.
-         */
-        post: operations["duplicate_custom_card"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v3/custom-cards/{card_id}/export": {
         parameters: {
             query?: never;
@@ -5197,40 +5177,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v3/library/identification/pause": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Pause identification. A job already running finishes first. */
-        post: operations["pause_identification"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v3/library/identification/resume": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Resume identification. */
-        post: operations["resume_identification"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v3/library/identity-repairs": {
         parameters: {
             query?: never;
@@ -5397,23 +5343,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v3/library/management/duplicate-resolution-previews": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Preview settling one file whose destination is taken. */
-        post: operations["create_management_duplicate_preview"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v3/library/management/hand-back": {
         parameters: {
             query?: never;
@@ -5429,86 +5358,6 @@ export interface paths {
          *     its turn comes an album stays left unmanaged.
          */
         post: operations["hand_back_all"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v3/library/management/identity-preparations": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["list_preparations"];
-        put?: never;
-        post: operations["create_preparation"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v3/library/management/identity-preparations/estimate": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["estimate_preparation"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v3/library/management/identity-preparations/{job_id}/apply": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["apply_preparation"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v3/library/management/identity-preparations/{job_id}/discard": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["discard_preparation"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v3/library/management/identity-preparations/{job_id}/findings": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["preparation_findings"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -5601,26 +5450,6 @@ export interface paths {
          *     undo preview.
          */
         post: operations["undo_management_operation"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v3/library/management/operations/{job_id}/undo-preview": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Preview undoing an applied operation. Apply the undo preview like any
-         *     other.
-         */
-        post: operations["create_management_undo_preview"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5812,26 +5641,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v3/library/management/previews/{job_id}/items/{ordinal}/artwork/{sha256}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * The cover art one planned file embeds or writes, as the preview lists
-         *     it by hash.
-         */
-        get: operations["get_management_preview_artwork"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v3/library/management/previews/{job_id}/reissue": {
         parameters: {
             query?: never;
@@ -5880,23 +5689,6 @@ export interface paths {
          *     on disk changes.
          */
         post: operations["resolve_management_bundle"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v3/library/management/tag-edit-previews": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Preview a tag edit; apply it like any preview. */
-        post: operations["create_management_tag_edit_preview"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6533,43 +6325,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v3/library/scan/held-scopes": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Configured folders currently held back by the mass-missing guard. */
-        get: operations["held_scopes"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v3/library/scan/held-scopes/confirm": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Confirm intentionally missing files in one or more held-back folders and
-         *     start a scan to mark them missing in the catalog.
-         */
-        post: operations["confirm_held_scopes"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v3/library/scan/runs": {
         parameters: {
             query?: never;
@@ -6596,23 +6351,6 @@ export interface paths {
         };
         /** The run holding the scan worker and the next queued one. */
         get: operations["current_scan_runs"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v3/library/scan/runs/estimate": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Roughly how many files a scan over the chosen scopes would read. */
-        get: operations["estimate_scan_run"];
         put?: never;
         post?: never;
         delete?: never;
@@ -15519,11 +15257,6 @@ export interface components {
          * @enum {string}
          */
         Confidence: "complete" | "bounded";
-        /** @description Request to confirm intentionally deleted files in one or more held folders. */
-        ConfirmHeldScopesBody: {
-            expected_policy_revision: string;
-            scopes: components["schemas"]["HeldScopeTarget"][];
-        };
         /** @description Inbound Connect Apps config. Both protocols default off. */
         ConnectApps: {
             /**
@@ -17507,10 +17240,7 @@ export interface components {
              */
             track_count: number;
         };
-        /**
-         * @description Optional request body for `POST /api/v3/custom-cards/{card_id}/duplicate`
-         *     and `POST /api/v3/admin/custom-cards/{card_id}/clone-to-house`.
-         */
+        /** @description Optional request body for `POST /api/v3/admin/custom-cards/{card_id}/clone-to-house`. */
         DuplicateCustomCardRequest: {
             title?: string | null;
         };
@@ -19247,50 +18977,6 @@ export interface components {
          */
         HeldRecheckStatus: "imported" | "still_held" | "error";
         /**
-         * @description What kind of folder a mass-missing hold covers.
-         * @enum {string}
-         */
-        HeldScopeKind: "root" | "mount" | "folder";
-        /** @description One held folder selected for mass-missing confirmation. */
-        HeldScopeTarget: {
-            relative_path: string;
-            root_id: string;
-        };
-        /** @description One folder currently held back by the mass-missing guard. */
-        HeldScopeView: {
-            folder_path: string;
-            /**
-             * Format: int64
-             * @description Total indexed files in the folder when the guard last tripped, when recorded.
-             */
-            guard_total_count: number | null;
-            /**
-             * Format: double
-             * @description Unix seconds when the folder was first held back.
-             */
-            held_at: number;
-            /**
-             * Format: int64
-             * @description Live indexed file count currently in the catalog under this folder.
-             */
-            indexed_count: number;
-            kind: components["schemas"]["HeldScopeKind"];
-            /**
-             * Format: int64
-             * @description Files not found when the guard last tripped, when recorded.
-             */
-            missing_count: number | null;
-            relative_path: string;
-            root_id: string;
-            root_label: string;
-            root_path: string;
-        };
-        /** @description Configured folders currently held back by the mass-missing guard. */
-        HeldScopesResponse: {
-            held_scopes: components["schemas"]["HeldScopeView"][];
-            policy_revision: string;
-        };
-        /**
          * @description How much of one release group the library holds, over every album that
          *     owns it: their tracks add up, to the edition's count at most.
          */
@@ -19431,31 +19117,11 @@ export interface components {
             /** @description Library totals, when the source can count cheaply. */
             stats?: null | components["schemas"]["RemotesStatsView"];
         };
-        /** @description A pause or resume of identification. */
-        IdentificationControlBody: {
-            /**
-             * Format: int64
-             * @description The switch revision from the activity feed's
-             *     `control_revision`.
-             */
-            expected_revision: number;
-        };
-        /** @description Answer to a pause or resume of identification. */
-        IdentificationControlResponse: {
-            /** Format: int64 */
-            row_revision: number;
-            state: components["schemas"]["IdentificationState"];
-        };
         /**
          * @description Per-path identification policy.
          * @enum {string}
          */
         IdentificationPolicy: "local_metadata" | "automatic" | "excluded";
-        /**
-         * @description Identification queue state after a pause or resume.
-         * @enum {string}
-         */
-        IdentificationState: "running" | "pausing" | "paused";
         /**
          * @description What the receiving album keeps when the albums being combined name
          *     different editions.
@@ -21481,11 +21147,6 @@ export interface components {
             /** Format: int64 */
             to_year?: number | null;
         };
-        /**
-         * @description What kind of collision a duplicate resolution settles.
-         * @enum {string}
-         */
-        ManagementCollisionKind: "same_path_same_content" | "same_path_different_content" | "same_release_position_different_content" | "normalized_path_collision" | "sidecar_collision" | "destination_created_after_preview";
         /** @description Plan and apply up to `limit` clean confirmed albums directly with automatic safety gates. */
         ManagementDirectOrganizeBody: {
             idempotency_key: string;
@@ -21515,24 +21176,6 @@ export interface components {
          * @enum {string}
          */
         ManagementDuplicateAction: "keep_existing" | "keep_incoming_alternate" | "recycle_existing_keep_incoming" | "recycle_incoming_keep_existing";
-        /** @description Settle one file a preview could not place. */
-        ManagementDuplicateBody: {
-            action: components["schemas"]["ManagementDuplicateAction"];
-            /** @description For `keep_incoming_alternate`: where the incoming file goes. */
-            alternate_relative_path?: string | null;
-            collision_kind: components["schemas"]["ManagementCollisionKind"];
-            existing_local_track_id?: string | null;
-            existing_relative_path: string;
-            existing_root_id: string;
-            expected_policy_revision: string;
-            expected_settings_revision: string;
-            /** Format: int64 */
-            expected_source_operation_row_revision: number;
-            idempotency_key: string;
-            source_job_id: string;
-            /** Format: int64 */
-            source_plan_item_ordinal: number;
-        };
         /** @description One row of management history. */
         ManagementHistoryItemView: {
             activation_preview: boolean;
@@ -22245,12 +21888,6 @@ export interface components {
             /** Format: int64 */
             bundle_ordinal: number;
             local_album_id: string;
-        };
-        /** @description Preview undoing an applied job. */
-        ManagementUndoPreviewBody: {
-            /** Format: int64 */
-            expected_operation_row_revision: number;
-            idempotency_key: string;
         };
         /** @description Result of an undo request. */
         ManagementUndoResponse: {
@@ -25867,27 +25504,6 @@ export interface components {
          * @enum {string}
          */
         PreflightStratum: "multi_disc" | "compilation" | "with_artwork" | "unmatched" | "unconfirmed" | "standard" | "fill";
-        /** @description Start an identity preparation. */
-        PreparationCreateBody: {
-            /** @description Makes a retried request return the same job. */
-            idempotency_key: string;
-            /** @description Library roots to prepare; none means every root. */
-            root_ids?: string[];
-        };
-        /** @description Where the albums Library Management may touch stand today. */
-        PreparationEstimateView: {
-            /** Format: int64 */
-            album_count: number;
-            /** Format: int64 */
-            exact_release_required_count: number;
-            /** Format: int64 */
-            mapping_required_count: number;
-            /** Format: int64 */
-            queued_preparation_count: number;
-            /** Format: int64 */
-            ready_album_count: number;
-            selected_root_count: number;
-        };
         /**
          * @description What an audition clip is to its album.
          * @enum {string}
@@ -28430,18 +28046,6 @@ export interface components {
          * @enum {string}
          */
         ScanDisposition: "started" | "queued" | "coalesced" | "expanded" | "conflict";
-        /** @description Approximate size of a scan. */
-        ScanEstimateResponse: {
-            /** @description Always true: the count is catalog rows, not a fresh walk. */
-            approximate: boolean;
-            /**
-             * Format: double
-             * @description When the count was taken (unix seconds).
-             */
-            estimated_at: number | null;
-            /** Format: int64 */
-            estimated_file_count: number | null;
-        };
         /**
          * @description Classify verdict. Its spelling is kept from v2, since the values are stored.
          * @enum {string}
@@ -37938,69 +37542,6 @@ export interface operations {
             };
         };
     };
-    duplicate_custom_card: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Source custom card identifier */
-                card_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DuplicateCustomCardRequest"];
-            };
-        };
-        responses: {
-            /** @description Duplicated personal custom card */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CustomCardDetail"];
-                };
-            };
-            /** @description Invalid title (`INVALID_CARD`) or personal card limit reached (`CARD_LIMIT_REACHED`) */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Code cards forbidden (`CODE_CARDS_FORBIDDEN`) */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Card not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Server busy (`SERVER_BUSY`) */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
     export_custom_card: {
         parameters: {
             query?: never;
@@ -46760,108 +46301,6 @@ export interface operations {
             };
         };
     };
-    pause_identification: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["IdentificationControlBody"];
-            };
-        };
-        responses: {
-            /** @description Queue state */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["IdentificationControlResponse"];
-                };
-            };
-            /** @description Not authenticated */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Admin role required */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description The switch changed since it was read */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    resume_identification: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["IdentificationControlBody"];
-            };
-        };
-        responses: {
-            /** @description Queue state */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["IdentificationControlResponse"];
-                };
-            };
-            /** @description Not authenticated */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Admin role required */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description The switch changed since it was read */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
     list_repairs: {
         parameters: {
             query?: {
@@ -47477,75 +46916,6 @@ export interface operations {
             };
         };
     };
-    create_management_duplicate_preview: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ManagementDuplicateBody"];
-            };
-        };
-        responses: {
-            /** @description Preview queued */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ManagementPreviewCreatedResponse"];
-                };
-            };
-            /** @description Invalid request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Not authenticated */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Admin role required */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Unknown preview or file */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description The preview or settings changed, or the library is off */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
     hand_back_all: {
         parameters: {
             query?: never;
@@ -47575,365 +46945,6 @@ export interface operations {
             };
             /** @description Admin role required */
             403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    list_preparations: {
-        parameters: {
-            query?: {
-                /** @description Page size, at most 50; more is read as 50. */
-                limit?: number;
-                /** @description `next_cursor` from the previous page. */
-                cursor?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Preparation jobs, newest first */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Page_OperationView"];
-                };
-            };
-            /** @description Bad cursor */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Not authenticated */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Admin role required */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    create_preparation: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PreparationCreateBody"];
-            };
-        };
-        responses: {
-            /** @description The preparation job (new, or the one this key started) */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OperationView"];
-                };
-            };
-            /** @description Bad body */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Not authenticated */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Admin role required */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description The idempotency key started another kind of job */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    estimate_preparation: {
-        parameters: {
-            query?: {
-                /** @description Library roots; none means every root */
-                root_id?: string[];
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Estimate */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PreparationEstimateView"];
-                };
-            };
-            /** @description Not authenticated */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Admin role required */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    apply_preparation: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Preparation job id */
-                job_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RepairApplyBody"];
-            };
-        };
-        responses: {
-            /** @description Applying in the background */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OperationView"];
-                };
-            };
-            /** @description Confirmation missing, or the report used older rules */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Not authenticated */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Admin role required */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Unknown preparation job */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description The report changed since it was read */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    discard_preparation: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Preparation job id */
-                job_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["OperationControlBody"];
-            };
-        };
-        responses: {
-            /** @description Dismissed */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OperationView"];
-                };
-            };
-            /** @description Not authenticated */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Admin role required */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Unknown preparation job */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description The report changed since it was read */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    preparation_findings: {
-        parameters: {
-            query?: {
-                /** @description Page size, 1 to 200 (default 100); more is read as 200. */
-                limit?: number;
-                /** @description `next_cursor` from the previous page. */
-                cursor?: string;
-                /**
-                 * @description Repairs: `valid`, `safe_detach`, `needs_review`, `unverifiable`,
-                 *     `manual_identity`. Preparations: `ready`, `mapping_ready`,
-                 *     `exact_release_required`, `exact_release_auto_accepted`,
-                 *     `needs_review`, `unverifiable`.
-                 */
-                finding_category?: string;
-            };
-            header?: never;
-            path: {
-                /** @description Preparation job id */
-                job_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Findings that still describe their album */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RepairFindingListView"];
-                };
-            };
-            /** @description Bad cursor or category */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Not authenticated */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Admin role required */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Unknown preparation job */
-            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -48252,78 +47263,6 @@ export interface operations {
                 };
             };
             /** @description Not a finished apply, already undone, undo in progress, or the library is off */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    create_management_undo_preview: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Management job id */
-                job_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ManagementUndoPreviewBody"];
-            };
-        };
-        responses: {
-            /** @description Undo preview queued */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ManagementPreviewCreatedResponse"];
-                };
-            };
-            /** @description Bad body */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Not authenticated */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Admin role required */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Unknown job */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Not a finished apply, nothing to undo, or the library is off */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -48966,60 +47905,6 @@ export interface operations {
             };
         };
     };
-    get_management_preview_artwork: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Management job id */
-                job_id: string;
-                /** @description Planned file ordinal */
-                ordinal: number;
-                /** @description Artwork hash from artwork_choices */
-                sha256: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The planned image */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "image/jpeg": unknown;
-                };
-            };
-            /** @description Not authenticated */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Admin role required */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Unknown job, file or artwork */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
     reissue_management_preview: {
         parameters: {
             query?: never;
@@ -49166,75 +48051,6 @@ export interface operations {
                 };
             };
             /** @description A file is missing or different, or the write needs no attention */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    create_management_tag_edit_preview: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ManagementTagEditPreviewBody"];
-            };
-        };
-        responses: {
-            /** @description Preview queued */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ManagementPreviewCreatedResponse"];
-                };
-            };
-            /** @description Invalid edit */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Not authenticated */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Admin role required */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Unknown track */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Settings or library folders changed, or the library is off */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -51180,104 +49996,6 @@ export interface operations {
             };
         };
     };
-    held_scopes: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Held-back folders */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HeldScopesResponse"];
-                };
-            };
-            /** @description Not authenticated */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Admin role required */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    confirm_held_scopes: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ConfirmHeldScopesBody"];
-            };
-        };
-        responses: {
-            /** @description Confirmation scan taken */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ScanRunRequestedResponse"];
-                };
-            };
-            /** @description Empty scope list or unknown folder */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Not authenticated */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Admin role required */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Library disabled, policy changed, hold already lifted, or incompatible scan queued */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
     request_scan_run: {
         parameters: {
             query?: never;
@@ -51354,56 +50072,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ScanRunCurrentResponse"];
-                };
-            };
-            /** @description Not authenticated */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Admin role required */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    estimate_scan_run: {
-        parameters: {
-            query?: {
-                /** @description Root and path-rule ids; none means every root */
-                scope_ids?: string[];
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Estimate */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ScanEstimateResponse"];
-                };
-            };
-            /** @description Unknown scope id */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Not authenticated */

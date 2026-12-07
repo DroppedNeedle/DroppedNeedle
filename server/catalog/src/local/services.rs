@@ -684,6 +684,7 @@ pub async fn list_albums(
     user_id: &str,
     paging: &ListPageQuery,
     query: &AlbumQuery,
+    server_plays_admin: Option<&droppedneedle_auth::Admin>,
 ) -> Result<AlbumPage, LibraryFailure> {
     let (limit, _) = page(paging.limit, None, 50, 200)?;
     let mut filter = album_filter(query, user_id)?;
@@ -714,7 +715,7 @@ pub async fn list_albums(
         .list_albums(&filter, sort, descending, limit, &after)
         .await?;
     let mut page = album_page(deps, user_id, order, &after, page).await?;
-    if query.include_server_plays || sort == AlbumSort::ServerPlays {
+    if server_plays_admin.is_some() {
         let ids = page.items.iter().map(|album| album.id.clone()).collect();
         page.server_plays = Some(super::play_totals::album_totals(deps, ids).await?);
     }
@@ -909,7 +910,7 @@ pub async fn list_artists(
     paging: &ListPageQuery,
     query: &ArtistQuery,
     include_play_stats: bool,
-    include_server_plays: bool,
+    server_plays_admin: Option<&droppedneedle_auth::Admin>,
 ) -> Result<ArtistPage, LibraryFailure> {
     let (limit, _) = page(paging.limit, None, 50, 200)?;
     let q = clean_q(query.q.as_deref());
@@ -955,7 +956,7 @@ pub async fn list_artists(
     let ids: Vec<String> = page.items.iter().map(|record| record.id.clone()).collect();
     let favorites = favorites_for(deps, user_id, "artist", &ids).await?;
     let missing = artists_missing_art(deps, &page.items).await?;
-    let server_plays = if include_server_plays || sort == ArtistSort::ServerPlays {
+    let server_plays = if server_plays_admin.is_some() {
         Some(super::play_totals::artist_totals(deps, ids.clone()).await?)
     } else {
         None
@@ -1189,6 +1190,7 @@ pub async fn list_tracks(
     user_id: &str,
     paging: &ListPageQuery,
     query: &TrackQuery,
+    server_plays_admin: Option<&droppedneedle_auth::Admin>,
 ) -> Result<TrackListPage, LibraryFailure> {
     let (limit, _) = page(paging.limit, None, 50, 500)?;
     let filter = track_filter(query, user_id)?;
@@ -1209,7 +1211,7 @@ pub async fn list_tracks(
     let ids: Vec<String> = page.items.iter().map(|record| record.id.clone()).collect();
     let favorites = favorites_for(deps, user_id, "track", &ids).await?;
     let missing = track_albums_missing_art(deps, &page.items).await?;
-    let server_plays = if query.include_server_plays || sort == TrackSort::ServerPlays {
+    let server_plays = if server_plays_admin.is_some() {
         Some(super::play_totals::track_totals(deps, ids.clone()).await?)
     } else {
         None

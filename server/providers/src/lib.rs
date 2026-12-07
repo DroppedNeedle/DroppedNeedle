@@ -318,6 +318,7 @@ impl Providers {
             &endpoints.deezer,
             &endpoints.deezer_links,
             itunes.clone(),
+            cache.clone(),
         );
         let lrclib =
             lrclib::LrclibClient::new(executor(&lrclib::SPEC, lrclib::SOURCE), &endpoints.lrclib);

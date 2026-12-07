@@ -356,6 +356,11 @@ pub struct Sweep {
     waiting: HashMap<(String, String), Instant>,
     roots_waiting: HashMap<String, Instant>,
     missing: HashMap<String, usize>,
+    /// Revision of [`crate::loudness::WAKEUP`] when `loudness.files_due()`
+    /// last answered `false`. Cleared when the wakeup advances so `holds_back`
+    /// skips re-scanning `local_tracks` before every track while loudness is
+    /// caught up.
+    loudness_clear_at: Option<u64>,
 }
 
 /// What one pass did.
@@ -613,7 +618,7 @@ impl SoundAnalysis {
             Err(error) => return Err(error),
         }
         loop {
-            if let Flow::Stop(reason) = self.holds_back(stop, busy, engine)? {
+            if let Flow::Stop(reason) = self.holds_back(sweep, stop, busy, engine)? {
                 report.held_back = reason;
                 return Ok(report);
             }
@@ -726,6 +731,11 @@ impl SoundAnalysis {
                         .map_err(SoundError::from)
                 })?
         };
+        if left {
+            // A missing library folder may hold unmeasured files when it
+            // returns without firing a scan wakeup.
+            sweep.loudness_clear_at = None;
+        }
         let reason = left.then_some(SoundWaitReason::FolderMissing);
         report.held_back = reason;
         self.note(|activity| {
@@ -739,6 +749,7 @@ impl SoundAnalysis {
     /// loop is asked only when everything cheaper lets the pass go on.
     fn holds_back(
         &self,
+        sweep: &mut Sweep,
         stop: &dyn Fn() -> bool,
         busy: &dyn Fn() -> bool,
         engine: &mut dyn SoundEngine,
@@ -765,16 +776,29 @@ impl SoundAnalysis {
             Switch::On if self.core.switched_off() => Some(SoundWaitReason::LibraryOff),
             Switch::On if !self.coordinator.current().is_empty() => Some(SoundWaitReason::Scan),
             Switch::On if busy() => Some(SoundWaitReason::Streaming),
-            Switch::On => match self.loudness.files_due() {
-                Ok(true) => Some(SoundWaitReason::Loudness),
-                Ok(false) => None,
-                Err(crate::loudness::LoudnessError::Busy(cause)) => {
-                    return Err(SoundError::Busy(cause));
+            Switch::On => {
+                let wakeup = self.core.wakeups.revision(crate::loudness::WAKEUP);
+                if sweep.loudness_clear_at == Some(wakeup) {
+                    None
+                } else {
+                    match self.loudness.files_due() {
+                        Ok(true) => {
+                            sweep.loudness_clear_at = None;
+                            Some(SoundWaitReason::Loudness)
+                        }
+                        Ok(false) => {
+                            sweep.loudness_clear_at = Some(wakeup);
+                            None
+                        }
+                        Err(crate::loudness::LoudnessError::Busy(cause)) => {
+                            return Err(SoundError::Busy(cause));
+                        }
+                        Err(crate::loudness::LoudnessError::Failed(cause)) => {
+                            return Err(SoundError::Failed(cause));
+                        }
+                    }
                 }
-                Err(crate::loudness::LoudnessError::Failed(cause)) => {
-                    return Err(SoundError::Failed(cause));
-                }
-            },
+            }
         };
         self.note(|activity| activity.waiting = reason);
         Ok(match reason {
@@ -831,7 +855,7 @@ impl SoundAnalysis {
             if sweep.roots_waiting.contains_key(&track.root_id) {
                 continue;
             }
-            if let Flow::Stop(reason) = self.holds_back(stop, busy, engine)? {
+            if let Flow::Stop(reason) = self.holds_back(sweep, stop, busy, engine)? {
                 return Ok(Flow::Stop(reason));
             }
             let started = Instant::now();

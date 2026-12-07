@@ -715,10 +715,11 @@ async fn a_library_folder_inside_a_download_or_import_folder_is_warned_about() {
     .await;
     let admin = app.login_admin().await;
     let headers = [("authorization", admin.as_str())];
+    let slskd = app.slskd().await;
     for (url, body) in [
         (
             "/api/v3/settings/download-client/config",
-            json!({"enabled": true, "url": app.slskd.base_url(), "api_key": "slskd-key"}),
+            json!({"enabled": true, "url": slskd.base_url(), "api_key": "slskd-key"}),
         ),
         (
             "/api/v3/settings/library/import-folder",

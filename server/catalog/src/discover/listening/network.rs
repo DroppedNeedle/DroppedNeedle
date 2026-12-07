@@ -16,8 +16,8 @@ use droppedneedle_providers::listenbrainz::{
 use super::ListeningResult;
 use super::band_links::BandLink;
 use super::rows::{
-    ArtistRow, FreshRow, JellyfinList, ListenedAlbum, LovedTrack, PlayedArtist, ReleaseGroupFacts,
-    SourceContext, StatsRange, TagAlbum, UserMusic, WeeklyPlaylist,
+    ArtistRow, FreshRow, JellyfinList, ListenedAlbum, LovedTrack, PlayedArtist, SourceContext,
+    StatsRange, TagAlbum, UserMusic, WeeklyPlaylist,
 };
 use crate::discover::ports::BoxFuture;
 use crate::metadata::artist::ReleaseGroupItem;
@@ -174,12 +174,6 @@ pub trait ListeningNetwork: Send + Sync {
         release_mbid: &'a str,
         priority: RequestPriority,
     ) -> Read<'a, Option<String>>;
-    /// Release-group facts for a card. `None` is a definite miss.
-    fn release_group<'a>(
-        &'a self,
-        mbid: &'a str,
-        priority: RequestPriority,
-    ) -> Read<'a, Option<ReleaseGroupFacts>>;
 
     /// Artists from the user's Jellyfin account.
     fn jellyfin_artists<'a>(

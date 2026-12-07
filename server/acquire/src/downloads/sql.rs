@@ -425,9 +425,6 @@ droppedneedle_kernel::sql! {
                   OR (?2 != 'track' AND download_type = 'album' \
                       AND release_group_mbid = ?3)) \
              AND created_at >= ?4 ORDER BY created_at DESC, rowid DESC LIMIT 1";
-    /// Live tasks no poller touched since `?1`.
-    pub(super) UNPOLLED_ACTIVE = TASK_ROW + " WHERE status IN ('downloading', 'processing') \
-             AND COALESCE(last_polled_at, started_at, created_at, 0) < ?1";
     /// A viewer's (`?1`, NULL for all) tasks, filtered by status (`?2`) and
     /// album (`?3`), one page (`?4` rows from `?5`), newest first, leaving
     /// out tasks Clear hid.
