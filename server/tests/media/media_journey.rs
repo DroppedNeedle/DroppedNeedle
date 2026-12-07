@@ -24,7 +24,7 @@ async fn media_connect_browse_play_seek_stop() {
             "/api/v3/settings/plex",
             &[("authorization", auth.as_str())],
             Some(json!({
-                "plex_url": app.plex.base_url,
+                "plex_url": app.plex().await.base_url,
                 "plex_token": PLEX_TOKEN,
                 "enabled": true,
             })),
@@ -185,7 +185,7 @@ async fn plex_part_relayed_under_an_unlisted_type_is_not_encoded() {
             "/api/v3/settings/plex",
             &[("authorization", auth.as_str())],
             Some(json!({
-                "plex_url": app.plex.base_url,
+                "plex_url": app.plex().await.base_url,
                 "plex_token": PLEX_TOKEN,
                 "enabled": true,
             })),
