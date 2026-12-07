@@ -72,13 +72,13 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 224);
+    assert_eq!(table_names(&connection).len(), 225);
     assert_eq!(
         scalar(
             &connection,
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'"
         ),
-        77
+        81
     );
 
     let catalog: (i64, i64) = connection
@@ -601,6 +601,18 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0207_custom_cards.sql",
         "10ad100756b1743481364c47750b145a4ebf45f93854c5816f2870b38a6802f8",
+    ),
+    (
+        "0208_efficiency_indexes_wave.sql",
+        "2c99b0c009f90e0b3b76eff65d5b0f3f3db76c6d72027bdfccc3a55b6f1eee50",
+    ),
+    (
+        "0209_trigger_guards_and_perf.sql",
+        "6184e7ef69637faa6ea248f11db65e886dc194b65872f2efc73fa0046c1910ef",
+    ),
+    (
+        "0210_local_track_isrcs.sql",
+        "0d330b86563a4056366cf822647f4824fd11dadfca320e34d62e28bebd74a84e",
     ),
 ];
 
@@ -6047,6 +6059,7 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("local_track_external_identities", "attempt_id", "library_identification_attempts", "RESTRICT"),
     ("local_track_external_identities", "local_track_id", "local_tracks", "RESTRICT"),
     ("local_track_genres", "local_track_id", "local_tracks", "CASCADE"),
+    ("local_track_isrcs", "local_track_id", "local_tracks", "CASCADE"),
     ("local_track_lyrics", "local_track_id", "local_tracks", "CASCADE"),
     ("local_tracks", "local_album_id", "local_albums", "RESTRICT"),
     ("media_history_imports", "user_id", "auth_users", "CASCADE"),
@@ -10199,5 +10212,731 @@ fn custom_cards_upgrade_adds_three_empty_tables() {
     assert_eq!(
         scalar(&connection, "SELECT COUNT(*) FROM app_custom_card_state"),
         0
+    );
+}
+
+fn query_plan_lines(connection: &Connection, sql: &str) -> Vec<String> {
+    let mut stmt = connection
+        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+        .expect("statement prepares");
+    let mut rows = stmt.raw_query();
+    let mut lines = Vec::new();
+    while let Some(row) = rows.next().expect("plan row reads") {
+        lines.push(row.get::<_, String>(3).expect("plan detail reads"));
+    }
+    lines
+}
+
+/// 0208 adds 12 missing indexes, drops 8 dead/redundant indexes, narrows
+/// `idx_local_tracks_recording_lower` to a partial index on non-NULL values,
+/// and puts every companion query onto its index.
+#[test]
+fn efficiency_indexes_wave_upgrade_plans_and_index_deltas() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 208)
+        .expect("migration 0208 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 207);
+
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 208);
+
+    let indexes = texts(
+        &connection,
+        "SELECT name FROM sqlite_master WHERE type = 'index'",
+        [],
+    );
+    for added in [
+        "idx_local_albums_latest_release",
+        "idx_download_tasks_activity",
+        "idx_download_tasks_ask",
+        "idx_media_playback_events_ended_at",
+        "idx_play_history_rg_lower",
+        "idx_library_publish_blob_refs_owner",
+        "idx_catalog_playlist_tracks_source_local",
+        "idx_acquire_new_release_feed_discovered",
+        "idx_library_identification_attempts_completed",
+        "idx_download_quarantine_rg_lower",
+        "idx_compat_bookmarks_file",
+        "idx_compat_play_queue_items_file",
+        "idx_local_tracks_recording_lower",
+    ] {
+        assert!(
+            indexes.iter().any(|name| name == added),
+            "expected index {added} to exist after 0208"
+        );
+    }
+    for dropped in [
+        "idx_local_tracks_path_hash",
+        "idx_local_tracks_stat",
+        "idx_local_tracks_tag",
+        "idx_local_tracks_policy",
+        "idx_local_artists_normalized",
+        "idx_download_tasks_username",
+        "idx_download_tasks_type",
+        "idx_custom_edition_album",
+    ] {
+        assert!(
+            !indexes.iter().any(|name| name == dropped),
+            "expected dead/redundant index {dropped} to be dropped by 0208"
+        );
+    }
+
+    let rec_ddl: String = connection
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_local_tracks_recording_lower'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        rec_ddl.contains("WHERE embedded_recording_mbid IS NOT NULL"),
+        "idx_local_tracks_recording_lower must be partial: {rec_ddl}"
+    );
+
+    let plan_checks: &[(&str, &str, &str)] = &[
+        (
+            "LATEST_RELEASE_ALBUMS",
+            "SELECT a.id FROM local_albums a LEFT JOIN local_artists an ON an.id = a.album_artist_id \
+             WHERE a.retired_into_album_id IS NULL AND a.has_indexed_track = 1 AND a.year IS NOT NULL \
+             ORDER BY a.year DESC, a.created_at DESC, a.id LIMIT ?1",
+            "idx_local_albums_latest_release",
+        ),
+        (
+            "ACTIVITY_COUNTS",
+            "SELECT COALESCE(SUM(status IN ('queued', 'downloading', 'processing')), 0), \
+             COALESCE(SUM(status = 'failed' AND cleared_at IS NULL), 0) \
+             FROM download_tasks INDEXED BY idx_download_tasks_activity \
+             WHERE (?1 IS NULL OR user_id = ?1) \
+               AND (status IN ('queued', 'downloading', 'processing') \
+                    OR (status = 'failed' AND cleared_at IS NULL))",
+            "COVERING INDEX idx_download_tasks_activity",
+        ),
+        (
+            "RETRYABLE",
+            "SELECT * FROM download_tasks t \
+             WHERE t.status IN ('failed', 'partial') AND t.origin != 'upgrade' AND t.cleared_at IS NULL \
+               AND t.retry_count < ?1 \
+               AND NOT EXISTS (SELECT 1 FROM download_tasks n \
+                 WHERE n.user_id = t.user_id AND n.download_type = t.download_type \
+                   AND (t.download_type = 'track' OR n.release_group_mbid = t.release_group_mbid) \
+                   AND COALESCE(n.recording_mbid, '') = COALESCE(t.recording_mbid, '') \
+                   AND n.origin != 'upgrade' \
+                   AND (n.created_at > t.created_at OR (n.created_at = t.created_at AND n.rowid > t.rowid)))",
+            "idx_download_tasks_ask",
+        ),
+        (
+            "SETTLEABLE",
+            "SELECT * FROM download_tasks t \
+             WHERE t.status = 'failed' AND t.download_type = 'album' AND t.origin != 'upgrade' \
+               AND (t.retry_count >= ?1 OR EXISTS (SELECT 1 FROM download_tasks n \
+                 WHERE n.user_id = t.user_id AND n.download_type = t.download_type \
+                   AND n.release_group_mbid = t.release_group_mbid \
+                   AND COALESCE(n.recording_mbid, '') = COALESCE(t.recording_mbid, '') \
+                   AND n.origin != 'upgrade' \
+                   AND (n.created_at > t.created_at OR (n.created_at = t.created_at AND n.rowid > t.rowid))))",
+            "idx_download_tasks_ask",
+        ),
+        (
+            "RETRY_ANCHOR",
+            "SELECT t.status FROM download_tasks t WHERE t.id = ?1 AND t.origin != 'upgrade' \
+               AND t.cleared_at IS NULL \
+               AND NOT EXISTS (SELECT 1 FROM download_tasks n \
+                 WHERE n.user_id = t.user_id AND n.download_type = t.download_type \
+                   AND (t.download_type = 'track' OR n.release_group_mbid = t.release_group_mbid) \
+                   AND COALESCE(n.recording_mbid, '') = COALESCE(t.recording_mbid, '') \
+                   AND n.origin != 'upgrade' \
+                   AND (n.created_at > t.created_at OR (n.created_at = t.created_at AND n.rowid > t.rowid)))",
+            "idx_download_tasks_ask",
+        ),
+        (
+            "NEWEST_UNSETTLED",
+            "SELECT * FROM download_tasks t \
+             WHERE t.status IN ('failed', 'partial') AND (?1 IS NULL OR t.user_id = ?1) \
+               AND t.cleared_at IS NULL \
+               AND NOT EXISTS (SELECT 1 FROM download_tasks n \
+                 WHERE n.user_id = t.user_id AND n.download_type = t.download_type \
+                   AND n.release_group_mbid = t.release_group_mbid \
+                   AND COALESCE(n.recording_mbid, '') = COALESCE(t.recording_mbid, '') \
+                   AND (n.created_at > t.created_at OR (n.created_at = t.created_at AND n.rowid > t.rowid)))",
+            "idx_download_tasks_ask",
+        ),
+        (
+            "PRUNE_OLD_EVENTS_CHUNK",
+            "DELETE FROM media_playback_events \
+             WHERE id IN (SELECT id FROM media_playback_events WHERE ended_at < ?1 LIMIT 500)",
+            "idx_media_playback_events_ended_at",
+        ),
+        (
+            "HELD_BY_OTHERS_RG",
+            "SELECT EXISTS (SELECT 1 FROM library_play_history p \
+               WHERE p.release_group_mbid IS NOT NULL AND lower(p.release_group_mbid) = ?1 AND p.user_id != ?2)",
+            "idx_play_history_rg_lower",
+        ),
+        (
+            "BLOB_REFS_OWNER",
+            "SELECT 1 FROM library_publish_blob_refs WHERE owner_kind = 'operation' AND owner_id = ?1",
+            "idx_library_publish_blob_refs_owner",
+        ),
+        (
+            "UNLINK_LOCAL_PLAYLIST_TRACKS",
+            "UPDATE catalog_playlist_tracks SET library_file_id = NULL \
+             WHERE id IN (SELECT id FROM catalog_playlist_tracks WHERE source_type = 'local' \
+               AND library_file_id IS NOT NULL AND library_file_id IN (SELECT value FROM json_each(?1)) \
+               UNION SELECT id FROM catalog_playlist_tracks WHERE source_type = 'local' \
+               AND track_source_id IS NOT NULL AND track_source_id IN (SELECT value FROM json_each(?1)))",
+            "idx_catalog_playlist_tracks_source_local",
+        ),
+        (
+            "PRUNE_NEW_RELEASE_FEED_CHUNK",
+            "DELETE FROM acquire_new_release_feed WHERE release_group_mbid_lower IN \
+             (SELECT release_group_mbid_lower FROM acquire_new_release_feed WHERE discovered_at < ?1 LIMIT 500)",
+            "idx_acquire_new_release_feed_discovered",
+        ),
+        (
+            "PRUNE_IDENTIFICATION_ATTEMPTS_CHUNK",
+            "DELETE FROM library_identification_attempts WHERE id IN \
+             (SELECT a.id FROM library_identification_attempts a WHERE a.completed_at < ?1 LIMIT 500)",
+            "idx_library_identification_attempts_completed",
+        ),
+        (
+            "PURGE_ALBUM_QUARANTINE",
+            "DELETE FROM download_quarantine WHERE lower(release_group_mbid) = lower(?1) AND quarantined_at <= ?2",
+            "idx_download_quarantine_rg_lower",
+        ),
+        (
+            "BOOKMARKS_OF_TRACK",
+            "SELECT user_id FROM compat_bookmarks WHERE file_id = ?1",
+            "idx_compat_bookmarks_file",
+        ),
+        (
+            "REPOINT_QUEUE_ITEMS",
+            "UPDATE compat_play_queue_items SET file_id = ?2 WHERE file_id = ?1",
+            "idx_compat_play_queue_items_file",
+        ),
+        (
+            "EMBEDDED_RECORDING_PARTIAL",
+            "SELECT id FROM local_tracks WHERE embedded_recording_mbid IS NOT NULL AND lower(embedded_recording_mbid) = ?1",
+            "idx_local_tracks_recording_lower",
+        ),
+    ];
+
+    for (label, sql, expected) in plan_checks {
+        let plan = query_plan_lines(&connection, sql);
+        assert!(
+            plan.iter().any(|line| line.contains(expected)),
+            "{label} must use {expected}: {plan:?}"
+        );
+    }
+}
+
+/// 0209 guards all four genre-artwork update triggers so unchanged rescan
+/// upserts bump zero revisions, removes cascading double-refreshes in artist
+/// count triggers while keeping exact agreement with `library_artist_counts_rule`,
+/// and folds `trg_user_album_plays_refresh` into a single range-seekable grouped
+/// join on `idx_play_history_user_track`.
+#[test]
+fn trigger_guards_and_perf_upgrade_keeps_parity_and_skips_noops() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 209)
+        .expect("migration 0209 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 209);
+
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'Ada', 1);
+             INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) VALUES
+                 ('a1', 'Alpha', 'alpha', 'person', 1, 1),
+                 ('a2', 'Beta', 'beta', 'person', 2, 2),
+                 ('a3', 'Gamma', 'gamma', 'person', 3, 3),
+                 ('a4', 'Delta', 'delta', 'person', 4, 4);
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                 album_artist_name, album_artist_name_folded, album_artist_id,
+                 grouping_source, created_at, updated_at) VALUES
+                 ('al1', 'r1', 'g1', 'First', 'first', 'Alpha', 'alpha', 'a1', 'automatic', 10, 10),
+                 ('al2', 'r1', 'g2', 'Second', 'second', 'Alpha', 'alpha', 'a1', 'automatic', 11, 11);
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+                 path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                 album_title, album_title_folded, disc_number, track_number, genre, genre_folded,
+                 file_format, availability, ingest_source, imported_at, membership_source) VALUES
+                 ('t1', 'al1', 'r1', '/m/1.flac', '1.flac', 'h1', 100, 1, 's1', 'One', 'one',
+                  'First', 'first', 1, 1, 'Jazz', 'jazz', 'flac', 'indexed', 'scan', 10, 'automatic'),
+                 ('t2', 'al1', 'r1', '/m/2.flac', '2.flac', 'h2', 100, 1, 's2', 'Two', 'two',
+                  'First', 'first', 1, 2, 'Jazz', 'jazz', 'flac', 'indexed', 'scan', 10, 'automatic');
+             INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source) VALUES
+                 ('t1', 0, 'Jazz', 'jazz', 'local');
+             INSERT INTO local_album_artwork (local_album_id, cover_url, source, source_locator, content_hash, version, updated_at) VALUES
+                 ('al1', NULL, 'folder', '/m/cover.jpg', 'hash-1', 1, 10);
+             INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role) VALUES
+                 ('t1', 0, 'a1', 'main'),
+                 ('t1', 1, 'a2', 'guest'),
+                 ('t2', 0, 'a3', 'guest');",
+        )
+        .unwrap();
+
+    // --- 1. Genre artwork trigger guards ---
+    let genre_rev = |conn: &Connection, genre: &str| -> i64 {
+        conn.query_row(
+            "SELECT COALESCE((SELECT value FROM catalog_genre_artwork_revisions WHERE genre_folded = ?1), 0)",
+            [genre],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    let rev0 = genre_rev(&connection, "jazz");
+    assert!(rev0 > 0);
+
+    // No-op updates on all 4 watched tables must NOT bump revisions.
+    connection
+        .execute_batch(
+            "UPDATE local_albums SET title = title, album_artist_id = album_artist_id,
+                 album_artist_name = album_artist_name, retired_into_album_id = retired_into_album_id,
+                 updated_at = 20 WHERE id = 'al1';
+             UPDATE local_track_genres SET name = name, folded_name = folded_name
+                 WHERE local_track_id = 't1' AND position = 0;
+             UPDATE local_tracks SET genre = genre, genre_folded = genre_folded,
+                 availability = availability, local_album_id = local_album_id,
+                 file_mtime_ns = 99 WHERE id = 't1';
+             UPDATE local_album_artwork SET cover_url = cover_url, source = source,
+                 source_locator = source_locator, content_hash = content_hash,
+                 version = version, updated_at = 99, row_revision = row_revision + 1
+                 WHERE local_album_id = 'al1';",
+        )
+        .unwrap();
+    assert_eq!(
+        genre_rev(&connection, "jazz"),
+        rev0,
+        "unchanged rescan upserts must fire zero genre-artwork revision bumps"
+    );
+
+    // Real changes on each of the 4 tables MUST bump revisions.
+    connection
+        .execute(
+            "UPDATE local_albums SET title = 'First (Deluxe)' WHERE id = 'al1'",
+            [],
+        )
+        .unwrap();
+    let rev1 = genre_rev(&connection, "jazz");
+    assert_eq!(rev1, rev0 + 1, "album title change bumps revision");
+
+    connection
+        .execute(
+            "UPDATE local_track_genres SET name = 'JAZZ' WHERE local_track_id = 't1' AND position = 0",
+            [],
+        )
+        .unwrap();
+    let rev2 = genre_rev(&connection, "jazz");
+    assert_eq!(rev2, rev1 + 1, "normalized genre change bumps revision");
+
+    connection
+        .execute(
+            "UPDATE local_tracks SET genre = 'Soul', genre_folded = 'soul' WHERE id = 't1'",
+            [],
+        )
+        .unwrap();
+    assert!(
+        genre_rev(&connection, "jazz") > rev2,
+        "track genre change bumps old genre"
+    );
+    assert!(
+        genre_rev(&connection, "soul") > 0,
+        "track genre change bumps new genre"
+    );
+
+    // t1's normalized genre row is now 'soul', so artwork change on al1 bumps 'soul'.
+    let soul_rev = genre_rev(&connection, "soul");
+    connection
+        .execute(
+            "UPDATE local_album_artwork SET content_hash = 'hash-2', version = 2 WHERE local_album_id = 'al1'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        genre_rev(&connection, "soul"),
+        soul_rev + 1,
+        "artwork content_hash/version change bumps revision"
+    );
+
+    // --- 2. Artist counts trigger parity across all write kinds ---
+    let assert_artist_counts_parity = |conn: &Connection, step: &str| {
+        let actual = texts(
+            conn,
+            "SELECT local_artist_id || ':' || folded_name || ':' || album_count || ':' || appearance_count \
+             FROM library_artist_counts ORDER BY local_artist_id",
+            [],
+        );
+        let expected = texts(
+            conn,
+            "SELECT local_artist_id || ':' || folded_name || ':' || album_count || ':' || appearance_count \
+             FROM library_artist_counts_rule ORDER BY local_artist_id",
+            [],
+        );
+        assert_eq!(actual, expected, "artist counts drift after: {step}");
+    };
+    assert_artist_counts_parity(&connection, "initial seed");
+
+    // Add co-album-artist with existing track credit (a2) and without track credit (a4).
+    connection
+        .execute_batch(
+            "INSERT INTO local_album_artists (local_album_id, position, local_artist_id, role) VALUES
+                 ('al1', 0, 'a1', 'main'),
+                 ('al1', 1, 'a2', 'main'),
+                 ('al1', 2, 'a4', 'main');",
+        )
+        .unwrap();
+    assert_artist_counts_parity(&connection, "insert co-album-artists");
+
+    // Duplicate credit for a2 at another position, then remove one.
+    connection
+        .execute(
+            "INSERT INTO local_album_artists (local_album_id, position, local_artist_id, role) \
+             VALUES ('al1', 3, 'a2', 'guest')",
+            [],
+        )
+        .unwrap();
+    assert_artist_counts_parity(&connection, "insert duplicate co-artist");
+    connection
+        .execute(
+            "DELETE FROM local_album_artists WHERE local_album_id = 'al1' AND position = 3",
+            [],
+        )
+        .unwrap();
+    assert_artist_counts_parity(&connection, "delete duplicate co-artist");
+
+    // Update co-album-artist credit from a2 (has track credit) to a3 (has track credit).
+    connection
+        .execute(
+            "UPDATE local_album_artists SET local_artist_id = 'a3' \
+             WHERE local_album_id = 'al1' AND position = 1",
+            [],
+        )
+        .unwrap();
+    assert_artist_counts_parity(&connection, "update co-artist a2 -> a3");
+
+    // Change primary album_artist_id from a1 to a2 (a1 still in local_album_artists, a2 is guest).
+    connection
+        .execute(
+            "UPDATE local_albums SET album_artist_id = 'a2' WHERE id = 'al1'",
+            [],
+        )
+        .unwrap();
+    assert_artist_counts_parity(&connection, "change primary album_artist_id a1 -> a2");
+
+    // Change primary album_artist_id from a2 to a4 (a4 already in local_album_artists, a2 loses ownership).
+    connection
+        .execute(
+            "UPDATE local_albums SET album_artist_id = 'a4' WHERE id = 'al1'",
+            [],
+        )
+        .unwrap();
+    assert_artist_counts_parity(&connection, "change primary album_artist_id a2 -> a4");
+
+    // Retire al1 into al2, then unretire.
+    connection
+        .execute(
+            "UPDATE local_albums SET retired_into_album_id = 'al2' WHERE id = 'al1'",
+            [],
+        )
+        .unwrap();
+    assert_artist_counts_parity(&connection, "retire al1");
+    connection
+        .execute(
+            "UPDATE local_albums SET retired_into_album_id = NULL WHERE id = 'al1'",
+            [],
+        )
+        .unwrap();
+    assert_artist_counts_parity(&connection, "unretire al1");
+
+    // Flip has_indexed_track 1 -> 0 -> 1 via track availability.
+    connection
+        .execute(
+            "UPDATE local_tracks SET availability = 'missing' WHERE local_album_id = 'al1'",
+            [],
+        )
+        .unwrap();
+    assert_artist_counts_parity(&connection, "all tracks missing");
+    connection
+        .execute(
+            "UPDATE local_tracks SET availability = 'indexed' WHERE local_album_id = 'al1'",
+            [],
+        )
+        .unwrap();
+    assert_artist_counts_parity(&connection, "tracks restored to indexed");
+
+    // Delete co-album-artist rows.
+    connection
+        .execute(
+            "DELETE FROM local_album_artists WHERE local_album_id = 'al1'",
+            [],
+        )
+        .unwrap();
+    assert_artist_counts_parity(&connection, "delete all local_album_artists");
+
+    // --- 3. trg_user_album_plays_refresh boundary cases & query plan ---
+    let album_play = |conn: &Connection| -> Option<(i64, i64, i64)> {
+        conn.query_row(
+            "SELECT plays, last_played_at, played FROM library_user_album_plays \
+             WHERE user_id = 'u1' AND local_album_id = 'al1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .ok()
+    };
+
+    // Plays at ms 999 (sec 0), 1000 (sec 1), 1999 (sec 1), 2000 (sec 2).
+    connection
+        .execute_batch(
+            "INSERT INTO library_play_history (id, user_id, local_track_id, local_album_id,
+                 track_name, artist_name, played_at) VALUES
+                 ('p1', 'u1', 't1', 'al1', 'One', 'Alpha', 999),
+                 ('p2', 'u1', 't1', 'al1', 'One', 'Alpha', 1000),
+                 ('p3', 'u1', 't1', 'al1', 'One', 'Alpha', 1999),
+                 ('p4', 'u1', 't1', 'al1', 'One', 'Alpha', 2000);",
+        )
+        .unwrap();
+    // marked_unplayed_at IS NULL -> all 4 plays count, album not fully played (t2 has 0).
+    assert_eq!(album_play(&connection), Some((4, 2000, 0)));
+
+    // marked_unplayed_at = 0 -> sec 0 excluded (999 excluded), secs 1..2 counted (1000, 1999, 2000 -> 3).
+    connection
+        .execute(
+            "INSERT INTO catalog_user_play_marks (user_id, local_track_id, marked_unplayed_at) \
+             VALUES ('u1', 't1', 0)",
+            [],
+        )
+        .unwrap();
+    assert_eq!(album_play(&connection), Some((3, 2000, 0)));
+
+    // marked_unplayed_at = 999 -> still sec 0, so 1000/1999/2000 still count (3).
+    connection
+        .execute(
+            "UPDATE catalog_user_play_marks SET marked_unplayed_at = 999 \
+             WHERE user_id = 'u1' AND local_track_id = 't1'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(album_play(&connection), Some((3, 2000, 0)));
+
+    // marked_unplayed_at = 1000 -> sec 1 excluded (1000 and 1999 excluded), only 2000 counts (1).
+    connection
+        .execute(
+            "UPDATE catalog_user_play_marks SET marked_unplayed_at = 1000 \
+             WHERE user_id = 'u1' AND local_track_id = 't1'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(album_play(&connection), Some((1, 2000, 0)));
+
+    // marked_unplayed_at = 1001 -> still sec 1, only 2000 counts (1).
+    connection
+        .execute(
+            "UPDATE catalog_user_play_marks SET marked_unplayed_at = 1001 \
+             WHERE user_id = 'u1' AND local_track_id = 't1'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(album_play(&connection), Some((1, 2000, 0)));
+
+    // Mark t2 played at 5500 -> t1 has 1 play (2000), t2 has mark (5000) -> plays=2, last=5000, played=1.
+    connection
+        .execute(
+            "INSERT INTO catalog_user_play_marks (user_id, local_track_id, marked_played_at) \
+             VALUES ('u1', 't2', 5500)",
+            [],
+        )
+        .unwrap();
+    assert_eq!(album_play(&connection), Some((2, 5000, 1)));
+
+    // Verify range seek on idx_play_history_user_track in the trigger's grouped join.
+    let plan = query_plan_lines(
+        &connection,
+        "SELECT t.availability = 'indexed', m.marked_played_at / 1000, COUNT(h.played_at), MAX(h.played_at) / 1000 \
+         FROM local_tracks t \
+         LEFT JOIN catalog_user_play_marks m ON m.user_id = ?1 AND m.local_track_id = t.id \
+         LEFT JOIN library_play_history h INDEXED BY idx_play_history_user_track \
+           ON h.user_id = ?1 AND h.local_track_id = t.id \
+          AND h.played_at >= COALESCE((m.marked_unplayed_at / 1000 + 1) * 1000, -9223372036854775807) \
+         WHERE t.local_album_id = ?2 GROUP BY t.search_key",
+    );
+    assert!(
+        plan.iter().any(|line| {
+            line.contains("COVERING INDEX idx_play_history_user_track")
+                && line.contains("played_at>?")
+        }),
+        "trg_user_album_plays_refresh must range-seek played_at on idx_play_history_user_track: {plan:?}"
+    );
+}
+
+/// 0210 adds the STRICT `local_track_isrcs` table, backfills existing
+/// `local_track_edition_tags.isrcs`, keeps it synchronized via triggers on
+/// insert/update/delete/cascade, and serves `owned_isrcs_in` via a pure
+/// covering index seek on `idx_local_track_isrcs_isrc`.
+#[test]
+fn local_track_isrcs_upgrade_backfills_triggers_and_seeks_covering_index() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 210)
+        .expect("migration 0210 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 209);
+
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+             VALUES ('a1', 'Artist', 'artist', 'person', 1, 1);
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                 album_artist_name, album_artist_name_folded, album_artist_id,
+                 grouping_source, created_at, updated_at)
+             VALUES ('al1', 'r1', 'g1', 'Album', 'album', 'Artist', 'artist', 'a1', 'automatic', 1, 1);
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+                 path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                 album_title, album_title_folded, disc_number, track_number, file_format,
+                 availability, ingest_source, imported_at, membership_source) VALUES
+                 ('t1', 'al1', 'r1', '/m/1.flac', '1.flac', 'h1', 100, 1, 's1', 'One', 'one', 'Album', 'album', 1, 1, 'flac', 'indexed', 'scan', 1, 'automatic'),
+                 ('t2', 'al1', 'r1', '/m/2.flac', '2.flac', 'h2', 100, 1, 's2', 'Two', 'two', 'Album', 'album', 1, 2, 'flac', 'indexed', 'scan', 1, 'automatic'),
+                 ('t3', 'al1', 'r1', '/m/3.flac', '3.flac', 'h3', 100, 1, 's3', 'Three', 'three', 'Album', 'album', 1, 3, 'flac', 'indexed', 'scan', 1, 'automatic'),
+                 ('t4', 'al1', 'r1', '/m/4.flac', '4.flac', 'h4', 100, 1, 's4', 'Four', 'four', 'Album', 'album', 1, 4, 'flac', 'missing', 'scan', 1, 'automatic'),
+                 ('t5', 'al1', 'r1', '/m/5.flac', '5.flac', 'h5', 100, 1, 's5', 'Five', 'five', 'Album', 'album', 1, 5, 'flac', 'indexed', 'scan', 1, 'automatic');
+             INSERT INTO local_track_edition_tags (local_track_id, isrcs) VALUES
+                 ('t1', ' usabc2400001 , GBXYZ2400002, usabc2400001 , , '),
+                 ('t2', '\"bad\"\\tag\n,USQUO2400003'),
+                 ('t3', ''),
+                 ('t4', NULL);",
+        )
+        .unwrap();
+
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 210);
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON;")
+        .unwrap();
+
+    let isrc_rows = |conn: &Connection| {
+        texts(
+            conn,
+            "SELECT local_track_id || ':' || isrc FROM local_track_isrcs \
+             ORDER BY local_track_id, isrc",
+            [],
+        )
+    };
+
+    // Backfill populated normalized, uppercased, trimmed, deduplicated tokens.
+    assert_eq!(
+        isrc_rows(&connection),
+        [
+            "t1:GBXYZ2400002",
+            "t1:USABC2400001",
+            "t2:\"BAD\"\\TAG\n",
+            "t2:USQUO2400003",
+        ]
+    );
+
+    // AFTER INSERT trigger.
+    connection
+        .execute(
+            "INSERT INTO local_track_edition_tags (local_track_id, isrcs) \
+             VALUES ('t5', 'de1234567890, DE1234567890 , fr9999999999')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        isrc_rows(&connection),
+        [
+            "t1:GBXYZ2400002",
+            "t1:USABC2400001",
+            "t2:\"BAD\"\\TAG\n",
+            "t2:USQUO2400003",
+            "t5:DE1234567890",
+            "t5:FR9999999999",
+        ]
+    );
+
+    // AFTER UPDATE trigger: replace ISRCs, clear to NULL, clear to empty.
+    connection
+        .execute(
+            "UPDATE local_track_edition_tags SET isrcs = 'jp0000000001' WHERE local_track_id = 't5'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        texts(
+            &connection,
+            "SELECT isrc FROM local_track_isrcs WHERE local_track_id = 't5'",
+            [],
+        ),
+        ["JP0000000001"]
+    );
+    connection
+        .execute(
+            "UPDATE local_track_edition_tags SET isrcs = NULL WHERE local_track_id = 't5'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM local_track_isrcs WHERE local_track_id = 't5'"
+        ),
+        0
+    );
+
+    // AFTER DELETE trigger on local_track_edition_tags.
+    connection
+        .execute(
+            "DELETE FROM local_track_edition_tags WHERE local_track_id = 't2'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM local_track_isrcs WHERE local_track_id = 't2'"
+        ),
+        0
+    );
+
+    // ON DELETE CASCADE from local_tracks.
+    connection
+        .execute("DELETE FROM local_tracks WHERE id = 't1'", [])
+        .unwrap();
+    assert_eq!(
+        scalar(&connection, "SELECT COUNT(*) FROM local_track_isrcs"),
+        0
+    );
+
+    // Verify owned_isrcs_in query plan uses covering index seek with zero table scans.
+    let plan = query_plan_lines(
+        &connection,
+        "SELECT DISTINCT i.isrc FROM local_track_isrcs i \
+         JOIN local_tracks t ON t.id = i.local_track_id \
+         WHERE i.isrc IN (?1, ?2, ?3) AND +t.availability = 'indexed'",
+    );
+    assert!(
+        plan.iter().any(|line| {
+            line.contains("SEARCH i USING COVERING INDEX idx_local_track_isrcs_isrc")
+        }),
+        "owned_isrcs_in must seek idx_local_track_isrcs_isrc: {plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|line| line.contains("SCAN")),
+        "owned_isrcs_in must never scan any table: {plan:?}"
     );
 }

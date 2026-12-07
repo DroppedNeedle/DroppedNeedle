@@ -533,7 +533,8 @@ droppedneedle_kernel::sql! {
             AND t.id IN (SELECT local_track_id FROM local_track_external_identities \
                 WHERE lower(recording_mbid) = lower(p.recording_mbid) \
               UNION ALL SELECT id FROM local_tracks \
-                WHERE lower(COALESCE(embedded_recording_mbid, '')) = lower(p.recording_mbid)) \
+                WHERE embedded_recording_mbid IS NOT NULL \
+                  AND lower(embedded_recording_mbid) = lower(p.recording_mbid)) \
             AND lower(COALESCE("
          + (recording_mbid!("ti", "t"))
          + ", '')) = lower(p.recording_mbid) \

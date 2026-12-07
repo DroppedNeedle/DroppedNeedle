@@ -214,7 +214,8 @@ macro_rules! holds_recording {
             " UNION ALL SELECT hit.id, hab.id, hab.created_at \
              FROM local_tracks hit \
              JOIN local_albums hab ON hab.id = hit.local_album_id \
-             WHERE lower(COALESCE(hit.embedded_recording_mbid, '')) ",
+             WHERE hit.embedded_recording_mbid IS NOT NULL \
+             AND lower(hit.embedded_recording_mbid) ",
             $test,
             " AND +hit.availability = 'indexed' AND NOT EXISTS (SELECT 1 \
              FROM local_track_external_identities hx \
