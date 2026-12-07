@@ -38,23 +38,43 @@ export function isSettled(task: DownloadTask): boolean {
 	return task.status === 'cancelled' && task.reason?.kind === 'settled';
 }
 
+function liveTwinKey(task: DownloadTask): string | null {
+	if (task.download_type === 'track') {
+		return task.recording_mbid ? `track:${task.recording_mbid}` : null;
+	}
+	return task.release_group_mbid
+		? `${task.download_type}:${task.release_group_mbid.toLowerCase()}`
+		: null;
+}
+
+// Indexes the newest in-flight task per target so history rows resolve their
+// "already downloading" twin in O(1) instead of scanning all tasks per row.
+export function indexLiveTwins(tasks: DownloadTask[]): Map<string, DownloadTask> {
+	const newestByTarget = new Map<string, DownloadTask>();
+	for (const task of tasks) {
+		if (!isActiveDownloadStatus(task.status)) continue;
+		const key = liveTwinKey(task);
+		if (!key) continue;
+		const existing = newestByTarget.get(key);
+		if (!existing || task.created_at > existing.created_at) {
+			newestByTarget.set(key, task);
+		}
+	}
+	return newestByTarget;
+}
+
 // The download a task stopped as "already downloading" gave way to: the newest
 // in-flight task for the same album, or the same recording for a track, the
 // match the server makes when it stops the retry.
-export function liveTwin(task: DownloadTask, tasks: DownloadTask[]): DownloadTask | null {
+export function liveTwinFromIndex(
+	task: DownloadTask,
+	index: ReadonlyMap<string, DownloadTask>
+): DownloadTask | null {
 	if (!isSettled(task) || task.reason?.code !== 'already_downloading') return null;
-	const sameTarget = (other: DownloadTask) =>
-		task.download_type === 'track'
-			? !!task.recording_mbid && other.recording_mbid === task.recording_mbid
-			: !!task.release_group_mbid &&
-				other.release_group_mbid.toLowerCase() === task.release_group_mbid.toLowerCase();
-	let newest: DownloadTask | null = null;
-	for (const other of tasks) {
-		if (other.id === task.id || other.download_type !== task.download_type) continue;
-		if (!isActiveDownloadStatus(other.status) || !sameTarget(other)) continue;
-		if (!newest || other.created_at > newest.created_at) newest = other;
-	}
-	return newest;
+	const key = liveTwinKey(task);
+	if (!key) return null;
+	const match = index.get(key);
+	return match && match.id !== task.id ? match : null;
 }
 
 // no cancel during processing: file move is unsafe to interrupt

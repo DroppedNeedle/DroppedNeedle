@@ -7,7 +7,8 @@ import type { AlbumView } from '$lib/features/library/queries/types';
 // Keep the image on its first source: the test has no server to answer it.
 vi.mock('$lib/media/lazyImage', () => ({
 	lazyImage: () => ({ destroy() {} }),
-	resetLazyImage: () => {}
+	resetLazyImage: () => {},
+	swapEagerImage: () => {}
 }));
 
 // Local ids are UUID-shaped, so nothing may mistake one for a MusicBrainz id.

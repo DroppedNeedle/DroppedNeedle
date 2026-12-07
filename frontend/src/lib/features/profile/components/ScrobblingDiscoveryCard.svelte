@@ -208,14 +208,33 @@
 		return undefined;
 	});
 	const visibilityId = $props.id();
-	$effect(() => {
-		if (prefs) {
-			scrobbleLastfm = prefs.scrobble_to_lastfm ?? false;
-			scrobbleListenbrainz = prefs.scrobble_to_listenbrainz ?? false;
-			navidromeHandlesExternalScrobbles = prefs.navidrome_handles_external_scrobbles ?? true;
-			nowPlayingVisibility = prefs.now_playing_visibility ?? 'full';
-			autoRequestPersonalMix = prefs.auto_request_personal_mix ?? false;
+	let prefsSeeded = false;
+	let pendingPrefsSaves = 0;
+	const dirtyPrefsKeys = new Set<keyof ScrobblePreferencesUpdate>(); // eslint-disable-line svelte/prefer-svelte-reactivity -- non-reactive in-flight edit guard
+
+	function syncPrefsFromQuery(source: NonNullable<typeof prefs>) {
+		if (!dirtyPrefsKeys.has('scrobble_to_lastfm')) {
+			scrobbleLastfm = source.scrobble_to_lastfm ?? false;
 		}
+		if (!dirtyPrefsKeys.has('scrobble_to_listenbrainz')) {
+			scrobbleListenbrainz = source.scrobble_to_listenbrainz ?? false;
+		}
+		if (!dirtyPrefsKeys.has('navidrome_handles_external_scrobbles')) {
+			navidromeHandlesExternalScrobbles = source.navidrome_handles_external_scrobbles ?? true;
+		}
+		if (!dirtyPrefsKeys.has('now_playing_visibility')) {
+			nowPlayingVisibility = source.now_playing_visibility ?? 'full';
+		}
+		if (!dirtyPrefsKeys.has('auto_request_personal_mix')) {
+			autoRequestPersonalMix = source.auto_request_personal_mix ?? false;
+		}
+	}
+
+	$effect(() => {
+		if (!prefs) return;
+		if (prefsSeeded && (pendingPrefsSaves > 0 || dirtyPrefsKeys.size > 0)) return;
+		prefsSeeded = true;
+		syncPrefsFromQuery(prefs);
 	});
 
 	function errorMessage(e: unknown, fallback: string): string {
@@ -305,17 +324,18 @@
 	}
 
 	async function savePrefs(update: ScrobblePreferencesUpdate) {
+		const keys = Object.keys(update) as (keyof ScrobblePreferencesUpdate)[];
+		for (const key of keys) dirtyPrefsKeys.add(key);
+		pendingPrefsSaves += 1;
 		try {
 			await updatePrefsMutation.mutateAsync(update);
+			for (const key of keys) dirtyPrefsKeys.delete(key);
 			await scrobbleManager.refreshSettings();
 		} catch {
-			if (prefs) {
-				scrobbleLastfm = prefs.scrobble_to_lastfm ?? false;
-				scrobbleListenbrainz = prefs.scrobble_to_listenbrainz ?? false;
-				navidromeHandlesExternalScrobbles = prefs.navidrome_handles_external_scrobbles ?? true;
-				nowPlayingVisibility = prefs.now_playing_visibility ?? 'full';
-				autoRequestPersonalMix = prefs.auto_request_personal_mix ?? false;
-			}
+			for (const key of keys) dirtyPrefsKeys.delete(key);
+			if (prefs) syncPrefsFromQuery(prefs);
+		} finally {
+			pendingPrefsSaves -= 1;
 		}
 	}
 

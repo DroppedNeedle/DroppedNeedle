@@ -20,14 +20,25 @@ export interface DownloadActivityActions {
 	invalidateLibrary: boolean;
 }
 
+export interface RefreshAfterDownloadActivityOptions {
+	/** True when this activity update arrived from an SSE `downloads.changed` refresh. */
+	fromSse?: boolean;
+}
+
 /**
  * Refreshes what a move in the caller's active downloads makes stale: the
  * task list, the held files and, once an album landed, the library.
+ * When driven by SSE `downloads.changed`, `downloadsChanged` already invalidated
+ * the task list and held files, so only the library refresh remains.
  */
 export function refreshAfterDownloadActivity(
 	userId: string,
-	actions: DownloadActivityActions
+	actions: DownloadActivityActions,
+	options: RefreshAfterDownloadActivityOptions = {}
 ): Promise<void> {
+	if (options.fromSse) {
+		return actions.invalidateLibrary ? applyEffects(anyLibraryChanged()) : Promise.resolve();
+	}
 	return applyEffects(
 		downloadTaskListChanged(userId),
 		heldFilesChanged(userId),

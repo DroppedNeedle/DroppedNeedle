@@ -46,6 +46,16 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		key(U, 'home', 'page'),
 		...CARD_READS
 	],
+	downloadRequestsChanged: [
+		key(U, 'requests'),
+		{ key: [U, 'discover', 'week'], mark: true },
+		{ key: [U, 'discover', 'weeks'], mark: true },
+		{ key: [U, 'discover', 'found'], mark: true },
+		{ key: [U, 'discover', 'new-releases'], mark: true },
+		{ key: [U, 'home', 'page'], mark: true },
+		{ key: [U, 'cards', 'read'], mark: true },
+		{ key: [U, 'cards', 'visual'], mark: true }
+	],
 	searchJobChanged: [key(U, 'downloads', 'search', 'job')],
 	searchJobsChanged: [key(U, 'downloads', 'search')],
 	dropImportsChanged: [every('drop-import'), { key: [U, 'downloads', 'tasks', 'anon', 0, 'held'] }],

@@ -24,7 +24,14 @@ interface Watcher {
 	release(): void;
 }
 
+export interface LazyImageOptions {
+	eager?: boolean;
+	/** Fires once this action assigns a real `img.src`. */
+	onLoadStart?: () => void;
+}
+
 const watcherOf = new WeakMap<HTMLImageElement, Watcher>();
+const onLoadStartOf = new WeakMap<HTMLImageElement, () => void>();
 const pendingImages: Set<HTMLImageElement> = new Set();
 /** Images whose `sizes` this module set from their box, not their caller. */
 const measuredSizes = new WeakSet<HTMLImageElement>();
@@ -52,6 +59,7 @@ function loadImage(img: HTMLImageElement) {
 	if (!src || img.src === src) return;
 	applySrcset(img);
 	img.src = src;
+	onLoadStartOf.get(img)?.();
 }
 
 let pageObserver: IntersectionObserver | null = null;
@@ -176,7 +184,8 @@ export function cancelPendingImages() {
  * visible area, or at once with `eager`, which an image that must not wait
  * uses for its srcset and `sizes`.
  */
-export function lazyImage(img: HTMLImageElement, options: { eager?: boolean } = {}) {
+export function lazyImage(img: HTMLImageElement, options: LazyImageOptions = {}) {
+	if (options.onLoadStart) onLoadStartOf.set(img, options.onLoadStart);
 	const watcher = options.eager ? null : acquireWatcher(img);
 
 	if (watcher) {
@@ -193,8 +202,10 @@ export function lazyImage(img: HTMLImageElement, options: { eager?: boolean } = 
 	img.addEventListener('error', handleError);
 
 	return {
-		update() {
-			if (watcher) {
+		update(nextOptions: LazyImageOptions = {}) {
+			if (nextOptions.onLoadStart) onLoadStartOf.set(img, nextOptions.onLoadStart);
+			else onLoadStartOf.delete(img);
+			if (watcher && (!img.src || img.src === BLANK_GIF)) {
 				watcher.unobserve(img);
 				pendingImages.add(img);
 				watcher.observe(img);
@@ -204,6 +215,7 @@ export function lazyImage(img: HTMLImageElement, options: { eager?: boolean } = 
 			img.removeEventListener('load', handleLoad);
 			img.removeEventListener('error', handleError);
 			pendingImages.delete(img);
+			onLoadStartOf.delete(img);
 			if (watcher) {
 				watcher.unobserve(img);
 				watcherOf.delete(img);
