@@ -21,13 +21,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use droppedneedle_acquire::follows::rows::{ApprovalFields, FollowRow as NewFollow};
-use droppedneedle_acquire::requests::ledger::ApprovalState;
 use droppedneedle_auth::Role;
 use droppedneedle_auth::federated::password_import::HashScheme;
 use droppedneedle_auth::times::{ms_to_secs, parse_iso};
 use droppedneedle_auth::users::models::UserRecord as NewUser;
-use droppedneedle_catalog::concerts::models::{EventCity, MAX_CITIES};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -38,6 +35,91 @@ use crate::export::envelope::{
     AppPasswordRecord, ApprovalRecord, EventCityRecord, EventSeenRecord, ExportDoc, FollowRecord,
     ProviderRecord, UserRecord,
 };
+
+/// Cities kept per user (matches `catalog`'s `MAX_CITIES`).
+const MAX_CITIES: usize = 50;
+/// Smallest concert match radius in km (matches `catalog`).
+const MIN_RADIUS_KM: f64 = 1.0;
+/// Largest concert match radius in km (matches `catalog`).
+const MAX_RADIUS_KM: f64 = 500.0;
+
+/// One followed artist ready to write. Times are milliseconds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct NewFollow {
+    pub(super) user_id: String,
+    pub(super) artist_mbid: String,
+    pub(super) artist_name: String,
+    pub(super) auto_download: bool,
+    pub(super) followed_at: i64,
+    pub(super) updated_at: i64,
+}
+
+/// Auto-download approval state (matches `auto_download_approvals.state` CHECK).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum ApprovalState {
+    Pending,
+    Approved,
+    Rejected,
+    Revoked,
+}
+
+droppedneedle_kernel::spelled!(ApprovalState {
+    Pending => "pending",
+    Approved => "approved",
+    Rejected => "rejected",
+    Revoked => "revoked",
+});
+
+/// Fields of an auto-download approval row ready to insert or merge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ApprovalFields {
+    pub(super) state: ApprovalState,
+    pub(super) requested_at: i64,
+    pub(super) reviewed_by_id: Option<String>,
+    pub(super) reviewed_by_name: Option<String>,
+    pub(super) reviewed_at: Option<i64>,
+    pub(super) batch_id: Option<String>,
+    pub(super) source: Option<String>,
+}
+
+/// One validated concert city ready to write. Coordinates are in range and
+/// radius is clamped to 1-500 km, matching `catalog`'s rule.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct EventCity {
+    pub(super) city_name: String,
+    pub(super) latitude: f64,
+    pub(super) longitude: f64,
+    pub(super) radius_km: f64,
+    pub(super) country_code: Option<String>,
+}
+
+impl EventCity {
+    fn new(
+        city_name: String,
+        latitude: f64,
+        longitude: f64,
+        radius_km: f64,
+        country_code: Option<String>,
+    ) -> Option<Self> {
+        if !(-90.0..=90.0).contains(&latitude)
+            || !(-180.0..=180.0).contains(&longitude)
+            || !radius_km.is_finite()
+        {
+            return None;
+        }
+        Some(Self {
+            city_name,
+            latitude,
+            longitude,
+            radius_km: radius_km.clamp(MIN_RADIUS_KM, MAX_RADIUS_KM),
+            country_code,
+        })
+    }
+
+    const fn radius_km(&self) -> f64 {
+        self.radius_km
+    }
+}
 
 /// Report outcome for a v2 value that was changed so v3 could take it.
 const CONVERTED: &str = "converted";
@@ -558,7 +640,7 @@ impl Plan {
             return;
         }
         let name = city.city_name.trim().to_owned();
-        let Ok(new_city) = EventCity::new(
+        let Some(new_city) = EventCity::new(
             name.clone(),
             city.latitude,
             city.longitude,

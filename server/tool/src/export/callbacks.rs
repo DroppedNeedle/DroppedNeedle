@@ -20,10 +20,11 @@ use crate::export::exporter::{V2Snapshot, open_v2_db, table_exists};
 use crate::export::sections::contributions::CALLBACK_TOKENS;
 use crate::export::sql::{ADMINS, AdminRow};
 use crate::export::v2dir::read_config;
-use droppedneedle_acquire::imports::spotify_oauth::{SPOTIFY_CALLBACK_PATH, redirect_uri};
 
 /// v2's Spotify callback path.
 pub const SPOTIFY_V2_CALLBACK_PATH: &str = "/api/v1/me/connections/spotify/auth/callback";
+/// v3's Spotify callback path (matches `acquire`'s `SPOTIFY_CALLBACK_PATH`).
+pub const SPOTIFY_CALLBACK_PATH: &str = "/api/v3/acquire/spotify/auth/callback";
 /// v2's single sign-on callback path.
 pub const OIDC_V2_CALLBACK_PATH: &str = "/api/v1/auth/oidc/callback";
 /// v3's single sign-on callback path.
@@ -212,6 +213,19 @@ fn oidc_change(config: &Map<String, Value>, base_path: &str) -> Option<AddressCh
     })
 }
 
+/// Build a Spotify OAuth redirect URI the same way acquire does:
+/// configured origin (trailing slashes stripped), deployment base path
+/// inserted once when non-empty and not already at the end of the origin,
+/// then callback path.
+fn spotify_redirect_uri(callback_path: &str, configured_origin: &str, base_path: &str) -> String {
+    let base = configured_origin.trim().trim_end_matches('/');
+    if base_path.is_empty() || base.ends_with(base_path) {
+        format!("{base}{callback_path}")
+    } else {
+        format!("{base}{base_path}{callback_path}")
+    }
+}
+
 /// A Spotify app is registered once v2 holds its client id. Both
 /// addresses are built the way v2 and v3 build them: the saved origin,
 /// then the base path, then the callback path.
@@ -221,7 +235,7 @@ fn spotify_change(config: &Map<String, Value>, base_path: &str) -> Option<Addres
         return None;
     }
     let origin = text(section, "spotify_redirect_origin");
-    let address = |path: &str| Address::from_parts(redirect_uri(path, origin, "", base_path));
+    let address = |path: &str| Address::from_parts(spotify_redirect_uri(path, origin, base_path));
     Some(AddressChange {
         feature: CallbackFeature::Spotify,
         old: address(SPOTIFY_V2_CALLBACK_PATH),

@@ -8,6 +8,6 @@
 # arm64 server was 114.6 MB on 2026-11-24).
 #
 # path                    ceiling_mb  set_on      reason
-server/droppedneedle      183         2026-11-29  166.7 MB measured on amd64 with thin LTO, plus 10%
-server/droppedneedle-tool 34          2026-11-29  30.9 MB measured on amd64 with thin LTO (links library sound deps), plus 10%
+server/droppedneedle      183         2026-11-29  166.7 MB amd64 baseline plus 10% (LTO disabled since; re-measure before lowering)
+server/droppedneedle-tool 34          2026-11-29  30.9 MB amd64 baseline plus 10% (LTO disabled and sound split out since; re-measure before lowering)
 web-ui                    8.5         2026-11-25  7.8 MB measured, plus 10%

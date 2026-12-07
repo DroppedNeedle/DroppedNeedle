@@ -23,12 +23,15 @@ use super::sql;
 use super::{CarryError, SectionResult, bundle};
 use crate::export::sections::requests::REQUESTS;
 use crate::import::report::now_ms;
-use droppedneedle_acquire::requests::ledger::RequestStatus;
 use droppedneedle_kernel::db::statement::Statement;
 use droppedneedle_kernel::db::time::Millis;
 
 /// Report entity and section marker name.
 pub(crate) const ENTITY: &str = "unfinished_request";
+
+/// Stored `request_history.status` values for unfinished carried rows.
+const STATUS_AWAITING_APPROVAL: &str = "awaiting_approval";
+const STATUS_PENDING: &str = "pending";
 
 /// Settle and start the carried unfinished requests. On a dry run, count.
 pub(crate) fn apply(conn: &Connection, dry_run: bool) -> Result<SectionResult, CarryError> {
@@ -38,12 +41,8 @@ pub(crate) fn apply(conn: &Connection, dry_run: bool) -> Result<SectionResult, C
     if !present.iter().any(|column| column.name == "status") {
         return Ok(result);
     }
-    let waiting = count(
-        conn,
-        sql::UNFINISHED_BUNDLED,
-        RequestStatus::AwaitingApproval,
-    )?;
-    let starting = count(conn, sql::UNFINISHED_BUNDLED, RequestStatus::Pending)?;
+    let waiting = count(conn, sql::UNFINISHED_BUNDLED, STATUS_AWAITING_APPROVAL)?;
+    let starting = count(conn, sql::UNFINISHED_BUNDLED, STATUS_PENDING)?;
     result.rows = waiting + starting;
     if result.rows == 0 {
         return Ok(result);
@@ -64,12 +63,8 @@ pub(crate) fn apply(conn: &Connection, dry_run: bool) -> Result<SectionResult, C
         sql::SETTLE_UNFINISHED_OWNED.text(),
         params![Millis(now_ms())],
     )? as u64;
-    let waiting = count(
-        conn,
-        sql::UNFINISHED_LANDED,
-        RequestStatus::AwaitingApproval,
-    )?;
-    let starting = count(conn, sql::UNFINISHED_LANDED, RequestStatus::Pending)?;
+    let waiting = count(conn, sql::UNFINISHED_LANDED, STATUS_AWAITING_APPROVAL)?;
+    let starting = count(conn, sql::UNFINISHED_LANDED, STATUS_PENDING)?;
     let moved = conn.execute(sql::START_UNFINISHED_AFRESH.text(), [])? as u64;
     result.written = owned + moved;
     let one = |count: u64, single: &'static str, plural: &'static str| {
@@ -105,7 +100,7 @@ pub(crate) fn apply(conn: &Connection, dry_run: bool) -> Result<SectionResult, C
 }
 
 /// How many requests in `status` one counting statement finds.
-fn count(conn: &Connection, statement: Statement, status: RequestStatus) -> rusqlite::Result<u64> {
+fn count(conn: &Connection, statement: Statement, status: &str) -> rusqlite::Result<u64> {
     let count: i64 = conn.query_row(statement.text(), params![status], |row| row.get(0))?;
     Ok(u64::try_from(count).unwrap_or(0))
 }

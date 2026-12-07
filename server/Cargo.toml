@@ -32,7 +32,7 @@ chacha20poly1305 = "0.10"
 deunicode = "1"
 flate2 = "1"
 futures-util = "0.3"
-getrandom = "0.3"
+getrandom = "0.4"
 hex = "0.4"
 ipnet = "2"
 libc = "0.2"
@@ -40,7 +40,7 @@ lofty = "0.25"
 md5 = "0.7"
 reqwest = { version = "0.12", default-features = false, features = ["multipart", "rustls-tls"] }
 ring = "0.17"
-sha1 = "0.10"
+sha1 = "0.11"
 rubato = { version = "0.16", default-features = false }
 realfft = "3.5"
 percent-encoding = "2"
@@ -70,7 +70,7 @@ utoipa = "5"
 # 0.3 needs utoipa 6.
 utoipa-axum = "=0.2.0"
 uuid = { version = "1", features = ["v4"] }
-zip = { version = "9", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 aes = "0.9"
 cbc = { version = "0.2", features = ["alloc"] }
 hmac = "0.13"
@@ -96,7 +96,7 @@ serde-saphyr = { version = "=2.2.0", default-features = false, features = ["dese
 # Unicode script classes for Picard's "is this name in Latin script" test
 # when translating artist names. Already in the tree under tracing's
 # env-filter (regex-automata, regex-syntax).
-regex = "1.13.1"
+regex = { version = "1.13.1", default-features = false, features = ["std", "unicode-gencat", "unicode-script"] }
 # Joins the parts of a declared SQL statement at compile time, so a
 # statement built from a column list is still one `&'static str` the schema
 # test can prepare. Zlib. It brings three small crates of the same author
@@ -173,7 +173,7 @@ hex.workspace = true
 image.workspace = true
 md5.workspace = true
 lofty.workspace = true
-regex.workspace = true
+regex = { workspace = true, features = ["default"] }
 ring.workspace = true
 toml.workspace = true
 tracing-subscriber.workspace = true
