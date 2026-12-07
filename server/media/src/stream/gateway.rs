@@ -388,7 +388,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
             }
             MediaBody::Chunks(chunks) => chunks,
             MediaBody::Bytes(bytes) => futures_util::stream::once(async { Ok(bytes) }).boxed(),
-            MediaBody::File(_) | MediaBody::OpenFile(_) | MediaBody::Empty => {
+            MediaBody::OpenFile(_) | MediaBody::Empty => {
                 return Err(StreamFault::Internal {
                     cause: "a remote read answered no body to transcode".to_owned(),
                 });

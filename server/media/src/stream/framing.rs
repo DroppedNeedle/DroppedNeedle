@@ -321,7 +321,6 @@ pub fn frame(
             match body {
                 MediaBody::Bytes(bytes) => FramedBody::Bytes(bytes),
                 MediaBody::Chunks(chunks) => FramedBody::Stream(hold(chunks)),
-                MediaBody::File(path) => FramedBody::Stream(hold(file_range(path, 0, total_len))),
                 MediaBody::OpenFile(file) => {
                     FramedBody::Stream(hold(open_file_range(file, 0, total_len)))
                 }
@@ -460,7 +459,6 @@ fn direct_body(
                 .ok_or_else(|| StreamError::internal("engine short-read the ranged object"))?;
             Ok(FramedBody::Bytes(slice.to_vec()))
         }
-        MediaBody::File(path) => Ok(FramedBody::Stream(hold(file_range(path, start, len)))),
         MediaBody::OpenFile(file) => {
             Ok(FramedBody::Stream(hold(open_file_range(file, start, len))))
         }
@@ -474,11 +472,28 @@ fn direct_body(
 /// Read size of one file chunk.
 const FILE_CHUNK: u64 = 64 * 1024;
 
+/// Read up to `min(remaining, FILE_CHUNK)` bytes into uninitialized capacity
+/// via `read_buf`, avoiding a 64 KiB zero-fill on every chunk.
+async fn read_file_chunk(file: &mut tokio::fs::File, remaining: u64) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt as _;
+
+    let want = usize::try_from(remaining.min(FILE_CHUNK)).unwrap_or(0);
+    let mut buf = Vec::with_capacity(want);
+    let read = file.take(want as u64).read_buf(&mut buf).await?;
+    if read == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "file ended before the advertised length",
+        ));
+    }
+    Ok(buf)
+}
+
 /// Stream `len` bytes from an already-opened file handle starting at `start`.
 /// Keeps the original open inode across concurrent path renames or unlinks.
 /// A file that ends early fails the stream instead of sending short.
 pub fn open_file_range(file: std::fs::File, start: u64, len: u64) -> ChunkStream {
-    use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+    use tokio::io::AsyncSeekExt as _;
 
     struct Cursor {
         file: tokio::fs::File,
@@ -494,17 +509,8 @@ pub fn open_file_range(file: std::fs::File, start: u64, len: u64) -> ChunkStream
                 .await?;
             cursor.seeked = true;
         }
-        let want = usize::try_from(cursor.remaining.min(FILE_CHUNK)).unwrap_or(0);
-        let mut buf = vec![0u8; want];
-        let read = cursor.file.read(&mut buf).await?;
-        if read == 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "file ended before the advertised length",
-            ));
-        }
-        buf.truncate(read);
-        cursor.remaining = cursor.remaining.saturating_sub(read as u64);
+        let buf = read_file_chunk(&mut cursor.file, cursor.remaining).await?;
+        cursor.remaining = cursor.remaining.saturating_sub(buf.len() as u64);
         Ok((buf, cursor))
     }
     let cursor = Cursor {
@@ -528,7 +534,7 @@ pub fn open_file_range(file: std::fs::File, start: u64, len: u64) -> ChunkStream
 /// its folder, when the stream is first polled. A file that ends early
 /// fails the stream instead of sending short.
 pub fn file_range(located: LocatedFile, start: u64, len: u64) -> ChunkStream {
-    use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+    use tokio::io::AsyncSeekExt as _;
 
     struct Cursor {
         located: LocatedFile,
@@ -549,17 +555,8 @@ pub fn file_range(located: LocatedFile, start: u64, len: u64) -> ChunkStream {
                 file
             }
         };
-        let want = usize::try_from(cursor.remaining.min(FILE_CHUNK)).unwrap_or(0);
-        let mut buf = vec![0u8; want];
-        let read = file.read(&mut buf).await?;
-        if read == 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "file ended before the advertised length",
-            ));
-        }
-        buf.truncate(read);
-        cursor.remaining = cursor.remaining.saturating_sub(read as u64);
+        let buf = read_file_chunk(&mut file, cursor.remaining).await?;
+        cursor.remaining = cursor.remaining.saturating_sub(buf.len() as u64);
         cursor.file = Some(file);
         Ok((buf, cursor))
     }
