@@ -1,10 +1,10 @@
 -- Keep one total per local item so ordering by plays never rereads the log.
 -- Album rows count only direct plays. Track plays follow current membership.
 CREATE TABLE media_server_play_counts (
-    kind TEXT NOT NULL CHECK (kind IN ('artists', 'albums', 'tracks')),
+    item_kind TEXT NOT NULL CHECK (item_kind IN ('artists', 'albums', 'tracks')),
     item_id TEXT NOT NULL,
     plays INTEGER NOT NULL CHECK (plays > 0),
-    PRIMARY KEY (kind, item_id)
+    PRIMARY KEY (item_kind, item_id)
 ) STRICT, WITHOUT ROWID;
 
 INSERT INTO media_server_play_counts
@@ -19,19 +19,19 @@ WHERE local_track_id IS NOT NULL GROUP BY local_track_id;
 
 -- The same delta handles recording, retargeting, detaching and deleting plays.
 CREATE VIEW media_server_play_count_delta AS
-SELECT kind, item_id, 0 AS change FROM media_server_play_counts WHERE 0;
+SELECT item_kind, item_id, 0 AS change FROM media_server_play_counts WHERE 0;
 
 CREATE TRIGGER trg_media_server_play_count_delta
 INSTEAD OF INSERT ON media_server_play_count_delta
 WHEN NEW.item_id IS NOT NULL
 BEGIN
     DELETE FROM media_server_play_counts
-    WHERE kind = NEW.kind AND item_id = NEW.item_id AND NEW.change = -1 AND plays = 1;
+    WHERE item_kind = NEW.item_kind AND item_id = NEW.item_id AND NEW.change = -1 AND plays = 1;
     UPDATE media_server_play_counts SET plays = plays - 1
-    WHERE kind = NEW.kind AND item_id = NEW.item_id AND NEW.change = -1;
-    INSERT INTO media_server_play_counts(kind, item_id, plays)
-    SELECT NEW.kind, NEW.item_id, 1 WHERE NEW.change = 1
-    ON CONFLICT(kind, item_id) DO UPDATE SET plays = plays + 1;
+    WHERE item_kind = NEW.item_kind AND item_id = NEW.item_id AND NEW.change = -1;
+    INSERT INTO media_server_play_counts(item_kind, item_id, plays)
+    SELECT NEW.item_kind, NEW.item_id, 1 WHERE NEW.change = 1
+    ON CONFLICT(item_kind, item_id) DO UPDATE SET plays = plays + 1;
 END;
 
 CREATE TRIGGER trg_media_server_play_insert

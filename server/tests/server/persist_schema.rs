@@ -620,7 +620,7 @@ const SHIPPED: &[(&str, &str)] = &[
     ),
     (
         "0215_server_play_counts.sql",
-        "320f32d0d03403683fcdb20daa3ec5f3ec581a8dd265a6be85960434c99418ed",
+        "1e600d508737439130eed0d9d7140df1727625b1718ac193fed961e076dbe0ed",
     ),
 ];
 
@@ -11185,7 +11185,7 @@ fn server_play_counts_upgrade_and_keep_in_step_with_history() {
     let totals = || {
         texts(
             &conn,
-            "SELECT kind || ':' || item_id || ':' || plays FROM media_server_play_counts ORDER BY kind, item_id",
+            "SELECT item_kind || ':' || item_id || ':' || plays FROM media_server_play_counts ORDER BY item_kind, item_id",
             [],
         )
     };
