@@ -2526,6 +2526,7 @@ async fn fit_other_edition_checks_cached_first_clones_across_editions_and_preser
                 album_title: "Blue Lines",
                 edition_mode: EditionMode::Pinned,
                 cooled_down_peers: &no_cooldown,
+                held_tier: None,
             },
             &policy,
         )
@@ -2534,8 +2535,14 @@ async fn fit_other_edition_checks_cached_first_clones_across_editions_and_preser
         assert_eq!(pick.folder_hits.len(), 4, "folder_hits retains all 4 hits");
         // Mark as unfit for a 5-track edition so fit_edition runs against the 4-track edition.
         pick.total = 5;
-        let mut candidate =
-            Candidate::from_listed_folder(pick, &policy, "Massive Attack", "Blue Lines", false);
+        let mut candidate = Candidate::from_listed_folder(
+            pick,
+            &policy,
+            "Massive Attack",
+            "Blue Lines",
+            false,
+            None,
+        );
         assert_eq!(candidate.listed_audio(), 4);
         assert_eq!(candidate.view.files.len(), 1);
         let four_tracks: Vec<ExpectedTrack> = TITLES
@@ -3731,5 +3738,794 @@ async fn cached_failover_advances_past_offline_peer_without_backoff() {
         searches_before,
         "advancing past offline cached peer must spend zero new slskd searches"
     );
+    drop(rig.staging);
+}
+
+fn mp3_peer(username: &str, folder: &str, bitrate: i32, upload_speed: i64) -> Value {
+    let files: Vec<Value> = TITLES
+        .iter()
+        .enumerate()
+        .map(|(index, (title, length))| {
+            json!({
+                "filename": format!("{folder}\\0{} {title}.mp3", index + 1),
+                "size": 10_000_000,
+                "extension": "mp3",
+                "bitRate": bitrate,
+                "sampleRate": 44_100,
+                "length": length,
+            })
+        })
+        .collect();
+    json!({
+        "username": username,
+        "hasFreeUploadSlot": true,
+        "uploadSpeed": upload_speed,
+        "queueLength": 0,
+        "fileCount": files.len(),
+        "lockedFileCount": 0,
+        "files": files,
+        "lockedFiles": [],
+        "token": 1,
+    })
+}
+
+async fn seed_library_held_tier(db: &AcquireDb, group_mbid: &str, format: &str, bitrate: i64) {
+    let group_mbid = group_mbid.to_owned();
+    let format = format.to_owned();
+    db.write("test.seed_library_held_tier", move |tx| {
+        tx.execute_batch(
+            "INSERT OR IGNORE INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+               VALUES ('ar-ma', 'Massive Attack', 'massive attack', 'group', 0, 0);
+             INSERT OR IGNORE INTO local_albums (id, root_id, grouping_key, title, title_folded,
+               album_artist_id, album_artist_name, grouping_source, created_at, updated_at)
+               VALUES ('al-bl', 'r1', 'al-bl', 'Blue Lines', 'blue lines', 'ar-ma', 'Massive Attack', 'automatic', 0, 0);",
+        )?;
+        tx.execute(
+            "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+               path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+               album_title, album_title_folded, file_format, bit_rate, ingest_source,
+               imported_at, membership_source, availability, embedded_release_group_mbid)
+               VALUES ('tr-bl-1', 'al-bl', 'r1', '/m/01.mp3', '01.mp3', 'h-bl-1', 1, 0, 's',
+                 'Safe From Harm', 'safe from harm', 'Blue Lines', 'blue lines', ?1, ?2,
+                 'scan', 0, 'automatic', 'indexed', ?3)",
+            rusqlite::params![format, bitrate, group_mbid],
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("library seeds");
+}
+
+struct EventRecorder {
+    kinds: std::sync::Mutex<Vec<String>>,
+}
+
+impl droppedneedle_plugins::runtime::PluginConnection for EventRecorder {
+    fn call<'a>(
+        &'a self,
+        method: &'a str,
+        params: Value,
+        _timeout: std::time::Duration,
+    ) -> droppedneedle_plugins::runtime::BoxFuture<
+        'a,
+        Result<Value, droppedneedle_plugins::runtime::CallError>,
+    > {
+        if method == droppedneedle_plugins::protocol::methods::EVENT
+            && let Some(kind) = params.get("kind").and_then(Value::as_str)
+        {
+            self.kinds.lock().expect("kinds").push(kind.to_owned());
+        }
+        Box::pin(async { Ok(json!({"ok": true})) })
+    }
+
+    fn notify(&self, _method: &str, _params: Value) {}
+
+    fn status(&self) -> droppedneedle_plugins::runtime::RuntimeStatus {
+        droppedneedle_plugins::runtime::RuntimeStatus {
+            state: droppedneedle_plugins::runtime::RuntimeState::Running,
+            restarts: 0,
+            last_error: None,
+            implemented: Vec::new(),
+        }
+    }
+
+    fn stop(&self) -> droppedneedle_plugins::runtime::BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+struct RecorderLauncher(Arc<EventRecorder>);
+
+impl droppedneedle_plugins::runtime::PluginLauncher for RecorderLauncher {
+    fn launch(
+        &self,
+        _spec: droppedneedle_plugins::runtime::LaunchSpec,
+    ) -> Result<Arc<dyn droppedneedle_plugins::runtime::PluginConnection>, String> {
+        Ok(self.0.clone())
+    }
+}
+
+fn recording_plugin_host(
+    platform: &droppedneedle_kernel::platform::Platform,
+    library: droppedneedle_library::wiring::LibraryCore,
+) -> (
+    Arc<droppedneedle_plugins::host::PluginHost>,
+    Arc<EventRecorder>,
+) {
+    let folder = platform.config.plugins_dir().join("recorder");
+    std::fs::create_dir_all(&folder).expect("plugin folder");
+    std::fs::write(
+        folder.join("plugin.toml"),
+        "[plugin]\n\
+         name = \"recorder\"\n\
+         version = \"1.0.0\"\n\
+         api_version = 2\n\
+         entrypoint = \"plugin:Recorder\"\n\
+         capabilities = [\"subscriber\"]\n",
+    )
+    .expect("manifest");
+    let recorder = Arc::new(EventRecorder {
+        kinds: std::sync::Mutex::new(Vec::new()),
+    });
+    let host = droppedneedle_plugins::host::PluginHost::new(
+        platform.config.plugins_dir(),
+        platform.settings.clone(),
+        Arc::new(RecorderLauncher(recorder.clone())),
+        droppedneedle_plugins::wiring::tick_store(platform),
+        library,
+    );
+    host.load_all();
+    assert!(
+        host.get("recorder").is_some(),
+        "recorder subscriber plugin must load"
+    );
+    std::fs::create_dir_all(host.data_dir("recorder")).expect("data dir");
+    host.update_settings("recorder", true, std::collections::HashMap::new())
+        .expect("recorder enabled");
+    (host, recorder)
+}
+
+async fn wait_reviews_idle(worker: &DownloadWorker) {
+    tokio::time::timeout(crate::common::PATIENCE, async {
+        while worker.reviews_running() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("review finishes");
+}
+
+fn newznab_xml_router(items_xml: String) -> axum::Router {
+    use axum::extract::Query;
+    use axum::http::header;
+    use axum::response::IntoResponse;
+
+    axum::Router::new().route(
+        "/api",
+        axum::routing::get(
+            move |Query(params): Query<std::collections::HashMap<String, String>>| {
+                let items_xml = items_xml.clone();
+                async move {
+                    let body = if params.get("t").map(String::as_str) == Some("caps") {
+                        r#"<?xml version="1.0" encoding="UTF-8"?>
+<caps>
+  <searching>
+    <search available="yes" supportedParams="q"/>
+    <music-search available="yes" supportedParams="q,artist,album,year"/>
+  </searching>
+  <categories>
+    <category id="3000" name="Audio">
+      <subcat id="3010" name="MP3"/>
+      <subcat id="3040" name="Lossless"/>
+    </category>
+  </categories>
+</caps>"#
+                            .to_owned()
+                    } else {
+                        format!(
+                            r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">
+  <channel>{items_xml}</channel>
+</rss>"#
+                        )
+                    };
+                    ([(header::CONTENT_TYPE, "application/xml")], body).into_response()
+                }
+            },
+        ),
+    )
+}
+
+#[tokio::test]
+async fn upgrade_review_omits_non_upgrade_candidates_and_settles_unserved_as_no_better_copy_without_download_failed_event()
+ {
+    use droppedneedle_acquire::clients::LiveClients;
+    use droppedneedle_acquire::downloads::worker::{WorkerPorts, WorkerSettings};
+    use droppedneedle_acquire::landing::LandingService;
+    use droppedneedle_acquire::landing::library::LibraryLanding;
+    use droppedneedle_acquire::readiness::SourceReadiness;
+    use droppedneedle_acquire::target::Targets;
+    use droppedneedle_acquire::usenet::policy::QualityTier;
+    use droppedneedle_acquire::wiring::ClientLives;
+    use droppedneedle_kernel::http_client::HttpClientFactory;
+    use droppedneedle_kernel::runtime_config::secret_sections::NewznabIndexer as Indexer;
+    use droppedneedle_providers::{ProviderEndpoints, Providers, ReqwestWire};
+    use droppedneedle_testkit::usenet::{SabnzbdMock, serve_loopback};
+
+    let mock = MockSlskd::start().await.expect("slskd mock");
+    mock.script_responses(vec![
+        mp3_peer(
+            "peer-320",
+            "@@music\\Massive Attack\\Blue Lines 320",
+            320,
+            2_000_000,
+        ),
+        mp3_peer(
+            "peer-256",
+            "@@music\\Massive Attack\\Blue Lines 256",
+            256,
+            2_000_000,
+        ),
+    ]);
+    let sab = SabnzbdMock::new();
+    let (sab_base, _sab_server) = serve_loopback(sab.router()).await.expect("sab serves");
+    let mp3_rss = r#"
+    <item>
+      <title>Massive Attack - Blue Lines (1991) [MP3 320]</title>
+      <guid>mp3-320-guid</guid>
+      <enclosure url="http://127.0.0.1/nzb/mp3.nzb" length="120000000" type="application/x-nzb"/>
+      <newznab:attr name="category" value="3010"/>
+      <newznab:attr name="size" value="120000000"/>
+      <newznab:attr name="files" value="4"/>
+    </item>"#
+        .to_owned();
+    let (indexer_base, _indexer_server) = serve_loopback(newznab_xml_router(mp3_rss))
+        .await
+        .expect("indexer serves");
+
+    let scratch = AcquireDb::scratch().expect("scratch db");
+    let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+        1_800_000_000_000,
+    ));
+    let db = AcquireDb::new(scratch.db().clone(), clock.clone());
+    db.add_user("u1", "U", "user").await.expect("user seeds");
+    seed_library_held_tier(&db, GROUP, "mp3", 320).await;
+
+    let staging = crate::common::ScratchDir::new("upgrade-review-test");
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+    let settings = droppedneedle_acquire::test_support::scratch_settings(&staging.join("settings"))
+        .expect("settings");
+    save_slskd(&settings, &mock.base_url());
+    std::fs::create_dir_all(staging.join("sab")).expect("sab dir");
+    crate::common::acquire::save_sabnzbd(&settings, &sab_base, &staging.join("sab"));
+    settings
+        .save_indexer_blocking(Indexer {
+            name: "Mp3Indexer".to_owned(),
+            url: format!("{indexer_base}/api"),
+            api_key: "NZKEY".into(),
+            categories: vec![3010, 3040],
+            enabled: true,
+            ..Default::default()
+        })
+        .expect("indexer saves");
+
+    let dir = db.path().parent().expect("dir").to_path_buf();
+    let platform = crate::common::TestPlatform::on(db.db(), &dir).build().await;
+    let (library, _) = crate::common::library::library_at(&platform);
+    let (plugins, recorder) = recording_plugin_host(&platform, library.core.clone());
+
+    let mut albums = fixed_albums();
+    albums.recordings.insert(
+        "aaaaaaaa-0000-4000-8000-000000000000".to_owned(),
+        vec![ReleaseCandidate {
+            id: RELEASE.to_owned(),
+            status: Some("Official".to_owned()),
+            date: Some("1991-04-08".to_owned()),
+            release_group_mbid: GROUP.to_owned(),
+            primary_type: Some("Album".to_owned()),
+            secondary_types: Vec::new(),
+        }],
+    );
+    let targets = Arc::new(Targets::new(
+        journal.clone(),
+        Arc::new(albums),
+        crate::common::bundles::closed_catalog(db.db()).await,
+    ));
+    let landing = Arc::new(LandingService::new(
+        journal.clone(),
+        Arc::new(LibraryLanding::new(
+            &library,
+            library.imports.releases.clone(),
+        )),
+        settings.live(),
+        dir.join("held"),
+        settings.live(),
+        settings.live(),
+    ));
+    let http = HttpClientFactory::new().expect("http");
+    let newznab = Providers::unpaced_on(
+        Arc::new(ReqwestWire::new(&http)),
+        clock.clone(),
+        ProviderEndpoints::closed(),
+    )
+    .newznab;
+    let clients = Arc::new(LiveClients::new(
+        http.no_redirect().clone(),
+        http.same_host_redirects().clone(),
+        http.public_no_redirect().clone(),
+        newznab,
+        ClientLives::new(&settings),
+        staging.join("slskd"),
+        journal.clone(),
+        targets.clone(),
+        plugins.clone(),
+        droppedneedle_acquire::test_support::deemix_wiring(
+            &settings,
+            clock.clone(),
+            &Providers::closed(),
+        )
+        .expect("deemix wiring"),
+    ));
+    let worker_settings = Arc::new(WorkerSettings::new(&settings, clients));
+    let worker = Arc::new(DownloadWorker::new(
+        journal.clone(),
+        worker_settings.clone(),
+        SourceReadiness::new(worker_settings),
+        EventHub::new(),
+        Default::default(),
+        WorkerPorts {
+            landing,
+            plugins,
+            targets: targets.clone(),
+        },
+    ));
+
+    let task_id = "0123456789abcdef0123456789ab0001";
+    seed_album_task(&journal, task_id, "upgrade").await;
+
+    worker.run_once(1).await;
+    wait_reviews_idle(&worker).await;
+    worker.run_once(2).await;
+
+    // Allow any background subscriber dispatch to flush.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let task = journal
+        .read_task(task_id)
+        .await
+        .expect("reads")
+        .expect("exists");
+    assert_eq!(task.status.as_str(), "cancelled");
+    assert_eq!(task.outcome_code, Some(Reason::NoBetterCopy));
+    assert!(
+        journal
+            .read_source_handles(
+                task_id,
+                &droppedneedle_acquire::downloads::SourceTag::Soulseek,
+            )
+            .await
+            .expect("handles")
+            .is_empty(),
+        "0 Soulseek downloads enqueued"
+    );
+    assert!(
+        journal
+            .read_source_handles(
+                task_id,
+                &droppedneedle_acquire::downloads::SourceTag::Usenet,
+            )
+            .await
+            .expect("handles")
+            .is_empty(),
+        "0 Usenet downloads enqueued"
+    );
+    assert_eq!(
+        recorder
+            .kinds
+            .lock()
+            .expect("kinds")
+            .iter()
+            .filter(|kind| kind.as_str() == "download_failed")
+            .count(),
+        0,
+        "settling an upgrade as NoBetterCopy must not emit DownloadFailed"
+    );
+
+    // Single-track upgrade in Targets::remember resolves held_tier via &release.release_group_mbid.
+    let track_task_id = "0123456789abcdef0123456789ab0002";
+    journal
+        .run("test.seed_track_upgrade", |store| {
+            store.insert_track_task(
+                &NewTask {
+                    id: track_task_id.to_owned(),
+                    user_id: "u1".to_owned(),
+                    artist_name: "Massive Attack".to_owned(),
+                    album_title: "Safe From Harm".to_owned(),
+                    release_group_mbid: String::new(),
+                    origin: "upgrade".to_owned(),
+                    retry_count: 0,
+                },
+                "aaaaaaaa-0000-4000-8000-000000000000",
+                1_800_000_000.0,
+            )
+        })
+        .await
+        .expect("track upgrade seeds");
+    let track_row = journal
+        .read_task(track_task_id)
+        .await
+        .expect("reads")
+        .expect("exists");
+    assert!(track_row.release_group_mbid.is_empty());
+    let resolved = targets.target(&track_row).await.expect("resolves");
+    assert!(resolved.is_upgrade);
+    assert_eq!(resolved.held_tier, Some(QualityTier::Mp3_320));
+    drop(staging);
+}
+
+#[tokio::test]
+async fn user_joined_upgrade_with_no_upgrade_candidates_settles_without_wedging_in_queued() {
+    let mock = MockSlskd::start().await.expect("mock starts");
+    mock.script_responses(vec![mp3_peer(
+        "peer-320",
+        "@@music\\Massive Attack\\Blue Lines",
+        320,
+        2_000_000,
+    )]);
+    let rig = rig(&mock, true).await;
+    seed_library_held_tier(&rig.db, GROUP, "mp3", 320).await;
+
+    let task_id = "0123456789abcdef0123456789ab0010";
+    seed_album_task(&rig.journal, task_id, "upgrade").await;
+    rig.journal
+        .db()
+        .write("test.join_request", |tx| {
+            tx.execute(
+                "INSERT INTO request_history (musicbrainz_id_lower, musicbrainz_id, artist_name, \
+                 album_title, requested_at, status, user_id, download_task_id, request_kind) \
+                 VALUES (?1, ?1, 'Massive Attack', 'Blue Lines', 1, 'downloading', 'u1', ?2, \
+                 'album')",
+                [GROUP, task_id],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("request joins upgrade");
+
+    rig.worker.run_once(1).await;
+    wait_reviews_idle(&rig.worker).await;
+    rig.worker.run_once(2).await;
+
+    let task = rig
+        .journal
+        .read_task(task_id)
+        .await
+        .expect("reads")
+        .expect("exists");
+    assert_eq!(
+        task.search_job_id, None,
+        "must not park a 0-candidate search job on a user-joined upgrade"
+    );
+    assert_eq!(
+        task.status.as_str(),
+        "failed",
+        "user-joined upgrade with no better copy settles honestly instead of wedging in queued"
+    );
+    assert_eq!(task.outcome_code, Some(Reason::NoBetterCopy));
+    assert!(
+        rig.journal
+            .read_source_handles(
+                task_id,
+                &droppedneedle_acquire::downloads::SourceTag::Soulseek,
+            )
+            .await
+            .expect("handles")
+            .is_empty(),
+        "0 downloads enqueued"
+    );
+    drop(rig.staging);
+}
+
+#[tokio::test]
+async fn multi_source_rejection_precedence_prefers_nothing_allowed_over_no_better_copy_over_no_source()
+ {
+    use droppedneedle_acquire::clients::LiveClients;
+    use droppedneedle_acquire::downloads::worker::{WorkerPorts, WorkerSettings};
+    use droppedneedle_acquire::landing::LandingService;
+    use droppedneedle_acquire::landing::library::LibraryLanding;
+    use droppedneedle_acquire::readiness::SourceReadiness;
+    use droppedneedle_acquire::target::Targets;
+    use droppedneedle_acquire::wiring::ClientLives;
+    use droppedneedle_kernel::http_client::HttpClientFactory;
+    use droppedneedle_kernel::runtime_config::secret_sections::NewznabIndexer as Indexer;
+    use droppedneedle_providers::{ProviderEndpoints, Providers, ReqwestWire};
+    use droppedneedle_testkit::usenet::{SabnzbdMock, serve_loopback};
+
+    async fn run_case(
+        case_name: &str,
+        slskd_responses: Vec<Value>,
+        usenet_rss: String,
+        source_order: Vec<&str>,
+        cd_only_flac: bool,
+    ) -> (String, Option<Reason>, usize) {
+        let slskd = MockSlskd::start().await.expect("slskd");
+        slskd.script_responses(slskd_responses);
+        let sab = SabnzbdMock::new();
+        let (sab_base, _sab_server) = serve_loopback(sab.router()).await.expect("sab");
+        let (idx_base, _idx_server) = serve_loopback(newznab_xml_router(usenet_rss))
+            .await
+            .expect("indexer");
+
+        let scratch = AcquireDb::scratch().expect("scratch");
+        let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+            1_800_000_000_000,
+        ));
+        let db = AcquireDb::new(scratch.db().clone(), clock.clone());
+        db.add_user("u1", "U", "user").await.expect("user");
+        seed_library_held_tier(&db, GROUP, "mp3", 320).await;
+
+        let staging = crate::common::ScratchDir::new("precedence-test");
+        let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+        let settings =
+            droppedneedle_acquire::test_support::scratch_settings(&staging.join("settings"))
+                .expect("settings");
+        save_slskd(&settings, &slskd.base_url());
+        std::fs::create_dir_all(staging.join("sab")).expect("sab dir");
+        crate::common::acquire::save_sabnzbd(&settings, &sab_base, &staging.join("sab"));
+        settings
+            .save_indexer_blocking(Indexer {
+                name: "PrecIndexer".to_owned(),
+                url: format!("{idx_base}/api"),
+                api_key: "NZKEY".into(),
+                categories: vec![3010, 3040],
+                enabled: true,
+                ..Default::default()
+            })
+            .expect("indexer saves");
+        settings
+            .save_blocking(
+                droppedneedle_kernel::runtime_config::sections::SourcePriority(
+                    source_order.into_iter().map(str::to_owned).collect(),
+                ),
+            )
+            .expect("source priority saves");
+        save_policy(&settings, |policy| {
+            policy.search_review = "off".to_owned();
+            if cd_only_flac {
+                policy.quality_recipe = serde_json::from_value(json!([
+                    {"format": "flac", "quality": "cd"},
+                ]))
+                .expect("recipe");
+            }
+        });
+
+        let dir = db.path().parent().expect("dir").to_path_buf();
+        let platform = crate::common::TestPlatform::on(db.db(), &dir).build().await;
+        let (library, _) = crate::common::library::library_at(&platform);
+        let (plugins, recorder) = recording_plugin_host(&platform, library.core.clone());
+        let targets = Arc::new(Targets::new(
+            journal.clone(),
+            Arc::new(fixed_albums()),
+            crate::common::bundles::closed_catalog(db.db()).await,
+        ));
+        let landing = Arc::new(LandingService::new(
+            journal.clone(),
+            Arc::new(LibraryLanding::new(
+                &library,
+                library.imports.releases.clone(),
+            )),
+            settings.live(),
+            dir.join("held"),
+            settings.live(),
+            settings.live(),
+        ));
+        let http = HttpClientFactory::new().expect("http");
+        let newznab = Providers::unpaced_on(
+            Arc::new(ReqwestWire::new(&http)),
+            clock.clone(),
+            ProviderEndpoints::closed(),
+        )
+        .newznab;
+        let clients = Arc::new(LiveClients::new(
+            http.no_redirect().clone(),
+            http.same_host_redirects().clone(),
+            http.public_no_redirect().clone(),
+            newznab,
+            ClientLives::new(&settings),
+            staging.join("slskd"),
+            journal.clone(),
+            targets.clone(),
+            plugins.clone(),
+            droppedneedle_acquire::test_support::deemix_wiring(
+                &settings,
+                clock.clone(),
+                &Providers::closed(),
+            )
+            .expect("deemix"),
+        ));
+        let worker_settings = Arc::new(WorkerSettings::new(&settings, clients));
+        let worker = Arc::new(DownloadWorker::new(
+            journal.clone(),
+            worker_settings.clone(),
+            SourceReadiness::new(worker_settings),
+            EventHub::new(),
+            Default::default(),
+            WorkerPorts {
+                landing,
+                plugins,
+                targets,
+            },
+        ));
+
+        let task_id = "0123456789abcdef0123456789ab0020";
+        seed_album_task(&journal, task_id, "upgrade").await;
+        worker.run_once(1).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        let task = journal
+            .read_task(task_id)
+            .await
+            .expect("reads")
+            .expect(case_name);
+        let failed_events = recorder
+            .kinds
+            .lock()
+            .expect("kinds")
+            .iter()
+            .filter(|kind| kind.as_str() == "download_failed")
+            .count();
+        drop(staging);
+        (
+            task.status.as_str().to_owned(),
+            task.outcome_code,
+            failed_events,
+        )
+    }
+
+    let mp3_only = vec![mp3_peer(
+        "p320",
+        "@@music\\Massive Attack\\Blue Lines",
+        320,
+        1_000_000,
+    )];
+    let hires_only = vec![peer_hires("p24", "@@music\\Massive Attack\\Blue Lines", 0)];
+    let mp3_rss = r#"
+    <item>
+      <title>Massive Attack - Blue Lines (1991) [MP3 320]</title>
+      <guid>mp3-guid</guid>
+      <enclosure url="http://127.0.0.1/nzb/mp3.nzb" length="120000000" type="application/x-nzb"/>
+      <newznab:attr name="category" value="3010"/>
+      <newznab:attr name="size" value="120000000"/>
+      <newznab:attr name="files" value="4"/>
+    </item>"#
+        .to_owned();
+
+    // Soulseek NoBetterCopy + Usenet NoSource -> Cancelled / NoBetterCopy, 0 DownloadFailed events.
+    let (status, reason, failed_events) = run_case(
+        "slskd-no-better-usenet-no-source",
+        mp3_only.clone(),
+        String::new(),
+        vec!["soulseek", "usenet"],
+        false,
+    )
+    .await;
+    assert_eq!(status, "cancelled");
+    assert_eq!(reason, Some(Reason::NoBetterCopy));
+    assert_eq!(failed_events, 0);
+
+    // Usenet NoSource + Soulseek NoBetterCopy -> Cancelled / NoBetterCopy, 0 DownloadFailed events.
+    let (status, reason, failed_events) = run_case(
+        "usenet-no-source-slskd-no-better",
+        mp3_only,
+        String::new(),
+        vec!["usenet", "soulseek"],
+        false,
+    )
+    .await;
+    assert_eq!(status, "cancelled");
+    assert_eq!(reason, Some(Reason::NoBetterCopy));
+    assert_eq!(failed_events, 0);
+
+    // Soulseek NothingAllowed (24/96 FLAC blocked by CD-only recipe) + Usenet NoBetterCopy -> Failed / NothingAllowed.
+    let (status, reason, failed_events) = run_case(
+        "slskd-nothing-allowed-usenet-no-better",
+        hires_only.clone(),
+        mp3_rss.clone(),
+        vec!["soulseek", "usenet"],
+        true,
+    )
+    .await;
+    assert_eq!(status, "failed");
+    assert_eq!(reason, Some(Reason::NothingAllowed));
+    assert_eq!(failed_events, 1);
+
+    // Usenet NoBetterCopy + Soulseek NothingAllowed -> Failed / NothingAllowed (order-independent).
+    let (status, reason, failed_events) = run_case(
+        "usenet-no-better-slskd-nothing-allowed",
+        hires_only,
+        mp3_rss,
+        vec!["usenet", "soulseek"],
+        true,
+    )
+    .await;
+    assert_eq!(status, "failed");
+    assert_eq!(reason, Some(Reason::NothingAllowed));
+    assert_eq!(failed_events, 1);
+
+    // All NoSource -> Failed / NoSource.
+    let (status, reason, _) = run_case(
+        "all-no-source",
+        Vec::new(),
+        String::new(),
+        vec!["soulseek", "usenet"],
+        false,
+    )
+    .await;
+    assert_eq!(status, "failed");
+    assert_eq!(reason, Some(Reason::NoSource));
+}
+
+#[tokio::test]
+async fn upgrade_review_takes_lossless_over_mp3_320() {
+    let mock = MockSlskd::start().await.expect("mock starts");
+    mock.script_responses(vec![
+        mp3_peer(
+            "fast-mp3",
+            "@@music\\Massive Attack\\Blue Lines MP3",
+            320,
+            5_000_000,
+        ),
+        peer(
+            "lossless-peer",
+            "@@music\\Massive Attack\\Blue Lines FLAC",
+            &[0, 1, 2, 3],
+        ),
+    ]);
+    let rig = rig(&mock, true).await;
+    seed_library_held_tier(&rig.db, GROUP, "mp3", 320).await;
+
+    let task_id = "0123456789abcdef0123456789ab0030";
+    seed_album_task(&rig.journal, task_id, "upgrade").await;
+
+    let mut updates = rig.events.subscribe("u1");
+    rig.worker.run_once(1).await;
+    look_finishes(&mut updates, &rig.worker).await;
+    rig.worker.run_once(2).await;
+
+    let task = rig
+        .journal
+        .read_task(task_id)
+        .await
+        .expect("reads")
+        .expect("exists");
+    let job_id = task.search_job_id.expect("search job recorded");
+    let job = JobStore::new(rig.db.clone())
+        .get(&job_id)
+        .await
+        .expect("job reads")
+        .expect("job exists");
+    let payload: JobPayload = serde_json::from_str(&job.blob).expect("payload decodes");
+    let peers: Vec<&str> = payload
+        .candidates
+        .iter()
+        .filter_map(|c| c.view.username.as_deref())
+        .collect();
+    assert_eq!(
+        peers,
+        ["lossless-peer"],
+        "MP3 320 must be omitted from upgrade candidates"
+    );
+
+    let handles = rig
+        .journal
+        .read_source_handles(
+            task_id,
+            &droppedneedle_acquire::downloads::SourceTag::Soulseek,
+        )
+        .await
+        .expect("handles");
+    assert_eq!(handles.len(), 1);
+    let handle: SourceHandle = serde_json::from_str(&handles[0]).expect("handle decodes");
+    assert_eq!(handle.username, "lossless-peer");
     drop(rig.staging);
 }

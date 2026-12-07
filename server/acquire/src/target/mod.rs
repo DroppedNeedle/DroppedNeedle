@@ -32,6 +32,7 @@ use super::downloads::journal::Journal;
 use super::downloads::plan::{ExpectedTrack, TaskPlan, TrackAlbum, TrackPosition};
 use super::downloads::store::{TaskDetails, TaskRow, TrackAlbumColumns};
 use super::edition::{EditionBasis, EditionMode, chosen_edition, library_holds};
+use crate::usenet::policy::QualityTier;
 use droppedneedle_catalog::metadata::Catalog;
 use droppedneedle_catalog::metadata::error::CatalogError;
 use droppedneedle_providers::RequestPriority;
@@ -76,6 +77,11 @@ pub struct SearchTarget {
     /// so candidates are judged on file counts. False when it answered,
     /// even that it knows no such release or edition.
     pub tracklist_unread: bool,
+    /// Whether this target is upgrading an existing library copy.
+    pub is_upgrade: bool,
+    /// Worst quality tier currently held in the library for this release group,
+    /// when upgrading.
+    pub held_tier: Option<QualityTier>,
 }
 
 impl SearchTarget {
@@ -368,6 +374,17 @@ impl Targets {
                 }
             }
         }
+        let is_upgrade = task.origin == crate::dispatch::DispatchOrigin::Upgrade;
+        let held_tier = if is_upgrade && !task.release_group_mbid.is_empty() {
+            crate::landing::library::held_tier_for_group(
+                self.journal.db().db(),
+                &task.release_group_mbid,
+                plan.planned_album.as_ref().map(|a| a.album_id.as_str()),
+            )
+            .await
+        } else {
+            None
+        };
         SearchTarget {
             artist: task.artist_name.clone(),
             album_title: task.album_title.clone(),
@@ -379,6 +396,8 @@ impl Targets {
             track: None,
             edition_mode,
             tracklist_unread,
+            is_upgrade,
+            held_tier,
         }
     }
 
@@ -480,6 +499,17 @@ impl Targets {
         details: &TaskDetails,
         plan: &TaskPlan,
     ) -> Result<SearchTarget, TargetError> {
+        let is_upgrade = task.origin == crate::dispatch::DispatchOrigin::Upgrade;
+        let held_tier = if is_upgrade && !task.release_group_mbid.is_empty() {
+            crate::landing::library::held_tier_for_group(
+                self.journal.db().db(),
+                &task.release_group_mbid,
+                plan.planned_album.as_ref().map(|a| a.album_id.as_str()),
+            )
+            .await
+        } else {
+            None
+        };
         let title = details
             .track_title
             .clone()
@@ -508,6 +538,8 @@ impl Targets {
                 wanted: album.wanted.clone(),
                 edition_mode: EditionMode::Pinned,
                 tracklist_unread: false,
+                is_upgrade,
+                held_tier,
                 track: Some(TrackWant {
                     artist: task.artist_name.clone(),
                     title,
@@ -539,6 +571,8 @@ impl Targets {
             wanted: vec![TrackPosition { disc: 1, track: 0 }],
             edition_mode: EditionMode::Pinned,
             tracklist_unread: false,
+            is_upgrade,
+            held_tier,
             track: Some(TrackWant {
                 artist: task.artist_name.clone(),
                 title: title.clone(),
@@ -629,7 +663,7 @@ impl Targets {
             year: release.year,
         };
         let tracklist = expected_tracks(release);
-        {
+        let planned_album_id = {
             let task_id = task.id.clone();
             let clock = self.journal.db().clock().clone();
             let release_mbid = release.id.clone();
@@ -645,16 +679,34 @@ impl Targets {
                     let now = crate::db::unix_secs_f64(clock.as_ref());
                     store.set_track_album(&task_id, &columns, now)?;
                     let mut plan = store.task_plan(&task_id)?;
+                    let planned_album_id = plan.planned_album.as_ref().map(|a| a.album_id.clone());
                     plan.release_mbid = Some(release_mbid);
                     plan.redirected_from = None;
                     plan.expected_tracks = tracks;
                     plan.barcode = barcode;
                     plan.track_album = Some(track_album);
-                    store.set_task_plan(&task_id, &plan, now)
+                    store.set_task_plan(&task_id, &plan, now)?;
+                    Ok(planned_album_id)
                 })
                 .await
-                .map_err(|error| TargetError::LocalFault(error.to_string()))?;
-        }
+                .map_err(|error| TargetError::LocalFault(error.to_string()))?
+        };
+        let is_upgrade = task.origin == crate::dispatch::DispatchOrigin::Upgrade;
+        let group_mbid = if !release.release_group_mbid.is_empty() {
+            release.release_group_mbid.as_str()
+        } else {
+            task.release_group_mbid.as_str()
+        };
+        let held_tier = if is_upgrade && !group_mbid.is_empty() {
+            crate::landing::library::held_tier_for_group(
+                self.journal.db().db(),
+                group_mbid,
+                planned_album_id.as_deref(),
+            )
+            .await
+        } else {
+            None
+        };
         tracing::info!(
             task_id = %task.id,
             release_mbid = %release.id,
@@ -670,6 +722,8 @@ impl Targets {
             wanted,
             edition_mode: EditionMode::Pinned,
             tracklist_unread: false,
+            is_upgrade,
+            held_tier,
             track: Some(TrackWant {
                 artist: task.artist_name.clone(),
                 title,

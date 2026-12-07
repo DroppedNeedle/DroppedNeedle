@@ -54,7 +54,7 @@ use super::target::{SearchTarget, TargetError, Targets};
 use super::usenet::indexer::{Indexer, IndexerQuery};
 use super::usenet::newznab::{IndexerResult, usenet_identity};
 use super::usenet::nzbget::NzbgetError;
-use super::usenet::policy::UsenetPolicy;
+use super::usenet::policy::{QualityTier, UsenetPolicy};
 use super::usenet::queue::{UsenetClients, UsenetError, client_for_id};
 use super::usenet::sabnzbd::{NzbGrab, SabnzbdError};
 use droppedneedle_providers::RequestPriority;
@@ -65,7 +65,11 @@ const OFFLINE_PEERS_PER_PASS: usize = 5;
 
 /// Live policy defense-in-depth check on a cached Soulseek candidate before
 /// failover or tail enqueueing.
-fn cached_soulseek_allowed(candidate: &Candidate, policy: &super::slskd::DownloadPolicy) -> bool {
+fn cached_soulseek_allowed(
+    candidate: &Candidate,
+    policy: &super::slskd::DownloadPolicy,
+    held_tier: Option<crate::usenet::policy::QualityTier>,
+) -> bool {
     use crate::landing::quality::RecipeFit;
     use crate::slskd::policy::search_tier;
     use droppedneedle_library::tags::{AudioFormat, format_for_extension};
@@ -76,6 +80,11 @@ fn cached_soulseek_allowed(candidate: &Candidate, policy: &super::slskd::Downloa
         else {
             return true;
         };
+        if let Some(held) = held_tier
+            && crate::slskd::folders::max_possible_tier(format, bitrate, None) <= held
+        {
+            return false;
+        }
         if let Some(tier) = search_tier(format, bitrate, None)
             && !policy.in_band(tier)
         {
@@ -341,6 +350,7 @@ impl SlskdSource {
             album_title: &target.album_title,
             edition_mode: target.edition_mode,
             cooled_down_peers: &cooled_down_peers,
+            held_tier: target.held_tier,
         };
         let policy = self.repo.policy();
         let hits: Vec<_> = self
@@ -359,6 +369,7 @@ impl SlskdSource {
                     match stage {
                         LadderStage::Specific => listed.iter().any(|pick| {
                             !pick.out_of_band
+                                && !pick.not_an_upgrade
                                 && !pick.holds_nothing()
                                 && !matches!(
                                     pick.edition_marker,
@@ -367,7 +378,8 @@ impl SlskdSource {
                                 && (pick.total == 0 || pick.coverage == pick.total)
                         }),
                         LadderStage::ArtistOnly => listed.iter().any(|pick| {
-                            !pick.holds_nothing()
+                            !pick.not_an_upgrade
+                                && !pick.holds_nothing()
                                 && !matches!(
                                     pick.edition_marker,
                                     Some(EditionMarkerSeverity::Hard(_))
@@ -383,6 +395,7 @@ impl SlskdSource {
             .collect();
         Ok(rank_listing(&hits, request, policy)
             .into_iter()
+            .filter(|pick| !pick.not_an_upgrade)
             .take(MAX_PER_SOURCE)
             .map(|pick| {
                 Candidate::from_listed_folder(
@@ -391,6 +404,7 @@ impl SlskdSource {
                     &target.artist,
                     &target.album_title,
                     false,
+                    target.held_tier,
                 )
             })
             .collect())
@@ -521,7 +535,7 @@ impl SlskdSource {
                 if tried.contains(username) {
                     continue;
                 }
-                if !cached_soulseek_allowed(&candidate, self.repo.policy()) {
+                if !cached_soulseek_allowed(&candidate, self.repo.policy(), target.held_tier) {
                     continue;
                 }
                 let kept: Vec<EnqueueFile> = files
@@ -1290,13 +1304,34 @@ impl UsenetSource {
         }
     }
 
-    /// What an automatic pick has to go on: [`Self::listed`] split into the
-    /// releases it may take and those outside the download settings. Nobody
-    /// waits on a pick, so the indexers are asked at background priority.
+    /// Whether a release's highest plausible quality tier cannot strictly beat
+    /// the library's `held_tier`.
+    fn not_an_upgrade(
+        &self,
+        hit: &IndexerResult,
+        names: &[&str],
+        held_tier: Option<QualityTier>,
+    ) -> bool {
+        held_tier.is_some_and(|held| {
+            crate::usenet::policy::max_possible_tier(
+                &hit.usenet.category_ids,
+                &hit.usenet.title,
+                names,
+            )
+            .is_some_and(|max_tier| max_tier <= held)
+        })
+    }
+
+    /// What an automatic pick has to go on: [`Self::listed`] split first by
+    /// whether each release can beat `held_tier`, then the upgrade-eligible
+    /// releases split into those allowed by download settings and those
+    /// refused. Nobody waits on a pick, so the indexers are asked at
+    /// background priority.
     async fn candidates(
         &self,
         query: &IndexerQuery<'_>,
-    ) -> (Vec<IndexerResult>, Vec<IndexerResult>) {
+        held_tier: Option<QualityTier>,
+    ) -> (Vec<IndexerResult>, Vec<IndexerResult>, Vec<IndexerResult>) {
         let names: Vec<&str> = match query {
             IndexerQuery::Album(target) => {
                 let mut names = vec![target.artist.as_str(), target.album_title.as_str()];
@@ -1307,10 +1342,15 @@ impl UsenetSource {
             }
             IndexerQuery::Track { artist, title } => vec![*artist, *title],
         };
-        self.listed(query, RequestPriority::BackgroundSync)
+        let (upgrade_eligible, not_upgrade): (Vec<_>, Vec<_>) = self
+            .listed(query, RequestPriority::BackgroundSync)
             .await
             .into_iter()
-            .partition(|hit| self.refusals(hit, &names).is_empty())
+            .partition(|hit| !self.not_an_upgrade(hit, &names, held_tier));
+        let (allowed, refused): (Vec<_>, Vec<_>) = upgrade_eligible
+            .into_iter()
+            .partition(|hit| self.refusals(hit, &names).is_empty());
+        (allowed, refused, not_upgrade)
     }
 
     /// Search every indexer and drop what cannot be fetched: an NZB URL is
@@ -1382,36 +1422,43 @@ impl UsenetSource {
             let identity = usenet_identity(&hit.usenet.title, hit.usenet.size_bytes);
             !blocked.blocks(&identity) && !tried.contains(&identity)
         };
-        let (albums, mut refused) = if target.has_album() {
-            self.candidates(&IndexerQuery::Album(target)).await
+        let (albums, mut refused, mut not_upgrade) = if target.has_album() {
+            self.candidates(&IndexerQuery::Album(target), target.held_tier)
+                .await
         } else {
-            (Vec::new(), Vec::new())
+            (Vec::new(), Vec::new(), Vec::new())
         };
         let album_count = albums.len();
         let albums: Vec<IndexerResult> = albums.into_iter().filter(usable).collect();
         if !albums.is_empty() {
             return Ok(albums);
         }
-        let miss = |refused: &[IndexerResult]| {
+        let miss = |refused: &[IndexerResult], not_upgrade: &[IndexerResult]| {
             if refused.iter().any(usable) {
                 Reason::NothingAllowed
+            } else if not_upgrade.iter().any(usable) {
+                Reason::NoBetterCopy
             } else {
                 Reason::NoSource
             }
         };
         let Some(track) = target.track.as_ref() else {
-            return Err(miss(&refused));
+            return Err(miss(&refused, &not_upgrade));
         };
-        let (found, more_refused) = self
-            .candidates(&IndexerQuery::Track {
-                artist: &track.artist,
-                title: &track.title,
-            })
+        let (found, more_refused, more_not_upgrade) = self
+            .candidates(
+                &IndexerQuery::Track {
+                    artist: &track.artist,
+                    title: &track.title,
+                },
+                target.held_tier,
+            )
             .await;
         refused.extend(more_refused);
+        not_upgrade.extend(more_not_upgrade);
         let found: Vec<IndexerResult> = found.into_iter().filter(usable).collect();
         if found.is_empty() {
-            return Err(miss(&refused));
+            return Err(miss(&refused, &not_upgrade));
         }
         let reason = match (track.no_album, album_count) {
             (Some(reason), _) => reason,
@@ -1460,14 +1507,13 @@ impl UsenetSource {
             return Ok(Vec::new());
         }
         let blocked = blocklist(&self.journal, &SourceTag::Usenet).await?;
+        let names = [target.artist.as_str(), target.album_title.as_str()];
         let (mut listing, refused): (Vec<Candidate>, Vec<Candidate>) = self
             .unblocked_albums(target, &blocked, RequestPriority::UserInitiated)
             .await
             .iter()
-            .map(|hit| {
-                let names = [target.artist.as_str(), target.album_title.as_str()];
-                Candidate::from_release(hit, target, self.refusals(hit, &names))
-            })
+            .filter(|hit| !self.not_an_upgrade(hit, &names, target.held_tier))
+            .map(|hit| Candidate::from_release(hit, target, self.refusals(hit, &names)))
             .partition(|candidate| !candidate.is_refused());
         listing.extend(refused);
         listing.truncate(MAX_PER_SOURCE);

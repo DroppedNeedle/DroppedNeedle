@@ -481,6 +481,8 @@ async fn search_watch(
         track: None,
         edition_mode: crate::edition::EditionMode::AnyOfGroup,
         tracklist_unread: false,
+        is_upgrade: false,
+        held_tier: None,
     };
     let (mut candidates, failed) =
         crate::search_jobs::search_sources(&sources, &target, &watch.key).await;

@@ -834,12 +834,16 @@ pub struct AddFor {
     /// The add upgrades a copy held below the cutoff: only a tier at or
     /// above `quality_cutoff` beats it.
     pub upgrade: bool,
+    /// Worst tier held in the library for this album; an upgrade bitrate
+    /// must strictly beat it (`tier(bitrate) > held`), even when waived.
+    pub held_tier: Option<QualityTier>,
 }
 
 /// The bitrate to add among `candidates`. An upgrade keeps only tiers at
-/// or above the cutoff. Then a waived pick takes the best the account can
-/// stream; any other add takes, of those the account streams and the band
-/// and recipe allow, the earliest recipe step, the higher tier on a tie.
+/// or above the cutoff and strictly above `held_tier`. Then a waived pick
+/// takes the best the account can stream; any other add takes, of those
+/// the account streams and the band and recipe allow, the earliest recipe
+/// step, the higher tier on a tie.
 fn best_of(
     candidates: impl Iterator<Item = Bitrate>,
     account: AccountFlags,
@@ -848,7 +852,8 @@ fn best_of(
 ) -> Option<Bitrate> {
     let mut usable = candidates
         .filter(|bitrate| account.streams(*bitrate))
-        .filter(|bitrate| !add.upgrade || tier(*bitrate) >= policy.quality_cutoff);
+        .filter(|bitrate| !add.upgrade || tier(*bitrate) >= policy.quality_cutoff)
+        .filter(|bitrate| add.held_tier.is_none_or(|held| tier(*bitrate) > held));
     if add.waived {
         return usable.next();
     }
@@ -956,6 +961,8 @@ mod tests {
                 crate::edition::EditionMode::Pinned
             },
             tracklist_unread: false,
+            is_upgrade: false,
+            held_tier: None,
         }
     }
 
@@ -1640,18 +1647,22 @@ mod tests {
     const PLAIN: AddFor = AddFor {
         waived: false,
         upgrade: false,
+        held_tier: None,
     };
     const WAIVED: AddFor = AddFor {
         waived: true,
         upgrade: false,
+        held_tier: None,
     };
     const UPGRADE: AddFor = AddFor {
         waived: false,
         upgrade: true,
+        held_tier: None,
     };
     const WAIVED_UPGRADE: AddFor = AddFor {
         waived: true,
         upgrade: true,
+        held_tier: None,
     };
 
     /// The bitrate an add asks for, one account and set of settings a row,
@@ -1756,6 +1767,39 @@ mod tests {
                 &cutoff_320,
                 WAIVED_UPGRADE,
                 None,
+            ),
+            (
+                "upgrade over held mp3_320, hq only, cutoff 320",
+                hq_only,
+                &cutoff_320,
+                AddFor {
+                    waived: false,
+                    upgrade: true,
+                    held_tier: Some(QualityTier::Mp3_320),
+                },
+                None,
+            ),
+            (
+                "waived upgrade over held mp3_320, hq only",
+                hq_only,
+                &cutoff_320,
+                AddFor {
+                    waived: true,
+                    upgrade: true,
+                    held_tier: Some(QualityTier::Mp3_320),
+                },
+                None,
+            ),
+            (
+                "waived upgrade over held mp3_320, paid",
+                paid,
+                &cutoff_320,
+                AddFor {
+                    waived: true,
+                    upgrade: true,
+                    held_tier: Some(QualityTier::Mp3_320),
+                },
+                Some(Flac),
             ),
         ];
         let wrong = wrong_rows(rows.iter().map(|(case, account, settings, add, want)| {

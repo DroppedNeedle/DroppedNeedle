@@ -15,7 +15,8 @@ use super::ports::{
 };
 use super::sql;
 use crate::downloads::plan::PlannedAlbum;
-use droppedneedle_kernel::db::DbError;
+use crate::usenet::policy::QualityTier;
+use droppedneedle_kernel::db::{Db, DbError};
 use droppedneedle_library::identify::sources::{
     HeardFiles, Prioritised, ReleaseHit, ReleaseSource, SourceError, group_editions,
 };
@@ -134,6 +135,58 @@ fn tier_of(format: &str, bitrate: Option<i64>, depth: Option<i64>) -> &'static s
     )
 }
 
+async fn read_group_tracks(
+    db: &Db,
+    release_group_mbid: &str,
+    album: Option<&str>,
+) -> Vec<GroupTrack> {
+    let values = (
+        release_group_mbid.to_ascii_lowercase(),
+        album.map(str::to_owned),
+    );
+    let read = db
+        .read("landing.group_tracks", move |conn| {
+            read_rows(conn, sql::GROUP_TRACKS.text(), values, |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })
+            .map_err(DbError::from)
+        })
+        .await;
+    match read {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(%error, "library holdings unreadable; landing treats the group as empty");
+            Vec::new()
+        }
+    }
+}
+
+fn worst_held_tier(rows: &[GroupTrack]) -> Option<&'static str> {
+    let tiers: HashSet<&'static str> = rows
+        .iter()
+        .map(|(_, _, format, bitrate, depth)| tier_of(format, *bitrate, *depth))
+        .collect();
+    super::quality::worst(tiers)
+}
+
+/// Worst quality tier currently held in the library for `release_group_mbid`
+/// (optionally scoped to one `album`). Shares the exact query and tier logic
+/// used at landing time.
+pub(crate) async fn held_tier_for_group(
+    db: &Db,
+    release_group_mbid: &str,
+    album: Option<&str>,
+) -> Option<QualityTier> {
+    let rows = read_group_tracks(db, release_group_mbid, album).await;
+    worst_held_tier(&rows).and_then(QualityTier::parse)
+}
+
 /// The library as the landing sees it in production.
 pub struct LibraryLanding {
     library: Imports,
@@ -157,33 +210,7 @@ impl LibraryLanding {
     }
 
     async fn group_tracks(&self, release_group_mbid: &str, album: Option<&str>) -> Vec<GroupTrack> {
-        let values = (
-            release_group_mbid.to_ascii_lowercase(),
-            album.map(str::to_owned),
-        );
-        let read = self
-            .library
-            .db
-            .read("landing.group_tracks", move |conn| {
-                read_rows(conn, sql::GROUP_TRACKS.text(), values, |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                    ))
-                })
-                .map_err(DbError::from)
-            })
-            .await;
-        match read {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::warn!(%error, "library holdings unreadable; landing treats the group as empty");
-                Vec::new()
-            }
-        }
+        read_group_tracks(&self.library.db, release_group_mbid, album).await
     }
 }
 
@@ -328,11 +355,7 @@ impl LandingLibrary for LibraryLanding {
     ) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move {
             let rows = self.group_tracks(release_group_mbid, album).await;
-            let tiers: HashSet<&'static str> = rows
-                .iter()
-                .map(|(_, _, format, bitrate, depth)| tier_of(format, *bitrate, *depth))
-                .collect();
-            super::quality::worst(tiers).map(str::to_owned)
+            worst_held_tier(&rows).map(str::to_owned)
         })
     }
 

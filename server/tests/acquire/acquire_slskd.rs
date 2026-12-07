@@ -1285,6 +1285,8 @@ async fn a_wrong_album_copy_the_search_review_took_is_passed_over() {
         track: None,
         edition_mode: droppedneedle_acquire::edition::EditionMode::Pinned,
         tracklist_unread: false,
+        is_upgrade: false,
+        held_tier: None,
     };
     let candidates = source.search(&target).await.expect("search runs");
     let Pin::Soulseek {
@@ -1538,6 +1540,8 @@ async fn album_search_finds_the_same_title_with_different_punctuation() {
         track: None,
         edition_mode: droppedneedle_acquire::edition::EditionMode::Pinned,
         tracklist_unread: false,
+        is_upgrade: false,
+        held_tier: None,
     };
 
     let result = choose(&repository(&mock), &target, |_| true).await;
@@ -1654,6 +1658,8 @@ async fn soulseek_picks_follow_the_saved_quality_policy() {
         track: None,
         edition_mode: droppedneedle_acquire::edition::EditionMode::Pinned,
         tracklist_unread: false,
+        is_upgrade: false,
+        held_tier: None,
     };
 
     seed_album_task(&journal, "task-mp3-only").await;
@@ -1716,6 +1722,8 @@ async fn soulseek_counts_only_readable_files_as_audio() {
         track: None,
         edition_mode: droppedneedle_acquire::edition::EditionMode::Pinned,
         tracklist_unread: false,
+        is_upgrade: false,
+        held_tier: None,
     };
 
     mock.script_responses(vec![
@@ -2567,6 +2575,8 @@ async fn ladder_escalates_when_rung_zero_has_only_blocklisted_or_zero_coverage_f
         track: None,
         edition_mode: droppedneedle_acquire::edition::EditionMode::Pinned,
         tracklist_unread: false,
+        is_upgrade: false,
+        held_tier: None,
     };
 
     let choices = choose(&repository(&mock), &target, |hit| {
@@ -2639,6 +2649,8 @@ async fn ladder_does_not_run_artist_only_when_title_rung_has_viable_partial() {
         track: None,
         edition_mode: droppedneedle_acquire::edition::EditionMode::AnyOfGroup,
         tracklist_unread: false,
+        is_upgrade: false,
+        held_tier: None,
     };
 
     let choices = choose(&repository(&mock), &target, |_| true)

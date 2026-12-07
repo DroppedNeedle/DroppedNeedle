@@ -37,6 +37,7 @@ use crate::slskd::{DownloadPolicy, SearchResult};
 use crate::target::SearchTarget;
 use crate::target::releases::release_fit;
 use crate::usenet::newznab::{IndexerResult, usenet_identity};
+use crate::usenet::policy::QualityTier;
 
 /// Candidates kept per source, at most.
 pub const MAX_PER_SOURCE: usize = 25;
@@ -249,6 +250,7 @@ pub(crate) struct ListedFolder {
     pub artist_name: String,
     pub album_title: String,
     pub single_track: bool,
+    pub held_tier: Option<QualityTier>,
 }
 
 /// Mark each candidate a landing turned down for this album before: still
@@ -337,6 +339,7 @@ impl Candidate {
         artist_name: &str,
         album_title: &str,
         single_track: bool,
+        held_tier: Option<QualityTier>,
     ) -> Self {
         let listed = ListedFolder {
             hits: pick.folder_hits.clone(),
@@ -344,6 +347,7 @@ impl Candidate {
             artist_name: artist_name.to_owned(),
             album_title: album_title.to_owned(),
             single_track,
+            held_tier,
         };
         Self {
             listed: Some(listed),
@@ -400,6 +404,7 @@ impl Candidate {
             album_title: &listed.album_title,
             edition_mode,
             cooled_down_peers: &no_cooldown,
+            held_tier: listed.held_tier,
         };
         let mut picks = rank_listing(&listed.hits, request, &listed.policy);
         if picks.len() != 1 {
@@ -407,7 +412,7 @@ impl Candidate {
         }
         let pick = picks.remove(0);
         let (tier, _) = folder_note(&pick);
-        if pick.out_of_band || tier != CandidateTier::Recommended {
+        if pick.out_of_band || pick.not_an_upgrade || tier != CandidateTier::Recommended {
             return None;
         }
         let quality = pick.quality;
@@ -944,14 +949,21 @@ mod tests {
             album_title: "Album",
             edition_mode: EditionMode::AnyOfGroup,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let picks = rank_listing(&hits, request, &policy);
         assert_eq!(picks.len(), 1);
         assert_eq!(picks[0].coverage, 11);
         assert_eq!(picks[0].title_conflicts.len(), 1);
 
-        let candidate =
-            Candidate::from_listed_folder(picks[0].clone(), &policy, "Artist", "Album", false);
+        let candidate = Candidate::from_listed_folder(
+            picks[0].clone(),
+            &policy,
+            "Artist",
+            "Album",
+            false,
+            None,
+        );
         assert_eq!(candidate.view.tier, CandidateTier::Possible);
         assert_eq!(candidate.view.note.code, CandidateNoteCode::TitleConflict);
         assert!(

@@ -59,10 +59,19 @@ pub(crate) fn miss(
             detail: detail.to_owned(),
         };
     }
-    if relevant.iter().any(|pick| pick.out_of_band) {
+    if relevant
+        .iter()
+        .any(|pick| !pick.not_an_upgrade && pick.out_of_band)
+    {
         return SoulseekMiss::Nothing {
             reason: Reason::NothingAllowed,
             detail: "slskd has folders for this, but none in your quality settings".to_owned(),
+        };
+    }
+    if relevant.iter().all(|pick| pick.not_an_upgrade) {
+        return SoulseekMiss::Nothing {
+            reason: Reason::NoBetterCopy,
+            detail: "slskd has folders for this, but none better than the library copy".to_owned(),
         };
     }
     SoulseekMiss::Nothing {
@@ -89,6 +98,7 @@ pub async fn choose<H: SlskdHttp>(
         album_title: &target.album_title,
         edition_mode: target.edition_mode,
         cooled_down_peers: &cooled_down_peers,
+        held_tier: target.held_tier,
     };
     let policy = repo.policy();
     let whole = |picks: Vec<FolderPick>| {
@@ -235,6 +245,7 @@ mod tests {
             album_title: "Album",
             edition_mode: crate::edition::EditionMode::Pinned,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let SoulseekMiss::Nothing { reason, .. } = miss(
             &[stranger],
@@ -246,5 +257,90 @@ mod tests {
             panic!("no folder was picked, so the result is a miss");
         };
         assert_eq!(reason, Reason::NoSource);
+    }
+
+    #[test]
+    fn miss_distinguishes_no_better_copy_from_nothing_allowed() {
+        use crate::usenet::policy::QualityTier;
+
+        let tracklist = [ExpectedTrack {
+            track_number: 1,
+            disc_number: 1,
+            duration_seconds: Some(200.0),
+            recording_mbid: None,
+            title: Some("Alpha".to_owned()),
+            release_track_mbid: None,
+            isrcs: Vec::new(),
+        }];
+        let mp3_128 = SearchResult {
+            username: "low-peer".to_owned(),
+            filename: "M\\Album\\01 Alpha.mp3".to_owned(),
+            parent_directory: String::new(),
+            size: 3_000_000,
+            extension: "mp3".to_owned(),
+            bitrate: Some(128),
+            bit_depth: None,
+            sample_rate: Some(44_100),
+            duration: Some(200.0),
+            has_free_slot: true,
+            upload_speed: 100_000,
+            queue_length: 0,
+        };
+        let flac_hires = SearchResult {
+            username: "hires-peer".to_owned(),
+            filename: "M\\Album\\01 Alpha.flac".to_owned(),
+            parent_directory: String::new(),
+            size: 50_000_000,
+            extension: "flac".to_owned(),
+            bitrate: None,
+            bit_depth: Some(24),
+            sample_rate: Some(96_000),
+            duration: Some(200.0),
+            has_free_slot: true,
+            upload_speed: 100_000,
+            queue_length: 0,
+        };
+        let cd_only = DownloadPolicy {
+            quality_recipe: serde_json::from_value(serde_json::json!([
+                {"format": "flac", "quality": "cd"},
+            ]))
+            .expect("recipe"),
+            ..DownloadPolicy::default()
+        };
+        let no_cooldown = std::collections::HashSet::new();
+        let request = RankRequest {
+            tracklist: &tracklist,
+            wanted: &[],
+            single_track: false,
+            artist_name: "Artist",
+            album_title: "Album",
+            edition_mode: crate::edition::EditionMode::Pinned,
+            cooled_down_peers: &no_cooldown,
+            held_tier: Some(QualityTier::Mp3_320),
+        };
+        // Even though MP3 128 is outside the default band, it is also not an
+        // upgrade over MP3 320, so miss reports NoBetterCopy (not NothingAllowed).
+        let SoulseekMiss::Nothing { reason, .. } = miss(
+            std::slice::from_ref(&mp3_128),
+            request,
+            &DownloadPolicy::default(),
+            Reason::NoSource,
+            NO_FOLDER,
+        ) else {
+            panic!("expected miss");
+        };
+        assert_eq!(reason, Reason::NoBetterCopy);
+
+        // A genuine upgrade (24/96 FLAC) blocked by a CD-only recipe reports NothingAllowed.
+        let SoulseekMiss::Nothing { reason, .. } = miss(
+            &[mp3_128, flac_hires],
+            request,
+            &cd_only,
+            Reason::NoSource,
+            NO_FOLDER,
+        ) else {
+            panic!("expected miss");
+        };
+        assert_eq!(reason, Reason::NothingAllowed);
     }
 }

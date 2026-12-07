@@ -41,6 +41,7 @@ use crate::downloads::plan::{ExpectedTrack, TrackPosition};
 use crate::edition::EditionMode;
 use crate::landing::quality::{RecipeFit, worst};
 use crate::landing::specs::{EditionMarkerSeverity, preflight_edition_marker};
+use crate::usenet::policy::QualityTier;
 use droppedneedle_library::matching::strings::{
     artist_subset, fold, string_dist, strip_edition_words, undecorated,
 };
@@ -89,6 +90,9 @@ pub struct RankRequest<'a> {
     pub edition_mode: EditionMode,
     /// Lowercased Soulseek peer usernames currently in failure cooldown.
     pub cooled_down_peers: &'a HashSet<String>,
+    /// Worst quality tier currently held in the library when upgrading;
+    /// folders that cannot strictly beat it are flagged `not_an_upgrade`.
+    pub held_tier: Option<QualityTier>,
 }
 
 /// One ranked folder.
@@ -134,6 +138,9 @@ pub struct FolderPick {
     /// What the search shows of a file to fetch is outside the band or the
     /// recipe.
     pub out_of_band: bool,
+    /// On an upgrade, the folder's best possible tier cannot strictly beat the
+    /// library copy's `held_tier`.
+    pub not_an_upgrade: bool,
     /// Edition marker found on the leaf folder name (absent from the requested
     /// artist and album).
     pub(crate) edition_marker: Option<EditionMarkerSeverity>,
@@ -187,9 +194,33 @@ fn transferability_tier(has_free_slot: bool, queue_length: i64, upload_speed: i6
     }
 }
 
+pub(crate) fn max_possible_tier(
+    format: &str,
+    bitrate: Option<i32>,
+    bit_depth: Option<i32>,
+) -> QualityTier {
+    let lower = format.to_ascii_lowercase();
+    if matches!(lower.as_str(), "m4a" | "mp4" | "m4b")
+        && bit_depth.is_none()
+        && bitrate.is_none_or(|rate| rate > 320)
+    {
+        return QualityTier::Lossless;
+    }
+    if let Some(tier) = search_tier(format, bitrate, bit_depth).and_then(QualityTier::parse) {
+        return tier;
+    }
+    match lower.as_str() {
+        "flac" | "wav" | "ape" | "wv" | "aiff" | "aif" | "alac" | "m4a" | "mp4" | "m4b" => {
+            QualityTier::Lossless
+        }
+        _ => QualityTier::Mp3_320,
+    }
+}
+
 /// Rank folders best first for an automatic pick. Folders that cannot
 /// serve the wanted positions, whose known quality is outside the band or
-/// the recipe, or whose leaf folder carries a hard edition marker are left out.
+/// the recipe, that cannot beat `held_tier`, or whose leaf folder carries a
+/// hard edition marker are left out.
 pub fn rank_folders(
     hits: &[SearchResult],
     request: RankRequest<'_>,
@@ -199,6 +230,7 @@ pub fn rank_folders(
         .into_iter()
         .filter(|pick| {
             !pick.out_of_band
+                && !pick.not_an_upgrade
                 && !pick.holds_nothing()
                 && !matches!(pick.edition_marker, Some(EditionMarkerSeverity::Hard(_)))
         })
@@ -637,6 +669,22 @@ fn judge(
             policy.recipe_fit(format, hit.bitrate, hit.bit_depth, hit.sample_rate)
                 == RecipeFit::Outside
         });
+    let worst_possible = audio_to_fetch()
+        .map(|(format, hit)| max_possible_tier(format, hit.bitrate, hit.bit_depth))
+        .min()
+        .or_else(|| {
+            audio
+                .iter()
+                .filter_map(|file| {
+                    landing_format(&file.hit.extension).map(|format| {
+                        max_possible_tier(format, file.hit.bitrate, file.hit.bit_depth)
+                    })
+                })
+                .min()
+        });
+    let not_an_upgrade = request
+        .held_tier
+        .is_some_and(|held| worst_possible.is_some_and(|best_possible| best_possible <= held));
     let unknown_quality = tiers.iter().any(Option::is_none);
     let quality = audio_to_fetch()
         .map(|(format, hit)| {
@@ -691,6 +739,7 @@ fn judge(
         lone_track,
         held,
         out_of_band,
+        not_an_upgrade,
         edition_marker,
         cooled_down,
         folder_audio_count: audio.len(),
@@ -1430,6 +1479,7 @@ mod tests {
                 album_title: "Album",
                 edition_mode,
                 cooled_down_peers: &no_cooldown,
+                held_tier: None,
             };
             for picks in [
                 rank_folders(&hits, request, &policy),
@@ -1474,6 +1524,7 @@ mod tests {
                 album_title: "Album",
                 edition_mode: EditionMode::Pinned,
                 cooled_down_peers: &no_cooldown,
+                held_tier: None,
             };
             for picks in [
                 rank_folders(&hits, request, &policy),
@@ -1529,6 +1580,7 @@ mod tests {
             album_title: "Blue Lines",
             edition_mode: EditionMode::Pinned,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let policy = DownloadPolicy::default();
 
@@ -1630,6 +1682,7 @@ mod tests {
                 album_title: "Blue Lines",
                 edition_mode: EditionMode::Pinned,
                 cooled_down_peers: &no_cooldown,
+                held_tier: None,
             },
             &DownloadPolicy::default(),
         );
@@ -1670,6 +1723,7 @@ mod tests {
                 album_title: "Album",
                 edition_mode: EditionMode::Pinned,
                 cooled_down_peers: &no_cooldown,
+                held_tier: None,
             },
             &DownloadPolicy::default(),
         );
@@ -1705,6 +1759,7 @@ mod tests {
                 album_title: "Album",
                 edition_mode: EditionMode::Pinned,
                 cooled_down_peers: &no_cooldown,
+                held_tier: None,
             },
             &DownloadPolicy::default(),
         );
@@ -1745,6 +1800,7 @@ mod tests {
                 album_title: "Album",
                 edition_mode: EditionMode::Pinned,
                 cooled_down_peers: &no_cooldown,
+                held_tier: None,
             },
             &DownloadPolicy::default(),
         );
@@ -1789,6 +1845,7 @@ mod tests {
             album_title: "Album",
             edition_mode: EditionMode::Pinned,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let picks = rank_folders(&hits, request, &DownloadPolicy::default());
         let order: Vec<_> = picks
@@ -1886,6 +1943,7 @@ mod tests {
             album_title: "Rumours",
             edition_mode: EditionMode::AnyOfGroup,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let picks = rank_listing(&hits, request, &DownloadPolicy::default());
         assert_eq!(picks.len(), 2);
@@ -1930,6 +1988,7 @@ mod tests {
             album_title: "Album",
             edition_mode: EditionMode::AnyOfGroup,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let picks = rank_listing(&hits, request, &DownloadPolicy::default());
         assert_eq!(picks.len(), 1);
@@ -1955,6 +2014,7 @@ mod tests {
             album_title: "Pray",
             edition_mode: EditionMode::AnyOfGroup,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let policy = DownloadPolicy::default();
 
@@ -2060,6 +2120,7 @@ mod tests {
             album_title: "1989",
             edition_mode: EditionMode::AnyOfGroup,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let year_hits = vec![
             hit(
@@ -2098,6 +2159,7 @@ mod tests {
             album_title: "Rumours",
             edition_mode: EditionMode::AnyOfGroup,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let policy = DownloadPolicy::default();
 
@@ -2241,6 +2303,7 @@ mod tests {
             album_title: "Live at Leeds",
             edition_mode: EditionMode::AnyOfGroup,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let mut live_picks = rank_folders(&live_album_hits, live_req, &policy);
         assert_eq!(live_picks.len(), 1);
@@ -2248,7 +2311,7 @@ mod tests {
         let mut pick = live_picks.remove(0);
         pick.total = 3;
         let mut cand =
-            Candidate::from_listed_folder(pick, &policy, "The Who", "Live at Leeds", false);
+            Candidate::from_listed_folder(pick, &policy, "The Who", "Live at Leeds", false, None);
         assert!(
             cand.fit_edition(&live_album_tracks, EditionMode::AnyOfGroup)
                 .is_some(),
@@ -2303,6 +2366,7 @@ mod tests {
             album_title: "Album",
             edition_mode: EditionMode::AnyOfGroup,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let picks = rank_folders(&hits, request, &DownloadPolicy::default());
         assert_eq!(picks.len(), 1);
@@ -2421,6 +2485,7 @@ mod tests {
                 album_title: "The Dark Side of the Moon",
                 edition_mode: EditionMode::AnyOfGroup,
                 cooled_down_peers: &no_cooldown,
+                held_tier: None,
             },
             &DownloadPolicy::default(),
         );
@@ -2471,6 +2536,7 @@ mod tests {
             album_title: "Album",
             edition_mode: EditionMode::Pinned,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let policy = DownloadPolicy::default();
 
@@ -2530,6 +2596,7 @@ mod tests {
             album_title: "Album",
             edition_mode: EditionMode::Pinned,
             cooled_down_peers: &no_cooldown,
+            held_tier: None,
         };
         let hits = vec![
             SearchResult {
@@ -2624,6 +2691,7 @@ mod tests {
             album_title: "Album",
             edition_mode: EditionMode::Pinned,
             cooled_down_peers: &active,
+            held_tier: None,
         };
         let picks = rank_folders(&hits, req, &DownloadPolicy::default());
         assert_eq!(picks[0].username, "SlowHealthy");
@@ -2643,5 +2711,102 @@ mod tests {
         let picks_after = rank_folders(&hits, req_after, &DownloadPolicy::default());
         assert_eq!(picks_after[0].username, "FastFailed");
         assert!(!picks_after[0].cooled_down);
+    }
+
+    #[test]
+    fn upgrade_refuses_equal_or_lower_and_unknown_mp3_over_mp3_320() {
+        let tracklist = vec![ExpectedTrack {
+            track_number: 1,
+            disc_number: 1,
+            duration_seconds: Some(200.0),
+            recording_mbid: None,
+            title: Some("Alpha".to_owned()),
+            release_track_mbid: None,
+            isrcs: Vec::new(),
+        }];
+        let file =
+            |peer: &str, ext: &str, bitrate: Option<i32>, bit_depth: Option<i32>| SearchResult {
+                username: peer.to_owned(),
+                filename: format!("Music\\Album\\01 Alpha.{ext}"),
+                parent_directory: String::new(),
+                size: 10_000_000,
+                extension: ext.to_owned(),
+                bitrate,
+                bit_depth,
+                sample_rate: Some(44_100),
+                duration: Some(200.0),
+                has_free_slot: true,
+                upload_speed: 500_000,
+                queue_length: 0,
+            };
+        let policy = DownloadPolicy {
+            quality_min: "low".to_owned(),
+            quality_max: "lossless".to_owned(),
+            quality_recipe: droppedneedle_kernel::runtime_config::sections::recipe_for_range(
+                "low",
+                "lossless",
+                &[],
+            ),
+            ..DownloadPolicy::default()
+        };
+        let no_cooldown = HashSet::new();
+        let hits = vec![
+            file("mp3-320", "mp3", Some(320), None),
+            file("mp3-256", "mp3", Some(256), None),
+            file("mp3-unknown", "mp3", None, None),
+            file("flac-peer", "flac", None, Some(16)),
+        ];
+        let req_320 = RankRequest {
+            tracklist: &tracklist,
+            wanted: &[],
+            single_track: false,
+            artist_name: "Artist",
+            album_title: "Album",
+            edition_mode: EditionMode::Pinned,
+            cooled_down_peers: &no_cooldown,
+            held_tier: Some(QualityTier::Mp3_320),
+        };
+        let listed = rank_listing(&hits, req_320, &policy);
+        let flagged: HashMap<&str, bool> = listed
+            .iter()
+            .map(|pick| (pick.username.as_str(), pick.not_an_upgrade))
+            .collect();
+        assert_eq!(flagged["mp3-320"], true);
+        assert_eq!(flagged["mp3-256"], true);
+        assert_eq!(flagged["mp3-unknown"], true);
+        assert_eq!(flagged["flac-peer"], false);
+
+        let auto = rank_folders(&hits, req_320, &policy);
+        let auto_peers: Vec<&str> = auto.iter().map(|pick| pick.username.as_str()).collect();
+        assert_eq!(auto_peers, ["flac-peer"]);
+
+        // With held_tier = Mp3_192, known FLAC and MP3 320 outrank unknown-bitrate MP3,
+        // while MP3 192 is excluded.
+        let hits_192 = vec![
+            file("mp3-unknown", "mp3", None, None),
+            file("mp3-192", "mp3", Some(192), None),
+            file("mp3-320", "mp3", Some(320), None),
+            file("flac-peer", "flac", None, Some(16)),
+        ];
+        let req_192 = RankRequest {
+            held_tier: Some(QualityTier::Mp3_192),
+            ..req_320
+        };
+        let ranked_192 = rank_folders(&hits_192, req_192, &policy);
+        let peers_192: Vec<&str> = ranked_192
+            .iter()
+            .map(|pick| pick.username.as_str())
+            .collect();
+        assert_eq!(peers_192, ["flac-peer", "mp3-320", "mp3-unknown"]);
+
+        // Bit-depth-less ALAC .m4a (> 320 kbps) can still be lossless, while 256 kbps AAC .m4a cannot.
+        assert_eq!(
+            max_possible_tier("m4a", Some(900), None),
+            QualityTier::Lossless
+        );
+        assert_eq!(
+            max_possible_tier("m4a", Some(256), None),
+            QualityTier::Mp3_256
+        );
     }
 }
