@@ -1013,6 +1013,25 @@ async fn folder_art_behind_a_linked_folder_is_not_served() {
     let (_, headers, body) = get(rig.app(true), "/api/v3/library/albums/al1/artwork?v=3").await;
     assert_ne!(body, private, "a linked folder image is not read");
     assert_ne!(header(&headers, "x-cover-source"), Some("folder"));
+
+    set_folder_art(&rig, &music.join("Real/cover.png"), 4).await;
+    seed_catalog(
+        &rig,
+        "UPDATE local_album_artwork SET source = 'manual' WHERE local_album_id = 'al1'".to_owned(),
+    )
+    .await;
+    let (status, headers, body) =
+        get(rig.app(true), "/api/v3/library/albums/al1/artwork?v=4").await;
+    assert_eq!((status, body), (StatusCode::OK, private.clone()));
+    assert_eq!(header(&headers, "x-cover-source"), Some("manual"));
+
+    set_folder_art(&rig, &music.join("Linked/cover.png"), 5).await;
+    let (_, headers, body) = get(rig.app(true), "/api/v3/library/albums/al1/artwork?v=5").await;
+    assert_ne!(
+        body, private,
+        "manual covers still cannot read through the link"
+    );
+    assert_ne!(header(&headers, "x-cover-source"), Some("manual"));
 }
 
 /// The scan records a track's path below its library folder in NFC while
