@@ -459,6 +459,80 @@ impl ImportSpec for NotSample {
     }
 }
 
+/// Severity of a product/edition marker found in a candidate folder or release
+/// name before download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EditionMarkerSeverity {
+    /// Unambiguously a different product than a studio album: excluded from
+    /// automatic picks and demoted to Possible in manual listings.
+    Hard(&'static str),
+    /// Common on valid studio reissues and deluxe folders ("Definitive Edition",
+    /// "Bonus Demos", "Collection", "Box Set"): demoted below unmarked folders
+    /// without hard-rejecting studio copies.
+    Soft(&'static str),
+}
+
+const PREFLIGHT_HARD_MARKERS: &[&str] = &[
+    "live",
+    "bootleg",
+    "discography",
+    "discographie",
+    "anthology",
+    "compilation",
+    "greatest hits",
+    "best of",
+    "karaoke",
+    "tribute",
+    "instrumental",
+    "a cappella",
+    "acappella",
+    "acapella",
+    "outtake",
+    "outtakes",
+    "rehearsal",
+    "rehearsals",
+    "complete recordings",
+    "complete works",
+    "complete albums",
+    "complete studio recordings",
+];
+
+const PREFLIGHT_SOFT_MARKERS: &[&str] = &[
+    "definitive",
+    "collection",
+    "box set",
+    "boxset",
+    "demo",
+    "demos",
+];
+
+/// Classify a candidate's leaf folder or release name for edition markers that
+/// are absent from the requested artist and album title.
+pub(crate) fn preflight_edition_marker(
+    candidate_text: &str,
+    target_artist: &str,
+    target_album: &str,
+) -> Option<EditionMarkerSeverity> {
+    let text = words(candidate_text);
+    if text.is_empty() {
+        return None;
+    }
+    let wanted = words(&format!("{target_album} {target_artist}"));
+    if let Some(&marker) = PREFLIGHT_HARD_MARKERS
+        .iter()
+        .find(|marker| has_phrase(&text, marker) && !has_phrase(&wanted, marker))
+    {
+        return Some(EditionMarkerSeverity::Hard(marker));
+    }
+    if let Some(&marker) = PREFLIGHT_SOFT_MARKERS
+        .iter()
+        .find(|marker| has_phrase(&text, marker) && !has_phrase(&wanted, marker))
+    {
+        return Some(EditionMarkerSeverity::Soft(marker));
+    }
+    None
+}
+
 /// Product markers that mean a different release than a studio album.
 /// Remasters and deluxe editions are the same album.
 const EDITION_MARKERS: &[&str] = &[

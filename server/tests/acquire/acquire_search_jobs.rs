@@ -2513,6 +2513,7 @@ async fn fit_other_edition_checks_cached_first_clones_across_editions_and_preser
             isrcs: Vec::new(),
         }];
         let policy = DownloadPolicy::default();
+        let no_cooldown = std::collections::HashSet::new();
         // Pinned 1-track initial ranking trims pick.files to 1 file via only_paired,
         // while pick.folder_hits keeps all 4 files!
         let mut pick = rank_listing(
@@ -2521,8 +2522,10 @@ async fn fit_other_edition_checks_cached_first_clones_across_editions_and_preser
                 tracklist: &one_track,
                 wanted: &[],
                 single_track: false,
+                artist_name: "Massive Attack",
                 album_title: "Blue Lines",
                 edition_mode: EditionMode::Pinned,
+                cooled_down_peers: &no_cooldown,
             },
             &policy,
         )
@@ -2531,7 +2534,8 @@ async fn fit_other_edition_checks_cached_first_clones_across_editions_and_preser
         assert_eq!(pick.folder_hits.len(), 4, "folder_hits retains all 4 hits");
         // Mark as unfit for a 5-track edition so fit_edition runs against the 4-track edition.
         pick.total = 5;
-        let mut candidate = Candidate::from_listed_folder(pick, &policy, "Blue Lines", false);
+        let mut candidate =
+            Candidate::from_listed_folder(pick, &policy, "Massive Attack", "Blue Lines", false);
         assert_eq!(candidate.listed_audio(), 4);
         assert_eq!(candidate.view.files.len(), 1);
         let four_tracks: Vec<ExpectedTrack> = TITLES
@@ -2871,7 +2875,7 @@ async fn failover_invalidates_cached_candidates_after_download_policy_edit() {
         ),
         peer(
             "peer_live_flac",
-            "@@music\\Massive Attack\\Blue Lines Live",
+            "@@music\\Massive Attack\\Blue Lines Fresh",
             &[0, 1, 2, 3],
         ),
     ]);
@@ -3068,7 +3072,7 @@ async fn failover_skips_refused_expired_and_mutated_source_initial_candidate() {
         clock.advance(25 * MINUTE);
         mock.script_responses(vec![peer_hires(
             "peer_live",
-            "@@music\\Massive Attack\\Blue Lines Live",
+            "@@music\\Massive Attack\\Blue Lines Fresh",
             0,
         )]);
         let task_id = rig

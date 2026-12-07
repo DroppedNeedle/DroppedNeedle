@@ -40,10 +40,12 @@ use super::downloads::sources::{
 };
 use super::downloads::store::TaskRow;
 use super::landing::ports::LandingLibrary;
+use super::landing::specs::EditionMarkerSeverity;
 use super::reason::Reason;
 use super::search_jobs::candidates::{Candidate, CandidateRefusal, MAX_PER_SOURCE, Pin};
 use super::search_jobs::{JobCandidatePlan, job_candidates};
 use super::slskd::folders::{RankRequest, rank_listing};
+use super::slskd::query::LadderStage;
 use super::slskd::{EnqueueFile, ReqwestSlskdHttp, SlskdRepository};
 use super::target::reasons::TrackReason;
 use super::target::releases::order_releases;
@@ -330,26 +332,67 @@ impl SlskdSource {
             return Ok(Vec::new());
         }
         let blocked = blocklist(&self.journal, &SourceTag::Soulseek).await?;
+        let cooled_down_peers = self.repo.active_cooldown_peers();
+        let request = RankRequest {
+            tracklist: &target.tracklist,
+            wanted: &[],
+            single_track: false,
+            artist_name: &target.artist,
+            album_title: &target.album_title,
+            edition_mode: target.edition_mode,
+            cooled_down_peers: &cooled_down_peers,
+        };
+        let policy = self.repo.policy();
         let hits: Vec<_> = self
             .repo
-            .search_album(&target.artist, &target.album_title, target.year)
+            .search_album_until(
+                &target.artist,
+                &target.album_title,
+                target.year,
+                |accumulated, stage| {
+                    let filtered: Vec<_> = accumulated
+                        .iter()
+                        .filter(|hit| !blocked.blocks_file(&hit.username, &hit.filename))
+                        .cloned()
+                        .collect();
+                    let listed = rank_listing(&filtered, request, policy);
+                    match stage {
+                        LadderStage::Specific => listed.iter().any(|pick| {
+                            !pick.out_of_band
+                                && !pick.holds_nothing()
+                                && !matches!(
+                                    pick.edition_marker,
+                                    Some(EditionMarkerSeverity::Hard(_))
+                                )
+                                && (pick.total == 0 || pick.coverage == pick.total)
+                        }),
+                        LadderStage::ArtistOnly => listed.iter().any(|pick| {
+                            !pick.holds_nothing()
+                                && !matches!(
+                                    pick.edition_marker,
+                                    Some(EditionMarkerSeverity::Hard(_))
+                                )
+                        }),
+                    }
+                },
+            )
             .await
             .map_err(client_error)?
             .into_iter()
             .filter(|hit| !blocked.blocks_file(&hit.username, &hit.filename))
             .collect();
-        let request = RankRequest {
-            tracklist: &target.tracklist,
-            wanted: &[],
-            single_track: false,
-            album_title: &target.album_title,
-            edition_mode: target.edition_mode,
-        };
-        let policy = self.repo.policy();
         Ok(rank_listing(&hits, request, policy)
             .into_iter()
             .take(MAX_PER_SOURCE)
-            .map(|pick| Candidate::from_listed_folder(pick, policy, &target.album_title, false))
+            .map(|pick| {
+                Candidate::from_listed_folder(
+                    pick,
+                    policy,
+                    &target.artist,
+                    &target.album_title,
+                    false,
+                )
+            })
             .collect())
     }
 }
@@ -656,11 +699,18 @@ impl SlskdSource {
             let manual_pin = task.picked_by_person && attempt_pinned;
             match self.repo.enqueue(&payload).await {
                 Ok(handle) => break (payload, handle, attempt_pinned),
-                Err(ClientError::PeerOffline { .. })
-                    if !manual_pin && offline.len() < OFFLINE_PEERS_PER_PASS =>
-                {
-                    tracing::info!(task_id, %peer, "slskd peer is offline; trying the next folder");
-                    offline.push(peer);
+                Err(error @ ClientError::PeerOffline { .. }) => {
+                    self.repo.record_peer_cooldown(&peer);
+                    if !manual_pin && offline.len() < OFFLINE_PEERS_PER_PASS {
+                        tracing::info!(
+                            task_id,
+                            %peer,
+                            "slskd peer is offline; trying the next folder"
+                        );
+                        offline.push(peer);
+                    } else {
+                        return Err(client_error(error));
+                    }
                 }
                 Err(error) => return Err(client_error(error)),
             }
@@ -1082,6 +1132,23 @@ impl DownloadSource for SlskdSource {
 
     fn abort<'a>(&'a self, handle: &'a SourceHandle) -> BoxFuture<'a, Result<bool, SourceError>> {
         Box::pin(self.abort_job(handle))
+    }
+
+    fn note_attempt_failure(&self, handle: &SourceHandle, reason: Reason) {
+        if matches!(
+            reason,
+            Reason::Stalled
+                | Reason::SourceFailed
+                | Reason::Deadline
+                | Reason::QueueTimeout
+                | Reason::NeverStarted
+                | Reason::DownloadFailed
+                | Reason::QueueGaveWay
+                | Reason::MovedOn
+        ) && !handle.username.is_empty()
+        {
+            self.repo.record_peer_cooldown(&handle.username);
+        }
     }
 }
 

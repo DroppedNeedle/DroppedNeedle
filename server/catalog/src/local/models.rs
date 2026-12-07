@@ -170,6 +170,9 @@ pub struct AlbumDetailView {
 /// One page of catalog albums.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct AlbumPage {
+    /// Server-wide play totals for this page. Administrators only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_plays: Option<HashMap<String, u64>>,
     /// This page of albums.
     pub items: Vec<AlbumView>,
     /// Albums matching the filter, all pages.
@@ -192,6 +195,8 @@ pub enum ListOrder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AlbumListSort {
+    /// All listeners’ plays. Administrators only.
+    ServerPlays,
     /// Title.
     Name,
     /// Import time.
@@ -218,6 +223,8 @@ pub enum ArtistListSort {
     AppearanceCount,
     /// The caller's plays filed under the artist.
     MyPlays,
+    /// Server-wide plays filed under the artist. Administrators only.
+    ServerPlays,
     /// First import time.
     DateAdded,
 }
@@ -239,6 +246,8 @@ pub enum ArtistListScope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TrackListSort {
+    /// All listeners’ plays. Administrators only.
+    ServerPlays,
     /// Title.
     Title,
     /// Import time.
@@ -404,6 +413,9 @@ pub struct LetterIndex {
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct AlbumQuery {
+    /// Include server-wide plays for this page. Administrators only.
+    #[serde(default)]
+    pub include_server_plays: bool,
     /// Only copies whose accepted edition has tracks no file holds, read
     /// from the release documents on file.
     pub missing_tracks: Option<bool>,
@@ -546,6 +558,9 @@ pub struct ArtistPage {
     /// artist ID: with `include_play_stats`, or sorted by `my_plays`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_stats: Option<HashMap<String, PlayStatView>>,
+    /// Aggregate server play counts by artist ID, when requested by an admin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_plays: Option<HashMap<String, u64>>,
 }
 
 /// Whether a list page carries the caller's play figures.
@@ -556,6 +571,9 @@ pub struct PlayStatsQuery {
     /// item on this page.
     #[serde(default)]
     pub include_play_stats: bool,
+    /// Include this page's server play counts. Administrators only.
+    #[serde(default)]
+    pub include_server_plays: bool,
 }
 
 /// Artist list filters and order.
@@ -705,6 +723,9 @@ pub struct TrackPage {
 /// One page of the track list.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct TrackListPage {
+    /// Server-wide play totals for this page. Administrators only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_plays: Option<HashMap<String, u64>>,
     /// This page of tracks.
     pub items: Vec<TrackView>,
     /// Tracks matching the filter, all pages.
@@ -729,6 +750,9 @@ pub struct PlayStatView {
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct TrackQuery {
+    /// Include server-wide plays for this page. Administrators only.
+    #[serde(default)]
+    pub include_server_plays: bool,
     /// Default `title`.
     pub sort: Option<TrackListSort>,
     /// Default `asc`.

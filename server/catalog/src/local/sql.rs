@@ -1431,6 +1431,25 @@ droppedneedle_kernel::sql! {
     family PLAYER_HISTORY_ALBUMS = player_history_albums;
     /// One listener's play count and last play for some items of one kind.
     family PLAYER_PLAY_STATS = player_play_stats;
+    /// Counts only, by the requested local IDs. Album-only plays have no
+    /// track to join through and keep the album originally recorded.
+    pub(crate) SERVER_PLAY_TOTALS = "WITH requested(kind, id) AS MATERIALIZED ( \
+        SELECT DISTINCT groups.key, ids.value FROM json_each(?1) groups \
+        CROSS JOIN json_each(groups.value) ids \
+    ), played(kind, id) AS ( \
+        SELECT q.kind, q.id FROM requested q CROSS JOIN library_play_history h \
+        ON h.local_artist_id = q.id WHERE q.kind = 'artists' \
+        UNION ALL \
+        SELECT q.kind, q.id FROM requested q CROSS JOIN library_play_history h \
+        ON h.local_track_id = q.id WHERE q.kind = 'tracks' \
+        UNION ALL \
+        SELECT q.kind, q.id FROM requested q CROSS JOIN local_tracks t \
+        ON t.local_album_id = q.id CROSS JOIN library_play_history h \
+        ON h.local_track_id = t.id WHERE q.kind = 'albums' \
+        UNION ALL \
+        SELECT q.kind, q.id FROM requested q CROSS JOIN library_play_history h \
+        ON h.local_album_id = q.id WHERE q.kind = 'albums' AND h.local_track_id IS NULL \
+    ) SELECT kind, id, COUNT(*) FROM played GROUP BY kind, id";
     /// Which of some ids of one kind exist for a player.
     family PLAYER_EXISTING = player_existing;
     /// The match and tag ids of some albums.
@@ -1647,6 +1666,7 @@ pub(crate) fn album_keys(sort: AlbumSort, descending: bool) -> Vec<OrderKey> {
         ],
         AlbumSort::Random => vec![(shuffle_key!("a.rowid"), false), ("a.id", false)],
         AlbumSort::Favorited => vec![("fav.created_at", d), ("a.id", d)],
+        AlbumSort::ServerPlays => vec![("COALESCE(plays.total, 0)", d), ("a.id", d)],
     }
 }
 
@@ -1680,8 +1700,19 @@ fn album_list_page(
     } else {
         ""
     };
+    let plays = if sort == AlbumSort::ServerPlays {
+        " LEFT JOIN (SELECT album_id, COUNT(*) AS total FROM ( \
+            SELECT t.local_album_id AS album_id FROM library_play_history h \
+            JOIN local_tracks t ON t.id = h.local_track_id \
+            UNION ALL \
+            SELECT local_album_id FROM library_play_history \
+                WHERE local_track_id IS NULL AND local_album_id IS NOT NULL) \
+            GROUP BY album_id) plays ON plays.album_id = a.id"
+    } else {
+        ""
+    };
     format!(
-        "SELECT {} FROM {albums}{seed} WHERE {ALBUM_FILTER}{} ORDER BY {} LIMIT ?",
+        "SELECT {} FROM {albums}{seed}{plays} WHERE {ALBUM_FILTER}{} ORDER BY {} LIMIT ?",
         key_columns(&keys),
         after(&keys, after_cursor),
         order_by(&keys)
@@ -1781,6 +1812,7 @@ pub(crate) fn track_keys(sort: TrackSort, descending: bool) -> Vec<OrderKey> {
         ],
         TrackSort::Random => vec![(shuffle_key!("t.search_key"), false), ("t.id", false)],
         TrackSort::Favorited => vec![("fav.created_at", d), ("t.id", d)],
+        TrackSort::ServerPlays => vec![("COALESCE(plays.total, 0)", d), ("t.id", d)],
     }
 }
 
@@ -1792,10 +1824,20 @@ fn track_from(sort: TrackSort, favorites: bool) -> String {
     } else {
         ""
     };
+    let plays = track_play_sort_join(sort);
     if favorites || sort == TrackSort::Favorited {
-        format!("FROM {FAVORITE_TRACKS} {TRACK_LOOKUPS}{seed}")
+        format!("FROM {FAVORITE_TRACKS} {TRACK_LOOKUPS}{seed}{plays}")
     } else {
-        format!("{TRACK_JOINS}{seed}")
+        format!("{TRACK_JOINS}{seed}{plays}")
+    }
+}
+
+fn track_play_sort_join(sort: TrackSort) -> &'static str {
+    if sort == TrackSort::ServerPlays {
+        " LEFT JOIN (SELECT local_track_id, COUNT(*) AS total FROM library_play_history \
+            WHERE local_track_id IS NOT NULL GROUP BY local_track_id) plays ON plays.local_track_id = t.id"
+    } else {
+        ""
     }
 }
 
@@ -1829,8 +1871,9 @@ fn track_walk(text: &str, sort: TrackSort, descending: bool, favorites: bool) ->
     } else {
         "local_tracks t"
     };
+    let plays = track_play_sort_join(sort);
     format!(
-        "SELECT {} FROM {tracks}{seed} WHERE {text}{TRACK_SCOPE} ORDER BY {} LIMIT ?",
+        "SELECT {} FROM {tracks}{seed}{plays} WHERE {text}{TRACK_SCOPE} ORDER BY {} LIMIT ?",
         key_columns(&keys),
         order_by(&keys)
     )
@@ -2059,7 +2102,7 @@ pub(crate) fn artist_keys(scope: ArtistScope, sort: ArtistSort, descending: bool
         (ArtistSort::Name, ..) => return vec![("r.folded_name", d), ("r.id", d)],
         (ArtistSort::DateAdded, ..) => return vec![("r.created_at", d), ("r.id", d)],
         (ArtistSort::Favorited, ..) => return vec![("fav.created_at", d), ("r.id", d)],
-        (ArtistSort::MyPlays, ..) => "COALESCE(plays.total, 0)",
+        (ArtistSort::MyPlays | ArtistSort::ServerPlays, ..) => "COALESCE(plays.total, 0)",
         (ArtistSort::AlbumCount, true, true) => "s.album_count_neg",
         (ArtistSort::AlbumCount, false, true) => "s.album_count",
         (ArtistSort::AppearanceCount, true, true) => "s.appearance_count_neg",
@@ -2411,6 +2454,11 @@ fn artist_from(sort: ArtistSort, favorites: bool) -> String {
         ArtistSort::MyPlays => {
             " LEFT JOIN (SELECT local_artist_id, COUNT(*) AS total \
             FROM library_play_history WHERE user_id = ? AND local_artist_id IS NOT NULL \
+            GROUP BY local_artist_id) plays ON plays.local_artist_id = r.id"
+        }
+        ArtistSort::ServerPlays => {
+            " LEFT JOIN (SELECT local_artist_id, COUNT(*) AS total \
+            FROM library_play_history WHERE local_artist_id IS NOT NULL \
             GROUP BY local_artist_id) plays ON plays.local_artist_id = r.id"
         }
         ArtistSort::Name | ArtistSort::DateAdded | ArtistSort::Favorited => "",

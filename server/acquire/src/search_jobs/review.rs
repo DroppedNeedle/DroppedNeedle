@@ -358,12 +358,15 @@ mod tests {
 
     fn candidates(hits: &[SearchResult]) -> Vec<Candidate> {
         let tracklist = vec![track(1, "Alpha", 200.0), track(2, "Beta", 210.0)];
+        let no_cooldown = std::collections::HashSet::new();
         let request = RankRequest {
             tracklist: &tracklist,
             wanted: &[],
             single_track: false,
+            artist_name: "Artist",
             album_title: "Album",
             edition_mode: EditionMode::Pinned,
+            cooled_down_peers: &no_cooldown,
         };
         rank_listing(hits, request, &DownloadPolicy::default())
             .into_iter()

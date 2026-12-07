@@ -2,6 +2,8 @@ import { page, userEvent } from 'vitest/browser';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
+import { authStore } from '$lib/stores/authStore.svelte';
+import { toAuthUser } from '$lib/features/auth/queries/types';
 
 vi.mock('$app/state', async () => ({ page: (await import('$lib/test/page.svelte')).testPage }));
 vi.mock('$app/navigation', async () => ({
@@ -44,6 +46,35 @@ async function screen(width: number, height: number): Promise<void> {
 	await page.viewport(width, height);
 	onTestFinished(() => page.viewport(before, beforeHeight));
 }
+
+it('shows server plays beside my plays and sends the admin sort to the server', async () => {
+	await screen(1280, 800);
+	authStore.setUser(
+		toAuthUser({
+			id: 'artist-admin',
+			display_name: 'Admin',
+			role: 'admin',
+			email: null,
+			avatar_url: null,
+			username: 'admin',
+			username_display: 'Admin'
+		})
+	);
+	onTestFinished(() => authStore.clear());
+	testPage.url = new URL('http://localhost/library/artists?layout=list&columns=plays,serverPlays');
+	const endpoint = 'GET /api/v3/library/artists' as const;
+	const api = fakeApi({
+		[endpoint]: { ...artists, server_plays: { 'artist-1': 145 } },
+		'GET /api/v3/library/artists/letters': { letters: [] }
+	});
+	await renderWithQuery(ArtistsPage, {});
+	const table = page.getByRole('table', { name: 'Album artists' });
+	await expect.element(table.getByRole('cell', { name: '27', exact: true })).toBeVisible();
+	await expect.element(table.getByRole('cell', { name: '145', exact: true })).toBeVisible();
+	await table.getByRole('button', { name: 'Server plays' }).click();
+	await expect.poll(() => api.calls(endpoint).at(-1)?.query.get('sort')).toBe('server_plays');
+	expect(api.calls(endpoint).at(-1)?.query.get('include_server_plays')).toBe('true');
+});
 
 it('sorts the whole list from a heading and shows or hides columns', async () => {
 	await screen(1280, 800);
