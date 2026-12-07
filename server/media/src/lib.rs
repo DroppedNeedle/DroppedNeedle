@@ -286,6 +286,12 @@ impl MediaSetup {
             presence: presence.clone(),
             history: history.clone(),
         };
+        let jams = crate::playback::jam::JamService::new(
+            db.clone(),
+            platform.events.clone(),
+            platform.clock.clone(),
+            platform.ids.clone(),
+        );
         let playback = PlaybackDeps {
             store: store.clone(),
             sinks: Arc::new(now_playing),
@@ -296,13 +302,8 @@ impl MediaSetup {
             dedup: ScrobbleDedup::new(),
             clock: platform.clock.clone(),
             events: Arc::new(crate::playback::plugin_events::PluginPlayEvents(plugins)),
+            jams: jams.clone(),
         };
-        let jams = crate::playback::jam::JamService::new(
-            db.clone(),
-            platform.events.clone(),
-            platform.clock.clone(),
-            platform.ids.clone(),
-        );
         let worker = MediaWorkers {
             reports: rx,
             http,

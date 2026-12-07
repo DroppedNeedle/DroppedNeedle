@@ -4,7 +4,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::service::{JamError, JamService};
@@ -24,6 +24,7 @@ where
     Routes::new()
         .user(routes!(start_jam))
         .user(routes!(my_jams))
+        .user(routes!(jam_clock))
         .user(routes!(get_jam))
         .user(routes!(invite_people))
         .user(routes!(join_jam))
@@ -127,6 +128,25 @@ pub async fn my_jams(
     User(user): User,
 ) -> Result<Json<MyJams>, ApiError> {
     jams.mine(user.user_id()).await.map(Json).map_err(map)
+}
+
+/// The server's clock.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct JamClock {
+    /// Milliseconds since the epoch, by the server's clock.
+    pub now_ms: i64,
+}
+
+/// The server's clock, for a device lining up with a Jam's timeline.
+#[utoipa::path(get, tag = "jams", path = "/api/v3/jams/clock",
+    responses(
+        (status = 200, description = "The server's clock", body = JamClock),
+        (status = 401, description = "Not authenticated"),
+    ))]
+pub async fn jam_clock(State(jams): State<JamService>, User(_user): User) -> Json<JamClock> {
+    Json(JamClock {
+        now_ms: jams.now_ms(),
+    })
 }
 
 /// A Jam you're in or invited to.

@@ -24,6 +24,49 @@ import { toastStore } from '$lib/stores/toast';
 export type JamView = components['schemas']['JamView'];
 export type JamSong = components['schemas']['JamSong'];
 export type MyJams = components['schemas']['MyJams'];
+export type JamTimeline = components['schemas']['JamTimeline'];
+
+/** This device listens along to the Jam of this id, kept for the browser. */
+const LISTEN_KEY = 'dn:jam-listen';
+
+function readListening(): string | null {
+	try {
+		return localStorage.getItem(LISTEN_KEY);
+	} catch {
+		return null;
+	}
+}
+
+function storeListening(jamId: string | null): void {
+	try {
+		if (jamId) localStorage.setItem(LISTEN_KEY, jamId);
+		else localStorage.removeItem(LISTEN_KEY);
+	} catch {
+		// the switch still holds for this visit
+	}
+}
+
+/** Where a timeline puts its song now, in seconds, by a clock `offsetMs` behind the server's. */
+export function timelineSeconds(timeline: JamTimeline, offsetMs: number, nowMs: number): number {
+	const ran = timeline.playing ? nowMs + offsetMs - timeline.at_ms : 0;
+	return Math.max(0, timeline.position_ms + ran) / 1000;
+}
+
+/** How far the server's clock is ahead of this one, from the quickest of a few asks. */
+async function measureOffset(): Promise<number> {
+	let best = { trip: Infinity, offset: 0 };
+	for (let ask = 0; ask < 5; ask++) {
+		const sent = Date.now();
+		try {
+			const { now_ms } = await api.v3.GET(v3('/api/v3/jams/clock'));
+			const back = Date.now();
+			if (back - sent < best.trip) best = { trip: back - sent, offset: now_ms - (sent + back) / 2 };
+		} catch {
+			// the asks that answered are enough
+		}
+	}
+	return best.offset;
+}
 
 /** A queue item that is a Jam song carries this before the song's place in the Jam. */
 const KEY = 'jam:';
@@ -74,6 +117,9 @@ export function libraryTrackIds(items: readonly QueueItem[]): string[] {
 
 function createJamSession() {
 	let view = $state<JamView | null>(null);
+	let timeline = $state<JamTimeline | null>(null);
+	let listening = $state(false);
+	let offsetMs = 0;
 
 	return {
 		/** The Jam, or null when this person is in none. */
@@ -86,9 +132,31 @@ function createJamSession() {
 		get hosting() {
 			return view?.you_host ?? false;
 		},
-		/** A member's player shows the Jam and plays nothing. */
+		/** A member's device: the host's device plays the Jam and says what plays. */
 		get remote() {
 			return view !== null && !view.you_host;
+		},
+		/** Where the Jam's song is, as the host's device last said. */
+		get timeline() {
+			return timeline;
+		},
+		/** This member's device plays the Jam, in time with the host's. */
+		get listening() {
+			return listening;
+		},
+		/** How far the server's clock is ahead of this device's, in milliseconds. */
+		get offsetMs() {
+			return offsetMs;
+		},
+		/** Turns Listen along on or off for this device, lining its clock up first. */
+		async setListening(on: boolean) {
+			if (!view || view.you_host) return;
+			if (on) offsetMs = await measureOffset();
+			listening = on;
+			storeListening(on ? view.id : null);
+		},
+		applyTimeline(next: JamTimeline) {
+			if (view?.id === next.jam_id) timeline = next;
 		},
 		/** Members' songs waiting for the host's OK. */
 		get waiting(): JamSong[] {
@@ -111,6 +179,14 @@ function createJamSession() {
 		},
 		apply(next: JamView | null) {
 			view = next;
+			if (!next) {
+				timeline = null;
+				listening = false;
+				return;
+			}
+			if (next.timeline) timeline = next.timeline;
+			else if (timeline?.jam_id !== next.id) timeline = null;
+			listening = !next.you_host && readListening() === next.id;
 		}
 	};
 }

@@ -158,4 +158,14 @@ droppedneedle_kernel::sql! {
          WHERE id = ?1 RETURNING revision";
     /// End Jam `?1`; its members and songs go with it.
     pub(super) DELETE_JAM = "DELETE FROM media_jams WHERE id = ?1";
+    /// The live Jam person `?1` hosts at `?2`, with the track of its song
+    /// playing.
+    pub(super) HOSTED = "SELECT j.id, j.playing_item_id, i.track_id FROM media_jams j \
+         LEFT JOIN media_jam_items i ON i.item_id = j.playing_item_id \
+         WHERE j.host_user_id = ?1 AND j.expires_at >= ?2";
+    pub(super) row HostedRow for [HOSTED] {
+        id: String,
+        playing_item_id: Option<i64>,
+        track_id: Option<String>,
+    }
 }

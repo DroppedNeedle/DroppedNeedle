@@ -115,6 +115,8 @@ const ERROR_SKIP_DELAY_MS = 2000;
 const MAX_HISTORY_LENGTH = 3;
 const SESSION_PERSIST_INTERVAL_MS = 5000;
 const SESSION_REPORT_INTERVAL_MS = 10_000;
+/** How far a listening member's device may stray from the host's before it moves, in seconds. */
+const FOLLOW_SLACK_S = 1;
 const MAX_SESSION_REPORT_FAILURES = 3;
 const REARM_AFTER_PLAYED_S = 30;
 // Progress arrives a few times a second; a bigger jump is a seek, not listening.
@@ -554,7 +556,7 @@ function createPlayerStore() {
 			applyResetState();
 			return;
 		}
-		const remote = !view.you_host;
+		const remote = !view.you_host && !jamSession.listening;
 		const current = currentSource ? queue[currentIndex] : undefined;
 		let kept = current
 			? items.findIndex((item) => item.playlistTrackId === current.playlistTrackId)
@@ -1208,6 +1210,36 @@ function createPlayerStore() {
 		/** Shows the Jam this person is in as the queue. */
 		mirrorJam,
 
+		/**
+		 * A listening member's device: plays the Jam's song `itemId` from
+		 * `seconds`, or holds it paused, and moves to where the host's device is
+		 * when it strayed further than a little.
+		 */
+		followJam(itemId: number, seconds: number, playing: boolean): void {
+			if (playbackState === 'loading') return;
+			const index = queue.findIndex((item) => jamItemId(item) === itemId);
+			if (index < 0) return;
+			if (index !== currentIndex || !currentSource) {
+				if (!playing) return;
+				void loadQueueItem(index).then(() => {
+					if (currentSource && seconds > FOLLOW_SLACK_S) currentSource.seekTo(seconds);
+				});
+				return;
+			}
+			if (playing && !isPlaying) {
+				listenerPaused = false;
+				currentSource.play();
+			} else if (!playing && isPlaying) {
+				listenerPaused = true;
+				currentSource.pause();
+			}
+			const length = duration || queue[index].duration || 0;
+			if (Math.abs(progress - seconds) > FOLLOW_SLACK_S && seconds < length - 1) {
+				currentSource.seekTo(seconds);
+				progress = seconds;
+			}
+		},
+
 		playAlbum(source: PlaybackSource, metadata: NowPlaying): void {
 			radioSession.end();
 			void resumeAudioEngine();
@@ -1521,7 +1553,11 @@ function createPlayerStore() {
 		},
 
 		play(): void {
-			if (hostPlays()) return;
+			// A member's Play listens along: their device plays the Jam with the host's.
+			if (jamSession.remote && !jamSession.listening) {
+				void jamSession.setListening(true);
+				return;
+			}
 			// The Jam's song waits on a host's device that has not played it yet.
 			if (!currentSource && playbackState === 'paused' && queue[currentIndex]) {
 				void loadQueueItem(currentIndex);
@@ -1533,6 +1569,7 @@ function createPlayerStore() {
 		},
 
 		pause(): void {
+			if (jamSession.listening) void jamSession.setListening(false);
 			listenerPaused = true;
 			currentSource?.pause();
 			transition.interrupt();
@@ -1542,6 +1579,7 @@ function createPlayerStore() {
 
 		togglePlay(): void {
 			if (!isPlaying) return this.play();
+			if (jamSession.listening) void jamSession.setListening(false);
 			listenerPaused = isPlaying;
 			if (isPlaying) {
 				currentSource?.pause();

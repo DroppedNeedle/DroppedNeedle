@@ -101,4 +101,6 @@ pub struct PlaybackDeps {
     pub clock: Arc<dyn Clock>,
     /// Listeners for accepted plays (plugins).
     pub events: Arc<dyn PlayEvents>,
+    /// Jams, whose timelines a host device's reports move.
+    pub jams: jam::JamService,
 }

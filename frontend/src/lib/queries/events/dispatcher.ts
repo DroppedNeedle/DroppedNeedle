@@ -30,7 +30,7 @@ import {
 import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQueryKeyFactory';
 import type { LibraryActivityResponse } from '$lib/features/library-management/queries/LibraryOperationsTypes';
 import { toastStore, type ToastAction } from '$lib/stores/toast';
-import { joinJam } from '$lib/features/player/state/jamSession.svelte';
+import { jamSession, joinJam } from '$lib/features/player/state/jamSession.svelte';
 import { muxEventStream, type MuxEventStream, type MuxUnsubscribe } from './MuxEventStream';
 
 type StreamEvent = components['schemas']['StreamEvent'];
@@ -180,6 +180,9 @@ export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
 	},
 	jam_changed: {
 		effects: (_, { userId }) => [jamChanged(userId)]
+	},
+	jam_timeline: {
+		handle: (data) => jamSession.applyTimeline(data)
 	}
 };
 

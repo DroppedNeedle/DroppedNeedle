@@ -168,6 +168,7 @@
 		"state/audioFocus.svelte.ts",
 		"state/eq.svelte.ts",
 		"state/jamSession.svelte.ts",
+		"state/nowPlayingReporter.svelte.ts",
 		"state/nowPlayingMerged.svelte.ts",
 		"state/player.svelte.ts",
 		"state/queueSync.svelte.ts",

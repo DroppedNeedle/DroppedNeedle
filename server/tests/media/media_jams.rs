@@ -316,3 +316,102 @@ async fn a_jam_is_shared_with_the_people_invited_and_cut_off_when_they_go() {
         .expect("count");
     assert_eq!(rows, 0, "an ended Jam leaves nothing behind");
 }
+
+#[tokio::test]
+async fn a_member_hears_where_the_host_device_plays_the_jam() {
+    let app = TestApp::start("media-jam-timeline").await;
+    app.seed(SONGS).await;
+    let host = app.login_user("host").await;
+    let guest = app.login_user("guest").await;
+    let (h, g) = (host.authorization.as_str(), guest.authorization.as_str());
+    let (status, jam) = call(
+        &app,
+        h,
+        "POST",
+        "/api/v3/jams",
+        Some(json!({"track_ids": ["song-1", "song-2"], "playing_index": 0})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{jam}");
+    let id = jam["id"].as_str().expect("id").to_owned();
+    let first = jam["songs"][0]["item_id"].clone();
+    for (who, rest, body) in [
+        (h, "/invites", Some(json!({"user_ids": [guest.user_id]}))),
+        (g, "/join", None),
+    ] {
+        let (status, answer) =
+            call(&app, who, "POST", &format!("/api/v3/jams/{id}{rest}"), body).await;
+        assert_eq!(status, StatusCode::OK, "{rest}: {answer}");
+    }
+    let mut guest_stream = app.state().events.subscribe(&guest.user_id);
+    let beat = |track: &str, at: i64, paused: bool| {
+        json!({"track_name": "One", "artist_name": "Someone", "device": "web",
+               "track_id": track, "progress_ms": at, "is_paused": paused})
+    };
+
+    // The host's device says where the song playing is; the guest hears it.
+    let (status, body) = call(
+        &app,
+        h,
+        "POST",
+        "/api/v3/now-playing",
+        Some(beat("song-1", 30_000, false)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let timeline = heard(&mut guest_stream, "jam_timeline").await;
+    assert_eq!(
+        (
+            &timeline["item_id"],
+            &timeline["position_ms"],
+            &timeline["playing"]
+        ),
+        (&first, &json!(30_000), &json!(true))
+    );
+    let (_, clock) = call(&app, g, "GET", "/api/v3/jams/clock", None).await;
+    let since = clock["now_ms"].as_i64().expect("clock") - timeline["at_ms"].as_i64().expect("at");
+    assert!(
+        (0..5_000).contains(&since),
+        "stamped by the server's clock: {since} ms"
+    );
+
+    // A pause is heard; a song that is not the Jam's song playing moves nothing,
+    // and neither does a guest's device.
+    let (status, body) = call(
+        &app,
+        g,
+        "POST",
+        "/api/v3/now-playing",
+        Some(beat("song-1", 5_000, true)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, body) = call(
+        &app,
+        h,
+        "POST",
+        "/api/v3/now-playing",
+        Some(beat("song-2", 1_000, true)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, body) = call(
+        &app,
+        h,
+        "POST",
+        "/api/v3/now-playing",
+        Some(beat("song-1", 31_000, true)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let paused = heard(&mut guest_stream, "jam_timeline").await;
+    assert_eq!(
+        (&paused["position_ms"], &paused["playing"]),
+        (&json!(31_000), &json!(false))
+    );
+    let (_, jam) = call(&app, g, "GET", &format!("/api/v3/jams/{id}"), None).await;
+    assert_eq!(
+        jam["timeline"], paused,
+        "a member who opens the Jam finds it too"
+    );
+}

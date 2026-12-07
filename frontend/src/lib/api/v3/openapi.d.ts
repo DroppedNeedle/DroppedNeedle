@@ -3833,6 +3833,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/jams/clock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The server's clock, for a device lining up with a Jam's timeline. */
+        get: operations["jam_clock"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/jams/mine": {
         parameters: {
             query?: never;
@@ -19909,6 +19926,14 @@ export interface components {
              */
             revision: number;
         };
+        /** @description The server's clock. */
+        JamClock: {
+            /**
+             * Format: int64
+             * @description Milliseconds since the epoch, by the server's clock.
+             */
+            now_ms: number;
+        };
         /** @description An invitation to a Jam. */
         JamInvite: {
             /** @description Its host's display name. */
@@ -20005,6 +20030,32 @@ export interface components {
          * @enum {string}
          */
         JamSongState: "suggested" | "queued";
+        /**
+         * @description `jam_timeline`: where a Jam's song is, as the device playing it last
+         *     said: the song, its position at a moment of the server's clock, and
+         *     whether it plays. A device listening along plays from there.
+         */
+        JamTimeline: {
+            /**
+             * Format: int64
+             * @description When, in milliseconds of the server's clock.
+             */
+            at_ms: number;
+            /**
+             * Format: int64
+             * @description The song playing, by its place in the Jam.
+             */
+            item_id: number;
+            /** @description The Jam. */
+            jam_id: string;
+            /** @description Whether it plays, or is paused. */
+            playing: boolean;
+            /**
+             * Format: int64
+             * @description Where it was, in milliseconds, at `at_ms`.
+             */
+            position_ms: number;
+        };
         /** @description A Jam as the people in it see it. */
         JamView: {
             /** @description Whether members' songs wait for the host's OK. */
@@ -20029,6 +20080,11 @@ export interface components {
             revision: number;
             /** @description Its songs in play order, those suggested included. */
             songs: components["schemas"]["JamSong"][];
+            /**
+             * @description Where its song is, as the host's device last said; none until it
+             *     says, and after a restart until it says again.
+             */
+            timeline?: null | components["schemas"]["JamTimeline"];
             /** @description Whether the caller hosts it. */
             you_host: boolean;
         };
@@ -23282,6 +23338,11 @@ export interface components {
             progress_ms?: number | null;
             /** @description Playback source. */
             source?: string;
+            /**
+             * @description The library track playing, when it is one. A Jam host's device moves
+             *     the Jam's timeline with it.
+             */
+            track_id?: string | null;
             /** @description Track title. */
             track_name: string;
         };
@@ -30750,6 +30811,11 @@ export interface components {
             data: components["schemas"]["JamChanged"];
             /** @enum {string} */
             event: "jam_changed";
+        } | {
+            /** @description To one user: where the song of a Jam they are in is. */
+            data: components["schemas"]["JamTimeline"];
+            /** @enum {string} */
+            event: "jam_timeline";
         };
         /**
          * @description `stream.hello`: sent once immediately when an SSE stream opens so a
@@ -42275,6 +42341,35 @@ export interface operations {
             };
             /** @description You're already in a Jam */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    jam_clock: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The server's clock */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JamClock"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

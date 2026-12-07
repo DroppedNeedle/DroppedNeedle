@@ -332,6 +332,10 @@ pub struct NowPlayingHeartbeat {
     /// Track length in milliseconds, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
+    /// The library track playing, when it is one. A Jam host's device moves
+    /// the Jam's timeline with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_id: Option<String>,
 }
 
 /// Query for clearing presence: which device stopped.

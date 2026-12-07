@@ -21,6 +21,7 @@ mod http;
 mod service;
 pub(crate) mod sql;
 
+use droppedneedle_kernel::events::JamTimeline;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -100,6 +101,9 @@ pub struct JamView {
     pub members: Vec<JamMember>,
     /// Its songs in play order, those suggested included.
     pub songs: Vec<JamSong>,
+    /// Where its song is, as the host's device last said; none until it
+    /// says, and after a restart until it says again.
+    pub timeline: Option<JamTimeline>,
 }
 
 /// A person, by account.

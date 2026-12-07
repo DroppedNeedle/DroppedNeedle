@@ -218,6 +218,16 @@ pub async fn heartbeat(
     ValidJson(body): ValidJson<NowPlayingHeartbeat>,
 ) -> StatusCode {
     presence::heartbeat(&deps, user.user_id(), &body);
+    if let (Some(track_id), Some(position_ms)) = (&body.track_id, body.progress_ms) {
+        // Presence is best-effort, and so is the Jam's timeline it moves.
+        if let Err(error) = deps
+            .jams
+            .report(user.user_id(), track_id, position_ms, !body.is_paused)
+            .await
+        {
+            tracing::warn!(%error, "a Jam's timeline was not moved");
+        }
+    }
     StatusCode::NO_CONTENT
 }
 

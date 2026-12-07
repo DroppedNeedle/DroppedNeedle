@@ -3,7 +3,8 @@
 	invites to answer and "Invite", which makes the queue a Jam. In one it
 	names the Jam and its people, and holds members' songs that wait for the
 	host's OK: the host lets each in or takes it out, renames the Jam,
-	switches approval, invites, removes people and ends it; a member leaves.
+	switches approval, invites, removes people and ends it. A member listens
+	along on this device or not, and leaves.
 -->
 <script lang="ts">
 	import { Check, LogOut, Settings, UserPlus, X } from 'lucide-svelte';
@@ -103,6 +104,14 @@
 				</Button>
 			{/if}
 		</div>
+
+		{#if !jam.you_host}
+			<ToggleRow
+				label="Listen along"
+				description="Play the Jam on this device, in time with {jam.host.display_name}'s."
+				bind:checked={() => jamSession.listening, (on) => void jamSession.setListening(on)}
+			/>
+		{/if}
 
 		<ul class="flex flex-wrap gap-1.5" aria-label="People">
 			<li><StatusChip size="xs">{jam.host.display_name} · host</StatusChip></li>

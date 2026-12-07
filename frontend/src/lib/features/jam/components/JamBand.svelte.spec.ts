@@ -12,6 +12,7 @@ const MINE = 'GET /api/v3/jams/mine';
 const JOIN = 'POST /api/v3/jams/{jam_id}/join';
 const SONGS = 'POST /api/v3/jams/{jam_id}/songs';
 const APPROVE = 'POST /api/v3/jams/{jam_id}/songs/{item_id}/approve';
+const CLOCK = 'GET /api/v3/jams/clock';
 
 type Jam = RouteData<typeof JOIN>;
 
@@ -45,7 +46,8 @@ function jam(me: 'u-ada' | 'u-bob', songs: JamSong[]): Jam {
 		playing_item_id: 1,
 		revision: 2,
 		members: [{ user_id: 'u-bob', display_name: 'Bob', state: 'joined' }],
-		songs: [song(1, 'First', 'u-ada', 'queued'), ...songs]
+		songs: [song(1, 'First', 'u-ada', 'queued'), ...songs],
+		timeline: null
 	};
 }
 
@@ -80,7 +82,10 @@ const libraryItem: QueueItem = {
 };
 
 describe('JamBand.svelte', () => {
-	beforeEach(() => jamSession.apply(null));
+	beforeEach(() => {
+		localStorage.clear();
+		jamSession.apply(null);
+	});
 	afterEach(() => {
 		jamSession.apply(null);
 		playerStore.stop();
@@ -139,5 +144,22 @@ describe('JamBand.svelte', () => {
 
 		await expect.element(page.getByText('Waiting for your OK')).not.toBeInTheDocument();
 		expect(api.calls(APPROVE).map((call) => call.params.item_id)).toEqual(['2']);
+	});
+
+	it("listens along when a member presses play, after lining up with the server's clock", async () => {
+		signIn('u-bob');
+		const ahead = 2_000;
+		const api = serve({ [CLOCK]: () => ({ now_ms: Date.now() + ahead }) });
+		const joined = jam('u-bob', []);
+		jamSession.apply(joined);
+		playerStore.mirrorJam(joined);
+		await renderWithQuery(JamBand, {});
+		await expect.element(page.getByRole('checkbox', { name: 'Listen along' })).not.toBeChecked();
+
+		playerStore.play();
+
+		await expect.element(page.getByRole('checkbox', { name: 'Listen along' })).toBeChecked();
+		expect(api.calls(CLOCK)).toHaveLength(5);
+		expect(Math.abs(jamSession.offsetMs - ahead)).toBeLessThan(500);
 	});
 });

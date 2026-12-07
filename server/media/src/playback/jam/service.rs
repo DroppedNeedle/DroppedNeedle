@@ -1,7 +1,7 @@
 //! The Jam service: the rules, over the database, and the notices.
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -12,13 +12,18 @@ use super::{
 };
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::{Db, DbError, Lane};
-use droppedneedle_kernel::events::{EventHub, JamChanged, JamInvited, UserNotice, new_event_id};
+use droppedneedle_kernel::events::{
+    EventHub, JamChanged, JamInvited, JamTimeline, UserNotice, new_event_id,
+};
 use droppedneedle_kernel::ids::IdGenerator;
 
 /// Positions closer than this are renumbered before another goes between.
 const MIN_GAP: f64 = 1e-6;
 /// Longest Jam name, in characters.
 const MAX_NAME: usize = 80;
+/// How far a report may stray from where the last timeline puts the song
+/// before the people in the Jam hear the new one, in milliseconds.
+const DRIFT_MS: i64 = 1_000;
 
 /// Why a Jam call did not go through.
 #[derive(Debug, thiserror::Error)]
@@ -83,6 +88,9 @@ pub struct JamService {
     events: EventHub,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdGenerator>,
+    /// Each Jam's timeline, by Jam: kept in memory, as presence is, and
+    /// rebuilt by the host device's next report after a restart.
+    timelines: Arc<Mutex<HashMap<String, JamTimeline>>>,
 }
 
 impl JamService {
@@ -93,7 +101,101 @@ impl JamService {
             events,
             clock,
             ids,
+            timelines: Arc::default(),
         }
+    }
+
+    /// The server's clock, in milliseconds, for a device lining up with a
+    /// Jam's timeline.
+    pub fn now_ms(&self) -> i64 {
+        self.clock.now_ms()
+    }
+
+    /// A report from one of `user_id`'s devices: it plays `track_id` at
+    /// `position_ms`, or has it paused. When they host a Jam whose song
+    /// playing is that track, the Jam's timeline moves to it.
+    ///
+    /// # Errors
+    ///
+    /// `Db` when the Jam can't be read.
+    pub async fn report(
+        &self,
+        user_id: &str,
+        track_id: &str,
+        position_ms: i64,
+        playing: bool,
+    ) -> Result<(), JamError> {
+        let host = user_id.to_owned();
+        let now = self.clock.now_ms();
+        let hosted = self
+            .db
+            .read("jam.report", move |conn| {
+                Ok::<_, JamError>(
+                    conn.prepare_cached(sql::HOSTED.text())?
+                        .query_row(params![host, now], sql::HostedRow::read)
+                        .optional()?,
+                )
+            })
+            .await?;
+        let Some(hosted) = hosted else {
+            return Ok(());
+        };
+        let (Some(item_id), Some(track)) = (hosted.playing_item_id, hosted.track_id) else {
+            return Ok(());
+        };
+        if track != track_id {
+            return Ok(());
+        }
+        self.move_timeline(JamTimeline {
+            jam_id: hosted.id,
+            item_id,
+            position_ms: position_ms.max(0),
+            at_ms: now,
+            playing,
+        })
+        .await
+    }
+
+    /// Keeps `next` as its Jam's timeline, and tells the people in it when
+    /// it says something the last one did not.
+    async fn move_timeline(&self, next: JamTimeline) -> Result<(), JamError> {
+        let tell = {
+            let mut timelines = self
+                .timelines
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let tell = worth_telling(timelines.get(&next.jam_id), &next);
+            timelines.insert(next.jam_id.clone(), next.clone());
+            tell
+        };
+        if !tell {
+            return Ok(());
+        }
+        let jam = next.jam_id.clone();
+        let everyone = self
+            .db
+            .read("jam.people", move |conn| people(conn, &jam))
+            .await?;
+        for user_id in everyone {
+            self.events
+                .notify(&user_id, UserNotice::JamTimeline(next.clone()));
+        }
+        Ok(())
+    }
+
+    fn timeline(&self, jam_id: &str) -> Option<JamTimeline> {
+        self.timelines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(jam_id)
+            .cloned()
+    }
+
+    fn forget_timeline(&self, jam_id: &str) {
+        self.timelines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(jam_id);
     }
 
     /// Start a Jam hosted by `host` from their queue: `track_ids` in order,
@@ -213,6 +315,10 @@ impl JamService {
                 view(conn, &user, &jam, now)
             })
             .await
+            .map(|view| JamView {
+                timeline: self.timeline(&view.id),
+                ..view
+            })
     }
 
     /// Invite `user_ids` to the host's Jam.
@@ -365,7 +471,9 @@ impl JamService {
                 ..Done::default()
             })
         })
-        .await
+        .await?;
+        self.forget_timeline(jam_id);
+        Ok(())
     }
 
     /// Add `track_ids` to the Jam: at the end, or right after the song
@@ -525,27 +633,47 @@ impl JamService {
         jam_id: &str,
         item_id: Option<i64>,
     ) -> Result<JamView, JamError> {
-        self.change(
-            host,
-            jam_id,
-            "jam.set_playing",
-            Need::Host,
-            move |tx, ctx| {
-                if let Some(item_id) = item_id {
-                    let queued = song(tx, &ctx.jam.id, item_id)
-                        .ok()
-                        .is_some_and(|song| song.state == JamSongState::Queued);
-                    if !queued {
-                        return Err(JamError::Invalid(
-                            "That song is not queued in this Jam".to_owned(),
-                        ));
+        let view = self
+            .change(
+                host,
+                jam_id,
+                "jam.set_playing",
+                Need::Host,
+                move |tx, ctx| {
+                    if let Some(item_id) = item_id {
+                        let queued = song(tx, &ctx.jam.id, item_id)
+                            .ok()
+                            .is_some_and(|song| song.state == JamSongState::Queued);
+                        if !queued {
+                            return Err(JamError::Invalid(
+                                "That song is not queued in this Jam".to_owned(),
+                            ));
+                        }
                     }
-                }
-                tx.execute(sql::SET_PLAYING.text(), params![ctx.jam.id, item_id])?;
-                Ok(Done::default())
-            },
-        )
-        .await
+                    tx.execute(sql::SET_PLAYING.text(), params![ctx.jam.id, item_id])?;
+                    Ok(Done::default())
+                },
+            )
+            .await?;
+        // A new song starts where the host's device starts it; its reports
+        // place it from there.
+        match item_id {
+            Some(item_id) => {
+                self.move_timeline(JamTimeline {
+                    jam_id: view.id.clone(),
+                    item_id,
+                    position_ms: 0,
+                    at_ms: self.clock.now_ms(),
+                    playing: true,
+                })
+                .await?;
+            }
+            None => self.forget_timeline(&view.id),
+        }
+        Ok(JamView {
+            timeline: self.timeline(&view.id),
+            ..view
+        })
     }
 
     /// The host renames the Jam and sets whether songs wait for their OK.
@@ -682,6 +810,24 @@ impl JamService {
             );
         }
     }
+}
+
+/// Whether `next` tells the people in a Jam something `last` did not: another
+/// song, play or pause, or a place further from where `last` puts the song
+/// by `next`'s time than [`DRIFT_MS`].
+fn worth_telling(last: Option<&JamTimeline>, next: &JamTimeline) -> bool {
+    let Some(last) = last else {
+        return true;
+    };
+    if last.item_id != next.item_id || last.playing != next.playing {
+        return true;
+    }
+    let ran = if last.playing {
+        next.at_ms - last.at_ms
+    } else {
+        0
+    };
+    (next.position_ms - (last.position_ms + ran)).abs() > DRIFT_MS
 }
 
 /// A name trimmed and checked.
@@ -875,6 +1021,7 @@ fn view(conn: &Connection, user_id: &str, jam_id: &str, now: i64) -> Result<JamV
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(JamView {
+        timeline: None,
         host: JamPerson {
             display_name: name_of(conn, &jam.host_user_id)?,
             user_id: jam.host_user_id.clone(),
@@ -888,4 +1035,46 @@ fn view(conn: &Connection, user_id: &str, jam_id: &str, now: i64) -> Result<JamV
         members,
         songs,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(item_id: i64, position_ms: i64, at_ms: i64, playing: bool) -> JamTimeline {
+        JamTimeline {
+            jam_id: "j".to_owned(),
+            item_id,
+            position_ms,
+            at_ms,
+            playing,
+        }
+    }
+
+    #[test]
+    fn members_hear_a_new_song_play_or_pause_or_a_jump_not_the_clock_ticking() {
+        let playing = at(1, 10_000, 100_000, true);
+        assert!(worth_telling(None, &playing), "the first timeline");
+        assert!(
+            !worth_telling(Some(&playing), &at(1, 15_300, 105_000, true)),
+            "five seconds on, where the clock says"
+        );
+        assert!(
+            worth_telling(Some(&playing), &at(1, 40_000, 105_000, true)),
+            "a seek"
+        );
+        assert!(
+            worth_telling(Some(&playing), &at(1, 15_000, 105_000, false)),
+            "a pause"
+        );
+        assert!(
+            worth_telling(Some(&playing), &at(2, 0, 105_000, true)),
+            "another song"
+        );
+        let paused = at(1, 15_000, 105_000, false);
+        assert!(
+            !worth_telling(Some(&paused), &at(1, 15_000, 120_000, false)),
+            "a paused song stays where it was"
+        );
+    }
 }

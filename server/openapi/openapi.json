@@ -12627,6 +12627,44 @@
         ]
       }
     },
+    "/api/v3/jams/clock": {
+      "get": {
+        "tags": [
+          "jams"
+        ],
+        "summary": "The server's clock, for a device lining up with a Jam's timeline.",
+        "operationId": "jam_clock",
+        "responses": {
+          "200": {
+            "description": "The server's clock",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JamClock"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/jams/mine": {
       "get": {
         "tags": [
@@ -62925,6 +62963,20 @@
           }
         }
       },
+      "JamClock": {
+        "type": "object",
+        "description": "The server's clock.",
+        "required": [
+          "now_ms"
+        ],
+        "properties": {
+          "now_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds since the epoch, by the server's clock."
+          }
+        }
+      },
       "JamInvite": {
         "type": "object",
         "description": "An invitation to a Jam.",
@@ -63141,6 +63193,42 @@
           "queued"
         ]
       },
+      "JamTimeline": {
+        "type": "object",
+        "description": "`jam_timeline`: where a Jam's song is, as the device playing it last\nsaid: the song, its position at a moment of the server's clock, and\nwhether it plays. A device listening along plays from there.",
+        "required": [
+          "jam_id",
+          "item_id",
+          "position_ms",
+          "at_ms",
+          "playing"
+        ],
+        "properties": {
+          "at_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When, in milliseconds of the server's clock."
+          },
+          "item_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The song playing, by its place in the Jam."
+          },
+          "jam_id": {
+            "type": "string",
+            "description": "The Jam."
+          },
+          "playing": {
+            "type": "boolean",
+            "description": "Whether it plays, or is paused."
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Where it was, in milliseconds, at `at_ms`."
+          }
+        }
+      },
       "JamView": {
         "type": "object",
         "description": "A Jam as the people in it see it.",
@@ -63197,6 +63285,17 @@
               "$ref": "#/components/schemas/JamSong"
             },
             "description": "Its songs in play order, those suggested included."
+          },
+          "timeline": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/JamTimeline"
+              }
+            ],
+            "description": "Where its song is, as the host's device last said; none until it\nsays, and after a restart until it says again."
           },
           "you_host": {
             "type": "boolean",
@@ -70136,6 +70235,13 @@
           "source": {
             "type": "string",
             "description": "Playback source."
+          },
+          "track_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The library track playing, when it is one. A Jam host's device moves\nthe Jam's timeline with it."
           },
           "track_name": {
             "type": "string",
@@ -87286,6 +87392,26 @@
                 "type": "string",
                 "enum": [
                   "jam_changed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "To one user: where the song of a Jam they are in is.",
+            "required": [
+              "data",
+              "event"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/JamTimeline",
+                "description": "To one user: where the song of a Jam they are in is."
+              },
+              "event": {
+                "type": "string",
+                "enum": [
+                  "jam_timeline"
                 ]
               }
             }

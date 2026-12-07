@@ -94,6 +94,8 @@ pub mod names {
     pub const JAM_INVITED: &str = "jam_invited";
     /// A Jam the user is in changed, or ended.
     pub const JAM_CHANGED: &str = "jam_changed";
+    /// Where a Jam's song is, as the device playing it last said.
+    pub const JAM_TIMELINE: &str = "jam_timeline";
     /// The download queue changed (a task was added, moved status,
     /// switched source or was removed, or a held file came or went).
     pub const DOWNLOADS_CHANGED: &str = "downloads.changed";
@@ -105,7 +107,7 @@ pub mod names {
     pub const LAYOUT_SHARED_CHANGED: &str = "layout.shared_changed";
 
     /// Every event name the stream sends.
-    pub const ALL: [&str; 23] = [
+    pub const ALL: [&str; 24] = [
         STREAM_HELLO,
         ACTIVITY_CHANGED,
         NOW_PLAYING,
@@ -125,6 +127,7 @@ pub mod names {
         PLAY_QUEUE_CHANGED,
         JAM_INVITED,
         JAM_CHANGED,
+        JAM_TIMELINE,
         DOWNLOADS_CHANGED,
         CACHE_SYNC,
         LAYOUT_POLICY_CHANGED,
@@ -218,6 +221,9 @@ pub enum StreamEvent {
     /// To one user: a Jam they are in changed, or ended.
     #[serde(rename = "jam_changed")]
     JamChanged(JamChanged),
+    /// To one user: where the song of a Jam they are in is.
+    #[serde(rename = "jam_timeline")]
+    JamTimeline(JamTimeline),
 }
 
 /// A fresh id the web UI uses to drop an event it has already shown (a
@@ -330,6 +336,23 @@ pub struct JamChanged {
     pub revision: i64,
     /// The Jam ended, or the user left or was removed.
     pub ended: bool,
+}
+
+/// `jam_timeline`: where a Jam's song is, as the device playing it last
+/// said: the song, its position at a moment of the server's clock, and
+/// whether it plays. A device listening along plays from there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct JamTimeline {
+    /// The Jam.
+    pub jam_id: String,
+    /// The song playing, by its place in the Jam.
+    pub item_id: i64,
+    /// Where it was, in milliseconds, at `at_ms`.
+    pub position_ms: i64,
+    /// When, in milliseconds of the server's clock.
+    pub at_ms: i64,
+    /// Whether it plays, or is paused.
+    pub playing: bool,
 }
 
 /// `requests_decided`: an admin decided one of the user's approval cards,
@@ -573,6 +596,8 @@ pub enum UserNotice {
     JamInvited(JamInvited),
     /// `jam_changed`.
     JamChanged(JamChanged),
+    /// `jam_timeline`.
+    JamTimeline(JamTimeline),
 }
 
 impl UserNotice {
@@ -595,6 +620,7 @@ impl UserNotice {
             Self::PlayQueueChanged(_) => names::PLAY_QUEUE_CHANGED,
             Self::JamInvited(_) => names::JAM_INVITED,
             Self::JamChanged(_) => names::JAM_CHANGED,
+            Self::JamTimeline(_) => names::JAM_TIMELINE,
         }
     }
 
@@ -616,6 +642,7 @@ impl UserNotice {
             Self::PlayQueueChanged(payload) => serde_json::to_string(payload),
             Self::JamInvited(payload) => serde_json::to_string(payload),
             Self::JamChanged(payload) => serde_json::to_string(payload),
+            Self::JamTimeline(payload) => serde_json::to_string(payload),
         }
     }
 }
