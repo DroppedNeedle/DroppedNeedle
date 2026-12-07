@@ -15,7 +15,10 @@ use super::listening::band_links::{BandLinkKind, LinkDirection};
 use super::models::MixTrackKind;
 
 use crate::artwork::local::art_tracks_column;
-use crate::local::sql::{OPEN_REQUEST, musicbrainz, owned_album, owned_artist, track_codec};
+use crate::local::sql::{
+    ALBUM_RELEASE_DATE, ALBUM_RELEASE_YEAR, OPEN_REQUEST, musicbrainz, owned_album, owned_artist,
+    track_codec,
+};
 use droppedneedle_library::identity::asked_groups;
 use droppedneedle_library::{all_owners, not_yet_identified, owns_group, recording_mbid};
 
@@ -252,7 +255,7 @@ droppedneedle_kernel::sql! {
          (SELECT aie.provider_artist_id FROM local_artist_external_identities aie \
           WHERE aie.local_artist_id = a.album_artist_id AND aie.provider = 'musicbrainz' \
           ORDER BY aie.provider_artist_id LIMIT 1) AS artist_mbid, \
-         a.year AS year, \
+         " + ALBUM_RELEASE_YEAR + " AS year, \
          (SELECT w.version FROM local_album_artwork w WHERE w.local_album_id = a.id \
           AND w.source IN ('folder','embedded')) AS art_version ";
     /// A live album with its identities and own art.
@@ -263,12 +266,13 @@ droppedneedle_kernel::sql! {
     pub(super) RECENT_ALBUMS = HOME_ALBUM_SELECT
         + " AND a.has_indexed_track = 1 \
          ORDER BY a.created_at DESC, a.id LIMIT ?1";
-    /// Library albums with a release year and an indexed track, newest release
-    /// year first.
+    /// Library albums with an indexed track, in the album list's original date order.
     pub(super) LATEST_RELEASE_ALBUMS = HOME_ALBUM_SELECT
-        + " AND a.has_indexed_track = 1 \
-         AND a.year IS NOT NULL \
-         ORDER BY a.year DESC, a.created_at DESC, a.id LIMIT ?1";
+        + " AND a.has_indexed_track = 1 AND "
+        + ALBUM_RELEASE_DATE
+        + " IS NOT NULL ORDER BY "
+        + ALBUM_RELEASE_DATE
+        + " DESC, a.created_at DESC, a.id DESC LIMIT ?1";
     /// Albums with tracks tagged with one genre, recently changed first.
     pub(super) GENRE_ALBUMS = HOME_ALBUM_SELECT
         + " AND a.id IN (SELECT t.local_album_id FROM local_track_genres g \

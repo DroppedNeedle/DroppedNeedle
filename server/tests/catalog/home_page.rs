@@ -28,6 +28,7 @@ use droppedneedle_catalog::discover::page::shelves::shelf_of;
 use droppedneedle_catalog::discover::page::{DiscoverPages, PageInputs};
 use droppedneedle_catalog::discover::queue::store::QueueDb;
 use droppedneedle_catalog::local::store::LocalCatalog;
+use droppedneedle_catalog::local::stores::{After, AlbumFilter, AlbumSort};
 use droppedneedle_kernel::clock::{Clock, SystemClock};
 use droppedneedle_kernel::db::{DbError, Lane};
 use droppedneedle_kernel::test_support::ManualClock;
@@ -673,13 +674,13 @@ async fn home_shows_only_this_weeks_playlist() {
     assert!(home_shows_weekly("2026-09-21T00:00:00+00:00").await);
 }
 
-/// Latest Releases reads across the whole library ordered by release year
-/// descending (breaking ties by newest added), skips untagged years,
+/// Latest Releases reads across the whole library by original release date,
+/// agrees with All Albums and the decade shelves, skips undated albums,
 /// retired albums and albums without indexed tracks, sits in YourLibrary
 /// between LibraryAlbums and Anniversaries, and hides when switched off in
 /// section preferences.
 #[tokio::test]
-async fn home_latest_releases_orders_whole_library_by_year_and_respects_toggle() {
+async fn home_latest_releases_orders_by_original_date_and_respects_toggle() {
     let dir = crate::common::ScratchDir::new("home-latest-releases");
     let runtime = crate::common::scratch_runtime(&dir.join("app.db")).await;
     let db = runtime.db().clone();
@@ -758,7 +759,15 @@ async fn home_latest_releases_orders_whole_library_by_year_and_respects_toggle()
          album_title, album_title_folded, file_format, availability, ingest_source, \
          imported_at, membership_source) VALUES ('t-missing', 'al-missing', 'r1', \
          '/music/missing.flac', 'missing.flac', 'h-missing', 1, 1, 's-missing', 'Song', 'song', \
-         'Missing Track Album', 'missing track album', 'flac', 'missing', 'scan', 1, 'automatic');";
+         'Missing Track Album', 'missing track album', 'flac', 'missing', 'scan', 1, 'automatic'); \
+         UPDATE local_albums SET year = 2016, original_release_date = '1976-08-25' \
+         WHERE id = 'al-old-1'; \
+         UPDATE local_albums SET year = NULL, original_release_date = '1982' \
+         WHERE id = 'al-old-2'; \
+         UPDATE local_albums SET year = 2026, original_release_date = '2025-11' \
+         WHERE id = 'al-tie-early'; \
+         UPDATE local_albums SET original_release_date = '2025-06-20' WHERE id = 'al-tie-late'; \
+         UPDATE local_albums SET original_release_date = 'unknown' WHERE id = 'al-newest';";
 
     db.write(Lane::Foreground, "latest releases seed", move |tx| {
         tx.execute_batch(&seed).map_err(DbError::from)
@@ -839,15 +848,15 @@ async fn home_latest_releases_orders_whole_library_by_year_and_respects_toggle()
         &albums[..4],
         &[
             ("Brand New".to_owned(), Some("2026".to_owned())),
-            ("Tie Late".to_owned(), Some("2025".to_owned())),
             ("Tie Early".to_owned(), Some("2025".to_owned())),
+            ("Tie Late".to_owned(), Some("2025".to_owned())),
             ("Catalog 16".to_owned(), Some("1996".to_owned())),
         ],
-        "reads across the whole library by release year desc, ties by newest added"
+        "original dates beat reissue years, including when only the month is known"
     );
     assert_eq!(
         albums.last(),
-        Some(&("Catalog 1".to_owned(), Some("1981".to_owned())))
+        Some(&("Catalog 1".to_owned(), Some("1976".to_owned())))
     );
     for forbidden in ["Untagged Year", "Retired Album", "Missing Track Album"] {
         assert!(
@@ -855,6 +864,66 @@ async fn home_latest_releases_orders_whole_library_by_year_and_respects_toggle()
             "{forbidden} must be skipped"
         );
     }
+
+    let catalog = LocalCatalog::new(db.clone());
+    let filter = AlbumFilter::default();
+    let first = catalog
+        .list_albums(&filter, AlbumSort::Year, true, 2, &After::default())
+        .await
+        .expect("newest albums");
+    let after = After {
+        key: first.next,
+        ..After::default()
+    };
+    let rest = catalog
+        .list_albums(&filter, AlbumSort::Year, true, 20, &after)
+        .await
+        .expect("continue original-date order");
+    let titles: Vec<_> = first
+        .items
+        .iter()
+        .chain(&rest.items)
+        .map(|a| a.title.as_str())
+        .collect();
+    assert!(
+        titles[..albums.len()]
+            .iter()
+            .copied()
+            .eq(albums.iter().map(|a| a.0.as_str()))
+    );
+    assert_eq!(titles.last(), Some(&"Untagged Year"));
+
+    let oldest = catalog
+        .list_albums(&filter, AlbumSort::Year, false, 20, &After::default())
+        .await
+        .expect("oldest albums");
+    assert!(
+        oldest.items[..albums.len()]
+            .iter()
+            .map(|a| a.title.as_str())
+            .eq(albums.iter().rev().map(|a| a.0.as_str()))
+    );
+    assert_eq!(
+        oldest.items.last().map(|a| a.title.as_str()),
+        Some("Untagged Year")
+    );
+
+    let decades = catalog.decades().await.expect("decades");
+    assert_eq!((decades[0].decade, decades[0].album_count), (1970, 1));
+    assert!(!decades.iter().any(|shelf| shelf.decade == 2010));
+    let filter = AlbumFilter {
+        decade: Some(1970),
+        ..AlbumFilter::default()
+    };
+    let decade = catalog
+        .list_albums(&filter, AlbumSort::Year, false, 20, &After::default())
+        .await
+        .expect("1970s albums");
+    assert_eq!(decade.total, 1);
+    assert_eq!(
+        (decade.items[0].id.as_str(), decade.items[0].year),
+        ("al-old-1", Some(1976))
+    );
 
     let hide_latest = serde_json::json!({
         "version": 1,
