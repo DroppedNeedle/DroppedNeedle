@@ -53427,7 +53427,7 @@
       },
       "DecadeShelf": {
         "type": "object",
-        "description": "One decade shelf. Shelves carry counts; fetch the shelf's albums\nthrough the album list with the same `decade` value.",
+        "description": "One decade shelf. Fetch the shelf's albums through the album list with\nthe same `decade` value.",
         "required": [
           "decade",
           "label",
@@ -53439,6 +53439,13 @@
             "format": "int64",
             "description": "Albums dated to this decade.",
             "minimum": 0
+          },
+          "cover_album_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Local album id for the shelf's cover, when one is available."
           },
           "decade": {
             "type": "integer",

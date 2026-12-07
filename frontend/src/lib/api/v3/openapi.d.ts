@@ -15971,8 +15971,8 @@ export interface components {
             yours: number;
         };
         /**
-         * @description One decade shelf. Shelves carry counts; fetch the shelf's albums
-         *     through the album list with the same `decade` value.
+         * @description One decade shelf. Fetch the shelf's albums through the album list with
+         *     the same `decade` value.
          */
         DecadeShelf: {
             /**
@@ -15980,6 +15980,8 @@ export interface components {
              * @description Albums dated to this decade.
              */
             album_count: number;
+            /** @description Local album id for the shelf's cover, when one is available. */
+            cover_album_id?: string | null;
             /**
              * Format: int64
              * @description Decade start year, e.g. 1990.
