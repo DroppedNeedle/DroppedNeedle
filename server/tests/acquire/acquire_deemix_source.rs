@@ -1557,3 +1557,395 @@ async fn deemix_upgrade_bitrate_returns_no_better_copy_not_unavailable_and_step_
         other => panic!("expected step_down Rejected(NoBetterCopy), got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn deemix_pre_ranks_by_nb_tracks_and_falls_back_with_primary_artist_and_stripped_title() {
+    use droppedneedle_acquire::edition::EditionMode;
+    use droppedneedle_acquire::search_jobs::candidates::CandidateTier;
+
+    let rig = rig().await;
+    rig.allow_low();
+
+    let make_tracklist = |id: u64, title: &str, artist: &str, count: u64| -> Value {
+        let tracks: Vec<Value> = (1..=count)
+            .map(|n| {
+                json!({
+                    "id": id * 100 + n,
+                    "readable": true,
+                    "title": format!("Song {n}"),
+                    "title_short": format!("Song {n}"),
+                    "title_version": "",
+                    "isrc": null,
+                    "duration": 200,
+                    "track_position": n,
+                    "disk_number": 1,
+                    "type": "track",
+                })
+            })
+            .collect();
+        json!({
+            "id": id,
+            "title": title,
+            "artist": { "name": artist },
+            "explicit_lyrics": false,
+            "tracks": tracks,
+        })
+    };
+
+    let make_expected = |count: i64| -> Vec<ExpectedTrack> {
+        (1..=count)
+            .map(|n| ExpectedTrack {
+                track_number: n,
+                disc_number: 1,
+                duration_seconds: Some(200.0),
+                recording_mbid: None,
+                title: Some(format!("Song {n}")),
+                release_track_mbid: None,
+                isrcs: Vec::new(),
+            })
+            .collect()
+    };
+
+    // 1. nb_tracks pre-ranking + SEARCH_HITS = 20 + CLOSEST_HITS = 6:
+    // Eight hits share the exact artist and title; the first 7 have mismatched nb_tracks
+    // (1..=2 and 25) and the 8th hit (id 808) has exact nb_tracks: 10. Pre-ranking must
+    // pull id 808 into the top 6 tracklist reads and recommend it, while capping reads at 6.
+    {
+        let mut state = rig.mock.state();
+        let hits = vec![
+            json!({"id": 801, "title": "Dummy", "artist": {"name": "Portishead"}, "nb_tracks": 1}),
+            json!({"id": 802, "title": "Dummy", "artist": {"name": "Portishead"}, "nb_tracks": 2}),
+            json!({"id": 803, "title": "Dummy", "artist": {"name": "Portishead"}, "nb_tracks": 25}),
+            json!({"id": 804, "title": "Dummy", "artist": {"name": "Portishead"}, "nb_tracks": 3}),
+            json!({"id": 805, "title": "Dummy", "artist": {"name": "Portishead"}, "nb_tracks": 22}),
+            json!({"id": 806, "title": "Dummy", "artist": {"name": "Portishead"}, "nb_tracks": 4}),
+            json!({"id": 807, "title": "Dummy", "artist": {"name": "Portishead"}, "nb_tracks": 20}),
+            json!({"id": 808, "title": "Dummy", "artist": {"name": "Portishead"}, "nb_tracks": 10}),
+        ];
+        state.searches.insert(
+            "Portishead Dummy".to_owned(),
+            json!({ "data": hits, "total": 8, "type": "album" }),
+        );
+        for (id, count) in [
+            (801, 1),
+            (802, 2),
+            (803, 25),
+            (804, 3),
+            (805, 22),
+            (806, 4),
+            (807, 20),
+            (808, 10),
+        ] {
+            state.tracklists.insert(
+                id.to_string(),
+                make_tracklist(id, "Dummy", "Portishead", count),
+            );
+        }
+    }
+
+    let target = SearchTarget {
+        artist: "Portishead".to_owned(),
+        album_title: "Dummy".to_owned(),
+        year: None,
+        tracklist: make_expected(10),
+        barcode: None,
+        wanted: Vec::new(),
+        track: None,
+        edition_mode: EditionMode::AnyOfGroup,
+        tracklist_unread: false,
+        is_upgrade: false,
+        held_tier: None,
+    };
+    let candidates = rig
+        .source
+        .search(&target)
+        .await
+        .expect("nb_tracks search succeeds");
+    assert_eq!(candidates.len(), 6, "CLOSEST_HITS cap is 6");
+    assert_eq!(candidates[0].view.tier, CandidateTier::Recommended);
+    assert_eq!(
+        candidates[0].pin,
+        Pin::Release {
+            identity: "deezer:album:808".to_owned(),
+        },
+        "exact nb_tracks hit must pre-rank ahead of mismatched counts"
+    );
+
+    let search_calls = rig.mock.calls_to("/api/search");
+    assert_eq!(search_calls.len(), 1);
+    assert_eq!(
+        search_calls[0].query.get("nb").map(String::as_str),
+        Some("20"),
+        "SEARCH_HITS must request 20 hits"
+    );
+    assert_eq!(
+        rig.mock.calls_to("/api/getTracklist").len(),
+        6,
+        "at most CLOSEST_HITS = 6 tracklists are fetched"
+    );
+
+    // 2. primary_artist + strip_edition_words fallback:
+    // Target "Portishead feat. Guest" / "Dummy (Deluxe Edition)" searches primary
+    // "Portishead Dummy (Deluxe Edition)" first; when that yields no plausible hit,
+    // it falls back to "Portishead dummy", merges unseen hits, and skips title-only search.
+    {
+        let mut state = rig.mock.state();
+        state.calls.clear();
+        state.searches.insert(
+            "Portishead Dummy (Deluxe Edition)".to_owned(),
+            json!({
+                "data": [{
+                    "id": 901,
+                    "title": "Unrelated Compilation",
+                    "artist": { "name": "Portishead" },
+                    "nb_tracks": 10,
+                }],
+                "total": 1,
+                "type": "album",
+            }),
+        );
+        state.searches.insert(
+            "Portishead dummy".to_owned(),
+            json!({
+                "data": [{
+                    "id": 902,
+                    "title": "Dummy",
+                    "artist": { "name": "Portishead" },
+                    "nb_tracks": 10,
+                }],
+                "total": 1,
+                "type": "album",
+            }),
+        );
+        state.tracklists.insert(
+            "901".to_owned(),
+            make_tracklist(901, "Unrelated Compilation", "Portishead", 10),
+        );
+        state.tracklists.insert(
+            "902".to_owned(),
+            make_tracklist(902, "Dummy", "Portishead", 10),
+        );
+    }
+    let feat_target = SearchTarget {
+        artist: "Portishead feat. Guest".to_owned(),
+        album_title: "Dummy (Deluxe Edition)".to_owned(),
+        ..target.clone()
+    };
+    let feat_candidates = rig
+        .source
+        .search(&feat_target)
+        .await
+        .expect("primary_artist + stripped fallback succeeds");
+    assert_eq!(feat_candidates[0].view.tier, CandidateTier::Recommended);
+    assert_eq!(
+        feat_candidates[0].pin,
+        Pin::Release {
+            identity: "deezer:album:902".to_owned(),
+        }
+    );
+    let terms: Vec<String> = rig
+        .mock
+        .calls_to("/api/search")
+        .into_iter()
+        .filter_map(|call| call.query.get("term").cloned())
+        .collect();
+    assert_eq!(
+        terms,
+        vec![
+            "Portishead Dummy (Deluxe Edition)".to_owned(),
+            "Portishead dummy".to_owned(),
+        ],
+        "must try primary_artist + stripped_target and skip title-only once plausible"
+    );
+
+    // 3. When both primary and primary+stripped yield no plausible hit, fall back to
+    // title-only stripped search with artists_agree filter.
+    {
+        let mut state = rig.mock.state();
+        state.calls.clear();
+        state.searches.insert(
+            "Portishead dummy".to_owned(),
+            json!({ "data": [], "total": 0, "type": "album" }),
+        );
+        state.searches.insert(
+            "dummy".to_owned(),
+            json!({
+                "data": [
+                    {
+                        "id": 903,
+                        "title": "Dummy",
+                        "artist": { "name": "Wrong Band" },
+                        "nb_tracks": 10,
+                    },
+                    {
+                        "id": 904,
+                        "title": "Dummy",
+                        "artist": { "name": "Portishead" },
+                        "nb_tracks": 10,
+                    },
+                ],
+                "total": 2,
+                "type": "album",
+            }),
+        );
+        state.tracklists.insert(
+            "903".to_owned(),
+            make_tracklist(903, "Dummy", "Wrong Band", 10),
+        );
+        state.tracklists.insert(
+            "904".to_owned(),
+            make_tracklist(904, "Dummy", "Portishead", 10),
+        );
+    }
+    let title_only_candidates = rig
+        .source
+        .search(&feat_target)
+        .await
+        .expect("title-only fallback succeeds");
+    assert_eq!(
+        title_only_candidates[0].view.tier,
+        CandidateTier::Recommended
+    );
+    assert_eq!(
+        title_only_candidates[0].pin,
+        Pin::Release {
+            identity: "deezer:album:904".to_owned(),
+        }
+    );
+    assert!(
+        title_only_candidates.iter().all(|c| c.pin
+            != Pin::Release {
+                identity: "deezer:album:903".to_owned()
+            }),
+        "title-only fallback must filter out non-matching artists"
+    );
+    let terms: Vec<String> = rig
+        .mock
+        .calls_to("/api/search")
+        .into_iter()
+        .filter_map(|call| call.query.get("term").cloned())
+        .collect();
+    assert_eq!(
+        terms,
+        vec![
+            "Portishead Dummy (Deluxe Edition)".to_owned(),
+            "Portishead dummy".to_owned(),
+            "dummy".to_owned(),
+        ]
+    );
+
+    // 3b. Plain title with no edition suffix skips duplicate stripped primary query
+    // and jumps straight from "Portishead Dummy" to title-only "Dummy".
+    {
+        let mut state = rig.mock.state();
+        state.calls.clear();
+        state.searches.insert(
+            "Portishead Dummy".to_owned(),
+            json!({ "data": [], "total": 0, "type": "album" }),
+        );
+        state.searches.insert(
+            "Dummy".to_owned(),
+            json!({
+                "data": [{
+                    "id": 904,
+                    "title": "Dummy",
+                    "artist": { "name": "Portishead" },
+                    "nb_tracks": 10,
+                }],
+                "total": 1,
+                "type": "album",
+            }),
+        );
+    }
+    let plain_candidates = rig
+        .source
+        .search(&target)
+        .await
+        .expect("plain title fallback succeeds");
+    assert_eq!(plain_candidates[0].view.tier, CandidateTier::Recommended);
+    let plain_terms: Vec<String> = rig
+        .mock
+        .calls_to("/api/search")
+        .into_iter()
+        .filter_map(|call| call.query.get("term").cloned())
+        .collect();
+    assert_eq!(
+        plain_terms,
+        vec!["Portishead Dummy".to_owned(), "Dummy".to_owned()],
+        "plain title must not issue a duplicate lowercased primary+stripped search"
+    );
+
+    // 4. Flattened multi-disc search reports all tracks_held and Recommended under AnyOfGroup.
+    {
+        let mut state = rig.mock.state();
+        state.calls.clear();
+        state.searches.insert(
+            "Portishead Double".to_owned(),
+            json!({
+                "data": [{
+                    "id": 910,
+                    "title": "Double",
+                    "artist": { "name": "Portishead" },
+                    "nb_tracks": 4,
+                }],
+                "total": 1,
+                "type": "album",
+            }),
+        );
+        state.tracklists.insert(
+            "910".to_owned(),
+            make_tracklist(910, "Double", "Portishead", 4),
+        );
+    }
+    let multidisc_target = SearchTarget {
+        artist: "Portishead".to_owned(),
+        album_title: "Double".to_owned(),
+        tracklist: vec![
+            ExpectedTrack {
+                track_number: 1,
+                disc_number: 1,
+                duration_seconds: Some(200.0),
+                recording_mbid: None,
+                title: Some("Song 1".to_owned()),
+                release_track_mbid: None,
+                isrcs: Vec::new(),
+            },
+            ExpectedTrack {
+                track_number: 2,
+                disc_number: 1,
+                duration_seconds: Some(200.0),
+                recording_mbid: None,
+                title: Some("Song 2".to_owned()),
+                release_track_mbid: None,
+                isrcs: Vec::new(),
+            },
+            ExpectedTrack {
+                track_number: 1,
+                disc_number: 2,
+                duration_seconds: Some(200.0),
+                recording_mbid: None,
+                title: Some("Song 3".to_owned()),
+                release_track_mbid: None,
+                isrcs: Vec::new(),
+            },
+            ExpectedTrack {
+                track_number: 2,
+                disc_number: 2,
+                duration_seconds: Some(200.0),
+                recording_mbid: None,
+                title: Some("Song 4".to_owned()),
+                release_track_mbid: None,
+                isrcs: Vec::new(),
+            },
+        ],
+        ..target
+    };
+    let multi_candidates = rig
+        .source
+        .search(&multidisc_target)
+        .await
+        .expect("flattened multi-disc search succeeds");
+    assert_eq!(multi_candidates.len(), 1);
+    assert_eq!(multi_candidates[0].view.tier, CandidateTier::Recommended);
+    assert_eq!(multi_candidates[0].view.tracks_matched, Some(4));
+}

@@ -4529,3 +4529,553 @@ async fn upgrade_review_takes_lossless_over_mp3_320() {
     assert_eq!(handle.username, "lossless-peer");
     drop(rig.staging);
 }
+
+#[tokio::test]
+async fn fit_other_edition_promotes_deezer_misfit_on_unpinned_download_and_skips_unreadable() {
+    use droppedneedle_acquire::deemix::client::Bitrate;
+    use droppedneedle_acquire::deemix::models::{Artist, Track, Tracklist};
+    use droppedneedle_acquire::deemix::pick::{self, Misfit};
+    use droppedneedle_acquire::downloads::plan::ExpectedTrack;
+    use droppedneedle_acquire::edition::EditionMode;
+    use droppedneedle_acquire::search_jobs::candidates::{Candidate, Pin};
+    use droppedneedle_acquire::slskd::folders::{RankRequest, rank_listing};
+    use droppedneedle_acquire::slskd::{DownloadPolicy as SlskPolicy, SearchResult};
+    use droppedneedle_acquire::target::SearchTarget;
+    use droppedneedle_acquire::usenet::policy::QualityTier;
+    use droppedneedle_kernel::runtime_config::sections::DeemixConnection;
+    use droppedneedle_providers::executor::Method;
+    use droppedneedle_providers::test_support::Scripted;
+    use droppedneedle_testkit::deemix::DeemixMock;
+    use droppedneedle_testkit::usenet::serve_loopback;
+
+    const DZ_GROUP: &str = "99999999-9999-4999-8999-999999999992";
+    const ED_INITIAL_5: &str = "99999999-0000-4000-8000-000000000011";
+    const ED_THREE_FLAC: &str = "99999999-0000-4000-8000-000000000012";
+    const ED_FOUR_EXTRA: &str = "99999999-0000-4000-8000-000000000013";
+
+    let answer = |body: Value| Scripted::Answer {
+        status: 200,
+        headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+        body: body.to_string().into_bytes(),
+    };
+    let make_tracks = |count: usize| -> Vec<Value> {
+        TITLES[..count]
+            .iter()
+            .enumerate()
+            .map(|(index, (title, length))| {
+                let ms = (*length * 1000.0) as u64;
+                json!({
+                    "id": format!("dddddddd-0000-4000-8000-00000000010{index}"),
+                    "position": index + 1,
+                    "number": (index + 1).to_string(),
+                    "title": title,
+                    "length": ms,
+                    "recording": {
+                        "id": format!("eeeeeeee-0000-4000-8000-00000000010{index}"),
+                        "title": title,
+                        "length": ms
+                    }
+                })
+            })
+            .collect()
+    };
+
+    let wire = Arc::new(droppedneedle_providers::test_support::ScriptedWire::new());
+    let editions = json!([
+        {"id": ED_INITIAL_5, "title": "Blue Lines", "status": "Official", "country": "US", "date": "1991",
+         "release-group": {"id": DZ_GROUP},
+         "media": [{"position": 1, "format": "Digital Media", "track-count": 5}]},
+        {"id": ED_THREE_FLAC, "title": "Blue Lines", "status": "Official", "country": "GB", "date": "1991",
+         "release-group": {"id": DZ_GROUP},
+         "media": [{"position": 1, "format": "CD", "track-count": 3}]},
+        {"id": ED_FOUR_EXTRA, "title": "Blue Lines", "status": "Official", "country": "US", "date": "1991",
+         "release-group": {"id": DZ_GROUP},
+         "media": [{"position": 1, "format": "CD", "track-count": 4}]}
+    ]);
+    wire.on(
+        Method::Get,
+        &format!("{MIRROR}/release-group/{DZ_GROUP}"),
+        answer(json!({"id": DZ_GROUP, "title": "Blue Lines", "primary-type": "Album", "releases": editions})),
+    );
+    wire.on(
+        Method::Get,
+        &format!("{MIRROR}/release"),
+        answer(json!({"count": 3, "offset": 0, "releases": editions})),
+    );
+    wire.on(
+        Method::Get,
+        &format!("{MIRROR}/release/{ED_THREE_FLAC}"),
+        answer(json!({"id": ED_THREE_FLAC, "title": "Blue Lines", "status": "Official",
+                      "media": [{"position": 1, "format": "CD", "track-count": 3, "tracks": make_tracks(3)}]})),
+    );
+    wire.on(
+        Method::Get,
+        &format!("{MIRROR}/release/{ED_FOUR_EXTRA}"),
+        answer(json!({"id": ED_FOUR_EXTRA, "title": "Blue Lines", "status": "Official",
+                      "media": [{"position": 1, "format": "CD", "track-count": 4, "tracks": make_tracks(4)}]})),
+    );
+
+    // Soulseek returns only a 2-track partial folder (matches no edition in the group).
+    let slsk_mock = MockSlskd::start().await.expect("slskd mock starts");
+    slsk_mock.script_responses(vec![peer(
+        "partial-peer",
+        "@@music\\MA\\Blue Lines Partial",
+        &[0, 1],
+    )]);
+
+    // Deemix returns two misfits against the initial 5-track edition:
+    //  - 5001: 5 unrelated tracks (pre-ranks ahead of 5002 on nb_tracks, remains a Possible misfit)
+    //  - 5002: 3 tracks (matches ED_THREE_FLAC at FLAC step 0 -> promoted & re-sorted ahead of 5001!)
+    let deemix_mock = DeemixMock::new();
+    deemix_mock.offer_saved_login();
+    let make_deezer_tracklist = |id: u64, count: usize, readable: bool| -> Value {
+        let rows: Vec<Value> = TITLES[..count]
+            .iter()
+            .enumerate()
+            .map(|(i, (title, len))| {
+                json!({
+                    "id": id * 100 + i as u64 + 1,
+                    "readable": readable,
+                    "title": title,
+                    "title_short": title,
+                    "title_version": "",
+                    "isrc": null,
+                    "duration": *len as u64,
+                    "track_position": i + 1,
+                    "disk_number": 1,
+                    "type": "track",
+                })
+            })
+            .collect();
+        json!({
+            "id": id,
+            "title": "Blue Lines",
+            "artist": { "name": "Massive Attack" },
+            "explicit_lyrics": false,
+            "tracks": rows,
+        })
+    };
+    {
+        let mut state = deemix_mock.state();
+        state.connect["settingsData"]["settings"]["overwriteFile"] = json!("y");
+        state.connect_signed_in["settingsData"]["settings"]["overwriteFile"] = json!("y");
+        // Signed-in paid account so Deezer FLAC sits at recipe step 0.
+        state.connect["autologin"] = json!(false);
+        state.connect["currentUser"] = json!({
+            "can_stream_lossless": true,
+            "can_stream_hq": true,
+        });
+        state.connect_signed_in["currentUser"]["can_stream_lossless"] = json!(true);
+        state.connect_signed_in["currentUser"]["can_stream_hq"] = json!(true);
+        state.account_bitrates = vec![1, 3, 9];
+        state.searches.insert(
+            "Massive Attack Blue Lines".to_owned(),
+            json!({
+                "data": [
+                    {
+                        "id": 5001,
+                        "title": "Blue Lines",
+                        "artist": { "name": "Massive Attack" },
+                        "nb_tracks": 5,
+                    },
+                    {
+                        "id": 5002,
+                        "title": "Blue Lines",
+                        "artist": { "name": "Massive Attack" },
+                        "nb_tracks": 3,
+                    },
+                ],
+                "total": 2,
+                "type": "album",
+            }),
+        );
+        let unrelated_rows: Vec<Value> = (0..5)
+            .map(|i| {
+                json!({
+                    "id": 500_100 + i as u64 + 1,
+                    "readable": true,
+                    "title": format!("Completely Different Track {}", i + 1),
+                    "title_short": format!("Completely Different Track {}", i + 1),
+                    "title_version": "",
+                    "isrc": null,
+                    "duration": 900,
+                    "track_position": i + 1,
+                    "disk_number": 1,
+                    "type": "track",
+                })
+            })
+            .collect();
+        state.tracklists.insert(
+            "5001".to_owned(),
+            json!({
+                "id": 5001,
+                "title": "Blue Lines",
+                "artist": { "name": "Massive Attack" },
+                "explicit_lyrics": false,
+                "tracks": unrelated_rows,
+            }),
+        );
+        state
+            .tracklists
+            .insert("5002".to_owned(), make_deezer_tracklist(5002, 3, true));
+    }
+    let (deemix_url, _deemix_server) = serve_loopback(deemix_mock.router())
+        .await
+        .expect("deemix mock serves");
+    let deemix_mount = crate::common::ScratchDir::new("deemix-fit-mount");
+
+    let mut albums = fixed_albums();
+    let mut initial = preferred_edition(ED_INITIAL_5);
+    initial.release_group_mbid = DZ_GROUP.to_owned();
+    albums.releases.insert(ED_INITIAL_5.to_owned(), initial);
+    // Also register ED_THREE_FLAC in FixedAlbums so automatic enqueue after review resolves it.
+    let mut ed3 = album();
+    ed3.id = ED_THREE_FLAC.to_owned();
+    ed3.release_group_mbid = DZ_GROUP.to_owned();
+    ed3.tracks.truncate(3);
+    albums.releases.insert(ED_THREE_FLAC.to_owned(), ed3);
+
+    let rig = rig_with(
+        &slsk_mock,
+        true,
+        Arc::new(albums),
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
+        Some(wire.clone()),
+    )
+    .await;
+    rig.settings
+        .save_blocking(DeemixConnection {
+            enabled: true,
+            url: deemix_url,
+            downloads_mount: deemix_mount.display().to_string(),
+        })
+        .expect("deemix saves");
+
+    // 1. Manual search (SearchJobs::run) promotes Deezer album 5002 to Recommended,
+    // re-sorts it ahead of Deezer misfit 5001 within the Deezer group, re-numbers
+    // candidate_index sequentially, and early-exits at quality == 0 (0 reads of ED_FOUR_EXTRA).
+    let owner = principal("u1");
+    let mut updates = rig.events.subscribe(owner.user_id());
+    let StartOutcome::Searching(job_id) = rig
+        .jobs
+        .start(
+            &owner,
+            AlbumSearch {
+                artist_name: "Massive Attack".to_owned(),
+                album_title: "Blue Lines".to_owned(),
+                year: Some(1991),
+                release_group_mbid: Some(DZ_GROUP.to_owned()),
+                release_mbid: None,
+            },
+        )
+        .await
+        .expect("manual search starts")
+    else {
+        panic!("expected Searching");
+    };
+    tokio::time::timeout(crate::common::PATIENCE, async {
+        while rig
+            .jobs
+            .get(&owner, &job_id)
+            .await
+            .expect("job reads")
+            .row
+            .status
+            == JobStatus::Searching
+        {
+            updates.next().await.expect("events open");
+        }
+    })
+    .await
+    .expect("manual search finishes");
+
+    let view = rig.jobs.get(&owner, &job_id).await.expect("job reads");
+    let payload = view.payload.expect("payload present");
+    assert_eq!(
+        payload.release_mbid.as_deref(),
+        Some(ED_THREE_FLAC),
+        "manual search must adopt the Deezer-fitted edition"
+    );
+    assert_eq!(payload.tracks_total, Some(3));
+    assert_eq!(payload.candidates.len(), 3);
+    // Soulseek partial stays at index 0; Deezer group [1..3] is re-sorted so 5002 precedes 5001.
+    assert_eq!(payload.candidates[0].view.source, "soulseek");
+    assert_eq!(payload.candidates[0].view.tier, CandidateTier::Possible);
+    assert_eq!(payload.candidates[1].view.source, "deezer");
+    assert_eq!(payload.candidates[1].view.tier, CandidateTier::Recommended);
+    assert_eq!(
+        payload.candidates[1].view.note.code,
+        CandidateNoteCode::Complete
+    );
+    assert_eq!(payload.candidates[1].view.tracks_matched, Some(3));
+    assert_eq!(payload.candidates[1].view.tracks_total, Some(3));
+    assert_eq!(
+        payload.candidates[1].pin,
+        Pin::Release {
+            identity: "deezer:album:5002".to_owned(),
+        },
+        "promoted Deezer candidate must move ahead of remaining Deezer misfit"
+    );
+    assert_eq!(payload.candidates[2].view.source, "deezer");
+    assert_eq!(payload.candidates[2].view.tier, CandidateTier::Possible);
+    assert_eq!(
+        payload.candidates[2].pin,
+        Pin::Release {
+            identity: "deezer:album:5001".to_owned(),
+        }
+    );
+    for (idx, candidate) in payload.candidates.iter().enumerate() {
+        assert_eq!(candidate.view.candidate_index, idx);
+    }
+    let ed4_reads = wire
+        .sent()
+        .iter()
+        .filter(|sent| sent.url.path() == format!("/ws/2/release/{ED_FOUR_EXTRA}"))
+        .count();
+    assert_eq!(
+        ed4_reads, 0,
+        "quality_step == Some(0) Deezer fit must early-exit before reading later editions"
+    );
+
+    // 2. Automatic review on an unpinned download takes the promoted Deezer candidate
+    // at its real index (1, NOT hardcoded slsk_start = 0!) and records ED_THREE_FLAC.
+    let task_id = "0123456789abcdef0123456789ab0099";
+    let new_task = NewTask {
+        id: task_id.to_owned(),
+        user_id: "u1".to_owned(),
+        artist_name: "Massive Attack".to_owned(),
+        album_title: "Blue Lines".to_owned(),
+        release_group_mbid: DZ_GROUP.to_owned(),
+        origin: "user".to_owned(),
+        retry_count: 0,
+    };
+    let initial_tracks: Vec<ExpectedTrack> = preferred_edition(ED_INITIAL_5)
+        .tracks
+        .into_iter()
+        .map(|track| ExpectedTrack {
+            track_number: i64::from(track.position),
+            disc_number: i64::from(track.disc),
+            duration_seconds: track.duration_seconds,
+            recording_mbid: Some(track.recording_mbid),
+            title: Some(track.title),
+            release_track_mbid: Some(track.release_track_mbid),
+            isrcs: track.isrcs,
+        })
+        .collect();
+    let initial_plan = droppedneedle_acquire::downloads::TaskPlan {
+        release_mbid: Some(ED_INITIAL_5.to_owned()),
+        release_preferred: true,
+        edition_mode: Some(EditionMode::AnyOfGroup),
+        expected_tracks: initial_tracks,
+        ..Default::default()
+    };
+    rig.journal
+        .run("test.seed_deezer_fit_task", move |store| {
+            store.insert_task(&new_task, 1.0)?;
+            store.set_task_plan(&new_task.id, &initial_plan, 1.0)
+        })
+        .await
+        .expect("task seeds");
+
+    rig.worker.run_once(1).await;
+    look_finishes(&mut updates, &rig.worker).await;
+
+    let reviewed_task = rig
+        .journal
+        .read_task(task_id)
+        .await
+        .expect("task reads")
+        .expect("task exists");
+    assert_eq!(
+        reviewed_task.source, "deezer",
+        "automatic review must select the promoted Deezer candidate"
+    );
+    assert_eq!(
+        reviewed_task.candidate_index,
+        Some(1),
+        "Fitted.index must point to the promoted Deezer candidate (1), not slsk_start (0)"
+    );
+    let review_job_id = reviewed_task.search_job_id.expect("review job recorded");
+    let review_job = JobStore::new(rig.db.clone())
+        .get(&review_job_id)
+        .await
+        .expect("review job reads")
+        .expect("review job exists");
+    let review_payload: JobPayload =
+        serde_json::from_str(&review_job.blob).expect("review payload decodes");
+    assert_eq!(
+        review_payload.release_mbid.as_deref(),
+        Some(ED_THREE_FLAC),
+        "automatic review must record the fitted edition release_mbid"
+    );
+    assert_eq!(review_payload.tracks_total, Some(3));
+
+    // 3. Typed Misfit::Unreadable is skipped by unfit_for_its_edition (zero text-grepping),
+    // and Soulseek fit_edition refuses to promote folders failing not_an_upgrade or out_of_band.
+    let expected_three: Vec<ExpectedTrack> = TITLES[..3]
+        .iter()
+        .enumerate()
+        .map(|(i, (title, len))| ExpectedTrack {
+            track_number: i as i64 + 1,
+            disc_number: 1,
+            duration_seconds: Some(*len),
+            recording_mbid: None,
+            title: Some((*title).to_owned()),
+            release_track_mbid: None,
+            isrcs: Vec::new(),
+        })
+        .collect();
+    let unreadable_album = Tracklist {
+        id: 6001,
+        title: "Blue Lines".to_owned(),
+        artist: Artist {
+            name: "Massive Attack".to_owned(),
+        },
+        explicit_lyrics: Some(false),
+        tracks: TITLES[..3]
+            .iter()
+            .enumerate()
+            .map(|(i, (title, len))| Track {
+                id: 60_000 + i as u64,
+                disk_number: 1,
+                track_position: i as u32 + 1,
+                duration: Some(*len as u32),
+                isrc: None,
+                title_short: (*title).to_owned(),
+                title_version: String::new(),
+                readable: i != 1,
+            })
+            .collect(),
+    };
+    let check_target = SearchTarget {
+        artist: "Massive Attack".to_owned(),
+        album_title: "Blue Lines".to_owned(),
+        year: Some(1991),
+        tracklist: expected_three.clone(),
+        barcode: None,
+        wanted: Vec::new(),
+        track: None,
+        edition_mode: EditionMode::AnyOfGroup,
+        tracklist_unread: false,
+        is_upgrade: false,
+        held_tier: None,
+    };
+    let unreadable_fit = pick::fit(&check_target, &unreadable_album);
+    assert_eq!(unreadable_fit, Err(Misfit::Unreadable));
+    let unreadable_candidate = Candidate::from_listed_deezer(
+        &unreadable_album,
+        unreadable_fit,
+        3,
+        &check_target,
+        Bitrate::Flac,
+        Some(0),
+        false,
+    );
+    assert_eq!(unreadable_candidate.view.tier, CandidateTier::Possible);
+    assert!(
+        !unreadable_candidate.unfit_for_its_edition(),
+        "Misfit::Unreadable must never be eligible for fit_other_edition"
+    );
+
+    // Soulseek folder failing not_an_upgrade (MP3 320 with held_tier = Mp3_320) or out_of_band
+    // must be rejected by fit_edition even when its tracks match the alternate edition.
+    let mp3_hits: Vec<SearchResult> = TITLES[..3]
+        .iter()
+        .enumerate()
+        .map(|(i, (title, len))| SearchResult {
+            username: "mp3-peer".to_owned(),
+            filename: format!("Music\\Blue Lines\\{:02} {title}.mp3", i + 1),
+            parent_directory: String::new(),
+            size: 10_000,
+            extension: "mp3".to_owned(),
+            bitrate: Some(320),
+            bit_depth: None,
+            sample_rate: Some(44_100),
+            duration: Some(*len),
+            has_free_slot: true,
+            upload_speed: 500_000,
+            queue_length: 0,
+        })
+        .collect();
+    let mut five_expected = expected_three.clone();
+    five_expected.push(ExpectedTrack {
+        track_number: 4,
+        disc_number: 1,
+        duration_seconds: Some(250.0),
+        recording_mbid: None,
+        title: Some("Extra Four".to_owned()),
+        release_track_mbid: None,
+        isrcs: Vec::new(),
+    });
+    let no_cooldown = std::collections::HashSet::new();
+    let policy = SlskPolicy::default();
+    let upgrade_picks = rank_listing(
+        &mp3_hits,
+        RankRequest {
+            tracklist: &five_expected,
+            wanted: &[],
+            single_track: false,
+            artist_name: "Massive Attack",
+            album_title: "Blue Lines",
+            edition_mode: EditionMode::AnyOfGroup,
+            cooled_down_peers: &no_cooldown,
+            held_tier: Some(QualityTier::Mp3_320),
+        },
+        &policy,
+    );
+    assert_eq!(upgrade_picks.len(), 1);
+    let mut upgrade_candidate = Candidate::from_listed_folder(
+        upgrade_picks[0].clone(),
+        &policy,
+        "Massive Attack",
+        "Blue Lines",
+        false,
+        Some(QualityTier::Mp3_320),
+    );
+    assert_eq!(
+        upgrade_candidate.fit_edition(&expected_three, EditionMode::AnyOfGroup),
+        None,
+        "Soulseek fit_edition must refuse folders that fail not_an_upgrade"
+    );
+
+    let flac_only_policy = SlskPolicy {
+        quality_min: "lossless".to_owned(),
+        quality_max: "lossless".to_owned(),
+        quality_recipe: droppedneedle_kernel::runtime_config::sections::recipe_for_range(
+            "lossless",
+            "lossless",
+            &[],
+        ),
+        ..SlskPolicy::default()
+    };
+    let oob_picks = rank_listing(
+        &mp3_hits,
+        RankRequest {
+            tracklist: &five_expected,
+            wanted: &[],
+            single_track: false,
+            artist_name: "Massive Attack",
+            album_title: "Blue Lines",
+            edition_mode: EditionMode::AnyOfGroup,
+            cooled_down_peers: &no_cooldown,
+            held_tier: None,
+        },
+        &flac_only_policy,
+    );
+    assert_eq!(oob_picks.len(), 1);
+    let mut oob_candidate = Candidate::from_listed_folder(
+        oob_picks[0].clone(),
+        &flac_only_policy,
+        "Massive Attack",
+        "Blue Lines",
+        false,
+        None,
+    );
+    assert_eq!(
+        oob_candidate.fit_edition(&expected_three, EditionMode::AnyOfGroup),
+        None,
+        "Soulseek fit_edition must refuse out_of_band folders"
+    );
+
+    drop(rig.staging);
+}
