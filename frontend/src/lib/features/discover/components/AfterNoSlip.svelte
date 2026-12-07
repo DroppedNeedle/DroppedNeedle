@@ -31,16 +31,18 @@
 					if (!event.currentTarget.contains(event.relatedTarget as Node | null)) pickSlip.release();
 				}}
 			>
-				<div class="dn-slip__said">
-					<strong>{slip.title}</strong>
-					{#if slip.message}<span>{slip.message}</span>{/if}
+				<div class="dn-slip__lead">
+					<div class="dn-slip__said">
+						<strong>{slip.title}</strong>
+						{#if slip.message}<span>{slip.message}</span>{/if}
+					</div>
+					{#if slip.action}
+						{@const action = slip.action}
+						<Button variant="paper" size="sm" icon={Undo2} onclick={() => action.run()}>
+							{action.label}
+						</Button>
+					{/if}
 				</div>
-				{#if slip.action}
-					{@const action = slip.action}
-					<Button variant="paper" size="sm" icon={Undo2} onclick={() => action.run()}>
-						{action.label}
-					</Button>
-				{/if}
 				{#if slip.choices?.length}
 					<div class="dn-slip__choices">
 						<span class="dn-slip__ask">Or was it</span>
@@ -59,19 +61,25 @@
 	/* always there, so what the slip says is announced; it lets the
 	   receipt under it take the pointer while it holds nothing */
 	.dn-slip-place {
+		container-type: inline-size;
 		position: absolute;
 		inset: 0;
 		z-index: 5;
 		pointer-events: none;
 	}
 	.dn-slip {
+		--dn-muted: color-mix(in oklab, var(--dn-paper-content) 74%, var(--dn-paper-white));
 		position: absolute;
-		inset: 0.375rem 0;
+		inset: auto 0 0.375rem;
+		min-height: calc(100% - 0.75rem);
 		pointer-events: auto;
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: 0.625rem;
-		padding: 0 0.75rem 0 1.125rem;
+		align-content: center;
+		justify-content: space-between;
+		gap: 0.5rem 0.625rem;
+		padding: 0.5rem 1rem 0.625rem 1rem;
 		overflow: hidden;
 		background: var(--dn-paper-white);
 		color: var(--dn-paper-content);
@@ -90,17 +98,32 @@
 			0 100%
 		);
 	}
+	.dn-slip__lead {
+		display: flex;
+		align-items: center;
+		gap: 0.625rem;
+		min-width: 0;
+		max-width: 100%;
+	}
 	.dn-slip__said {
 		display: flex;
 		align-items: baseline;
 		gap: 0.625rem;
 		min-width: 0;
+		overflow: hidden;
 	}
 	.dn-slip__said strong {
+		min-width: 0;
+		overflow: hidden;
 		font-size: 0.9375rem;
+		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
+	.dn-slip__said strong:not(:only-child) {
+		flex-shrink: 0;
+	}
 	.dn-slip__said span {
+		min-width: 0;
 		overflow: hidden;
 		font-size: 0.84375rem;
 		text-overflow: ellipsis;
@@ -109,9 +132,10 @@
 	}
 	.dn-slip__choices {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: 0.5rem;
-		margin-left: auto;
+		gap: 0.375rem;
+		max-width: 100%;
 	}
 	.dn-slip__ask {
 		font-family: var(--font-mono);
@@ -121,6 +145,11 @@
 		text-transform: uppercase;
 		white-space: nowrap;
 		color: var(--dn-muted);
+	}
+	@container (max-width: 27rem) {
+		.dn-slip__ask {
+			display: none;
+		}
 	}
 	.dn-slip__time {
 		position: absolute;
@@ -142,11 +171,14 @@
 	}
 
 	@media (max-width: 639px) {
+		.dn-slip-place {
+			container-type: normal;
+		}
 		.dn-slip {
 			position: fixed;
 			inset: auto 0.5rem calc(var(--ms-bottom-nav-offset, 0px) + 4.5rem);
 			z-index: 31;
-			flex-wrap: wrap;
+			min-height: 0;
 			padding: 0.625rem 0.75rem 0.75rem;
 			border-radius: 3px;
 			box-shadow: 0 -6px 30px rgb(0 0 0 / 0.6);
@@ -155,16 +187,21 @@
 		.dn-slip.above-player {
 			bottom: calc(var(--ms-bottom-nav-offset, 0px) + var(--ms-player-height, 0px) + 4.5rem);
 		}
+		.dn-slip__lead {
+			flex: 1 1 100%;
+		}
 		.dn-slip__said {
 			flex: 1;
 			flex-wrap: wrap;
 		}
+		.dn-slip__said strong,
 		.dn-slip__said span {
 			white-space: normal;
+			overflow: visible;
+			text-overflow: clip;
 		}
 		.dn-slip__choices {
 			flex-basis: 100%;
-			margin-left: 0;
 		}
 		.dn-slip__ask {
 			display: none;

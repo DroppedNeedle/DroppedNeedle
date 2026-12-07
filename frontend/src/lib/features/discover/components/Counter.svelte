@@ -53,13 +53,14 @@
 	.dn-counter__post {
 		grid-area: post;
 		display: grid;
+		align-self: center;
 		height: 4.25rem;
 	}
 	.dn-counter__receipt {
 		grid-area: receipt;
 		display: grid;
 		align-items: center;
-		height: 4.25rem;
+		min-height: 4.25rem;
 	}
 	/* over the receipt's place in the grid */
 	.dn-counter__slip {
