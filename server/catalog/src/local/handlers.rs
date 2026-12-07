@@ -7,7 +7,7 @@ use axum::{
     Json,
     extract::{Path, State},
 };
-use droppedneedle_auth::User;
+use droppedneedle_auth::{Admin, User};
 use droppedneedle_kernel::error::ApiError;
 use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 
@@ -214,21 +214,17 @@ pub async fn list_artists(
     ValidQuery(query): ValidQuery<ArtistQuery>,
     ValidQuery(stats): ValidQuery<PlayStatsQuery>,
 ) -> Result<Json<ArtistPage>, ApiError> {
-    if (stats.include_server_plays
+    let server_plays_admin = (stats.include_server_plays
         || query.sort == Some(super::models::ArtistListSort::ServerPlays))
-        && !caller.is_admin()
-    {
-        return Err(ApiError::from(services::LibraryFailure::Forbidden(
-            "Server play counts are available to administrators.".to_owned(),
-        )));
-    }
+    .then(|| Admin::try_from(caller.clone()))
+    .transpose()?;
     services::list_artists(
         &deps,
         caller.user_id(),
         &paging,
         &query,
         stats.include_play_stats,
-        stats.include_server_plays,
+        server_plays_admin.as_ref(),
     )
     .await
     .map(Json)
