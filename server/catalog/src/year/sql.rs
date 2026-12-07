@@ -52,6 +52,7 @@ droppedneedle_kernel::sql! {
          ai.provider_artist_id AS artist_mbid, h.artist_name AS artist_name, \
          lower(COALESCE(NULLIF(" + (recording_mbid!("tri", "t")) + ", ''), \
            NULLIF(h.recording_mbid, ''))) AS recording, \
+         NULL AS release_mbid, \
          CASE WHEN h.duration_ms > 0 THEN h.duration_ms \
            WHEN t.duration_seconds > 0 THEN CAST(t.duration_seconds * 1000 AS INTEGER) \
          END AS length_ms \
@@ -85,6 +86,7 @@ droppedneedle_kernel::sql! {
            NULLIF(lower(l.artist_mbid), '')) AS artist_mbid, \
          l.artist_name AS artist_name, \
          lower(NULLIF(l.recording_mbid, '')) AS recording, \
+         lower(NULLIF(trim(l.release_mbid), '')) AS release_mbid, \
          CASE WHEN t.duration_seconds > 0 THEN CAST(t.duration_seconds * 1000 AS INTEGER) \
          END AS length_ms \
          FROM media_imported_listens l \
@@ -138,6 +140,7 @@ droppedneedle_kernel::sql! {
         artist_mbid: Option<String>,
         artist_name: String,
         recording: Option<String>,
+        release_mbid: Option<String>,
         length_ms: Option<i64>,
     }
 

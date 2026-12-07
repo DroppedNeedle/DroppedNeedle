@@ -19,7 +19,7 @@ From top to bottom:
 - **The year**: the days it covers, about how many hours you listened, your plays, the artists you played and how many were new to you, and your No. 1 album on its sleeve. While the year is still running it is marked "So far", and it fills in as you play.
 - **Top albums**: the next nine after your No. 1, each with its rank and plays.
 - **Top artists**: your No. 1 artist, then the next nine.
-- **Top songs**: your ten most played songs. Play all queues the ones your library holds.
+- **Top songs**: your ten most played songs. Play all queues the ones your library holds. Other songs can show artwork from the release in their imported ListenBrainz history.
 - **New to you**: how many artists you first played that year, the ones you played most, and the first one you met.
 - **By month**: your plays in each month, the busiest marked, with the album you had on repeat that month.
 - **The receipt**: plays and hours, the year's first play, new artists, your longest run of days with music, your busiest day, how many days you played anything, and the time zone the year was counted in.
