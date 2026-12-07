@@ -43,10 +43,7 @@ const RULES: &[Rule] = &[
         what: "a raw Query or Json extractor",
         under: "",
         pattern: r"(?:^|[^:]):\s*(?:(?:Option|Result)\s*<\s*)?(?:::)?(?:axum::)?(?:extract::)?(?:Query|Json)\s*<",
-        allowed: &[(
-            "compat/src/",
-            "Subsonic and Jellyfin answer in their own protocol shapes",
-        )],
+        allowed: &[],
     },
     Rule {
         what: "a Query or Json renamed on import, which the extractor rule would miss",
@@ -64,16 +61,10 @@ const RULES: &[Rule] = &[
         what: "the literal error_id",
         under: "",
         pattern: r"error_id",
-        allowed: &[
-            (
-                "kernel/src/error.rs",
-                "the envelope names the request id as details.error_id",
-            ),
-            (
-                "src/middleware.rs",
-                "the request boundary writes every 5xx body",
-            ),
-        ],
+        allowed: &[(
+            "kernel/src/error.rs",
+            "the envelope names the request id as details.error_id",
+        )],
     },
     Rule {
         what: "a memory or fake twin under auth",
@@ -106,6 +97,7 @@ fn errors_and_extractors_have_one_way_in() {
     let mut found = Vec::new();
     for rule in RULES {
         let pattern = Regex::new(rule.pattern).unwrap();
+        let mut used = vec![false; rule.allowed.len()];
         for source in &sources {
             let relative = source.path.as_str();
             if !relative.starts_with(rule.under) {
@@ -113,18 +105,31 @@ fn errors_and_extractors_have_one_way_in() {
             }
             let code = code_of(source);
             for hit in pattern.find_iter(&code) {
-                let allowed = rule
+                match rule
                     .allowed
                     .iter()
-                    .any(|(place, _)| relative.starts_with(place));
-                if !allowed {
-                    let line = code[..hit.start()].matches('\n').count() + 1;
-                    found.push(format!(
-                        "{relative}:{line}: {} ({})",
-                        rule.what,
-                        hit.as_str().trim()
-                    ));
+                    .position(|(place, _)| relative.starts_with(place))
+                {
+                    Some(at) => used[at] = true,
+                    None => {
+                        let line = code[..hit.start()].matches('\n').count() + 1;
+                        found.push(format!(
+                            "{relative}:{line}: {} ({})",
+                            rule.what,
+                            hit.as_str().trim()
+                        ));
+                    }
                 }
+            }
+        }
+        for ((place, why), used) in rule.allowed.iter().zip(used) {
+            if !sources.iter().any(|source| source.path.starts_with(place)) {
+                found.push(format!("{place}: allowed, but it no longer exists"));
+            } else if !used {
+                found.push(format!(
+                    "{place}: allowed for {}, but nothing there matches; remove the entry ({why})",
+                    rule.what
+                ));
             }
         }
     }

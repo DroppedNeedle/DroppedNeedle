@@ -264,21 +264,18 @@ droppedneedle_kernel::sql! {
          WHERE a.retired_into_album_id IS NULL";
     /// The newest albums with an indexed track.
     pub(super) RECENT_ALBUMS = HOME_ALBUM_SELECT
-        + " AND EXISTS (SELECT 1 FROM local_tracks t \
-         WHERE t.local_album_id = a.id AND t.availability = 'indexed') \
+        + " AND a.has_indexed_track = 1 \
          ORDER BY a.created_at DESC, a.id LIMIT ?1";
     /// Library albums with an indexed track, in the album list's original date order.
     pub(super) LATEST_RELEASE_ALBUMS = HOME_ALBUM_SELECT
-        + " AND EXISTS (SELECT 1 FROM local_tracks t \
-         WHERE t.local_album_id = a.id AND t.availability = 'indexed') AND "
+        + " AND a.has_indexed_track = 1 AND "
         + ALBUM_RELEASE_DATE + " IS NOT NULL ORDER BY " + ALBUM_RELEASE_DATE
         + " DESC, a.created_at DESC, a.id DESC LIMIT ?1";
     /// Albums with tracks tagged with one genre, recently changed first.
     pub(super) GENRE_ALBUMS = HOME_ALBUM_SELECT
-        + " AND EXISTS (SELECT 1 FROM local_tracks t \
-         WHERE t.local_album_id = a.id AND +t.availability = 'indexed' \
-         AND EXISTS (SELECT 1 FROM local_track_genres g \
-         WHERE g.local_track_id = t.id AND g.folded_name = ?1)) \
+        + " AND a.id IN (SELECT t.local_album_id FROM local_track_genres g \
+         JOIN local_tracks t ON t.id = g.local_track_id \
+         WHERE g.folded_name = ?1 AND +t.availability = 'indexed') \
          ORDER BY a.updated_at DESC, a.title COLLATE NOCASE, a.id LIMIT ?2";
     pub(super) row HomeAlbumColumns for [RECENT_ALBUMS, LATEST_RELEASE_ALBUMS, GENRE_ALBUMS] {
         id: String,
@@ -310,26 +307,23 @@ droppedneedle_kernel::sql! {
         art_version: Option<i64>,
         plays: i64,
     }
-    /// The artists with the most albums. No placeholder ranks: not the
-    /// sentinel rows (by kind), and not a row tags keyed for one of the
-    /// names they go by, folded as the scan folds a display name.
+    /// The artists with the most albums, read from the trigger-kept
+    /// `library_artist_counts` via `idx_artist_counts_albums_desc`. No
+    /// placeholder ranks: not the sentinel rows (by kind), and not a row tags
+    /// keyed for one of the names they go by, folded as the scan folds a
+    /// display name.
     pub(super) TOP_ARTISTS = "SELECT ar.id AS id, ar.display_name AS display_name, \
          (SELECT aie.provider_artist_id FROM local_artist_external_identities aie \
           WHERE aie.local_artist_id = ar.id AND aie.provider = 'musicbrainz' \
           ORDER BY aie.provider_artist_id LIMIT 1) AS mbid, \
-         COUNT(DISTINCT credit.local_album_id) AS album_count \
-         FROM local_album_artists credit \
-         JOIN local_albums album ON album.id = credit.local_album_id \
-           AND album.retired_into_album_id IS NULL \
-         JOIN local_artists ar ON ar.id = credit.local_artist_id \
-           AND ar.retired_into_artist_id IS NULL \
+         s.album_count AS album_count \
+         FROM library_artist_counts s \
+         JOIN local_artists ar ON ar.id = s.local_artist_id \
+         WHERE s.album_count_neg < 0 \
            AND ar.kind NOT IN ('various_artists', 'unknown') \
-           AND ar.folded_name NOT IN ('various artists', 'various', 'va', \
+           AND s.folded_name NOT IN ('various artists', 'various', 'va', \
              'unknown artist', 'unknown artists') \
-         WHERE EXISTS (SELECT 1 FROM local_tracks t WHERE t.local_album_id = album.id \
-           AND t.availability = 'indexed') \
-         GROUP BY ar.id \
-         ORDER BY album_count DESC, ar.display_name COLLATE NOCASE, ar.id LIMIT ?1";
+         ORDER BY s.album_count_neg, s.folded_name, s.local_artist_id LIMIT ?1";
     /// Artists credited (track, album or album artist) on the albums of
     /// indexed tracks tagged with one genre, by name.
     pub(super) GENRE_ARTISTS = "WITH genre_tracks AS (SELECT track.id, track.local_album_id \
@@ -823,11 +817,14 @@ droppedneedle_kernel::sql! {
     /// Take back one of a person's answers.
     pub(super) UNDO_FEEDBACK = "DELETE FROM catalog_discover_feedback \
          WHERE user_id = ?1 AND target = ?2 AND target_mbid_lower = ?3";
-    /// Drop answers past their expiry (?1), and carried hides (?3, with an
-    /// expiry) made before the retention's start (?2).
-    pub(super) PRUNE_FEEDBACK = "DELETE FROM catalog_discover_feedback \
-         WHERE expires_at <= ?1 \
-            OR (kind = ?3 AND expires_at IS NOT NULL AND created_at < ?2)";
+    /// Drop answers past their expiry (?1), using
+    /// `idx_catalog_discover_feedback_expires`.
+    pub(super) PRUNE_EXPIRED_FEEDBACK = "DELETE FROM catalog_discover_feedback \
+         WHERE expires_at <= ?1";
+    /// Drop carried hides (?3, with an expiry still past ?1) made before the
+    /// retention's start (?2), using `idx_catalog_discover_feedback_expires`.
+    pub(super) PRUNE_CARRIED_FEEDBACK = "DELETE FROM catalog_discover_feedback \
+         WHERE expires_at > ?1 AND kind = ?3 AND created_at < ?2";
 
     // -- the Later pile ----------------------------------------------------------
 

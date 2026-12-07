@@ -109,6 +109,49 @@ pub fn track_file(path: &Path) -> droppedneedle_library::tags::TrackFile<'_> {
     droppedneedle_library::tags::TrackFile::new(folder, path)
 }
 
+/// `router` under the request wrapper: minted UUID request ids and the 5xx
+/// boundary with default compat error framing, for a test that serves its own
+/// routes without booting [`TestApp`].
+pub fn request_scope(router: axum::Router) -> axum::Router {
+    let boundary = droppedneedle::middleware::Boundary::new(
+        Arc::new(droppedneedle_kernel::ids::UuidGenerator),
+        Arc::new(|| None),
+        |path, head, query, status, retry_after| {
+            droppedneedle_compat::http::server_error_response(
+                path,
+                head,
+                query,
+                status,
+                retry_after,
+                &droppedneedle_compat::subsonic::Settings::default(),
+            )
+        },
+    );
+    router.layer(axum::middleware::from_fn_with_state(
+        boundary,
+        droppedneedle::middleware::request_scope,
+    ))
+}
+
+/// Wait for something the app does in its own time. `check` is asked
+/// again and again until it answers, for up to [`PATIENCE`]; `what`
+/// names the wait if it never does.
+pub async fn until<T, F>(what: &str, mut check: impl FnMut() -> F) -> T
+where
+    F: std::future::Future<Output = Option<T>>,
+{
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        if let Some(found) = check().await {
+            return found;
+        }
+        assert!(Instant::now() < deadline, "never happened: {what}");
+        // Slower than the request limiter refills, so a check may ask
+        // the app each time round.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Ask again while the app answers busy (503 with `Retry-After`), waiting
 /// as long as it says, the way a client does. A busy answer means the
 /// request was not carried out, so asking again is safe. For the requests

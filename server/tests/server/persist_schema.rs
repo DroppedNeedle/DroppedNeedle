@@ -7218,8 +7218,6 @@ const TRACK_WALKS: &[&str] = &[
     "droppedneedle_catalog::local::sql::RANDOM_TRACK_IDS",
     "droppedneedle_catalog::local::sql::RANDOM_TRACK_IDS_DECADE",
     "droppedneedle_catalog::local::sql::GENRES",
-    "droppedneedle_catalog::local::sql::GENRE_TRACKS",
-    "droppedneedle_catalog::local::sql::GENRE_TRACK_COUNT",
     "droppedneedle_catalog::local::sql::PLAYABLE_COUNTS",
     "droppedneedle_catalog::local::sql::IMPORT_TRACKS",
     "droppedneedle_catalog::local::sql::PLAYER_TRACK_PAGE",
@@ -7275,6 +7273,7 @@ fn registered_statements_reach_tracks_by_key() {
         r"SEARCH \S+ USING (?:COVERING )?INDEX idx_local_tracks_\w+ \(availability=\?\)$)"
     ))
     .unwrap();
+    let mut track_walks_used = vec![false; TRACK_WALKS.len()];
     let mut checked = 0;
     let mut wrong = Vec::new();
     for (_, list) in REGISTRIES {
@@ -7288,9 +7287,7 @@ fn registered_statements_reach_tracks_by_key() {
                     Declared::Family(family) => (family.name(), family.texts().unwrap_or_default()),
                     Declared::Fragment(_) | Declared::Row(_) => continue,
                 };
-                if TRACK_WALKS.contains(&name) {
-                    continue;
-                }
+                let allowed_at = TRACK_WALKS.iter().position(|entry| *entry == name);
                 for text in texts {
                     let mut tables = vec!["local_tracks".to_owned()];
                     tables.extend(
@@ -7313,12 +7310,22 @@ fn registered_statements_reach_tracks_by_key() {
                             None => true,
                         };
                         if walks_tracks {
-                            wrong.push(format!("{name}: {detail}"));
+                            match allowed_at {
+                                Some(at) => track_walks_used[at] = true,
+                                None => wrong.push(format!("{name}: {detail}")),
+                            }
                         }
                     }
                     checked += 1;
                 }
             }
+        }
+    }
+    for (entry, used) in TRACK_WALKS.iter().zip(track_walks_used) {
+        if !used {
+            wrong.push(format!(
+                "{entry}: listed in TRACK_WALKS, but no longer walks local_tracks (or no longer exists); remove the entry"
+            ));
         }
     }
     assert!(checked > 0, "no statement checked");
