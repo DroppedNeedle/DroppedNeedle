@@ -63239,6 +63239,8 @@
           "you_host",
           "approval",
           "revision",
+          "created_at",
+          "changed_at",
           "members",
           "songs"
         ],
@@ -63246,6 +63248,16 @@
           "approval": {
             "$ref": "#/components/schemas/JamApproval",
             "description": "Whether members' songs wait for the host's OK."
+          },
+          "changed_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it last changed, in milliseconds."
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it started, in milliseconds."
           },
           "host": {
             "$ref": "#/components/schemas/JamPerson",

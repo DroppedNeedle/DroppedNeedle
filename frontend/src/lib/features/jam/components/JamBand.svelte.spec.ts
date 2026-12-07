@@ -45,6 +45,8 @@ function jam(me: 'u-ada' | 'u-bob', songs: JamSong[]): Jam {
 		approval: 'host_approves',
 		playing_item_id: 1,
 		revision: 2,
+		created_at: 0,
+		changed_at: 0,
 		members: [{ user_id: 'u-bob', display_name: 'Bob', state: 'joined' }],
 		songs: [song(1, 'First', 'u-ada', 'queued'), ...songs],
 		timeline: null

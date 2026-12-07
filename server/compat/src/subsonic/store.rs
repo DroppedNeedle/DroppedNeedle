@@ -294,6 +294,11 @@ impl SubsonicStore {
         }
     }
 
+    /// The Jams, which members reach as a playlist.
+    pub fn jams(&self) -> &droppedneedle_media::playback::jam::JamService {
+        self.playback.jams()
+    }
+
     /// Share links.
     pub fn shares(&self) -> &CompatShares {
         &self.shares

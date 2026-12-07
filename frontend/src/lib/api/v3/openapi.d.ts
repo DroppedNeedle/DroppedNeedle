@@ -20060,6 +20060,16 @@ export interface components {
         JamView: {
             /** @description Whether members' songs wait for the host's OK. */
             approval: components["schemas"]["JamApproval"];
+            /**
+             * Format: int64
+             * @description When it last changed, in milliseconds.
+             */
+            changed_at: number;
+            /**
+             * Format: int64
+             * @description When it started, in milliseconds.
+             */
+            created_at: number;
             /** @description Who hosts it. */
             host: components["schemas"]["JamPerson"];
             /** @description The Jam. */

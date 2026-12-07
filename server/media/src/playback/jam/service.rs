@@ -1053,6 +1053,8 @@ fn view(conn: &Connection, user_id: &str, jam_id: &str, now: i64) -> Result<JamV
         approval: jam.approval,
         playing_item_id: jam.playing_item_id,
         revision: jam.revision,
+        created_at: jam.created_at,
+        changed_at: jam.expires_at - IDLE_MS,
         members,
         songs,
     })

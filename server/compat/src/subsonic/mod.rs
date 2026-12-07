@@ -118,6 +118,7 @@ pub mod auth;
 pub mod browse;
 pub mod error;
 pub mod ids;
+pub mod jam;
 pub mod library;
 pub mod media;
 pub mod models;

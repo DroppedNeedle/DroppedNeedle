@@ -5,11 +5,11 @@ use super::{JamApproval, JamMemberState, JamSongState};
 
 droppedneedle_kernel::sql! {
     /// The live Jam `?1` (not past its expiry `?2`).
-    pub(super) JAM = "SELECT id, host_user_id, name, approval, playing_item_id, revision \
-         FROM media_jams WHERE id = ?1 AND expires_at >= ?2";
+    pub(super) JAM = "SELECT id, host_user_id, name, approval, playing_item_id, revision, \
+         created_at, expires_at FROM media_jams WHERE id = ?1 AND expires_at >= ?2";
     /// The live Jam person `?1` hosts or has joined, at `?2`.
     pub(super) JAM_OF = "SELECT j.id, j.host_user_id, j.name, j.approval, j.playing_item_id, \
-         j.revision FROM media_jams j \
+         j.revision, j.created_at, j.expires_at FROM media_jams j \
          WHERE j.expires_at >= ?2 AND (j.host_user_id = ?1 OR EXISTS ( \
              SELECT 1 FROM media_jam_members m \
              WHERE m.jam_id = j.id AND m.user_id = ?1 AND m.state = 'joined'))";
@@ -20,6 +20,8 @@ droppedneedle_kernel::sql! {
         approval: JamApproval,
         playing_item_id: Option<i64>,
         revision: i64,
+        created_at: i64,
+        expires_at: i64,
     }
     /// Person `?1`'s role in live Jam `?2` at `?3`: `host`, `joined` or
     /// `invited`; no row when they are not in it.

@@ -1822,3 +1822,134 @@ async fn a_jam_host_plays_the_jam_from_a_subsonic_app() {
     assert_eq!(own["changedBy"], "catalog");
     rig.stop().await;
 }
+
+/// A member reaches the Jam they are in from a Subsonic app as a playlist:
+/// they read it, add songs, which wait for the host's OK, and take out only
+/// their own. Its name and its end stay the host's, and once they leave,
+/// the playlist is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_jam_member_adds_to_the_jam_from_a_subsonic_app() {
+    let rig = app("compat-catalog-jam-member").await;
+    rig.app
+        .seed(
+            [
+                track_row("trk-2", "Roads", 2),
+                track_row("trk-3", "Glory Box", 3),
+            ]
+            .concat(),
+        )
+        .await;
+    let member = player(&rig).await;
+    let host = rig.app.login_user("host").await.authorization;
+    let call = |auth: &str, method: &'static str, uri: String, body: Option<Value>| {
+        jam_call(&rig, auth.to_owned(), method, uri, body)
+    };
+    let me = call(&member, "GET", "/api/v3/me".to_owned(), None).await;
+    let jam = call(
+        &host,
+        "POST",
+        "/api/v3/jams".to_owned(),
+        Some(json!({"track_ids": ["trk-1"], "playing_index": 0})),
+    )
+    .await;
+    let id = jam["id"].as_str().expect("id").to_owned();
+    let at = |rest: &str| format!("/api/v3/jams/{id}{rest}");
+    call(
+        &host,
+        "POST",
+        at("/invites"),
+        Some(json!({"user_ids": [me["id"]]})),
+    )
+    .await;
+    call(&member, "POST", at("/join"), None).await;
+    let pid = format!("pl-jam:{id}");
+    let detail = || async {
+        let body = subsonic(&rig, "getPlaylist", &[("id", pid.as_str())]).await;
+        serde_json::from_str::<Value>(&body).expect("json answer")["subsonic-response"].clone()
+    };
+    let songs = |answer: &Value| -> Vec<String> {
+        answer["playlist"]["entry"]
+            .as_array()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|entry| entry["id"].as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    // The Jam is one of the member's playlists, which they may add to.
+    let listed = subsonic(&rig, "getPlaylists", &[]).await;
+    let listed: Value = serde_json::from_str(&listed).expect("json answer");
+    let row = listed["subsonic-response"]["playlists"]["playlist"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == pid.as_str()))
+        .cloned()
+        .unwrap_or_else(|| panic!("the Jam is listed: {listed}"));
+    assert_eq!(
+        (&row["name"], &row["readonly"], &row["songCount"]),
+        (&jam["name"], &json!(false), &json!(1))
+    );
+    assert_eq!(songs(&detail().await), ["tr-trk-1"]);
+
+    // A song the member adds waits for the host's OK.
+    let added = subsonic(
+        &rig,
+        "updatePlaylist",
+        &[("playlistId", pid.as_str()), ("songIdToAdd", "tr-trk-2")],
+    )
+    .await;
+    assert!(added.contains("\"status\":\"ok\""), "{added}");
+    assert_eq!(songs(&detail().await), ["tr-trk-1"]);
+    let jam = call(&host, "GET", at(""), None).await;
+    let waiting = jam["songs"][1]["item_id"].clone();
+    assert_eq!(jam["songs"][1]["state"], "suggested", "{jam}");
+    call(
+        &host,
+        "POST",
+        at(&format!("/songs/{waiting}/approve")),
+        None,
+    )
+    .await;
+    assert_eq!(songs(&detail().await), ["tr-trk-1", "tr-trk-2"]);
+
+    // The host's song, the name and the Jam itself stay the host's.
+    let code = |answer: String| -> Value {
+        serde_json::from_str::<Value>(&answer).expect("json answer")["subsonic-response"]["error"]
+            ["code"]
+            .clone()
+    };
+    for (endpoint, pairs) in [
+        (
+            "updatePlaylist",
+            vec![("playlistId", pid.as_str()), ("songIndexToRemove", "0")],
+        ),
+        (
+            "updatePlaylist",
+            vec![("playlistId", pid.as_str()), ("name", "Mine")],
+        ),
+        ("deletePlaylist", vec![("id", pid.as_str())]),
+    ] {
+        let answer = subsonic(&rig, endpoint, &pairs).await;
+        assert_eq!(code(answer.clone()), 50, "{endpoint} {pairs:?}: {answer}");
+    }
+    assert_eq!(songs(&detail().await), ["tr-trk-1", "tr-trk-2"]);
+
+    // Their own song comes out.
+    let removed = subsonic(
+        &rig,
+        "updatePlaylist",
+        &[("playlistId", pid.as_str()), ("songIndexToRemove", "1")],
+    )
+    .await;
+    assert!(removed.contains("\"status\":\"ok\""), "{removed}");
+    assert_eq!(songs(&detail().await), ["tr-trk-1"]);
+
+    // Once they leave, the Jam is no playlist of theirs.
+    call(&member, "POST", at("/leave"), None).await;
+    assert_eq!(detail().await["error"]["code"], 70);
+    let listed = subsonic(&rig, "getPlaylists", &[]).await;
+    assert!(!listed.contains(&pid), "{listed}");
+    rig.stop().await;
+}

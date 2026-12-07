@@ -98,6 +98,10 @@ pub struct JamView {
     pub playing_item_id: Option<i64>,
     /// Bumped by every change.
     pub revision: i64,
+    /// When it started, in milliseconds.
+    pub created_at: i64,
+    /// When it last changed, in milliseconds.
+    pub changed_at: i64,
     /// Everyone else in it, and the people invited.
     pub members: Vec<JamMember>,
     /// Its songs in play order, those suggested included.
