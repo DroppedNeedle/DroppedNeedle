@@ -273,15 +273,10 @@ pub(crate) use album_track;
 droppedneedle_kernel::sql! {
     /// Original date from the album's tags, including year or month precision.
     /// Fall back to its indexed year when the original tag is absent or malformed.
-    pub(crate) fragment ALBUM_RELEASE_DATE = "CASE WHEN substr(trim(a.original_release_date), 1, 4) <> '0000' AND ( \
-        trim(a.original_release_date) GLOB '[0-9][0-9][0-9][0-9]' \
-        OR trim(a.original_release_date) GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]' \
-        OR trim(a.original_release_date) GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]') \
-        THEN trim(a.original_release_date) WHEN a.year BETWEEN 1 AND 9999 \
-        THEN printf('%04d', a.year) END";
+    pub(crate) fragment ALBUM_RELEASE_DATE = "a.release_sort_date";
     pub(crate) fragment ALBUM_RELEASE_YEAR = "CAST(substr(" + ALBUM_RELEASE_DATE + ", 1, 4) AS INTEGER)";
-    fragment ALBUM_UNDATED = "(" + ALBUM_RELEASE_DATE + " IS NULL)";
-    fragment ALBUM_RELEASE_KEY = "COALESCE(" + ALBUM_RELEASE_DATE + ", '')";
+    pub(crate) fragment ALBUM_UNDATED = "(" + ALBUM_RELEASE_DATE + " IS NULL)";
+    pub(crate) fragment ALBUM_RELEASE_KEY = "COALESCE(" + ALBUM_RELEASE_DATE + ", '')";
 
     /// One album's aggregate columns over [`ALBUM_JOINS`], apart from its year.
     fragment ALBUM_SUMMARY_COLUMNS = "a.id AS id, a.title AS title, \
