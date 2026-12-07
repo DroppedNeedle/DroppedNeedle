@@ -5,7 +5,7 @@
 <script lang="ts">
 	import { Play } from 'lucide-svelte';
 	import { getApiUrl } from '$lib/api/api-utils';
-	import { albumArtworkPath, coverPath } from '$lib/api/covers';
+	import { preferredAlbumCoverPath, coverPath } from '$lib/api/covers';
 	import type { QueueItem } from '$lib/features/player/playback/types';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import type { YearReview } from '$lib/features/year/queries/year.svelte';
@@ -24,11 +24,11 @@
 
 	const shown = $derived(songs.slice(0, 10));
 
-	// The cover AlbumImage shows: the album's own art, else its release group's.
+	// Use the same cover for the recap and its playback queue.
 	function coverOf(song: Song): string | null {
 		if (song.art_missing) return null;
-		if (song.album_id && song.cover_available) {
-			return getApiUrl(albumArtworkPath(song.album_id, undefined, 250));
+		if (song.album_id) {
+			return getApiUrl(preferredAlbumCoverPath(song.album_id, 250));
 		}
 		if (song.release_group_mbid) {
 			return getApiUrl(coverPath('release-group', song.release_group_mbid, 250));

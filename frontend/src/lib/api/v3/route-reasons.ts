@@ -55,6 +55,11 @@ export const ROUTE_REASONS: readonly { method: string; path: string; reason: str
 	},
 	{
 		method: 'GET',
+		path: '/api/v3/library/albums/{id}/artwork',
+		reason: 'API clients can ask for the local artwork directly'
+	},
+	{
+		method: 'GET',
 		path: '/api/v3/remotes/{source}/covers/playlists/{id}',
 		reason: 'the server hands the browser this URL'
 	},
