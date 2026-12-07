@@ -169,7 +169,7 @@ describe('Play your year', () => {
 
 	it('falls back to CoverPlaceholder when an album cover answers 404 and cleans up on unmount', async () => {
 		fakeApi({
-			'GET /api/v3/library/albums/{id}/artwork': () => textReply(404, '')
+			'GET /api/v3/covers/album/{album_id}': () => textReply(404, '')
 		});
 		const data = review();
 		data.top_albums = [

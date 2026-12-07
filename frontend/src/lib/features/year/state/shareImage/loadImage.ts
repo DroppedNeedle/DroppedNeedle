@@ -2,7 +2,7 @@ import { api } from '$lib/api/client';
 
 /**
  * Reads one of the app's own image routes and decodes it, or answers null
- * for the item's placeholder. Only paths from `albumArtworkPath`,
+ * for the item's placeholder. Only paths from `preferredAlbumCoverPath`,
  * `artistArtworkPath` or `coverPath` are passed in: those routes answer
  * bytes from this origin and never redirect, so the canvas they are drawn
  * on stays readable.

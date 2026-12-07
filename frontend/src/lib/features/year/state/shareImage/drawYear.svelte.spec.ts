@@ -7,9 +7,8 @@ import { loadImageFromApi } from './loadImage';
 import { placeholderColours } from './paint';
 import { storyCards } from '../storyCards';
 
-const albumArt = 'GET /api/v3/library/albums/{id}/artwork' as const;
+const albumArt = 'GET /api/v3/covers/album/{album_id}' as const;
 const artistArt = 'GET /api/v3/library/artists/{id}/artwork' as const;
-const groupArt = 'GET /api/v3/covers/release-group/{release_group_id}' as const;
 
 type Album = YearReview['top_albums'][number];
 
@@ -135,9 +134,9 @@ describe('the year share image', () => {
 		const red = await solidPng('#ff0000');
 		const api = fakeApi({
 			[albumArt]: ({ params }) =>
-				params.id === 'warming'
+				params.album_id === 'warming'
 					? textReply(202, '')
-					: params.id === 'gone'
+					: params.album_id === 'gone'
 						? textReply(404, '')
 						: binaryReply(red)
 		});
@@ -155,20 +154,24 @@ describe('the year share image', () => {
 		expect(looksLikePlaceholder(canvas, 'Roseland NYC Live', [0, 486, 540, 486])).toBe(true);
 		expect(looksLikePlaceholder(canvas, 'Portishead', [540, 486, 540, 486])).toBe(true);
 		// The library said it has no art, so it is not asked for.
-		expect(api.calls(albumArt).map((call) => call.params.id)).toEqual(['found', 'warming', 'gone']);
+		expect(api.calls(albumArt).map((call) => call.params.album_id)).toEqual([
+			'found',
+			'warming',
+			'gone'
+		]);
 	});
 
-	it('reads the release group cover for a matched album with no art of its own', async () => {
+	it('uses the preferred cover route for a matched album with no art of its own', async () => {
 		const red = await solidPng('#ff0000');
 		const group = '0b6a1c7c-5c8a-3b2e-9a49-1d4c2b5e8f3a';
-		const api = fakeApi({ [groupArt]: () => binaryReply(red) });
+		const api = fakeApi({ [albumArt]: () => binaryReply(red) });
 		const matched = album('matched', 'Dummy', {
 			cover_available: false,
 			release_group_mbid: group
 		});
 		const canvas = await drawYear(review([matched]), 'square', loadImageFromApi);
 
-		expect(api.calls(groupArt).map((call) => call.params.release_group_id)).toEqual([group]);
+		expect(api.calls(albumArt).map((call) => call.params.album_id)).toEqual(['matched']);
 		expect(near(pixel(canvas, 540, 100), [255, 0, 0], 2)).toBe(true);
 	});
 

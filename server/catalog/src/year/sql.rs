@@ -88,15 +88,20 @@ droppedneedle_kernel::sql! {
          CASE WHEN t.duration_seconds > 0 THEN CAST(t.duration_seconds * 1000 AS INTEGER) \
          END AS length_ms \
          FROM media_imported_listens l \
-         LEFT JOIN local_tracks t ON t.id = (SELECT tri.local_track_id \
-           FROM local_track_external_identities tri \
-           JOIN local_tracks t2 ON t2.id = tri.local_track_id \
-           LEFT JOIN local_albums a2 ON a2.id = t2.local_album_id \
-           WHERE l.recording_mbid IS NOT NULL AND l.recording_mbid <> '' \
-             AND lower(tri.recording_mbid) = lower(l.recording_mbid) \
+         LEFT JOIN local_tracks t ON t.id = (SELECT t2.id FROM ( \
+           SELECT tri.local_track_id AS id FROM local_track_external_identities tri \
+           WHERE lower(tri.recording_mbid) = lower(NULLIF(l.recording_mbid, '')) \
              AND " + (musicbrainz!("tri")) + " \
+           UNION ALL \
+           SELECT tagged.id FROM local_tracks tagged \
+           WHERE lower(COALESCE(tagged.embedded_recording_mbid, '')) = lower(NULLIF(l.recording_mbid, '')) \
+             AND NOT EXISTS (SELECT 1 FROM local_track_external_identities tri \
+               WHERE tri.local_track_id = tagged.id AND " + (musicbrainz!("tri")) + " \
+                 AND tri.recording_mbid IS NOT NULL) \
+           ) candidate JOIN local_tracks t2 ON t2.id = candidate.id \
+           LEFT JOIN local_albums a2 ON a2.id = t2.local_album_id \
            ORDER BY (t2.availability = 'indexed' AND COALESCE(" + (owned_album!("a2")) + ", 0)) DESC, \
-             (t2.availability = 'indexed') DESC, tri.local_track_id \
+             (t2.availability = 'indexed') DESC, t2.id \
            LIMIT 1) \
          LEFT JOIN local_albums a ON a.id = t.local_album_id \
          LEFT JOIN local_artists r ON r.id = COALESCE( \

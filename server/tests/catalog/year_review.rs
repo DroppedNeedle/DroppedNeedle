@@ -114,6 +114,7 @@ async fn clear_year_review_tables(app: &TestApp) {
          DELETE FROM local_track_artists;
          DELETE FROM local_track_external_identities;
          DELETE FROM local_tracks;
+         DELETE FROM local_album_artwork;
          DELETE FROM local_album_external_identities;
          DELETE FROM local_albums;
          DELETE FROM local_artist_external_identities;
@@ -654,10 +655,16 @@ async fn phase_listens_count_only_when_asked(app: &TestApp) {
         artist("art-1", "Library Band"),
         artist_mbid("art-1", ARTIST),
         album("alb-1", "Held Here", "art-1"),
+        track("trk-0", "alb-1", "Different Song", 180.0, "indexed"),
         track("trk-1", "alb-1", "Known Song", 200.0, "indexed"),
         format!(
-            "INSERT INTO local_track_external_identities (local_track_id, recording_mbid, \
-             decision_source, selected_at) VALUES ('trk-1', '{RECORDING}', 'manual', 0);"
+            "UPDATE local_tracks SET embedded_recording_mbid = '{RECORDING}' \
+             WHERE id IN ('trk-0', 'trk-1'); \
+             INSERT INTO local_track_external_identities (local_track_id, recording_mbid, \
+             decision_source, selected_at) VALUES \
+             ('trk-0', '11111111-1111-4111-8111-111111111111', 'manual', 0); \
+             INSERT INTO local_album_artwork (local_album_id, source, source_locator, updated_at) \
+             VALUES ('alb-1', 'folder', '/music/cover.jpg', 0);"
         ),
     ]
     .concat();
@@ -715,6 +722,7 @@ async fn phase_listens_count_only_when_asked(app: &TestApp) {
     assert_eq!(year["listened_ms"], 20 * 200_000, "{year}");
     assert_eq!(year["top_songs"][0]["id"], "trk-1", "{year}");
     assert_eq!(year["top_songs"][0]["plays"], 20, "{year}");
+    assert_eq!(year["top_songs"][0]["cover_available"], true, "{year}");
     assert_eq!(year["top_albums"][0]["id"], "alb-1", "{year}");
     assert_eq!(year["top_artists"][0]["id"], "art-1", "{year}");
     assert_eq!(year["top_artists"][1]["id"], Value::Null, "{year}");
