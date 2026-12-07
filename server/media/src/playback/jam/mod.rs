@@ -18,6 +18,7 @@
 //! act on the Jam.
 
 mod http;
+mod merge;
 mod service;
 pub(crate) mod sql;
 
@@ -177,4 +178,17 @@ pub struct JamInvite {
     pub name: String,
     /// Its host's display name.
     pub host_name: String,
+}
+
+/// The Jam a host hosts, as their player app's play queue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppQueue {
+    /// Its queued songs' library tracks, in play order.
+    pub track_ids: Vec<String>,
+    /// The index of the song playing, when one is.
+    pub current: Option<usize>,
+    /// Where that song is, in milliseconds.
+    pub position_ms: i64,
+    /// When the Jam last changed, in milliseconds.
+    pub changed_ms: i64,
 }

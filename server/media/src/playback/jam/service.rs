@@ -5,7 +5,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use super::sql::{self, ItemRow, JamRow, MemberRow};
+mod app;
+
+use super::merge::Item;
+use super::sql::{self, HostedRow, ItemRow, JamRow, MemberRow, OrderRow};
 use super::{
     IDLE_MS, JamApproval, JamInvite, JamMember, JamPerson, JamSong, JamSongState, JamView,
     MAX_PEOPLE, MAX_SONGS, MyJams,
@@ -81,6 +84,9 @@ struct Ctx<'a> {
     now: i64,
 }
 
+/// A Jam, by id, and the songs its host's app holds of it.
+type Seen = (String, Vec<Item>);
+
 /// Jams over one database.
 #[derive(Clone)]
 pub struct JamService {
@@ -91,6 +97,11 @@ pub struct JamService {
     /// Each Jam's timeline, by Jam: kept in memory, as presence is, and
     /// rebuilt by the host device's next report after a restart.
     timelines: Arc<Mutex<HashMap<String, JamTimeline>>>,
+    /// The songs each host's app holds of their Jam, by host and app, from
+    /// the app's last read or save of the play queue. Kept in memory: after
+    /// a restart an app's saves leave the Jam alone until it reads the
+    /// queue again, and an app that never read it never changes it.
+    seen: Arc<Mutex<HashMap<(String, String), Seen>>>,
 }
 
 impl JamService {
@@ -102,6 +113,7 @@ impl JamService {
             clock,
             ids,
             timelines: Arc::default(),
+            seen: Arc::default(),
         }
     }
 
@@ -129,13 +141,7 @@ impl JamService {
         let now = self.clock.now_ms();
         let hosted = self
             .db
-            .read("jam.report", move |conn| {
-                Ok::<_, JamError>(
-                    conn.prepare_cached(sql::HOSTED.text())?
-                        .query_row(params![host, now], sql::HostedRow::read)
-                        .optional()?,
-                )
-            })
+            .read("jam.report", move |conn| hosted(conn, &host, now))
             .await?;
         let Some(hosted) = hosted else {
             return Ok(());
@@ -860,6 +866,21 @@ fn jam_row(conn: &Connection, jam_id: &str, now: i64) -> Result<Option<JamRow>, 
         .prepare_cached(sql::JAM.text())?
         .query_row(params![jam_id, now], JamRow::read)
         .optional()?)
+}
+
+/// The live Jam `user_id` hosts, with the track of its song playing.
+fn hosted(conn: &Connection, user_id: &str, now: i64) -> Result<Option<HostedRow>, JamError> {
+    Ok(conn
+        .prepare_cached(sql::HOSTED.text())?
+        .query_row(params![user_id, now], HostedRow::read)
+        .optional()?)
+}
+
+/// Every song of Jam `jam_id` in play order, waiting ones too.
+fn order(conn: &Connection, jam_id: &str) -> Result<Vec<OrderRow>, JamError> {
+    let mut stmt = conn.prepare_cached(sql::ORDER.text())?;
+    let rows = stmt.query_map([jam_id], OrderRow::read)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 /// The live Jam `user_id` hosts or has joined.

@@ -42,6 +42,10 @@ use droppedneedle_library::scans::Scans;
 use droppedneedle_library::tags::lyrics::Lyrics;
 use droppedneedle_providers::musicbrainz::is_valid_mbid;
 
+/// The client a Jam's play queue says changed it last, so an app sees that
+/// someone else did and offers to load it.
+const JAM_CLIENT: &str = "DroppedNeedle Jam";
+
 /// Unix seconds to the `YYYY-MM-DDTHH:MM:SSZ` form Subsonic shows.
 fn iso_text(unix: u64) -> Option<String> {
     crate::subsonic::views::iso(Some(unix as i64))
@@ -1284,6 +1288,7 @@ impl SubsonicStore {
     ) -> Result<(), CompatError> {
         self.playback
             .now_playing(Reporter::Subsonic, file_id, user_id, client, None, false);
+        self.playback.jam_report(file_id, user_id, 0, true).await;
         Ok(())
     }
 
@@ -1314,15 +1319,44 @@ impl SubsonicStore {
         ) {
             tracing::warn!(file_id, state, "compat playback report was refused");
         }
+        // A stop leaves the Jam's song where the app stopped it.
+        let position_ms = if state == "starting" { 0 } else { position_ms };
+        let playing = state == "starting" || state == "playing";
+        self.playback
+            .jam_report(file_id, user_id, position_ms, playing)
+            .await;
         Ok(())
     }
 
-    /// Saved play queue.
-    pub async fn get_play_queue(&self, user_id: &str) -> Result<QueueState, CompatError> {
+    /// Saved play queue; for the host of a Jam, the Jam, so their app
+    /// (`client`) plays it.
+    pub async fn get_play_queue(
+        &self,
+        user_id: &str,
+        client: &str,
+    ) -> Result<QueueState, CompatError> {
+        if let Some(jam) = self.playback.jams().app_queue(user_id, client).await? {
+            return Ok(QueueState {
+                file_ids: jam.track_ids,
+                current_index: jam.current,
+                position_ms: jam.position_ms,
+                updated_at: jam.changed_ms as f64 / 1000.0,
+                changed_by_client: JAM_CLIENT.to_owned(),
+            });
+        }
+        self.saved_play_queue(user_id).await
+    }
+
+    /// Saved play queue, never the Jam: the web player follows a Jam on
+    /// its own routes.
+    pub async fn saved_play_queue(&self, user_id: &str) -> Result<QueueState, CompatError> {
         Ok(self.queues.get_queue(user_id).await?)
     }
 
     /// Replace the saved play queue; when it was saved, unix milliseconds.
+    /// For the host of a Jam their app has read, the save also changes the
+    /// Jam; the saved queue stays the app's, so the app carries on from it
+    /// once the Jam ends.
     pub async fn replace_play_queue(
         &self,
         user_id: &str,
@@ -1331,6 +1365,16 @@ impl SubsonicStore {
         position_ms: i64,
         changed_by_client: &str,
     ) -> Result<i64, CompatError> {
+        self.playback
+            .jams()
+            .app_save(
+                user_id,
+                changed_by_client,
+                file_ids.to_vec(),
+                current_index,
+                position_ms,
+            )
+            .await?;
         let now_ms = self.users.clock.now_ms();
         self.queues
             .replace_queue(

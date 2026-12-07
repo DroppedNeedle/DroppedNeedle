@@ -159,13 +159,35 @@ droppedneedle_kernel::sql! {
     /// End Jam `?1`; its members and songs go with it.
     pub(super) DELETE_JAM = "DELETE FROM media_jams WHERE id = ?1";
     /// The live Jam person `?1` hosts at `?2`, with the track of its song
-    /// playing.
-    pub(super) HOSTED = "SELECT j.id, j.playing_item_id, i.track_id FROM media_jams j \
-         LEFT JOIN media_jam_items i ON i.item_id = j.playing_item_id \
+    /// playing and its expiry.
+    pub(super) HOSTED = "SELECT j.id, j.playing_item_id, i.track_id, j.expires_at \
+         FROM media_jams j LEFT JOIN media_jam_items i ON i.item_id = j.playing_item_id \
          WHERE j.host_user_id = ?1 AND j.expires_at >= ?2";
     pub(super) row HostedRow for [HOSTED] {
         id: String,
         playing_item_id: Option<i64>,
         track_id: Option<String>,
+        expires_at: i64,
+    }
+    /// Every song of Jam `?1` in play order, waiting ones too.
+    pub(super) ORDER = "SELECT item_id, track_id, state FROM media_jam_items \
+         WHERE jam_id = ?1 ORDER BY position, item_id";
+    pub(super) row OrderRow for [ORDER] {
+        item_id: i64,
+        track_id: String,
+        state: JamSongState,
+    }
+    /// In the live Jam person `?1` hosts at `?2`, the first queued song of
+    /// track `?3` after the song playing (from the top when none plays),
+    /// unless that track is the one playing: `(jam id, item id)`.
+    pub(super) NEXT_OF_TRACK = "SELECT j.id, i.item_id FROM media_jams j \
+         JOIN media_jam_items i ON i.jam_id = j.id AND i.track_id = ?3 AND i.state = 'queued' \
+         LEFT JOIN media_jam_items p ON p.item_id = j.playing_item_id \
+         WHERE j.host_user_id = ?1 AND j.expires_at >= ?2 \
+           AND (p.item_id IS NULL OR (p.track_id <> ?3 AND i.position > p.position)) \
+         ORDER BY i.position LIMIT 1";
+    pub(super) row NextRow for [NEXT_OF_TRACK] {
+        id: String,
+        item_id: i64,
     }
 }
