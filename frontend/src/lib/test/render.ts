@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/svelte-query';
 import type { Component } from 'svelte';
 import { onTestFinished } from 'vitest';
 import { render } from 'vitest-browser-svelte';
+import { clearPersistedQueryCache } from '$lib/queries/IndexedDbPersister.svelte';
 
 /**
  * Render a component under a fresh QueryClient (no retries, no persister),
@@ -10,6 +11,8 @@ import { render } from 'vitest-browser-svelte';
  *
  * Pass `client` to render on another one, such as the app's own when a spec
  * must see the query modules' cache writes, which go to the app's client.
+ * Cleanup cancels in-flight queries, clears memory, and wipes IndexedDB when
+ * the client persists queries.
  */
 export async function renderWithQuery<Props extends object>(
 	component: Component<Props>,
@@ -24,7 +27,16 @@ export async function renderWithQuery<Props extends object>(
 				mutations: { retry: false }
 			}
 		});
-	onTestFinished(() => client.clear());
+	onTestFinished(async () => {
+		await client.cancelQueries();
+		client.clear();
+		if (
+			Boolean(client.getDefaultOptions().queries?.persister) &&
+			typeof indexedDB !== 'undefined'
+		) {
+			await clearPersistedQueryCache();
+		}
+	});
 	const view = await render(
 		component as Component,
 		{ props },
