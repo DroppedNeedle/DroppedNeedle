@@ -48,6 +48,7 @@ pub mod error;
 pub mod events;
 pub mod forwarding;
 pub mod handlers;
+pub mod jam;
 pub mod listening;
 pub mod listening_routes;
 pub mod models;

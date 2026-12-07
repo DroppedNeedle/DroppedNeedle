@@ -3816,6 +3816,261 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/jams": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start a Jam from your queue. */
+        post: operations["start_jam"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/jams/mine": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Your Jam and the Jams you're invited to. */
+        get: operations["my_jams"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/jams/{jam_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A Jam you're in or invited to. */
+        get: operations["get_jam"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/jams/{jam_id}/clear": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Empty what is next: every song after the one playing (host). */
+        post: operations["clear_jam"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/jams/{jam_id}/end": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** End your Jam (host). */
+        post: operations["end_jam"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/jams/{jam_id}/invites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Invite people to your Jam (host). */
+        post: operations["invite_people"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/jams/{jam_id}/join": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Join a Jam you're invited to. */
+        post: operations["join_jam"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/jams/{jam_id}/leave": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Leave a Jam, or turn its invite down. */
+        post: operations["leave_jam"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/jams/{jam_id}/members/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Take someone out of your Jam, or withdraw their invite (host). */
+        delete: operations["remove_member"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/jams/{jam_id}/playing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Say which song plays now (the host's device). */
+        put: operations["set_playing"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/jams/{jam_id}/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Rename the Jam and set whether songs wait for your OK (host). */
+        put: operations["jam_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/jams/{jam_id}/songs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add songs to a Jam you're in. */
+        post: operations["add_songs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/jams/{jam_id}/songs/{item_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Take a song out: the host any, a member their own. */
+        delete: operations["remove_song"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/jams/{jam_id}/songs/{item_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Let a suggested song into the queue (host). */
+        post: operations["approve_song"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/jams/{jam_id}/songs/{item_id}/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Move a song (host). */
+        post: operations["move_song"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/library/activity": {
         parameters: {
             query?: never;
@@ -12011,6 +12266,13 @@ export interface components {
          * @enum {string}
          */
         ActivityState: "queued" | "discovering" | "indexing" | "reconciling" | "running" | "pausing" | "paused" | "stopping" | "idle" | "completed" | "cancelled" | "superseded_policy_changed" | "failed";
+        /** @description Songs to add. */
+        AddSongs: {
+            /** @description Right after the song playing, rather than at the end. */
+            next?: boolean;
+            /** @description Library tracks, in order. */
+            track_ids: string[];
+        };
         /** @description Add-tracks body. */
         AddTracksBody: {
             /** @description Insert position. Missing appends; past-the-end clamps. */
@@ -19621,6 +19883,137 @@ export interface components {
             /** @description The YouTube data API (quota'd) is configured. */
             youtube_api: boolean;
         };
+        /** @description People to invite. */
+        InvitePeople: {
+            /** @description Their accounts. */
+            user_ids: string[];
+        };
+        /**
+         * @description Whether members' songs wait for the host's OK.
+         * @enum {string}
+         */
+        JamApproval: "direct" | "host_approves";
+        /**
+         * @description `jam_changed`: a Jam the user is in, or was invited to, changed: its
+         *     people, its songs, what plays or its settings. The client reads the Jam
+         *     again; `ended` says it is gone, or the user is no longer in it.
+         */
+        JamChanged: {
+            /** @description The Jam ended, or the user left or was removed. */
+            ended: boolean;
+            /** @description The Jam. */
+            jam_id: string;
+            /**
+             * Format: int64
+             * @description Its revision after the change.
+             */
+            revision: number;
+        };
+        /** @description An invitation to a Jam. */
+        JamInvite: {
+            /** @description Its host's display name. */
+            host_name: string;
+            /** @description The Jam. */
+            jam_id: string;
+            /** @description Its name. */
+            name: string;
+        };
+        /** @description `jam_invited`: someone invited the user to their Jam. */
+        JamInvited: {
+            /** @description Id for de-duplication. */
+            event_id: string;
+            /** @description The host's display name. */
+            host_name: string;
+            /** @description The Jam. */
+            jam_id: string;
+            /** @description Its name. */
+            name: string;
+        };
+        /** @description A person in a Jam, or invited to it. */
+        JamMember: {
+            /** @description Their display name. */
+            display_name: string;
+            /** @description Joined, or invited. */
+            state: components["schemas"]["JamMemberState"];
+            /** @description Their account. */
+            user_id: string;
+        };
+        /**
+         * @description Where a person stands in a Jam.
+         * @enum {string}
+         */
+        JamMemberState: "invited" | "joined";
+        /** @description A person, by account. */
+        JamPerson: {
+            /** @description Their display name. */
+            display_name: string;
+            /** @description Their account. */
+            user_id: string;
+        };
+        /** @description The host's settings. */
+        JamSettings: {
+            /** @description Whether members' songs wait for the host's OK. */
+            approval: components["schemas"]["JamApproval"];
+            /** @description Its name, 1 to 80 characters. */
+            name: string;
+        };
+        /** @description One song of a Jam. */
+        JamSong: {
+            /** @description Who added it; null once their account is gone. */
+            added_by?: string | null;
+            /** @description Its album. */
+            album: string;
+            /** @description Its artist, when the files name one. */
+            artist?: string | null;
+            /**
+             * Format: double
+             * @description Its length in seconds, when known.
+             */
+            duration_seconds?: number | null;
+            /**
+             * Format: int64
+             * @description This song's place in the Jam; the same song added twice has two.
+             */
+            item_id: number;
+            /** @description Queued, or waiting for the host's OK. */
+            state: components["schemas"]["JamSongState"];
+            /** @description Its title. */
+            title: string;
+            /** @description The library track. */
+            track_id: string;
+        };
+        /**
+         * @description Where a song stands in a Jam.
+         * @enum {string}
+         */
+        JamSongState: "suggested" | "queued";
+        /** @description A Jam as the people in it see it. */
+        JamView: {
+            /** @description Whether members' songs wait for the host's OK. */
+            approval: components["schemas"]["JamApproval"];
+            /** @description Who hosts it. */
+            host: components["schemas"]["JamPerson"];
+            /** @description The Jam. */
+            id: string;
+            /** @description Everyone else in it, and the people invited. */
+            members: components["schemas"]["JamMember"][];
+            /** @description Its name. */
+            name: string;
+            /**
+             * Format: int64
+             * @description The song playing now, when the host's device has said.
+             */
+            playing_item_id?: number | null;
+            /**
+             * Format: int64
+             * @description Bumped by every change.
+             */
+            revision: number;
+            /** @description Its songs in play order, those suggested included. */
+            songs: components["schemas"]["JamSong"][];
+            /** @description Whether the caller hosts it. */
+            you_host: boolean;
+        };
         /**
          * @description Jellyfin connection. The section URL is the single owner (the top-level
          *     mirror and the in-memory `Settings` mutation are gone).
@@ -22338,6 +22731,14 @@ export interface components {
             /** @description The folder; none for the top. */
             folder_id?: string | null;
         };
+        /** @description Where a song moves. */
+        MoveSong: {
+            /**
+             * Format: int64
+             * @description The song it follows; the top of what is next when absent.
+             */
+            after_item_id?: number | null;
+        };
         /**
          * @description Multi-disc naming mode for a root override.
          * @enum {string}
@@ -22509,6 +22910,13 @@ export interface components {
             saved_at?: number | null;
             /** @description The sheet, empty when there is none. */
             text: string;
+        };
+        /** @description The caller's Jam and the Jams they are invited to. */
+        MyJams: {
+            /** @description Jams they are invited to, newest first. */
+            invites: components["schemas"]["JamInvite"][];
+            /** @description The Jam they host or have joined. */
+            jam?: null | components["schemas"]["JamView"];
         };
         /** @description One of the caller's shares. */
         MyShare: {
@@ -29463,6 +29871,14 @@ export interface components {
              */
             taste_no?: number | null;
         };
+        /** @description The song playing now. */
+        SetPlaying: {
+            /**
+             * Format: int64
+             * @description The song, or none.
+             */
+            item_id?: number | null;
+        };
         /** @description Set-rating body. */
         SetRatingBody: {
             /**
@@ -30024,6 +30440,15 @@ export interface components {
             /** @description Optional absolute origin the OAuth redirect URI is built from. */
             spotify_redirect_origin: string;
         };
+        /** @description A Jam to start from the caller's queue. */
+        StartJam: {
+            /** @description Its name; "<your name>'s Jam" when absent. */
+            name?: string | null;
+            /** @description Which of them plays now, by index. */
+            playing_index?: number | null;
+            /** @description The queue's library tracks, in order. */
+            track_ids: string[];
+        };
         /**
          * @description Closed list of library and listening figures for the `stat_ticket` custom
          *     widget.
@@ -30297,6 +30722,16 @@ export interface components {
             data: components["schemas"]["PlayQueueChanged"];
             /** @enum {string} */
             event: "play_queue_changed";
+        } | {
+            /** @description To one user: someone invited them to their Jam. */
+            data: components["schemas"]["JamInvited"];
+            /** @enum {string} */
+            event: "jam_invited";
+        } | {
+            /** @description To one user: a Jam they are in changed, or ended. */
+            data: components["schemas"]["JamChanged"];
+            /** @enum {string} */
+            event: "jam_changed";
         };
         /**
          * @description `stream.hello`: sent once immediately when an SSE stream opens so a
@@ -41771,6 +42206,787 @@ export interface operations {
             };
             /** @description `UPLOAD_NO_ROOM`: the upload would not fit on the disk that receives it */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    start_jam: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartJam"];
+            };
+        };
+        responses: {
+            /** @description The new Jam */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JamView"];
+                };
+            };
+            /** @description Too many songs, a song not in the library, or a bad name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description You're already in a Jam */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    my_jams: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Your Jam and invites */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyJams"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_jam: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Jam */
+                jam_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The Jam */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JamView"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such Jam has you in it */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    clear_jam: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Jam */
+                jam_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The Jam */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JamView"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Only the host clears it */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such Jam has you in it */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    end_jam: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Jam */
+                jam_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ended */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Only the host ends it */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such Jam has you in it */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    invite_people: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Jam */
+                jam_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InvitePeople"];
+            };
+        };
+        responses: {
+            /** @description The Jam */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JamView"];
+                };
+            };
+            /** @description An unknown account, yourself, or too many people */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Only the host invites */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such Jam has you in it */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    join_jam: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Jam */
+                jam_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The Jam */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JamView"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such Jam invites you */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description You're already in a Jam */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    leave_jam: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Jam */
+                jam_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Left */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such Jam has you in it */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The host ends the Jam instead */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    remove_member: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Jam */
+                jam_id: string;
+                /** @description The person */
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The Jam */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JamView"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Only the host takes people out */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such Jam, or that person isn't in it */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    set_playing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Jam */
+                jam_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetPlaying"];
+            };
+        };
+        responses: {
+            /** @description The Jam */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JamView"];
+                };
+            };
+            /** @description That song is not queued in this Jam */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Only the host's device says what plays */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such Jam has you in it */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    jam_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Jam */
+                jam_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JamSettings"];
+            };
+        };
+        responses: {
+            /** @description The Jam */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JamView"];
+                };
+            };
+            /** @description A bad name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Only the host changes settings */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such Jam has you in it */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    add_songs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Jam */
+                jam_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddSongs"];
+            };
+        };
+        responses: {
+            /** @description The Jam */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JamView"];
+                };
+            };
+            /** @description No songs, a song not in the library, or too many */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such Jam has you in it */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    remove_song: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Jam */
+                jam_id: string;
+                /** @description The song's place in the Jam */
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The Jam */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JamView"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Someone else's song */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such Jam has you in it, or no such song */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    approve_song: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Jam */
+                jam_id: string;
+                /** @description The song's place in the Jam */
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The Jam */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JamView"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Only the host approves */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such Jam has you in it, or no song waits there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    move_song: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Jam */
+                jam_id: string;
+                /** @description The song's place in the Jam */
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveSong"];
+            };
+        };
+        responses: {
+            /** @description The Jam */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JamView"];
+                };
+            };
+            /** @description A song can't follow itself */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Only the host moves songs */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such Jam has you in it, or no such song */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
