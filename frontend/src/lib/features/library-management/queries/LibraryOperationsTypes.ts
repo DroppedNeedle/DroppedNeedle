@@ -14,21 +14,13 @@ export type ScanRunHistoryResponse = Schemas['Page_ScanRunView'];
 export type ScanRunDetailResponse = Schemas['RunDetailResponse'];
 export type ScanRunFailureItem = Schemas['ScanRunFailureItem'];
 export type ScanRunFailuresResponse = Schemas['Page_ScanRunFailureItem'];
-export type ScanEstimateResponse = Schemas['ScanEstimateResponse'];
 export type ScanRunRequestedResponse = Schemas['ScanRunRequestedResponse'];
 export type ScanControlResponse = Schemas['ScanControlResponse'];
-export type IdentificationControlResponse = Schemas['IdentificationControlResponse'];
-export type HeldScopeKind = Schemas['HeldScopeKind'];
-export type HeldScopeView = Schemas['HeldScopeView'];
-export type HeldScopesResponse = Schemas['HeldScopesResponse'];
-export type HeldScopeTarget = Schemas['HeldScopeTarget'];
-export type ConfirmHeldScopesBody = Schemas['ConfirmHeldScopesBody'];
 
 export type CandidateEvidence = Schemas['OperationCandidateEvidenceView'];
 export type OperationState = Schemas['OperationState'];
 export type RepairReportSummary = Schemas['RepairSummaryView'];
 export type RepairEstimateResponse = Schemas['RepairEstimateView'];
-export type IdentityPreparationEstimateResponse = Schemas['PreparationEstimateView'];
 export type OperationResponse = Schemas['OperationView'];
 export type OperationListResponse = Schemas['Page_OperationView'];
 

@@ -231,9 +231,8 @@ pub enum DuplicateAction {
 }
 
 /// What kind of collision a duplicate resolution settles.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-#[schema(as = ManagementCollisionKind)]
 pub enum CollisionKind {
     SamePathSameContent,
     SamePathDifferentContent,

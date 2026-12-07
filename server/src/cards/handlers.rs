@@ -277,38 +277,6 @@ pub async fn delete_custom_card(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Duplicate a caller's personal card or any shared house card into a new
-/// personal card.
-#[utoipa::path(
-    post,
-    tag = "cards",
-    path = "/api/v3/custom-cards/{card_id}/duplicate",
-    params(
-        ("card_id" = String, Path, description = "Source custom card identifier"),
-    ),
-    request_body = DuplicateCustomCardRequest,
-    responses(
-        (status = 201, description = "Duplicated personal custom card", body = CustomCardDetail),
-        (status = 400, description = "Invalid title (`INVALID_CARD`) or personal card limit reached (`CARD_LIMIT_REACHED`)"),
-        (status = 403, description = "Code cards forbidden (`CODE_CARDS_FORBIDDEN`)"),
-        (status = 404, description = "Card not found"),
-        (status = 503, description = "Server busy (`SERVER_BUSY`)"),
-    )
-)]
-pub async fn duplicate_custom_card(
-    State(setup): State<CardsSetup>,
-    User(caller): User,
-    Path(card_id): Path<String>,
-    ValidJson(body): ValidJson<DuplicateCustomCardRequest>,
-) -> Result<(StatusCode, Json<CustomCardDetail>), ApiError> {
-    setup
-        .service()
-        .duplicate(&caller, &card_id, body)
-        .await
-        .map(|card| (StatusCode::CREATED, Json(card)))
-        .map_err(ApiError::from)
-}
-
 /// Export a readable custom card as a portable `.dncard.html` or `.dncard.json`
 /// file containing no host secrets or user IDs.
 #[utoipa::path(

@@ -379,13 +379,3 @@ pub struct RepairEstimate {
     pub identity_count: i64,
     pub queued_repair_count: i64,
 }
-
-/// Where the albums Library Management may touch stand today.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct PreparationEstimate {
-    pub album_count: i64,
-    pub ready_album_count: i64,
-    pub mapping_required_count: i64,
-    pub exact_release_required_count: i64,
-    pub queued_preparation_count: i64,
-}

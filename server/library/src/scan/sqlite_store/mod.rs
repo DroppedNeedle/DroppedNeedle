@@ -24,7 +24,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
-use rusqlite::{Connection, OptionalExtension as _, Transaction, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use sha2::{Digest as _, Sha256};
 
 use super::models::{

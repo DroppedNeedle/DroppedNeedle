@@ -231,12 +231,10 @@ export const LibraryQueryKeyFactory = {
 	membership: (userId: LibraryV3UserId, albumIds: string[]) =>
 		key(userScope(userId), 'library', 'membership', [...albumIds].sort()),
 	currentRuns: () => [...operations(), 'current-runs'] as const,
-	heldScopes: () => [...operations(), 'held-scopes'] as const,
 	runHistory: (cursor: string | undefined) =>
 		[...operations(), 'run-history', cursor ?? 'first'] as const,
 	run: (runId: string) => [...operations(), 'run', runId] as const,
 	runFailures: (runId: string) => [...operations(), 'run-failures', runId] as const,
-	runEstimate: (scopeIds: string[]) => [...operations(), 'estimate', [...scopeIds].sort()] as const,
 	reviewsPrefix: reviews,
 	reviews: (params: object) => [...reviews(), params] as const,
 	reviewCount: (params: object) => [...reviews(), 'count', params] as const,
@@ -256,35 +254,6 @@ export const LibraryQueryKeyFactory = {
 	repairFindings: (jobId: string, findingCategory: string, cursor: string | undefined) =>
 		[
 			...LibraryQueryKeyFactory.repairsPrefix(),
-			'findings',
-			jobId,
-			findingCategory,
-			cursor ?? 'first'
-		] as const,
-	// The caller's identity reports sit beside the admin operations, so
-	// `everyScope('library', 'operations')` refreshes both.
-	identityPreparationsPrefix: (userId: LibraryV3UserId) =>
-		key(userScope(userId), 'library', 'operations', 'identity-preparations'),
-	identityPreparations: (userId: LibraryV3UserId, cursor: string | undefined) =>
-		[
-			...LibraryQueryKeyFactory.identityPreparationsPrefix(userId),
-			'history',
-			cursor ?? 'first'
-		] as const,
-	identityPreparationEstimate: (userId: LibraryV3UserId, rootIds: string[]) =>
-		[
-			...LibraryQueryKeyFactory.identityPreparationsPrefix(userId),
-			'estimate',
-			[...rootIds].sort()
-		] as const,
-	identityPreparationFindings: (
-		userId: LibraryV3UserId,
-		jobId: string,
-		findingCategory: string,
-		cursor: string | undefined
-	) =>
-		[
-			...LibraryQueryKeyFactory.identityPreparationsPrefix(userId),
 			'findings',
 			jobId,
 			findingCategory,

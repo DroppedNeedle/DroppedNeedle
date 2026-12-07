@@ -24,8 +24,6 @@ export type ManagementSummary = Schemas['ManagementSummaryView'];
 export type LibraryManagementTagEditMode = Schemas['ManagementTagEditMode'];
 export type ManagementPhase = Schemas['ManagementPhase'];
 export type LibraryManagementTagEditValue = string | number | boolean | string[] | null;
-export type DuplicateCollisionKind = Schemas['ManagementCollisionKind'];
-export type DuplicateResolutionAction = Schemas['ManagementDuplicateAction'];
 
 export type ManagedFieldInfo = Schemas['ManagedFieldInfo'];
 
@@ -143,10 +141,8 @@ export type LibraryManagementActivationConfirmRequest = Schemas['ManagementActiv
 export type LibraryManagementApplyRequest = Schemas['ManagementApplyBody'];
 export type LibraryManagementPreviewReissueResponse = Schemas['ManagementPreviewReissueResponse'];
 export type LibraryManagementDiscardRequest = Schemas['ManagementDiscardBody'];
-export type LibraryManagementUndoPreviewRequest = Schemas['ManagementUndoPreviewBody'];
 export type LibraryManagementBaselineRestorePreviewRequest =
 	Schemas['ManagementRestorePreviewBody'];
-export type LibraryManagementDuplicateResolutionPreviewRequest = Schemas['ManagementDuplicateBody'];
 export type LibraryManagementBaselinePurgeRequest = Schemas['ManagementPurgeBody'];
 
 export type LibraryManagementResultItem = Omit<

@@ -1,7 +1,6 @@
 //! Track catalog: classification, catalog commits, and missing detection.
 
 use super::*;
-use droppedneedle_kernel::db::statement::ListLen;
 
 /// The track catalog: classification against it, commits into it, and
 /// missing detection.
@@ -638,26 +637,6 @@ impl SqliteScanStore {
             }
         }
         Ok(verdicts)
-    }
-
-    /// Catalog tracks under any of the scopes, each counted once, missing
-    /// rows included. An approximate size for
-    /// the scan a caller is about to request.
-    pub fn estimate_scopes(&self, scopes: &[ScanScope]) -> Result<u64, ScanStoreError> {
-        if scopes.is_empty() {
-            return Ok(0);
-        }
-        // One count over the union, so nested or repeated scopes never
-        // count a track twice. Each scope binds its root and path.
-        let sql = crate::scan::sql::scopes_track_count(ListLen::new(scopes.len()));
-        let values: Vec<&str> = scopes
-            .iter()
-            .flat_map(|scope| [scope.root_id.as_str(), scope.relative_path.as_str()])
-            .collect();
-        let count: i64 = self.read("scan_estimate", |conn| {
-            Ok(conn.query_row(&sql, params_from_iter(values), |row| row.get(0))?)
-        })?;
-        Ok(count.max(0) as u64)
     }
 }
 

@@ -12,7 +12,6 @@ import {
 	editionPlansChanged,
 	type Effect,
 	favoritesChanged,
-	identityPreparationsChanged,
 	playlistsChanged,
 	ratingsChanged,
 	repairsChanged
@@ -756,10 +755,6 @@ export function createUndoAlbumEditionMutation() {
 				}
 			),
 		// Identity reports list this album's change too.
-		effects: (_d, variables) => [
-			...heldEditionScope(variables),
-			identityPreparationsChanged(variables.userId ?? undefined),
-			repairsChanged()
-		]
+		effects: (_d, variables) => [...heldEditionScope(variables), repairsChanged()]
 	}));
 }

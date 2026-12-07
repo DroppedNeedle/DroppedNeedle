@@ -666,11 +666,6 @@ impl<T: TagReader + 'static> LibraryScanCoordinator<T> {
         self.store.failures_page(run_id, limit, after)
     }
 
-    /// Approximate file count for the scopes plus when it was taken.
-    pub fn estimate(&self, scopes: &[ScanScope]) -> Result<(u64, f64), ScanStoreError> {
-        Ok((self.store.estimate_scopes(scopes)?, self.now()))
-    }
-
     /// Pause, resume, or stop a run. A pause or stop of the
     /// run being driven trips its stop flag, so a long read, a chunked
     /// write or a wait on a busy database ends early. The worker is woken

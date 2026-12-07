@@ -1,10 +1,9 @@
 //! Scan control and library activity routes.
 //!
 //! Requests by kind and scope with the policy guard, the current runs,
-//! history pages, estimates, failed paths, pause, resume and stop, the
-//! identification pause switch, and the activity feed. Everything here is
-//! for administrators except the activity feed, which every signed-in
-//! user reads (administrators see a little more).
+//! history pages, failed paths, pause, resume and stop, and the activity
+//! feed. Everything here is for administrators except the activity feed,
+//! which every signed-in user reads (administrators see a little more).
 
 use crate::activity::Activity;
 use crate::scans::Scans;
@@ -26,7 +25,7 @@ use super::models::ScanRunView;
 use crate::activity::feed::LibraryActivity;
 use crate::scan::models::{Disposition, FailureCode, ScanKind, ScanPhase, ScanState};
 use crate::scan::reasons::scan_reason;
-use crate::scans::{HeldScopeKind, MAX_FAILURE_PAGE, MAX_PAGE, RunControl};
+use crate::scans::{MAX_FAILURE_PAGE, MAX_PAGE, RunControl};
 use crate::wiring::LibraryServices;
 use droppedneedle_auth::{Admin, User};
 
@@ -36,16 +35,11 @@ pub fn routes() -> Routes<LibraryServices> {
         .admin(routes!(request_scan_run))
         .admin(routes!(current_scan_runs))
         .admin(routes!(scan_run_history))
-        .admin(routes!(estimate_scan_run))
         .admin(routes!(scan_run_failures))
         .admin(routes!(pause_scan_run))
         .admin(routes!(resume_scan_run))
         .admin(routes!(stop_scan_run))
-        .admin(routes!(held_scopes))
-        .admin(routes!(confirm_held_scopes))
         .user(routes!(library_activity))
-        .admin(routes!(pause_identification))
-        .admin(routes!(resume_identification))
 }
 
 // ---------------------------------------------------------------------------
@@ -126,18 +120,6 @@ pub struct HistoryQuery {
     pub cursor: Option<String>,
 }
 
-/// Approximate size of a scan.
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct ScanEstimateResponse {
-    /// Always true: the count is catalog rows, not a fresh walk.
-    pub approximate: bool,
-    #[schema(required = true)]
-    pub estimated_file_count: Option<u64>,
-    /// When the count was taken (unix seconds).
-    #[schema(required = true)]
-    pub estimated_at: Option<f64>,
-}
-
 /// Failed paths query.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct FailuresQuery {
@@ -181,73 +163,6 @@ pub struct ScanControlResponse {
     pub row_revision: u64,
     pub event_revision: u64,
     pub stream_revision: u64,
-}
-
-/// A pause or resume of identification.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-pub struct IdentificationControlBody {
-    /// The switch revision from the activity feed's
-    /// `control_revision`.
-    pub expected_revision: u64,
-}
-
-/// Identification queue state after a pause or resume.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum IdentificationState {
-    Running,
-    /// Paused, with a job still finishing.
-    Pausing,
-    Paused,
-}
-
-/// Answer to a pause or resume of identification.
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct IdentificationControlResponse {
-    pub state: IdentificationState,
-    pub row_revision: u64,
-}
-
-/// One folder currently held back by the mass-missing guard.
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct HeldScopeView {
-    pub root_id: String,
-    pub root_label: String,
-    pub root_path: String,
-    pub relative_path: String,
-    pub folder_path: String,
-    pub kind: HeldScopeKind,
-    /// Unix seconds when the folder was first held back.
-    pub held_at: f64,
-    /// Files not found when the guard last tripped, when recorded.
-    #[schema(required = true)]
-    pub missing_count: Option<u64>,
-    /// Total indexed files in the folder when the guard last tripped, when recorded.
-    #[schema(required = true)]
-    pub guard_total_count: Option<u64>,
-    /// Live indexed file count currently in the catalog under this folder.
-    pub indexed_count: u64,
-}
-
-/// Configured folders currently held back by the mass-missing guard.
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct HeldScopesResponse {
-    pub policy_revision: String,
-    pub held_scopes: Vec<HeldScopeView>,
-}
-
-/// One held folder selected for mass-missing confirmation.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-pub struct HeldScopeTarget {
-    pub root_id: String,
-    pub relative_path: String,
-}
-
-/// Request to confirm intentionally deleted files in one or more held folders.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-pub struct ConfirmHeldScopesBody {
-    pub scopes: Vec<HeldScopeTarget>,
-    pub expected_policy_revision: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -343,39 +258,6 @@ pub async fn scan_run_history(
     let (runs, next) =
         blocking(move || state.scan_history_page(paging.limit, paging.after)).await?;
     Ok(Json(Page::new(runs.iter().map(run_view).collect(), next)))
-}
-
-/// Roughly how many files a scan over the chosen scopes would read.
-#[utoipa::path(
-    get,
-    tag = "library management",
-    path = "/api/v3/library/scan/runs/estimate",
-    params(
-        ("scope_ids" = Option<Vec<String>>, Query, explode, description = "Root and path-rule ids; none means every root"),
-    ),
-    responses(
-        (status = 200, description = "Estimate", body = ScanEstimateResponse),
-        (status = 400, description = "Unknown scope id"),
-        (status = 401, description = "Not authenticated"),
-        (status = 403, description = "Admin role required"),
-    )
-)]
-pub async fn estimate_scan_run(
-    State(state): State<Scans>,
-    _caller: Admin,
-    ValidQuery(pairs): ValidQuery<Vec<(String, String)>>,
-) -> Result<Json<ScanEstimateResponse>, ApiError> {
-    let scope_ids: Vec<String> = pairs
-        .into_iter()
-        .filter(|(key, _)| key == "scope_ids")
-        .map(|(_, value)| value)
-        .collect();
-    let (count, at) = blocking(move || state.estimate_scan(&scope_ids)).await?;
-    Ok(Json(ScanEstimateResponse {
-        approximate: true,
-        estimated_file_count: Some(count),
-        estimated_at: Some(at),
-    }))
 }
 
 /// Paths one run could not read or index, oldest first.
@@ -516,87 +398,8 @@ pub async fn stop_scan_run(
     control(state, id, RunControl::Stop, body).await
 }
 
-/// Configured folders currently held back by the mass-missing guard.
-#[utoipa::path(
-    get,
-    tag = "library management",
-    path = "/api/v3/library/scan/held-scopes",
-    responses(
-        (status = 200, description = "Held-back folders", body = HeldScopesResponse),
-        (status = 401, description = "Not authenticated"),
-        (status = 403, description = "Admin role required"),
-    )
-)]
-pub async fn held_scopes(
-    State(state): State<Scans>,
-    _caller: Admin,
-) -> Result<Json<HeldScopesResponse>, ApiError> {
-    let (policy_revision, scopes) = blocking(move || state.held_scopes()).await?;
-    Ok(Json(HeldScopesResponse {
-        policy_revision,
-        held_scopes: scopes
-            .into_iter()
-            .map(|scope| HeldScopeView {
-                root_id: scope.root_id,
-                root_label: scope.root_label,
-                root_path: scope.root_path,
-                relative_path: scope.relative_path,
-                folder_path: scope.folder_path,
-                kind: scope.kind,
-                held_at: scope.held_at,
-                missing_count: scope.missing_count,
-                guard_total_count: scope.guard_total_count,
-                indexed_count: scope.indexed_count,
-            })
-            .collect(),
-    }))
-}
-
-/// Confirm intentionally missing files in one or more held-back folders and
-/// start a scan to mark them missing in the catalog.
-#[utoipa::path(
-    post,
-    tag = "library management",
-    path = "/api/v3/library/scan/held-scopes/confirm",
-    request_body = ConfirmHeldScopesBody,
-    responses(
-        (status = 202, description = "Confirmation scan taken", body = ScanRunRequestedResponse),
-        (status = 400, description = "Empty scope list or unknown folder"),
-        (status = 401, description = "Not authenticated"),
-        (status = 403, description = "Admin role required"),
-        (status = 409, description = "Library disabled, policy changed, hold already lifted, or incompatible scan queued"),
-    )
-)]
-pub async fn confirm_held_scopes(
-    State(state): State<Scans>,
-    caller: Admin,
-    ValidJson(body): ValidJson<ConfirmHeldScopesBody>,
-) -> Result<(StatusCode, Json<ScanRunRequestedResponse>), ApiError> {
-    let user_id = caller.user_id().to_owned();
-    let targets: Vec<(String, String)> = body
-        .scopes
-        .into_iter()
-        .map(|target| (target.root_id, target.relative_path))
-        .collect();
-    let result = blocking(move || {
-        state.confirm_held_scopes(&targets, &body.expected_policy_revision, &user_id)
-    })
-    .await?;
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(ScanRunRequestedResponse {
-            run_id: result.run_id,
-            disposition: result.disposition,
-            state: result.state,
-            row_revision: result.row_revision,
-            queued_reason: result.queued_reason,
-            conflicting_kind: result.conflicting_kind,
-        }),
-    ))
-}
-
 // ---------------------------------------------------------------------------
-// Activity and identification.
+// Activity.
 // ---------------------------------------------------------------------------
 
 /// What the library is doing now: scans, identification, and the work
@@ -616,66 +419,4 @@ pub async fn library_activity(
 ) -> Result<Json<LibraryActivity>, ApiError> {
     let admin = caller.is_admin();
     Ok(Json(blocking(move || state.library_activity(admin)).await?))
-}
-
-async fn identification_control(
-    state: Activity,
-    paused: bool,
-    user_id: String,
-    body: IdentificationControlBody,
-) -> Result<Json<IdentificationControlResponse>, ApiError> {
-    let answer = blocking(move || {
-        state.set_identification_paused(paused, &user_id, Some(body.expected_revision))
-    })
-    .await?;
-    Ok(Json(IdentificationControlResponse {
-        state: match answer.state {
-            "pausing" => IdentificationState::Pausing,
-            "paused" => IdentificationState::Paused,
-            _ => IdentificationState::Running,
-        },
-        row_revision: answer.row_revision,
-    }))
-}
-
-/// Pause identification. A job already running finishes first.
-#[utoipa::path(
-    post,
-    tag = "library management",
-    path = "/api/v3/library/identification/pause",
-    request_body = IdentificationControlBody,
-    responses(
-        (status = 200, description = "Queue state", body = IdentificationControlResponse),
-        (status = 401, description = "Not authenticated"),
-        (status = 403, description = "Admin role required"),
-        (status = 409, description = "The switch changed since it was read"),
-    )
-)]
-pub async fn pause_identification(
-    State(state): State<Activity>,
-    caller: Admin,
-    ValidJson(body): ValidJson<IdentificationControlBody>,
-) -> Result<Json<IdentificationControlResponse>, ApiError> {
-    identification_control(state, true, caller.user_id().to_owned(), body).await
-}
-
-/// Resume identification.
-#[utoipa::path(
-    post,
-    tag = "library management",
-    path = "/api/v3/library/identification/resume",
-    request_body = IdentificationControlBody,
-    responses(
-        (status = 200, description = "Queue state", body = IdentificationControlResponse),
-        (status = 401, description = "Not authenticated"),
-        (status = 403, description = "Admin role required"),
-        (status = 409, description = "The switch changed since it was read"),
-    )
-)]
-pub async fn resume_identification(
-    State(state): State<Activity>,
-    caller: Admin,
-    ValidJson(body): ValidJson<IdentificationControlBody>,
-) -> Result<Json<IdentificationControlResponse>, ApiError> {
-    identification_control(state, false, caller.user_id().to_owned(), body).await
 }

@@ -1521,14 +1521,7 @@ async fn library_journey_scan_controls_and_activity() {
     let (status, body) = get("/api/v3/library/activity".into()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let control = control_revision(&body);
-    let (status, body) = post(
-        "/api/v3/library/identification/pause".into(),
-        json!({"expected_revision": control}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["state"], json!("paused"));
-    let paused_at = body["row_revision"].as_u64().expect("revision");
+    let paused_at = rig.pause_identification().await;
 
     let first_scan = app.add_library_folder("music", &music).await;
     // The revision the settings page shows is the one requests carry.
@@ -1567,9 +1560,6 @@ async fn library_journey_scan_controls_and_activity() {
     assert_eq!(body["queued"], Value::Null, "{body}");
 
     // A full rescan runs to the end and lands in history.
-    let (status, body) = get("/api/v3/library/scan/runs/estimate".into()).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["estimated_file_count"], json!(2));
     let (status, body) = post(
         "/api/v3/library/scan/runs".into(),
         json!({"kind": "rescan_files", "scope_ids": ["music"], "expected_policy_revision": revision}),
@@ -1645,9 +1635,6 @@ async fn library_journey_scan_controls_and_activity() {
     );
     let (status, _) = get("/api/v3/library/scan/runs/nope/failures".into()).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, body) = get("/api/v3/library/scan/runs/estimate?scope_ids=music".into()).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["estimated_file_count"], json!(2));
 
     // The scan queued the album for identification; pausing holds it.
     let (status, body) = get("/api/v3/library/activity".into()).await;
@@ -1657,19 +1644,21 @@ async fn library_journey_scan_controls_and_activity() {
     }
     let card = identification_card(&body).expect("identification card");
     assert_eq!(card["waiting_count"], json!(1));
-    let (status, _) = post(
-        "/api/v3/library/identification/resume".into(),
-        json!({"expected_revision": control}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT, "a stale switch is refused");
-    let (status, body) = post(
-        "/api/v3/library/identification/resume".into(),
-        json!({"expected_revision": paused_at}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["state"], json!("running"));
+    let activity = app.state().library_services.activity.clone();
+    let stale_err = tokio::task::spawn_blocking(move || {
+        activity.set_identification_paused(false, "admin", Some(control))
+    })
+    .await
+    .expect("stale resume joins")
+    .expect_err("a stale switch is refused");
+    assert!(
+        matches!(
+            stale_err,
+            droppedneedle_library::service::ServiceError::Conflict { .. }
+        ),
+        "expected conflict for stale switch, got {stale_err:?}"
+    );
+    rig.resume_identification(paused_at).await;
     let track = rig
         .scan_store
         .track_at("music", "album-a/01.flac")

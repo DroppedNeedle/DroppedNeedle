@@ -40,7 +40,6 @@ droppedneedle_kernel::sql_choice! {
 droppedneedle_kernel::sql! {
     family QUEUE_REPAIR_WORK = queue_repair_work;
     family COUNT_REPAIR_SCOPE = count_repair_scope;
-    family PREPARATION_ESTIMATE = preparation_estimate;
     family FINDINGS_PAGE = findings_page;
     family FINDING_COUNTS = finding_counts;
     pub(super) EXPORT_RUN = "SELECT * FROM library_scan_runs WHERE id = ?1";
@@ -562,13 +561,6 @@ droppedneedle_kernel::sql! {
         barcode: Option<String>,
         catalog_number: Option<String>,
     }
-    pub(super) row PreparationRow for family [preparation_estimate] {
-        release_group_mbid: Option<String>,
-        release_mbid: Option<String>,
-        tracks: i64,
-        mapped: i64,
-        custom_current: bool,
-    }
     pub(super) row SubjectIdentity for [SUBJECT_ALBUM_IDENTITY] {
         release_group_mbid: Option<String>,
         release_mbid: Option<String>,
@@ -807,34 +799,6 @@ pub(super) fn queue_repair_work(scope: RepairScope) -> String {
 
 pub(super) fn count_repair_scope(scope: RepairScope) -> String {
     format!("SELECT COUNT(*) {}", repair_scope_from(scope))
-}
-
-pub(super) fn preparation_estimate(roots: ListLen) -> String {
-    let scope = RepairScope {
-        kind: RepairScopeKind::ManagementReadiness,
-        roots,
-        albums: ListLen::new(0),
-        after_run: false,
-    };
-    format!(
-        "SELECT i.release_group_mbid, i.release_mbid, \
-         (SELECT COUNT(*) FROM local_tracks t WHERE t.local_album_id = a.id \
-          AND +t.availability = 'indexed') AS tracks, \
-         (SELECT COUNT(DISTINCT ti.release_track_mbid) FROM local_tracks t \
-          JOIN local_track_external_identities ti ON ti.local_track_id = t.id \
-          AND ti.provider = 'musicbrainz' WHERE t.local_album_id = a.id \
-          AND +t.availability = 'indexed' AND ti.release_track_mbid IS NOT NULL \
-          AND ti.release_mbid = i.release_mbid AND ti.medium_position IS NOT NULL \
-          AND ti.release_track_position IS NOT NULL) AS mapped, \
-         {CUSTOM_CURRENT} AS custom_current \
-         {from} ",
-        from = repair_scope_from(scope).replacen(
-            "FROM local_albums a",
-            "FROM local_albums a LEFT JOIN local_album_external_identities i \
-             ON i.local_album_id = a.id AND i.provider = 'musicbrainz'",
-            1
-        )
-    )
 }
 
 /// `FROM ... WHERE ...` of a job's findings, `?` being the job. With

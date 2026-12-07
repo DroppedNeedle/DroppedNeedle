@@ -141,17 +141,6 @@ export const createDeleteCardMutation = () =>
 		effects: () => [cardsChanged(userId())]
 	}));
 
-export const createDuplicateCardMutation = () =>
-	createAppMutation(() => ({
-		mutationFn: ({ cardId, body = {} }: { cardId: string; body?: DuplicateCustomCardRequest }) =>
-			api.v3.POST(
-				v3('/api/v3/custom-cards/{card_id}/duplicate', { path: { card_id: cardId } }),
-				body
-			),
-		onSuccess: keepCardDetail,
-		effects: () => [cardsChanged(userId())]
-	}));
-
 export const createImportCardMutation = () =>
 	createAppMutation(() => ({
 		mutationFn: (body: ImportCustomCardRequest) =>

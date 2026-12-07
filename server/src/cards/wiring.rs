@@ -88,7 +88,6 @@ pub fn routes() -> Routes<CardsSetup> {
             h::update_custom_card,
             h::delete_custom_card
         ))
-        .user(routes!(h::duplicate_custom_card))
         .user(routes!(h::export_custom_card))
         .user(routes!(h::get_card_state, h::clear_card_state))
         .user(routes!(h::put_card_state_key, h::delete_card_state_key))
