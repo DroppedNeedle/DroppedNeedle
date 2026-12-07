@@ -13,7 +13,6 @@ export type UpgradeCheck = components['schemas']['UpgradeCheck'];
 export type UpgradeFailure = components['schemas']['UpgradeFailure'];
 export type UpgradeResult = components['schemas']['UpgradeResult'];
 export type UpgradeWarning = components['schemas']['UpgradeWarning'];
-export type UpgradeAddress = components['schemas']['UpgradeAddress'];
 export type UpgradeStep = components['schemas']['UpgradeStep'];
 export type UpgradeSignIn = components['schemas']['UpgradeSignInBody'];
 

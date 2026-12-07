@@ -7254,13 +7254,88 @@ const TRACK_WALKS: &[&str] = &[
     "droppedneedle::admin::sql::BUNDLE_COUNTS",
 ];
 
+/// The six large tables guarded against accidental full scans when the planner
+/// has no statistics. `local_tracks` also rejects `SEARCH ... USING INDEX
+/// idx_local_tracks_* (availability=?)`, which walks nearly every row.
+const GUARDED_SCAN_TABLES: &[(&str, &[&str])] = &[
+    ("local_tracks", TRACK_WALKS),
+    ("local_albums", ALBUM_WALKS),
+    ("library_play_history", PLAY_HISTORY_WALKS),
+    ("media_imported_listens", IMPORTED_LISTENS_WALKS),
+    ("download_tasks", DOWNLOAD_TASK_WALKS),
+    ("catalog_playlist_tracks", PLAYLIST_TRACK_WALKS),
+];
+
+/// Intentional full scans of `local_albums`: catalog browse/count/letter/year
+/// pages, search LIKE queries, Discover shelves/anniversaries/release marks,
+/// library management and repair scope walks, reconcile/identify backfills,
+/// Jellyfin new/retired/genre reads, and support bundle counts.
+const ALBUM_WALKS: &[&str] = &[
+    "droppedneedle::admin::sql::BUNDLE_COUNTS",
+    "droppedneedle_catalog::discover::engine::sql::SET_SHELVES",
+    "droppedneedle_catalog::discover::sql::ANNIVERSARY_ALBUMS",
+    "droppedneedle_catalog::discover::sql::RECENT_ALBUMS",
+    "droppedneedle_catalog::discover::sql::RELEASE_MARKS",
+    "droppedneedle_catalog::local::sql::ALBUM_COUNT",
+    "droppedneedle_catalog::local::sql::ALBUM_FORMAT_COUNTS",
+    "droppedneedle_catalog::local::sql::ALBUM_KEY_AT",
+    "droppedneedle_catalog::local::sql::ALBUM_LETTERS",
+    "droppedneedle_catalog::local::sql::ALBUM_PAGE",
+    "droppedneedle_catalog::local::sql::DECADES",
+    "droppedneedle_catalog::local::sql::PLAYER_ALBUM_COUNT",
+    "droppedneedle_catalog::local::sql::PLAYER_ALBUM_PAGE",
+    "droppedneedle_catalog::local::sql::PLAYER_ALBUMS_UNPLAYED",
+    "droppedneedle_catalog::local::sql::PLAYER_ALBUMS_UNPLAYED_COUNT",
+    "droppedneedle_catalog::local::sql::PLAYER_ALBUM_YEARS",
+    "droppedneedle_catalog::local::sql::RECENT_ALBUM_IDS",
+    "droppedneedle_catalog::local::sql::STATS",
+    "droppedneedle_catalog::local::sql::STATS_EXTRAS",
+    "droppedneedle_catalog::search::sql::ALBUM_HITS",
+    "droppedneedle_compat::jellyfin::ids::sql::GENRE_NAMES",
+    "droppedneedle_compat::jellyfin::ids::sql::NEW_ALBUMS",
+    "droppedneedle_compat::jellyfin::ids::sql::RETIRED_ALBUMS",
+    "droppedneedle_library::identify::sql::RELOOK_DUE",
+    "droppedneedle_library::management::sql::ALBUMS_OF_ARTISTS",
+    "droppedneedle_library::management::sql::FILTERED_ALBUMS",
+    "droppedneedle_library::management::sql::OVERVIEW_ROOT_COUNTS",
+    "droppedneedle_library::reconcile::sql::GROUP_OWNED_ALBUMS",
+    "droppedneedle_library::repairs::sql::COUNT_REPAIR_SCOPE",
+    "droppedneedle_library::repairs::sql::EMPTY_DUPLICATE_CANDIDATES",
+    "droppedneedle_library::repairs::sql::HYGIENE_CANDIDATES_EXIST",
+    "droppedneedle_library::repairs::sql::QUEUE_REPAIR_WORK",
+    "droppedneedle_library::repairs::sql::TRACK_ID_BACKFILL_ALBUMS",
+];
+
+/// Every registered statement on `library_play_history` reaches rows by key.
+const PLAY_HISTORY_WALKS: &[&str] = &[];
+
+/// Every registered statement on `media_imported_listens` reaches rows by key.
+const IMPORTED_LISTENS_WALKS: &[&str] = &[];
+
+/// Intentional scans of `download_tasks`: queue page and activity counts over
+/// their dedicated partial/covering indexes, plus admin reason-code audit.
+const DOWNLOAD_TASK_WALKS: &[&str] = &[
+    "droppedneedle_acquire::downloads::sql::ACTIVITY_COUNTS",
+    "droppedneedle_acquire::downloads::sql::QUEUE_PAGE",
+    "droppedneedle_acquire::downloads::sql::STORED_REASONS",
+];
+
+/// Intentional scans of `catalog_playlist_tracks`: background playlist-to-local
+/// relinking and album-cover cleanup on removal.
+const PLAYLIST_TRACK_WALKS: &[&str] = &[
+    "droppedneedle_catalog::collections::sql::PLAYLISTS_TO_LINK",
+    "droppedneedle_library::removal::sql::CLEAR_PLAYLIST_ALBUM_COVERS",
+];
+
 /// Before the first ANALYZE (a fresh install) the planner has no
 /// statistics, and an index led by `availability` can look as good as a
 /// key: a read of one album's tracks then walks every indexed track. Every
-/// registered statement outside [`TRACK_WALKS`] reaches the track table by
-/// a key, never by a walk of it or of an index led by `availability`. The
-/// importer's are left out: they run offline, on the bundle's rows, with
-/// nothing waiting on them.
+/// registered statement outside the stale-checked allowlists in
+/// [`GUARDED_SCAN_TABLES`] reaches all six large tables (`local_tracks`,
+/// `local_albums`, `library_play_history`, `media_imported_listens`,
+/// `download_tasks`, `catalog_playlist_tracks`) by a key, never by a full
+/// `SCAN` (or, for `local_tracks`, an index led only by `availability`). The
+/// importer's statements are left out: they run offline on the bundle's rows.
 #[test]
 fn registered_statements_reach_tracks_by_key() {
     let dir = crate::common::ScratchDir::new("track-plans");
@@ -7276,17 +7351,29 @@ fn registered_statements_reach_tracks_by_key() {
         .expect("schema reads");
     assert!(!has_stats, "the template holds no planner statistics");
 
-    let alias = Regex::new(r"(?i)\blocal_tracks(?:\s+AS)?\s+([a-z_][a-z0-9_]*)").unwrap();
     let keyword = Regex::new(
-        r"(?i)^(where|join|left|inner|cross|on|set|indexed|group|order|limit|union|using|values|returning|natural|not|and|or)$",
+        r"(?i)^(where|join|left|right|full|inner|outer|cross|on|set|indexed|group|order|limit|union|intersect|except|using|values|returning|natural|not|and|or|select|from|as)$",
     )
     .unwrap();
-    let walk = Regex::new(concat!(
-        r"^(?:SCAN (\S+)|",
-        r"SEARCH \S+ USING (?:COVERING )?INDEX idx_local_tracks_\w+ \(availability=\?\)$)"
-    ))
+    let scan_re = Regex::new(r"^SCAN (\S+)").unwrap();
+    let track_avail_re = Regex::new(
+        r"^SEARCH \S+ USING (?:COVERING )?INDEX idx_local_tracks_\w+ \(availability=\?\)$",
+    )
     .unwrap();
-    let mut track_walks_used = vec![false; TRACK_WALKS.len()];
+    let index_table_re =
+        Regex::new(r"USING (?:COVERING )?INDEX ((?:idx|sqlite_autoindex)_[a-z0-9_]+)").unwrap();
+
+    let mut table_rules: Vec<(&str, Regex, &[&str], Vec<bool>)> = GUARDED_SCAN_TABLES
+        .iter()
+        .map(|(table, allowed)| {
+            let alias_re = Regex::new(&format!(
+                r"(?i)(?:FROM|JOIN|UPDATE|INTO|,)\s+{table}(?:\s+AS)?\s+([a-z_][a-z0-9_]*)"
+            ))
+            .unwrap();
+            (*table, alias_re, *allowed, vec![false; allowed.len()])
+        })
+        .collect();
+
     let mut checked = 0;
     let mut wrong = Vec::new();
     for (_, list) in REGISTRIES {
@@ -7300,32 +7387,57 @@ fn registered_statements_reach_tracks_by_key() {
                     Declared::Family(family) => (family.name(), family.texts().unwrap_or_default()),
                     Declared::Fragment(_) | Declared::Row(_) => continue,
                 };
-                let allowed_at = TRACK_WALKS.iter().position(|entry| *entry == name);
                 for text in texts {
-                    let mut tables = vec!["local_tracks".to_owned()];
-                    tables.extend(
-                        alias
-                            .captures_iter(&text)
-                            .map(|found| found[1].to_owned())
-                            .filter(|found| !keyword.is_match(found)),
-                    );
+                    let aliases_per_table: Vec<Vec<String>> = table_rules
+                        .iter()
+                        .map(|(table, alias_re, _, _)| {
+                            let mut names = vec![(*table).to_owned()];
+                            names.extend(
+                                alias_re
+                                    .captures_iter(&text)
+                                    .map(|found| found[1].to_owned())
+                                    .filter(|found| !keyword.is_match(found)),
+                            );
+                            names
+                        })
+                        .collect();
                     let mut statement = app
                         .prepare(&format!("EXPLAIN QUERY PLAN {text}"))
                         .expect("registered statement prepares");
                     let mut rows = statement.raw_query();
                     while let Some(row) = rows.next().expect("plan row reads") {
                         let detail: String = row.get(3).expect("plan detail reads");
-                        let Some(found) = walk.captures(&detail) else {
+                        let scan_target = scan_re.captures(&detail).map(|c| c[1].to_owned());
+                        let is_track_avail = track_avail_re.is_match(&detail);
+                        if scan_target.is_none() && !is_track_avail {
                             continue;
-                        };
-                        let walks_tracks = match found.get(1) {
-                            Some(table) => tables.iter().any(|one| one == table.as_str()),
-                            None => true,
-                        };
-                        if walks_tracks {
-                            match allowed_at {
-                                Some(at) => track_walks_used[at] = true,
-                                None => wrong.push(format!("{name}: {detail}")),
+                        }
+                        let index_name = index_table_re.captures(&detail).map(|c| c[1].to_owned());
+                        for (idx, (table, _, allowed, used)) in table_rules.iter_mut().enumerate() {
+                            let walks_table = if *table == "local_tracks" && is_track_avail {
+                                true
+                            } else if let Some(ref target) = scan_target {
+                                let name_matches =
+                                    aliases_per_table[idx].iter().any(|one| one == target);
+                                if !name_matches {
+                                    false
+                                } else if let Some(ref idx_name) = index_name {
+                                    // If SQLite names the index, ensure it belongs to this table
+                                    // (disambiguates identical short aliases across subqueries).
+                                    idx_name.starts_with(&format!("idx_{table}_"))
+                                        || idx_name
+                                            .starts_with(&format!("sqlite_autoindex_{table}_"))
+                                } else {
+                                    true
+                                }
+                            } else {
+                                false
+                            };
+                            if walks_table {
+                                match allowed.iter().position(|entry| *entry == name) {
+                                    Some(at) => used[at] = true,
+                                    None => wrong.push(format!("[{table}] {name}: {detail}")),
+                                }
                             }
                         }
                     }
@@ -7334,17 +7446,19 @@ fn registered_statements_reach_tracks_by_key() {
             }
         }
     }
-    for (entry, used) in TRACK_WALKS.iter().zip(track_walks_used) {
-        if !used {
-            wrong.push(format!(
-                "{entry}: listed in TRACK_WALKS, but no longer walks local_tracks (or no longer exists); remove the entry"
-            ));
+    for (table, _, allowed, used) in &table_rules {
+        for (entry, was_used) in allowed.iter().zip(used) {
+            if !was_used {
+                wrong.push(format!(
+                    "[{table}] {entry}: listed in allowlist, but no longer scans {table} (or no longer exists); remove the entry"
+                ));
+            }
         }
     }
     assert!(checked > 0, "no statement checked");
     assert!(
         wrong.is_empty(),
-        "statements that walk the track table with no statistics:\n{}",
+        "statements that scan guarded large tables with no statistics:\n{}",
         wrong.join("\n")
     );
 }

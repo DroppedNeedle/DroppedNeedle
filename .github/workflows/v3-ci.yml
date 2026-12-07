@@ -107,6 +107,7 @@ jobs:
               - '!frontend/src/**/*.test.ts'
               - '!frontend/src/**/*.test.js'
               - '!frontend/eslint.config.js'
+              - '!frontend/knip.json'
               - '!frontend/.prettierrc'
               - '!frontend/.prettierignore'
               - '!frontend/vitest-setup-client.ts'
@@ -268,13 +269,16 @@ jobs:
       - name: Refuse public items nothing references
         run: python3 -I scripts/dead-code-scan.py .
 
-      - name: Install cargo-deny
+      - name: Install cargo-deny and cargo-machete
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-deny
+          tool: cargo-deny,cargo-machete
 
-      - name: Check advisories and licenses
+      - name: Check advisories, licenses, bans and sources
         run: cargo deny check
+
+      - name: Check for unused dependencies
+        run: cargo machete --with-metadata
 
   ts-diff:
     name: Contract diff

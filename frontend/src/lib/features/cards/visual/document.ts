@@ -21,8 +21,6 @@ import type {
 import { isCanonicalReadId } from '../runtime/manifest';
 
 export type {
-	CardAction,
-	CardPluginCapability,
 	CustomBlockCode,
 	VisualBandRatio,
 	VisualBlock,
@@ -175,15 +173,6 @@ export const DATA_BLOCKS: ReadonlySet<VisualBlockKind> = new Set([
 	'gig',
 	'buttons'
 ]);
-
-/** Ids an export leaves out: they name rows on this server only. */
-export const INSTANCE_PARAMS: readonly string[] = [
-	'id',
-	'artist_id',
-	'playlist_id',
-	'smart_playlist_id',
-	'user_id'
-];
 
 const LOWER_IDENT = /^[a-z][a-z0-9_]*$/;
 const SAFE_ID = /^[A-Za-z0-9_-]+$/;

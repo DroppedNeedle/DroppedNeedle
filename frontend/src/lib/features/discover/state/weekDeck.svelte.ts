@@ -180,5 +180,3 @@ export function createWeekDeck() {
 		}
 	};
 }
-
-export type WeekDeck = ReturnType<typeof createWeekDeck>;

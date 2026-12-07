@@ -54,23 +54,6 @@ export const h = {
 	} as Record<string, unknown>
 };
 
-export const previewTokensMock = {
-	rememberLibraryManagementPreviewToken: (...args: unknown[]) => h.remember(...args),
-	rememberLibraryManagementActivationSession: (...args: unknown[]) => h.rememberSession(...args),
-	readLibraryManagementActivationSession: (...args: unknown[]) => h.readSession(...args),
-	forgetLibraryManagementActivationSession: (...args: unknown[]) => h.forgetSession(...args)
-};
-
-export const queriesMock = {
-	getLibraryManagementSettingsQuery: () => h.settings,
-	getLibraryManagementActivationPreviewQuery: () => h.activation,
-	getLibraryManagementActivationHealthQuery: () => h.health,
-	getLibraryManagementPlacementQuery: () => h.placement,
-	getLibraryManagementOperationsQuery: () => h.operations,
-	getLibraryManagementPresetDiffQuery: () => h.presetDiff,
-	getScriptPreviewQuery: () => ({ data: undefined, isFetching: false, isPlaceholderData: false })
-};
-
 export const mutationsMock = {
 	createUpdateLibraryManagementSettingsMutation: () => ({
 		mutateAsync: h.update,
@@ -293,41 +276,6 @@ export function baseSettings(): LibraryManagementSettingsResponse {
 			}
 		]
 	};
-}
-
-export const roots = [
-	{
-		id: 'root-1',
-		path: '/music/archive',
-		label: 'Archive',
-		policy: 'automatic' as const,
-		rules: []
-	}
-];
-
-export function activeAssignmentSettings(): LibraryManagementSettingsResponse {
-	const settings = baseSettings();
-	settings.root_assignments = [
-		{
-			root_id: 'root-1',
-			profile_id: null,
-			overrides: null,
-			enabled: true,
-			automatic_acquisitions: true,
-			automatic_drop_imports: false,
-			automatic_scan_discovered: false,
-			automatic_custom_editions: false,
-			activation_profile_revision: 'stale-profile',
-			activation_naming_policy_revision: null,
-			activation_policy_revision: 'policy-1',
-			activation_settings_revision: 'settings-0',
-			activation_preview_token: 'old-token',
-			activation_preview_hash: 'old-hash',
-			activation_confirmed_at: 1,
-			activation_confirmed_by: null
-		}
-	];
-	return settings;
 }
 
 export function adminUser(id: string): AuthUser {

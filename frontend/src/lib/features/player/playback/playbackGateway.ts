@@ -14,8 +14,6 @@ export type PlaybackEventRequest = components['schemas']['PlaybackEventRequest']
 export type ScrobbleNowPlayingRequest = components['schemas']['ScrobbleNowPlayingRequest'];
 export type ScrobbleSubmitRequest = components['schemas']['ScrobbleSubmitRequest'];
 export type ScrobbleResponse = components['schemas']['ScrobbleResponse'];
-export type ScrobbleServiceResult = components['schemas']['ServiceResult'];
-export type NowPlayingHeartbeat = components['schemas']['NowPlayingHeartbeat'];
 export type NowPlayingSnapshot = components['schemas']['NowPlayingSnapshot'];
 export type NowPlayingEntry = components['schemas']['NowPlayingEntry'];
 
