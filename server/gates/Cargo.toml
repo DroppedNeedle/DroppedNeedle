@@ -10,5 +10,5 @@ license.workspace = true
 publish = false
 
 [dev-dependencies]
-regex.workspace = true
+regex = { workspace = true, features = ["default"] }
 toml.workspace = true
