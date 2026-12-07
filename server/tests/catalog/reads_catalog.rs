@@ -1092,7 +1092,16 @@ async fn album_page_shows_the_owned_edition_and_where_to_buy() {
 async fn musicbrainz_outage_falls_back_to_the_library() {
     let fixtures = Fixtures::start().await;
     // Nothing listens on the discard port: every MusicBrainz call fails.
-    let (app, _auth) = app_with(&fixtures, "http://127.0.0.1:9/ws/2".to_owned()).await;
+    let (app, _auth) = app_seeded(
+        &fixtures,
+        "http://127.0.0.1:9/ws/2".to_owned(),
+        &[
+            "UPDATE local_albums SET year = 2017, original_release_date = '1997-06-16' \
+           WHERE id = 'album-okc'"
+                .to_owned(),
+        ],
+    )
+    .await;
 
     let artist = get(&app, &format!("/api/v3/artists/{ARTIST}")).await;
     assert_eq!(artist["source"], "library");
@@ -1106,6 +1115,8 @@ async fn musicbrainz_outage_falls_back_to_the_library() {
 
     let album = get(&app, &format!("/api/v3/albums/{OK_COMPUTER}/basic")).await;
     assert_eq!(album["source"], "library");
+    assert_eq!(album["release_date"], "1997-06-16");
+    assert_eq!(album["year"], 1997);
     let tracks = get(&app, &format!("/api/v3/albums/{OK_COMPUTER}/tracks")).await;
     assert_eq!(titles(&tracks["tracks"]), ["Airbag"]);
 
