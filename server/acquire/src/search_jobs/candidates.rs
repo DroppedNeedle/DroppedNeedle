@@ -233,25 +233,50 @@ pub struct Candidate {
     pub view: SearchCandidateView,
     /// What the worker fetches.
     pub pin: Pin,
-    /// A Soulseek folder's search hits and the rules they were ranked by,
-    /// while the search that found it is running: the search review judges
-    /// the folder against another edition with them. Never stored.
+    /// A Soulseek folder's or Deezer album's source data while the search
+    /// that found it is running: the search review judges it against another
+    /// edition with it. Never stored.
     #[serde(skip)]
-    listed: Option<ListedFolder>,
+    listed: Option<ListedCandidate>,
+}
+
+/// Source data retained in memory while a search runs so `fit_other_edition`
+/// can judge unfit Soulseek folders and Deezer albums against another edition.
+#[derive(Debug, Clone, PartialEq)]
+enum ListedCandidate {
+    Soulseek(ListedFolder),
+    Deezer(ListedDeezer),
 }
 
 /// What a Soulseek folder was ranked from, retained in memory while the
 /// search runs so `fit_other_edition` always sees every file in the peer
 /// folder even when `only_paired` trimmed `pick.files`.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ListedFolder {
+struct ListedFolder {
     /// Complete raw hits from the peer folder (unfiltered by `only_paired`).
-    pub hits: Vec<SearchResult>,
-    pub policy: DownloadPolicy,
-    pub artist_name: String,
-    pub album_title: String,
-    pub single_track: bool,
-    pub held_tier: Option<QualityTier>,
+    hits: Vec<SearchResult>,
+    policy: DownloadPolicy,
+    artist_name: String,
+    album_title: String,
+    single_track: bool,
+    held_tier: Option<QualityTier>,
+}
+
+/// What a Deezer album was judged from, retained in memory while the search
+/// runs so `fit_other_edition` can refit it against another edition.
+#[derive(Debug, Clone, PartialEq)]
+struct ListedDeezer {
+    album: Tracklist,
+    artist: String,
+    album_title: String,
+    bitrate: Bitrate,
+    /// Recipe step for `bitrate`, so `fit_other_edition` can compare quality
+    /// across Soulseek and Deezer and early-exit at `quality == 0`.
+    quality_step: Option<usize>,
+    refused: bool,
+    /// Stored directly so `unfit_for_its_edition` never reads a reason back
+    /// out of display text.
+    misfit: Option<Misfit>,
 }
 
 /// Mark each candidate a landing turned down for this album before: still
@@ -351,79 +376,166 @@ impl Candidate {
             held_tier,
         };
         Self {
-            listed: Some(listed),
+            listed: Some(ListedCandidate::Soulseek(listed)),
             ..Self::from_folder(pick)
         }
     }
 
-    /// A Soulseek folder that is possible only because of how it fits the
-    /// edition it was ranked against: it misses tracks, has a title conflict,
-    /// a length is off, or the tracklist could not be read. One possible for
-    /// its quality, or refused, never is. A copy turned down before is only
-    /// marked when the search is stored, and the enqueue skips it then.
-    pub fn unfit_for_its_edition(&self) -> bool {
-        self.listed.is_some()
-            && self.view.tier == CandidateTier::Possible
-            && matches!(
-                self.view.note.code,
-                CandidateNoteCode::Incomplete
-                    | CandidateNoteCode::TitleConflict
-                    | CandidateNoteCode::Lengths
-                    | CandidateNoteCode::NoTracklist
-            )
+    /// [`Self::from_deezer`] for a Deezer album a search judged, keeping its
+    /// tracklist, quality step and misfit while the search runs so
+    /// `fit_other_edition` can judge it against another edition
+    /// ([`Self::fit_edition`]).
+    pub fn from_listed_deezer(
+        album: &Tracklist,
+        fit: Result<Score, Misfit>,
+        held: usize,
+        target: &SearchTarget,
+        bitrate: Bitrate,
+        quality_step: Option<usize>,
+        refused: bool,
+    ) -> Self {
+        let misfit = fit.err();
+        let listed = ListedDeezer {
+            album: album.clone(),
+            artist: target.artist.clone(),
+            album_title: target.album_title.clone(),
+            bitrate,
+            quality_step,
+            refused,
+            misfit,
+        };
+        Self {
+            listed: Some(ListedCandidate::Deezer(listed)),
+            ..Self::from_deezer(album, fit, held, target, bitrate, refused)
+        }
     }
 
-    /// The audio files of a Soulseek folder whose hits are kept (full folder
-    /// count, never truncated by `only_paired`).
+    /// A Soulseek folder or Deezer album that is possible only because of how
+    /// it fits the edition it was judged against: it misses tracks, has a
+    /// title conflict, a length is off, the tracklist could not be read, or
+    /// Deezer tracks differed in count, discs or ISRCs. One possible for its
+    /// quality, unreadable on Deezer, or refused never is.
+    pub fn unfit_for_its_edition(&self) -> bool {
+        match self.listed.as_ref() {
+            Some(ListedCandidate::Soulseek(_)) => {
+                self.view.tier == CandidateTier::Possible
+                    && matches!(
+                        self.view.note.code,
+                        CandidateNoteCode::Incomplete
+                            | CandidateNoteCode::TitleConflict
+                            | CandidateNoteCode::Lengths
+                            | CandidateNoteCode::NoTracklist
+                    )
+            }
+            Some(ListedCandidate::Deezer(d)) => {
+                !d.refused
+                    && self.view.tier == CandidateTier::Possible
+                    && matches!(
+                        d.misfit,
+                        Some(
+                            Misfit::TargetTrackUnpaired
+                                | Misfit::ExtraTracks
+                                | Misfit::DiscCount
+                                | Misfit::IsrcMismatch
+                                | Misfit::NothingToGoOn
+                        )
+                    )
+            }
+            None => false,
+        }
+    }
+
+    /// The audio tracks of a Soulseek folder or Deezer album whose source data
+    /// is kept (for Soulseek, the full folder count, never truncated by
+    /// `only_paired`).
     pub fn listed_audio(&self) -> usize {
-        self.listed.as_ref().map_or(0, |listed| {
-            listed
+        match self.listed.as_ref() {
+            Some(ListedCandidate::Soulseek(listed)) => listed
                 .hits
                 .iter()
                 .filter(|hit| format_for_extension(&hit.extension.to_ascii_lowercase()).is_some())
-                .count()
-        })
+                .count(),
+            Some(ListedCandidate::Deezer(d)) => d.album.tracks.len(),
+            None => 0,
+        }
     }
 
-    /// Judge a Soulseek folder against another edition's `tracklist` the
-    /// way the ranking judges one: when, ranked against it, the folder is
-    /// one folder that would be recommended, rebuild this candidate from
-    /// [`Self::from_folder`] (refreshing `pin` and `view.files`) and return
-    /// its recipe `quality` step. Any other candidate is left as it is.
+    /// Judge a Soulseek folder or Deezer album against another edition's
+    /// `tracklist`: when it would be recommended for that edition, rebuild
+    /// this candidate and return its recipe quality step. Any other candidate
+    /// is left as it is.
     pub fn fit_edition(
         &mut self,
         tracklist: &[ExpectedTrack],
         edition_mode: EditionMode,
     ) -> Option<usize> {
-        let listed = self.listed.as_ref()?;
-        let no_cooldown = HashSet::new();
-        let request = RankRequest {
-            tracklist,
-            wanted: &[],
-            single_track: listed.single_track,
-            artist_name: &listed.artist_name,
-            album_title: &listed.album_title,
-            edition_mode,
-            cooled_down_peers: &no_cooldown,
-            held_tier: listed.held_tier,
-        };
-        let mut picks = rank_listing(&listed.hits, request, &listed.policy);
-        if picks.len() != 1 {
-            return None;
-        }
-        let pick = picks.remove(0);
-        let (tier, _) = folder_note(&pick);
-        if pick.out_of_band || pick.not_an_upgrade || tier != CandidateTier::Recommended {
-            return None;
-        }
-        let quality = pick.quality;
         let index = self.view.candidate_index;
-        let kept_listed = self.listed.take();
-        let mut rebuilt = Self::from_folder(pick);
-        rebuilt.listed = kept_listed;
-        rebuilt.view.candidate_index = index;
-        *self = rebuilt;
-        Some(quality)
+        match self.listed.as_ref()? {
+            ListedCandidate::Soulseek(listed) => {
+                let no_cooldown = HashSet::new();
+                let request = RankRequest {
+                    tracklist,
+                    wanted: &[],
+                    single_track: listed.single_track,
+                    artist_name: &listed.artist_name,
+                    album_title: &listed.album_title,
+                    edition_mode,
+                    cooled_down_peers: &no_cooldown,
+                    held_tier: listed.held_tier,
+                };
+                let mut picks = rank_listing(&listed.hits, request, &listed.policy);
+                if picks.len() != 1 {
+                    return None;
+                }
+                let pick = picks.remove(0);
+                let (tier, _) = folder_note(&pick);
+                if pick.out_of_band || pick.not_an_upgrade || tier != CandidateTier::Recommended {
+                    return None;
+                }
+                let quality = pick.quality;
+                let kept_listed = self.listed.take();
+                let mut rebuilt = Self::from_folder(pick);
+                rebuilt.listed = kept_listed;
+                rebuilt.view.candidate_index = index;
+                *self = rebuilt;
+                Some(quality)
+            }
+            ListedCandidate::Deezer(d) => {
+                if d.refused {
+                    return None;
+                }
+                let alt = SearchTarget {
+                    artist: d.artist.clone(),
+                    album_title: d.album_title.clone(),
+                    year: None,
+                    tracklist: tracklist.to_vec(),
+                    barcode: None,
+                    wanted: Vec::new(),
+                    track: None,
+                    edition_mode,
+                    tracklist_unread: false,
+                    is_upgrade: false,
+                    held_tier: None,
+                };
+                let score = crate::deemix::pick::fit(&alt, &d.album).ok()?;
+                let quality = d.quality_step.unwrap_or(usize::MAX);
+                let mut rebuilt = Self::from_deezer(
+                    &d.album,
+                    Ok(score),
+                    tracklist.len(),
+                    &alt,
+                    d.bitrate,
+                    d.refused,
+                );
+                if let Some(ListedCandidate::Deezer(mut kept)) = self.listed.take() {
+                    kept.misfit = None;
+                    rebuilt.listed = Some(ListedCandidate::Deezer(kept));
+                }
+                rebuilt.view.candidate_index = index;
+                *self = rebuilt;
+                Some(quality)
+            }
+        }
     }
 
     /// A ranked Soulseek folder; one whose known quality is outside the
