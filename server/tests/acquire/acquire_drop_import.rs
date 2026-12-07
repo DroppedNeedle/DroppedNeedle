@@ -70,36 +70,10 @@ async fn entry_of(
 }
 const RELEASE: &str = "7d0b7a1e-0000-4000-8000-000000000002";
 
-/// MusicBrainz knowing one release; every search returns it.
-struct OneRelease(Release);
+use crate::common::library::FixedReleases;
 
-impl ReleaseSource for OneRelease {
-    fn search<'a>(
-        &'a self,
-        _title: &'a str,
-        _artist: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>> {
-        let hit = ReleaseHit {
-            id: self.0.id.clone(),
-            release_group_id: self.0.release_group_id.clone(),
-            score: 100,
-            track_count: Some(self.0.tracks.len() as u32),
-            title: self.0.title.clone(),
-        };
-        Box::pin(async move { Ok(vec![hit]) })
-    }
-
-    fn release<'a>(&'a self, mbid: &'a str) -> BoxFuture<'a, Result<Option<Release>, SourceError>> {
-        let found = self.0.answers_to(mbid).then(|| self.0.clone());
-        Box::pin(async move { Ok(found) })
-    }
-
-    fn canonical_recording<'a>(
-        &'a self,
-        _mbid: &'a str,
-    ) -> BoxFuture<'a, Result<Option<String>, SourceError>> {
-        Box::pin(async { Ok(None) })
-    }
+fn one_release(release: Release) -> FixedReleases {
+    FixedReleases::one(release)
 }
 
 fn fixture(name: &str) -> PathBuf {
@@ -257,7 +231,7 @@ async fn dropped_album_lands_and_the_unknown_folder_waits_for_review() {
         &library,
         Arc::new(LibraryLanding::new(
             &library,
-            every_priority(Arc::new(OneRelease(release(
+            every_priority(Arc::new(one_release(release(
                 &["Mysterons", "Sour Times"],
                 &lengths,
             )))),
@@ -428,7 +402,7 @@ async fn same_named_files_on_two_discs_both_wait() {
         &library,
         Arc::new(LibraryLanding::new(
             &library,
-            every_priority(Arc::new(OneRelease(release(&["Mysterons"], &[None])))),
+            every_priority(Arc::new(one_release(release(&["Mysterons"], &[None])))),
         )),
     );
     let curator = Viewer {
@@ -471,7 +445,7 @@ async fn an_unmatched_loose_upload_keeps_the_names_its_tags_give() {
         &library,
         Arc::new(LibraryLanding::new(
             &library,
-            every_priority(Arc::new(OneRelease(release(&["Mysterons"], &[None])))),
+            every_priority(Arc::new(one_release(release(&["Mysterons"], &[None])))),
         )),
     );
     let curator = Viewer {
@@ -524,7 +498,7 @@ async fn an_upload_nothing_identifies_goes_in_as_a_local_album() {
         &library,
         Arc::new(LibraryLanding::new(
             &library,
-            every_priority(Arc::new(OneRelease(release(&["Mysterons"], &[None])))),
+            every_priority(Arc::new(one_release(release(&["Mysterons"], &[None])))),
         )),
     );
     let curator = Viewer {
@@ -603,7 +577,7 @@ async fn an_upload_nothing_identifies_goes_in_as_a_local_album() {
 
 /// A release source that counts the calls reaching it.
 struct Counted {
-    inner: OneRelease,
+    inner: FixedReleases,
     calls: std::sync::atomic::AtomicUsize,
 }
 
@@ -654,7 +628,7 @@ async fn an_old_unmatched_upload_gets_one_look_and_a_twin_none() {
     std::fs::create_dir_all(&work).expect("work dir");
     let glory = tagged(&work, "flac_full_01.flac", "Nothing Alike", "Glory Box", 9);
     let source = Arc::new(Counted {
-        inner: OneRelease(release(&["Mysterons"], &[None])),
+        inner: one_release(release(&["Mysterons"], &[None])),
         calls: 0.into(),
     });
     let acquire = acquire_over(
@@ -783,7 +757,7 @@ async fn a_local_only_upload_put_off_is_placed_once_the_library_is_back() {
         &library,
         Arc::new(LibraryLanding::new(
             &library,
-            every_priority(Arc::new(OneRelease(release(&["Mysterons"], &[None])))),
+            every_priority(Arc::new(one_release(release(&["Mysterons"], &[None])))),
         )),
     );
     let switch = |on: bool| {
@@ -851,7 +825,7 @@ async fn an_upgrade_the_bin_cannot_take_keeps_the_upload() {
         &library,
         Arc::new(LibraryLanding::new(
             &library,
-            every_priority(Arc::new(OneRelease(release(&["Mysterons"], &[None])))),
+            every_priority(Arc::new(one_release(release(&["Mysterons"], &[None])))),
         )),
     );
     let curator = Viewer {
@@ -1210,7 +1184,7 @@ async fn a_held_upload_is_placed_once_its_gate_clears() {
             &library,
             Arc::new(LibraryLanding::new(
                 &library,
-                every_priority(Arc::new(OneRelease(release(&["Mysterons"], &lengths)))),
+                every_priority(Arc::new(one_release(release(&["Mysterons"], &lengths)))),
             )),
         );
         let switch = |on: bool| {
@@ -1496,7 +1470,7 @@ async fn a_damaged_entry_discards_the_whole_archive() {
         &library,
         Arc::new(LibraryLanding::new(
             &library,
-            every_priority(Arc::new(OneRelease(release(
+            every_priority(Arc::new(one_release(release(
                 &["Mysterons", "Sour Times", "Big"],
                 &[None, None, None],
             )))),
@@ -1684,7 +1658,7 @@ async fn a_cut_off_upload_is_grouped_whole_or_not_at_all() {
         &library,
         Arc::new(LibraryLanding::new(
             &library,
-            every_priority(Arc::new(OneRelease(release(&["Mysterons"], &[None])))),
+            every_priority(Arc::new(one_release(release(&["Mysterons"], &[None])))),
         )),
     );
     let staging = dir.join("cut-staging");
@@ -1748,7 +1722,7 @@ async fn an_archive_cut_off_while_unpacking_unpacks_again_whole() {
         &library,
         Arc::new(LibraryLanding::new(
             &library,
-            every_priority(Arc::new(OneRelease(release(&["Mysterons"], &[None])))),
+            every_priority(Arc::new(one_release(release(&["Mysterons"], &[None])))),
         )),
     );
     let staging = dir.join("cut-unpack");
@@ -1884,7 +1858,7 @@ async fn an_upload_of_the_missing_tracks_joins_the_album() {
         &library,
         Arc::new(LibraryLanding::new(
             &library,
-            every_priority(Arc::new(OneRelease(dummy.clone()))),
+            every_priority(Arc::new(one_release(dummy.clone()))),
         )),
     );
 

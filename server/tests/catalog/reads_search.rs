@@ -21,12 +21,7 @@ use droppedneedle_auth::session::middleware::require_session;
 use droppedneedle_auth::users::roles::Role;
 use droppedneedle_catalog::metadata::Catalog;
 use droppedneedle_catalog::metadata::library::LocalCatalog;
-use droppedneedle_catalog::metadata::upstream::{CatalogSettings, Upstream};
-use droppedneedle_kernel::runtime_config::Secret;
-use droppedneedle_kernel::runtime_config::secret_sections::{AdvancedSettings, SpotifySettings};
-use droppedneedle_kernel::runtime_config::sections::{
-    MbSourceMode, MusicBrainzSettings, UserPreferences,
-};
+use droppedneedle_catalog::metadata::upstream::Upstream;
 use droppedneedle_providers::Providers;
 use droppedneedle_providers::Wire;
 use droppedneedle_providers::executor::{Body as WireBody, Prepared, WireAnswer, WireError};
@@ -138,7 +133,7 @@ fn search_deps(
     enrichment: Arc<dyn EnrichmentPort>,
     users: droppedneedle_auth::users::UsersDeps,
     wire: Option<Arc<dyn Wire>>,
-    settings: OfficialMusicBrainz,
+    settings: crate::common::bundles::TestCatalogSettings,
 ) -> SearchDeps {
     let db = droppedneedle_kernel::db::Db::open_for_tests(&app_db).expect("search database opens");
     let remote = match wire {
@@ -155,7 +150,7 @@ fn scripted_catalog(
     db: &droppedneedle_kernel::db::Db,
     users: droppedneedle_auth::users::UsersDeps,
     wire: Arc<dyn Wire>,
-    settings: OfficialMusicBrainz,
+    settings: crate::common::bundles::TestCatalogSettings,
 ) -> Catalog {
     scripted_catalog_over(db, users, Arc::new(Providers::unpaced(wire)), settings)
 }
@@ -165,7 +160,7 @@ fn scripted_catalog_over(
     db: &droppedneedle_kernel::db::Db,
     users: droppedneedle_auth::users::UsersDeps,
     providers: Arc<Providers>,
-    settings: OfficialMusicBrainz,
+    settings: crate::common::bundles::TestCatalogSettings,
 ) -> Catalog {
     Catalog::new(
         Upstream::new(
@@ -191,53 +186,13 @@ const MUSICBRAINZ: &str = "http://127.0.0.1:9/musicbrainz/ws/2";
 /// Where ListenBrainz answers in [`scripted_catalog`].
 const LISTENBRAINZ: &str = "http://127.0.0.1:9/listenbrainz/1";
 
-/// Catalog settings on the official MusicBrainz, everything else at its
-/// default, with ListenBrainz reads on or off, and a Spotify app and
-/// YouTube on or off (`links`).
-struct OfficialMusicBrainz {
+fn official_musicbrainz(
     listenbrainz: bool,
     links: bool,
-}
-
-impl CatalogSettings for OfficialMusicBrainz {
-    fn musicbrainz(&self) -> Option<MusicBrainzSettings> {
-        // A fixed source id, as stored settings have: the default mints a
-        // new one each time, which would give every search its own cache.
-        Some(MusicBrainzSettings {
-            source_mode: MbSourceMode::Official,
-            source_id: "official-test".to_owned(),
-            ..MusicBrainzSettings::default()
-        })
-    }
-
-    fn preferences(&self) -> UserPreferences {
-        UserPreferences::default()
-    }
-
-    fn advanced(&self) -> AdvancedSettings {
-        AdvancedSettings::default()
-    }
-
-    fn listenbrainz_enabled(&self) -> bool {
-        self.listenbrainz
-    }
-
-    fn store_region(&self) -> Option<String> {
-        None
-    }
-
-    fn spotify_app(&self) -> Option<SpotifySettings> {
-        self.links.then(|| SpotifySettings {
-            client_id: "test-client".to_owned(),
-            client_secret: Secret::new("test-secret"),
-            enabled: true,
-            spotify_redirect_origin: String::new(),
-        })
-    }
-
-    fn youtube_on(&self) -> bool {
-        self.links
-    }
+) -> crate::common::bundles::TestCatalogSettings {
+    crate::common::bundles::TestCatalogSettings::official()
+        .with_listenbrainz(listenbrainz)
+        .with_song_links(links)
 }
 
 /// What a test's router needs alive: the rig its session lives in and the
@@ -269,10 +224,7 @@ async fn app_listening(
     wire: Option<Arc<dyn Wire>>,
     listenbrainz: bool,
 ) -> (axum::Router, Held) {
-    let settings = OfficialMusicBrainz {
-        listenbrainz,
-        links: true,
-    };
+    let settings = official_musicbrainz(listenbrainz, true);
     app_with(app_db, enrichment, wire, settings).await
 }
 
@@ -281,7 +233,7 @@ async fn app_with(
     app_db: PathBuf,
     enrichment: Arc<dyn EnrichmentPort>,
     wire: Option<Arc<dyn Wire>>,
-    settings: OfficialMusicBrainz,
+    settings: crate::common::bundles::TestCatalogSettings,
 ) -> (axum::Router, Held) {
     let rig = AuthRig::new("reads-search").await;
     let user = rig.seed_user("ada", Role::User).await;
@@ -326,10 +278,7 @@ async fn app_counting(app_db: PathBuf, wire: Arc<dyn Wire>) -> (axum::Router, He
             rig.deps.clock.clone(),
         ),
     );
-    let settings = OfficialMusicBrainz {
-        listenbrainz: true,
-        links: true,
-    };
+    let settings = official_musicbrainz(true, true);
     let catalog = scripted_catalog_over(&db, rig.deps.clone(), providers, settings);
     let scope = TestApp::start("reads-search").await;
     let app = scope
@@ -2870,10 +2819,7 @@ async fn a_deezer_short_link_is_read_from_its_redirect() {
 async fn links_to_services_switched_off_send_nothing() {
     let wire = Arc::new(ScriptedWire::new());
     let (app_db, _dir) = crate::common::migrated_file("reads-search-links-off");
-    let settings = OfficialMusicBrainz {
-        listenbrainz: false,
-        links: false,
-    };
+    let settings = official_musicbrainz(false, false);
     let (app, _held) = app_with(
         app_db,
         Arc::new(droppedneedle_catalog::test_support::UnconfiguredEnrichment),

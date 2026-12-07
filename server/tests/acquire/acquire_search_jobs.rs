@@ -3797,61 +3797,12 @@ async fn seed_library_held_tier(db: &AcquireDb, group_mbid: &str, format: &str, 
     .expect("library seeds");
 }
 
-struct EventRecorder {
-    kinds: std::sync::Mutex<Vec<String>>,
-}
-
-impl droppedneedle_plugins::runtime::PluginConnection for EventRecorder {
-    fn call<'a>(
-        &'a self,
-        method: &'a str,
-        params: Value,
-        _timeout: std::time::Duration,
-    ) -> droppedneedle_plugins::runtime::BoxFuture<
-        'a,
-        Result<Value, droppedneedle_plugins::runtime::CallError>,
-    > {
-        if method == droppedneedle_plugins::protocol::methods::EVENT
-            && let Some(kind) = params.get("kind").and_then(Value::as_str)
-        {
-            self.kinds.lock().expect("kinds").push(kind.to_owned());
-        }
-        Box::pin(async { Ok(json!({"ok": true})) })
-    }
-
-    fn notify(&self, _method: &str, _params: Value) {}
-
-    fn status(&self) -> droppedneedle_plugins::runtime::RuntimeStatus {
-        droppedneedle_plugins::runtime::RuntimeStatus {
-            state: droppedneedle_plugins::runtime::RuntimeState::Running,
-            restarts: 0,
-            last_error: None,
-            implemented: Vec::new(),
-        }
-    }
-
-    fn stop(&self) -> droppedneedle_plugins::runtime::BoxFuture<'_, ()> {
-        Box::pin(async {})
-    }
-}
-
-struct RecorderLauncher(Arc<EventRecorder>);
-
-impl droppedneedle_plugins::runtime::PluginLauncher for RecorderLauncher {
-    fn launch(
-        &self,
-        _spec: droppedneedle_plugins::runtime::LaunchSpec,
-    ) -> Result<Arc<dyn droppedneedle_plugins::runtime::PluginConnection>, String> {
-        Ok(self.0.clone())
-    }
-}
-
 fn recording_plugin_host(
     platform: &droppedneedle_kernel::platform::Platform,
     library: droppedneedle_library::wiring::LibraryCore,
 ) -> (
     Arc<droppedneedle_plugins::host::PluginHost>,
-    Arc<EventRecorder>,
+    Arc<crate::common::plugin_fakes::FakeConnection>,
 ) {
     let folder = platform.config.plugins_dir().join("recorder");
     std::fs::create_dir_all(&folder).expect("plugin folder");
@@ -3865,13 +3816,17 @@ fn recording_plugin_host(
          capabilities = [\"subscriber\"]\n",
     )
     .expect("manifest");
-    let recorder = Arc::new(EventRecorder {
-        kinds: std::sync::Mutex::new(Vec::new()),
-    });
+    let recorder = Arc::new(crate::common::plugin_fakes::FakeConnection::new());
+    recorder.answer(
+        droppedneedle_plugins::protocol::methods::EVENT,
+        Ok(json!({"ok": true})),
+    );
+    let launcher = Arc::new(crate::common::plugin_fakes::FakeLauncher::new());
+    launcher.insert("recorder", recorder.clone());
     let host = droppedneedle_plugins::host::PluginHost::new(
         platform.config.plugins_dir(),
         platform.settings.clone(),
-        Arc::new(RecorderLauncher(recorder.clone())),
+        launcher,
         droppedneedle_plugins::wiring::tick_store(platform),
         library,
     );
@@ -3884,6 +3839,17 @@ fn recording_plugin_host(
     host.update_settings("recorder", true, std::collections::HashMap::new())
         .expect("recorder enabled");
     (host, recorder)
+}
+
+fn recorded_event_count(
+    recorder: &crate::common::plugin_fakes::FakeConnection,
+    kind: &str,
+) -> usize {
+    recorder
+        .calls_to(droppedneedle_plugins::protocol::methods::EVENT)
+        .iter()
+        .filter(|params| params.get("kind").and_then(Value::as_str) == Some(kind))
+        .count()
 }
 
 async fn wait_reviews_idle(worker: &DownloadWorker) {
@@ -4121,13 +4087,7 @@ async fn upgrade_review_omits_non_upgrade_candidates_and_settles_unserved_as_no_
         "0 Usenet downloads enqueued"
     );
     assert_eq!(
-        recorder
-            .kinds
-            .lock()
-            .expect("kinds")
-            .iter()
-            .filter(|kind| kind.as_str() == "download_failed")
-            .count(),
+        recorded_event_count(&recorder, "download_failed"),
         0,
         "settling an upgrade as NoBetterCopy must not emit DownloadFailed"
     );
@@ -4368,13 +4328,7 @@ async fn multi_source_rejection_precedence_prefers_nothing_allowed_over_no_bette
             .await
             .expect("reads")
             .expect(case_name);
-        let failed_events = recorder
-            .kinds
-            .lock()
-            .expect("kinds")
-            .iter()
-            .filter(|kind| kind.as_str() == "download_failed")
-            .count();
+        let failed_events = recorded_event_count(&recorder, "download_failed");
         drop(staging);
         (
             task.status.as_str().to_owned(),

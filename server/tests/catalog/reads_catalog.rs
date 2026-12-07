@@ -23,9 +23,6 @@ use droppedneedle_catalog::metadata::{
 };
 use droppedneedle_catalog::search::{self, SearchDeps, service::SearchService};
 use droppedneedle_kernel::runtime_config::secret_sections::AdvancedSettings;
-use droppedneedle_kernel::runtime_config::sections::{
-    MbSourceMode, MusicBrainzSettings, UserPreferences,
-};
 use droppedneedle_providers::Providers;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -329,38 +326,11 @@ fn routes() -> Vec<Route> {
 }
 
 /// Live settings for the tests: MusicBrainz as a mirror at `mb_url`,
-/// ListenBrainz on, everything else at its defaults.
-struct TestSettings {
-    mb_url: String,
-}
-
-impl CatalogSettings for TestSettings {
-    fn musicbrainz(&self) -> Option<MusicBrainzSettings> {
-        Some(MusicBrainzSettings {
-            source_mode: MbSourceMode::Mirror,
-            api_url: self.mb_url.clone(),
-            rate_limit: 0.0,
-            source_id: "test-source".to_owned(),
-            generation: 1,
-            ..MusicBrainzSettings::default()
-        })
-    }
-
-    fn preferences(&self) -> UserPreferences {
-        UserPreferences::default()
-    }
-
-    fn advanced(&self) -> AdvancedSettings {
-        AdvancedSettings::default()
-    }
-
-    fn listenbrainz_enabled(&self) -> bool {
-        true
-    }
-
-    fn store_region(&self) -> Option<String> {
-        Some("US".to_owned())
-    }
+/// ListenBrainz on, US store region, everything else at its defaults.
+fn test_settings(mb_url: impl Into<String>) -> crate::common::bundles::TestCatalogSettings {
+    crate::common::bundles::TestCatalogSettings::mirror(mb_url)
+        .with_listenbrainz(true)
+        .with_store_region(Some("US"))
 }
 
 /// The catalog over `upstream` and the migrated database in `dir`, with no
@@ -503,7 +473,7 @@ async fn app_seeded(
     let http = droppedneedle_kernel::http_client::HttpClientFactory::new().unwrap();
     let upstream = Upstream::new(
         Arc::new(fixtures.providers(&http)),
-        Arc::new(TestSettings { mb_url }),
+        Arc::new(test_settings(mb_url)),
         crate::common::listening_store(&rig.platform),
     );
     let catalog = catalog_on(upstream, &dir);
@@ -669,12 +639,8 @@ async fn audiodb_art_comes_from_the_fill_under_its_key() {
     let (_db, dir) = crate::common::migrated_file("reads-catalog-header");
     let rig = AuthRig::new("reads-catalog-header").await;
     let http = droppedneedle_kernel::http_client::HttpClientFactory::new().unwrap();
-    let settings = Arc::new(KeyedSettings {
-        inner: TestSettings {
-            mb_url: format!("{}/mb/ws/2", fixtures.base),
-        },
-        audiodb_key: Mutex::new(String::new()),
-    });
+    let settings =
+        Arc::new(test_settings(format!("{}/mb/ws/2", fixtures.base)).with_dynamic_audiodb_key(""));
     let catalog = catalog_on(
         Upstream::new(
             Arc::new(fixtures.providers(&http)),
@@ -714,7 +680,7 @@ async fn audiodb_art_comes_from_the_fill_under_its_key() {
         "after the fill"
     );
 
-    *settings.audiodb_key.lock().unwrap() = "premium-key".to_owned();
+    settings.set_audiodb_key("premium-key");
     catalog.fill_artist_images(ARTIST).await;
     let premium = catalog.artist_extended(ARTIST).await.unwrap();
     assert_eq!(
@@ -1379,9 +1345,7 @@ async fn a_failed_portrait_lookup_keeps_the_short_outage_marker() {
     let catalog = catalog_on(
         Upstream::new(
             providers.clone(),
-            Arc::new(TestSettings {
-                mb_url: format!("{}/mb/ws/2", fixtures.base),
-            }),
+            Arc::new(test_settings(format!("{}/mb/ws/2", fixtures.base))),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -1488,9 +1452,7 @@ async fn a_cold_artist_image_waits_out_a_busy_musicbrainz() {
     let catalog = catalog_on(
         Upstream::new(
             providers.clone(),
-            Arc::new(TestSettings {
-                mb_url: musicbrainz::MB_API_BASE.to_owned(),
-            }),
+            Arc::new(test_settings(musicbrainz::MB_API_BASE)),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -1584,9 +1546,7 @@ async fn a_commons_portrait_answers_its_credit_as_plain_text() {
     let catalog = catalog_on(
         Upstream::new(
             providers.clone(),
-            Arc::new(TestSettings {
-                mb_url: "http://127.0.0.1:9".to_owned(),
-            }),
+            Arc::new(test_settings("http://127.0.0.1:9")),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -1756,9 +1716,7 @@ async fn a_passing_failure_is_not_cached_as_a_short_section() {
     let catalog = catalog_on(
         Upstream::new(
             providers,
-            Arc::new(TestSettings {
-                mb_url: "http://127.0.0.1:9/ws/2".to_owned(),
-            }),
+            Arc::new(test_settings("http://127.0.0.1:9/ws/2")),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -1807,31 +1765,6 @@ async fn a_passing_failure_is_not_cached_as_a_short_section() {
     );
 }
 
-/// [`TestSettings`] with ListenBrainz reads switched off.
-struct ListenBrainzOff(TestSettings);
-
-impl CatalogSettings for ListenBrainzOff {
-    fn musicbrainz(&self) -> Option<MusicBrainzSettings> {
-        self.0.musicbrainz()
-    }
-
-    fn preferences(&self) -> UserPreferences {
-        self.0.preferences()
-    }
-
-    fn advanced(&self) -> AdvancedSettings {
-        self.0.advanced()
-    }
-
-    fn listenbrainz_enabled(&self) -> bool {
-        false
-    }
-
-    fn store_region(&self) -> Option<String> {
-        self.0.store_region()
-    }
-}
-
 /// "You Might Also Like" reads from ListenBrainz only; when ListenBrainz
 /// reads are switched off it says it is not set up, even if the user has a
 /// Last.fm key.
@@ -1869,10 +1802,8 @@ async fn similar_albums_follow_the_persons_service() {
             &dir,
         )
     };
-    let on = catalog(Arc::new(TestSettings {
-        mb_url: mb_url.clone(),
-    }));
-    let off = catalog(Arc::new(ListenBrainzOff(TestSettings { mb_url })));
+    let on = catalog(Arc::new(test_settings(mb_url.clone())));
+    let off = catalog(Arc::new(test_settings(mb_url).with_listenbrainz(false)));
     let labs = "/labs/similar-artists/json";
 
     let answered = on
@@ -1982,35 +1913,6 @@ async fn provider_answers_survive_a_restart() {
 }
 
 /// The test settings with TheAudioDB's key saved as the test sets it.
-struct KeyedSettings {
-    inner: TestSettings,
-    audiodb_key: Mutex<String>,
-}
-
-impl CatalogSettings for KeyedSettings {
-    fn musicbrainz(&self) -> Option<MusicBrainzSettings> {
-        self.inner.musicbrainz()
-    }
-
-    fn preferences(&self) -> UserPreferences {
-        self.inner.preferences()
-    }
-
-    fn advanced(&self) -> AdvancedSettings {
-        AdvancedSettings {
-            audiodb_api_key: self.audiodb_key.lock().unwrap().as_str().into(),
-            ..self.inner.advanced()
-        }
-    }
-
-    fn listenbrainz_enabled(&self) -> bool {
-        self.inner.listenbrainz_enabled()
-    }
-
-    fn store_region(&self) -> Option<String> {
-        self.inner.store_region()
-    }
-}
 
 /// A popular song MusicBrainz cannot place is remembered for a day: the
 /// artist page does not search for it again before then, and does after.
@@ -2060,9 +1962,7 @@ async fn a_song_nothing_places_is_asked_again_after_a_day() {
     let catalog = catalog_on(
         Upstream::new(
             providers,
-            Arc::new(TestSettings {
-                mb_url: mb.to_owned(),
-            }),
+            Arc::new(test_settings(mb)),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -2116,33 +2016,6 @@ async fn fill_artist_images_skips_mb_when_audiodb_off_or_name_fallback_off() {
     use droppedneedle_providers::test_support::ScriptedWire;
     use droppedneedle_providers::{ProviderEndpoints, audiodb};
 
-    struct AudioDbSettings {
-        inner: TestSettings,
-        enabled: bool,
-        name_fallback: bool,
-    }
-    impl CatalogSettings for AudioDbSettings {
-        fn musicbrainz(&self) -> Option<MusicBrainzSettings> {
-            self.inner.musicbrainz()
-        }
-        fn preferences(&self) -> UserPreferences {
-            self.inner.preferences()
-        }
-        fn advanced(&self) -> AdvancedSettings {
-            AdvancedSettings {
-                audiodb_enabled: self.enabled,
-                audiodb_name_search_fallback: self.name_fallback,
-                ..self.inner.advanced()
-            }
-        }
-        fn listenbrainz_enabled(&self) -> bool {
-            self.inner.listenbrainz_enabled()
-        }
-        fn store_region(&self) -> Option<String> {
-            self.inner.store_region()
-        }
-    }
-
     let mb = "http://127.0.0.1:9/ws/2";
     let wire = Arc::new(ScriptedWire::new());
     let audiodb_url = format!("{}/123/artist-mb.php", audiodb::DEFAULT_BASE_URL);
@@ -2167,13 +2040,11 @@ async fn fill_artist_images_skips_mb_when_audiodb_off_or_name_fallback_off() {
     let off = catalog_on(
         Upstream::new(
             providers.clone(),
-            Arc::new(AudioDbSettings {
-                inner: TestSettings {
-                    mb_url: mb.to_owned(),
-                },
-                enabled: false,
-                name_fallback: false,
-            }),
+            Arc::new(test_settings(mb).with_advanced(AdvancedSettings {
+                audiodb_enabled: false,
+                audiodb_name_search_fallback: false,
+                ..AdvancedSettings::default()
+            })),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -2187,13 +2058,11 @@ async fn fill_artist_images_skips_mb_when_audiodb_off_or_name_fallback_off() {
     let on_mbid_only = catalog_on(
         Upstream::new(
             providers,
-            Arc::new(AudioDbSettings {
-                inner: TestSettings {
-                    mb_url: mb.to_owned(),
-                },
-                enabled: true,
-                name_fallback: false,
-            }),
+            Arc::new(test_settings(mb).with_advanced(AdvancedSettings {
+                audiodb_enabled: true,
+                audiodb_name_search_fallback: false,
+                ..AdvancedSettings::default()
+            })),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -2324,9 +2193,7 @@ async fn owned_top_songs_skip_mb_and_keep_owned_track_numbers() {
     let catalog = catalog_on(
         Upstream::new(
             providers.clone(),
-            Arc::new(TestSettings {
-                mb_url: mb.to_owned(),
-            }),
+            Arc::new(test_settings(mb)),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -2477,9 +2344,7 @@ async fn warm_song_group_falls_back_to_search_for_compilation_only_recording() {
     let catalog = catalog_on(
         Upstream::new(
             providers,
-            Arc::new(TestSettings {
-                mb_url: mb.to_owned(),
-            }),
+            Arc::new(test_settings(mb)),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -2546,9 +2411,7 @@ async fn precache_library_since_filters_by_watermark() {
     let catalog = catalog_on(
         Upstream::new(
             Arc::new(Providers::closed()),
-            Arc::new(TestSettings {
-                mb_url: "http://127.0.0.1:9/ws/2".to_owned(),
-            }),
+            Arc::new(test_settings("http://127.0.0.1:9/ws/2")),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -2626,12 +2489,8 @@ async fn background_artist_images_skips_live_audiodb_on_shared_key() {
     let dir = crate::common::ScratchDir::new("reads-catalog-bg-audiodb-key");
     crate::common::migrated_db(&dir.join("app.db"));
     let rig = AuthRig::new("reads-catalog-bg-audiodb-key").await;
-    let settings = Arc::new(KeyedSettings {
-        inner: TestSettings {
-            mb_url: musicbrainz::MB_API_BASE.to_owned(),
-        },
-        audiodb_key: Mutex::new("123".to_owned()),
-    });
+    let settings =
+        Arc::new(test_settings(musicbrainz::MB_API_BASE).with_dynamic_audiodb_key("123"));
     let catalog = catalog_on(
         Upstream::new(
             providers,
@@ -2658,7 +2517,7 @@ async fn background_artist_images_skips_live_audiodb_on_shared_key() {
         "background warming must not dial AudioDB on the shared free key"
     );
 
-    *settings.audiodb_key.lock().unwrap() = "custom-paid-key".to_owned();
+    settings.set_audiodb_key("custom-paid-key");
     let custom = catalog
         .artist_image_candidates(ARTIST, RequestPriority::BackgroundSync)
         .await;
@@ -2837,9 +2696,7 @@ async fn album_about_returns_wikipedia_summary_and_merged_tags_without_lastfm_or
     let catalog = catalog_on(
         Upstream::new(
             providers,
-            Arc::new(TestSettings {
-                mb_url: musicbrainz::MB_API_BASE.to_owned(),
-            }),
+            Arc::new(test_settings(musicbrainz::MB_API_BASE)),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -2989,9 +2846,7 @@ async fn album_about_returns_empty_when_musicbrainz_has_no_wiki_or_tags() {
     let catalog = catalog_on(
         Upstream::new(
             providers,
-            Arc::new(TestSettings {
-                mb_url: musicbrainz::MB_API_BASE.to_owned(),
-            }),
+            Arc::new(test_settings(musicbrainz::MB_API_BASE)),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -3099,9 +2954,7 @@ async fn keyless_top_albums_ranks_via_anonymous_popularity_with_prolific_and_com
                     ..ProviderEndpoints::closed()
                 },
             )),
-            Arc::new(TestSettings {
-                mb_url: mb_url.clone(),
-            }),
+            Arc::new(test_settings(mb_url.clone())),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -3189,9 +3042,7 @@ async fn keyless_top_albums_ranks_via_anonymous_popularity_with_prolific_and_com
     let rig_p = AuthRig::new("reads-catalog-keyless-albums-prolific").await;
     let upstream_p = Upstream::new(
         providers_p.clone(),
-        Arc::new(TestSettings {
-            mb_url: mb_url.clone(),
-        }),
+        Arc::new(test_settings(mb_url.clone())),
         crate::common::listening_store(&rig_p.platform),
     );
     let (_, mb_ns) = upstream_p.musicbrainz(RequestPriority::UserInitiated);
@@ -3286,7 +3137,7 @@ async fn keyless_top_albums_ranks_via_anonymous_popularity_with_prolific_and_com
                     ..ProviderEndpoints::closed()
                 },
             )),
-            Arc::new(TestSettings { mb_url }),
+            Arc::new(test_settings(mb_url)),
             crate::common::listening_store(&rig_c.platform),
         ),
         &dir_c,
@@ -3437,9 +3288,7 @@ async fn keyless_top_songs_uses_wikidata_deezer_id_and_falls_back_to_strict_sear
                     ..ProviderEndpoints::closed()
                 },
             )),
-            Arc::new(TestSettings {
-                mb_url: musicbrainz::MB_API_BASE.to_owned(),
-            }),
+            Arc::new(test_settings(musicbrainz::MB_API_BASE)),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -3635,7 +3484,7 @@ async fn keyless_top_albums_background_precache_does_not_poison_user_visits() {
     let catalog = Catalog::new(
         Upstream::new(
             providers.clone(),
-            Arc::new(TestSettings { mb_url }),
+            Arc::new(test_settings(mb_url)),
             crate::common::listening_store(&rig.platform),
         ),
         LocalCatalog::new(rig.platform.db.clone()),
@@ -3875,9 +3724,7 @@ async fn album_about_validates_wikipedia_host_upgrades_http_and_falls_back_from_
                     ..ProviderEndpoints::closed()
                 },
             )),
-            Arc::new(TestSettings {
-                mb_url: musicbrainz::MB_API_BASE.to_owned(),
-            }),
+            Arc::new(test_settings(musicbrainz::MB_API_BASE)),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,

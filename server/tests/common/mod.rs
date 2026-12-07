@@ -64,21 +64,18 @@ fn test_http() -> HttpClientFactory {
 }
 
 /// A fresh directory under the system temp dir, removed with everything in
-/// it when dropped. Use this for every scratch path so test runs leave
-/// nothing behind.
+/// it when dropped. Wraps [`droppedneedle_kernel::test_support::ScratchDir`]
+/// for infallible test setup.
 #[derive(Debug)]
-pub struct ScratchDir {
-    path: PathBuf,
-}
+pub struct ScratchDir(droppedneedle_kernel::test_support::ScratchDir);
 
 impl ScratchDir {
-    /// Create `<tmp>/dn-it-<tag>-<pid>-<seq>`.
+    /// Create `<tmp>/dn-it-<tag>-<pid>-<seq>-<uuid>`.
     pub fn new(tag: &str) -> Self {
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("dn-it-{tag}-{}-{seq}", std::process::id()));
-        std::fs::create_dir_all(&path).expect("scratch dir creates");
-        Self { path }
+        Self(
+            droppedneedle_kernel::test_support::ScratchDir::new(&format!("it-{tag}"))
+                .expect("scratch dir creates"),
+        )
     }
 }
 
@@ -86,19 +83,13 @@ impl std::ops::Deref for ScratchDir {
     type Target = Path;
 
     fn deref(&self) -> &Path {
-        &self.path
+        &self.0
     }
 }
 
 impl AsRef<Path> for ScratchDir {
     fn as_ref(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+        self.0.as_ref()
     }
 }
 

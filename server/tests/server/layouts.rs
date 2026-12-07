@@ -60,24 +60,63 @@ async fn next_event(sub: &mut Subscription, want: &str) -> Value {
             .await
             .expect("SSE frame arrives in time")
             .expect("event hub stays open");
-        if frame.name() == want {
+        if frame.seq() > sub.hello().seq && frame.name() == want {
             return serde_json::from_str(frame.data()).expect("SSE data is JSON");
         }
     }
 }
 
+/// All personal-layout journeys (CRUD/validation, lenient reads & rollback,
+/// role/reference preservation, and desktop grid placement) share one boot
+/// using distinct users under default `allow` policy.
+#[tokio::test]
+async fn personal_layouts_crud_lenient_roles_and_places() {
+    let app = TestApp::start("layouts-personal").await;
+    let admin = app.login_admin().await;
+
+    phase_personal_crud_concurrency_and_validation(&app, &admin).await;
+    phase_lenient_read_and_rollback(&app).await;
+    phase_role_preserving_projection_and_refs(&app, &admin).await;
+    phase_desktop_places(&app).await;
+
+    app.stop().await;
+}
+
+/// All house-layout and policy journeys (inherited preview, policies + SSE +
+/// reset-all, and service/source-gone availability) share one boot in order,
+/// resetting policy and house layout cleanly between phases.
+#[tokio::test]
+async fn house_layouts_policies_sse_inherited_and_availability() {
+    let app = TestApp::start("layouts-policies").await;
+    let admin = app.login_admin().await;
+
+    phase_inherited_layout(&app, &admin).await;
+    phase_policies_shared_house_reset_all_and_sse(&app, &admin).await;
+
+    // Reset policy back to `allow` before availability phase.
+    let (status, _) = call(
+        &app,
+        &admin,
+        "PUT",
+        POLICY,
+        Some(json!({ "mode": "allow" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    phase_service_and_source_gone_availability(&app, &admin).await;
+    app.stop().await;
+}
+
 /// Personal CRUD lifecycle, optimistic concurrency (`409 STALE_REVISION`),
 /// strict validation bounds, per-widget width/row rules, and role-preserving
 /// `import_card` availability.
-#[tokio::test]
-async fn personal_layout_crud_concurrency_and_validation() {
-    let app = TestApp::start("layouts-crud-validation").await;
-    let admin = app.login_admin().await;
-    let ada = app.login_user("ada").await;
-    let tia = app.login_user("tia").await;
+async fn phase_personal_crud_concurrency_and_validation(app: &TestApp, admin: &str) {
+    let ada = app.login_user("crud-ada").await;
+    let tia = app.login_user("crud-tia").await;
     let (status, body) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         &format!("/api/v3/admin/users/{}/role", tia.user_id),
         Some(json!({ "role": "trusted" })),
@@ -584,23 +623,19 @@ async fn personal_layout_crud_concurrency_and_validation() {
     assert_eq!(body["revision"], json!(2));
 
     // DELETE resets back to built-in default.
-    let (status, body) = call(&app, &ada.authorization, "DELETE", ME_HOME, None).await;
+    let (status, body) = call(app, &ada.authorization, "DELETE", ME_HOME, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["source"], json!("default"));
     assert_eq!(body["has_personal_layout"], json!(false));
     assert_eq!(body["revision"], json!(0));
     assert_eq!(body["document"]["items"].as_array().unwrap().len(), 17);
-
-    app.stop().await;
 }
 
 /// Lenient reads drop unknown/removed widget variants with a warning and
 /// auto-merge any registry built-in absent from both `items` and `hidden`
 /// into its registry anchor while keeping explicitly hidden built-ins hidden.
-#[tokio::test]
-async fn lenient_read_drops_unknown_variants_and_automerge_future_builtins() {
-    let app = TestApp::start("layouts-lenient-merge").await;
-    let ada = app.login_user("ada").await;
+async fn phase_lenient_read_and_rollback(app: &TestApp) {
+    let ada = app.login_user("lenient-ada").await;
 
     // Keep your_music_card, popular_albums, recently_added visible; explicitly hide
     // everything else EXCEPT trending_artists (anchor right after popular_albums)
@@ -797,22 +832,17 @@ async fn lenient_read_drops_unknown_variants_and_automerge_future_builtins() {
         "normalized rollback doc saves cleanly: {body}"
     );
     assert_eq!(body["revision"], json!(5));
-
-    app.stop().await;
 }
 
 /// Newly added role and playlist/smart-playlist checks enforce access on PUT
 /// while previously saved slots survive role downgrades or deleted playlists.
-#[tokio::test]
-async fn role_preserving_projection_and_newly_added_reference_checks() {
-    let app = TestApp::start("layouts-role-refs").await;
-    let admin_auth = app.login_admin().await;
-    let ada = app.login_user("ada").await;
-    let bob = app.login_user("bob").await;
-    let ex_admin = app.login_user("exadmin").await;
+async fn phase_role_preserving_projection_and_refs(app: &TestApp, admin_auth: &str) {
+    let ada = app.login_user("refs-ada").await;
+    let bob = app.login_user("refs-bob").await;
+    let ex_admin = app.login_user("refs-exadmin").await;
     let (status, body) = call(
-        &app,
-        &admin_auth,
+        app,
+        admin_auth,
         "PUT",
         &format!("/api/v3/admin/users/{}/role", ex_admin.user_id),
         Some(json!({ "role": "admin" })),
@@ -1087,24 +1117,19 @@ async fn role_preserving_projection_and_newly_added_reference_checks() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(body["error"]["code"], json!("ADMIN_WIDGET_FORBIDDEN"));
-
-    app.stop().await;
 }
 
 /// Admin personalization policy (`allow` / `house_default` / `force`),
 /// multi-admin shared house layout editing, privacy enforcement on shared
 /// layouts, `reset-all` mode gating, and SSE event publication.
-#[tokio::test]
-async fn personalization_policies_shared_house_layout_reset_all_and_sse() {
-    let app = TestApp::start("layouts-policies-sse").await;
-    let admin1_auth = app.login_admin().await;
-    let admin2 = app.login_user("admin2").await;
-    let ada = app.login_user("ada").await;
-    let bob = app.login_user("bob").await;
+async fn phase_policies_shared_house_reset_all_and_sse(app: &TestApp, admin1_auth: &str) {
+    let admin2 = app.login_user("pol-admin2").await;
+    let ada = app.login_user("pol-ada").await;
+    let bob = app.login_user("pol-bob").await;
 
     let (status, body) = call(
-        &app,
-        &admin1_auth,
+        app,
+        admin1_auth,
         "PUT",
         &format!("/api/v3/admin/users/{}/role", admin2.user_id),
         Some(json!({ "role": "admin" })),
@@ -1384,21 +1409,16 @@ async fn personalization_policies_shared_house_layout_reset_all_and_sse() {
     let shared_event = next_event(&mut ada_events, "layout.shared_changed").await;
     assert_eq!(shared_event, json!({ "page": "home", "revision": 0 }));
 
-    let (_, ada_default) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (_, ada_default) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(ada_default["source"], json!("default"));
     assert_eq!(ada_default["shared_revision"], json!(0));
-
-    app.stop().await;
 }
 
 /// Built-in service requirements (`Service`), custom source liveness
 /// (`SourceGone` for deleted/unshared playlists, deleted smart playlists, and
 /// retired artists), and hidden `discover-list:` playlist rejection.
-#[tokio::test]
-async fn service_and_source_gone_availability_and_discover_list_exclusion() {
-    let app = TestApp::start("layouts-availability").await;
-    let admin_auth = app.login_admin().await;
-    let ada = app.login_user("ada").await;
+async fn phase_service_and_source_gone_availability(app: &TestApp, admin_auth: &str) {
+    let ada = app.login_user("avail-ada").await;
 
     // Seed a regular playlist, a public playlist (for house), a discover-list:
     // playlist owned by Ada, a smart playlist, and two local artists (one live, one retired).
@@ -1725,19 +1745,14 @@ async fn service_and_source_gone_availability_and_discover_list_exclusion() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["error"]["code"], json!("PRIVATE_WIDGET_NOT_SHARED"));
-
-    app.stop().await;
 }
 
 /// A person with their own layout reads what they would fall back to, as
 /// they would see it, so arranging can show a reset before it is saved: the
 /// default under `allow`, the house layout under `house_default`, with an
 /// admin-only widget kept and marked for their role. Their own layout stays.
-#[tokio::test]
-async fn the_inherited_layout_is_the_house_or_the_default_as_the_caller_sees_it() {
-    let app = TestApp::start("layouts-inherited").await;
-    let admin = app.login_admin().await;
-    let ada = app.login_user("ada").await;
+async fn phase_inherited_layout(app: &TestApp, admin: &str) {
+    let ada = app.login_user("inh-ada").await;
 
     let own = json!({
         "version": 1,
@@ -1823,7 +1838,13 @@ async fn the_inherited_layout_is_the_house_or_the_default_as_the_caller_sees_it(
     assert_eq!(body["source"], json!("own"));
     assert_eq!(body["document"]["items"][0]["id"], json!("bi_genre_list"));
 
-    app.stop().await;
+    // Clean up personal layout, shared layout, and policy for the next phase.
+    let (status, _) = call(app, &ada.authorization, "DELETE", ME_HOME, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(app, admin, "DELETE", ADMIN_HOME, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(app, admin, "PUT", POLICY, Some(json!({ "mode": "allow" }))).await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 fn placed_item(widget: &str, width: &str, col: u8, row: u16) -> Value {
@@ -1836,10 +1857,8 @@ fn placed_item(widget: &str, width: &str, col: u8, row: u16) -> Value {
 /// Widgets keep the desktop cell a person put them in, gaps included; the
 /// default board comes placed; a place off the grid, too deep, half set or
 /// on another widget is refused.
-#[tokio::test]
-async fn desktop_places_are_kept_and_bad_places_are_refused() {
-    let app = TestApp::start("layouts-places").await;
-    let ada = app.login_user("ada").await;
+async fn phase_desktop_places(app: &TestApp) {
+    let ada = app.login_user("places-ada").await;
 
     let (status, body) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");

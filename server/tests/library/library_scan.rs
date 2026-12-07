@@ -3132,30 +3132,23 @@ async fn retag_across_two_windows(
 /// before the scan whose warning the brief asserts.
 fn retag_warnings() -> &'static std::sync::Mutex<Vec<String>> {
     static LINES: std::sync::OnceLock<std::sync::Mutex<Vec<String>>> = std::sync::OnceLock::new();
-    struct Capture;
-    impl std::io::Write for Capture {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            let line = String::from_utf8_lossy(buf);
-            if line.contains("retagged album")
-                || line.contains("tracks not continued")
-                || line.contains("not placed on the album's edition")
-                || line.contains("could not be merged")
-            {
-                retag_warnings()
-                    .lock()
-                    .expect("lines")
-                    .push(line.into_owned());
-            }
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
+    fn record(buf: &[u8]) {
+        let line = String::from_utf8_lossy(buf);
+        if line.contains("retagged album")
+            || line.contains("tracks not continued")
+            || line.contains("not placed on the album's edition")
+            || line.contains("could not be merged")
+        {
+            retag_warnings()
+                .lock()
+                .expect("lines")
+                .push(line.into_owned());
         }
     }
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     INSTALLED.call_once(|| {
         let subscriber = tracing_subscriber::fmt()
-            .with_writer(|| Capture)
+            .with_writer(|| crate::common::logs::FnWriter(record))
             .with_ansi(false)
             .with_max_level(tracing::level_filters::LevelFilter::WARN)
             .finish();

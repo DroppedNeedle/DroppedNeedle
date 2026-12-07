@@ -15,9 +15,8 @@ use std::sync::{
 use std::time::Duration;
 
 use droppedneedle_media::stream::engine::{
-    AudioSource, MediaBody, StreamEngine as _, StreamFault, StreamMedia, StreamOpen, StreamParams,
+    AudioSource, MediaBody, StreamEngine as _, StreamOpen, StreamParams,
 };
-use droppedneedle_media::stream::gateway::RemoteReader;
 use droppedneedle_media::stream::leases::{DirectGate, TranscodeGate};
 use futures_util::StreamExt as _;
 use transcode::{
@@ -121,20 +120,7 @@ impl FfmpegSpawner for FakeSpawner {
     }
 }
 
-/// Remote reader for a local-only gateway.
-struct NoRemote;
-
-impl RemoteReader for NoRemote {
-    async fn open_stream(
-        &self,
-        _source: AudioSource,
-        _key: &str,
-        _user_id: &str,
-        _head_only: bool,
-    ) -> Result<StreamMedia, StreamFault> {
-        Err(StreamFault::NotFound)
-    }
-}
+use crate::common::bundles::NoRemote;
 
 // ---------------------------------------------------------------------------
 // Test helpers

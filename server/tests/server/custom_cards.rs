@@ -64,7 +64,7 @@ async fn next_event(sub: &mut Subscription, want: &str) -> Value {
             .await
             .expect("SSE timeout")
             .expect("SSE channel closed");
-        if frame.name() == want {
+        if frame.seq() > sub.hello().seq && frame.name() == want {
             return serde_json::from_str(frame.data()).expect("valid event json");
         }
     }
@@ -181,11 +181,70 @@ fn card_spot(id: &str, card_id: &str, width: &str, rows: u8) -> Value {
     })
 }
 
+/// Reset custom cards, layouts, and policies between phases on a shared boot so
+/// each phase observes exact counts, caps, and revisions from a clean slate.
+async fn reset_cards_state(app: &TestApp, admin: &str) {
+    app.seed(
+        "DELETE FROM app_custom_cards;
+         DELETE FROM app_page_layouts;
+         DELETE FROM app_shared_page_layouts;"
+            .to_owned(),
+    )
+    .await;
+    let (status, _) = call(
+        app,
+        admin,
+        "PUT",
+        PERSONALIZATION,
+        Some(json!({ "mode": "allow" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(
+        app,
+        admin,
+        "PUT",
+        CARDS_POLICY,
+        Some(json!({ "code_cards_policy": "admins_only" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
 #[tokio::test]
-async fn personal_card_crud_etag_revision_and_validation() {
-    let app = TestApp::start("cards-crud-etag").await;
+async fn cards_crud_kv_delete_narrowing_and_limits() {
+    let app = TestApp::start("cards-crud-and-limits").await;
     let admin = app.login_admin().await;
-    let ada = app.login_user("ada").await;
+
+    phase_personal_card_crud_etag_revision_and_validation(&app, &admin).await;
+    reset_cards_state(&app, &admin).await;
+    phase_kv_state_limits_and_overwrite_accounting(&app).await;
+    reset_cards_state(&app, &admin).await;
+    phase_transactional_delete_strips_board_placements_and_broadcasts(&app, &admin).await;
+    reset_cards_state(&app, &admin).await;
+    phase_placed_card_stock_and_size_narrowing_never_bricks_layout_saves(&app, &admin).await;
+    reset_cards_state(&app, &admin).await;
+    phase_card_limits_enforced_for_personal_house_and_board_spots(&app, &admin).await;
+
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn cards_policy_privacy_usage_export_and_visual_custom_blocks() {
+    let app = TestApp::start("cards-policy-and-usage").await;
+    let admin = app.login_admin().await;
+
+    phase_house_scope_privacy_clone_usage_and_export_import(&app, &admin).await;
+    reset_cards_state(&app, &admin).await;
+    phase_visual_custom_code_blocks_enforce_policy_board_caps_and_usage(&app, &admin).await;
+    reset_cards_state(&app, &admin).await;
+    phase_code_cards_policy_admins_only_all_users_and_off(&app, &admin).await;
+
+    app.stop().await;
+}
+
+async fn phase_personal_card_crud_etag_revision_and_validation(app: &TestApp, admin: &str) {
+    let ada = app.login_user("crud-ada").await;
 
     // Member creates a visual card.
     let (status, created) = call(
@@ -440,15 +499,10 @@ async fn personal_card_crud_etag_revision_and_validation() {
             "{label}: {err}"
         );
     }
-
-    app.stop().await;
 }
 
-#[tokio::test]
-async fn card_limits_enforced_for_personal_house_and_board_spots() {
-    let app = TestApp::start("cards-limits").await;
-    let admin = app.login_admin().await;
-    let ada = app.login_user("ada").await;
+async fn phase_card_limits_enforced_for_personal_house_and_board_spots(app: &TestApp, admin: &str) {
+    let ada = app.login_user("limits-ada").await;
 
     // 20 personal card cap.
     for i in 1..=20 {
@@ -588,14 +642,10 @@ async fn card_limits_enforced_for_personal_house_and_board_spots() {
         saved["document"]["items"].as_array().expect("items").len(),
         4
     );
-
-    app.stop().await;
 }
 
-#[tokio::test]
-async fn kv_state_limits_and_overwrite_accounting() {
-    let app = TestApp::start("cards-kv-state").await;
-    let ada = app.login_user("ada").await;
+async fn phase_kv_state_limits_and_overwrite_accounting(app: &TestApp) {
+    let ada = app.login_user("kv-ada").await;
 
     let (status, created) = call(
         &app,
@@ -736,16 +786,14 @@ async fn kv_state_limits_and_overwrite_accounting() {
     assert_eq!(state["max_total_bytes"], json!(65_536));
     assert!(state["entries"].get("k_1").is_none());
     assert_eq!(state["entries"]["k_32"], json!(320));
-
-    app.stop().await;
 }
 
-#[tokio::test]
-async fn transactional_delete_strips_board_placements_and_broadcasts() {
-    let app = TestApp::start("cards-delete-strip").await;
-    let admin = app.login_admin().await;
-    let ada = app.login_user("ada").await;
-    let bob = app.login_user("bob").await;
+async fn phase_transactional_delete_strips_board_placements_and_broadcasts(
+    app: &TestApp,
+    admin: &str,
+) {
+    let ada = app.login_user("del-ada").await;
+    let bob = app.login_user("del-bob").await;
 
     // 1. Personal card delete strips owner's personal Home layout and bumps revision.
     let (status, pcard) = call(
@@ -917,15 +965,10 @@ async fn transactional_delete_strips_board_placements_and_broadcasts() {
     let (_, bob_after) = call(&app, &bob.authorization, "GET", ME_HOME, None).await;
     assert_eq!(bob_after["revision"], json!(2));
     assert_eq!(bob_after["document"]["items"], json!([]));
-
-    app.stop().await;
 }
 
-#[tokio::test]
-async fn code_cards_policy_admins_only_all_users_and_off() {
-    let app = TestApp::start("cards-policy").await;
-    let admin = app.login_admin().await;
-    let ada = app.login_user("ada").await;
+async fn phase_code_cards_policy_admins_only_all_users_and_off(app: &TestApp, admin: &str) {
+    let ada = app.login_user("policy-ada").await;
     let mut events = app.state().events.subscribe(&ada.user_id);
 
     // Default custom_cards policy is `admins_only`.
@@ -1200,15 +1243,10 @@ async fn code_cards_policy_admins_only_all_users_and_off() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let (_, home_csp_off) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(home_csp_off["csp_enforced"], json!(false));
-
-    app.stop().await;
 }
 
-#[tokio::test]
-async fn house_scope_privacy_clone_usage_and_export_import() {
-    let app = TestApp::start("cards-privacy-usage-export").await;
-    let admin = app.login_admin().await;
-    let ada = app.login_user("ada").await;
+async fn phase_house_scope_privacy_clone_usage_and_export_import(app: &TestApp, admin: &str) {
+    let ada = app.login_user("privacy-ada").await;
 
     // Enable `all_users` so both admin and member can create code cards for usage counting.
     let (status, _) = call(
@@ -1527,15 +1565,13 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
     .await;
     assert_eq!(status, StatusCode::OK, "{member_house_detail}");
     assert!(member_house_detail.get("updated_by_user_id").is_none());
-
-    app.stop().await;
 }
 
-#[tokio::test]
-async fn placed_card_stock_and_size_narrowing_never_bricks_layout_saves() {
-    let app = TestApp::start("cards-stock-narrow-prior").await;
-    let admin = app.login_admin().await;
-    let ada = app.login_user("ada").await;
+async fn phase_placed_card_stock_and_size_narrowing_never_bricks_layout_saves(
+    app: &TestApp,
+    admin: &str,
+) {
+    let ada = app.login_user("narrow-ada").await;
     let mut events = app.state().events.subscribe(&ada.user_id);
 
     // 1. Forged `source_kind` values (`imported` / `house_copy`) are refused on create.
@@ -1800,8 +1836,6 @@ async fn placed_card_stock_and_size_narrowing_never_bricks_layout_saves() {
     let (_, ada_after) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(ada_after["revision"], json!(3));
     assert_eq!(ada_after["document"]["items"], json!([]));
-
-    app.stop().await;
 }
 
 fn visual_with_custom_code_def(title: &str, reads: &[&str]) -> Value {
@@ -1855,11 +1889,11 @@ fn visual_custom_create_body(title: &str, reads: &[&str]) -> Value {
     })
 }
 
-#[tokio::test]
-async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
-    let app = TestApp::start("cards-visual-custom-blocks").await;
-    let admin = app.login_admin().await;
-    let ada = app.login_user("ada").await;
+async fn phase_visual_custom_code_blocks_enforce_policy_board_caps_and_usage(
+    app: &TestApp,
+    admin: &str,
+) {
+    let ada = app.login_user("vcustom-ada").await;
 
     // 1. Under default `admins_only`, member cannot create, import, or add custom code to a visual card.
     let (status, err) = call(
@@ -2257,6 +2291,4 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
     .await;
     assert_eq!(status, StatusCode::OK, "{stripped}");
     assert_eq!(stripped["capabilities"]["has_custom_code"], json!(false));
-
-    app.stop().await;
 }

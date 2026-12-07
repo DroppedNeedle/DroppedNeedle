@@ -46,5 +46,7 @@ async fn health_keeps_v2_shape_and_resolves_request_ids() {
         .raw("GET", "/health", &[("x-request-id", "caller-1")], None)
         .await;
     assert_eq!(echoed["x-request-id"], "caller-1");
+
+    crate::envelope::assert_envelope_and_no_test_hooks(&app).await;
     app.stop().await;
 }
