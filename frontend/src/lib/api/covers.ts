@@ -39,18 +39,6 @@ export function coverPath(kind: CoverKind, id: string, size = 500): string {
 	return coverEndpoint(kind, id, size);
 }
 
-/**
- * Root-relative path to a library album's own art (folder image or embedded
- * picture), by local album id. `coverVersion` makes a matching version cache
- * for good; without `size` the server sends the full-size image.
- */
-export function albumArtworkPath(albumId: string, coverVersion?: number, size?: CoverSize): string {
-	return v3('/api/v3/library/albums/{id}/artwork', {
-		path: { id: albumId },
-		query: { v: coverVersion, size: size === undefined ? undefined : String(size) }
-	});
-}
-
 /** The server's preferred cover for a local album. */
 export function preferredAlbumCoverPath(
 	albumId: string,
