@@ -1474,10 +1474,9 @@ pub fn aggregate_status(handle: &TaskHandle, transfers: &[&SlskdTransfer]) -> Ta
                 failed += 1;
                 audio_failed += audio;
             }
-        } else if flags.contains("inprogress") || flags.contains("initializing") {
-            if active_counts {
-                has_active_transfer = true;
-            }
+        } else if (flags.contains("inprogress") || flags.contains("initializing")) && active_counts
+        {
+            has_active_transfer = true;
         }
     }
 

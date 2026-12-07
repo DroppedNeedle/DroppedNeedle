@@ -3292,9 +3292,13 @@ async fn cancelled_task_during_enqueue_skips_client_and_emits_no_warn() {
     let cancel_a = async {
         // `max_in_flight` bumps before MockSlskd's search handler delay, whereas
         // `search_texts` is recorded only after the sleep finishes.
-        while mock.max_in_flight() == 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while mock.max_in_flight() == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("Race A search entered mock handler within 10s");
         journal
             .run("test.cancel_a", |store| {
                 store.cancel_task("t-cancel-search", 1_001.0)
@@ -3363,6 +3367,7 @@ async fn cancelled_task_during_enqueue_skips_client_and_emits_no_warn() {
         .run("test.seed_race_b", |store| {
             store.insert_task(
                 &NewTask {
+                    album_title: "album-b".to_owned(),
                     release_group_mbid: "rg-cancel-journal".to_owned(),
                     ..new_task("t-cancel-journal")
                 },
@@ -3380,9 +3385,13 @@ async fn cancelled_task_during_enqueue_skips_client_and_emits_no_warn() {
     let cancel_b = async {
         // Wait for the search to be deleted, then briefly for POST /transfers/downloads/peer-1
         // to pass the pre-enqueue check and enter MockSlskd's 350ms delayed enqueue handler.
-        while mock.deleted_searches() == 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while mock.deleted_searches() == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("Race B search completed and deleted within 10s");
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         journal
             .run("test.cancel_b", |store| {

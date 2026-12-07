@@ -396,10 +396,14 @@ pub async fn find(
 /// already returned `Ok(None)`.
 enum TaggedReleaseLookup {
     NotChecked,
-    Checked(Option<Release>),
+    Checked(Option<Box<Release>>),
 }
 
 impl TaggedReleaseLookup {
+    fn checked(found: Option<Release>) -> Self {
+        Self::Checked(found.map(Box::new))
+    }
+
     fn or(self, other: Self) -> Self {
         match self {
             Self::Checked(found) => Self::Checked(found),
@@ -457,7 +461,7 @@ async fn check_single_from_parent(
             return;
         }
         let found = match tagged_release_lookup {
-            TaggedReleaseLookup::Checked(found) => found,
+            TaggedReleaseLookup::Checked(found) => found.map(|release| *release),
             TaggedReleaseLookup::NotChecked => match library.release(&tagged, PRIORITY).await {
                 Ok(found) => found,
                 Err(error) => {
@@ -786,7 +790,7 @@ async fn check_pinned_sibling(
                     .eq_ignore_ascii_case(&target.release_group_mbid)));
     if !same_group {
         summary.other_album = Some(tagged.to_owned());
-        return TaggedReleaseLookup::Checked(Some(tagged_release));
+        return TaggedReleaseLookup::checked(Some(tagged_release));
     }
     let (equivalent, resolved) =
         match releases_content_equivalent(library, &pinned, &tagged_release, aliases).await {
@@ -795,14 +799,14 @@ async fn check_pinned_sibling(
                 summary.state = MatchState::Unavailable(detail);
                 summary.found = None;
                 summary.sibling_check = SiblingCheck::None;
-                return TaggedReleaseLookup::Checked(Some(tagged_release));
+                return TaggedReleaseLookup::checked(Some(tagged_release));
             }
         };
     if !equivalent {
         summary.sibling_check = SiblingCheck::TracklistDiffers {
             source_release_id: tagged.to_owned(),
         };
-        return TaggedReleaseLookup::Checked(Some(tagged_release));
+        return TaggedReleaseLookup::checked(Some(tagged_release));
     }
     let mut stripped = local.clone();
     for track in &mut stripped.tracks {
@@ -822,7 +826,7 @@ async fn check_pinned_sibling(
         summary.sibling_check = SiblingCheck::TracklistDiffers {
             source_release_id: tagged.to_owned(),
         };
-        return TaggedReleaseLookup::Checked(Some(tagged_release));
+        return TaggedReleaseLookup::checked(Some(tagged_release));
     }
     let all_writable = target.writes_tags
         && landing
@@ -844,7 +848,7 @@ async fn check_pinned_sibling(
             source_release_id: tagged.to_owned(),
         }
     };
-    TaggedReleaseLookup::Checked(Some(tagged_release))
+    TaggedReleaseLookup::checked(Some(tagged_release))
 }
 
 /// Maximum number of `canonical_recording` lookups performed while checking
@@ -1300,7 +1304,7 @@ async fn recall(
                 return only(
                     releases,
                     None,
-                    TaggedReleaseLookup::Checked(Some(known)),
+                    TaggedReleaseLookup::checked(Some(known)),
                     preferred_group,
                 );
             }
@@ -1316,7 +1320,7 @@ async fn recall(
                         return only(
                             releases,
                             None,
-                            TaggedReleaseLookup::Checked(Some(checked)),
+                            TaggedReleaseLookup::checked(Some(checked)),
                             preferred_group,
                         );
                     }
@@ -1324,7 +1328,7 @@ async fn recall(
                         return only(
                             releases,
                             Some(tagged),
-                            TaggedReleaseLookup::Checked(Some(found)),
+                            TaggedReleaseLookup::checked(Some(found)),
                             preferred_group,
                         );
                     }
@@ -1347,9 +1351,9 @@ async fn recall(
                 if in_group(&found, &preferred_group) {
                     let checked = found.clone();
                     fetch(Some(found), &mut releases);
-                    tagged_release = TaggedReleaseLookup::Checked(Some(checked));
+                    tagged_release = TaggedReleaseLookup::checked(Some(checked));
                 } else {
-                    tagged_release = TaggedReleaseLookup::Checked(Some(found));
+                    tagged_release = TaggedReleaseLookup::checked(Some(found));
                 }
             }
             None => {
