@@ -50,7 +50,7 @@ droppedneedle_kernel::sql_choice! {
         Name,
         /// Import time.
         DateAdded,
-        /// Release year, unknowns last.
+        /// Original release date with indexed year as a fallback, undated albums last.
         Year,
         /// Album artist, case folded.
         Artist,

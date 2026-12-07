@@ -270,8 +270,20 @@ pub(crate) use album_primary_format;
 pub(crate) use album_track;
 
 droppedneedle_kernel::sql! {
-    /// One album's aggregate columns over [`ALBUM_JOINS`].
-    pub(crate) fragment ALBUM_COLUMNS = "a.id AS id, a.title AS title, \
+    /// Original date from the album's tags, including year or month precision.
+    /// Fall back to its indexed year when the original tag is absent or malformed.
+    pub(crate) fragment ALBUM_RELEASE_DATE = "CASE WHEN substr(trim(a.original_release_date), 1, 4) <> '0000' AND ( \
+        trim(a.original_release_date) GLOB '[0-9][0-9][0-9][0-9]' \
+        OR trim(a.original_release_date) GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]' \
+        OR trim(a.original_release_date) GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]') \
+        THEN trim(a.original_release_date) WHEN a.year BETWEEN 1 AND 9999 \
+        THEN printf('%04d', a.year) END";
+    pub(crate) fragment ALBUM_RELEASE_YEAR = "CAST(substr(" + ALBUM_RELEASE_DATE + ", 1, 4) AS INTEGER)";
+    fragment ALBUM_UNDATED = "(" + ALBUM_RELEASE_DATE + " IS NULL)";
+    fragment ALBUM_RELEASE_KEY = "COALESCE(" + ALBUM_RELEASE_DATE + ", '')";
+
+    /// One album's aggregate columns over [`ALBUM_JOINS`], apart from its year.
+    fragment ALBUM_SUMMARY_COLUMNS = "a.id AS id, a.title AS title, \
         CASE WHEN EXISTS (SELECT 1 FROM local_album_artists laa \
          WHERE laa.local_album_id = a.id AND laa.local_artist_id != a.album_artist_id) \
          THEN COALESCE(NULLIF(a.album_artist_name, ''), an.display_name, '') \
@@ -286,7 +298,7 @@ droppedneedle_kernel::sql! {
         COALESCE(SUM(t.file_size_bytes), 0) AS total_size_bytes, "
         + "a.primary_format AS format, "
         + (album_primary_bitrate!("a", "t")) + " AS bit_rate, \
-        a.year AS year, a.is_compilation AS is_compilation, \
+        a.is_compilation AS is_compilation, \
         COALESCE(w.source IN ('folder','embedded'), 0) AS cover_available, \
         CASE WHEN w.source IN ('folder','embedded') THEN w.version END AS art_version, \
         a.created_at / 1000.0 AS date_added, \
@@ -294,6 +306,8 @@ droppedneedle_kernel::sql! {
          AND c.state NOT IN ('linked','cancelled','stale')) AS contribution_id, \
         (SELECT c.state FROM library_contribution_drafts c WHERE c.local_album_id = a.id \
          AND c.state NOT IN ('linked','cancelled','stale')) AS contribution_state";
+    /// The album projection for library views.
+    pub(crate) fragment ALBUM_COLUMNS = ALBUM_SUMMARY_COLUMNS + ", " + ALBUM_RELEASE_YEAR + " AS year";
     /// The album projection's joins. Track joins keep indexed tracks only;
     /// a statement over them groups by `a.id`.
     pub(crate) fragment ALBUM_JOINS = (concat!(
@@ -317,20 +331,18 @@ droppedneedle_kernel::sql! {
     /// the optional folded genre three times, `year_from` twice, `year_to`
     /// twice, then the lossless format filter (`? IS NULL`, the comma-wrapped
     /// lossless format list, and `1` for lossless or `0` for lossy).
-    pub(crate) fragment ALBUM_FILTER = (concat!(
-        owned_album!("a"),
-        " AND (? IS NULL OR a.title_folded LIKE ? ESCAPE '\\' \
+    pub(crate) fragment ALBUM_FILTER = (owned_album!("a"))
+        + " AND (? IS NULL OR a.title_folded LIKE ? ESCAPE '\\' \
          OR a.album_artist_name_folded LIKE ? ESCAPE '\\') \
          AND (? IS NULL OR a.album_artist_id = ? \
          OR EXISTS (SELECT 1 FROM local_album_artists laa \
          WHERE laa.local_album_id = a.id AND laa.local_artist_id = ?)) \
-         AND (? IS NULL OR (a.year >= ? AND a.year < ? + 10)) \
+         AND (? IS NULL OR ("
+        + ALBUM_RELEASE_YEAR + " >= ? AND " + ALBUM_RELEASE_YEAR + " < ? + 10)) \
          AND (? IS NULL OR (instr(?, ',' || COALESCE(a.primary_format, '') || ',') > 0) = ?) \
-         AND ",
-        album_min_tracks!("a"),
-        " AND (? IS NULL OR ",
-        rated_within!("album", "a.id"),
-        ") AND (? IS NULL OR a.id IN (SELECT value FROM json_each(?))) \
+         AND " + (album_min_tracks!("a"))
+        + " AND (? IS NULL OR " + (rated_within!("album", "a.id"))
+        + ") AND (? IS NULL OR a.id IN (SELECT value FROM json_each(?))) \
          AND (? IS NULL OR a.id IN ( \
              SELECT tg.local_album_id \
              FROM local_track_genres g \
@@ -341,10 +353,9 @@ droppedneedle_kernel::sql! {
              FROM local_tracks tg2 \
              WHERE tg2.genre_folded = ? AND tg2.availability = 'indexed' \
          )) \
-         AND (? IS NULL OR a.year >= ?) \
-         AND (? IS NULL OR a.year <= ?) \
-         AND (? IS NULL OR (instr(?, ',' || LOWER(COALESCE(a.primary_format, '')) || ',') > 0) = ?)"
-    ));
+         AND (? IS NULL OR " + ALBUM_RELEASE_YEAR + " >= ?) \
+         AND (? IS NULL OR " + ALBUM_RELEASE_YEAR + " <= ?) \
+         AND (? IS NULL OR (instr(?, ',' || LOWER(COALESCE(a.primary_format, '')) || ',') > 0) = ?)";
     /// Owned copies whose edition is accepted (a release, no match flag,
     /// no custom edition), so a guess never counts tracks of a release the
     /// files may not be: each copy's release and indexed file count, in
@@ -481,36 +492,34 @@ droppedneedle_kernel::sql! {
     /// The newest owned albums' ids, walking the creation index.
     pub(crate) RECENT_ALBUM_IDS = "SELECT a.id FROM local_albums a WHERE "
         + (owned_album!("a")) + " ORDER BY a.created_at DESC, a.id DESC LIMIT ?";
-    /// Owned albums per decade, oldest decade first. Matches the exact partial
-    /// predicate of `idx_local_albums_latest_release` so SQLite walks the
-    /// covering index.
-    pub(crate) DECADES = "SELECT (a.year / 10 * 10) AS decade, COUNT(*) AS album_count \
-        FROM local_albums a \
+    /// Owned albums per decade, oldest first; albums without a year sit out.
+    pub(crate) DECADES = "SELECT (" + ALBUM_RELEASE_YEAR + " / 10 * 10) AS decade, \
+        COUNT(*) AS album_count FROM local_albums a \
         WHERE a.retired_into_album_id IS NULL AND a.has_indexed_track = 1 \
-        AND a.year IS NOT NULL \
+        AND " + ALBUM_RELEASE_DATE + " IS NOT NULL \
         GROUP BY decade ORDER BY decade ASC";
-    /// Newest owned album in `[?1, ?2)` carrying local artwork, walking
-    /// `idx_local_albums_latest_release` and stopping at the first match.
+    /// Newest owned album in `[?1, ?2)` carrying local artwork.
     pub(crate) DECADE_COVER_LOCAL = "SELECT a.id FROM local_albums a \
         WHERE a.retired_into_album_id IS NULL AND a.has_indexed_track = 1 \
-        AND a.year IS NOT NULL AND a.year >= ?1 AND a.year < ?2 \
+        AND " + ALBUM_RELEASE_DATE + " IS NOT NULL AND " + ALBUM_RELEASE_YEAR + " >= ?1 \
+        AND " + ALBUM_RELEASE_YEAR + " < ?2 \
         AND EXISTS ( \
             SELECT 1 FROM local_album_artwork w \
             WHERE w.local_album_id = a.id AND w.source IN ('folder', 'embedded') \
         ) \
-        ORDER BY a.year DESC, a.created_at DESC, a.id ASC \
+        ORDER BY " + ALBUM_RELEASE_DATE + " DESC, a.created_at DESC, a.id DESC \
         LIMIT 1";
-    /// Newest owned album in `[?1, ?2)` linked to a MusicBrainz release group,
-    /// walking `idx_local_albums_latest_release` and stopping at the first match.
+    /// Newest owned album in `[?1, ?2)` linked to a MusicBrainz release group.
     pub(crate) DECADE_COVER_GROUP = "SELECT a.id FROM local_albums a \
         WHERE a.retired_into_album_id IS NULL AND a.has_indexed_track = 1 \
-        AND a.year IS NOT NULL AND a.year >= ?1 AND a.year < ?2 \
+        AND " + ALBUM_RELEASE_DATE + " IS NOT NULL AND " + ALBUM_RELEASE_YEAR + " >= ?1 \
+        AND " + ALBUM_RELEASE_YEAR + " < ?2 \
         AND EXISTS ( \
             SELECT 1 FROM local_album_external_identities ae \
             WHERE ae.local_album_id = a.id AND " + (musicbrainz!("ae")) + " \
             AND trim(ae.release_group_mbid) != '' \
         ) \
-        ORDER BY a.year DESC, a.created_at DESC, a.id ASC \
+        ORDER BY " + ALBUM_RELEASE_DATE + " DESC, a.created_at DESC, a.id DESC \
         LIMIT 1";
 
     /// One track's columns over [`TRACK_JOINS`].
@@ -1645,8 +1654,9 @@ pub(crate) fn album_keys(sort: AlbumSort, descending: bool) -> Vec<OrderKey> {
             vec![("a.created_at", d), ("a.id", d)]
         }
         AlbumSort::Year => vec![
-            ("(a.year IS NULL)", false),
-            ("COALESCE(a.year, 0)", d),
+            (ALBUM_UNDATED, false),
+            (ALBUM_RELEASE_KEY, d),
+            ("a.created_at", d),
             ("a.id", d),
         ],
         AlbumSort::Artist => vec![
@@ -3207,7 +3217,7 @@ pub(crate) fn player_album_count(shape: AlbumShape) -> String {
 /// has no files answers as an unknown id.
 pub(crate) fn player_albums_in(ids: ListLen) -> String {
     format!(
-        "SELECT {ALBUM_COLUMNS}, {ALBUM_EXTRAS} {ALBUM_JOINS} {ALBUM_EXTRA_JOINS} \
+        "SELECT {ALBUM_SUMMARY_COLUMNS}, a.year AS year, {ALBUM_EXTRAS} {ALBUM_JOINS} {ALBUM_EXTRA_JOINS} \
          WHERE a.id IN ({}) AND {} GROUP BY a.id",
         marks(ids),
         owned_album!("a")

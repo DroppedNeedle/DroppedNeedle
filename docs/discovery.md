@@ -25,7 +25,7 @@ Home, Discover, radio and mixes, where covers and artist pictures come from, and
 
 ## Home
 
-Home shows your library first: recently added albums, your albums, Latest Releases (albums in your library, newest release year first), the artists you have the most albums by, what you played lately in DroppedNeedle, Milestone Anniversaries and a Browse Genres grid. These come straight from the database, so the page is up as soon as you open it. Milestone Anniversaries lists library albums turning 10, 20, 25, 30, 40, 50 or 60 this year, oldest first. Your Top Albums are the albums you played most in DroppedNeedle over the last 30 days, once you have played at least three; until then they are your top albums this month from ListenBrainz.
+Home shows your library first: recently added albums, your albums, Latest Releases (albums in your library, newest original release date first, with the indexed year as a fallback), the artists you have the most albums by, what you played lately in DroppedNeedle, Milestone Anniversaries and a Browse Genres grid. These come straight from the database, so the page is up as soon as you open it. Milestone Anniversaries lists library albums turning 10, 20, 25, 30, 40, 50 or 60 this year, oldest first. Your Top Albums are the albums you played most in DroppedNeedle over the last 30 days, once you have played at least three; until then they are your top albums this month from ListenBrainz.
 
 **New from your artists** shows new music from artists you play, own or follow, and from similar artists. It uses release dates from the last 90 days and links to the full list. Hide it with Customise if you don't want it.
 
