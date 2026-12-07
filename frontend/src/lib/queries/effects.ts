@@ -524,10 +524,6 @@ export const EFFECTS = {
 	anyLibraryActivityChanged: (): Sweep[] => [
 		{ everyScope: [LibraryQueryKeyFactory.feature, 'activity'] }
 	],
-	/** Identity preparation runs. */
-	identityPreparationsChanged: (userId: UserId): Sweep[] => [
-		{ key: LibraryQueryKeyFactory.identityPreparationsPrefix(userId) }
-	],
 	/** Identity repair runs. */
 	repairsChanged: (): Sweep[] => [{ key: LibraryQueryKeyFactory.repairsPrefix() }],
 	/** The library's review lists. */
@@ -874,7 +870,6 @@ export const albumLocalCopyChanged = fact('albumLocalCopyChanged');
 export const albumRemovalsChanged = fact('albumRemovalsChanged');
 export const libraryPoliciesChanged = fact('libraryPoliciesChanged');
 export const anyLibraryActivityChanged = fact('anyLibraryActivityChanged');
-export const identityPreparationsChanged = fact('identityPreparationsChanged');
 export const repairsChanged = fact('repairsChanged');
 export const reviewsChanged = fact('reviewsChanged');
 export const retagPairsChanged = fact('retagPairsChanged');

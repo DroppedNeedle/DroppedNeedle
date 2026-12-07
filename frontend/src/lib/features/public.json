@@ -109,8 +109,6 @@
 		"queries/LibraryAlbumHistoryQueries.svelte.ts",
 		"queries/LibraryCatalogMutations.svelte.ts",
 		"queries/LibraryContributionMutations.svelte.ts",
-		"queries/LibraryIdentityPreparationMutations.svelte.ts",
-		"queries/LibraryIdentityPreparationQueries.svelte.ts",
 		"queries/LibraryMutations.svelte.ts",
 		"queries/LibraryQueries.svelte.ts",
 		"queries/LibraryQueryKeyFactory.ts",

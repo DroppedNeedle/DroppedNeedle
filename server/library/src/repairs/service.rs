@@ -16,7 +16,7 @@ use super::classify;
 use super::hygiene;
 use super::models::{
     EditionSummary, FindingCode, FindingPage, HYGIENE_VERSION, MANAGEMENT_MAPPING_VERSION,
-    NewRepair, Phase, PreparationEstimate, Purpose, RepairEstimate, Summary, Verdict,
+    NewRepair, Phase, Purpose, RepairEstimate, Summary, Verdict,
 };
 use super::plays;
 use super::reasons;
@@ -145,17 +145,6 @@ impl Repairs {
         self.db.read_blocking("repairs.estimate_repair", |conn| {
             Ok(store::estimate_repair(conn, &roots)?)
         })
-    }
-
-    pub fn estimate_preparation(
-        &self,
-        root_ids: Vec<String>,
-    ) -> Result<PreparationEstimate, OperationError> {
-        let roots = dedupe(root_ids);
-        self.db
-            .read_blocking("repairs.estimate_preparation", |conn| {
-                Ok(store::estimate_preparation(conn, &roots)?)
-            })
     }
 
     /// A page of a purpose's jobs, newest first, and the `(created_at, id)`

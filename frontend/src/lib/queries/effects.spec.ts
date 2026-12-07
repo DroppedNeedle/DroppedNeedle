@@ -222,7 +222,6 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	albumLocalCopyChanged: [key(U, 'album-match', 'job', 'local')],
 	albumRemovalsChanged: [key(U, 'library', 'catalog', 'album-removals')],
 	anyLibraryActivityChanged: [every('library', 'activity')],
-	identityPreparationsChanged: [key(U, 'library', 'operations', 'identity-preparations')],
 	repairsChanged: [key('admin', 'library', 'operations', 'repairs')],
 	reviewsChanged: [key('admin', 'library', 'reviews')],
 	libraryPoliciesChanged: [key('admin', 'library', 'policy')],

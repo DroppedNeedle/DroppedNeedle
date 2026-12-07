@@ -626,8 +626,7 @@ pub struct UpdateCustomCardRequest {
     pub definition: CardDefinition,
 }
 
-/// Optional request body for `POST /api/v3/custom-cards/{card_id}/duplicate`
-/// and `POST /api/v3/admin/custom-cards/{card_id}/clone-to-house`.
+/// Optional request body for `POST /api/v3/admin/custom-cards/{card_id}/clone-to-house`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DuplicateCustomCardRequest {
