@@ -90057,7 +90057,7 @@
           },
           "art_missing": {
             "type": "boolean",
-            "description": "True when the library has no cover to show for its album."
+            "description": "True when there is no album artwork source to display."
           },
           "artist_name": {
             "type": "string",
@@ -90090,6 +90090,13 @@
               "null"
             ],
             "description": "That album's release group, when it is matched: the cover the web\nUI falls back to when the album has no art of its own."
+          },
+          "release_mbid": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The imported listen's release, for artwork when there is no local track."
           }
         }
       },

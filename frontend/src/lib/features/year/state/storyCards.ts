@@ -114,7 +114,9 @@ export function songArt(song: Song): StoryArt {
 		? null
 		: song.album_id
 			? preferredAlbumCoverPath(song.album_id)
-			: byGroup && coverPath('release-group', byGroup, 500);
+			: song.release_mbid
+				? coverPath('release', song.release_mbid)
+				: byGroup && coverPath('release-group', byGroup);
 	return {
 		path,
 		seed: byGroup ?? song.album_name ?? song.name,

@@ -362,14 +362,15 @@ impl YearReviews {
                 album_id: song.album_id.clone(),
                 album_name: song.album_name.clone(),
                 release_group_mbid: song.album_id.as_deref().and_then(album_group),
+                release_mbid: song.release_mbid.clone(),
                 cover_available: song.album_id.as_deref().is_some_and(album_cover),
                 name: song.tally.name.clone(),
                 artist_name: song.artist_name.clone(),
                 plays: song.tally.plays,
-                art_missing: song
-                    .album_id
-                    .as_ref()
-                    .is_none_or(|id| albums_missing.contains(id) || !read.albums.contains_key(id)),
+                art_missing: song.release_mbid.is_none()
+                    && song.album_id.as_ref().is_none_or(|id| {
+                        albums_missing.contains(id) || !read.albums.contains_key(id)
+                    }),
             })
             .collect();
         let (month, month_plays, month_album) = &lists.busiest_month;

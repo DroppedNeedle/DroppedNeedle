@@ -37,6 +37,30 @@ describe('storyCards', () => {
 		expect(keys).toEqual(['intro', 'minutes', 'summary']);
 	});
 
+	it('uses the listened release for artwork when the song has no library track', () => {
+		const release = '12345678-1234-4234-8234-123456789012';
+		const cards = storyCards({
+			...base,
+			top_songs: [
+				{
+					id: null,
+					name: 'Imported Original',
+					artist_name: 'Elsewhere One',
+					album_id: null,
+					album_name: null,
+					plays: 8,
+					release_group_mbid: null,
+					release_mbid: release,
+					cover_available: false,
+					art_missing: false
+				}
+			]
+		});
+		expect(cards.find((card) => card.key === 'top-song')?.art?.path).toBe(
+			`/api/v3/covers/release/${release}?size=500`
+		);
+	});
+
 	it("follows each No. 1 with its top five, shows genres and months, in the year's colours", () => {
 		const artist = (n: number, listened_ms = 60_000) => ({
 			id: `r${n}`,
