@@ -1144,11 +1144,11 @@ droppedneedle_kernel::sql! {
     }
     /// The live copy of one release group (lowercase), with or without
     /// files, for the catalog pages: its id, title, tagged album artist,
-    /// year, album artist MBID and whether it has files.
-    pub(crate) LOCAL_ALBUM = "SELECT b.id, b.title, COALESCE(b.album_artist_name, ''), b.year, \
-        (SELECT ae.provider_artist_id FROM local_artist_external_identities ae \
-         WHERE ae.local_artist_id = b.album_artist_id AND " + (musicbrainz!("ae"))
-        + "), b.has_indexed_track FROM local_albums b WHERE b.id = ("
+    /// release date, album artist MBID and whether it has files.
+    pub(crate) LOCAL_ALBUM = "SELECT a.id, a.title, COALESCE(a.album_artist_name, ''), "
+        + ALBUM_RELEASE_DATE + ", (SELECT ae.provider_artist_id FROM local_artist_external_identities ae \
+         WHERE ae.local_artist_id = a.album_artist_id AND " + (musicbrainz!("ae"))
+        + "), a.has_indexed_track FROM local_albums a WHERE a.id = ("
         + (copy_of_group!("= ?1")) + ")";
     /// The catalog pages' tracks of one album: disc, track and title order.
     pub(crate) LOCAL_ALBUM_TRACKS = "SELECT " + TRACK_COLUMNS + " " + TRACK_JOINS
