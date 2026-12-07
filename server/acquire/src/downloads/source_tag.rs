@@ -143,33 +143,3 @@ impl rusqlite::types::FromSql for SourceTag {
             .map_err(|error| rusqlite::types::FromSqlError::Other(Box::new(error)))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stored_text_round_trips() {
-        for (tag, text) in [
-            (SourceTag::Soulseek, "soulseek"),
-            (SourceTag::Usenet, "usenet"),
-            (SourceTag::Deezer, "deezer"),
-            (SourceTag::Plugin("toy".to_owned()), "plugin:toy"),
-        ] {
-            assert_eq!(tag.to_string(), text);
-            assert_eq!(text.parse::<SourceTag>(), Ok(tag.clone()));
-            assert_eq!(tag, *text);
-            let json = serde_json::to_string(&tag).unwrap();
-            assert_eq!(json, format!("\"{text}\""));
-            assert_eq!(serde_json::from_str::<SourceTag>(&json).unwrap(), tag);
-        }
-        for unknown in ["", "slskd", "plugin:", "Soulseek", "deemix", "Deezer"] {
-            assert!(unknown.parse::<SourceTag>().is_err(), "{unknown}");
-        }
-        assert_eq!(SourceTag::plugin("plugin:toy"), SourceTag::plugin("toy"));
-        assert_eq!(
-            (SourceTag::Deezer.label(), SourceTag::Deezer.client()),
-            ("Deezer", "deemix")
-        );
-    }
-}

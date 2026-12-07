@@ -240,7 +240,7 @@ export function fakeApi(routes: FakeRoutes): FakeApi {
 		const method = (init?.method ?? request?.method ?? 'GET').toUpperCase();
 		const url = new URL(
 			request ? request.url : input instanceof URL ? input.href : String(input),
-			window.location.origin
+			globalThis.location?.origin ?? 'http://localhost'
 		);
 		for (const route of compiled) {
 			if (route.method !== method) continue;

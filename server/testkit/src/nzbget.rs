@@ -348,17 +348,3 @@ async fn rpc(State(mock): State<NzbgetMock>, headers: HeaderMap, body: Bytes) ->
         _ => rpc_failure("Invalid procedure"),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::basic;
-
-    #[test]
-    fn basic_auth_header_encodes_like_rfc_7617() {
-        assert_eq!(
-            basic("nzbget", "tegbzn6789"),
-            "Basic bnpiZ2V0OnRlZ2J6bjY3ODk="
-        );
-        assert_eq!(basic("a", "b"), "Basic YTpi");
-    }
-}

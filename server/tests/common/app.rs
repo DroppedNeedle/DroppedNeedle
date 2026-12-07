@@ -25,7 +25,6 @@ use droppedneedle_library::scan::models::FailureCode;
 use droppedneedle_testkit::{
     remotes::{MockServer, serve_plex},
     slskd::MockSlskd,
-    usenet::{SabnzbdMock, serve_loopback},
 };
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
@@ -58,8 +57,8 @@ pub struct Login {
 ///
 /// Every outside service with an address fixed in code sits on a closed
 /// port, and no download client or media server is configured: a journey
-/// that wants one saves the address of `slskd`, `sabnzbd` or `plex` in
-/// Settings, as an admin would. The data directory is
+/// that wants one saves the address of [`TestApp::slskd`] or
+/// [`TestApp::plex`] in Settings, as an admin would. The data directory is
 /// `config.root_app_dir`. The background loops run as they do in
 /// production, so a journey waits on something it can observe (a row, a
 /// response, a call a mock recorded).
@@ -69,18 +68,8 @@ pub struct Login {
 pub struct TestApp {
     /// Deployment config, with every path under the scratch directory.
     pub config: AppConfig,
-    /// The mock slskd. Nothing calls it until Settings point at it.
-    // No journey configures a download client yet.
-    #[allow(dead_code)]
-    pub slskd: MockSlskd,
-    /// The mock SABnzbd behind `sabnzbd_url`.
-    #[allow(dead_code)]
-    pub sabnzbd: SabnzbdMock,
-    /// Where the mock SABnzbd listens.
-    #[allow(dead_code)]
-    pub sabnzbd_url: String,
-    /// The mock Plex server, at `plex.base_url`.
-    pub plex: MockServer,
+    slskd: tokio::sync::OnceCell<MockSlskd>,
+    plex: tokio::sync::OnceCell<MockServer>,
     outbound: bootstrap::Outbound,
     router: Option<Router>,
     // Boxed, as is the build below: the state is about 10 KB, and every
@@ -92,7 +81,6 @@ pub struct TestApp {
     server: Option<JoinHandle<bootstrap::Stopped>>,
     /// What the serving task logged at warning level and above.
     shutdown_log: Arc<Mutex<Vec<u8>>>,
-    sabnzbd_server: droppedneedle_testkit::usenet::ServerGuard,
     // Last, so the directory goes after everything that writes to it.
     _dir: ScratchDir,
 }
@@ -172,19 +160,10 @@ impl TestApp {
                 .expect("key file writes");
             place(&config);
 
-            let slskd = MockSlskd::start().await.expect("mock slskd starts");
-            let sabnzbd = SabnzbdMock::new();
-            let (sabnzbd_url, sabnzbd_server) = serve_loopback(sabnzbd.router())
-                .await
-                .expect("mock SABnzbd starts");
-            let plex = serve_plex().await.expect("mock Plex starts");
-
             let mut app = Self {
                 config,
-                slskd,
-                sabnzbd,
-                sabnzbd_url,
-                plex,
+                slskd: tokio::sync::OnceCell::new(),
+                plex: tokio::sync::OnceCell::new(),
                 outbound,
                 router: None,
                 state: None,
@@ -192,7 +171,6 @@ impl TestApp {
                 stop: None,
                 server: None,
                 shutdown_log: Arc::default(),
-                sabnzbd_server,
                 _dir: dir,
             };
             app.boot().await;
@@ -265,6 +243,21 @@ impl TestApp {
         self.halt().await;
         self.boot().await;
         self
+    }
+
+    /// The mock slskd, started on first use. Nothing calls it until Settings
+    /// point at it.
+    pub async fn slskd(&self) -> &MockSlskd {
+        self.slskd
+            .get_or_init(|| async { MockSlskd::start().await.expect("mock slskd starts") })
+            .await
+    }
+
+    /// The mock Plex server, started on first use, at `plex.base_url`.
+    pub async fn plex(&self) -> &MockServer {
+        self.plex
+            .get_or_init(|| async { serve_plex().await.expect("mock Plex starts") })
+            .await
     }
 
     /// The running app's state, for a test that reaches a bundle directly.
@@ -404,20 +397,11 @@ impl TestApp {
     /// Wait for something the app does in its own time. `check` is asked
     /// again and again until it answers, for up to [`PATIENCE`]; `what`
     /// names the wait if it never does.
-    pub async fn until<T, F>(&self, what: &str, mut check: impl FnMut() -> F) -> T
+    pub async fn until<T, F>(&self, what: &str, check: impl FnMut() -> F) -> T
     where
         F: Future<Output = Option<T>>,
     {
-        let deadline = Instant::now() + PATIENCE;
-        loop {
-            if let Some(found) = check().await {
-                return found;
-            }
-            assert!(Instant::now() < deadline, "never happened: {what}");
-            // Slower than the request limiter refills, so a check may ask
-            // the app each time round.
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        super::until(what, check).await
     }
 
     /// Add a library folder as the owner and wait for the scan the app gives
@@ -768,7 +752,6 @@ impl Drop for TestApp {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
-        self.sabnzbd_server.abort();
     }
 }
 

@@ -1,7 +1,20 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { rememberSignInReturn, returnPath, takeSignInReturn } from './signInReturn';
 
-afterEach(() => sessionStorage.clear());
+beforeEach(() => {
+	const storage = new Map<string, string>();
+	vi.stubGlobal('sessionStorage', {
+		getItem: (key: string) => storage.get(key) ?? null,
+		setItem: (key: string, value: string) => storage.set(key, value),
+		removeItem: (key: string) => storage.delete(key),
+		clear: () => storage.clear()
+	});
+	vi.stubGlobal('window', { location: { origin: 'http://localhost' } });
+});
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+});
 
 describe('sign-in return', () => {
 	it('keeps only pages inside the app', () => {

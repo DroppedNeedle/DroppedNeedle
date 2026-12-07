@@ -64,6 +64,7 @@ describe('playback session reporter', () => {
 	});
 	afterEach(() => {
 		vi.useRealTimers();
+		vi.unstubAllGlobals();
 	});
 
 	it.each([
@@ -108,7 +109,9 @@ describe('playback session reporter', () => {
 
 	it('reports nothing for a restored track that is never played', async () => {
 		const api = fakeApi({});
-		const beacon = vi.spyOn(navigator, 'sendBeacon').mockReturnValue(true);
+		const sendBeacon = vi.fn(() => true);
+		vi.stubGlobal('navigator', { sendBeacon });
+		vi.stubGlobal('window', new EventTarget());
 		const session = createPlaybackSession({
 			intervalMs: 10_000,
 			maxFailures: 3,
@@ -120,8 +123,7 @@ describe('playback session reporter', () => {
 		await session.end(180);
 		await vi.advanceTimersByTimeAsync(20_000);
 		expect(api.calls()).toEqual([]);
-		expect(beacon).not.toHaveBeenCalled();
-		beacon.mockRestore();
+		expect(sendBeacon).not.toHaveBeenCalled();
 	});
 
 	it('reports nothing for a library or YouTube track', async () => {

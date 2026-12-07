@@ -260,7 +260,8 @@ async fn acquire_held_request_starts_when_a_source_is_saved() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["count"], 1, "{body}");
     assert_eq!(body["items"][0]["waiting_reason"], "no_download_source");
-    assert!(app.slskd.search_texts().is_empty());
+    let slskd = app.slskd().await;
+    assert!(slskd.search_texts().is_empty());
 
     // The admin turns slskd on in Settings.
     let (status, body) = app
@@ -270,7 +271,7 @@ async fn acquire_held_request_starts_when_a_source_is_saved() {
             &[("authorization", admin.as_str())],
             Some(json!({
                 "enabled": true,
-                "url": app.slskd.base_url(),
+                "url": slskd.base_url(),
                 "api_key": "slskd-key",
             })),
         )
@@ -280,7 +281,7 @@ async fn acquire_held_request_starts_when_a_source_is_saved() {
     // The save itself starts the request: slskd is searched for the album
     // long before the worker's next pass on its own would come round.
     let searched = async {
-        while app.slskd.search_texts().is_empty() {
+        while slskd.search_texts().is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
