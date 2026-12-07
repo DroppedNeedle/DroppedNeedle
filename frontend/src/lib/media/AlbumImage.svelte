@@ -1,6 +1,7 @@
 <script lang="ts">
 	import BaseImage from './BaseImage.svelte';
-	import { albumArtworkPath } from '$lib/api/covers';
+	import { preferredAlbumCoverPath } from '$lib/api/covers';
+	import { coverRefreshToken } from '$lib/media/coverRefresh.svelte';
 	import { isValidMbid } from '$lib/utils/formatting';
 
 	interface Props {
@@ -50,41 +51,33 @@
 		retryOnError = undefined
 	}: Props = $props();
 
-	// `albumId` is a library album's local id. When `available` says it has art
-	// of its own, that art is shown; otherwise `mbid` (its release group, when
-	// linked) gives the release-group cover, and an unlinked album shows the
-	// fallback. A local id is never sent where an MBID belongs. Local art is
-	// asked at the size a release-group cover of this box would be, never at
-	// full size. Art the server knows is missing is never requested.
-	let localArtUrl = $derived(
-		albumId && available && !artMissing
-			? albumArtworkPath(
-					albumId,
-					coverVersion,
-					requestSize ?? (size === 'xs' || size === 'sm' || size === 'md' ? 250 : 500)
-				)
-			: null
-	);
+	const libraryCover = $derived.by(() => {
+		if (!albumId || artMissing || (!available && !isValidMbid(mbid))) return null;
+		const pixels = requestSize ?? (size === 'xs' || size === 'sm' || size === 'md' ? 250 : 500);
+		const url = preferredAlbumCoverPath(albumId, pixels, coverVersion);
+		const token = coverRefreshToken(mbid);
+		return token ? `${url}&_r=${encodeURIComponent(token)}` : url;
+	});
 </script>
 
 <BaseImage
-	mbid={localArtUrl ? '' : mbid}
+	mbid={libraryCover ? '' : mbid}
 	{alt}
 	{size}
 	{requestSize}
-	responsiveSizes={localArtUrl ? undefined : responsiveSizes}
+	{responsiveSizes}
 	{lazy}
 	{priority}
 	{showPlaceholder}
 	{className}
 	{rounded}
-	customUrl={localArtUrl ?? customUrl}
-	remoteUrl={artMissing ? null : remoteUrl}
+	customUrl={libraryCover ?? customUrl}
+	remoteUrl={artMissing || libraryCover ? null : remoteUrl}
 	{onload}
 	{testId}
-	source={localArtUrl ? 'local' : source}
-	available={artMissing ? false : albumId && !localArtUrl ? isValidMbid(mbid) : available}
-	retryOnError={retryOnError ?? !localArtUrl}
-	transparentFallback={Boolean(localArtUrl) && coverVersion !== undefined}
+	source={libraryCover ? 'local' : source}
+	available={!artMissing && (Boolean(libraryCover) || available)}
+	{retryOnError}
+	transparentFallback={Boolean(libraryCover) && coverVersion !== undefined}
 	imageType="album"
 />

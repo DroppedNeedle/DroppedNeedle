@@ -64,7 +64,11 @@ fn own_route(raw: &str) -> Option<String> {
     }
     let parts: Vec<&str> = path[API_PREFIX.len()..].split('/').collect();
     let id = match parts.as_slice() {
-        ["covers", "release-group" | "release" | "artist", id] => id,
+        [
+            "covers",
+            "album" | "release-group" | "release" | "artist",
+            id,
+        ] => id,
         ["library", "albums", id, "artwork"] => id,
         ["remotes", "plex" | "jellyfin" | "navidrome", "images", id] => id,
         _ => return None,

@@ -113,7 +113,7 @@ describe('search page album covers', () => {
 		await expect.element(page.getByRole('img', { name: 'Home Demos' })).not.toBeInTheDocument();
 		await expect
 			.poll(() => asked)
-			.toContainEqual(expect.stringContaining('/library/albums/album-art/artwork'));
+			.toContainEqual(expect.stringContaining('/covers/album/album-art'));
 		expect(asked).not.toContainEqual(expect.stringContaining('/library/albums/album-bare/'));
 	});
 });

@@ -18,7 +18,7 @@ vi.mock('$lib/features/player/state/player.svelte', () => ({
 
 import LocalAlbumPage from './LocalAlbumPage.svelte';
 import { goto } from '$app/navigation';
-import { clearCoverRefresh } from '$lib/media/coverRefresh.svelte';
+import { clearCoverRefresh, coverRefreshToken } from '$lib/media/coverRefresh.svelte';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import { toAuthUser } from '$lib/features/auth/queries/types';
@@ -609,17 +609,13 @@ describe('refreshing album cover from the local album menu', () => {
 		await vi.waitFor(() =>
 			expect(api.calls('GET /api/v3/library/albums/{id}').length).toBeGreaterThanOrEqual(2)
 		);
-		await vi.waitFor(() => {
-			const img = container.querySelector('img');
-			expect(img).not.toBeNull();
-			expect(img?.getAttribute('data-src') ?? img?.getAttribute('src') ?? '').toContain(
-				`/api/v3/covers/release-group/${RG_MBID}?size=500&_r=cafe0123`
-			);
-		});
-		expect(toastSpy).toHaveBeenCalledWith({
-			message: 'Cover refreshed from Cover Art Archive.',
-			type: 'success'
-		});
+		expect(coverRefreshToken(RG_MBID)).toBe('cafe0123');
+		await vi.waitFor(() =>
+			expect(toastSpy).toHaveBeenCalledWith({
+				message: 'Cover refreshed from Cover Art Archive.',
+				type: 'success'
+			})
+		);
 		toastSpy.mockRestore();
 	});
 

@@ -50,6 +50,6 @@ describe('mixQueue', () => {
 		const unlinked = track('Own', 'artist');
 		unlinked.album = { ...unlinked.album, musicbrainz_id: undefined, local_id: 'al-own' };
 		const [item] = mixQueue({ ...MIX, tracks: [unlinked] }, false);
-		expect(item.coverUrl).toMatch(/\/api\/v3\/library\/albums\/al-own\/artwork\?size=250$/);
+		expect(item.coverUrl).toMatch(/\/api\/v3\/covers\/album\/al-own\?size=250$/);
 	});
 });
