@@ -24,6 +24,8 @@ How DroppedNeedle scans your music, works out which album and edition each folde
 
 ## Browsing
 
+Administrators can add **Server plays** from **Columns** and sort by it on Albums and Tracks. It includes plays from all accounts. **My plays** on Tracks remains personal.
+
 On narrow screens, the album list shows album details below the title and uses the Sort albums menu.
 
 Use the list button beside the Albums sort menu to show a sortable table. **Columns** shows or hides the artist, release year, format, track count and date added. Select a heading with arrows to sort, and select it again to reverse the order. Switch back to the artwork grid to use the sort menu.

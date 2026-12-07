@@ -82,6 +82,56 @@ beforeEach(async () => {
 });
 
 describe('library tracks page', () => {
+	it('shows and sorts server-wide plays for an administrator', async () => {
+		await page.viewport(1280, 800);
+		authStore.setUser({ ...authStore.user!, role: 'admin' });
+		testPage.url = new URL('http://localhost/library/tracks?columns=serverPlays');
+		const api = fakeApi({
+			'GET /api/v3/library/tracks': {
+				items: [track('t1', 'First Song', 'Aurora')],
+				total: 1,
+				next: null,
+				server_plays: { t1: 123 }
+			},
+			'GET /api/v3/library/tracks/letters': { letters: [] },
+			'GET /api/v3/library/stats': stats
+		});
+		await renderWithQuery(TracksPage, {});
+		await expect.element(page.getByText('123', { exact: true })).toBeVisible();
+		expect(api.calls('GET /api/v3/library/tracks').at(-1)?.query.get('include_server_plays')).toBe(
+			'true'
+		);
+		await page.getByRole('button', { name: 'Server plays' }).click();
+		await expect.poll(() => testPage.url.searchParams.get('sort')).toBe('server-plays-desc');
+		await expect
+			.poll(() => api.calls('GET /api/v3/library/tracks').at(-1)?.query.get('sort'))
+			.toBe('server_plays');
+		expect(api.calls('GET /api/v3/library/tracks').at(-1)?.query.get('order')).toBe('desc');
+	});
+
+	it('ignores server-wide columns and ordering in a regular listener’s link', async () => {
+		testPage.url = new URL(
+			'http://localhost/library/tracks?columns=serverPlays,plays&sort=server-plays-desc'
+		);
+		const api = fakeApi({
+			'GET /api/v3/library/tracks': {
+				items: [track('t1', 'First Song', 'Aurora')],
+				total: 1,
+				next: null,
+				play_stats: { t1: { play_count: 7, last_played: null } }
+			},
+			'GET /api/v3/library/stats': stats
+		});
+		await renderWithQuery(TracksPage, {});
+		await expect.element(page.getByText('7', { exact: true })).toBeVisible();
+		await expect
+			.element(page.getByRole('columnheader', { name: 'Server plays' }))
+			.not.toBeInTheDocument();
+		const query = api.calls('GET /api/v3/library/tracks').at(-1)?.query;
+		expect(query?.get('sort')).toBe('date_added');
+		expect(query?.get('include_server_plays')).toBeNull();
+		expect(query?.get('include_play_stats')).toBe('true');
+	});
 	it('keeps track context, sorting and actions in a compact list', async () => {
 		await page.viewport(390, 844);
 		fakeApi({

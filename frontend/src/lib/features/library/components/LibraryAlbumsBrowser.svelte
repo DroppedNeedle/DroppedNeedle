@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { authStore } from '$lib/stores/authStore.svelte';
 	import { untrack, type Snippet } from 'svelte';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { page } from '$app/state';
@@ -62,35 +63,48 @@
 		title: 'Title A-Z',
 		title_desc: 'Title Z-A',
 		artist: 'Artist A-Z',
-		artist_desc: 'Artist Z-A'
+		artist_desc: 'Artist Z-A',
+		plays: 'Most played on server',
+		plays_asc: 'Least played on server'
 	} as const;
 	type Sort = keyof typeof SORTS | 'hearted';
-	const VALID_SORTS = Object.keys(SORTS) as (keyof typeof SORTS)[];
+	const canSeeServerPlays = $derived(authStore.isAdmin);
+	const validSorts = $derived(
+		(Object.keys(SORTS) as (keyof typeof SORTS)[]).filter(
+			(sort) => canSeeServerPlays || (sort !== 'plays' && sort !== 'plays_asc')
+		)
+	);
 
 	function isSort(value: string | null): value is Sort {
-		return VALID_SORTS.some((sort) => sort === value);
+		return validSorts.some((sort) => sort === value);
 	}
 
 	const initialMode = untrack(() => mode);
 	const tableLayout = $derived(page.url.searchParams.get('layout') === 'list');
 	const wide = new MediaQuery('min-width: 1024px');
 	const showHeaders = $derived(tableLayout && wide.current);
-	const labels = {
+	const columnLabels = {
+		serverPlays: 'Server plays',
 		artist: 'Artist',
 		year: 'Release year',
 		format: 'Format',
 		tracks: 'Tracks',
 		added: 'Date added'
 	};
-	type Column = keyof typeof labels;
+	type Column = keyof typeof columnLabels;
+	const labels = $derived.by(() => {
+		const { serverPlays, ...personal } = columnLabels;
+		return { ...personal, ...(canSeeServerPlays ? { serverPlays } : {}) };
+	});
+
 	const columns = $derived(
-		readColumns<Column>(page.url.searchParams.get('columns'), labels, [
+		readColumns<Column>(page.url.searchParams.get('columns'), columnLabels, [
 			'artist',
 			'year',
 			'format',
 			'tracks',
 			'added'
-		])
+		]).filter((column) => column !== 'serverPlays' || canSeeServerPlays)
 	);
 	const tableColumns = $derived(
 		`minmax(12rem, 2fr) ${columns.map(() => 'minmax(6.5rem, 1fr)').join(' ')}`
@@ -99,13 +113,14 @@
 	const columnSorts: Partial<Record<Column, readonly [Sort, Sort]>> = {
 		artist: ['artist', 'artist_desc'],
 		year: ['release_date_asc', 'release_date'],
-		added: ['added_asc', 'recent']
+		added: ['added_asc', 'recent'],
+		serverPlays: ['plays_asc', 'plays']
 	};
 
 	// All Albums starts on the sort this browser last chose here, in place before the
 	// first render; the favourites view has its own order and never writes this.
 	const keptSort = initialMode === 'all' ? keptFilter('album-sort', 'sort') : null;
-	let defaultSort = $state<Sort>(isSort(keptSort) ? keptSort : 'recent');
+	let defaultSort = $state<Sort>(untrack(() => (isSort(keptSort) ? keptSort : 'recent')));
 
 	// browse state lives in the url so it's shareable and back-button stable
 	const params = $derived.by(() => {
@@ -114,7 +129,7 @@
 		const rawSort = sp.get('sort') as Sort | null;
 		const valid = isSort(rawSort) || (favorites && rawSort === 'hearted');
 		return {
-			sort: valid ? rawSort : favorites ? 'hearted' : defaultSort,
+			sort: valid ? rawSort : favorites ? 'hearted' : isSort(defaultSort) ? defaultSort : 'recent',
 			q: sp.get('q') ?? '',
 			// `format` is the one-format link of before the filter menu.
 			formats: (sp.get('formats') ?? sp.get('format') ?? '')
@@ -142,6 +157,8 @@
 		title_desc: { sort: 'name', order: 'desc' },
 		artist: { sort: 'artist', order: 'asc' },
 		artist_desc: { sort: 'artist', order: 'desc' },
+		plays: { sort: 'server_plays', order: 'desc' },
+		plays_asc: { sort: 'server_plays', order: 'asc' },
 		hearted: {}
 	};
 
@@ -176,7 +193,10 @@
 		return out;
 	});
 	const blocks = getLibraryAlbumBlocksQuery(
-		() => albumParams,
+		() =>
+			tableLayout && columns.includes('serverPlays')
+				? { ...albumParams, includeServerPlays: true }
+				: albumParams,
 		() => offsets
 	);
 	const firstBlock = $derived(blocks[0]);
@@ -201,9 +221,13 @@
 	);
 	const total = $derived(firstBlock?.data?.total ?? 0);
 
-	function albumAt(index: number): AlbumView | undefined {
+	function blockAt(index: number) {
 		const at = Math.floor(index / BLOCK) * BLOCK;
-		return blocks[offsets.indexOf(at)]?.data?.items[index - at];
+		return blocks[offsets.indexOf(at)]?.data;
+	}
+
+	function albumAt(index: number): AlbumView | undefined {
+		return blockAt(index)?.items[index % BLOCK];
 	}
 
 	let list = $state<VirtualRows>();
@@ -300,7 +324,7 @@
 	backLabel="Back to library"
 />
 
-{#snippet albumCell(column: Column, album: AlbumView)}
+{#snippet albumCell(column: Column, album: AlbumView, index: number)}
 	{#if column === 'artist'}{album.artist_name}
 	{:else if column === 'year'}{album.year ?? '—'}
 	{:else if column === 'format'}
@@ -308,6 +332,8 @@
 	{:else if column === 'tracks'}
 		{trackCountLabel(album.track_count, album.expected_track_count)}
 		{#if album.unowned_count}<span> · {album.unowned_count} missing</span>{/if}
+	{:else if column === 'serverPlays'}
+		{(blockAt(index)?.server_plays?.[album.id] ?? 0).toLocaleString()}
 	{:else}{album.date_added == null ? '—' : date.format(album.date_added * 1000)}
 	{/if}
 {/snippet}
@@ -343,7 +369,7 @@
 				aria-label="Sort albums"
 			>
 				{#if params.favorites}<option value="hearted">Recently Favourited</option>{/if}
-				{#each VALID_SORTS as sort (sort)}
+				{#each validSorts as sort (sort)}
 					<option value={sort}>{SORTS[sort]}</option>
 				{/each}
 			</select>
@@ -445,7 +471,7 @@
 						{#each columns as column (column)}
 							{@const sorts = columnSorts[column]}
 							<ColumnHeading
-								label={labels[column]}
+								label={columnLabels[column]}
 								order={sorts && columnOrder(sorts)}
 								onsort={sorts ? () => sortColumn(sorts, column !== 'artist') : undefined}
 							/>
@@ -498,7 +524,7 @@
 											{#if !showHeaders && columns.length}
 												<span class="flex items-center gap-2 overflow-hidden text-xs text-muted">
 													{#each columns as column (column)}
-														<span class="shrink-0">{@render albumCell(column, album)}</span>
+														<span class="shrink-0">{@render albumCell(column, album, index)}</span>
 													{/each}
 												</span>
 											{/if}
@@ -508,7 +534,7 @@
 								{#if showHeaders}
 									{#each columns as column (column)}
 										<div role="cell" class="truncate text-muted">
-											{@render albumCell(column, album)}
+											{@render albumCell(column, album, index)}
 										</div>
 									{/each}
 								{/if}

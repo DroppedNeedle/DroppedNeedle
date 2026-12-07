@@ -59,6 +59,31 @@ beforeEach(async () => {
 });
 
 describe('library albums page', () => {
+	it('shows and sorts server-wide plays for an administrator', async () => {
+		await page.viewport(1280, 800);
+		authStore.setUser({ ...authStore.user!, role: 'admin' });
+		testPage.url = new URL('http://localhost/library/albums?layout=list&columns=serverPlays');
+		const api = fakeApi({
+			'GET /api/v3/library/albums': {
+				items: [album('a1', 'First Light', 2024)],
+				total: 1,
+				next: null,
+				server_plays: { a1: 123 }
+			},
+			'GET /api/v3/library/albums/formats': { items: [] }
+		});
+		await renderWithQuery(AlbumsPage, {});
+		await expect.element(page.getByText('123', { exact: true })).toBeVisible();
+		expect(api.calls('GET /api/v3/library/albums').at(-1)?.query.get('include_server_plays')).toBe(
+			'true'
+		);
+		await page.getByRole('button', { name: 'Server plays' }).click();
+		await expect.poll(() => testPage.url.searchParams.get('sort')).toBe('plays');
+		await expect
+			.poll(() => api.calls('GET /api/v3/library/albums').at(-1)?.query.get('sort'))
+			.toBe('server_plays');
+		expect(api.calls('GET /api/v3/library/albums').at(-1)?.query.get('order')).toBe('desc');
+	});
 	it('keeps artist and sorting available in the compact album list', async () => {
 		await page.viewport(390, 844);
 		testPage.url = new URL('http://localhost/library/albums?layout=list');

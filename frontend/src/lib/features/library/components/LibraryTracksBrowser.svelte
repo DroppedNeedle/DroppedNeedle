@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { authStore } from '$lib/stores/authStore.svelte';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { untrack, type Snippet } from 'svelte';
 	import { withBasePath } from '$lib/utils/basePath';
@@ -80,10 +81,18 @@
 		artist: 'Artist A-Z',
 		'artist-desc': 'Artist Z-A',
 		album: 'Album A-Z',
-		'album-desc': 'Album Z-A'
+		'album-desc': 'Album Z-A',
+		'server-plays': 'Least played on server',
+		'server-plays-desc': 'Most played on server'
 	} satisfies Record<Exclude<LibraryTrackSort, 'hearted' | 'random'>, string>;
-	const SORTS = Object.keys(sortLabels) as (keyof typeof sortLabels)[];
-	const labels = {
+	const canSeeServerPlays = $derived(authStore.isAdmin);
+	const validSorts = $derived(
+		(Object.keys(sortLabels) as (keyof typeof sortLabels)[]).filter(
+			(sort) => canSeeServerPlays || !sort.startsWith('server-plays')
+		)
+	);
+	const columnLabels = {
+		serverPlays: 'Server plays',
 		artist: 'Artist',
 		album: 'Album',
 		format: 'Format',
@@ -94,20 +103,26 @@
 		lastPlayed: 'Last played',
 		added: 'Date added'
 	};
-	type Column = keyof typeof labels;
+	type Column = keyof typeof columnLabels;
+	const labels = $derived.by(() => {
+		const { serverPlays, ...personal } = columnLabels;
+		return { ...personal, ...(canSeeServerPlays ? { serverPlays } : {}) };
+	});
+
 	const columnSorts: Partial<Record<Column, readonly [LibraryTrackSort, LibraryTrackSort]>> = {
 		artist: ['artist', 'artist-desc'],
 		album: ['album', 'album-desc'],
-		added: ['oldest', 'recent']
+		added: ['oldest', 'recent'],
+		serverPlays: ['server-plays', 'server-plays-desc']
 	};
 	const columns = $derived(
-		readColumns<Column>(page.url.searchParams.get('columns'), labels, [
+		readColumns<Column>(page.url.searchParams.get('columns'), columnLabels, [
 			'artist',
 			'album',
 			'format',
 			'duration',
 			'added'
-		])
+		]).filter((column) => column !== 'serverPlays' || canSeeServerPlays)
 	);
 	const wide = new MediaQuery('min-width: 1024px');
 	const compactColumns = $derived(
@@ -128,7 +143,8 @@
 		const favorites = mode === 'favorites' || sp.get('favorites') === '1';
 		const rawSort = sp.get('sort') as LibraryTrackSort | null;
 		const valid =
-			rawSort && (SORTS.some((sort) => sort === rawSort) || (favorites && rawSort === 'hearted'));
+			rawSort &&
+			(validSorts.some((sort) => sort === rawSort) || (favorites && rawSort === 'hearted'));
 		return {
 			q: sp.get('q') ?? '',
 			sort: (valid ? rawSort : favorites ? 'hearted' : 'recent') as LibraryTrackSort,
@@ -204,10 +220,13 @@
 		return out;
 	});
 	const blocks = getLibraryTrackBlocksQuery(
-		() =>
-			columns.includes('plays') || columns.includes('lastPlayed')
-				? { ...params, includePlayStats: true }
-				: params,
+		() => ({
+			...params,
+			...(columns.includes('plays') || columns.includes('lastPlayed')
+				? { includePlayStats: true }
+				: {}),
+			...(columns.includes('serverPlays') ? { includeServerPlays: true } : {})
+		}),
 		() => offsets
 	);
 	const ratings = getRatingsQuery(() =>
@@ -417,6 +436,8 @@
 		{@const rating = ratingOf(ratings.data, 'track', track.id)}
 		{rating ? `${rating} / 5` : '—'}
 	{:else if column === 'plays'}{history?.play_count?.toLocaleString() ?? '—'}
+	{:else if column === 'serverPlays'}
+		{(blockAt(index)?.server_plays?.[track.id] ?? 0).toLocaleString()}
 	{:else if column === 'lastPlayed'}{history?.last_played == null
 			? '—'
 			: date.format(history.last_played * 1000)}
@@ -491,7 +512,7 @@
 					{#if hasCompactDetails}
 						<span class="flex items-center gap-2 overflow-hidden text-xs text-muted">
 							{#each compactColumns as column (column)}
-								<span class="shrink-0" title={labels[column]}>
+								<span class="shrink-0" title={columnLabels[column]}>
 									{@render trackCell(column, track, index)}
 								</span>
 							{/each}
@@ -556,7 +577,7 @@
 				aria-label="Sort tracks"
 			>
 				{#if browse.favorites}<option value="hearted">Recently Favourited</option>{/if}
-				{#each SORTS as sort (sort)}
+				{#each validSorts as sort (sort)}
 					<option value={sort}>{sortLabels[sort]}</option>
 				{/each}
 			</select>
@@ -648,9 +669,11 @@
 						{#each columns as column (column)}
 							{@const sorts = columnSorts[column]}
 							<ColumnHeading
-								label={labels[column]}
+								label={columnLabels[column]}
 								order={sorts && columnOrder(sorts)}
-								onsort={sorts ? () => sortColumn(sorts, column === 'added') : undefined}
+								onsort={sorts
+									? () => sortColumn(sorts, column === 'added' || column === 'serverPlays')
+									: undefined}
 							/>
 						{/each}
 						<div role="columnheader" aria-label="Actions"></div>
