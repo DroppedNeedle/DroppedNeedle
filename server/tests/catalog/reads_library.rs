@@ -92,6 +92,52 @@ fn deps(beside: &AuthRig, db: &Db, lyrics: Option<Arc<dyn LyricsPort>>) -> Libra
 /// The signed-in user the routes run as.
 const ADA: (&str, Role) = ("user-ada", Role::User);
 
+#[tokio::test]
+async fn server_play_totals_are_aggregate_and_admin_only() {
+    let fixture = sqlite_fixture().await;
+    seed(
+        &fixture,
+        "INSERT INTO auth_users (id, display_name, role, created_at) VALUES ('user-ada', 'Ada', 'user', 1);
+         INSERT INTO library_play_history
+          (id,user_id,local_track_id,local_album_id,local_artist_id,track_name,artist_name,played_at)
+         VALUES
+          ('play-a','user-ada','t1','al1','a1','Song','Artist',1000),
+          ('play-b','u1','t1','al1','a1','Song','Artist',2000),
+          ('play-album','u1',NULL,'al1','a1','Album','Artist',3000);",
+    ).await;
+    let rig = AuthRig::new("server-play-totals").await;
+    let request = || {
+        Request::post("/api/v3/library/play-totals")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"artists":["a1"],"tracks":["t1","t1","t2"],"albums":["al1"]}"#,
+            ))
+            .unwrap()
+    };
+    let allowed = app(
+        deps(&rig, fixture.runtime.db(), None),
+        Some(("user-root", Role::Admin)),
+    )
+    .oneshot(request())
+    .await
+    .unwrap();
+    assert_eq!(allowed.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(allowed.into_body(), 4096)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        serde_json::json!({
+            "artists":{"a1":3},"tracks":{"t1":2},"albums":{"al1":3}
+        })
+    );
+    let refused = app(deps(&rig, fixture.runtime.db(), None), Some(ADA))
+        .oneshot(request())
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+}
+
 /// Router signed in as `caller`, or anonymous when None.
 fn app(deps: LibraryDeps, caller: Option<(&str, Role)>) -> Router {
     let router = local::routes().with_state(deps).into_router();
