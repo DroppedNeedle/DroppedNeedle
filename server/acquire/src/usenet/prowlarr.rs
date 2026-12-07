@@ -24,6 +24,7 @@ use super::newznab::{IndexerResult, UsenetRelease, newznab_retry_queries, parse_
 use crate::client_error::{ClientError, Service};
 use crate::downloads::source_tag::SourceTag;
 use crate::http::{decode_json, join_url, send_checked};
+use crate::slskd::query::primary_artist;
 
 // ---------------------------------------------------------------------------
 // Wire models (devopsarr/prowlarr-py shapes).
@@ -374,6 +375,7 @@ fn split_zone(time_part: &str) -> Option<(&str, i64)> {
 
 /// Cap on cached search entries before opportunistic eviction.
 const SEARCH_CACHE_CAP: usize = 256;
+type ProwlarrSearchCache = Mutex<HashMap<(String, String), (Instant, Vec<UsenetRelease>)>>;
 
 /// One Prowlarr instance as an indexer: either/or with the native Newznab
 /// list (the `usenet_search_backend` selector picks the composite primary).
@@ -387,7 +389,7 @@ pub struct ProwlarrIndexer {
     search_cache_ttl: Duration,
     rate_limit_backoff: Duration,
     timeout: Duration,
-    search_cache: super::newznab::SearchCache,
+    search_cache: ProwlarrSearchCache,
     backoff_until: Mutex<Option<Instant>>,
 }
 
@@ -418,15 +420,15 @@ impl ProwlarrIndexer {
         self.enabled && self.client.is_some()
     }
 
-    /// Album search: `artist album` free text.
+    /// Album search: `primary_artist album` free text.
     pub async fn search_album(
         &self,
         artist_name: &str,
         album_title: &str,
         timeout: Duration,
     ) -> Vec<IndexerResult> {
-        let query = format!("{artist_name} {album_title}");
-        self.search_with_ladder(query.trim(), timeout)
+        let primary = primary_artist(artist_name);
+        self.search_with_ladder(primary, album_title, true, timeout)
             .await
             .into_iter()
             .map(|usenet| IndexerResult {
@@ -436,15 +438,15 @@ impl ProwlarrIndexer {
             .collect()
     }
 
-    /// Track search: free-text `artist track`, same as the Newznab path.
+    /// Track search: free-text `primary_artist track`, same as the Newznab path.
     pub async fn search_track(
         &self,
         artist_name: &str,
         track_title: &str,
         timeout: Duration,
     ) -> Vec<IndexerResult> {
-        let query = format!("{artist_name} {track_title}");
-        self.search_with_ladder(query.trim(), timeout)
+        let primary = primary_artist(artist_name);
+        self.search_with_ladder(primary, track_title, false, timeout)
             .await
             .into_iter()
             .map(|usenet| IndexerResult {
@@ -455,8 +457,16 @@ impl ProwlarrIndexer {
     }
 
     /// Canonical query first; on a genuine clean empty, normalized retry
-    /// rungs (the #259/#711 ladder, same contract as `NewznabIndexer`).
-    async fn search_with_ladder(&self, query: &str, timeout: Duration) -> Vec<UsenetRelease> {
+    /// rungs (same contract as `NewznabIndexer`).
+    async fn search_with_ladder(
+        &self,
+        primary: &str,
+        subject: &str,
+        is_album: bool,
+        timeout: Duration,
+    ) -> Vec<UsenetRelease> {
+        let query = format!("{primary} {subject}");
+        let query = query.trim();
         if query.is_empty() {
             return Vec::new();
         }
@@ -464,7 +474,7 @@ impl ProwlarrIndexer {
         if !releases.is_empty() || !clean {
             return releases;
         }
-        for retry in newznab_retry_queries(query) {
+        for retry in newznab_retry_queries(primary, subject, is_album) {
             tracing::info!(
                 query = query,
                 normalized_query = retry.as_str(),
