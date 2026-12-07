@@ -5,10 +5,9 @@
 import { createQuery } from '@tanstack/svelte-query';
 import { playerStore } from '$lib/features/player/state/player.svelte';
 import { CardQueryKeyFactory } from '$lib/queries/featureKeys';
-import { STALE_DEFAULT } from '$lib/queries/staleTime';
 import { authStore } from '$lib/stores/authStore.svelte';
 import type { VisualSource } from '../queries/cards.svelte';
-import { executeCardRead } from '../bridge/reads';
+import { getCardReadQueryOptions } from '../bridge/reads';
 import { READ_FEED_REGISTRY, isCanonicalReadId, type CanonicalReadId } from '../runtime/manifest';
 import type { DnPlayerState } from '../runtime/protocol';
 import { needsBinding, SOURCE_IDS } from './document';
@@ -77,11 +76,24 @@ export function createVisualData(
 			const read = readable(source);
 			const params = source ? readParams(source) : {};
 			const uid = authStore.user?.id;
+			let options = null;
+			if (read) {
+				try {
+					options = getCardReadQueryOptions(read, params, uid);
+				} catch {
+					options = null;
+				}
+			}
+			if (!options) {
+				return {
+					queryKey: CardQueryKeyFactory.read(uid, source?.read ?? 'disabled', params),
+					enabled: false,
+					queryFn: () => Promise.resolve(undefined)
+				};
+			}
 			return {
-				queryKey: CardQueryKeyFactory.visual(uid, source?.read ?? '', params),
-				enabled: Boolean(uid && read && getEnabled()),
-				staleTime: STALE_DEFAULT,
-				queryFn: () => executeCardRead(read as CanonicalReadId, params)
+				...options,
+				enabled: Boolean(uid && getEnabled())
 			};
 		})
 	);

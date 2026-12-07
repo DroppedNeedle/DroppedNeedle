@@ -79,16 +79,26 @@ export interface Effect {
 
 const LIBRARY_MANAGEMENT = 'library-management';
 
-// The reads cards make: a Studio card's source refetches through the shared
-// card read beneath it, so the two are swept together.
-const cardReads = (userId: UserId): Sweep[] => [
-	{ key: CardQueryKeyFactory.reads(userId) },
-	{ key: CardQueryKeyFactory.visuals(userId) }
-];
-const everyCardRead: Sweep[] = [
-	{ everyScope: [CardQueryKeyFactory.feature, 'read'] },
-	{ everyScope: [CardQueryKeyFactory.feature, 'visual'] }
-];
+// Card reads whose query key stays under `cards.read.<id>` because their
+// params or response shape differ from any canonical feature query. Reads that
+// reuse a canonical feature key refresh automatically with that feature.
+const LIBRARY_LIST_CARD_READS = ['library.albums', 'library.artists', 'library.tracks'] as const;
+const LIBRARY_COUNT_CARD_READS = [
+	...LIBRARY_LIST_CARD_READS,
+	'library.genres',
+	'library.decades',
+	'library.formats'
+] as const;
+const LIBRARY_CARD_READS = [...LIBRARY_COUNT_CARD_READS, 'library.artist_gap'] as const;
+
+const cardReads = (
+	userId: UserId,
+	reads: readonly string[],
+	opts?: { readonly mark?: true }
+): Sweep[] => reads.map((feed) => ({ key: CardQueryKeyFactory.read(userId, feed), ...opts }));
+
+const everyCardReads = (reads: readonly string[]): Sweep[] =>
+	reads.map((feed) => ({ everyScope: [CardQueryKeyFactory.feature, 'read', feed] }));
 
 /**
  * What can change, and what each change refreshes. Mutations and server
@@ -106,7 +116,7 @@ export const EFFECTS = {
 		{ everyScope: [DropImportQueryKeyFactory.feature] },
 		{ key: SearchQueryKeyFactory.v3.root(userId) },
 		{ key: AlbumQueryKeyFactory.unlinkedCopiesPrefix(userId) },
-		...everyCardRead
+		...everyCardReads([...LIBRARY_CARD_READS, 'smart_playlists.tracks', 'admin.downloads'])
 	],
 	/** Scans, identification or operations moved without touching the catalog. */
 	libraryActivityChanged: (userId: UserId): Sweep[] => [
@@ -122,7 +132,8 @@ export const EFFECTS = {
 	localChanged: (): Sweep[] => [{ everyScope: [LOCAL_KEYS.feature] }],
 	/** The download queue moved: a task, its status, its source or a held file. */
 	downloadsChanged: (userId: UserId): Sweep[] => [
-		{ key: DownloadQueryKeyFactory.tasksPrefix(userId) }
+		{ key: DownloadQueryKeyFactory.tasksPrefix(userId) },
+		...cardReads(userId, ['admin.downloads'])
 	],
 	/**
 	 * The caller's requests, and their week, past weeks, the albums they kept
@@ -136,7 +147,7 @@ export const EFFECTS = {
 		{ key: DiscoverQueryKeyFactory.v3.found(userId) },
 		{ key: DiscoverQueryKeyFactory.v3.newReleases(userId) },
 		{ key: HomeQueryKeyFactory.home(userId) },
-		...cardReads(userId)
+		...cardReads(userId, ['following.releases'])
 	],
 	/**
 	 * An intermediate download tick moved request status: actively refresh
@@ -150,8 +161,7 @@ export const EFFECTS = {
 		{ key: DiscoverQueryKeyFactory.v3.found(userId), mark: true },
 		{ key: DiscoverQueryKeyFactory.v3.newReleases(userId), mark: true },
 		{ key: HomeQueryKeyFactory.home(userId), mark: true },
-		{ key: CardQueryKeyFactory.reads(userId), mark: true },
-		{ key: CardQueryKeyFactory.visuals(userId), mark: true }
+		...cardReads(userId, ['following.releases', 'admin.downloads'], { mark: true })
 	],
 	/** One manual album search moved. */
 	searchJobChanged: (userId: UserId, jobId: string): Sweep[] => [
@@ -167,16 +177,19 @@ export const EFFECTS = {
 		{ key: DownloadQueryKeyFactory.heldPrefix(userId) }
 	],
 	/** The caller's playlists, the weekly mix included. */
-	playlistsChanged: (userId: UserId): Sweep[] => [{ key: PlaylistQueryKeyFactory.root(userId) }],
+	playlistsChanged: (userId: UserId): Sweep[] => [
+		{ key: PlaylistQueryKeyFactory.root(userId) },
+		...cardReads(userId, ['playlists.list'])
+	],
 	/** New releases from followed artists. */
 	newReleasesChanged: (userId: UserId): Sweep[] => [
-		{ key: FollowQueryKeyFactory.newReleasesUnseen(userId) }
+		{ key: FollowQueryKeyFactory.newReleasesUnseen(userId) },
+		...cardReads(userId, ['following.releases'])
 	],
 	/** Concerts for followed artists. */
 	concertsChanged: (userId: UserId): Sweep[] => [
 		{ key: FollowQueryKeyFactory.concertsUnseen(userId) },
-		{ key: FollowQueryKeyFactory.concerts(userId) },
-		...cardReads(userId)
+		{ key: FollowQueryKeyFactory.concerts(userId) }
 	],
 	/** The caller's wanted albums. */
 	wantedChanged: (userId: UserId): Sweep[] => [{ key: WantedQueryKeyFactory.list(userId) }],
@@ -196,8 +209,7 @@ export const EFFECTS = {
 		{ key: DiscoverQueryKeyFactory.v3.allPlaylistSuggestions(userId) },
 		{ key: HomeQueryKeyFactory.home(userId) },
 		{ key: key(userScope(userId), AlbumQueryKeyFactory.feature, 'similar') },
-		{ key: key(userScope(userId), ArtistQueryKeyFactory.feature) },
-		...cardReads(userId)
+		{ key: key(userScope(userId), ArtistQueryKeyFactory.feature) }
 	],
 	/**
 	 * The caller tuned what Discover offers them, or took it back: their
@@ -219,8 +231,7 @@ export const EFFECTS = {
 		{ key: DiscoverQueryKeyFactory.v3.home(userId) },
 		{ key: DiscoverQueryKeyFactory.v3.week(userId) },
 		{ key: DiscoverQueryKeyFactory.v3.pastWeeks(userId) },
-		{ key: HomeQueryKeyFactory.home(userId) },
-		...cardReads(userId)
+		{ key: HomeQueryKeyFactory.home(userId) }
 	],
 	/**
 	 * The caller named an artist they love or took one off: the list, their
@@ -411,7 +422,7 @@ export const EFFECTS = {
 	libraryCountsChanged: (userId: UserId): Sweep[] => [
 		{ key: LibraryQueryKeyFactory.catalog.stats(userId) },
 		{ key: LibraryQueryKeyFactory.catalog.recentlyAddedPrefix(userId) },
-		...cardReads(userId)
+		...cardReads(userId, LIBRARY_COUNT_CARD_READS)
 	],
 	/** Whether each download source is ready, and Home's setup prompts that read it. */
 	downloadReadinessChanged: (): Sweep[] => [
@@ -456,7 +467,10 @@ export const EFFECTS = {
 		{ key: SettingsQueryKeyFactory.soundAnalysisStatus(userId) }
 	],
 	/** Any download, in the caller's views and the admin's. */
-	anyDownloadChanged: (): Sweep[] => [{ everyScope: [DownloadQueryKeyFactory.feature] }],
+	anyDownloadChanged: (): Sweep[] => [
+		{ everyScope: [DownloadQueryKeyFactory.feature] },
+		...everyCardReads(['admin.downloads'])
+	],
 	/** Any request, in the caller's views and the admin's. */
 	anyRequestChanged: (): Sweep[] => [{ everyScope: [RequestQueryKeyFactory.feature] }],
 	/** One album's library status. */
@@ -468,7 +482,7 @@ export const EFFECTS = {
 		{ everyScope: [LibraryQueryKeyFactory.feature] },
 		{ everyScope: [LOCAL_KEYS.feature] },
 		{ everyScope: [HomeQueryKeyFactory.feature] },
-		...everyCardRead
+		...everyCardReads(LIBRARY_CARD_READS)
 	],
 	/** The download quarantine. */
 	quarantineChanged: (): Sweep[] => [{ key: DownloadQueryKeyFactory.quarantine() }],
@@ -550,9 +564,12 @@ export const EFFECTS = {
 		{ key: LidarrImportQueryKeyFactory.candidates(userId) }
 	],
 	/** Follows, new releases and approvals, in every scope. */
-	anyFollowChanged: (): Sweep[] => [{ everyScope: ['following'] }],
+	anyFollowChanged: (): Sweep[] => [
+		{ everyScope: ['following'] },
+		...everyCardReads(['following.releases'])
+	],
 	/** Home, in every scope. */
-	homeChanged: (): Sweep[] => [{ everyScope: [HomeQueryKeyFactory.feature] }, ...everyCardRead],
+	homeChanged: (): Sweep[] => [{ everyScope: [HomeQueryKeyFactory.feature] }],
 	/**
 	 * A page's board moved: the caller's own or the house layout was saved or
 	 * reset. The caller's board, the house layout and, for Home, the page,
@@ -602,7 +619,10 @@ export const EFFECTS = {
 		{ everyScope: [CardQueryKeyFactory.feature, 'feed-data'] }
 	],
 	/** The caller's playlist list. */
-	playlistListChanged: (userId: UserId): Sweep[] => [{ key: PlaylistQueryKeyFactory.list(userId) }],
+	playlistListChanged: (userId: UserId): Sweep[] => [
+		{ key: PlaylistQueryKeyFactory.list(userId) },
+		...cardReads(userId, ['playlists.list'])
+	],
 	/** The caller's playlist folders and where they filed their playlists. */
 	playlistFoldersChanged: (userId: UserId): Sweep[] => [
 		{ key: PlaylistQueryKeyFactory.folders(userId) }
@@ -617,12 +637,12 @@ export const EFFECTS = {
 		{ key: PlaylistQueryKeyFactory.smartList(userId) },
 		{ key: PlaylistQueryKeyFactory.smartDetail(userId, id) },
 		{ key: PlaylistQueryKeyFactory.smartTracks(userId, id) },
-		...cardReads(userId)
+		...cardReads(userId, ['smart_playlists.tracks'])
 	],
 	/** A smart playlist was deleted: the list refreshes, and its own page closes. */
 	smartPlaylistRemoved: (userId: UserId): Sweep[] => [
 		{ key: PlaylistQueryKeyFactory.smartList(userId) },
-		...cardReads(userId)
+		...cardReads(userId, ['smart_playlists.tracks'])
 	],
 	/** One playlist, and whom it is shared with. */
 	playlistChanged: (userId: UserId, playlistId: string): Sweep[] => [
@@ -645,7 +665,7 @@ export const EFFECTS = {
 		{ key: PlaylistQueryKeyFactory.smartDetails(userId) },
 		{ key: PlaylistQueryKeyFactory.smartMatches(userId) },
 		{ key: LibraryQueryKeyFactory.catalog.root(userId), mark: true },
-		...cardReads(userId)
+		...cardReads(userId, [...LIBRARY_LIST_CARD_READS, 'smart_playlists.tracks'])
 	],
 	/** Which copies the caller's media servers hold of each album. */
 	albumMatchesChanged: (userId: UserId): Sweep[] => [{ key: AlbumMatchKeyFactory.user(userId) }],
@@ -656,7 +676,7 @@ export const EFFECTS = {
 	/** The library, in every scope. */
 	anyLibraryChanged: (): Sweep[] => [
 		{ everyScope: [LibraryQueryKeyFactory.feature] },
-		...everyCardRead
+		...everyCardReads(LIBRARY_CARD_READS)
 	],
 	/** Weekly Mix auto-requests waiting for an admin. */
 	personalMixApprovalsChanged: (): Sweep[] => [
@@ -728,7 +748,7 @@ export const EFFECTS = {
 		{ key: LibraryQueryKeyFactory.albumPrefix(userId), mark: true },
 		{ key: LibraryQueryKeyFactory.catalog.stats(userId), exact: true },
 		{ key: LibraryQueryKeyFactory.catalog.root(userId), favoritesLists: true },
-		...cardReads(userId)
+		...cardReads(userId, LIBRARY_LIST_CARD_READS)
 	],
 	/** The caller's task list itself, not the lists nested under it. */
 	downloadTaskListChanged: (userId: UserId): Sweep[] => [

@@ -5,7 +5,7 @@ import type { components } from '$lib/api/v3/openapi';
 import { CardQueryKeyFactory } from '$lib/queries/featureKeys';
 import { STALE_SLOW } from '$lib/queries/staleTime';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { executeCardRead } from '../bridge/reads';
+import { getCardReadQueryOptions } from '../bridge/reads';
 import type { CanonicalReadId } from '../runtime/manifest';
 import type { ChipOption } from '../visual/sources';
 
@@ -22,11 +22,18 @@ export function createStudioChoices(getEnabled: () => boolean): StudioChoices {
 	const read = (id: CanonicalReadId) =>
 		createQuery(() => {
 			const uid = authStore.user?.id;
+			const options = getCardReadQueryOptions(id, {}, uid);
+			if (!options) {
+				return {
+					queryKey: CardQueryKeyFactory.read(uid, id),
+					enabled: false,
+					queryFn: () => Promise.resolve(undefined)
+				};
+			}
 			return {
-				queryKey: CardQueryKeyFactory.visual(uid, id, {}),
-				enabled: Boolean(uid) && getEnabled(),
+				...options,
 				staleTime: STALE_SLOW,
-				queryFn: () => executeCardRead(id, {})
+				enabled: Boolean(uid) && getEnabled()
 			};
 		});
 	const genres = read('library.genres');

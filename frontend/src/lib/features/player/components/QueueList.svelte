@@ -42,6 +42,15 @@
 	let scroller = $state<HTMLElement | null>(null);
 	let dragOverIndex = $state<number | null>(null);
 	let dragSourceIndex = $state<number | null>(null);
+	let focusedPos = $state<number | null>(null);
+	let scrollTop = $state(0);
+	let viewportHeight = $state(600);
+
+	// Fixed row pitch and divider height keep virtual scroll math exact without
+	// measuring individual rows.
+	const ROW_PITCH = 56;
+	const DIVIDER_HEIGHT = 32;
+	const OVERSCAN = 10;
 
 	const sourceLabels: Record<QueueItem['sourceType'], string> = {
 		local: 'Local',
@@ -65,6 +74,108 @@
 		}
 		return currentIndex;
 	});
+
+	const hasDivider = $derived(
+		currentDisplayPosition >= 0 && currentDisplayPosition + 1 < displayOrder.length
+	);
+	const totalHeight = $derived(displayOrder.length * ROW_PITCH + (hasDivider ? DIVIDER_HEIGHT : 0));
+	const rowTop = (displayPosition: number) =>
+		displayPosition * ROW_PITCH +
+		(hasDivider && displayPosition > currentDisplayPosition ? DIVIDER_HEIGHT : 0);
+
+	const visibleStart = $derived(
+		Math.max(0, Math.floor((scrollTop - (hasDivider ? DIVIDER_HEIGHT : 0)) / ROW_PITCH) - OVERSCAN)
+	);
+	const visibleEnd = $derived(
+		Math.min(displayOrder.length, Math.ceil((scrollTop + viewportHeight) / ROW_PITCH) + OVERSCAN)
+	);
+	const showDivider = $derived(
+		hasDivider && currentDisplayPosition + 1 >= visibleStart && currentDisplayPosition <= visibleEnd
+	);
+	// Keep focused and dragged rows mounted even when scrolled out of the window.
+	const visiblePositions = $derived.by(() => {
+		const out: number[] = [];
+		for (let p = visibleStart; p < visibleEnd; p++) out.push(p);
+		if (
+			focusedPos !== null &&
+			focusedPos >= 0 &&
+			focusedPos < displayOrder.length &&
+			(focusedPos < visibleStart || focusedPos >= visibleEnd)
+		) {
+			out.push(focusedPos);
+		}
+		if (
+			dragSourceIndex !== null &&
+			dragSourceIndex >= 0 &&
+			dragSourceIndex < displayOrder.length &&
+			dragSourceIndex !== focusedPos &&
+			(dragSourceIndex < visibleStart || dragSourceIndex >= visibleEnd)
+		) {
+			out.push(dragSourceIndex);
+		}
+		return out;
+	});
+
+	let scrollFrame = 0;
+	function handleScroll() {
+		if (scrollFrame || !scroller) return;
+		scrollFrame = requestAnimationFrame(() => {
+			scrollFrame = 0;
+			if (scroller) scrollTop = scroller.scrollTop;
+		});
+	}
+
+	$effect(() => () => cancelAnimationFrame(scrollFrame));
+
+	$effect(() => {
+		const box = scroller;
+		if (!box) return;
+		const syncHeight = () => {
+			if (box.clientHeight > 0) viewportHeight = box.clientHeight;
+		};
+		syncHeight();
+		const observer = new ResizeObserver(syncHeight);
+		observer.observe(box);
+		return () => observer.disconnect();
+	});
+
+	// Centres the playing row in the list when the tab opens, scrolling the list alone.
+	let revealed = false;
+	$effect(() => {
+		const box = scroller;
+		if (!box || revealed || currentDisplayPosition < 0 || displayOrder.length === 0) return;
+		revealed = true;
+		const height = box.clientHeight || viewportHeight;
+		const target = Math.max(0, rowTop(currentDisplayPosition) - height / 2 + ROW_PITCH / 2);
+		box.scrollTop = target;
+		scrollTop = target;
+	});
+
+	function ensurePositionVisible(pos: number) {
+		const box = scroller;
+		if (!box) return;
+		const top = rowTop(pos);
+		const height = box.clientHeight || viewportHeight;
+		if (top < box.scrollTop) {
+			box.scrollTop = top;
+			scrollTop = top;
+		} else if (top + ROW_PITCH > box.scrollTop + height) {
+			const next = top + ROW_PITCH - height;
+			box.scrollTop = next;
+			scrollTop = next;
+		}
+	}
+
+	function handleListFocusIn(e: FocusEvent) {
+		const row = (e.target as Element | null)?.closest?.('[data-display-pos]');
+		if (!row || !list?.contains(row)) return;
+		focusedPos = Number(row.getAttribute('data-display-pos'));
+	}
+
+	function handleListFocusOut(e: FocusEvent) {
+		if (list?.contains(e.relatedTarget as Node | null)) return;
+		focusedPos = null;
+	}
 
 	function removeTrack(index: number, e: Event) {
 		e.stopPropagation();
@@ -146,10 +257,13 @@
 			playerStore.reorderQueue(displayOrder[displayPosition], displayOrder[newPos]);
 		}
 		const moved = newPos;
-		// Only upcoming rows have a handle, so the moved row's is that far past the playing one.
+		focusedPos = moved;
+		ensurePositionVisible(moved);
 		tick().then(() => {
-			const handles = list?.querySelectorAll<HTMLElement>('[aria-label="Drag to reorder"]');
-			handles?.[moved - currentDisplayPosition - 1]?.focus();
+			const handle = list?.querySelector<HTMLElement>(
+				`[data-display-pos="${moved}"] [aria-label="Drag to reorder"]`
+			);
+			handle?.focus();
 		});
 		toastStore.notify(`Track moved to position ${moved + 1}`, 'info');
 	}
@@ -165,17 +279,6 @@
 		const m = Math.floor(seconds / 60);
 		const s = Math.floor(seconds % 60);
 		return `${m}:${s.toString().padStart(2, '0')}`;
-	}
-
-	// Centres the playing row in the list when the tab opens, scrolling the list alone.
-	function revealIfCurrent(node: HTMLElement, isCurrent: boolean) {
-		if (!isCurrent) return;
-		queueMicrotask(() => {
-			const box = scroller;
-			if (!box) return;
-			const offset = node.getBoundingClientRect().top - box.getBoundingClientRect().top;
-			box.scrollTop += offset - box.clientHeight / 2 + node.offsetHeight / 2;
-		});
 	}
 </script>
 
@@ -200,9 +303,27 @@
 		<Button variant="danger-ghost" size="sm" icon={Trash2} onclick={handleClearQueue}>Clear</Button>
 	</div>
 
-	<div bind:this={scroller} class="min-h-0 flex-1 overflow-y-auto px-3 py-3">
-		<div bind:this={list} class="flex flex-col gap-0.5" role="group" aria-label="Queue tracks">
-			{#each displayOrder as queueIndex, displayPosition (queueIndex)}
+	<div
+		bind:this={scroller}
+		class="min-h-0 flex-1 overflow-y-auto px-3 py-3"
+		onscroll={handleScroll}
+	>
+		<div
+			bind:this={list}
+			class="relative"
+			style:height="{totalHeight}px"
+			role="group"
+			aria-label="Queue tracks"
+			onfocusin={handleListFocusIn}
+			onfocusout={handleListFocusOut}
+		>
+			{#if showDivider}
+				<p class="dn-queue-divider" style:top="{(currentDisplayPosition + 1) * ROW_PITCH}px">
+					Up next
+				</p>
+			{/if}
+			{#each visiblePositions as displayPosition (displayOrder[displayPosition])}
+				{@const queueIndex = displayOrder[displayPosition]}
 				{@const item = queue[queueIndex]}
 				{@const isCurrent = queueIndex === currentIndex}
 				{@const isPlayed = displayPosition < currentDisplayPosition}
@@ -211,11 +332,9 @@
 				{@const skipsAt = isReorderable
 					? skippedRating(floor, playerStore.floorRatings, item)
 					: null}
-				{#if displayPosition === currentDisplayPosition + 1}
-					<p class="dn-queue-divider">Up next</p>
-				{/if}
 				<div
-					use:revealIfCurrent={isCurrent}
+					data-display-pos={displayPosition}
+					style:top="{rowTop(displayPosition)}px"
 					class="dn-queue-row group/item"
 					class:dn-queue-row--current={isCurrent}
 					class:dn-queue-row--played={isPlayed}
@@ -319,7 +438,14 @@
 
 <style>
 	.dn-queue-divider {
-		margin: 0.75rem 0.5rem 0.375rem;
+		position: absolute;
+		right: 0.5rem;
+		left: 0.5rem;
+		display: flex;
+		align-items: flex-end;
+		height: 2rem;
+		margin: 0;
+		padding-bottom: 0.375rem;
 		font-family: var(--font-mono);
 		font-size: 0.6875rem;
 		font-weight: 700;
@@ -328,10 +454,14 @@
 		color: var(--dn-muted);
 	}
 	.dn-queue-row {
+		position: absolute;
+		right: 0;
+		left: 0;
 		display: flex;
 		align-items: center;
 		gap: 0.625rem;
-		min-height: 3.5rem;
+		box-sizing: border-box;
+		height: 3.5rem;
 		padding: 0.375rem 0.5rem;
 		border: 2px solid transparent;
 		border-radius: var(--radius-field);
