@@ -64,7 +64,8 @@ const stats: RouteData<'GET /api/v3/library/stats'> = {
 	not_found_count: 0
 };
 
-beforeEach(() => {
+beforeEach(async () => {
+	await page.viewport(1280, 800);
 	localStorage.clear();
 	testPage.url = new URL('http://localhost/library/tracks');
 	authStore.setUser(
@@ -81,6 +82,27 @@ beforeEach(() => {
 });
 
 describe('library tracks page', () => {
+	it('keeps track context, sorting and actions in a compact list', async () => {
+		await page.viewport(390, 844);
+		fakeApi({
+			'GET /api/v3/library/tracks': {
+				items: [track('t1', 'First Song', 'Aurora')],
+				total: 1,
+				next: null
+			},
+			'GET /api/v3/library/stats': stats
+		});
+		await renderWithQuery(TracksPage, {});
+		await expect.element(page.getByText('Aurora · Album t1')).toBeVisible();
+		await expect.element(page.getByRole('combobox', { name: 'Sort tracks' })).toBeVisible();
+		const play = page.getByRole('button', { name: 'Play First Song' });
+		await expect.element(play).toBeVisible();
+		const cell = play.element().parentElement;
+		expect(cell?.nextElementSibling?.getBoundingClientRect().right).toBeLessThanOrEqual(
+			window.innerWidth
+		);
+	});
+
 	it('sorts by artist, reading the list from its first position', async () => {
 		const api = fakeApi({
 			'GET /api/v3/library/tracks': {
@@ -94,7 +116,7 @@ describe('library tracks page', () => {
 		await renderWithQuery(TracksPage, {});
 
 		await expect.element(page.getByText('First Song')).toBeVisible();
-		await userEvent.selectOptions(page.getByRole('combobox', { name: 'Sort tracks' }), 'artist');
+		await userEvent.click(page.getByRole('button', { name: 'Artist', exact: true }));
 		await expect
 			.poll(() => api.calls('GET /api/v3/library/tracks').at(-1)?.query.get('sort'))
 			.toBe('artist');
@@ -124,7 +146,7 @@ describe('library tracks page', () => {
 		});
 		await renderWithQuery(TracksPage, {});
 		const list = page.getByRole('table', { name: 'All tracks' });
-		await expect.element(list).toHaveAttribute('aria-rowcount', '50000');
+		await expect.element(list).toHaveAttribute('aria-rowcount', '50001');
 
 		const box = list.element().parentElement as HTMLElement;
 		window.scrollTo(0, box.getBoundingClientRect().top + window.scrollY + box.offsetHeight * 0.6);
@@ -146,7 +168,7 @@ describe('library tracks page', () => {
 		});
 		expect(onScreen.length).toBeGreaterThan(0);
 		for (const row of onScreen) {
-			const position = Number(row.getAttribute('aria-rowindex')) - 1;
+			const position = Number(row.getAttribute('aria-rowindex')) - 2;
 			expect(Math.abs(position - 30000)).toBeLessThan(window.innerHeight / 32);
 			expect(row.textContent).toContain(`Track ${position}`);
 		}
@@ -194,7 +216,7 @@ describe('library tracks page', () => {
 		await renderWithQuery(TracksPage, {});
 
 		await expect.element(page.getByText('First Song')).toBeVisible();
-		await userEvent.selectOptions(page.getByRole('combobox', { name: 'Sort tracks' }), 'album');
+		await userEvent.click(page.getByRole('button', { name: 'Album', exact: true }));
 		await expect
 			.poll(() => api.calls('GET /api/v3/library/tracks').at(-1)?.query.get('sort'))
 			.toBe('album');
