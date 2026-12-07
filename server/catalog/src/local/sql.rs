@@ -1431,6 +1431,25 @@ droppedneedle_kernel::sql! {
     family PLAYER_HISTORY_ALBUMS = player_history_albums;
     /// One listener's play count and last play for some items of one kind.
     family PLAYER_PLAY_STATS = player_play_stats;
+    /// Counts only, by the requested local IDs. Album-only plays have no
+    /// track to join through and keep the album originally recorded.
+    pub(crate) SERVER_PLAY_TOTALS = "WITH requested(kind, id) AS MATERIALIZED ( \
+        SELECT DISTINCT groups.key, ids.value FROM json_each(?1) groups \
+        CROSS JOIN json_each(groups.value) ids \
+    ), played(kind, id) AS ( \
+        SELECT q.kind, q.id FROM requested q CROSS JOIN library_play_history h \
+        ON h.local_artist_id = q.id WHERE q.kind = 'artists' \
+        UNION ALL \
+        SELECT q.kind, q.id FROM requested q CROSS JOIN library_play_history h \
+        ON h.local_track_id = q.id WHERE q.kind = 'tracks' \
+        UNION ALL \
+        SELECT q.kind, q.id FROM requested q CROSS JOIN local_tracks t \
+        ON t.local_album_id = q.id CROSS JOIN library_play_history h \
+        ON h.local_track_id = t.id WHERE q.kind = 'albums' \
+        UNION ALL \
+        SELECT q.kind, q.id FROM requested q CROSS JOIN library_play_history h \
+        ON h.local_album_id = q.id WHERE q.kind = 'albums' AND h.local_track_id IS NULL \
+    ) SELECT kind, id, COUNT(*) FROM played GROUP BY kind, id";
     /// Which of some ids of one kind exist for a player.
     family PLAYER_EXISTING = player_existing;
     /// The match and tag ids of some albums.
