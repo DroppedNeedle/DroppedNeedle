@@ -12544,13 +12544,17 @@ export interface components {
          * @description How the album list is sorted.
          * @enum {string}
          */
-        AlbumListSort: "name" | "date_added" | "year" | "artist" | "random" | "rediscover";
+        AlbumListSort: "server_plays" | "name" | "date_added" | "year" | "artist" | "random" | "rediscover";
         /** @description One page of catalog albums. */
         AlbumPage: {
             /** @description This page of albums. */
             items: components["schemas"]["AlbumView"][];
             /** @description Pass as `after` for the next page; absent on the last page. */
             next?: string | null;
+            /** @description Server-wide play totals for this page. Administrators only. */
+            server_plays?: {
+                [key: string]: number;
+            } | null;
             /**
              * Format: int64
              * @description Albums matching the filter, all pages.
@@ -31001,6 +31005,10 @@ export interface components {
             play_stats?: {
                 [key: string]: components["schemas"]["PlayStatView"];
             } | null;
+            /** @description Server-wide play totals for this page. Administrators only. */
+            server_plays?: {
+                [key: string]: number;
+            } | null;
             /**
              * Format: int64
              * @description Tracks matching the filter, all pages.
@@ -31011,7 +31019,7 @@ export interface components {
          * @description How the track list is sorted.
          * @enum {string}
          */
-        TrackListSort: "title" | "date_added" | "artist" | "album" | "random";
+        TrackListSort: "server_plays" | "title" | "date_added" | "artist" | "album" | "random";
         /**
          * @description A track's levelling numbers, as ReplayGain 2.0 gives them. Each is null
          *     when neither a measurement nor the file's tags give it. The three sound
@@ -41694,6 +41702,8 @@ export interface operations {
                  *     `offset` to read one shuffle by position. Not with `after`.
                  */
                 seed?: number;
+                /** @description Include server-wide plays for this page. Administrators only. */
+                include_server_plays?: boolean;
                 /**
                  * @description Only copies whose accepted edition has tracks no file holds, read
                  *     from the release documents on file.
@@ -41789,6 +41799,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description Server play totals require an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
         };
     };
     album_format_counts: {
@@ -41823,6 +41842,8 @@ export interface operations {
     album_letters: {
         parameters: {
             query?: {
+                /** @description Include server-wide plays for this page. Administrators only. */
+                include_server_plays?: boolean;
                 /**
                  * @description Only copies whose accepted edition has tracks no file holds, read
                  *     from the release documents on file.
@@ -51904,6 +51925,8 @@ export interface operations {
                  *     `offset` to read one shuffle by position. Not with `after`.
                  */
                 seed?: number;
+                /** @description Include server-wide plays for this page. Administrators only. */
+                include_server_plays?: boolean;
                 /** @description Default `title`. */
                 sort?: components["schemas"]["TrackListSort"];
                 /** @description Default `asc`. */
@@ -51976,11 +51999,22 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description Server play totals require an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
         };
     };
     track_letters: {
         parameters: {
             query?: {
+                /** @description Include server-wide plays for this page. Administrators only. */
+                include_server_plays?: boolean;
                 /** @description Default `title`. */
                 sort?: components["schemas"]["TrackListSort"];
                 /** @description Default `asc`. */
