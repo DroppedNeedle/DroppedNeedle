@@ -1304,6 +1304,7 @@ pub async fn decades(deps: &LibraryDeps) -> Result<DecadesResponse, LibraryFailu
                 decade: record.decade,
                 label: format!("{}s", record.decade),
                 album_count: record.album_count,
+                cover_album_id: record.cover_album_id.clone(),
             })
             .collect(),
     })

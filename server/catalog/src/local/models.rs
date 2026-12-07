@@ -1001,8 +1001,8 @@ pub struct SuggestionsQuery {
     pub decade: Option<i64>,
 }
 
-/// One decade shelf. Shelves carry counts; fetch the shelf's albums
-/// through the album list with the same `decade` value.
+/// One decade shelf. Fetch the shelf's albums through the album list with
+/// the same `decade` value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct DecadeShelf {
     /// Decade start year, e.g. 1990.
@@ -1011,6 +1011,8 @@ pub struct DecadeShelf {
     pub label: String,
     /// Albums dated to this decade.
     pub album_count: u64,
+    /// Local album id for the shelf's cover, when one is available.
+    pub cover_album_id: Option<String>,
 }
 
 /// Decade listing, ascending.

@@ -1379,6 +1379,7 @@ impl LocalCatalog {
                 Ok(DecadeRecord {
                     decade: row.get("decade")?,
                     album_count: unsigned(row.get("album_count")?),
+                    cover_album_id: row.get("cover_album_id")?,
                 })
             })
         })

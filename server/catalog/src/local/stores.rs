@@ -468,6 +468,8 @@ pub struct DecadeRecord {
     pub decade: i64,
     /// Albums dated to this decade.
     pub album_count: u64,
+    /// A local album with an artwork source, when one is known.
+    pub cover_album_id: Option<String>,
 }
 
 /// Artist listing: page items, match total, album-artist total,
