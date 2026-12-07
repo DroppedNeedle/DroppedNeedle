@@ -954,6 +954,37 @@ impl ListenBrainzClient {
     }
 
     /// Public listen and listener counts for recording MBIDs (`POST
+    /// /1/popularity/recording`), anonymous, at most
+    /// [`RECORDING_POPULARITY_BATCH`] a call. Rows with no listen count are
+    /// omitted.
+    ///
+    /// # Errors
+    ///
+    /// The typed failure of the first batch that failed.
+    pub async fn recording_popularity(
+        &self,
+        recording_mbids: &[String],
+        priority: RequestPriority,
+    ) -> Result<HashMap<String, RecordingCounts>, ProviderError> {
+        let mut unique = unique_trimmed(recording_mbids);
+        unique.sort_unstable();
+        let mut counts = HashMap::new();
+        for batch in unique.chunks(RECORDING_POPULARITY_BATCH) {
+            let rows = self.fetch_recording_popularity(batch, priority).await?;
+            counts.extend(rows.into_iter().filter_map(|row| {
+                let listens = u64::try_from(row.total_listen_count?).ok()?;
+                // ListenBrainz answers both counts or neither.
+                let listeners = row
+                    .total_user_count
+                    .and_then(|count| u64::try_from(count).ok())
+                    .unwrap_or(0);
+                Some((row.recording_mbid, RecordingCounts { listens, listeners }))
+            }));
+        }
+        Ok(counts)
+    }
+
+    /// Public listen and listener counts for recording MBIDs (`POST
     /// /1/popularity/recording`), anonymous, kept row by row under
     /// [`recording_counts_key`]: search and album pages read the same rows,
     /// so a recording is read once whichever asks first. Only the ids with
@@ -974,22 +1005,7 @@ impl ListenBrainzClient {
                 recording_mbids,
                 recording_counts_key,
                 Policy::LISTENBRAINZ_RECORDING,
-                |missing| async move {
-                    let mut counts = HashMap::new();
-                    for batch in missing.chunks(RECORDING_POPULARITY_BATCH) {
-                        let rows = self.fetch_recording_popularity(batch, priority).await?;
-                        counts.extend(rows.into_iter().filter_map(|row| {
-                            let listens = u64::try_from(row.total_listen_count?).ok()?;
-                            // ListenBrainz answers both counts or neither.
-                            let listeners = row
-                                .total_user_count
-                                .and_then(|count| u64::try_from(count).ok())
-                                .unwrap_or(0);
-                            Some((row.recording_mbid, RecordingCounts { listens, listeners }))
-                        }));
-                    }
-                    Ok(counts)
-                },
+                |missing| async move { self.recording_popularity(&missing, priority).await },
             )
             .await
     }

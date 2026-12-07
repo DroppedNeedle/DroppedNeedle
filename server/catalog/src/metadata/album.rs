@@ -330,7 +330,7 @@ impl Catalog {
         )
     }
 
-    fn release_key(&self, mbid: &str) -> CacheKey {
+    pub(super) fn release_key(&self, mbid: &str) -> CacheKey {
         let (_, namespace) = self.upstream().musicbrainz(RequestPriority::UserInitiated);
         CacheKey::new(
             Source::MusicBrainz,
@@ -428,8 +428,11 @@ impl Catalog {
                 let (client, _) = catalog.upstream().musicbrainz(priority);
                 let found = client
                     .lookup_release(&id, &RELEASE_INCLUDES, Criticality::IdentityCritical)
-                    .await
-                    .map_err(mb_error)?;
+                    .await;
+                if !found.as_ref().is_err_and(crate::discover::facts::unsent) {
+                    catalog.count_page(priority).await;
+                }
+                let found = found.map_err(mb_error)?;
                 Ok(match found {
                     None => Fetched::Missing,
                     Some(lookup) => Fetched::Found(ReleaseDetail::from_wire(lookup.entity)),

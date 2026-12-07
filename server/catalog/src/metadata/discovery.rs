@@ -978,7 +978,10 @@ impl Catalog {
         let mut response = self
             .top_songs_raw(user_id, mbid, count, source, priority)
             .await?;
-        self.fill_track_numbers(&mut response.songs).await;
+        let missing_releases = self.fill_track_numbers(&mut response.songs).await;
+        if !missing_releases.is_empty() && self.has_background_mb_budget().await {
+            self.warm_releases(missing_releases);
+        }
         Ok(response)
     }
 
@@ -1025,18 +1028,22 @@ impl Catalog {
             )
             .await?;
         self.prefer_owned_songs(&artist, &mut answer.songs).await;
-        self.fill_track_numbers(&mut answer.songs).await;
-        self.fill_song_groups(&artist, &mut answer.songs).await;
+        let missing_releases = self.fill_track_numbers(&mut answer.songs).await;
+        let missing_songs = self.fill_song_groups(&artist, &mut answer.songs).await;
+        if (!missing_releases.is_empty() || !missing_songs.is_empty())
+            && self.has_background_mb_budget().await
+        {
+            self.warm_top_songs(missing_releases, missing_songs);
+        }
         Ok(answer)
     }
 
     /// Disc and track numbers for top songs. Numbers come from the cached
     /// tracklist of the release the listens point at, so songs sharing a
     /// release share one lookup and album pages share the cache. The request
-    /// only reads the cache; releases not cached yet are fetched once in the
-    /// background at background priority, so the page answers at once and
-    /// carries the numbers from the next load on.
-    async fn fill_track_numbers(&self, songs: &mut [TopSong]) {
+    /// only reads the cache and returns the uncached releases for the caller
+    /// to warm in the background at background priority.
+    async fn fill_track_numbers(&self, songs: &mut [TopSong]) -> Vec<String> {
         let mut releases: Vec<String> = Vec::new();
         for song in songs.iter() {
             if song.disc_number.is_some() && song.track_number.is_some() {
@@ -1079,15 +1086,18 @@ impl Catalog {
                 }
             }
         }
-        self.warm_releases(missing);
+        missing
     }
 
     /// Release groups for top songs that name none, as Last.fm's do, so
-    /// they get a cover. Read from the cache, a stale answer included; a
-    /// song with no fresh answer is looked up again in the background, at
-    /// most [`MAX_SONG_LOOKUPS`] requests a page, so the page answers at
-    /// once and carries the covers from the next load on.
-    async fn fill_song_groups(&self, artist: &str, songs: &mut [TopSong]) {
+    /// they get a cover. Read from the cache, a stale answer included; returns
+    /// songs with no fresh answer (capped at [`MAX_SONG_LOOKUPS`] requests)
+    /// for the caller to warm in the background.
+    async fn fill_song_groups(
+        &self,
+        artist: &str,
+        songs: &mut [TopSong],
+    ) -> Vec<(CacheKey, SongLookup)> {
         let cache = self.upstream().cache();
         let mut missing: Vec<(CacheKey, SongLookup)> = Vec::new();
         for song in songs
@@ -1111,14 +1121,16 @@ impl Catalog {
                 missing.push((key, lookup));
             }
         }
+        let mut todo = Vec::new();
         let mut requests = 0;
         for (key, lookup) in missing {
             requests += lookup.requests();
             if requests > MAX_SONG_LOOKUPS {
                 break;
             }
-            self.warm_song_group(key, lookup);
+            todo.push((key, lookup));
         }
+        todo
     }
 
     /// Songs the library holds show with the user's own copy: its album
@@ -1150,107 +1162,165 @@ impl Catalog {
         )
     }
 
-    /// Look a song's release group up into the cache at background
-    /// priority, unless it is being looked up already: the recording the
-    /// service names, and a search for the title among the artist's
-    /// recordings (the named recording may be unknown to MusicBrainz, or a
-    /// late re-recording).
-    fn warm_song_group(&self, key: CacheKey, song: SongLookup) {
+    /// Warm uncached release tracklists and song release groups for a page in
+    /// one sequential background task so release and song lookups cannot race
+    /// against today's background MusicBrainz budget.
+    fn warm_top_songs(&self, releases: Vec<String>, songs: Vec<(CacheKey, SongLookup)>) {
+        let (claimed_releases, claimed_songs) = {
+            let mut warming = self
+                .inner
+                .warming
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let releases: Vec<(String, String)> = releases
+                .into_iter()
+                .map(|release| (format!("release:{release}"), release))
+                .filter(|(key, _)| warming.insert(key.clone()))
+                .collect();
+            let songs: Vec<(String, (CacheKey, SongLookup))> = songs
+                .into_iter()
+                .map(|(key, song)| (format!("song:{}", key.as_str()), (key, song)))
+                .filter(|(key, _)| warming.insert(key.clone()))
+                .collect();
+            (releases, songs)
+        };
+        if claimed_releases.is_empty() && claimed_songs.is_empty() {
+            return;
+        }
+        let keys: Vec<String> = claimed_releases
+            .iter()
+            .map(|(key, _)| key.clone())
+            .chain(claimed_songs.iter().map(|(key, _)| key.clone()))
+            .collect();
         let catalog = self.clone();
-        self.warm_once(format!("song:{}", key.as_str()), async move {
-            let upstream = catalog.clone();
-            let title = song.title.clone();
-            let looked_up = catalog
-                .cached(
-                    &key,
-                    Policy::SONG_TO_GROUP,
-                    RequestPriority::BackgroundSync,
-                    move |priority| async move {
-                        let (client, _) = upstream.upstream().musicbrainz(priority);
-                        let named = match &song.recording {
-                            Some(recording) => client
-                                .lookup_recording(
-                                    recording,
-                                    &["releases", "release-groups"],
-                                    Criticality::IdentityCritical,
-                                )
-                                .await
-                                .map_err(mb_error)?
-                                .map(|found| found.entity.releases)
-                                .unwrap_or_default(),
-                            None => Vec::new(),
-                        };
-                        // Skip the extra recording search when the named
-                        // recording already sits on an official studio album
-                        // or EP. Otherwise search by folded title words to
-                        // handle unknown recordings or compilation-only ids.
-                        let words = title_key(&song.title);
-                        let hits = if words.is_empty() || has_official_studio_release(&named) {
-                            Vec::new()
-                        } else {
-                            let query = format!("recording:({words}) AND arid:{}", song.artist);
-                            client
-                                .search_recordings_query(
-                                    &query,
-                                    SONG_SEARCH_LIMIT,
-                                    Criticality::IdentityCritical,
-                                )
-                                .await
-                                .map_err(mb_search_error)?
-                                .items
-                        };
-                        Ok(song_group(&named, &song.title, &hits)
-                            .map_or(Fetched::Missing, Fetched::Found))
-                    },
-                )
-                .await;
-            if let Err(error) = looked_up {
-                tracing::warn!(song = %title, %error, "song release group warm failed");
-            }
-        });
-    }
-
-    /// Fetch release tracklists into the cache at background priority, one
-    /// task per release not already being fetched.
-    fn warm_releases(&self, releases: Vec<String>) {
-        for release in releases {
-            let catalog = self.clone();
-            self.warm_once(format!("release:{release}"), async move {
+        self.spawn_warm(keys, async move {
+            for (_, release) in claimed_releases {
+                if catalog
+                    .upstream()
+                    .cache()
+                    .fresh(&catalog.release_key(&release))
+                    .await
+                {
+                    continue;
+                }
+                if !catalog.has_background_mb_budget().await {
+                    return;
+                }
                 if let Err(error) = catalog
                     .release_detail_at(&release, RequestPriority::BackgroundSync)
                     .await
                 {
                     tracing::warn!(release = %release, %error, "release tracklist warm failed");
                 }
-            });
+            }
+            for (_, (key, song)) in claimed_songs {
+                if catalog.upstream().cache().fresh(&key).await {
+                    continue;
+                }
+                if !catalog.has_background_mb_budget().await {
+                    return;
+                }
+                catalog.warm_song_group(key, song).await;
+            }
+        });
+    }
+
+    /// Look one song's release group up into the cache at background priority:
+    /// the recording the service names, and a search for the title among the
+    /// artist's recordings when the named recording is absent or not on an
+    /// official studio album/EP. Each outbound MusicBrainz call is gated on
+    /// and counted against today's background ceiling; running out mid-lookup
+    /// leaves the cache untouched.
+    async fn warm_song_group(&self, key: CacheKey, song: SongLookup) {
+        let upstream = self.clone();
+        let title = song.title.clone();
+        let looked_up = self
+            .cached(
+                &key,
+                Policy::SONG_TO_GROUP,
+                RequestPriority::BackgroundSync,
+                move |priority| async move {
+                    let (client, _) = upstream.upstream().musicbrainz(priority);
+                    let named = match &song.recording {
+                        Some(recording) => {
+                            if !upstream.has_background_mb_budget().await {
+                                return Ok(Fetched::Partial(String::new()));
+                            }
+                            let lookup = client
+                                .lookup_recording(
+                                    recording,
+                                    &["releases", "release-groups"],
+                                    Criticality::IdentityCritical,
+                                )
+                                .await;
+                            if !lookup.as_ref().is_err_and(crate::discover::facts::unsent) {
+                                upstream.count_page(priority).await;
+                            }
+                            lookup
+                                .map_err(mb_error)?
+                                .map(|found| found.entity.releases)
+                                .unwrap_or_default()
+                        }
+                        None => Vec::new(),
+                    };
+                    // Skip the extra recording search when the named
+                    // recording already sits on an official studio album
+                    // or EP. Otherwise search by folded title words to
+                    // handle unknown recordings or compilation-only ids.
+                    let words = title_key(&song.title);
+                    let hits = if words.is_empty() || has_official_studio_release(&named) {
+                        Vec::new()
+                    } else {
+                        if !upstream.has_background_mb_budget().await {
+                            return Ok(Fetched::Partial(String::new()));
+                        }
+                        let query = format!("recording:({words}) AND arid:{}", song.artist);
+                        let search = client
+                            .search_recordings_query(
+                                &query,
+                                SONG_SEARCH_LIMIT,
+                                Criticality::IdentityCritical,
+                            )
+                            .await;
+                        if !search.as_ref().is_err_and(crate::discover::facts::unsent) {
+                            upstream.count_page(priority).await;
+                        }
+                        search.map_err(mb_search_error)?.items
+                    };
+                    Ok(song_group(&named, &song.title, &hits)
+                        .map_or(Fetched::Missing, Fetched::Found))
+                },
+            )
+            .await;
+        if let Err(error) = looked_up {
+            tracing::warn!(song = %title, %error, "song release group warm failed");
         }
     }
 
-    /// Run `work` in the background unless a warm under `key` is running.
-    /// Each warm logs its own failure; a panic is logged here, and the key
-    /// is let go either way so a later page can warm it again.
-    fn warm_once(&self, key: String, work: impl Future<Output = ()> + Send + 'static) {
-        {
-            let mut warming = self
+    /// Fetch release tracklists into the cache at background priority in one
+    /// sequential task for the releases not already being fetched. Stops as
+    /// soon as today's background MusicBrainz budget is exhausted.
+    fn warm_releases(&self, releases: Vec<String>) {
+        self.warm_top_songs(releases, Vec::new());
+    }
+
+    /// Run `work` in the background for already-claimed warming `keys`.
+    /// Each warm logs its own failure; a panic is logged here, and every
+    /// claimed key is released either way so a later page can warm it again.
+    fn spawn_warm(&self, keys: Vec<String>, work: impl Future<Output = ()> + Send + 'static) {
+        let catalog = self.clone();
+        tokio::spawn(async move {
+            if AssertUnwindSafe(work).catch_unwind().await.is_err() {
+                tracing::error!(warm = ?keys, "a catalog warm panicked");
+            }
+            let mut warming = catalog
                 .inner
                 .warming
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            if !warming.insert(key.clone()) {
-                return;
+            for key in &keys {
+                warming.remove(key);
             }
-        }
-        let catalog = self.clone();
-        tokio::spawn(async move {
-            if AssertUnwindSafe(work).catch_unwind().await.is_err() {
-                tracing::error!(warm = %key, "a catalog warm panicked");
-            }
-            catalog
-                .inner
-                .warming
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .remove(&key);
         });
     }
 
