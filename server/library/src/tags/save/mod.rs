@@ -63,7 +63,7 @@ mod vorbis;
 pub use document::{FieldDocument, read_document, read_document_bytes, read_fields};
 pub use edit::accepts;
 pub use id3_bytes::{Id3ByteReport, inspect_id3_bytes, mixed_v23_detail};
-pub use id3_upgrade::{id3_lands_as_v23, id3_lands_as_v23_bytes};
+pub use id3_upgrade::id3_lands_as_v23;
 pub use inspect::{InspectedFile, inspect_file};
 pub use kept::{LeftAlone, PicturesPlan, TagsKept, tags_kept};
 pub use raw_header::{RawHeaderKind, RawHeaderSnapshot};
@@ -71,6 +71,7 @@ pub use v2_captured::{CapturedAtom, CapturedTags, CapturedValue, document_from_c
 
 pub(crate) use id3::mixed_v23_date;
 pub(crate) use id3_edit::{as_v23_holds, joined_on_v23};
+pub(crate) use inspect::inspect_opened;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;

@@ -1886,6 +1886,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/covers/album/{album_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The cover for a local album, selected using the server's artwork preference.
+         * @description Pass the album's `cover_version` as `v`: local art gets the short private
+         *     cache window unless `v` names an older version (which revalidates), and
+         *     remote archive art gets the one-day private cache window.
+         */
+        get: operations["preferred_album_cover"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/covers/artist/{artist_id}": {
         parameters: {
             query?: never;
@@ -15975,8 +15997,8 @@ export interface components {
             yours: number;
         };
         /**
-         * @description One decade shelf. Shelves carry counts; fetch the shelf's albums
-         *     through the album list with the same `decade` value.
+         * @description One decade shelf. Fetch the shelf's albums through the album list with
+         *     the same `decade` value.
          */
         DecadeShelf: {
             /**
@@ -15984,6 +16006,8 @@ export interface components {
              * @description Albums dated to this decade.
              */
             album_count: number;
+            /** @description Local album id for the shelf's cover, when one is available. */
+            cover_album_id?: string | null;
             /**
              * Format: int64
              * @description Decade start year, e.g. 1990.
@@ -32291,7 +32315,7 @@ export interface components {
             album_id?: string | null;
             /** @description That album's title; null when `album_id` is. */
             album_name?: string | null;
-            /** @description True when the library has no cover to show for its album. */
+            /** @description True when there is no album artwork source to display. */
             art_missing: boolean;
             /** @description Its artist. */
             artist_name: string;
@@ -32314,6 +32338,8 @@ export interface components {
              *     UI falls back to when the album has no art of its own.
              */
             release_group_mbid?: string | null;
+            /** @description The imported listen's release, for artwork when there is no local track. */
+            release_mbid?: string | null;
         };
         /**
          * @description How far a year's review has come.
@@ -36814,6 +36840,89 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CacheSyncProgress"];
+                };
+            };
+        };
+    };
+    preferred_album_cover: {
+        parameters: {
+            query?: {
+                /** @description Optional local artwork version for cache revalidation */
+                v?: number;
+                /** @description Preferred size: 250, 375, 500, 1200, or original for full size */
+                size?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Local library album id */
+                album_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cover bytes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Cover is warming; poll again */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Cover unchanged */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unsupported size */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No art for this album */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Album lookup failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Album lookup is busy */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

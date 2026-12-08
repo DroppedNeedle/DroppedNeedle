@@ -29,7 +29,6 @@ serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 time.workspace = true
 tokio.workspace = true
-tower.workspace = true
 tracing.workspace = true
 utoipa.workspace = true
 uuid.workspace = true

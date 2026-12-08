@@ -64,7 +64,7 @@ async fn next_event(sub: &mut Subscription, want: &str) -> Value {
             .await
             .expect("SSE timeout")
             .expect("SSE channel closed");
-        if frame.name() == want {
+        if frame.seq() > sub.hello().seq && frame.name() == want {
             return serde_json::from_str(frame.data()).expect("valid event json");
         }
     }
@@ -181,15 +181,74 @@ fn card_spot(id: &str, card_id: &str, width: &str, rows: u8) -> Value {
     })
 }
 
+/// Reset custom cards, layouts, and policies between phases on a shared boot so
+/// each phase observes exact counts, caps, and revisions from a clean slate.
+async fn reset_cards_state(app: &TestApp, admin: &str) {
+    app.seed(
+        "DELETE FROM app_custom_cards;
+         DELETE FROM app_page_layouts;
+         DELETE FROM app_shared_page_layouts;"
+            .to_owned(),
+    )
+    .await;
+    let (status, _) = call(
+        app,
+        admin,
+        "PUT",
+        PERSONALIZATION,
+        Some(json!({ "mode": "allow" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(
+        app,
+        admin,
+        "PUT",
+        CARDS_POLICY,
+        Some(json!({ "code_cards_policy": "admins_only" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
 #[tokio::test]
-async fn personal_card_crud_etag_revision_and_validation() {
-    let app = TestApp::start("cards-crud-etag").await;
+async fn cards_crud_kv_delete_narrowing_and_limits() {
+    let app = TestApp::start("cards-crud-and-limits").await;
     let admin = app.login_admin().await;
-    let ada = app.login_user("ada").await;
+
+    phase_personal_card_crud_etag_revision_and_validation(&app, &admin).await;
+    reset_cards_state(&app, &admin).await;
+    phase_kv_state_limits_and_overwrite_accounting(&app).await;
+    reset_cards_state(&app, &admin).await;
+    phase_transactional_delete_strips_board_placements_and_broadcasts(&app, &admin).await;
+    reset_cards_state(&app, &admin).await;
+    phase_placed_card_stock_and_size_narrowing_never_bricks_layout_saves(&app, &admin).await;
+    reset_cards_state(&app, &admin).await;
+    phase_card_limits_enforced_for_personal_house_and_board_spots(&app, &admin).await;
+
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn cards_policy_privacy_usage_export_and_visual_custom_blocks() {
+    let app = TestApp::start("cards-policy-and-usage").await;
+    let admin = app.login_admin().await;
+
+    phase_house_scope_privacy_clone_usage_and_export_import(&app, &admin).await;
+    reset_cards_state(&app, &admin).await;
+    phase_visual_custom_code_blocks_enforce_policy_board_caps_and_usage(&app, &admin).await;
+    reset_cards_state(&app, &admin).await;
+    phase_code_cards_policy_admins_only_all_users_and_off(&app, &admin).await;
+
+    app.stop().await;
+}
+
+async fn phase_personal_card_crud_etag_revision_and_validation(app: &TestApp, admin: &str) {
+    let ada = app.login_user("crud-ada").await;
 
     // Member creates a visual card.
     let (status, created) = call(
-        &app,
+        app,
         &ada.authorization,
         "POST",
         CARDS,
@@ -210,7 +269,7 @@ async fn personal_card_crud_etag_revision_and_validation() {
 
     // List omits `definition` and includes `limits`.
     let (status, listed) = call(
-        &app,
+        app,
         &ada.authorization,
         "GET",
         &format!("{CARDS}?scope=personal"),
@@ -233,7 +292,7 @@ async fn personal_card_crud_etag_revision_and_validation() {
     // Detail returns ETag + Cache-Control and honors If-None-Match -> 304.
     let detail_uri = format!("{CARDS}/{card_id}");
     let (status, headers, detail) =
-        raw_call(&app, &ada.authorization, "GET", &detail_uri, &[], None).await;
+        raw_call(app, &ada.authorization, "GET", &detail_uri, &[], None).await;
     assert_eq!(status, StatusCode::OK, "{detail}");
     let etag = headers
         .get("etag")
@@ -246,7 +305,7 @@ async fn personal_card_crud_etag_revision_and_validation() {
         Some("private, no-cache")
     );
     let (status_304, headers_304, _) = raw_call(
-        &app,
+        app,
         &ada.authorization,
         "GET",
         &detail_uri,
@@ -262,7 +321,7 @@ async fn personal_card_crud_etag_revision_and_validation() {
 
     // Updating metadata ONLY (title + stock, identical definition) bumps revision and changes content_hash/ETag.
     let (status, updated) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         &detail_uri,
@@ -287,7 +346,7 @@ async fn personal_card_crud_etag_revision_and_validation() {
 
     // Old If-None-Match now returns 200 with the new ETag.
     let (status_fresh, headers_fresh, _) = raw_call(
-        &app,
+        app,
         &ada.authorization,
         "GET",
         &detail_uri,
@@ -303,7 +362,7 @@ async fn personal_card_crud_etag_revision_and_validation() {
 
     // Stale expected_revision returns 409 STALE_REVISION.
     let (status, err) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         &detail_uri,
@@ -323,8 +382,8 @@ async fn personal_card_crud_etag_revision_and_validation() {
 
     // Kind is immutable on PUT (visual -> code rejected even for admin).
     let (status, admin_vis) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "POST",
         CARDS,
         Some(visual_create_body("Admin Visual")),
@@ -333,8 +392,8 @@ async fn personal_card_crud_etag_revision_and_validation() {
     assert_eq!(status, StatusCode::CREATED, "{admin_vis}");
     let admin_vis_id = admin_vis["id"].as_str().expect("id");
     let (status, err) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         &format!("{CARDS}/{admin_vis_id}"),
         Some(json!({
@@ -432,7 +491,7 @@ async fn personal_card_crud_etag_revision_and_validation() {
         ),
     ];
     for (label, payload) in bad_payloads {
-        let (status, err) = call(&app, &admin, "POST", CARDS, Some(payload)).await;
+        let (status, err) = call(app, admin, "POST", CARDS, Some(payload)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{label}: {err}");
         assert_eq!(
             err["error"]["code"],
@@ -440,20 +499,15 @@ async fn personal_card_crud_etag_revision_and_validation() {
             "{label}: {err}"
         );
     }
-
-    app.stop().await;
 }
 
-#[tokio::test]
-async fn card_limits_enforced_for_personal_house_and_board_spots() {
-    let app = TestApp::start("cards-limits").await;
-    let admin = app.login_admin().await;
-    let ada = app.login_user("ada").await;
+async fn phase_card_limits_enforced_for_personal_house_and_board_spots(app: &TestApp, admin: &str) {
+    let ada = app.login_user("limits-ada").await;
 
     // 20 personal card cap.
     for i in 1..=20 {
         let (status, body) = call(
-            &app,
+            app,
             &ada.authorization,
             "POST",
             CARDS,
@@ -463,7 +517,7 @@ async fn card_limits_enforced_for_personal_house_and_board_spots() {
         assert_eq!(status, StatusCode::CREATED, "personal #{i}: {body}");
     }
     let (status, err) = call(
-        &app,
+        app,
         &ada.authorization,
         "POST",
         CARDS,
@@ -477,8 +531,8 @@ async fn card_limits_enforced_for_personal_house_and_board_spots() {
     let mut house_code_ids = Vec::new();
     for i in 1..=5 {
         let (status, body) = call(
-            &app,
-            &admin,
+            app,
+            admin,
             "POST",
             ADMIN_CARDS,
             Some(code_create_body(
@@ -496,15 +550,15 @@ async fn card_limits_enforced_for_personal_house_and_board_spots() {
         if i == 6 {
             payload["stock"] = json!("paper");
         }
-        let (status, body) = call(&app, &admin, "POST", ADMIN_CARDS, Some(payload)).await;
+        let (status, body) = call(app, admin, "POST", ADMIN_CARDS, Some(payload)).await;
         assert_eq!(status, StatusCode::CREATED, "house visual #{i}: {body}");
         if i == 6 {
             paper_house_id = body["id"].as_str().expect("id").to_owned();
         }
     }
     let (status, err) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "POST",
         ADMIN_CARDS,
         Some(visual_create_body("House 21")),
@@ -517,8 +571,8 @@ async fn card_limits_enforced_for_personal_house_and_board_spots() {
     let full_paper_doc =
         board_doc_with_cards(vec![card_spot("cc_paper", &paper_house_id, "full", 1)]);
     let (status, err) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         ME_HOME,
         Some(json!({ "expected_revision": 0, "document": full_paper_doc })),
@@ -528,8 +582,8 @@ async fn card_limits_enforced_for_personal_house_and_board_spots() {
     assert_eq!(err["error"]["code"], json!("INVALID_LAYOUT"));
 
     let (status, err) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         ADMIN_HOME,
         Some(json!({ "expected_revision": 0, "document": full_paper_doc })),
@@ -547,8 +601,8 @@ async fn card_limits_enforced_for_personal_house_and_board_spots() {
             .collect(),
     );
     let (status, err) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         ME_HOME,
         Some(json!({ "expected_revision": 0, "document": five_code_doc })),
@@ -558,8 +612,8 @@ async fn card_limits_enforced_for_personal_house_and_board_spots() {
     assert_eq!(err["error"]["code"], json!("INVALID_LAYOUT"));
 
     let (status, err) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         ADMIN_HOME,
         Some(json!({ "expected_revision": 0, "document": five_code_doc })),
@@ -576,8 +630,8 @@ async fn card_limits_enforced_for_personal_house_and_board_spots() {
             .collect(),
     );
     let (status, saved) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         ADMIN_HOME,
         Some(json!({ "expected_revision": 0, "document": four_code_doc })),
@@ -588,17 +642,13 @@ async fn card_limits_enforced_for_personal_house_and_board_spots() {
         saved["document"]["items"].as_array().expect("items").len(),
         4
     );
-
-    app.stop().await;
 }
 
-#[tokio::test]
-async fn kv_state_limits_and_overwrite_accounting() {
-    let app = TestApp::start("cards-kv-state").await;
-    let ada = app.login_user("ada").await;
+async fn phase_kv_state_limits_and_overwrite_accounting(app: &TestApp) {
+    let ada = app.login_user("kv-ada").await;
 
     let (status, created) = call(
-        &app,
+        app,
         &ada.authorization,
         "POST",
         CARDS,
@@ -611,7 +661,7 @@ async fn kv_state_limits_and_overwrite_accounting() {
 
     // Invalid key rejected.
     let (status, err) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         &format!("{state_uri}/bad$key"),
@@ -622,7 +672,7 @@ async fn kv_state_limits_and_overwrite_accounting() {
 
     // Single value > 16 KiB rejected.
     let (status, err) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         &format!("{state_uri}/huge"),
@@ -636,7 +686,7 @@ async fn kv_state_limits_and_overwrite_accounting() {
     let chunk_15k = "a".repeat(15_360);
     for idx in 1..=4 {
         let (status, body) = call(
-            &app,
+            app,
             &ada.authorization,
             "PUT",
             &format!("{state_uri}/big_{idx}"),
@@ -646,7 +696,7 @@ async fn kv_state_limits_and_overwrite_accounting() {
         assert_eq!(status, StatusCode::OK, "big_{idx}: {body}");
     }
     let (status, err) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         &format!("{state_uri}/big_5"),
@@ -661,7 +711,7 @@ async fn kv_state_limits_and_overwrite_accounting() {
 
     let chunk_15k_alt = "z".repeat(15_360);
     let (status, overwritten) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         &format!("{state_uri}/big_1"),
@@ -676,11 +726,11 @@ async fn kv_state_limits_and_overwrite_accounting() {
     assert_eq!(overwritten["key_count"], json!(4));
 
     // Clear and verify 32-key cap subtracting existing key count on overwrite.
-    let (status, _) = call(&app, &ada.authorization, "DELETE", &state_uri, None).await;
+    let (status, _) = call(app, &ada.authorization, "DELETE", &state_uri, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     for idx in 1..=32 {
         let (status, body) = call(
-            &app,
+            app,
             &ada.authorization,
             "PUT",
             &format!("{state_uri}/k_{idx}"),
@@ -690,7 +740,7 @@ async fn kv_state_limits_and_overwrite_accounting() {
         assert_eq!(status, StatusCode::OK, "k_{idx}: {body}");
     }
     let (status, err) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         &format!("{state_uri}/k_33"),
@@ -704,7 +754,7 @@ async fn kv_state_limits_and_overwrite_accounting() {
     );
 
     let (status, updated_32) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         &format!("{state_uri}/k_32"),
@@ -721,7 +771,7 @@ async fn kv_state_limits_and_overwrite_accounting() {
 
     // Delete one key then read full state.
     let (status, _) = call(
-        &app,
+        app,
         &ada.authorization,
         "DELETE",
         &format!("{state_uri}/k_1"),
@@ -729,27 +779,25 @@ async fn kv_state_limits_and_overwrite_accounting() {
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, state) = call(&app, &ada.authorization, "GET", &state_uri, None).await;
+    let (status, state) = call(app, &ada.authorization, "GET", &state_uri, None).await;
     assert_eq!(status, StatusCode::OK, "{state}");
     assert_eq!(state["key_count"], json!(31));
     assert_eq!(state["max_keys"], json!(32));
     assert_eq!(state["max_total_bytes"], json!(65_536));
     assert!(state["entries"].get("k_1").is_none());
     assert_eq!(state["entries"]["k_32"], json!(320));
-
-    app.stop().await;
 }
 
-#[tokio::test]
-async fn transactional_delete_strips_board_placements_and_broadcasts() {
-    let app = TestApp::start("cards-delete-strip").await;
-    let admin = app.login_admin().await;
-    let ada = app.login_user("ada").await;
-    let bob = app.login_user("bob").await;
+async fn phase_transactional_delete_strips_board_placements_and_broadcasts(
+    app: &TestApp,
+    admin: &str,
+) {
+    let ada = app.login_user("del-ada").await;
+    let bob = app.login_user("del-bob").await;
 
     // 1. Personal card delete strips owner's personal Home layout and bumps revision.
     let (status, pcard) = call(
-        &app,
+        app,
         &ada.authorization,
         "POST",
         CARDS,
@@ -760,7 +808,7 @@ async fn transactional_delete_strips_board_placements_and_broadcasts() {
     let pcard_id = pcard["id"].as_str().expect("id").to_owned();
 
     let (status, saved_ada) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -784,7 +832,7 @@ async fn transactional_delete_strips_board_placements_and_broadcasts() {
     );
 
     let (status, _) = call(
-        &app,
+        app,
         &ada.authorization,
         "DELETE",
         &format!("{CARDS}/{pcard_id}"),
@@ -793,7 +841,7 @@ async fn transactional_delete_strips_board_placements_and_broadcasts() {
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
-    let (status, ada_after) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (status, ada_after) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(status, StatusCode::OK, "{ada_after}");
     assert_eq!(
         ada_after["revision"],
@@ -811,8 +859,8 @@ async fn transactional_delete_strips_board_placements_and_broadcasts() {
     // 2. House card delete strips shared house layout AND all members' personal layouts, bumping revisions & emitting layout.shared_changed.
     let mut events = app.state().events.subscribe(&ada.user_id);
     let (status, hcard) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "POST",
         ADMIN_CARDS,
         Some(visual_create_body("House Banner")),
@@ -822,8 +870,8 @@ async fn transactional_delete_strips_board_placements_and_broadcasts() {
     let hcard_id = hcard["id"].as_str().expect("id").to_owned();
 
     let (status, saved_house) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         ADMIN_HOME,
         Some(json!({
@@ -842,7 +890,7 @@ async fn transactional_delete_strips_board_placements_and_broadcasts() {
 
     // Both Ada (rev 2) and Bob (rev 0) place the house card on their personal Home layouts.
     let (status, _) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -854,7 +902,7 @@ async fn transactional_delete_strips_board_placements_and_broadcasts() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = call(
-        &app,
+        app,
         &bob.authorization,
         "PUT",
         ME_HOME,
@@ -867,14 +915,13 @@ async fn transactional_delete_strips_board_placements_and_broadcasts() {
     assert_eq!(status, StatusCode::OK);
 
     // Admin list shows exact placement counts (1 house spot, 2 member homes); non-admin omits them.
-    let (status, admin_list) =
-        call(&app, &admin, "GET", &format!("{CARDS}?scope=house"), None).await;
+    let (status, admin_list) = call(app, admin, "GET", &format!("{CARDS}?scope=house"), None).await;
     assert_eq!(status, StatusCode::OK, "{admin_list}");
     assert_eq!(admin_list["items"][0]["placed_house_spots"], json!(1));
     assert_eq!(admin_list["items"][0]["placed_member_homes"], json!(2));
 
     let (status, member_list) = call(
-        &app,
+        app,
         &ada.authorization,
         "GET",
         &format!("{CARDS}?scope=house"),
@@ -887,8 +934,8 @@ async fn transactional_delete_strips_board_placements_and_broadcasts() {
 
     // Delete the house card and assert the revision-2 broadcast arrives.
     let (status, _) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "DELETE",
         &format!("{ADMIN_CARDS}/{hcard_id}"),
         None,
@@ -900,7 +947,7 @@ async fn transactional_delete_strips_board_placements_and_broadcasts() {
     assert_eq!(shared_event["page"], json!("home"));
     assert_eq!(shared_event["revision"], json!(2));
 
-    let (_, house_after) = call(&app, &admin, "GET", ADMIN_HOME, None).await;
+    let (_, house_after) = call(app, admin, "GET", ADMIN_HOME, None).await;
     assert_eq!(house_after["revision"], json!(2));
     assert_eq!(
         house_after["document"]["items"]
@@ -910,42 +957,37 @@ async fn transactional_delete_strips_board_placements_and_broadcasts() {
         1
     );
 
-    let (_, ada_after) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (_, ada_after) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(ada_after["revision"], json!(4));
     assert_eq!(ada_after["document"]["items"], json!([]));
 
-    let (_, bob_after) = call(&app, &bob.authorization, "GET", ME_HOME, None).await;
+    let (_, bob_after) = call(app, &bob.authorization, "GET", ME_HOME, None).await;
     assert_eq!(bob_after["revision"], json!(2));
     assert_eq!(bob_after["document"]["items"], json!([]));
-
-    app.stop().await;
 }
 
-#[tokio::test]
-async fn code_cards_policy_admins_only_all_users_and_off() {
-    let app = TestApp::start("cards-policy").await;
-    let admin = app.login_admin().await;
-    let ada = app.login_user("ada").await;
+async fn phase_code_cards_policy_admins_only_all_users_and_off(app: &TestApp, admin: &str) {
+    let ada = app.login_user("policy-ada").await;
     let mut events = app.state().events.subscribe(&ada.user_id);
 
     // Default custom_cards policy is `admins_only`.
-    let (status, settings) = call(&app, &admin, "GET", CARDS_POLICY, None).await;
+    let (status, settings) = call(app, admin, "GET", CARDS_POLICY, None).await;
     assert_eq!(status, StatusCode::OK, "{settings}");
     assert_eq!(settings["code_cards_policy"], json!("admins_only"));
 
     // PageLayoutResponse reflects policy + authorship + CSP enforcement.
-    let (_, ada_home) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (_, ada_home) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(ada_home["code_cards_policy"], json!("admins_only"));
     assert_eq!(ada_home["can_author_code_cards"], json!(false));
     assert_eq!(ada_home["csp_enforced"], json!(true));
-    let (_, admin_home) = call(&app, &admin, "GET", ME_HOME, None).await;
+    let (_, admin_home) = call(app, admin, "GET", ME_HOME, None).await;
     assert_eq!(admin_home["code_cards_policy"], json!("admins_only"));
     assert_eq!(admin_home["can_author_code_cards"], json!(true));
     assert_eq!(admin_home["csp_enforced"], json!(true));
 
     // Under `admins_only`, member cannot create or import a code card, while admin can.
     let (status, err) = call(
-        &app,
+        app,
         &ada.authorization,
         "POST",
         CARDS,
@@ -956,7 +998,7 @@ async fn code_cards_policy_admins_only_all_users_and_off() {
     assert_eq!(err["error"]["code"], json!("CODE_CARDS_FORBIDDEN"));
 
     let (status, err) = call(
-        &app,
+        app,
         &ada.authorization,
         "POST",
         &format!("{CARDS}/import"),
@@ -968,8 +1010,8 @@ async fn code_cards_policy_admins_only_all_users_and_off() {
 
     // Admin creates two house code cards: one placed on the shared house layout, one NOT placed on it.
     let (status, placed_house) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "POST",
         ADMIN_CARDS,
         Some(code_create_body("House Live Code", &["library.stats"])),
@@ -979,8 +1021,8 @@ async fn code_cards_policy_admins_only_all_users_and_off() {
     let placed_house_id = placed_house["id"].as_str().expect("id").to_owned();
 
     let (status, unplaced_house) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "POST",
         ADMIN_CARDS,
         Some(code_create_body("House Draft Code", &["library.stats"])),
@@ -991,8 +1033,8 @@ async fn code_cards_policy_admins_only_all_users_and_off() {
 
     // Admin switches personalization to `house_default` and puts `placed_house_id` on the shared house layout.
     let (status, _) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         PERSONALIZATION,
         Some(json!({ "mode": "house_default" })),
@@ -1003,8 +1045,8 @@ async fn code_cards_policy_admins_only_all_users_and_off() {
 
     let house_doc = board_doc_with_cards(vec![card_spot("cc_house", &placed_house_id, "half", 1)]);
     let (status, _) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         ADMIN_HOME,
         Some(json!({ "expected_revision": 0, "document": house_doc })),
@@ -1015,7 +1057,7 @@ async fn code_cards_policy_admins_only_all_users_and_off() {
     // Under `admins_only`, member sees the house code card as `available: true` on BOTH
     // `/me/layouts/home` AND `/me/layouts/home/inherited`!
     for uri in [ME_HOME, INHERITED_HOME] {
-        let (status, resp) = call(&app, &ada.authorization, "GET", uri, None).await;
+        let (status, resp) = call(app, &ada.authorization, "GET", uri, None).await;
         assert_eq!(status, StatusCode::OK, "{uri}: {resp}");
         let item = &resp["document"]["items"][0];
         assert_eq!(item["kind"], json!("card"), "{uri}: {item}");
@@ -1027,7 +1069,7 @@ async fn code_cards_policy_admins_only_all_users_and_off() {
 
     // Member cannot newly place the UNPLACED house code card under `admins_only`.
     let (status, err) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -1042,7 +1084,7 @@ async fn code_cards_policy_admins_only_all_users_and_off() {
 
     // Member CAN save her first personal Home layout preserving the inherited house code card.
     let (status, saved) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -1054,8 +1096,8 @@ async fn code_cards_policy_admins_only_all_users_and_off() {
 
     // Switch to `all_users` -> emits `layout.policy_changed` with `code_cards_policy: "all_users"`.
     let (status, body) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         CARDS_POLICY,
         Some(json!({ "code_cards_policy": "all_users" })),
@@ -1070,7 +1112,7 @@ async fn code_cards_policy_admins_only_all_users_and_off() {
 
     // Member can now author and place a personal code card.
     let (status, ada_code) = call(
-        &app,
+        app,
         &ada.authorization,
         "POST",
         CARDS,
@@ -1085,7 +1127,7 @@ async fn code_cards_policy_admins_only_all_users_and_off() {
         card_spot("cc_ada", &ada_code_id, "half", 1),
     ]);
     let (status, saved) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -1100,8 +1142,8 @@ async fn code_cards_policy_admins_only_all_users_and_off() {
     // - The house code card stays `available: true`.
     // - Ada cannot edit her personal code card (`403`), yet CAN still save unrelated changes on Home!
     let (status, _) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         CARDS_POLICY,
         Some(json!({ "code_cards_policy": "admins_only" })),
@@ -1110,7 +1152,7 @@ async fn code_cards_policy_admins_only_all_users_and_off() {
     assert_eq!(status, StatusCode::OK);
     let _ = next_event(&mut events, "layout.policy_changed").await;
 
-    let (_, ada_view) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (_, ada_view) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(ada_view["document"]["items"][0]["available"], json!(true));
     assert_eq!(ada_view["document"]["items"][1]["available"], json!(false));
     assert_eq!(
@@ -1119,7 +1161,7 @@ async fn code_cards_policy_admins_only_all_users_and_off() {
     );
 
     let (status, err) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         &format!("{CARDS}/{ada_code_id}"),
@@ -1140,7 +1182,7 @@ async fn code_cards_policy_admins_only_all_users_and_off() {
     let mut unrelated = ada_two_cards;
     unrelated["show_year_in_review"] = json!(false);
     let (status, saved_unrelated) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -1153,8 +1195,8 @@ async fn code_cards_policy_admins_only_all_users_and_off() {
     // Switch to `off`: ALL code cards (including house) resolve `policy_off` on BOTH home and inherited,
     // and admin cannot create new code cards.
     let (status, _) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         CARDS_POLICY,
         Some(json!({ "code_cards_policy": "off" })),
@@ -1165,7 +1207,7 @@ async fn code_cards_policy_admins_only_all_users_and_off() {
     assert_eq!(ev_off["code_cards_policy"], json!("off"));
 
     for uri in [ME_HOME, INHERITED_HOME] {
-        let (_, view) = call(&app, &ada.authorization, "GET", uri, None).await;
+        let (_, view) = call(app, &ada.authorization, "GET", uri, None).await;
         for item in view["document"]["items"].as_array().expect("items") {
             assert_eq!(item["available"], json!(false), "{uri}: {item}");
             assert_eq!(
@@ -1176,8 +1218,8 @@ async fn code_cards_policy_admins_only_all_users_and_off() {
         }
     }
     let (status, err) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "POST",
         ADMIN_CARDS,
         Some(code_create_body("Blocked Under Off", &["library.stats"])),
@@ -1187,33 +1229,28 @@ async fn code_cards_policy_admins_only_all_users_and_off() {
     assert_eq!(err["error"]["code"], json!("CODE_CARDS_FORBIDDEN"));
 
     // Verify `csp_enforced` tracks SecuritySettings.content_security_policy (`report_only` -> true, `off` -> false).
-    let (status, mut sec) = call(&app, &admin, "GET", SECURITY, None).await;
+    let (status, mut sec) = call(app, admin, "GET", SECURITY, None).await;
     assert_eq!(status, StatusCode::OK, "{sec}");
     sec["content_security_policy"] = json!("report_only");
-    let (status, body) = call(&app, &admin, "PUT", SECURITY, Some(sec.clone())).await;
+    let (status, body) = call(app, admin, "PUT", SECURITY, Some(sec.clone())).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let (_, home_ro) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (_, home_ro) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(home_ro["csp_enforced"], json!(true));
 
     sec["content_security_policy"] = json!("off");
-    let (status, body) = call(&app, &admin, "PUT", SECURITY, Some(sec)).await;
+    let (status, body) = call(app, admin, "PUT", SECURITY, Some(sec)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let (_, home_csp_off) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (_, home_csp_off) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(home_csp_off["csp_enforced"], json!(false));
-
-    app.stop().await;
 }
 
-#[tokio::test]
-async fn house_scope_privacy_clone_usage_and_export_import() {
-    let app = TestApp::start("cards-privacy-usage-export").await;
-    let admin = app.login_admin().await;
-    let ada = app.login_user("ada").await;
+async fn phase_house_scope_privacy_clone_usage_and_export_import(app: &TestApp, admin: &str) {
+    let ada = app.login_user("privacy-ada").await;
 
     // Enable `all_users` so both admin and member can create code cards for usage counting.
     let (status, _) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         CARDS_POLICY,
         Some(json!({ "code_cards_policy": "all_users" })),
@@ -1223,8 +1260,8 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
 
     // 1. Personal cards cannot be placed on the shared house layout.
     let (status, admin_personal) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "POST",
         CARDS,
         Some(code_create_body("Admin Personal Code", &["library.stats"])),
@@ -1234,8 +1271,8 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
     let admin_personal_id = admin_personal["id"].as_str().expect("id").to_owned();
 
     let (status, err) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         ADMIN_HOME,
         Some(json!({
@@ -1249,8 +1286,8 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
 
     // 2. House cards refuse personal-only `smart_playlists.*` reads/sources on create and clone-to-house.
     let (status, err) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "POST",
         ADMIN_CARDS,
         Some(code_create_body("House Smart", &["smart_playlists.list"])),
@@ -1260,8 +1297,8 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
     assert_eq!(err["error"]["code"], json!("PRIVATE_WIDGET_NOT_SHARED"));
 
     let (status, smart_personal) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "POST",
         CARDS,
         Some(json!({
@@ -1295,8 +1332,8 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
     );
 
     let (status, err) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "POST",
         &format!("{ADMIN_CARDS}/{smart_personal_id}/clone-to-house"),
         Some(json!({})),
@@ -1307,7 +1344,7 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
 
     // 3. clone-to-house refuses another user's personal card with 404, succeeds on admin's own card.
     let (status, ada_vis) = call(
-        &app,
+        app,
         &ada.authorization,
         "POST",
         CARDS,
@@ -1318,8 +1355,8 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
     let ada_vis_id = ada_vis["id"].as_str().expect("id").to_owned();
 
     let (status, err) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "POST",
         &format!("{ADMIN_CARDS}/{ada_vis_id}/clone-to-house"),
         Some(json!({})),
@@ -1328,8 +1365,8 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
     assert_eq!(status, StatusCode::NOT_FOUND, "{err}");
 
     let (status, cloned_house) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "POST",
         &format!("{ADMIN_CARDS}/{admin_personal_id}/clone-to-house"),
         Some(json!({ "title": "House Promoted Code" })),
@@ -1343,8 +1380,8 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
 
     // 4. Export & import round-trip for `.dncard.html` and `.dncard.json` (sanitizing local IDs).
     let (status, exported_vis) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "GET",
         &format!("{CARDS}/{smart_personal_id}/export"),
         None,
@@ -1366,7 +1403,7 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
     assert!(!vis_content.contains("owner_user_id"), "{vis_content}");
 
     let (status, imported_vis) = call(
-        &app,
+        app,
         &ada.authorization,
         "POST",
         &format!("{CARDS}/import"),
@@ -1379,8 +1416,8 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
     assert_eq!(imported_vis["title"], json!("My Smart Mix"));
 
     let (status, exported_code) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "GET",
         &format!("{CARDS}/{admin_personal_id}/export"),
         None,
@@ -1396,7 +1433,7 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
     );
     let code_content = exported_code["content"].as_str().expect("content");
     let (status, imported_code) = call(
-        &app,
+        app,
         &ada.authorization,
         "POST",
         &format!("{CARDS}/import"),
@@ -1411,8 +1448,8 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
     // 5. Usage endpoint counts code spots across admin Homes, member Homes, and house layouts + card totals.
     // Also create one house visual card to verify non-zero house_visual_cards.
     let (status, _) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "POST",
         ADMIN_CARDS,
         Some(visual_create_body("House Vis")),
@@ -1422,8 +1459,8 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
 
     // Place 1 house code spot on shared house layout, 2 code spots on admin Home, 1 code spot on Ada Home.
     let (status, _) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         ADMIN_HOME,
         Some(json!({
@@ -1434,8 +1471,8 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         ME_HOME,
         Some(json!({
@@ -1449,7 +1486,7 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -1461,7 +1498,7 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let (status, usage) = call(&app, &admin, "GET", CARDS_USAGE, None).await;
+    let (status, usage) = call(app, admin, "GET", CARDS_USAGE, None).await;
     assert_eq!(status, StatusCode::OK, "{usage}");
     assert_eq!(
         usage,
@@ -1479,7 +1516,7 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
     // 6. House card `updated_by_user_id` is visible to admins and omitted for non-admins
     // on both summary and detail responses.
     let (status, admin_house_list) =
-        call(&app, &admin, "GET", &format!("{CARDS}?scope=house"), None).await;
+        call(app, admin, "GET", &format!("{CARDS}?scope=house"), None).await;
     assert_eq!(status, StatusCode::OK, "{admin_house_list}");
     assert!(
         admin_house_list["items"]
@@ -1490,8 +1527,8 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
         "admin sees updated_by_user_id on house card summaries: {admin_house_list}"
     );
     let (status, admin_house_detail) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "GET",
         &format!("{CARDS}/{cloned_house_id}"),
         None,
@@ -1501,7 +1538,7 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
     assert!(admin_house_detail["updated_by_user_id"].is_string());
 
     let (status, member_house_list) = call(
-        &app,
+        app,
         &ada.authorization,
         "GET",
         &format!("{CARDS}?scope=house"),
@@ -1518,7 +1555,7 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
         "member must not see updated_by_user_id on house card summaries: {member_house_list}"
     );
     let (status, member_house_detail) = call(
-        &app,
+        app,
         &ada.authorization,
         "GET",
         &format!("{CARDS}/{cloned_house_id}"),
@@ -1527,22 +1564,20 @@ async fn house_scope_privacy_clone_usage_and_export_import() {
     .await;
     assert_eq!(status, StatusCode::OK, "{member_house_detail}");
     assert!(member_house_detail.get("updated_by_user_id").is_none());
-
-    app.stop().await;
 }
 
-#[tokio::test]
-async fn placed_card_stock_and_size_narrowing_never_bricks_layout_saves() {
-    let app = TestApp::start("cards-stock-narrow-prior").await;
-    let admin = app.login_admin().await;
-    let ada = app.login_user("ada").await;
+async fn phase_placed_card_stock_and_size_narrowing_never_bricks_layout_saves(
+    app: &TestApp,
+    admin: &str,
+) {
+    let ada = app.login_user("narrow-ada").await;
     let mut events = app.state().events.subscribe(&ada.user_id);
 
     // 1. Forged `source_kind` values (`imported` / `house_copy`) are refused on create.
     for forged in ["imported", "house_copy"] {
         let mut payload = visual_create_body("Forged source");
         payload["source_kind"] = json!(forged);
-        let (status, err) = call(&app, &ada.authorization, "POST", CARDS, Some(payload)).await;
+        let (status, err) = call(app, &ada.authorization, "POST", CARDS, Some(payload)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "forged {forged}: {err}");
     }
 
@@ -1557,8 +1592,8 @@ async fn placed_card_stock_and_size_narrowing_never_bricks_layout_saves() {
 <body><main>Note</main></body>
 </html>"#;
     let (status, paper_code) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "POST",
         CARDS,
         Some(json!({
@@ -1579,8 +1614,8 @@ async fn placed_card_stock_and_size_narrowing_never_bricks_layout_saves() {
 
     // Default width / rows outside declared manifest sizes / rows are rejected with the exact field.
     let (status, err) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "POST",
         CARDS,
         Some(json!({
@@ -1598,8 +1633,8 @@ async fn placed_card_stock_and_size_narrowing_never_bricks_layout_saves() {
     assert_eq!(err["error"]["details"]["field"], json!("default_width"));
 
     let (status, err) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "POST",
         CARDS,
         Some(json!({
@@ -1623,8 +1658,8 @@ async fn placed_card_stock_and_size_narrowing_never_bricks_layout_saves() {
         ("undeclared row height 2", "half", 2),
     ] {
         let (status, err) = call(
-            &app,
-            &admin,
+            app,
+            admin,
             "PUT",
             ME_HOME,
             Some(json!({
@@ -1645,8 +1680,8 @@ async fn placed_card_stock_and_size_narrowing_never_bricks_layout_saves() {
     // then save unrelated changes on BOTH the shared house layout and a `house_default` member's
     // first personal save (`expected_revision == 0`).
     let (status, house_card) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "POST",
         ADMIN_CARDS,
         Some(visual_create_body("Wide Banner")),
@@ -1656,8 +1691,8 @@ async fn placed_card_stock_and_size_narrowing_never_bricks_layout_saves() {
     let house_card_id = house_card["id"].as_str().expect("id").to_owned();
 
     let (status, _) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         PERSONALIZATION,
         Some(json!({ "mode": "house_default" })),
@@ -1667,8 +1702,8 @@ async fn placed_card_stock_and_size_narrowing_never_bricks_layout_saves() {
 
     let full_spot_doc = board_doc_with_cards(vec![card_spot("cc_wide", &house_card_id, "full", 1)]);
     let (status, saved_house) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         ADMIN_HOME,
         Some(json!({ "expected_revision": 0, "document": full_spot_doc })),
@@ -1681,8 +1716,8 @@ async fn placed_card_stock_and_size_narrowing_never_bricks_layout_saves() {
 
     // Narrow the placed house card from `plain` to `paper` (now disallows `full` for new spots).
     let (status, narrowed) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         &format!("{ADMIN_CARDS}/{house_card_id}"),
         Some(json!({
@@ -1702,8 +1737,8 @@ async fn placed_card_stock_and_size_narrowing_never_bricks_layout_saves() {
     let mut house_unrelated = full_spot_doc.clone();
     house_unrelated["show_year_in_review"] = json!(false);
     let (status, saved_house_v2) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         ADMIN_HOME,
         Some(json!({ "expected_revision": 1, "document": house_unrelated })),
@@ -1722,7 +1757,7 @@ async fn placed_card_stock_and_size_narrowing_never_bricks_layout_saves() {
     let mut member_first = house_unrelated.clone();
     member_first["show_year_in_review"] = json!(true);
     let (status, saved_ada) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -1738,7 +1773,7 @@ async fn placed_card_stock_and_size_narrowing_never_bricks_layout_saves() {
 
     // Adding a NEW spot of that paper card at `full` width is still refused.
     let (status, err) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -1757,8 +1792,8 @@ async fn placed_card_stock_and_size_narrowing_never_bricks_layout_saves() {
     // 4. Deleting a house card that is placed ONLY on a member's personal layout (not on the
     // shared house layout) still emits `layout.shared_changed` for that page so open tabs refresh.
     let (status, personal_only_house_card) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "POST",
         ADMIN_CARDS,
         Some(visual_create_body("Personal-Placed House Card")),
@@ -1771,7 +1806,7 @@ async fn placed_card_stock_and_size_narrowing_never_bricks_layout_saves() {
         .to_owned();
 
     let (status, _) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -1784,8 +1819,8 @@ async fn placed_card_stock_and_size_narrowing_never_bricks_layout_saves() {
     assert_eq!(status, StatusCode::OK);
 
     let (status, _) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "DELETE",
         &format!("{ADMIN_CARDS}/{personal_only_id}"),
         None,
@@ -1797,11 +1832,9 @@ async fn placed_card_stock_and_size_narrowing_never_bricks_layout_saves() {
     assert_eq!(ev_after_delete["page"], json!("home"));
     assert_eq!(ev_after_delete["revision"], json!(2));
 
-    let (_, ada_after) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (_, ada_after) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(ada_after["revision"], json!(3));
     assert_eq!(ada_after["document"]["items"], json!([]));
-
-    app.stop().await;
 }
 
 fn visual_with_custom_code_def(title: &str, reads: &[&str]) -> Value {
@@ -1855,15 +1888,15 @@ fn visual_custom_create_body(title: &str, reads: &[&str]) -> Value {
     })
 }
 
-#[tokio::test]
-async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
-    let app = TestApp::start("cards-visual-custom-blocks").await;
-    let admin = app.login_admin().await;
-    let ada = app.login_user("ada").await;
+async fn phase_visual_custom_code_blocks_enforce_policy_board_caps_and_usage(
+    app: &TestApp,
+    admin: &str,
+) {
+    let ada = app.login_user("vcustom-ada").await;
 
     // 1. Under default `admins_only`, member cannot create, import, or add custom code to a visual card.
     let (status, err) = call(
-        &app,
+        app,
         &ada.authorization,
         "POST",
         CARDS,
@@ -1878,7 +1911,7 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
 
     // Member can create a pure visual card, then trying to update it with a custom block is refused.
     let (status, ada_pure) = call(
-        &app,
+        app,
         &ada.authorization,
         "POST",
         CARDS,
@@ -1890,7 +1923,7 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
     let ada_pure_id = ada_pure["id"].as_str().expect("id").to_owned();
 
     let (status, err) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         &format!("{CARDS}/{ada_pure_id}"),
@@ -1910,8 +1943,8 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
 
     // Admin creates a house visual card with custom block; capabilities roll up cleanly.
     let (status, house_custom) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "POST",
         ADMIN_CARDS,
         Some(visual_custom_create_body(
@@ -1936,8 +1969,8 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
 
     // House visual card with custom block declaring `smart_playlists.*` is refused as personal-only.
     let (status, err) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "POST",
         ADMIN_CARDS,
         Some(visual_custom_create_body(
@@ -1951,7 +1984,7 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
 
     // Export house visual card with custom block; member cannot import it under `admins_only`.
     let (status, exported) = call(
-        &app,
+        app,
         &ada.authorization,
         "GET",
         &format!("{CARDS}/{house_custom_id}/export"),
@@ -1962,7 +1995,7 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
     let portable_json = exported["content"].as_str().expect("content").to_owned();
 
     let (status, err) = call(
-        &app,
+        app,
         &ada.authorization,
         "POST",
         &format!("{CARDS}/import"),
@@ -1974,8 +2007,8 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
 
     // 2. Switch policy to `all_users`: member can create and import visual cards with custom blocks.
     let (status, _) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         CARDS_POLICY,
         Some(json!({ "code_cards_policy": "all_users" })),
@@ -1984,7 +2017,7 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
     assert_eq!(status, StatusCode::OK);
 
     let (status, ada_custom) = call(
-        &app,
+        app,
         &ada.authorization,
         "POST",
         CARDS,
@@ -1999,7 +2032,7 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
     let ada_custom_id = ada_custom["id"].as_str().expect("id").to_owned();
 
     let (status, imported_custom) = call(
-        &app,
+        app,
         &ada.authorization,
         "POST",
         &format!("{CARDS}/import"),
@@ -2014,7 +2047,7 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
 
     // 3. Board cap (`MAX_CODE_CARDS_PER_BOARD = 4`) counts visual cards with custom blocks together with Code Cards.
     let (status, ada_code) = call(
-        &app,
+        app,
         &ada.authorization,
         "POST",
         CARDS,
@@ -2026,7 +2059,7 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
 
     // 4 combined code spots + 1 pure visual spot succeeds; adding a 5th code spot (visual custom) fails.
     let (status, err) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -2047,7 +2080,7 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
 
     // Placing 1 pure visual + 1 personal visual-custom + 1 house visual-custom succeeds.
     let (status, saved_ada_home) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -2065,8 +2098,8 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
 
     // Admin places house visual-custom on shared layout and personal layout; 5th spot on shared fails.
     let (status, err) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         ADMIN_HOME,
         Some(json!({
@@ -2085,8 +2118,8 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
     assert_eq!(err["error"]["code"], json!("INVALID_LAYOUT"));
 
     let (status, _) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         ADMIN_HOME,
         Some(json!({
@@ -2098,8 +2131,8 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
     assert_eq!(status, StatusCode::OK);
 
     let (status, _) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         ME_HOME,
         Some(json!({
@@ -2112,7 +2145,7 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
 
     // Admin usage counts placed visual-with-custom-code spots in `code_spots_*`
     // while keeping card totals counted by `kind`.
-    let (status, usage) = call(&app, &admin, "GET", CARDS_USAGE, None).await;
+    let (status, usage) = call(app, admin, "GET", CARDS_USAGE, None).await;
     assert_eq!(status, StatusCode::OK, "{usage}");
     assert_eq!(usage["code_spots_admin_homes"], json!(1));
     assert_eq!(usage["code_spots_member_homes"], json!(2));
@@ -2125,8 +2158,8 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
     // 4. Switch policy back to `admins_only`: Ada's personal visual-custom spot gets `policy_off`,
     // while the house visual-custom spot and her pure visual spot remain available.
     let (status, _) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         CARDS_POLICY,
         Some(json!({ "code_cards_policy": "admins_only" })),
@@ -2134,7 +2167,7 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let (_, ada_view) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (_, ada_view) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     let items = ada_view["document"]["items"].as_array().expect("items");
     let item_by_id = |id: &str| {
         items
@@ -2152,8 +2185,8 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
 
     // 5. Switch policy to `off`: both custom-code visual spots get `policy_off`, pure visual stays available.
     let (status, _) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         CARDS_POLICY,
         Some(json!({ "code_cards_policy": "off" })),
@@ -2161,7 +2194,7 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let (_, ada_off) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (_, ada_off) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     let off_items = ada_off["document"]["items"].as_array().expect("items");
     let off_by_id = |id: &str| {
         off_items
@@ -2199,7 +2232,7 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
             json!({ "title": "Blocked Clone" }),
         ),
     ] {
-        let (status, err) = call(&app, &admin, "POST", &uri, Some(body)).await;
+        let (status, err) = call(app, admin, "POST", &uri, Some(body)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{label}: {err}");
         assert_eq!(
             err["error"]["code"],
@@ -2210,7 +2243,7 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
 
     // Pure visual cards are STILL allowed under `off` for both admin and member.
     let (status, pure_under_off) = call(
-        &app,
+        app,
         &ada.authorization,
         "POST",
         CARDS,
@@ -2221,7 +2254,7 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
 
     // Keeping a custom block on update fails under `off`, while stripping custom blocks out succeeds!
     let (status, err) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         &format!("{CARDS}/{ada_custom_id}"),
@@ -2240,7 +2273,7 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
     assert_eq!(err["error"]["code"], json!("CODE_CARDS_FORBIDDEN"));
 
     let (status, stripped) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         &format!("{CARDS}/{ada_custom_id}"),
@@ -2257,6 +2290,4 @@ async fn visual_custom_code_blocks_enforce_policy_board_caps_and_usage() {
     .await;
     assert_eq!(status, StatusCode::OK, "{stripped}");
     assert_eq!(stripped["capabilities"]["has_custom_code"], json!(false));
-
-    app.stop().await;
 }

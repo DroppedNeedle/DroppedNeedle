@@ -178,10 +178,11 @@ async fn fetch_full_item(
             }
             None => None,
         },
-        "album" => match state.library.album(&user.id, internal).await? {
-            Some(a) => Some(b.album_full(&a)),
-            None => None,
-        },
+        "album" => state
+            .library
+            .album(&user.id, internal)
+            .await?
+            .map(|a| b.album_full(&a)),
         "artist" => match state.library.artist(&user.id, internal).await? {
             Some(a) => {
                 let library_id = state.ids.to_jf("library", LIBRARY_INTERNAL_ID);
@@ -189,10 +190,11 @@ async fn fetch_full_item(
             }
             None => None,
         },
-        "playlist" => match state.library.playlist_item(&user.id, internal).await? {
-            Some(found) => Some(b.playlist_full(&found)),
-            None => None,
-        },
+        "playlist" => state
+            .library
+            .playlist_item(&user.id, internal)
+            .await?
+            .map(|found| b.playlist_full(&found)),
         "library" if internal == LIBRARY_INTERNAL_ID => Some(library_view(state, &user.id).await?),
         _ => None,
     })

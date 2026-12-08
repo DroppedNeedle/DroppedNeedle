@@ -685,6 +685,11 @@ const MATCH_STATE_READS: IdentityRead = IdentityRead {
             1,
             "the retag join waits on every flag but that of a chosen edition that fitted no file",
         ),
+        (
+            "library/src/identify/sqlite/tests.rs",
+            2,
+            "a unit test seeds and asserts the person's decline flag directly",
+        ),
     ],
 };
 
@@ -950,7 +955,7 @@ const SPAWN_SITES: &[(&str, usize, &str)] = &[
     ("library/src/scan/roots.rs", 1, FOLDER_LISTING),
     ("library/src/scan/walk.rs", 3, SCAN_WALK),
     ("library/src/service.rs", 1, LOOP_STEP),
-    ("media/src/stream/download.rs", 3, REQUEST),
+    ("media/src/stream/download.rs", 2, REQUEST),
     ("media/src/stream/framing.rs", 1, REQUEST),
     ("media/src/stream/gateway.rs", 1, REQUEST),
     ("media/src/stream/local_files.rs", 1, REQUEST),

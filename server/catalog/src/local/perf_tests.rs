@@ -1426,6 +1426,70 @@ async fn hot_plans_avoid_scans_and_sorts() {
     assert_hot_plans(fixture.db()).await;
 }
 
+/// Decade counts and per-decade representative covers walk
+/// `idx_local_albums_release_sort_newest` without table scans, artwork/identity
+/// scans, or temp B-tree order-by sorts.
+#[tokio::test]
+async fn decades_plans_walk_latest_release_index() {
+    let fixture = seed_small().await;
+    let db = fixture.db();
+
+    let count_plan = explain_unbound(db, sql::DECADES.text()).await;
+    assert!(
+        count_plan
+            .iter()
+            .any(|line| line.contains("INDEX idx_local_albums_release_sort_newest")),
+        "DECADES must walk idx_local_albums_release_sort_newest: {count_plan:?}"
+    );
+    assert!(
+        !count_plan.iter().any(|line| line.starts_with("SCAN ")),
+        "DECADES must not table-scan local_albums: {count_plan:?}"
+    );
+    assert!(
+        !count_plan
+            .iter()
+            .any(|line| line.contains("TEMP B-TREE FOR ORDER BY")),
+        "DECADES must avoid TEMP B-TREE FOR ORDER BY: {count_plan:?}"
+    );
+
+    for (name, query, probe_alias) in [
+        (
+            "DECADE_COVER_LOCAL",
+            sql::DECADE_COVER_LOCAL.text(),
+            "SEARCH w ",
+        ),
+        (
+            "DECADE_COVER_GROUP",
+            sql::DECADE_COVER_GROUP.text(),
+            "SEARCH ae ",
+        ),
+    ] {
+        let plan = explain(db, query, &[ExplainBind::Int(1990), ExplainBind::Int(2000)]).await;
+        assert!(
+            plan.iter().any(|line| {
+                line.contains("SEARCH a USING")
+                    && line.contains("INDEX idx_local_albums_release_sort_newest")
+            }),
+            "{name} must drive from idx_local_albums_release_sort_newest: {plan:?}"
+        );
+        assert!(
+            plan.iter()
+                .any(|line| line.contains(probe_alias) && line.contains("USING ")),
+            "{name} must probe {probe_alias} by index/key: {plan:?}"
+        );
+        assert!(
+            !plan
+                .iter()
+                .any(|line| line.contains("USE TEMP B-TREE FOR ORDER BY")),
+            "{name} must avoid TEMP B-TREE FOR ORDER BY: {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|line| line.contains("SCAN ")),
+            "{name} must not scan any table: {plan:?}"
+        );
+    }
+}
+
 /// Song search reads candidates through the FTS index, or for a query of
 /// short words through the title and artist-order indexes, and never
 /// scans the track table.
@@ -1836,8 +1900,8 @@ async fn assert_hot_plans(db: &Db) {
         "player tracks join local_album_artwork once: {plan:?}"
     );
 
-    // `owned_isrcs_in` scans `local_track_edition_tags` once, probes
-    // materialized `asked` by automatic index, and reaches `local_tracks` by PK.
+    // `owned_isrcs_in` seeks `idx_local_track_isrcs_isrc` directly and reaches
+    // `local_tracks` by primary key with no table scan.
     let plan = explain(
         db,
         &sql::owned_isrcs_in(ListLen::new(3)),
@@ -1849,8 +1913,10 @@ async fn assert_hot_plans(db: &Db) {
     )
     .await;
     assert!(
-        plan.iter().any(|line| line.contains("MATERIALIZE asked")),
-        "owned_isrcs_in materializes asked once: {plan:?}"
+        plan.iter().any(|line| {
+            line.contains("SEARCH i USING COVERING INDEX idx_local_track_isrcs_isrc")
+        }),
+        "owned_isrcs_in seeks idx_local_track_isrcs_isrc: {plan:?}"
     );
     assert!(
         plan.iter().any(
@@ -1859,8 +1925,10 @@ async fn assert_hot_plans(db: &Db) {
         "owned_isrcs_in reaches local_tracks by key: {plan:?}"
     );
     assert!(
-        !plan.iter().any(|line| line.contains("CORRELATED")),
-        "owned_isrcs_in uses a single pass with no correlated scan: {plan:?}"
+        !plan
+            .iter()
+            .any(|line| line.contains("SCAN") || line.contains("CORRELATED")),
+        "owned_isrcs_in uses pure index seeks with no scan: {plan:?}"
     );
 
     let plan = explain_unbound(
@@ -2169,6 +2237,48 @@ async fn assert_filter_plans(db: &Db) {
                     ))
         }),
         "SMART_RATING_SUMMARY must not scan tracks, albums, or ratings without ANALYZE: {plan:?}"
+    );
+
+    for (descending, index) in [
+        (true, "idx_local_albums_release_sort_newest"),
+        (false, "idx_local_albums_release_sort_oldest"),
+    ] {
+        for after in [false, true] {
+            let text = sql::album_page(AlbumSort::Year, descending, after);
+            let plan = explain_unbound(db, &text).await;
+            assert!(
+                plan.iter().any(|line| line.contains(index))
+                    && !plan
+                        .iter()
+                        .any(|line| line.contains("TEMP B-TREE FOR ORDER BY")),
+                "original release date order (desc={descending}, after={after}) walks {index}: {plan:?}"
+            );
+            if after {
+                assert!(
+                    plan.iter()
+                        .any(|line| line.contains("SEARCH a USING") && line.contains(index)),
+                    "deep-page cursor seek (desc={descending}) must SEARCH {index}: {plan:?}"
+                );
+            }
+        }
+    }
+
+    let latest_plan = explain_outer(db, crate::discover::sql::LATEST_RELEASE_ALBUMS.text()).await;
+    assert!(
+        latest_plan.iter().any(|line| {
+            line.contains("SEARCH a USING") && line.contains("idx_local_albums_release_sort_newest")
+        }),
+        "LATEST_RELEASE_ALBUMS must SEARCH idx_local_albums_release_sort_newest: {latest_plan:?}"
+    );
+    assert!(
+        !latest_plan
+            .iter()
+            .any(|line| line.contains("TEMP B-TREE FOR ORDER BY")),
+        "LATEST_RELEASE_ALBUMS must avoid TEMP B-TREE FOR ORDER BY: {latest_plan:?}"
+    );
+    assert!(
+        !latest_plan.iter().any(|line| line.starts_with("SCAN ")),
+        "LATEST_RELEASE_ALBUMS must not table-scan local_albums: {latest_plan:?}"
     );
 
     let plan = explain(db, sql::ALBUM_FORMAT_COUNTS.text(), &[]).await;
@@ -4028,6 +4138,31 @@ async fn assert_history_plans(db: &Db, state: &str) {
              {state}: {plan:?}"
         );
     }
+
+    // Imported listens look up matching tracks by recording MBID through both
+    // recording indexes (identity and partial embedded-tag), never scanning
+    // local_tracks per listen.
+    let plan = explain(
+        db,
+        crate::year::sql::YEAR_LISTENS.text(),
+        &[
+            ExplainBind::Text(Some("u1")),
+            ExplainBind::Int(0),
+            ExplainBind::Int(i64::MAX),
+        ],
+    )
+    .await;
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("idx_local_tracks_recording_lower")),
+        "YEAR_LISTENS must use idx_local_tracks_recording_lower, {state}: {plan:?}"
+    );
+    assert!(
+        !plan
+            .iter()
+            .any(|line| line.contains("SCAN tagged") || line.contains("SCAN local_tracks")),
+        "YEAR_LISTENS must not scan local_tracks, {state}: {plan:?}"
+    );
 }
 
 #[tokio::test]

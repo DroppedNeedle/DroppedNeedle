@@ -80,7 +80,7 @@
 						{#snippet cover(item)}
 							<AlbumImage
 								mbid={item.album.musicbrainz_id ?? ''}
-								albumId={item.album.musicbrainz_id ? undefined : (item.album.local_id ?? undefined)}
+								albumId={item.album.local_id ?? undefined}
 								source={item.album.musicbrainz_id ? 'provider' : 'local'}
 								alt=""
 								size="full"

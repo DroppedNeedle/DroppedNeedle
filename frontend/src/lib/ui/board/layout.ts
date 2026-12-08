@@ -95,12 +95,6 @@ const SPANS: Record<BoardBreakpoint, Record<BoardWidth, number>> = {
 	phone: { quarter: 1, half: 2, three_quarter: 2, full: 2 }
 };
 
-export function breakpointFor(viewportPx: number): BoardBreakpoint {
-	if (viewportPx >= DESKTOP_MIN_PX) return 'desktop';
-	if (viewportPx >= TABLET_MIN_PX) return 'tablet';
-	return 'phone';
-}
-
 /** Four tracks on a desktop; two on a tablet; two half-tracks on a phone. */
 export function tracksFor(breakpoint: BoardBreakpoint): number {
 	return breakpoint === 'desktop' ? 4 : 2;

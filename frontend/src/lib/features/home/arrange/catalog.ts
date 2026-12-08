@@ -45,7 +45,10 @@ export const BUILTIN_GALLERY: Record<BuiltinHomeWidget, { group: GalleryGroup; l
 	favorite_artists: { group: 'library', line: 'Artists from your loved tracks.' },
 	library_artists: { group: 'library', line: 'A shelf of artists from your library.' },
 	library_albums: { group: 'library', line: 'A shelf of albums from your library.' },
-	latest_releases: { group: 'library', line: 'Albums in your library, newest release year first.' },
+	latest_releases: {
+		group: 'library',
+		line: 'Albums in your library, newest original release first.'
+	},
 	anniversaries: { group: 'library', line: 'Library albums turning 10, 20, 30 and on this year.' }
 };
 

@@ -147,6 +147,7 @@ const BODILESS_ERRORS: &[(&str, &str)] = &[
     ("/api/v3/covers/release-group/{release_group_id}", "404"),
     ("/api/v3/covers/release/{release_id}", "404"),
     ("/api/v3/covers/artist/{artist_id}", "404"),
+    ("/api/v3/covers/album/{album_id}", "404"),
     ("/api/v3/library/albums/{id}/artwork", "404"),
     ("/api/v3/library/artists/{id}/artwork", "404"),
 ];

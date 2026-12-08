@@ -34,7 +34,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::leases::DirectGate;
-use super::local_files::{CatalogFile, LibraryFiles, LocateError, LocatedFile, PathRefusal};
+use super::local_files::{LibraryFiles, LocateError, LocatedFile, OpenedLocalFile, PathRefusal};
 use super::plugin_url;
 use droppedneedle_kernel::beneath::RootLinks;
 use droppedneedle_kernel::runtime_config::Live;
@@ -181,9 +181,11 @@ impl<R: RemoteReader, T: Transcoder> StreamEngine for Gateway<R, T> {
 }
 
 /// A resolved local read: the file and the folder it is read beneath, its
-/// content type, and the transcode verdict.
+/// content type, the transcode verdict, and an optional pre-opened handle
+/// from [`LibraryFiles::locate_track`].
 struct LocalRead {
     file: LocatedFile,
+    opened: Option<(std::fs::File, std::fs::Metadata)>,
     content_type: &'static str,
     plan: StreamPlan,
 }
@@ -212,12 +214,16 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
     ) -> Result<StreamMedia, StreamFault> {
         let LocalRead {
             file,
+            opened,
             content_type,
             plan,
         } = read;
         match plan {
             StreamPlan::Direct { .. } => {
-                let (opened, metadata) = open_local(&file).await?;
+                let (opened, metadata) = match opened {
+                    Some(pair) => pair,
+                    None => open_local(&file).await?,
+                };
                 let etag = Some(super::framing::file_etag(&metadata));
                 let body = if head_only {
                     drop(opened);
@@ -240,9 +246,13 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
                     cause: "transcode plan carries no codec".to_owned(),
                 })?;
                 let (body, lease) = if head_only {
+                    drop(opened);
                     (MediaBody::Empty, Some(lease))
                 } else {
-                    let (source, _) = open_local(&file).await?;
+                    let source = match opened {
+                        Some((source, _)) => source,
+                        None => open_local(&file).await?.0,
+                    };
                     let chunks = self
                         .transcoder
                         .stream(source, &plan, &request.user_id, Some(lease))
@@ -265,13 +275,18 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
 
     /// Resolve the file, its content type, and the plan.
     async fn local_read(&self, request: &StreamOpen) -> Result<LocalRead, StreamFault> {
-        let (row, file) = catalog_file(&self.library, &request.key).await?;
+        let opened = catalog_file(&self.library, &request.key).await?;
         let track = TrackInfo {
-            file_format: row.file_format,
-            bitrate_kbps: row.bitrate_kbps,
-            duration_seconds: row.duration_seconds.unwrap_or(0.0),
+            file_format: opened.catalog.file_format,
+            bitrate_kbps: opened.catalog.bitrate_kbps,
+            duration_seconds: opened.catalog.duration_seconds.unwrap_or(0.0),
         };
-        self.read_plan(file, Some(track), request)
+        self.read_plan(
+            opened.located,
+            Some((opened.file, opened.metadata)),
+            Some(track),
+            request,
+        )
     }
 
     /// Content type and transcode plan for one resolved local file. A file
@@ -279,6 +294,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
     fn read_plan(
         &self,
         file: LocatedFile,
+        opened: Option<(std::fs::File, std::fs::Metadata)>,
         track: Option<TrackInfo>,
         request: &StreamOpen,
     ) -> Result<LocalRead, StreamFault> {
@@ -300,6 +316,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
         let plan = self.plan_for(&track, request)?;
         Ok(LocalRead {
             file,
+            opened,
             content_type,
             plan,
         })
@@ -472,7 +489,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
                     path,
                     links: RootLinks::Follow,
                 };
-                let read = self.read_plan(file, None, request)?;
+                let read = self.read_plan(file, None, None, request)?;
                 self.stream_read(read, request, head_only, lease).await
             }
             PluginStream::Remote {
@@ -593,13 +610,13 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
     }
 }
 
-/// The catalog row and file of track `track_id`. Unknown tracks and files
-/// gone from disk are 404; a file that resolves outside the library roots
-/// is 403 with the message in [`OUTSIDE_MESSAGE`].
+/// The catalog row and opened file of track `track_id`. Unknown tracks and
+/// files gone from disk are 404; a file that resolves outside the library
+/// roots is 403 with the message in [`OUTSIDE_MESSAGE`].
 async fn catalog_file(
     library: &LibraryFiles,
     track_id: &str,
-) -> Result<(CatalogFile, LocatedFile), StreamFault> {
+) -> Result<OpenedLocalFile, StreamFault> {
     match library.locate_track(track_id).await {
         Ok(found) => Ok(found),
         Err(LocateError::Unknown | LocateError::Refused(PathRefusal::Missing)) => {

@@ -19,7 +19,7 @@
 //! of a measurement at the current version. An album's loudness is worked
 //! out from its tracks' rows when asked, never stored.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -27,12 +27,16 @@ use std::time::{Duration, Instant};
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::{CancelFlag, Db, DbError, Lane};
 
-use crate::scan::{legacy_mtime_eps_seconds, mtime_ns_from_metadata};
+use crate::sweep::{
+    CheckedFile, FILE_BUDGET, WaitTracker, as_scanned, check_due_file, present_roots, stat,
+};
 use crate::tags::TrackFile;
 use crate::tags::loudness::{self, BlockSummary, SoundEdges, Unanalysed};
 use crate::wiring::{LibraryCore, ScanCoordinator};
 
 pub(crate) mod sql;
+
+pub use crate::sweep::{PACE, Pace};
 
 /// The measurement every new row is written at. A measured row below it is
 /// measured again: version 2 added the sound edges.
@@ -116,34 +120,11 @@ pub struct TrackLevels {
     pub edges: Option<SoundEdges>,
 }
 
-/// How hard the loop works: after each file it rests `rest_per_spent`
-/// times as long as the file took, and never less than `min_rest`.
-#[derive(Debug, Clone, Copy)]
-pub struct Pace {
-    pub min_rest: Duration,
-    pub rest_per_spent: f64,
-}
-
-/// About half of one core.
-pub const PACE: Pace = Pace {
-    min_rest: Duration::from_millis(500),
-    rest_per_spent: 1.0,
-};
-
 /// Tracks read from the database at a time; their results go back in one
 /// short write.
 const BATCH: usize = 20;
 /// Results held while the database is busy before a pass decodes no more.
 const MOST_HELD: usize = 200;
-/// Longest one file's decode may take before it counts as unmeasurable.
-const FILE_BUDGET: Duration = Duration::from_secs(600);
-/// How long a file that could not be read, or a library folder whose files
-/// are not there, waits before it is tried again.
-const UNREADABLE_WAIT: Duration = Duration::from_secs(3600);
-/// Files in a row under one library folder that are not there before the
-/// folder is left for [`UNREADABLE_WAIT`]: a share that is not mounted
-/// leaves an empty folder behind.
-const MISSING_IN_A_ROW: usize = 5;
 
 /// One result waiting to be kept.
 #[derive(Debug, Clone)]
@@ -164,9 +145,7 @@ struct Found {
 #[derive(Debug, Default)]
 pub struct Sweep {
     held: Vec<Found>,
-    waiting: HashMap<(String, String), Instant>,
-    roots_waiting: HashMap<String, Instant>,
-    missing: HashMap<String, usize>,
+    waits: WaitTracker,
 }
 
 /// What one pass did.
@@ -295,14 +274,7 @@ impl Loudness {
     /// The next due tracks, leaving out those held, waiting, or under a
     /// library folder that is not there or is left alone for now.
     fn next_batch(&self, sweep: &mut Sweep) -> Result<Vec<sql::DueTrack>, LoudnessError> {
-        let now = Instant::now();
-        sweep.waiting.retain(|_, until| *until > now);
-        sweep.roots_waiting.retain(|_, until| *until > now);
-        let roots: Vec<String> = self
-            .present_roots()
-            .into_iter()
-            .filter(|root| !sweep.roots_waiting.contains_key(root))
-            .collect();
+        let roots = sweep.waits.active_roots(&self.core);
         if roots.is_empty() {
             return Ok(Vec::new());
         }
@@ -312,13 +284,13 @@ impl Loudness {
             .map(|found| found.track_id.as_str())
             .collect();
         Ok(self
-            .due(&roots, BATCH + held.len() + sweep.waiting.len())?
+            .due(&roots, BATCH + held.len() + sweep.waits.waiting_len())?
             .into_iter()
             .filter(|track| {
                 !held.contains(track.id.as_str())
                     && !sweep
-                        .waiting
-                        .contains_key(&(track.id.clone(), track.stat_revision.clone()))
+                        .waits
+                        .is_track_waiting(&track.id, &track.stat_revision)
             })
             .take(BATCH)
             .collect())
@@ -334,7 +306,7 @@ impl Loudness {
         batch: &mut PassReport,
     ) -> Flow {
         for track in due {
-            if sweep.roots_waiting.contains_key(&track.root_id) {
+            if sweep.waits.is_root_waiting(&track.root_id) {
                 continue;
             }
             if self.give_way(stop) {
@@ -343,28 +315,20 @@ impl Loudness {
             let started = Instant::now();
             let measured = measure(&track, stop);
             let took = started.elapsed();
-            let wait_out = |sweep: &mut Sweep| {
-                sweep.waiting.insert(
-                    (track.id.clone(), track.stat_revision.clone()),
-                    Instant::now() + UNREADABLE_WAIT,
-                );
-            };
             match measured {
                 Measure::Stopped => return Flow::Stop,
                 Measure::Wait { cause, missing } => {
                     tracing::info!(track_id = track.id, %cause, "a file's loudness waits an hour: it could not be read");
-                    wait_out(sweep);
-                    let in_a_row = sweep.missing.entry(track.root_id.clone()).or_default();
-                    *in_a_row = if missing { *in_a_row + 1 } else { 0 };
-                    if *in_a_row >= MISSING_IN_A_ROW {
+                    if sweep.waits.record_unreadable(
+                        &track.id,
+                        &track.stat_revision,
+                        &track.root_id,
+                        missing,
+                    ) {
                         tracing::warn!(
                             root_id = track.root_id,
                             "a library folder's files are not there; its loudness waits an hour"
                         );
-                        sweep.missing.remove(&track.root_id);
-                        sweep
-                            .roots_waiting
-                            .insert(track.root_id.clone(), Instant::now() + UNREADABLE_WAIT);
                     }
                 }
                 Measure::Changed => {
@@ -374,14 +338,14 @@ impl Loudness {
                     );
                     batch.decoded += 1;
                     batch.decoding += took;
-                    wait_out(sweep);
-                    sweep.missing.remove(&track.root_id);
+                    sweep.waits.wait_track(&track.id, &track.stat_revision);
+                    sweep.waits.clear_root_missing(&track.root_id);
                 }
                 Measure::Done(outcome, measured) => {
                     batch.decoded += 1;
                     batch.decoding += took;
                     batch.audio_seconds += measured.as_ref().map_or(0.0, |m| m.seconds());
-                    sweep.missing.remove(&track.root_id);
+                    sweep.waits.clear_root_missing(&track.root_id);
                     sweep.held.push(Found {
                         track_id: track.id,
                         stat_revision: track.stat_revision,
@@ -393,8 +357,7 @@ impl Loudness {
                     });
                 }
             }
-            let wait = took.mul_f64(pace.rest_per_spent).max(pace.min_rest);
-            if !rest(wait) {
+            if !rest(pace.rest_for(took)) {
                 return Flow::Stop;
             }
         }
@@ -406,35 +369,20 @@ impl Loudness {
         stop() || !self.coordinator.current().is_empty() || self.core.switched_off()
     }
 
-    /// The library folders that are there now. A folder that is not (a
-    /// share not mounted) has its tracks left until it is back.
-    fn present_roots(&self) -> Vec<String> {
-        let mut roots: Vec<String> = self
-            .core
-            .live_registry()
-            .root_paths()
-            .into_iter()
-            .filter(|(_, path)| std::fs::metadata(path).is_ok_and(|meta| meta.is_dir()))
-            .map(|(id, _)| id)
-            .collect();
-        roots.sort();
-        roots
-    }
-
     /// Whether a file is due a measurement that the loop can read now: one
     /// under a library folder that is there, whose size and modification
     /// time are the ones the scan read. A file it cannot read does not
     /// count, so one such file never holds other work back. Sound analysis
     /// waits while this answers true. Blocking.
     pub fn files_due(&self) -> Result<bool, LoudnessError> {
-        let roots = self.present_roots();
+        let roots = present_roots(&self.core);
         if roots.is_empty() {
             return Ok(false);
         }
         Ok(self.due(&roots, BATCH)?.iter().any(|track| {
             TrackFile::in_library(Path::new(&track.file_path), &track.relative_path)
                 .and_then(|file| stat(file).ok())
-                .is_some_and(|found| as_scanned(track, found))
+                .is_some_and(|found| as_scanned(track.file_size_bytes, track.file_mtime_ns, found))
         }))
     }
 
@@ -612,28 +560,15 @@ enum Measure {
 /// result. A file that reads short with its stat unchanged is cut short
 /// for good, not mid-copy, and is unmeasurable until it changes.
 fn measure(track: &sql::DueTrack, stop: &dyn Fn() -> bool) -> Measure {
-    let Some(file) = TrackFile::in_library(Path::new(&track.file_path), &track.relative_path)
-    else {
-        return Measure::Wait {
-            cause: "its path lies outside its library folder".to_owned(),
-            missing: false,
-        };
+    let (file, before) = match check_due_file(
+        &track.file_path,
+        &track.relative_path,
+        track.file_size_bytes,
+        track.file_mtime_ns,
+    ) {
+        CheckedFile::Ready { file, before } => (file, before),
+        CheckedFile::Wait { cause, missing } => return Measure::Wait { cause, missing },
     };
-    let before = match stat(file) {
-        Ok(before) => before,
-        Err(error) => {
-            return Measure::Wait {
-                missing: error.kind() == std::io::ErrorKind::NotFound,
-                cause: error.to_string(),
-            };
-        }
-    };
-    if !as_scanned(track, before) {
-        return Measure::Wait {
-            cause: "its size or modification time is not what the scan read".to_owned(),
-            missing: false,
-        };
-    }
     let found = loudness::analyse_until(file, Instant::now() + FILE_BUDGET, stop);
     if !matches!(found, Err(Unanalysed::Stopped)) && stat(file).ok() != Some(before) {
         return Measure::Changed;
@@ -645,20 +580,6 @@ fn measure(track: &sql::DueTrack, stop: &dyn Fn() -> bool) -> Measure {
         }
         Err(Unanalysed::Stopped) => Measure::Stopped,
     }
-}
-
-/// Whether a file's size and modification time are the ones the scan
-/// stored, the time within the band the scan allows a v2 row.
-fn as_scanned(track: &sql::DueTrack, (size, mtime_ns): (u64, i64)) -> bool {
-    let band_ns = legacy_mtime_eps_seconds(track.file_mtime_ns as f64 / 1e9) * 1e9;
-    u64::try_from(track.file_size_bytes).ok() == Some(size)
-        && (mtime_ns.abs_diff(track.file_mtime_ns) as f64) <= band_ns
-}
-
-/// A file's size and modification time, read through the no-follow opener.
-fn stat(file: TrackFile<'_>) -> std::io::Result<(u64, i64)> {
-    let meta = file.open()?.metadata()?;
-    Ok((meta.len(), mtime_ns_from_metadata(&meta)))
 }
 
 #[cfg(test)]

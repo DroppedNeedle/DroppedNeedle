@@ -288,6 +288,7 @@
 								customUrl={item.cover_url}
 								alt={item.album_name || item.title}
 								size="full"
+								requestSize={250}
 								rounded="none"
 								className="w-full h-full"
 								lazy={lazyAt(i)}

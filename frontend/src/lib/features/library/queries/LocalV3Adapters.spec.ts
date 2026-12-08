@@ -24,10 +24,10 @@ function suggestion(overrides: Partial<SuggestionTrackV3> = {}): SuggestionTrack
 }
 
 describe('suggestionToCrateTrack covers', () => {
-	it('uses the release group cover when the album has no art of its own', () => {
+	it('uses the local album lookup even when only its release group has art', () => {
 		const track = suggestionToCrateTrack(suggestion({ release_group_mbid: RG }));
 		expect(track.album_mbid).toBe(RG);
-		expect(track.cover_url).toBe(`/api/v3/covers/release-group/${RG}?size=250`);
+		expect(track.cover_url).toBe('/api/v3/covers/album/al1?size=250');
 	});
 
 	it('asks for no cover when the server knows there is none', () => {
@@ -35,9 +35,9 @@ describe('suggestionToCrateTrack covers', () => {
 		expect(track.cover_url).toBeNull();
 	});
 
-	it("uses the album's own artwork route without a release group", () => {
+	it('uses the local album lookup without a release group', () => {
 		const track = suggestionToCrateTrack(suggestion());
 		expect(track.album_mbid).toBeNull();
-		expect(track.cover_url).toBe('/api/v3/library/albums/al1/artwork?size=250');
+		expect(track.cover_url).toBe('/api/v3/covers/album/al1?size=250');
 	});
 });

@@ -5962,6 +5962,107 @@
         ]
       }
     },
+    "/api/v3/covers/album/{album_id}": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "The cover for a local album, selected using the server's artwork preference.",
+        "description": "Pass the album's `cover_version` as `v`: local art gets the short private\ncache window unless `v` names an older version (which revalidates), and\nremote archive art gets the one-day private cache window.",
+        "operationId": "preferred_album_cover",
+        "parameters": [
+          {
+            "name": "album_id",
+            "in": "path",
+            "description": "Local library album id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "v",
+            "in": "query",
+            "description": "Optional local artwork version for cache revalidation",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "description": "Preferred size: 250, 375, 500, 1200, or original for full size",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cover bytes"
+          },
+          "202": {
+            "description": "Cover is warming; poll again"
+          },
+          "304": {
+            "description": "Cover unchanged"
+          },
+          "400": {
+            "description": "Unsupported size",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No art for this album"
+          },
+          "500": {
+            "description": "Album lookup failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Album lookup is busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/covers/artist/{artist_id}": {
       "get": {
         "tags": [
@@ -53420,7 +53521,7 @@
       },
       "DecadeShelf": {
         "type": "object",
-        "description": "One decade shelf. Shelves carry counts; fetch the shelf's albums\nthrough the album list with the same `decade` value.",
+        "description": "One decade shelf. Fetch the shelf's albums through the album list with\nthe same `decade` value.",
         "required": [
           "decade",
           "label",
@@ -53432,6 +53533,13 @@
             "format": "int64",
             "description": "Albums dated to this decade.",
             "minimum": 0
+          },
+          "cover_album_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Local album id for the shelf's cover, when one is available."
           },
           "decade": {
             "type": "integer",
@@ -90112,7 +90220,7 @@
           },
           "art_missing": {
             "type": "boolean",
-            "description": "True when the library has no cover to show for its album."
+            "description": "True when there is no album artwork source to display."
           },
           "artist_name": {
             "type": "string",
@@ -90145,6 +90253,13 @@
               "null"
             ],
             "description": "That album's release group, when it is matched: the cover the web\nUI falls back to when the album has no art of its own."
+          },
+          "release_mbid": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The imported listen's release, for artwork when there is no local track."
           }
         }
       },
