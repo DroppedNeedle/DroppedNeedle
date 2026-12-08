@@ -1043,6 +1043,8 @@ async fn the_seeded_catalog_reads_back() {
 
     let decades = fixture.catalog.decades().await.expect("decades list");
     assert_eq!(decades.len(), 2, "decades");
+    assert_eq!(decades[0].cover_album_id.as_deref(), Some("al1"));
+    assert_eq!(decades[1].cover_album_id, None);
     assert_eq!(
         (decades[0].decade, decades[0].album_count),
         (1990, 2),

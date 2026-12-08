@@ -30,11 +30,9 @@ fn assert_minted(request_id: &str) {
 
 /// One app without hooks: 404 and 405 answer the envelope with a minted
 /// request id and a SCREAMING_SNAKE code, and no `__test__` hook is routed.
-#[tokio::test]
-async fn the_router_answers_the_envelope_and_has_no_test_hooks() {
-    let app = TestApp::start("envelope").await;
-
-    let (status, json, request_id) = request(&app, "GET", "/api/v3/nope").await;
+/// Run on the shared boot in [`crate::health`].
+pub(crate) async fn assert_envelope_and_no_test_hooks(app: &TestApp) {
+    let (status, json, request_id) = request(app, "GET", "/api/v3/nope").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "unknown route");
     assert_minted(&request_id);
     assert_eq!(
@@ -43,7 +41,7 @@ async fn the_router_answers_the_envelope_and_has_no_test_hooks() {
         "unknown route"
     );
 
-    let (_, json, _) = request(&app, "GET", "/missing").await;
+    let (_, json, _) = request(app, "GET", "/missing").await;
     let code = json["error"]["code"].as_str().unwrap();
     assert!(!code.is_empty(), "code of /missing");
     assert_eq!(code, code.to_uppercase(), "code of /missing");
@@ -53,7 +51,7 @@ async fn the_router_answers_the_envelope_and_has_no_test_hooks() {
         "code of /missing: {code}"
     );
 
-    let (status, json, request_id) = request(&app, "POST", "/health").await;
+    let (status, json, request_id) = request(app, "POST", "/health").await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "wrong method");
     assert_minted(&request_id);
     assert_eq!(
@@ -71,7 +69,7 @@ async fn the_router_answers_the_envelope_and_has_no_test_hooks() {
         "/subsonic/rest/__test__/raw-503",
         "/jellyfin/__test__/raw-503",
     ] {
-        let (status, json, _) = request(&app, "GET", uri).await;
+        let (status, json, _) = request(app, "GET", uri).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
         assert_eq!(json["error"]["code"], "NOT_FOUND", "{uri}");
     }

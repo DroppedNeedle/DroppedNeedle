@@ -169,7 +169,7 @@ impl HomeLibrary {
         Ok(rows.into_iter().map(album).collect())
     }
 
-    /// Library albums with a release year, newest release year first.
+    /// Dated library albums, newest original release first.
     pub async fn latest_release_albums(&self, limit: i64) -> Result<Vec<HomeAlbum>, String> {
         let rows = read_all(
             &self.db,

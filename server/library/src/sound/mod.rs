@@ -30,8 +30,7 @@
 //! mix. A vector is never a track's identity: nothing merges, links or
 //! de-duplicates tracks by it.
 
-use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -42,7 +41,7 @@ use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings;
 
 use crate::loudness::Loudness;
-use crate::scan::{legacy_mtime_eps_seconds, mtime_ns_from_metadata};
+use crate::sweep::{CheckedFile, FILE_BUDGET, WaitTracker, check_due_file, present_roots, stat};
 use crate::tags::TrackFile;
 use crate::wiring::{LibraryCore, ScanCoordinator};
 
@@ -50,6 +49,7 @@ mod run;
 pub mod search;
 pub(crate) mod sql;
 
+pub use crate::sweep::{PACE, Pace};
 pub use run::{SOUND_JOB, spawn_on};
 pub use search::{Closeness, Neighbour, SoundIndex, SoundSearch, SoundTrack};
 
@@ -258,33 +258,11 @@ impl From<rusqlite::Error> for SoundError {
     }
 }
 
-/// How hard the loop works: after each file it rests `rest_per_spent`
-/// times as long as the file took, and never less than `min_rest`.
-#[derive(Debug, Clone, Copy)]
-pub struct Pace {
-    pub min_rest: Duration,
-    pub rest_per_spent: f64,
-}
-
-/// About half of one core, the loudness loop's pace.
-pub const PACE: Pace = Pace {
-    min_rest: Duration::from_millis(500),
-    rest_per_spent: 1.0,
-};
-
 /// Tracks read from the database at a time; their results go back in one
 /// short write.
 const BATCH: usize = 10;
 /// Results held while the database is busy before a pass reads no more.
 const MOST_HELD: usize = 100;
-/// Longest one file may take before it counts as over time.
-const FILE_BUDGET: Duration = Duration::from_secs(600);
-/// How long a file that could not be read, or a library folder whose files
-/// are not there, waits before it is tried again.
-const UNREADABLE_WAIT: Duration = Duration::from_secs(3600);
-/// Files in a row under one library folder that are not there before the
-/// folder is left for [`UNREADABLE_WAIT`].
-const MISSING_IN_A_ROW: usize = 5;
 
 /// Why the loop is waiting. It carries on by itself once the reason goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
@@ -353,9 +331,7 @@ struct Found {
 #[derive(Debug, Default)]
 pub struct Sweep {
     held: Vec<Found>,
-    waiting: HashMap<(String, String), Instant>,
-    roots_waiting: HashMap<String, Instant>,
-    missing: HashMap<String, usize>,
+    waits: WaitTracker,
     /// Revision of [`crate::loudness::WAKEUP`] when `loudness.files_due()`
     /// last answered `false`. Cleared when the wakeup advances so `holds_back`
     /// skips re-scanning `local_tracks` before every track while loudness is
@@ -707,10 +683,9 @@ impl SoundAnalysis {
                 "the new sound analysis covers the library; the old rows are dropped"
             );
         }
-        let present: HashSet<String> = self
-            .present_roots()
+        let present: HashSet<String> = present_roots(&self.core)
             .into_iter()
-            .filter(|root| !sweep.roots_waiting.contains_key(root))
+            .filter(|root| !sweep.waits.is_root_waiting(root))
             .collect();
         let away: Vec<String> = self
             .core
@@ -810,14 +785,7 @@ impl SoundAnalysis {
     /// The next due tracks, leaving out those held, waiting, or under a
     /// library folder that is not there or is left alone for now.
     fn next_batch(&self, sweep: &mut Sweep) -> Result<Vec<sql::DueTrack>, SoundError> {
-        let now = Instant::now();
-        sweep.waiting.retain(|_, until| *until > now);
-        sweep.roots_waiting.retain(|_, until| *until > now);
-        let roots: Vec<String> = self
-            .present_roots()
-            .into_iter()
-            .filter(|root| !sweep.roots_waiting.contains_key(root))
-            .collect();
+        let roots = sweep.waits.active_roots(&self.core);
         if roots.is_empty() {
             return Ok(Vec::new());
         }
@@ -827,13 +795,13 @@ impl SoundAnalysis {
             .map(|found| found.track_id.as_str())
             .collect();
         Ok(self
-            .due(&roots, BATCH + held.len() + sweep.waiting.len())?
+            .due(&roots, BATCH + held.len() + sweep.waits.waiting_len())?
             .into_iter()
             .filter(|track| {
                 !held.contains(track.id.as_str())
                     && !sweep
-                        .waiting
-                        .contains_key(&(track.id.clone(), track.stat_revision.clone()))
+                        .waits
+                        .is_track_waiting(&track.id, &track.stat_revision)
             })
             .take(BATCH)
             .collect())
@@ -852,7 +820,7 @@ impl SoundAnalysis {
         batch: &mut PassReport,
     ) -> Result<Flow, SoundError> {
         for track in due {
-            if sweep.roots_waiting.contains_key(&track.root_id) {
+            if sweep.waits.is_root_waiting(&track.root_id) {
                 continue;
             }
             if let Flow::Stop(reason) = self.holds_back(sweep, stop, busy, engine)? {
@@ -871,29 +839,21 @@ impl SoundAnalysis {
                     || (polls.get().is_multiple_of(4) && !self.coordinator.current().is_empty())
             });
             let took = started.elapsed();
-            let wait_out = |sweep: &mut Sweep| {
-                sweep.waiting.insert(
-                    (track.id.clone(), track.stat_revision.clone()),
-                    Instant::now() + UNREADABLE_WAIT,
-                );
-            };
             match read {
                 Read::Stopped => return Ok(Flow::Stop(None)),
                 Read::Failed(cause) => return Err(SoundError::Failed(cause)),
                 Read::Wait { cause, missing } => {
                     tracing::info!(track_id = track.id, %cause, "a file's sound analysis waits an hour: it could not be read");
-                    wait_out(sweep);
-                    let in_a_row = sweep.missing.entry(track.root_id.clone()).or_default();
-                    *in_a_row = if missing { *in_a_row + 1 } else { 0 };
-                    if *in_a_row >= MISSING_IN_A_ROW {
+                    if sweep.waits.record_unreadable(
+                        &track.id,
+                        &track.stat_revision,
+                        &track.root_id,
+                        missing,
+                    ) {
                         tracing::warn!(
                             root_id = track.root_id,
                             "a library folder's files are not there; its sound analysis waits an hour"
                         );
-                        sweep.missing.remove(&track.root_id);
-                        sweep
-                            .roots_waiting
-                            .insert(track.root_id.clone(), Instant::now() + UNREADABLE_WAIT);
                     }
                 }
                 Read::Changed => {
@@ -903,15 +863,15 @@ impl SoundAnalysis {
                     );
                     batch.read += 1;
                     batch.spent += took;
-                    wait_out(sweep);
-                    sweep.missing.remove(&track.root_id);
+                    sweep.waits.wait_track(&track.id, &track.stat_revision);
+                    sweep.waits.clear_root_missing(&track.root_id);
                 }
                 Read::Done(outcome, sound) => {
                     batch.read += 1;
                     batch.spent += took;
                     let seconds = sound.as_ref().map_or(0.0, |sound| sound.seconds);
                     batch.audio_seconds += seconds;
-                    sweep.missing.remove(&track.root_id);
+                    sweep.waits.clear_root_missing(&track.root_id);
                     sweep.held.push(Found {
                         track_id: track.id,
                         stat_revision: track.stat_revision,
@@ -922,7 +882,7 @@ impl SoundAnalysis {
                     });
                 }
             }
-            let wait = took.mul_f64(pace.rest_per_spent).max(pace.min_rest);
+            let wait = pace.rest_for(took);
             let per_file = (took + wait).as_secs_f64();
             self.note(|activity| {
                 activity.per_track = Some(
@@ -946,20 +906,6 @@ impl SoundAnalysis {
         let mut roots: Vec<String> = self.core.live_registry().root_paths().into_keys().collect();
         roots.sort();
         serde_json::to_string(&roots).map_err(|error| SoundError::Failed(error.to_string()))
-    }
-
-    /// The library folders that are there now.
-    fn present_roots(&self) -> Vec<String> {
-        let mut roots: Vec<String> = self
-            .core
-            .live_registry()
-            .root_paths()
-            .into_iter()
-            .filter(|(_, path)| std::fs::metadata(path).is_ok_and(|meta| meta.is_dir()))
-            .map(|(id, _)| id)
-            .collect();
-        roots.sort();
-        roots
     }
 
     /// Up to `limit` due tracks. It walks and sorts the track table, so it
@@ -1164,28 +1110,15 @@ enum Read {
 /// size and modification time are read before and after and must be the
 /// ones the scan read; a file that changed on the way gives no result.
 fn read_one(track: &sql::DueTrack, engine: &dyn SoundEngine, stop: &dyn Fn() -> bool) -> Read {
-    let Some(file) = TrackFile::in_library(Path::new(&track.file_path), &track.relative_path)
-    else {
-        return Read::Wait {
-            cause: "its path lies outside its library folder".to_owned(),
-            missing: false,
-        };
+    let (file, before) = match check_due_file(
+        &track.file_path,
+        &track.relative_path,
+        track.file_size_bytes,
+        track.file_mtime_ns,
+    ) {
+        CheckedFile::Ready { file, before } => (file, before),
+        CheckedFile::Wait { cause, missing } => return Read::Wait { cause, missing },
     };
-    let before = match stat(file) {
-        Ok(before) => before,
-        Err(error) => {
-            return Read::Wait {
-                missing: error.kind() == std::io::ErrorKind::NotFound,
-                cause: error.to_string(),
-            };
-        }
-    };
-    if !as_scanned(track, before) {
-        return Read::Wait {
-            cause: "its size or modification time is not what the scan read".to_owned(),
-            missing: false,
-        };
-    }
     let found = engine.analyse_file(file, Instant::now() + FILE_BUDGET, stop);
     if matches!(found, Err(Unanalysed::Stopped)) {
         return Read::Stopped;
@@ -1208,18 +1141,4 @@ fn read_one(track: &sql::DueTrack, engine: &dyn SoundEngine, stop: &dyn Fn() -> 
         }
         Err(error @ Unanalysed::Model(_)) => Read::Failed(error.to_string()),
     }
-}
-
-/// Whether a file's size and modification time are the ones the scan
-/// stored, the time within the band the scan allows a v2 row.
-fn as_scanned(track: &sql::DueTrack, (size, mtime_ns): (u64, i64)) -> bool {
-    let band_ns = legacy_mtime_eps_seconds(track.file_mtime_ns as f64 / 1e9) * 1e9;
-    u64::try_from(track.file_size_bytes).ok() == Some(size)
-        && (mtime_ns.abs_diff(track.file_mtime_ns) as f64) <= band_ns
-}
-
-/// A file's size and modification time, read through the no-follow opener.
-fn stat(file: TrackFile<'_>) -> std::io::Result<(u64, i64)> {
-    let meta = file.open()?.metadata()?;
-    Ok((meta.len(), mtime_ns_from_metadata(&meta)))
 }

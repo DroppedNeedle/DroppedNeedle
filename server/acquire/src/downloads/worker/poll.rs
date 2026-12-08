@@ -327,7 +327,7 @@ impl DownloadWorker {
                 let sample = memory.sample(&progress, now, soulseek);
                 let give_way_waited = (soulseek
                     && !picked_by_hand(task, &handle)
-                    && handled_count(&attempts, None) < pass.config.max_failover_attempts)
+                    && handled_count(attempts, None) < pass.config.max_failover_attempts)
                     .then_some(now - memory.give_way_from);
                 self.store_poll_memory(&task.id, &memory);
                 self.apply_verdict(

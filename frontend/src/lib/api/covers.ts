@@ -39,15 +39,15 @@ export function coverPath(kind: CoverKind, id: string, size = 500): string {
 	return coverEndpoint(kind, id, size);
 }
 
-/**
- * Root-relative path to a library album's own art (folder image or embedded
- * picture), by local album id. `coverVersion` makes a matching version cache
- * for good; without `size` the server sends the full-size image.
- */
-export function albumArtworkPath(albumId: string, coverVersion?: number, size?: CoverSize): string {
-	return v3('/api/v3/library/albums/{id}/artwork', {
-		path: { id: albumId },
-		query: { v: coverVersion, size: size === undefined ? undefined : String(size) }
+/** The server's preferred cover for a local album. */
+export function preferredAlbumCoverPath(
+	albumId: string,
+	size: CoverSize = 500,
+	coverVersion?: number
+): string {
+	return v3('/api/v3/covers/album/{album_id}', {
+		path: { album_id: albumId },
+		query: { size: String(size), v: coverVersion }
 	});
 }
 
@@ -69,7 +69,7 @@ export function coverSrc(kind: CoverKind, id: string, size = 500): string {
 
 /** Our own image routes, after any deployment base. */
 const OWN_IMAGE_PATH =
-	/\/api\/v3\/(?:covers\/(?:release-group|release|artist)\/[^/]+|library\/(?:albums|artists)\/[^/]+\/artwork)$/;
+	/\/api\/v3\/(?:covers\/(?:album|release-group|release|artist)\/[^/]+|library\/(?:albums|artists)\/[^/]+\/artwork)$/;
 
 /** The sizes the server keeps a cover at, smallest first. */
 const SERVER_SIZES = [250, 375, 500, 1200] as const;

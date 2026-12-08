@@ -70,18 +70,7 @@ use imports::spotify_store::{CollectionsPlaylistBridge, SqliteSpotifyLinks, Sqli
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-/// Fixed error id for leak-envelope assertions. A valid UUID.
-const FIXED_ID: &str = "123e4567-e89b-12d3-a456-426614174000";
-
-/// Id generator returning one fixed value.
-#[derive(Debug, Clone)]
-struct FixedIdGenerator;
-
-impl droppedneedle_kernel::ids::IdGenerator for FixedIdGenerator {
-    fn new_id(&self) -> String {
-        FIXED_ID.to_owned()
-    }
-}
+use crate::common::{FIXED_ID, FixedIdGenerator};
 
 /// The shared providers over the real wire, with Spotify at the given
 /// loopback mocks and every other provider closed.
@@ -224,7 +213,7 @@ fn rig_with(
         spotify_imports,
         syncs,
         probes: Arc::new(LiveProbes::bundle(&probes)),
-        ids: Arc::new(FixedIdGenerator),
+        ids: Arc::new(FixedIdGenerator::new(FIXED_ID)),
         base_path: String::new(),
         trusted_proxies: Default::default(),
     };

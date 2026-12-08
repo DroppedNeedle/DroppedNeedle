@@ -1021,52 +1021,7 @@ const REMASTER_RELEASE: &str = "6d0b7a1e-0000-4000-8000-0000000000a6";
 const MYSTERONS: &str = "6d0b7a1e-0000-4000-8000-0000000000c0";
 const SOUR_TIMES: &str = "6d0b7a1e-0000-4000-8000-0000000000c1";
 
-/// MusicBrainz as a fixed set of releases.
-struct Releases(Vec<droppedneedle_library::matching::Release>);
-
-impl droppedneedle_library::identify::sources::ReleaseSource for Releases {
-    fn search<'a>(
-        &'a self,
-        _title: &'a str,
-        _artist: &'a str,
-    ) -> futures_util::future::BoxFuture<
-        'a,
-        Result<
-            Vec<droppedneedle_library::identify::sources::ReleaseHit>,
-            droppedneedle_library::identify::sources::SourceError,
-        >,
-    > {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
-    fn release<'a>(
-        &'a self,
-        mbid: &'a str,
-    ) -> futures_util::future::BoxFuture<
-        'a,
-        Result<
-            Option<droppedneedle_library::matching::Release>,
-            droppedneedle_library::identify::sources::SourceError,
-        >,
-    > {
-        let found = self
-            .0
-            .iter()
-            .find(|release| release.answers_to(mbid))
-            .cloned();
-        Box::pin(async move { Ok(found) })
-    }
-
-    fn canonical_recording<'a>(
-        &'a self,
-        _mbid: &'a str,
-    ) -> futures_util::future::BoxFuture<
-        'a,
-        Result<Option<String>, droppedneedle_library::identify::sources::SourceError>,
-    > {
-        Box::pin(async { Ok(None) })
-    }
-}
+use crate::common::library::LookupOnlyReleases;
 
 /// Portishead's "Dummy" with two tracks.
 fn held_release() -> droppedneedle_library::matching::Release {
@@ -1269,7 +1224,7 @@ impl HeldRig {
             .expect("root adds");
         let landing = droppedneedle_acquire::landing::library::LibraryLanding::new(
             &library,
-            crate::common::library::every_priority(Arc::new(Releases(releases))),
+            crate::common::library::every_priority(Arc::new(LookupOnlyReleases(releases))),
         );
         let acquire = crate::common::bundles::acquire_on(&platform, &library, Arc::new(landing));
         let held_dir = acquire.held.folders().held.clone();
@@ -2797,17 +2752,7 @@ async fn transitions_clear_stale_errors_finalize_completed_progress_and_reset_on
     .await;
 
     worker.run_once(1).await;
-    let fo_cols: (
-        i64,
-        Option<i64>,
-        i64,
-        i64,
-        i64,
-        i64,
-        Option<i64>,
-        Option<i64>,
-        i64,
-    ) = db
+    let fo_cols = db
         .db()
         .read("test.read_fo", |c| {
             Ok::<_, droppedneedle_kernel::db::DbError>(c.query_row(
@@ -2818,15 +2763,15 @@ async fn transitions_clear_stale_errors_finalize_completed_progress_and_reset_on
                 [],
                 |row| {
                     Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                        row.get(7)?,
-                        row.get(8)?,
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, i64>(5)?,
+                        row.get::<_, Option<i64>>(6)?,
+                        row.get::<_, Option<i64>>(7)?,
+                        row.get::<_, i64>(8)?,
                     ))
                 },
             )?)
@@ -3052,7 +2997,7 @@ async fn auto_retry_reimports_allowlisted_preserved_fault_before_spawning_succes
 
     // Case B: FilesMissing tries auto-reimport once on retry_count == 0, then spawns successor on retry_count == 1.
     let missing_path = downloads.join("missing/01.flac");
-    fixed.serve(&downloads, &[missing_path.clone()]);
+    fixed.serve(&downloads, std::slice::from_ref(&missing_path));
     let missing_handle = serde_json::to_string(&SourceHandle {
         job_name: "fixed-job-missing".to_owned(),
         filenames: vec![missing_path.to_string_lossy().into_owned()],

@@ -3,6 +3,8 @@
 //! when MusicBrainz is down.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -21,7 +23,8 @@ use super::error::CatalogError;
 use super::mapping;
 use super::upstream::CatalogListenBrainz;
 use super::{Catalog, mb_search_error};
-use crate::discover::listening::shared::{self, Lender};
+use crate::discover::facts::{MeteredSource, plan, unsent};
+use crate::discover::listening::shared;
 
 /// Which MusicBrainz bucket a hit came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -592,7 +595,10 @@ impl Catalog {
             .kept_counts(release_groups, shared::listen_count_key)
             .await;
         let (tracks, missing_tracks) = self.kept_recording_listens(recordings).await;
-        if fill {
+        if fill
+            && (!missing_groups.is_empty() || !missing_tracks.is_empty())
+            && self.has_background_lb_budget().await
+        {
             self.fill_listen_counts(client, missing_groups, missing_tracks);
         }
         (groups, tracks)
@@ -707,14 +713,17 @@ impl Catalog {
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner());
                 let was = failing.is_some();
-                *failing = match outcome {
-                    Ok(()) => None,
-                    Err(_) => Some((*failing).unwrap_or_else(tokio::time::Instant::now)),
-                };
+                match &outcome {
+                    Ok(true) => *failing = None,
+                    Ok(false) => {}
+                    Err(_) => {
+                        *failing = Some((*failing).unwrap_or_else(tokio::time::Instant::now));
+                    }
+                }
                 was
             };
             match outcome {
-                Ok(()) if was_failing => {
+                Ok(true) if was_failing => {
                     tracing::info!("listenbrainz listen counts for search are back");
                 }
                 Err(error) if !was_failing => {
@@ -739,26 +748,123 @@ impl Catalog {
         });
     }
 
+    /// Whether background ListenBrainz reads still have room under today's
+    /// ceiling. Fails closed when the read counter cannot be read.
+    async fn has_background_lb_budget(&self) -> bool {
+        match plan::room(self.facts()).await {
+            Ok(room) => room > 0,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "the day's reads unreadable; skipping background listen count fill"
+                );
+                false
+            }
+        }
+    }
+
     /// One background fetch of the counts, groups then recordings, each
-    /// kept row by row.
+    /// kept row by row and metered per outbound ListenBrainz batch under
+    /// today's background read ceiling. Returns `Ok(true)` only when at least
+    /// one outbound ListenBrainz batch succeeded.
     async fn fetch_listen_counts(
         &self,
         client: &CatalogListenBrainz,
         release_groups: &[String],
         recordings: &[String],
-    ) -> Result<(), ProviderError> {
+    ) -> Result<bool, ProviderError> {
         let cache = self.upstream().cache();
         let priority = RequestPriority::BackgroundSync;
+        let mut sent = false;
         if !release_groups.is_empty() {
-            shared::listen_counts(cache, client, release_groups, &Lender::Anonymous, priority)
-                .await?;
+            let (_, mut missing) = cache
+                .held_each::<i64>(release_groups, shared::listen_count_key)
+                .await;
+            missing.sort();
+            missing.dedup();
+            for chunk in missing.chunks(listenbrainz::RELEASE_GROUP_POPULARITY_BATCH) {
+                if !self.has_background_lb_budget().await {
+                    return Ok(sent);
+                }
+                let facts = self.facts().clone();
+                let called = Arc::new(AtomicBool::new(false));
+                let called_flag = Arc::clone(&called);
+                cache
+                    .fetch_each(
+                        chunk,
+                        shared::listen_count_key,
+                        Policy::LISTENBRAINZ_ARTIST,
+                        |uncached| async move {
+                            let calls = u64::try_from(
+                                uncached
+                                    .len()
+                                    .div_ceil(listenbrainz::RELEASE_GROUP_POPULARITY_BATCH),
+                            )
+                            .unwrap_or(u64::MAX);
+                            let found = client
+                                .release_group_popularity(
+                                    &uncached,
+                                    &listenbrainz::ListenBrainzCredentials::default(),
+                                    priority,
+                                )
+                                .await;
+                            if !found.as_ref().is_err_and(unsent) {
+                                facts.count_read(MeteredSource::ListenBrainz, calls).await;
+                            }
+                            if found.is_ok() {
+                                called_flag.store(true, Ordering::Relaxed);
+                            }
+                            found
+                        },
+                    )
+                    .await?;
+                if called.load(Ordering::Relaxed) {
+                    sent = true;
+                }
+            }
         }
         if !recordings.is_empty() {
-            client
-                .cached_recording_popularity(cache, recordings, priority)
-                .await?;
+            let (_, mut missing) = cache
+                .held_each::<RecordingCounts>(recordings, listenbrainz::recording_counts_key)
+                .await;
+            missing.sort();
+            missing.dedup();
+            for chunk in missing.chunks(listenbrainz::RECORDING_POPULARITY_BATCH) {
+                if !self.has_background_lb_budget().await {
+                    return Ok(sent);
+                }
+                let facts = self.facts().clone();
+                let called = Arc::new(AtomicBool::new(false));
+                let called_flag = Arc::clone(&called);
+                cache
+                    .fetch_each(
+                        chunk,
+                        listenbrainz::recording_counts_key,
+                        Policy::LISTENBRAINZ_RECORDING,
+                        |uncached| async move {
+                            let calls = u64::try_from(
+                                uncached
+                                    .len()
+                                    .div_ceil(listenbrainz::RECORDING_POPULARITY_BATCH),
+                            )
+                            .unwrap_or(u64::MAX);
+                            let found = client.recording_popularity(&uncached, priority).await;
+                            if !found.as_ref().is_err_and(unsent) {
+                                facts.count_read(MeteredSource::ListenBrainz, calls).await;
+                            }
+                            if found.is_ok() {
+                                called_flag.store(true, Ordering::Relaxed);
+                            }
+                            found
+                        },
+                    )
+                    .await?;
+                if called.load(Ordering::Relaxed) {
+                    sent = true;
+                }
+            }
         }
-        Ok(())
+        Ok(sent)
     }
 }
 

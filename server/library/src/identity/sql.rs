@@ -214,7 +214,8 @@ macro_rules! holds_recording {
             " UNION ALL SELECT hit.id, hab.id, hab.created_at \
              FROM local_tracks hit \
              JOIN local_albums hab ON hab.id = hit.local_album_id \
-             WHERE lower(COALESCE(hit.embedded_recording_mbid, '')) ",
+             WHERE hit.embedded_recording_mbid IS NOT NULL \
+             AND lower(hit.embedded_recording_mbid) ",
             $test,
             " AND +hit.availability = 'indexed' AND NOT EXISTS (SELECT 1 \
              FROM local_track_external_identities hx \
@@ -1236,7 +1237,7 @@ droppedneedle_kernel::sql! {
              lower(NULLIF(trim(release_mbid), '')), decision_source \
              FROM local_album_external_identities WHERE local_album_id = ?1 AND provider = ?2";
     /// The album (`?1`) carries the flag a person's decline left.
-    pub(super) DECLINED = "SELECT " + (crate::declined_flag!("?1"));
+    pub(super) DECLINED = "SELECT " + (declined_flag!("?1"));
     pub(super) MANAGEMENT_QUEUED = "SELECT EXISTS(SELECT 1 \
              FROM library_management_automatic_queue WHERE local_album_id = ?1)";
     /// Move the reviews a person closed on `?1` to `?2`.

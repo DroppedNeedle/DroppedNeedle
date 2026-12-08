@@ -39,8 +39,8 @@ pub struct LocalAlbum {
     pub artist_name: String,
     /// Album artist MBID, when identified.
     pub artist_mbid: Option<String>,
-    /// Year.
-    pub year: Option<i32>,
+    /// Original release date, or the indexed year when no original date is known.
+    pub release_date: Option<String>,
     /// Whether the library owns this copy: it has at least one indexed
     /// track.
     pub owned: bool,
@@ -366,7 +366,7 @@ impl LocalCatalog {
                         LocalAlbum {
                             title: row.get(1)?,
                             artist_name: row.get(2)?,
-                            year: row.get(3)?,
+                            release_date: row.get(3)?,
                             artist_mbid: row.get(4)?,
                             owned: row.get(5)?,
                             tracks: Vec::new(),

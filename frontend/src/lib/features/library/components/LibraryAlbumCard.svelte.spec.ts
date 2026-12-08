@@ -5,7 +5,8 @@ import LibraryAlbumCard from './LibraryAlbumCard.svelte';
 import type { AlbumView } from '$lib/features/library/queries/types';
 
 // Keep the image on its first source: the test has no server to answer it.
-vi.mock('$lib/media/lazyImage', () => ({
+vi.mock('$lib/media/lazyImage', async (importOriginal) => ({
+	...(await importOriginal<typeof import('$lib/media/lazyImage')>()),
 	lazyImage: () => ({ destroy() {} }),
 	resetLazyImage: () => {},
 	swapEagerImage: () => {}
@@ -39,7 +40,7 @@ const album: AlbumView = {
 };
 
 describe('LibraryAlbumCard.svelte', () => {
-	it('loads its own art, else the release-group cover, and asks for none the server says is missing', async () => {
+	it('asks for the preferred cover of linked and unlinked albums with art', async () => {
 		const releaseGroup = 'b1392450-e666-3926-a536-22c65f834433';
 		const linked = {
 			...album,
@@ -48,8 +49,8 @@ describe('LibraryAlbumCard.svelte', () => {
 			identity_state: 'linked'
 		} as const;
 		const cases: [AlbumView, string | null][] = [
-			[album, `/api/v3/library/albums/${LOCAL_ALBUM_ID}/artwork?size=250`],
-			[linked, `/api/v3/covers/release-group/${releaseGroup}?size=250`],
+			[album, `/api/v3/covers/album/${LOCAL_ALBUM_ID}?size=250`],
+			[linked, `/api/v3/covers/album/${LOCAL_ALBUM_ID}?size=250`],
 			[{ ...linked, art_missing: true }, null]
 		];
 		for (const [shown, source] of cases) {

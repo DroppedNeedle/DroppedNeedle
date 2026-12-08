@@ -267,7 +267,7 @@ impl TrackInspectionCache {
 
 /// Embedded front cover rendered once per album so every track shares the
 /// resized image bytes and SHA-256 instead of re-encoding per track.
-enum PreparedCover {
+pub(crate) enum PreparedCover {
     None,
     Unreadable,
     Ready {
@@ -276,15 +276,14 @@ enum PreparedCover {
     },
 }
 
-fn prepare_embedded_cover(
-    ctx: &PlanContext<'_>,
-    extras: &super::enrich::AlbumExtras,
+pub(crate) fn prepare_embedded_cover_for(
+    art: &droppedneedle_kernel::runtime_config::sections::ArtworkManagementSettings,
+    cover: Option<&super::enrich::Cover>,
 ) -> PreparedCover {
-    let art = &ctx.pinned.profile.artwork;
     if !art.embedded_enabled {
         return PreparedCover::None;
     }
-    let Some(cover) = &extras.cover else {
+    let Some(cover) = cover else {
         return PreparedCover::None;
     };
     match super::enrich::render_cover(&cover.bytes, art.embedded_maximum_size, art.embedded_format)
@@ -295,6 +294,13 @@ fn prepare_embedded_cover(
         }
         None => PreparedCover::Unreadable,
     }
+}
+
+fn prepare_embedded_cover(
+    ctx: &PlanContext<'_>,
+    extras: &super::enrich::AlbumExtras,
+) -> PreparedCover {
+    prepare_embedded_cover_for(&ctx.pinned.profile.artwork, extras.cover.as_ref())
 }
 
 /// Most time one run spends measuring loudness, over all its albums.
@@ -681,69 +687,71 @@ fn collect_album_freed(ctx: &PlanContext<'_>, tracks: &[CatalogTrack]) -> HashSe
     freed
 }
 
-/// Where a file goes, from the naming script and the rename and move
-/// switches. `None` keeps its path.
-#[allow(clippy::too_many_arguments)]
-fn destination(
-    ctx: &PlanContext<'_>,
-    release: &Release,
-    track: &CatalogTrack,
-    release_track: &ReleaseTrack,
-    fields: &BTreeMap<String, Vec<String>>,
-    album_freed: &HashSet<PathBuf>,
-    dir_cache: &mut crate::publish::paths::AncestorDirCache,
-) -> Result<Option<(String, String)>, ItemReason> {
-    let disc = release_track.disc;
-    let organization = &ctx.pinned.profile.organization;
-    let dest_root = ctx.target_root.unwrap_or(&track.root_id).to_owned();
-    if !organization.rename_enabled && !organization.move_enabled && ctx.target_root.is_none() {
-        return Ok(None);
-    }
-    let root = ctx
-        .registry
-        .resolve(&dest_root)
-        .filter(|root| root.policy != EffectivePolicy::Excluded)
-        .ok_or_else(reasons::root_read_only)?;
-    let naming = match &ctx.pinned.multi_disc_naming_script {
-        Some(multi) if release.media.len() > 1 => multi,
-        _ => &ctx.pinned.naming_script,
+/// Inputs for rendering a destination relative path from a pinned management
+/// profile's compiled naming script, multi-disc script, and path rules.
+pub(crate) struct RenderedPathInput<'a> {
+    pub(crate) pinned: &'a PinnedProfile,
+    pub(crate) scripts: &'a CompiledScripts,
+    pub(crate) release: &'a Release,
+    pub(crate) release_track: &'a ReleaseTrack,
+    pub(crate) disc: u32,
+    pub(crate) root_path: &'a Path,
+    pub(crate) fallback_rel: &'a str,
+    pub(crate) extension: &'a str,
+    pub(crate) codec: &'a str,
+    pub(crate) bit_rate: Option<i64>,
+    pub(crate) sample_rate: Option<i64>,
+    pub(crate) bit_depth: Option<i64>,
+    pub(crate) fields: &'a BTreeMap<String, Vec<String>>,
+    pub(crate) use_rendered_parent: bool,
+}
+
+/// Render a destination relative path from a pinned profile's compiled naming
+/// scripts and path rules. Shared by management planning and single-pass import.
+pub(crate) fn render_profile_path(input: &RenderedPathInput<'_>) -> Result<String, ItemReason> {
+    let organization = &input.pinned.profile.organization;
+    let naming = match &input.pinned.multi_disc_naming_script {
+        Some(multi) if input.release.media.len() > 1 => multi,
+        _ => &input.pinned.naming_script,
     };
-    let source = Path::new(&track.relative_path);
-    let extension = source
-        .extension()
-        .map(|ext| ext.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let medium = release.media.iter().find(|medium| medium.position == disc);
+    let medium = input
+        .release
+        .media
+        .iter()
+        .find(|medium| medium.position == input.disc);
     let (album_artist_disambiguation, artist_disambiguation) =
-        profile::artist_disambiguations(release, release_track);
+        profile::artist_disambiguations(input.release, input.release_track);
     // A path that reads the main artist would be planned under the whole
     // credit, and moved back once the name can be read.
     let primary_album_artist = match profile::primary_album_artist(
-        release,
-        &profile::main_artist_naming(&ctx.pinned.profile, release),
+        input.release,
+        &profile::main_artist_naming(&input.pinned.profile, input.release),
     ) {
         Some(name) => name,
-        None if super::enrich::naming_scripts_read(ctx.pinned, &["primary_album_artist"]) => {
+        None if super::enrich::naming_scripts_read(input.pinned, &["primary_album_artist"]) => {
             return Err(reasons::primary_album_artist_unavailable());
         }
         None => String::new(),
     };
     let facts = NamingFacts {
-        extension: &script::cased_extension(&extension, organization.compatibility.extension_case),
-        codec: &track.file_format,
-        bit_rate: track.bit_rate,
-        sample_rate: track.sample_rate,
-        bit_depth: track.bit_depth,
+        extension: &script::cased_extension(
+            input.extension,
+            organization.compatibility.extension_case,
+        ),
+        codec: input.codec,
+        bit_rate: input.bit_rate,
+        sample_rate: input.sample_rate,
+        bit_depth: input.bit_depth,
         medium_format: medium.and_then(|m| m.format.clone()).unwrap_or_default(),
-        medium_number: i64::from(disc),
-        album_disambiguation: release.disambiguation.clone().unwrap_or_default(),
+        medium_number: i64::from(input.disc),
+        album_disambiguation: input.release.disambiguation.clone().unwrap_or_default(),
         album_artist_disambiguation,
         artist_disambiguation,
         primary_album_artist,
     };
-    let variables = profile::naming_variables(fields, &facts);
+    let variables = profile::naming_variables(input.fields, &facts);
     let mut matched_rule: Option<(&str, &Result<Vec<script::Segment>, script::ScriptFault>)> = None;
-    for rule in &ctx.scripts.path_rules {
+    for rule in &input.scripts.path_rules {
         let expr = rule
             .condition
             .as_ref()
@@ -756,9 +764,9 @@ fn destination(
             break;
         }
     }
-    let default_compiled = match &ctx.scripts.multi_disc_naming {
-        Some(multi) if release.media.len() > 1 => multi,
-        _ => &ctx.scripts.naming,
+    let default_compiled = match &input.scripts.multi_disc_naming {
+        Some(multi) if input.release.media.len() > 1 => multi,
+        _ => &input.scripts.naming,
     };
     let (template_name, compiled_template) =
         matched_rule.unwrap_or((naming.name.as_str(), default_compiled));
@@ -769,7 +777,7 @@ fn destination(
         segments,
         &variables,
         &organization.compatibility,
-        &root.path.to_string_lossy(),
+        &input.root_path.to_string_lossy(),
     )
     .map_err(|fault| {
         if fault.path_too_long {
@@ -779,15 +787,16 @@ fn destination(
         }
     })?;
     let rendered = Path::new(&rendered);
-    let parent = if organization.move_enabled || ctx.target_root.is_some() {
+    let fallback = Path::new(input.fallback_rel);
+    let parent = if input.use_rendered_parent {
         rendered.parent()
     } else {
-        source.parent()
+        fallback.parent()
     };
     let name = if organization.rename_enabled {
         rendered.file_name()
     } else {
-        source.file_name()
+        fallback.file_name()
     };
     let Some(name) = name else {
         return Err(reasons::script_failed(
@@ -799,7 +808,51 @@ fn destination(
         Some(parent) if !parent.as_os_str().is_empty() => parent.join(name),
         _ => Path::new(name).to_path_buf(),
     };
-    let dest_rel = dest.to_string_lossy().into_owned();
+    Ok(dest.to_string_lossy().into_owned())
+}
+
+/// Where a file goes, from the naming script and the rename and move
+/// switches. `None` keeps its path.
+#[allow(clippy::too_many_arguments)]
+fn destination(
+    ctx: &PlanContext<'_>,
+    release: &Release,
+    track: &CatalogTrack,
+    release_track: &ReleaseTrack,
+    fields: &BTreeMap<String, Vec<String>>,
+    album_freed: &HashSet<PathBuf>,
+    dir_cache: &mut crate::publish::paths::AncestorDirCache,
+) -> Result<Option<(String, String)>, ItemReason> {
+    let organization = &ctx.pinned.profile.organization;
+    let dest_root = ctx.target_root.unwrap_or(&track.root_id).to_owned();
+    if !organization.rename_enabled && !organization.move_enabled && ctx.target_root.is_none() {
+        return Ok(None);
+    }
+    let root = ctx
+        .registry
+        .resolve(&dest_root)
+        .filter(|root| root.policy != EffectivePolicy::Excluded)
+        .ok_or_else(reasons::root_read_only)?;
+    let extension = Path::new(&track.relative_path)
+        .extension()
+        .map(|ext| ext.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let dest_rel = render_profile_path(&RenderedPathInput {
+        pinned: ctx.pinned,
+        scripts: ctx.scripts,
+        release,
+        release_track,
+        disc: release_track.disc,
+        root_path: &root.path,
+        fallback_rel: &track.relative_path,
+        extension: &extension,
+        codec: &track.file_format,
+        bit_rate: track.bit_rate,
+        sample_rate: track.sample_rate,
+        bit_depth: track.bit_depth,
+        fields,
+        use_rendered_parent: organization.move_enabled || ctx.target_root.is_some(),
+    })?;
     let dest_rel = if organization.move_enabled || ctx.target_root.is_some() {
         crate::publish::paths::canonicalize_existing_ancestors(
             &root.path,
@@ -1759,56 +1812,54 @@ fn left_alone_note(left_alone: &[(String, tags::save::LeftAlone)]) -> Option<Str
 ///
 /// A list equal to the file's own plans nothing, so a second run is
 /// "unchanged". Undo puts the old pictures back from the before-state.
-fn plan_pictures(
-    ctx: &PlanContext<'_>,
-    item: &mut PlannedItem,
-    extras: &super::enrich::AlbumExtras,
-    prepared_cover: &PreparedCover,
+/// Result of resolving embedded picture updates for one file.
+pub(crate) struct PlannedPictures<'a> {
+    pub(crate) existing: Vec<crate::publish::PictureRef>,
+    pub(crate) pictures: Vec<crate::publish::PictureRef>,
+    pub(crate) new_cover: Option<(crate::publish::PictureRef, &'a super::enrich::RenderedCover)>,
+}
+
+/// Compute embedded picture updates for one file according to `profile`,
+/// `prepared_cover`, and the file's existing `doc`. Returns `Ok(None)` when
+/// pictures are unchanged or a kept picture lacks bytes, and `Err(())` when
+/// any involved picture is not recordable by undo.
+pub(crate) fn resolve_pictures<'a>(
+    profile: &droppedneedle_kernel::runtime_config::sections::LibraryManagementProfile,
+    prepared_cover: &'a PreparedCover,
     doc: &crate::publish::TagDocument,
-    tag_plan: &mut profile::TagPlan,
-) -> Result<(), ItemReason> {
+) -> Result<Option<PlannedPictures<'a>>, ()> {
     use crate::publish::PictureRef;
-    let art = &ctx.pinned.profile.artwork;
-    let metadata = &ctx.pinned.profile.metadata;
+
+    let art = &profile.artwork;
+    let metadata = &profile.metadata;
     let scrub = metadata.enabled
         && metadata.scrub_unmanaged_tags
         && !metadata.preserve_embedded_art_during_scrub;
     if !art.embedded_enabled && !scrub {
-        return Ok(());
+        return Ok(None);
     }
     let Some(existing) = doc.pictures.clone() else {
-        return Ok(());
+        return Ok(None);
     };
     let current_front = existing.iter().find(|picture| picture.kind == 3);
-    let mut new_cover: Option<(PictureRef, &super::enrich::RenderedCover)> = None;
-    if art.embedded_enabled {
-        match prepared_cover {
-            PreparedCover::None if extras.cover_deferred => item.facts.warnings.push(
-                "The cover could not be fetched right now, so the embedded art is left as it is."
-                    .to_owned(),
-            ),
-            PreparedCover::None => {}
-            PreparedCover::Unreadable => item
-                .facts
-                .warnings
-                .push("The cover image could not be read, so no art is embedded.".to_owned()),
-            PreparedCover::Ready { rendered, sha256 } => {
-                let holds_it = current_front.is_some_and(|front| front.sha256 == *sha256);
-                let larger = art.never_replace_with_smaller
-                    && current_front
-                        .and_then(|front| doc.picture_bytes.get(&front.sha256))
-                        .and_then(|bytes| image_size(bytes))
-                        .is_some_and(|(width, height)| {
-                            u64::from(width) * u64::from(height)
-                                > u64::from(rendered.width) * u64::from(rendered.height)
-                        });
-                if !holds_it && !larger {
-                    new_cover = Some((
-                        PictureRef::new(3, rendered.mime.clone(), "", sha256.clone(), None),
-                        rendered,
-                    ));
-                }
-            }
+    let mut new_cover: Option<(PictureRef, &'a super::enrich::RenderedCover)> = None;
+    if art.embedded_enabled
+        && let PreparedCover::Ready { rendered, sha256 } = prepared_cover
+    {
+        let holds_it = current_front.is_some_and(|front| front.sha256 == *sha256);
+        let larger = art.never_replace_with_smaller
+            && current_front
+                .and_then(|front| doc.picture_bytes.get(&front.sha256))
+                .and_then(|bytes| image_size(bytes))
+                .is_some_and(|(width, height)| {
+                    u64::from(width) * u64::from(height)
+                        > u64::from(rendered.width) * u64::from(rendered.height)
+                });
+        if !holds_it && !larger {
+            new_cover = Some((
+                PictureRef::new(3, rendered.mime.clone(), "", sha256.clone(), None),
+                rendered,
+            ));
         }
     }
     let mut pictures: Vec<PictureRef> = Vec::new();
@@ -1836,26 +1887,72 @@ fn plan_pictures(
             .zip(&existing)
             .all(|(planned, held)| planned.same_picture(held));
     if unchanged {
-        return Ok(());
+        return Ok(None);
     }
     // Undo puts the file's pictures back from their stored records, so a
     // picture none can hold is never replaced.
     if !existing.iter().chain(&pictures).all(PictureRef::recordable) {
-        return Err(reasons::tags_not_kept(
-            "An embedded picture has a MIME type undo could not restore.",
-        ));
+        return Err(());
     }
+    let missing_kept = pictures.iter().any(|picture| {
+        let is_new = new_cover
+            .as_ref()
+            .is_some_and(|(cover, _)| cover.sha256 == picture.sha256);
+        !is_new && !doc.picture_bytes.contains_key(&picture.sha256)
+    });
+    if missing_kept {
+        return Ok(None);
+    }
+    Ok(Some(PlannedPictures {
+        existing,
+        pictures,
+        new_cover,
+    }))
+}
+
+fn plan_pictures(
+    ctx: &PlanContext<'_>,
+    item: &mut PlannedItem,
+    extras: &super::enrich::AlbumExtras,
+    prepared_cover: &PreparedCover,
+    doc: &crate::publish::TagDocument,
+    tag_plan: &mut profile::TagPlan,
+) -> Result<(), ItemReason> {
+    use crate::publish::PictureRef;
+
+    if ctx.pinned.profile.artwork.embedded_enabled && doc.pictures.is_some() {
+        match prepared_cover {
+            PreparedCover::None if extras.cover_deferred => item.facts.warnings.push(
+                "The cover could not be fetched right now, so the embedded art is left as it is."
+                    .to_owned(),
+            ),
+            PreparedCover::Unreadable => item
+                .facts
+                .warnings
+                .push("The cover image could not be read, so no art is embedded.".to_owned()),
+            PreparedCover::None | PreparedCover::Ready { .. } => {}
+        }
+    }
+    let planned = resolve_pictures(&ctx.pinned.profile, prepared_cover, doc).map_err(|()| {
+        reasons::tags_not_kept("An embedded picture has a MIME type undo could not restore.")
+    })?;
+    let Some(PlannedPictures {
+        existing,
+        pictures,
+        new_cover,
+    }) = planned
+    else {
+        return Ok(());
+    };
     for picture in &pictures {
         match &new_cover {
             Some((cover, rendered)) if cover.sha256 == picture.sha256 => {
                 keep_blob_with_sha(ctx, &rendered.bytes, Some(&cover.sha256))?;
             }
             _ => {
-                let Some(bytes) = doc.picture_bytes.get(&picture.sha256) else {
-                    // Without its bytes a picture cannot be written back.
-                    return Ok(());
-                };
-                keep_blob_with_sha(ctx, bytes, Some(&picture.sha256))?;
+                if let Some(bytes) = doc.picture_bytes.get(&picture.sha256) {
+                    keep_blob_with_sha(ctx, bytes, Some(&picture.sha256))?;
+                }
             }
         }
     }
@@ -2193,7 +2290,7 @@ fn replace_cover(
 }
 
 /// The file extension a cover in `mime` is written with.
-fn cover_extension(mime: &str) -> &'static str {
+pub(crate) fn cover_extension(mime: &str) -> &'static str {
     match mime {
         "image/png" => "png",
         "image/webp" => "webp",
@@ -3188,6 +3285,14 @@ pub(crate) fn glob(pattern: &[char], text: &[char]) -> bool {
         p += 1;
     }
     p == pattern.len()
+}
+
+/// Case-insensitive shell-style glob match where `text_lower` is already
+/// lowercased.
+pub(crate) fn glob_ci(pattern: &str, text_lower: &str) -> bool {
+    let p: Vec<char> = pattern.to_lowercase().chars().collect();
+    let t: Vec<char> = text_lower.chars().collect();
+    glob(&p, &t)
 }
 
 /// True when a sidecar pattern matches `relative` (folded). Patterns with

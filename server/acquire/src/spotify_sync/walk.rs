@@ -211,6 +211,9 @@ impl SpotifySync {
                     }
                     continue;
                 }
+                // A song moved onto its own album in this pass is asked for
+                // under that album's title, not the one it was read with.
+                let mut album_name = song.album_name.clone();
                 let (group, moved_to_own) = match group_of(song) {
                     Some(group) => (group, false),
                     None => {
@@ -226,7 +229,7 @@ impl SpotifySync {
                             None => {
                                 looks += 1;
                                 match self.look(playlist_id, song).await? {
-                                    Look::Found(group) => Some(group),
+                                    Look::Found(group, _) => Some(group),
                                     Look::Nothing => None,
                                     Look::Down => {
                                         musicbrainz_down = true;
@@ -252,7 +255,10 @@ impl SpotifySync {
                             // Kept out of `placed`: the compilation's other
                             // songs are other artists'.
                             None => match self.own_album_unproven(playlist_id, song).await? {
-                                Look::Found(group) => (group, true),
+                                Look::Found(group, title) => {
+                                    album_name = title.unwrap_or(album_name);
+                                    (group, true)
+                                }
                                 Look::Down => {
                                     musicbrainz_down = true;
                                     continue;
@@ -299,6 +305,10 @@ impl SpotifySync {
                 } else {
                     match self.own_album(playlist_id, song, group).await? {
                         Owned::Group(group) => group,
+                        Owned::Moved(group, title) => {
+                            album_name = title;
+                            group
+                        }
                         Owned::Down => {
                             musicbrainz_down = true;
                             continue;
@@ -316,9 +326,9 @@ impl SpotifySync {
                     }
                 };
                 let filed = if whole_albums {
-                    self.file_album(owner, &group, song).await
+                    self.file_album(owner, &group, &album_name, song).await
                 } else {
-                    self.file_song(owner, &group, song).await
+                    self.file_song(owner, &group, &album_name, song).await
                 };
                 match filed {
                     Ok(Filed::Before) => {
@@ -472,7 +482,11 @@ impl SpotifySync {
                 own.recording.as_deref(),
             )
             .await?;
-        Ok(Owned::Group(if moved { own.group } else { group }))
+        Ok(if moved {
+            Owned::Moved(own.group, own.title)
+        } else {
+            Owned::Group(group)
+        })
     }
 
     /// The artist's own album of a song on a Spotify compilation nothing
@@ -520,7 +534,7 @@ impl SpotifySync {
             )
             .await?;
         Ok(if moved {
-            Look::Found(own.group)
+            Look::Found(own.group, Some(own.title))
         } else {
             Look::Nothing
         })
@@ -583,7 +597,7 @@ impl SpotifySync {
                 )
                 .await
             {
-                Ok(Some(group)) => Look::Found(group.to_ascii_lowercase()),
+                Ok(Some(group)) => Look::Found(group.to_ascii_lowercase(), None),
                 Ok(None) => Look::Nothing,
                 Err(error) => {
                     tracing::warn!(%error, "spotify sync stopped looking albums up this pass");
@@ -613,12 +627,13 @@ impl SpotifySync {
             .is_some_and(|(status, _)| !(kept && *status == RequestStatus::Cancelled)))
     }
 
-    /// Ask for the album `group` of `song`, unless it was asked for
-    /// before or the library owns it.
+    /// Ask for the album `group`, titled `album_name`, of `song`, unless it
+    /// was asked for before or the library owns it.
     async fn file_album(
         &self,
         owner: &Principal,
         group: &str,
+        album_name: &str,
         song: &OpenSourceSong,
     ) -> Result<Filed, RequestsError> {
         if self.asked_before(RequestKind::Album, group, song).await? {
@@ -636,7 +651,7 @@ impl SpotifySync {
         let intake = AlbumIntake {
             musicbrainz_id: group.to_owned(),
             artist: Some(first_artist(&song.artist_name)),
-            album: Some(song.album_name.clone()).filter(|name| !name.trim().is_empty()),
+            album: Some(album_name.to_owned()).filter(|name| !name.trim().is_empty()),
             year: None,
             artist_mbid: None,
             release_mbid: None,
@@ -650,12 +665,13 @@ impl SpotifySync {
         Ok(Filed::Now(FiledKind::Album, group.to_owned()))
     }
 
-    /// Ask for `song` alone on album `group`, unless it or its album was
-    /// asked for before.
+    /// Ask for `song` alone on album `group`, titled `album_name`, unless it
+    /// or its album was asked for before.
     async fn file_song(
         &self,
         owner: &Principal,
         group: &str,
+        album_name: &str,
         song: &OpenSourceSong,
     ) -> Result<Filed, RequestsError> {
         if self.asked_before(RequestKind::Album, group, song).await? {
@@ -674,7 +690,7 @@ impl SpotifySync {
             recording_mbid: recording.clone(),
             artist_name: first_artist(&song.artist_name),
             track_title: song.track_name.clone(),
-            album_title: Some(song.album_name.clone()).filter(|name| !name.trim().is_empty()),
+            album_title: Some(album_name.to_owned()).filter(|name| !name.trim().is_empty()),
             duration_seconds: song.duration_ms.map(|ms| (ms + 500) / 1000),
             release_group_mbid: Some(group.to_owned()),
             artist_mbid: None,
@@ -733,6 +749,8 @@ impl SpotifySync {
 /// The album a song is asked for on, or why it waits.
 enum Owned {
     Group(String),
+    /// Moved onto the artist's own album: its group and title.
+    Moved(String, String),
     /// MusicBrainz is out of reach: no more of its reads this pass.
     Down,
     /// MusicBrainz's answer for this song could not be read.
@@ -741,7 +759,9 @@ enum Owned {
 
 /// What a look for an album found.
 enum Look {
-    Found(String),
+    /// The album's group, and its title when the song was moved onto the
+    /// artist's own album.
+    Found(String, Option<String>),
     Nothing,
     Down,
 }

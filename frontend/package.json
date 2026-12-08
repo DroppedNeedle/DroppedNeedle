@@ -27,6 +27,7 @@
 		"format": "prettier --write .",
 		"format:check": "prettier --check .",
 		"lint": "eslint .",
+		"knip": "knip",
 		"test:unit": "vitest",
 		"test": "pnpm run test:unit -- --run"
 	},
@@ -48,6 +49,7 @@
 		"eslint-config-prettier": "^10.1.9",
 		"eslint-plugin-svelte": "^3.24.1",
 		"globals": "^17.15.0",
+		"knip": "^6.53.0",
 		"openapi-typescript": "7.13.0",
 		"playwright": "^1.65.2",
 		"postcss": "^8.5.34",
