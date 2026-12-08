@@ -418,7 +418,7 @@ describe('+layout.svelte sidebar', () => {
 		await expect.element(page.getByText('Collapse sidebar', { exact: true })).toBeVisible();
 	});
 
-	it('shows Settings label in the expanded sidebar footer and marks it active on /settings', async () => {
+	it('marks Settings active and lets the standalone setup page scroll', async () => {
 		await page.viewport(1280, 800);
 		const appearance: components['schemas']['MyAppearance'] = {
 			theme: 'dark',
@@ -477,12 +477,23 @@ describe('+layout.svelte sidebar', () => {
 		routeState.pathname = '/settings';
 		try {
 			authStore.setUser({ ...testUser('admin'), id: 'admin-shell-sidebar' });
-			await renderLayout();
+			const settings = await renderLayout();
 
 			const settingsLink = page.getByRole('link', { name: /Settings/i }).first();
 			await expect.element(settingsLink).toBeVisible();
 			await expect.element(settingsLink).toHaveAttribute('aria-current', 'page');
 			await expect.element(settingsLink.getByText('Settings', { exact: true })).toBeVisible();
+			settings.unmount();
+
+			window.history.replaceState({}, '', '/settings/setup');
+			routeState.pathname = '/settings/setup';
+			await renderLayout();
+			const content = page.getByTestId('page-content');
+			await expect.element(content).toBeVisible();
+			content.element().style.minHeight = '150vh';
+			await expect
+				.poll(() => document.scrollingElement?.scrollHeight ?? 0)
+				.toBeGreaterThan(window.innerHeight);
 		} finally {
 			window.history.replaceState({}, '', prevPath);
 		}
