@@ -78,6 +78,7 @@
 
 	let bucket = $derived<AlbumBucket>(initialBucket);
 	let searchText = $state('');
+	let debouncedSearchText = $state('');
 	let rootFilter = $state('');
 	let changeKindFilter = $state<ManagementChangeKind | ''>('');
 	let worthOpen = $state(true);
@@ -115,6 +116,15 @@
 	);
 	const policyQuery = getTargetLibrarySettingsQuery(() => authStore.isAdmin);
 
+	// Debounce filter typing so each keystroke does not fire a preview albums request.
+	$effect(() => {
+		const next = searchText;
+		const handle = setTimeout(() => {
+			debouncedSearchText = next.trim();
+		}, 250);
+		return () => clearTimeout(handle);
+	});
+
 	const albumsQuery = getLibraryManagementPreviewAlbumsQuery(
 		() => authStore.user?.id,
 		() => jobId,
@@ -122,7 +132,7 @@
 			bucket,
 			rootId: rootFilter || undefined,
 			changeKind: changeKindFilter || undefined,
-			search: searchText || undefined,
+			search: debouncedSearchText || undefined,
 			limit: 60
 		})
 	);

@@ -197,7 +197,8 @@ fn answer(
 /// Every area mounted through [`Routes`], listed once. Serving and the API
 /// document both read this list.
 fn mount(m: Mount<'_>) -> Mount<'_> {
-    m.area(server_routes(), handlers::HealthState::serving)
+    m.area(health_routes(), handlers::HealthState::serving)
+        .area(openapi_routes(), |_| handlers::OpenApiCache::default())
         .area(crate::admin::routes(), |state| state.admin.clone())
         .area(
             crate::admin::problems::routes(),
@@ -306,11 +307,14 @@ fn mount(m: Mount<'_>) -> Mount<'_> {
         )
 }
 
-/// The server crate's own routes.
-fn server_routes() -> Routes<handlers::HealthState> {
-    Routes::new()
-        .public(routes!(handlers::health))
-        .public(routes!(handlers::openapi_json))
+/// The server crate's health route.
+fn health_routes() -> Routes<handlers::HealthState> {
+    Routes::new().public(routes!(handlers::health))
+}
+
+/// The server crate's OpenAPI document route, backed by its lazy byte cache.
+fn openapi_routes() -> Routes<handlers::OpenApiCache> {
+    Routes::new().public(routes!(handlers::openapi_json))
 }
 
 /// The document entries of every mounted area, built without state.

@@ -6,24 +6,34 @@
 //! OPTIONS preflights short-circuit 204 before auth (they carry no
 //! credentials and must not 401).
 
+use axum::http::{HeaderName, HeaderValue};
+
 use super::path_case;
 
 /// Header set stamped on every compat response.
-pub const HEADERS: [(&str, &str); 5] = [
-    ("Access-Control-Allow-Origin", "*"),
+pub const HEADERS: [(HeaderName, HeaderValue); 5] = [
     (
-        "Access-Control-Allow-Methods",
-        "GET, POST, DELETE, HEAD, OPTIONS",
+        HeaderName::from_static("access-control-allow-origin"),
+        HeaderValue::from_static("*"),
     ),
     (
-        "Access-Control-Allow-Headers",
-        "Authorization, X-Emby-Token, X-MediaBrowser-Token, X-Emby-Authorization, Content-Type, Range",
+        HeaderName::from_static("access-control-allow-methods"),
+        HeaderValue::from_static("GET, POST, DELETE, HEAD, OPTIONS"),
     ),
     (
-        "Access-Control-Expose-Headers",
-        "Content-Range, Accept-Ranges, Content-Length",
+        HeaderName::from_static("access-control-allow-headers"),
+        HeaderValue::from_static(
+            "Authorization, X-Emby-Token, X-MediaBrowser-Token, X-Emby-Authorization, Content-Type, Range",
+        ),
     ),
-    ("Access-Control-Max-Age", "600"),
+    (
+        HeaderName::from_static("access-control-expose-headers"),
+        HeaderValue::from_static("Content-Range, Accept-Ranges, Content-Length"),
+    ),
+    (
+        HeaderName::from_static("access-control-max-age"),
+        HeaderValue::from_static("600"),
+    ),
 ];
 
 /// Preflight short-circuit status. Quirk (v2): answered with 204 before auth.

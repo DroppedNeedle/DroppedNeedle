@@ -8,7 +8,7 @@
 	for example to fade the placeholder out once the image is in.
 -->
 <script lang="ts">
-	import { Users } from 'lucide-svelte';
+	import Users from 'lucide-svelte/icons/users';
 	import { isValidMbid } from '$lib/utils/formatting';
 	import { coverPlaceholder } from './coverPlaceholder';
 

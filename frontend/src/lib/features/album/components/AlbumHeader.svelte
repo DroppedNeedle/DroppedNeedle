@@ -374,6 +374,7 @@
 >
 	{#snippet cover()}
 		<AlbumImage
+			albumId={localCopies[0]?.id}
 			mbid={album.musicbrainz_id}
 			customUrl={album.cover_url}
 			remoteUrl={album.album_thumb_url ?? null}

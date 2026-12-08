@@ -35,7 +35,8 @@ use droppedneedle_providers::musicbrainz::models::Relation;
 use droppedneedle_providers::musicbrainz::{
     ArtistCreditName, Criticality, LiveSource, MbRelease, MusicBrainzClient, MusicBrainzView,
     RecordingSearchHit, ReleaseSearchHit, build_recording_query, build_release_match_query,
-    build_release_words_query, escape_lucene_phrase, forgiving_term, hit_score, is_valid_mbid,
+    build_release_words_query, credit_names, escape_lucene_phrase, forgiving_term, hit_score,
+    is_valid_mbid,
 };
 use droppedneedle_providers::{
     CacheKey, Fetched, PayloadKind, Policy, ProviderCacheStore, ProviderError,
@@ -501,13 +502,12 @@ pub(crate) fn build_forgiving_release_query(query: AlbumQuery<'_>) -> Option<Str
     let mut lucene = title_clause.clone();
     let artist = query.artist.trim();
     if !artist.is_empty() {
-        if let Some(artist_term) = forgiving_term(artist) {
-            lucene.push_str(&format!(" AND artist:{artist_term}"));
-        } else {
-            lucene.push_str(&format!(
-                r#" AND artist:"{}""#,
-                escape_lucene_phrase(artist)
-            ));
+        for name in credit_names(artist) {
+            if let Some(name_term) = forgiving_term(&name) {
+                lucene.push_str(&format!(" AND artist:{name_term}"));
+            } else {
+                lucene.push_str(&format!(r#" AND artist:"{}""#, escape_lucene_phrase(&name)));
+            }
         }
     }
     let mut boosts = Vec::new();

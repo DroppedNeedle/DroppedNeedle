@@ -813,7 +813,7 @@ async fn edition_status_says_what_happens_next() {
     let auth = app.login_admin().await;
     let headers = [("authorization", auth.as_str())];
     let music = app.config.root_app_dir.join("music");
-    let (album, fit, control) = identified_album(&rig, &music, "album-s").await;
+    let (album, fit, _control) = identified_album(&rig, &music, "album-s").await;
     let edition = format!("/api/v3/library/albums/{album}/edition");
     let status = || edition_status(app, &headers, &edition);
 
@@ -851,16 +851,7 @@ async fn edition_status_says_what_happens_next() {
 
     // "Let DroppedNeedle choose" while identification is paused: the job
     // stays open and the status says so until it has run.
-    let (code, body) = app
-        .call(
-            "POST",
-            "/api/v3/library/identification/pause",
-            &headers,
-            Some(json!({"expected_revision": control})),
-        )
-        .await;
-    assert_eq!(code, StatusCode::OK, "{body}");
-    let paused_at = body["row_revision"].as_u64().expect("revision");
+    let paused_at = rig.pause_identification().await;
     let (code, body) = app
         .call(
             "DELETE",
@@ -1280,7 +1271,7 @@ async fn edition_plan_pairs_another_version() {
     let auth = app.login_admin().await;
     let headers = [("authorization", auth.as_str())];
     let music = app.config.root_app_dir.join("music");
-    let (album, fit, control) = identified_album(&rig, &music, "album-p").await;
+    let (album, fit, _control) = identified_album(&rig, &music, "album-p").await;
     let mut other = fit.clone();
     other.id = OTHER.to_owned();
     other.date = Some("2004-05-01".to_owned());
@@ -1407,17 +1398,7 @@ async fn edition_plan_pairs_another_version() {
     plant(&music, "album-v/01.flac", "flac_full_01.flac");
     plant(&music, "album-v/02.flac", "flac_full_02.flac");
     plant(&music, "album-v/03.flac", "flac_full_02.flac");
-    // Paused at the revision the resume above left, which the idle
-    // activity feed no longer shows.
-    let (status, body) = app
-        .call(
-            "POST",
-            "/api/v3/library/identification/pause",
-            &headers,
-            Some(json!({"expected_revision": control})),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.pause_identification().await;
     app.scan_library().await;
     let tracks: Vec<String> = ["01", "02", "03"]
         .iter()
@@ -3452,74 +3433,57 @@ async fn library_journey_identity_repair_and_preparation() {
         .expect("restored");
     assert_eq!(restored.release_mbid.as_deref(), Some(release.id.as_str()));
 
-    // Preparation: the album has its exact release, so the report is
-    // ready or offers to place the files. Dismissing it changes nothing.
+    // Preparation (service-level): the album has its exact release, so the
+    // report is ready or offers to place the files. Dismissing it changes nothing.
     scripted.set_recall(RecallResult {
         releases: vec![release.clone()],
         ..RecallResult::default()
     });
-    let (_, estimate) = app
-        .call(
-            "GET",
-            "/api/v3/library/management/identity-preparations/estimate?root_id=music",
-            &headers,
-            None,
-        )
-        .await;
-    assert_eq!(estimate["album_count"], json!(1), "{estimate}");
-    assert_eq!(estimate["selected_root_count"], json!(1));
-    let (_, job) = app
-        .call(
-            "POST",
-            "/api/v3/library/management/identity-preparations",
-            &headers,
-            Some(json!({"idempotency_key": "prep-1"})),
-        )
-        .await;
-    let prep_path = format!(
-        "/api/v3/library/management/identity-preparations/{}",
-        job["id"].as_str().expect("id")
+    let repairs = app.state().library_services.repairs.clone();
+    let repair_job_id = job_path.rsplit_once('/').expect("job id").1.to_owned();
+    let (prep_id, finding) = prepare_identities(app, "prep-1").await;
+    let wrong_purpose = tokio::task::spawn_blocking({
+        let repairs = repairs.clone();
+        move || {
+            repairs.findings(
+                &repair_job_id,
+                droppedneedle_library::repairs::models::Purpose::ManagementReadiness,
+                100,
+                None,
+                None,
+            )
+        }
+    })
+    .await
+    .expect("findings join");
+    assert!(wrong_purpose.is_err(), "a repair is not a preparation");
+    assert!(
+        matches!(
+            finding.finding_code,
+            droppedneedle_library::repairs::models::FindingCode::Ready
+                | droppedneedle_library::repairs::models::FindingCode::MappingReady
+        ),
+        "{finding:?}"
     );
-    let as_preparation = job_path.replace("identity-repairs", "management/identity-preparations");
-    let (status, _) = app
-        .call("GET", &format!("{as_preparation}/findings"), &headers, None)
-        .await;
+    let discarded = discard_preparation(app, &prep_id).await;
     assert_eq!(
-        status,
-        StatusCode::NOT_FOUND,
-        "a repair is not a preparation"
+        discarded.terminal_code.as_deref(),
+        Some("IDENTITY_PREPARATION_DISCARDED")
     );
-    let ready = settle_repair(app, &headers, &prep_path).await;
-    assert_eq!(ready["state"], json!("ready"), "{ready}");
-    let (_, findings) = app
-        .call("GET", &format!("{prep_path}/findings"), &headers, None)
-        .await;
-    let code = findings["items"][0]["finding_code"]
-        .as_str()
-        .expect("finding");
-    assert!(matches!(code, "ready" | "mapping_ready"), "{findings}");
-    let (status, body) = app
-        .call(
-            "POST",
-            &format!("{prep_path}/discard"),
-            &headers,
-            Some(json!({"expected_row_revision": ready["row_revision"]})),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        body["terminal_code"],
-        json!("IDENTITY_PREPARATION_DISCARDED")
-    );
-    let (_, list) = app
-        .call(
-            "GET",
-            "/api/v3/library/management/identity-preparations?limit=5",
-            &headers,
-            None,
-        )
-        .await;
-    assert_eq!(list["items"].as_array().map(Vec::len), Some(1), "{list}");
+    let (prep_list, _) = tokio::task::spawn_blocking({
+        let repairs = repairs.clone();
+        move || {
+            repairs.history(
+                droppedneedle_library::repairs::models::Purpose::ManagementReadiness,
+                5,
+                None,
+            )
+        }
+    })
+    .await
+    .expect("history join")
+    .expect("history");
+    assert_eq!(prep_list.len(), 1);
 
     // Automatic edition acceptance: with the profile switch on, an album
     // without an exact edition gets the one edition that clearly fits,
@@ -3591,15 +3555,18 @@ async fn library_journey_identity_repair_and_preparation() {
     };
     // An album a person took the match off is left alone: the report
     // still suggests the edition, held by the gate.
-    let held_by_person = |item: &Value, why: &str| {
+    let held_by_person = |item: &droppedneedle_library::repairs::models::FindingRow, why: &str| {
         assert_eq!(
-            item["finding_code"],
-            json!("exact_release_suggested"),
-            "{why}: {item}"
+            item.finding_code,
+            droppedneedle_library::repairs::models::FindingCode::ExactReleaseSuggested,
+            "{why}: {item:?}"
         );
         assert_eq!(
-            item["suggested_edition"]["auto_gate"],
-            json!("PERSON_DECLINED"),
+            item.payload
+                .summary
+                .as_ref()
+                .and_then(|summary| summary.auto_gate.as_deref()),
+            Some("PERSON_DECLINED"),
             "{why}"
         );
         assert!(
@@ -3613,13 +3580,13 @@ async fn library_journey_identity_repair_and_preparation() {
         [&album],
     )
     .await;
-    let (detached_path, item) = prepare_identities(app, &headers, "prep-detached").await;
+    let (detached_id, item) = prepare_identities(app, "prep-detached").await;
     held_by_person(&item, "detached");
     assert_eq!(
         match_state().as_deref(),
         Some("unmatched:DETACHED_BY_PERSON")
     );
-    discard_preparation(app, &headers, &detached_path).await;
+    discard_preparation(app, &detached_id).await;
     app.seed_with(
         "UPDATE library_album_match_state SET reason_code = 'NO_CANDIDATE' \
          WHERE local_album_id = ?1",
@@ -3627,13 +3594,19 @@ async fn library_journey_identity_repair_and_preparation() {
     )
     .await;
 
-    let (auto_path, item) = prepare_identities(app, &headers, "prep-auto").await;
+    let (auto_id, item) = prepare_identities(app, "prep-auto").await;
     assert_eq!(
-        item["apply_result"],
-        json!("EDITION_AUTO_ACCEPTED"),
-        "{item}"
+        item.apply_result,
+        Some(droppedneedle_library::repairs::models::ApplyResult::EditionAutoAccepted),
+        "{item:?}"
     );
-    assert_eq!(item["suggested_edition"]["auto_gate"], json!("AUTO_ACCEPT"));
+    assert_eq!(
+        item.payload
+            .summary
+            .as_ref()
+            .and_then(|summary| summary.auto_gate.as_deref()),
+        Some("AUTO_ACCEPT")
+    );
     let accepted = rig
         .identify_store
         .album_identity(&album)
@@ -3642,15 +3615,16 @@ async fn library_journey_identity_repair_and_preparation() {
     assert_eq!(accepted.release_mbid.as_deref(), Some(release.id.as_str()));
     // A confident acceptance is applied as confirmed: no flag remains.
     assert_eq!(match_state(), None);
-    let undo = &item["automatic_undo"];
+    let (expected_album_revision, expected_identity_revision) =
+        item.automatic_undo.expect("automatic undo revisions");
     let (status, body) = app
         .call(
             "POST",
             &format!("/api/v3/library/albums/{album}/undo-automatic-edition"),
             &headers,
             Some(json!({
-                "expected_album_revision": undo["expected_album_revision"],
-                "expected_identity_revision": undo["expected_identity_revision"],
+                "expected_album_revision": expected_album_revision,
+                "expected_identity_revision": expected_identity_revision,
             })),
         )
         .await;
@@ -3663,8 +3637,8 @@ async fn library_journey_identity_repair_and_preparation() {
     );
 
     // The undo stays undone: the next preparation does not accept again.
-    discard_preparation(app, &headers, &auto_path).await;
-    let (_, item) = prepare_identities(app, &headers, "prep-after-undo").await;
+    discard_preparation(app, &auto_id).await;
+    let (_, item) = prepare_identities(app, "prep-after-undo").await;
     held_by_person(&item, "undone");
     assert_eq!(
         match_state().as_deref(),
@@ -3673,40 +3647,95 @@ async fn library_journey_identity_repair_and_preparation() {
     rig.stop().await;
 }
 
-/// Run a Prepare identities report to ready; its path and first finding.
-async fn prepare_identities(app: &TestApp, headers: &[(&str, &str)], key: &str) -> (String, Value) {
-    let (_, job) = app
-        .call(
-            "POST",
-            "/api/v3/library/management/identity-preparations",
-            headers,
-            Some(json!({"idempotency_key": key})),
-        )
-        .await;
-    let path = format!(
-        "/api/v3/library/management/identity-preparations/{}",
-        job["id"].as_str().expect("id")
-    );
-    let ready = settle_repair(app, headers, &path).await;
-    assert_eq!(ready["state"], json!("ready"), "{ready}");
-    let (_, findings) = app
-        .call("GET", &format!("{path}/findings"), headers, None)
-        .await;
-    (path, findings["items"][0].clone())
+/// Wait for a preparation job to settle via the service.
+async fn settle_preparation(
+    app: &TestApp,
+    job_id: &str,
+) -> droppedneedle_library::jobs::OperationJob {
+    use droppedneedle_library::jobs::OperationState;
+    use droppedneedle_library::repairs::models::Purpose;
+    let repairs = app.state().library_services.repairs.clone();
+    let job_id = job_id.to_owned();
+    app.until("the preparation job settles", || {
+        let repairs = repairs.clone();
+        let job_id = job_id.clone();
+        async move {
+            let (items, _) = tokio::task::spawn_blocking(move || {
+                repairs.history(Purpose::ManagementReadiness, 50, None)
+            })
+            .await
+            .expect("history join")
+            .expect("history");
+            let found = items
+                .into_iter()
+                .find(|item| item.detail.job.id == job_id)?;
+            (!matches!(
+                found.detail.job.state,
+                OperationState::Queued | OperationState::Running
+            ))
+            .then_some(found.detail.job)
+        }
+    })
+    .await
 }
 
-/// Dismiss a Prepare identities report, so another can start.
-async fn discard_preparation(app: &TestApp, headers: &[(&str, &str)], path: &str) {
-    let job = settle_repair(app, headers, path).await;
-    let (status, body) = app
-        .call(
-            "POST",
-            &format!("{path}/discard"),
-            headers,
-            Some(json!({"expected_row_revision": job["row_revision"]})),
+/// Run a Prepare identities report to ready via the service; its job id and
+/// first finding.
+async fn prepare_identities(
+    app: &TestApp,
+    key: &str,
+) -> (String, droppedneedle_library::repairs::models::FindingRow) {
+    use droppedneedle_library::jobs::OperationState;
+    use droppedneedle_library::repairs::models::{MANAGEMENT_MAPPING_VERSION, Purpose};
+    let owner: String = app
+        .db()
+        .query_row(
+            "SELECT id FROM auth_users WHERE role = 'admin'",
+            [],
+            |row| row.get(0),
         )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+        .expect("owner");
+    let repairs = app.state().library_services.repairs.clone();
+    let key = key.to_owned();
+    let job = tokio::task::spawn_blocking(move || {
+        repairs.create(
+            Purpose::ManagementReadiness,
+            &owner,
+            &key,
+            Vec::new(),
+            None,
+            MANAGEMENT_MAPPING_VERSION.to_owned(),
+        )
+    })
+    .await
+    .expect("create join")
+    .expect("preparation created");
+    let ready = settle_preparation(app, &job.id).await;
+    assert_eq!(ready.state, OperationState::Ready, "{ready:?}");
+    let repairs = app.state().library_services.repairs.clone();
+    let job_id = job.id.clone();
+    let page = tokio::task::spawn_blocking(move || {
+        repairs.findings(&job_id, Purpose::ManagementReadiness, 100, None, None)
+    })
+    .await
+    .expect("findings join")
+    .expect("findings");
+    (job.id, page.items.into_iter().next().expect("finding"))
+}
+
+/// Dismiss a Prepare identities report via the service, so another can start.
+async fn discard_preparation(
+    app: &TestApp,
+    job_id: &str,
+) -> droppedneedle_library::jobs::OperationJob {
+    let job = settle_preparation(app, job_id).await;
+    let repairs = app.state().library_services.repairs.clone();
+    let id = job.id.clone();
+    let rev = job.row_revision;
+    tokio::task::spawn_blocking(move || repairs.discard(&id, rev))
+        .await
+        .expect("discard join")
+        .expect("preparation discarded")
 }
 
 /// Library Management tools end to end, every write through the

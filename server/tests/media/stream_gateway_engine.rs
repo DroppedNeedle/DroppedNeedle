@@ -23,7 +23,7 @@ use stream::engine::{
     AudioSource, ChunkStream, Conversion, MediaBody, StreamEngine, StreamFault, StreamMedia,
     StreamOpen, StreamParams,
 };
-use stream::framing::{file_range, open_file_range};
+use stream::framing::open_file_range;
 use stream::gateway::{Gateway, OUTSIDE_MESSAGE, RemoteMedia, RemoteReader};
 use stream::leases::{
     CapacityExhausted, DIRECT_PRINCIPAL_LIMIT, DirectGate, GateLimits, OwnedDirectLease,
@@ -129,7 +129,6 @@ fn engine(
 async fn file_bytes(media: StreamMedia) -> Vec<u8> {
     let chunks = match media.body {
         MediaBody::OpenFile(file) => open_file_range(file, 0, media.total_len),
-        MediaBody::File(path) => file_range(path, 0, media.total_len),
         other => panic!("a local direct read streams from the file, got {other:?}"),
     };
     chunks.map(|chunk| chunk.unwrap()).concat().await

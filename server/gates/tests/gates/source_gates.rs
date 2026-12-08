@@ -685,6 +685,11 @@ const MATCH_STATE_READS: IdentityRead = IdentityRead {
             1,
             "the retag join waits on every flag but that of a chosen edition that fitted no file",
         ),
+        (
+            "library/src/identify/sqlite/tests.rs",
+            2,
+            "a unit test seeds and asserts the person's decline flag directly",
+        ),
     ],
 };
 
@@ -950,7 +955,7 @@ const SPAWN_SITES: &[(&str, usize, &str)] = &[
     ("library/src/scan/roots.rs", 1, FOLDER_LISTING),
     ("library/src/scan/walk.rs", 3, SCAN_WALK),
     ("library/src/service.rs", 1, LOOP_STEP),
-    ("media/src/stream/download.rs", 3, REQUEST),
+    ("media/src/stream/download.rs", 2, REQUEST),
     ("media/src/stream/framing.rs", 1, REQUEST),
     ("media/src/stream/gateway.rs", 1, REQUEST),
     ("media/src/stream/local_files.rs", 1, REQUEST),
@@ -1850,5 +1855,86 @@ fn nothing_joins_tracks_on_a_sound_vector() {
         wrong.is_empty(),
         "read track sounds through `droppedneedle_library::sound`, which joins tracks by id only:\n{}",
         wrong.join("\n")
+    );
+}
+
+/// Root `AGENTS.md` stays lean under a hard ceiling, `CLAUDE.md` stays a thin
+/// `@AGENTS.md` shim (100% parity, zero drift), every area file in
+/// `contracts/*.md` is routed in `AGENTS.md` and vice versa, and no private
+/// local paths leak into the tracked contract files.
+#[test]
+fn root_contract_stays_lean_and_in_parity() {
+    const MAX_ROOT_LINES: usize = 300;
+    const MAX_ROOT_BYTES: usize = 18_500;
+    const MAX_SHIM_LINES: usize = 10;
+
+    let server = server_dir();
+    let root = server
+        .parent()
+        .expect("server/ sits directly under repo root");
+    let agents_path = root.join("AGENTS.md");
+    let claude_path = root.join("CLAUDE.md");
+    let contracts_dir = root.join("contracts");
+
+    let agents = std::fs::read_to_string(&agents_path).expect("AGENTS.md at repo root");
+    let claude = std::fs::read_to_string(&claude_path).expect("CLAUDE.md at repo root");
+
+    let agents_lines = agents.lines().count();
+    assert!(
+        agents_lines <= MAX_ROOT_LINES && agents.len() <= MAX_ROOT_BYTES,
+        "AGENTS.md grew past its root budget ({agents_lines} lines / {} bytes; ceiling {MAX_ROOT_LINES} lines / {MAX_ROOT_BYTES} bytes). Move area details into contracts/*.md, module docs, or a gate.",
+        agents.len()
+    );
+
+    let first_line = claude.lines().next().unwrap_or("");
+    let claude_lines = claude.lines().count();
+    assert!(
+        first_line == "@AGENTS.md" && claude_lines <= MAX_SHIM_LINES,
+        "CLAUDE.md must stay a thin @AGENTS.md import shim (<= {MAX_SHIM_LINES} lines), found {claude_lines} lines starting with {first_line:?}"
+    );
+
+    let on_disk: BTreeSet<String> = std::fs::read_dir(&contracts_dir)
+        .expect("contracts/ directory at repo root")
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            name.ends_with(".md").then(|| format!("contracts/{name}"))
+        })
+        .collect();
+    assert!(
+        !on_disk.is_empty(),
+        "contracts/ must hold tracked area contracts"
+    );
+
+    let link_re = Regex::new(r"contracts/[a-z0-9_-]+\.md").unwrap();
+    let referenced: BTreeSet<String> = link_re
+        .find_iter(&agents)
+        .map(|m| m.as_str().to_string())
+        .collect();
+    assert_eq!(
+        referenced, on_disk,
+        "AGENTS.md routing table and contracts/*.md files on disk drifted"
+    );
+
+    let private_re = Regex::new(
+        r"(?i)(\.claude/|\.agents/|\.dev-notes/|controlled-chaos|/srv/hosting/|music-dev\.harveybragg|AdminTest)",
+    )
+    .unwrap();
+    let mut leaks = Vec::new();
+    for rel in std::iter::once("AGENTS.md".to_string())
+        .chain(std::iter::once("CLAUDE.md".to_string()))
+        .chain(on_disk)
+    {
+        let text = std::fs::read_to_string(root.join(&rel)).expect("readable contract file");
+        for (idx, line) in text.lines().enumerate() {
+            if let Some(m) = private_re.find(line) {
+                leaks.push(format!("{rel}:{}: private leak {:?}", idx + 1, m.as_str()));
+            }
+        }
+    }
+    assert!(
+        leaks.is_empty(),
+        "tracked contract files must stay public:\n{}",
+        leaks.join("\n")
     );
 }

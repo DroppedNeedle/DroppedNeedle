@@ -15,10 +15,23 @@ export function itemRequestKey(item: Pick<RequestItem, 'musicbrainz_id' | 'reque
 	return requestKey(item.musicbrainz_id, itemKind(item));
 }
 
-export function timeAgo(epochSeconds: number): string {
-	const diff = Date.now() / 1000 - epochSeconds;
-	if (diff < 60) return 'just now';
-	if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-	if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-	return `${Math.floor(diff / 86400)}d ago`;
+/**
+ * Formats a remaining duration in seconds for request cards.
+ * - `'in'` (default): scheduled retry/check copy ("any moment now", "in 5 min", "in 2 h", "in 3 d").
+ * - `'remaining'`: active transfer copy ("any moment", "< 1 min", "5 min", "1h 20m", "2h").
+ */
+export function formatEta(seconds: number, style: 'in' | 'remaining' = 'in'): string {
+	if (style === 'in') {
+		if (seconds <= 60) return 'any moment now';
+		if (seconds < 3600) return `in ${Math.round(seconds / 60)} min`;
+		if (seconds < 86400) return `in ${Math.round(seconds / 3600)} h`;
+		return `in ${Math.round(seconds / 86400)} d`;
+	}
+	if (seconds <= 0) return 'any moment';
+	const mins = Math.floor(seconds / 60);
+	if (mins < 1) return '< 1 min';
+	if (mins < 60) return `${mins} min`;
+	const hrs = Math.floor(mins / 60);
+	const rem = mins % 60;
+	return rem > 0 ? `${hrs}h ${rem}m` : `${hrs}h`;
 }

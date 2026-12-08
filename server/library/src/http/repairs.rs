@@ -1,6 +1,6 @@
-//! Identity repair, identity preparation and scan diagnostics routes, at
-//! v2's paths under `/api/v3/library`. Every route is admin-only. Store work
-//! runs on a blocking thread.
+//! Identity repair and scan diagnostics routes, at v2's paths under
+//! `/api/v3/library`. Every route is admin-only. Store work runs on a
+//! blocking thread.
 
 use std::collections::BTreeMap;
 
@@ -19,11 +19,9 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use super::blocking;
-use super::operations::{OperationControlBody, OperationView, ReasonView, detail_view, job_view};
+use super::operations::{OperationView, ReasonView, detail_view, job_view};
 use crate::jobs::OperationJob;
-use crate::repairs::models::{
-    FindingRow, FindingState, MANAGEMENT_MAPPING_VERSION, Purpose, REPAIR_TARGET_VERSION,
-};
+use crate::repairs::models::{FindingRow, FindingState, Purpose, REPAIR_TARGET_VERSION};
 use crate::repairs::reasons;
 use crate::repairs::service::{FINDINGS_MAX, HISTORY_MAX, RepairDetail, Repairs};
 use crate::wiring::LibraryServices;
@@ -35,11 +33,6 @@ pub fn routes() -> Routes<LibraryServices> {
         .admin(routes!(estimate_repair))
         .admin(routes!(repair_findings))
         .admin(routes!(apply_repair))
-        .admin(routes!(list_preparations, create_preparation))
-        .admin(routes!(estimate_preparation))
-        .admin(routes!(preparation_findings))
-        .admin(routes!(apply_preparation))
-        .admin(routes!(discard_preparation))
         .admin(routes!(scan_diagnostics))
 }
 
@@ -65,16 +58,6 @@ fn default_target() -> String {
     REPAIR_TARGET_VERSION.to_owned()
 }
 
-/// Start an identity preparation.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-pub struct PreparationCreateBody {
-    /// Makes a retried request return the same job.
-    pub idempotency_key: String,
-    /// Library roots to prepare; none means every root.
-    #[serde(default)]
-    pub root_ids: Vec<String>,
-}
-
 /// Apply a ready report.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct RepairApplyBody {
@@ -90,17 +73,6 @@ pub struct RepairEstimateView {
     pub identity_count: i64,
     pub selected_root_count: usize,
     pub queued_repair_count: i64,
-}
-
-/// Where the albums Library Management may touch stand today.
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct PreparationEstimateView {
-    pub album_count: i64,
-    pub ready_album_count: i64,
-    pub mapping_required_count: i64,
-    pub exact_release_required_count: i64,
-    pub selected_root_count: usize,
-    pub queued_preparation_count: i64,
 }
 
 /// A page of jobs.
@@ -427,162 +399,6 @@ pub async fn apply_repair(
     ValidJson(body): ValidJson<RepairApplyBody>,
 ) -> Result<Json<OperationView>, ApiError> {
     apply(repairs, job_id, body, Purpose::ExistingMatches).await
-}
-
-// ---------------------------------------------------------------------------
-// Identity preparations.
-// ---------------------------------------------------------------------------
-
-#[utoipa::path(
-    post,
-    tag = "library management",
-    path = "/api/v3/library/management/identity-preparations",
-    request_body = PreparationCreateBody,
-    responses(
-        (status = 200, description = "The preparation job (new, or the one this key started)", body = OperationView),
-        (status = 400, description = "Bad body"),
-        (status = 401, description = "Not authenticated"),
-        (status = 403, description = "Admin role required"),
-        (status = 409, description = "The idempotency key started another kind of job"),
-    )
-)]
-pub async fn create_preparation(
-    State(repairs): State<Repairs>,
-    caller: Admin,
-    ValidJson(body): ValidJson<PreparationCreateBody>,
-) -> Result<Json<OperationView>, ApiError> {
-    let user = caller.user_id().to_owned();
-    let job = blocking(move || {
-        repairs.create(
-            Purpose::ManagementReadiness,
-            &user,
-            &body.idempotency_key,
-            body.root_ids,
-            None,
-            MANAGEMENT_MAPPING_VERSION.to_owned(),
-        )
-    })
-    .await?;
-    Ok(created(&job))
-}
-
-#[utoipa::path(
-    get,
-    tag = "library management",
-    path = "/api/v3/library/management/identity-preparations",
-    params(HistoryQuery),
-    responses(
-        (status = 200, description = "Preparation jobs, newest first", body = Page<OperationView>),
-        (status = 400, description = "Bad cursor"),
-        (status = 401, description = "Not authenticated"),
-        (status = 403, description = "Admin role required"),
-    )
-)]
-pub async fn list_preparations(
-    State(repairs): State<Repairs>,
-    _caller: Admin,
-    ValidQuery(query): ValidQuery<HistoryQuery>,
-) -> Result<Json<Page<OperationView>>, ApiError> {
-    list_jobs(repairs, query, Purpose::ManagementReadiness, 20).await
-}
-
-#[utoipa::path(
-    get,
-    tag = "library management",
-    path = "/api/v3/library/management/identity-preparations/estimate",
-    params(("root_id" = Option<Vec<String>>, Query, explode, description = "Library roots; none means every root")),
-    responses(
-        (status = 200, description = "Estimate", body = PreparationEstimateView),
-        (status = 401, description = "Not authenticated"),
-        (status = 403, description = "Admin role required"),
-    )
-)]
-pub async fn estimate_preparation(
-    State(repairs): State<Repairs>,
-    _caller: Admin,
-    ValidQuery(pairs): ValidQuery<Vec<(String, String)>>,
-) -> Result<Json<PreparationEstimateView>, ApiError> {
-    let roots = root_ids(pairs);
-    let selected_root_count = roots.len();
-    let estimate = blocking(move || repairs.estimate_preparation(roots)).await?;
-    Ok(Json(PreparationEstimateView {
-        album_count: estimate.album_count,
-        ready_album_count: estimate.ready_album_count,
-        mapping_required_count: estimate.mapping_required_count,
-        exact_release_required_count: estimate.exact_release_required_count,
-        selected_root_count,
-        queued_preparation_count: estimate.queued_preparation_count,
-    }))
-}
-
-#[utoipa::path(
-    get,
-    tag = "library management",
-    path = "/api/v3/library/management/identity-preparations/{job_id}/findings",
-    params(("job_id" = String, Path, description = "Preparation job id"), FindingsQuery),
-    responses(
-        (status = 200, description = "Findings that still describe their album", body = RepairFindingListView),
-        (status = 400, description = "Bad cursor or category"),
-        (status = 401, description = "Not authenticated"),
-        (status = 403, description = "Admin role required"),
-        (status = 404, description = "Unknown preparation job"),
-    )
-)]
-pub async fn preparation_findings(
-    State(repairs): State<Repairs>,
-    _caller: Admin,
-    Path(job_id): Path<String>,
-    ValidQuery(query): ValidQuery<FindingsQuery>,
-) -> Result<Json<RepairFindingListView>, ApiError> {
-    findings(repairs, job_id, query, Purpose::ManagementReadiness).await
-}
-
-#[utoipa::path(
-    post,
-    tag = "library management",
-    path = "/api/v3/library/management/identity-preparations/{job_id}/apply",
-    params(("job_id" = String, Path, description = "Preparation job id")),
-    request_body = RepairApplyBody,
-    responses(
-        (status = 200, description = "Applying in the background", body = OperationView),
-        (status = 400, description = "Confirmation missing, or the report used older rules"),
-        (status = 401, description = "Not authenticated"),
-        (status = 403, description = "Admin role required"),
-        (status = 404, description = "Unknown preparation job"),
-        (status = 409, description = "The report changed since it was read"),
-    )
-)]
-pub async fn apply_preparation(
-    State(repairs): State<Repairs>,
-    _caller: Admin,
-    Path(job_id): Path<String>,
-    ValidJson(body): ValidJson<RepairApplyBody>,
-) -> Result<Json<OperationView>, ApiError> {
-    apply(repairs, job_id, body, Purpose::ManagementReadiness).await
-}
-
-#[utoipa::path(
-    post,
-    tag = "library management",
-    path = "/api/v3/library/management/identity-preparations/{job_id}/discard",
-    params(("job_id" = String, Path, description = "Preparation job id")),
-    request_body = OperationControlBody,
-    responses(
-        (status = 200, description = "Dismissed", body = OperationView),
-        (status = 401, description = "Not authenticated"),
-        (status = 403, description = "Admin role required"),
-        (status = 404, description = "Unknown preparation job"),
-        (status = 409, description = "The report changed since it was read"),
-    )
-)]
-pub async fn discard_preparation(
-    State(repairs): State<Repairs>,
-    _caller: Admin,
-    Path(job_id): Path<String>,
-    ValidJson(body): ValidJson<OperationControlBody>,
-) -> Result<Json<OperationView>, ApiError> {
-    let job = blocking(move || repairs.discard(&job_id, body.expected_row_revision)).await?;
-    Ok(Json(job_view(&job)))
 }
 
 // ---------------------------------------------------------------------------

@@ -45,6 +45,43 @@ pub fn warnings() -> (Dispatch, Arc<Mutex<Vec<u8>>>) {
     (Dispatch::new(subscriber), text)
 }
 
+/// Shared byte buffer collected by [`capture_guard`].
+pub type LogBuffer = Arc<Mutex<Vec<u8>>>;
+
+/// Install a per-thread TRACE subscriber that appends formatted lines to the
+/// returned buffer until the guard drops.
+pub fn capture_guard() -> (LogBuffer, tracing::subscriber::DefaultGuard) {
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer({
+            let buffer = buffer.clone();
+            move || LogWriter(buffer.clone())
+        })
+        .with_max_level(LevelFilter::TRACE)
+        .finish();
+    (buffer, tracing::subscriber::set_default(subscriber))
+}
+
+/// Read everything captured in `buffer` as UTF-8 text.
+pub fn read_captured(buffer: &LogBuffer) -> String {
+    String::from_utf8_lossy(&buffer.lock().expect("log buffer")).into_owned()
+}
+
+/// Adapter turning a function pointer into an `std::io::Write` for tracing
+/// subscribers that filter lines into custom storage.
+pub struct FnWriter(pub fn(&[u8]));
+
+impl std::io::Write for FnWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        (self.0)(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 struct LogWriter(Arc<Mutex<Vec<u8>>>);
 
 impl std::io::Write for LogWriter {

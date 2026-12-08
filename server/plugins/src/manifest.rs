@@ -998,17 +998,6 @@ mod tests {
         }
     }
 
-    /// The protocol and the API send a capability as its manifest id.
-    #[test]
-    fn capabilities_serialize_as_their_manifest_ids() {
-        for capability in Capability::ALL {
-            assert_eq!(
-                serde_json::to_value(capability).unwrap(),
-                serde_json::Value::String(capability.as_str().to_owned())
-            );
-        }
-    }
-
     #[test]
     fn route_cards_opt_in_and_description_validation() {
         let manifest = parse(

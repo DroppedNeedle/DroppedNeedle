@@ -5,7 +5,7 @@
 // `sql!` needs a macro call in parentheses to take it as one part.
 #![allow(unused_parens, clippy::double_parens)]
 
-use droppedneedle_kernel::db::statement::{Choice, ListLen};
+use droppedneedle_kernel::db::statement::Choice;
 use droppedneedle_kernel::db::time::Millis;
 
 use crate::identify::sql::RELOOK_OPEN;
@@ -1199,8 +1199,6 @@ droppedneedle_kernel::sql! {
     pub(super) MISSING_CATALOG_PATHS = "SELECT t.relative_path, " + (held_back!("?3", "t")) + " AS held_back FROM local_tracks t \
              WHERE t.root_id = ?1 AND t.availability = 'indexed' AND " + IN_SCOPE + " \
              AND " + (walked_past!("?3")) + " ORDER BY t.relative_path";
-    /// Catalog tracks under any of a list of scopes, each counted once. Each scope binds its root and path.
-    family SCOPES_TRACK_COUNT = scopes_track_count;
     /// Saved compat bookmarks whose track row is gone.
     pub(super) DROP_ORPHAN_BOOKMARKS = "DELETE FROM compat_bookmarks WHERE " + (track_gone!("compat_bookmarks"));
     pub(super) USERS_WITH_ORPHAN_QUEUE_ITEMS = "SELECT DISTINCT user_id FROM compat_play_queue_items WHERE " + (track_gone!("compat_play_queue_items"));
@@ -1612,23 +1610,6 @@ droppedneedle_kernel::sql! {
         folded_name: String,
         source: GenreSource,
     }
-}
-
-pub(super) fn scopes_track_count(scopes: ListLen) -> String {
-    let clauses: Vec<String> = (0..scopes.get())
-        .map(|index| {
-            let root = 2 * index + 1;
-            let path = root + 1;
-            format!(
-                "(root_id = ?{root} AND (?{path} = '.' OR relative_path = ?{path} \
-                 OR (relative_path > ?{path} || '/' AND relative_path < ?{path} || '0')))"
-            )
-        })
-        .collect();
-    format!(
-        "SELECT COUNT(*) FROM local_tracks WHERE {}",
-        clauses.join(" OR ")
-    )
 }
 
 pub(super) fn add_to_counter(counter: Counter) -> String {

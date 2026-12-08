@@ -11,18 +11,28 @@ use droppedneedle_library::{all_owners, copy_of_group, match_flagged, recording_
 use crate::landing::sql::OWNED_TRACKS_FROM;
 
 droppedneedle_kernel::sql! {
-    /// Every indexed track of an album that owns a group, with its quality
-    /// facts: `(group, title, artist, year, artist mbid, format, bitrate,
-    /// depth)`.
-    pub(crate) IDENTIFIED_TRACKS = "SELECT o.group_mbid, \
+    /// Release groups whose worst indexed file sits below tier rank `?1`,
+    /// aggregated in SQL so only unmet albums leave the database. Matches
+    /// `landing::quality::tier_for` and `TIER_KEYS_WORST_FIRST` ranks (`0..=4`).
+    pub(crate) CUTOFF_UNMET = "SELECT o.group_mbid, \
              b.title, b.album_artist_name, b.year, ae.provider_artist_id, \
-             t.file_format, t.bit_rate, t.bit_depth \
+             COUNT(*) AS track_count, \
+             MIN(CASE \
+               WHEN lower(t.file_format) IN ('flac', 'wav', 'ape', 'wv') THEN 4 \
+               WHEN lower(t.file_format) IN ('m4a', 'mp4', 'm4b') AND t.bit_depth BETWEEN 0 AND 255 THEN 4 \
+               WHEN t.bit_rate BETWEEN 320 AND 4294967295 THEN 3 \
+               WHEN t.bit_rate BETWEEN 256 AND 319 THEN 2 \
+               WHEN t.bit_rate BETWEEN 192 AND 255 THEN 1 \
+               ELSE 0 \
+             END) AS worst_rank \
          FROM (" + (all_owners!()) + ") o \
          JOIN local_tracks t ON t.local_album_id = o.album_id \
          JOIN local_albums b ON b.id = o.album_id \
          LEFT JOIN local_artist_external_identities ae \
            ON ae.local_artist_id = b.album_artist_id \
-         WHERE +t.availability = 'indexed'";
+         WHERE +t.availability = 'indexed' \
+         GROUP BY o.group_mbid \
+         HAVING worst_rank < ?1";
     /// Groups whose copy, the one the group opens, carries a match flag and
     /// owns the group: an upgrade would land there and be held, so the
     /// automatic sweep leaves them to a person.
@@ -44,7 +54,8 @@ droppedneedle_kernel::sql! {
            AND t.id IN (SELECT local_track_id FROM local_track_external_identities \
                WHERE lower(recording_mbid) = ?1 \
              UNION ALL SELECT id FROM local_tracks \
-               WHERE lower(COALESCE(embedded_recording_mbid, '')) = ?1) \
+               WHERE embedded_recording_mbid IS NOT NULL \
+                 AND lower(embedded_recording_mbid) = ?1) \
            AND lower(COALESCE(" + (recording_mbid!("ti", "t")) + ", '')) = ?1";
     /// The quality facts of several tracks: `(id, format, bitrate, depth)`.
     family TRACK_QUALITY_IN = track_quality_in;
@@ -88,6 +99,16 @@ droppedneedle_kernel::sql! {
              ) \
            LIMIT 500 \
          )";
+
+    pub(crate) row CutoffUnmetRow for [CUTOFF_UNMET] {
+        group_mbid: String,
+        title: String,
+        album_artist_name: Option<String>,
+        year: Option<i64>,
+        provider_artist_id: Option<String>,
+        track_count: i64,
+        worst_rank: i64,
+    }
 }
 
 /// The quality facts of `tracks` tracks: `(id, format, bitrate, depth)`.

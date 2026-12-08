@@ -31,6 +31,7 @@
 //! Every 429 carries `Retry-After` and the budget headers.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -126,16 +127,16 @@ impl<V> Default for BoundedMap<V> {
 }
 
 impl<V> BoundedMap<V> {
-    /// The entry for `key`, created by `make` when absent, stamped as seen
-    /// at `now`. Expired entries are swept at most once a second; when the
-    /// map is full a new key evicts the stalest entry.
-    pub fn entry(&mut self, key: &str, now: f64, make: impl FnOnce() -> V) -> &mut V {
+    fn sweep(&mut self, now: f64) {
         if now - self.last_sweep >= 1.0 {
             let cutoff = now - ENTRY_TTL_SECONDS;
             self.entries.retain(|_, (seen, _)| *seen > cutoff);
             self.last_sweep = now;
         }
-        if self.entries.len() >= MAX_ENTRIES && !self.entries.contains_key(key) {
+    }
+
+    fn evict_if_full(&mut self) {
+        if self.entries.len() >= MAX_ENTRIES {
             let stalest = self
                 .entries
                 .iter()
@@ -145,12 +146,39 @@ impl<V> BoundedMap<V> {
                 self.entries.remove(&stalest);
             }
         }
+    }
+
+    /// Read an existing, non-expired entry for `key` without inserting or
+    /// updating its last-seen timestamp.
+    pub fn get(&self, key: &str, now: f64) -> Option<&V> {
+        let (seen, value) = self.entries.get(key)?;
+        (*seen > now - ENTRY_TTL_SECONDS).then_some(value)
+    }
+
+    /// Run `f` against the entry for `key`, creating it with `make` when
+    /// absent, stamped as seen at `now`. Probes `get_mut(key)` before
+    /// allocating a `String` so cache hits perform one lookup and zero heap
+    /// allocations. Expired entries are swept at most once a second; when the
+    /// map is full a new key evicts the stalest entry.
+    pub fn access<R>(
+        &mut self,
+        key: &str,
+        now: f64,
+        make: impl FnOnce() -> V,
+        f: impl FnOnce(&mut V) -> R,
+    ) -> R {
+        self.sweep(now);
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.0 = now;
+            return f(&mut entry.1);
+        }
+        self.evict_if_full();
         let entry = self
             .entries
             .entry(key.to_owned())
             .or_insert_with(|| (now, make()));
         entry.0 = now;
-        &mut entry.1
+        f(&mut entry.1)
     }
 
     /// Drop one key.
@@ -354,6 +382,48 @@ impl RateLimiter {
     /// Take one token for `key` in `class` at `now` (monotonic seconds).
     /// A poisoned lock fails closed.
     pub fn check_at(&self, class: RateClass, key: &str, now: f64) -> AcquireOutcome {
+        let mut stack = StackKey::new();
+        let fallback;
+        let composite = if write!(stack, "{}|{key}", class.name).is_ok() {
+            stack.as_str()
+        } else {
+            fallback = format!("{}|{key}", class.name);
+            fallback.as_str()
+        };
+        self.check_composite_at(class, composite, now)
+    }
+
+    /// Take one token for `request`'s caller in `class` now, formatting the
+    /// composite key on the stack so cache hits allocate nothing.
+    pub fn check_request(&self, class: RateClass, request: &Request) -> AcquireOutcome {
+        let now = self.now();
+        let mut stack = StackKey::new();
+        let wrote = if let Some(principal) = request.extensions().get::<Principal>() {
+            if let Some(key_id) = principal.api_key_id() {
+                write!(stack, "{}|apikey:{key_id}", class.name).is_ok()
+            } else {
+                write!(stack, "{}|user:{}", class.name, principal.user_id()).is_ok()
+            }
+        } else if let Some(peer) = request.extensions().get::<ConnectInfo<SocketAddr>>() {
+            match client_ip(peer.0, request.headers(), &self.trusted_proxies) {
+                IpAddr::V4(ip) => write!(stack, "{}|ip:{ip}", class.name).is_ok(),
+                IpAddr::V6(ip) => {
+                    let network = Ipv6Addr::from(u128::from(ip) & (u128::MAX << 64));
+                    write!(stack, "{}|ip:{network}/64", class.name).is_ok()
+                }
+            }
+        } else {
+            write!(stack, "{}|ip:unknown", class.name).is_ok()
+        };
+        if wrote {
+            self.check_composite_at(class, stack.as_str(), now)
+        } else {
+            let key = self.caller_key(request);
+            self.check_at(class, &key, now)
+        }
+    }
+
+    fn check_composite_at(&self, class: RateClass, composite: &str, now: f64) -> AcquireOutcome {
         let Ok(mut buckets) = self.buckets.lock() else {
             return AcquireOutcome {
                 allowed: false,
@@ -361,22 +431,26 @@ impl RateLimiter {
                 retry_after_secs: 1,
             };
         };
-        let bucket = buckets.entry(&format!("{}|{key}", class.name), now, || {
-            TokenBucket::new(class.rate_per_sec, class.capacity, now)
-        });
-        if bucket.try_acquire(now) {
-            AcquireOutcome {
-                allowed: true,
-                remaining: bucket.remaining(),
-                retry_after_secs: 0,
-            }
-        } else {
-            AcquireOutcome {
-                allowed: false,
-                remaining: 0,
-                retry_after_secs: bucket.retry_after(now),
-            }
-        }
+        buckets.access(
+            composite,
+            now,
+            || TokenBucket::new(class.rate_per_sec, class.capacity, now),
+            |bucket| {
+                if bucket.try_acquire(now) {
+                    AcquireOutcome {
+                        allowed: true,
+                        remaining: bucket.remaining(),
+                        retry_after_secs: 0,
+                    }
+                } else {
+                    AcquireOutcome {
+                        allowed: false,
+                        remaining: 0,
+                        retry_after_secs: bucket.retry_after(now),
+                    }
+                }
+            },
+        )
     }
 
     /// Take one [`LOGIN_USERNAME_CLASS`] token for a login as `username`,
@@ -413,6 +487,38 @@ impl RateLimiter {
             Some(peer) => address_key(client_ip(peer, headers, &self.trusted_proxies)),
             None => "ip:unknown".to_owned(),
         }
+    }
+}
+
+/// Fixed-capacity stack buffer for formatting short rate-limit keys without
+/// allocating on cache hits.
+struct StackKey {
+    buf: [u8; 128],
+    len: usize,
+}
+
+impl StackKey {
+    fn new() -> Self {
+        Self {
+            buf: [0; 128],
+            len: 0,
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.buf[..self.len]).unwrap_or_default()
+    }
+}
+
+impl std::fmt::Write for StackKey {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        let end = self.len + text.len();
+        if end > self.buf.len() {
+            return Err(std::fmt::Error);
+        }
+        self.buf[self.len..end].copy_from_slice(text.as_bytes());
+        self.len = end;
+        Ok(())
     }
 }
 
@@ -458,7 +564,7 @@ pub async fn rate_limit(
         return next.run(request).await;
     }
     let class = classify(path);
-    let outcome = limits.check(class, &limits.caller_key(&request));
+    let outcome = limits.check_request(class, &request);
     if !outcome.allowed {
         return rate_limited(class, outcome.retry_after_secs).into_response();
     }
@@ -647,14 +753,18 @@ mod tests {
     #[test]
     fn bounded_map_expires_idle_keys_and_caps_size() {
         let mut map = BoundedMap::default();
-        *map.entry("a", 0.0, || 1) += 1;
-        map.entry("b", ENTRY_TTL_SECONDS + 1.0, || 1);
+        map.access("a", 0.0, || 1, |v| *v += 1);
+        assert_eq!(map.get("a", 0.0), Some(&2));
+        assert_eq!(map.get("missing", 0.0), None);
+        assert_eq!(map.len(), 1, "read-only get never inserts");
+        map.access("b", ENTRY_TTL_SECONDS + 1.0, || 1, |_| {});
         assert_eq!(map.len(), 1, "idle key expired");
         for n in 0..MAX_ENTRIES + 5 {
-            map.entry(
+            map.access(
                 &n.to_string(),
                 ENTRY_TTL_SECONDS + 2.0 + n as f64 * 1e-6,
                 || 0,
+                |_| {},
             );
         }
         assert_eq!(map.len(), MAX_ENTRIES);

@@ -11,9 +11,7 @@ publish = false
 doctest = false
 
 [dependencies]
-droppedneedle-acquire.workspace = true
 droppedneedle-auth.workspace = true
-droppedneedle-catalog.workspace = true
 droppedneedle-kernel.workspace = true
 droppedneedle-library.workspace = true
 aes.workspace = true
@@ -46,16 +44,33 @@ test-support = [
 ]
 
 [dev-dependencies]
-droppedneedle = { path = "..", version = "3.0.0", features = ["test-support"] }
+droppedneedle = { path = "..", version = "3.4.0", features = ["test-support"] }
 droppedneedle-tool = { path = ".", features = ["test-support"] }
 droppedneedle-kernel = { workspace = true, features = ["test-support"] }
+droppedneedle-acquire.workspace = true
+droppedneedle-catalog.workspace = true
 droppedneedle-compat.workspace = true
 droppedneedle-media.workspace = true
 droppedneedle-plugins.workspace = true
 droppedneedle-providers.workspace = true
 droppedneedle-testkit = { path = "../testkit", version = "0.1.0" }
 axum.workspace = true
-regex.workspace = true
+regex = { workspace = true, features = ["default"] }
 tower.workspace = true
 tracing-subscriber.workspace = true
 utoipa.workspace = true
+
+[package.metadata.cargo-machete]
+# Dev-dependencies used by `server/tests/common/`, included from
+# `tool/tests/tool/main.rs` via `#[path = "../../../tests/common/mod.rs"]`,
+# which sits outside `server/tool/` and is not walked by cargo-machete.
+ignored = [
+    "droppedneedle-catalog",
+    "droppedneedle-media",
+    "droppedneedle-plugins",
+    "droppedneedle-providers",
+    "droppedneedle-testkit",
+    "regex",
+    "tower",
+    "tracing-subscriber",
+]

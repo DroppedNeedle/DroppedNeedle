@@ -373,7 +373,7 @@ pub const SECTIONS: &[SectionDef] = &[
         K::LatestReleases,
         Z::YourLibrary,
         "Latest Releases",
-        "Albums in your library, newest release year first.",
+        "Albums in your library, newest original release first.",
         Some(Requires::Library),
         B::Library,
     ),

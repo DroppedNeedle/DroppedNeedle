@@ -15,7 +15,7 @@ use droppedneedle_kernel::{
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use crate::common::{ScratchDir, TestApp, migrated_db};
+use crate::common::{ScratchDir, migrated_db, request_scope, until};
 
 const HOLD: &str = "health-db-held-write";
 
@@ -49,8 +49,7 @@ async fn a_stuck_write_fails_the_health_check_until_it_lets_go() {
     )
     .await
     .unwrap();
-    let scope = TestApp::start("health-db-scope").await;
-    let app = scope.request_scope(
+    let app = request_scope(
         Router::new()
             .route("/health", get(handlers::health))
             .with_state(HealthState::Serving(runtime.db().clone())),
@@ -72,12 +71,11 @@ async fn a_stuck_write_fails_the_health_check_until_it_lets_go() {
         })
     });
     entered.await.unwrap();
-    let (request_id, body) = scope
-        .until("the held write fails the health check", || async {
-            let (status, request_id, body) = check(&app).await;
-            (status == StatusCode::SERVICE_UNAVAILABLE).then_some((request_id, body))
-        })
-        .await;
+    let (request_id, body) = until("the held write fails the health check", || async {
+        let (status, request_id, body) = check(&app).await;
+        (status == StatusCode::SERVICE_UNAVAILABLE).then_some((request_id, body))
+    })
+    .await;
     assert_eq!(
         body,
         json!({
@@ -96,7 +94,6 @@ async fn a_stuck_write_fails_the_health_check_until_it_lets_go() {
     assert_eq!((status, &body), (StatusCode::OK, &healthy));
 
     drop(app);
-    scope.stop().await;
     runtime.shutdown().await;
 }
 
@@ -109,8 +106,7 @@ async fn a_busy_read_pool_still_answers_healthy_quickly() {
         DbConfig::new(&path, Arc::new(SystemClock)).with_lane_limits(LaneLimits::patient());
     config.readers = 1;
     let runtime = open_runtime(&config).await.unwrap();
-    let scope = TestApp::start("health-db-busy-scope").await;
-    let app = scope.request_scope(
+    let app = request_scope(
         Router::new()
             .route("/health", get(handlers::health))
             .with_state(HealthState::Serving(runtime.db().clone())),
@@ -140,6 +136,5 @@ async fn a_busy_read_pool_still_answers_healthy_quickly() {
     let_go.send(()).unwrap();
     reader.await.unwrap().unwrap();
     drop(app);
-    scope.stop().await;
     runtime.shutdown().await;
 }

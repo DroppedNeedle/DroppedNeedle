@@ -213,7 +213,7 @@ pub async fn download_track(
 ) -> Result<Response, ApiError> {
     require_allowed(&state, user.role())?;
     let library = &state.library;
-    let (_, file) = library
+    let opened = library
         .locate_track(&id)
         .await
         .map_err(|error| match error {
@@ -227,15 +227,9 @@ pub async fn download_track(
             }
             LocateError::Internal(cause) => DownloadError::internal(cause),
         })?;
-    let opened = file.clone();
-    let (handle, metadata) = tokio::task::spawn_blocking(move || {
-        let handle = opened.open()?;
-        let metadata = handle.metadata()?;
-        Ok::<_, std::io::Error>((handle, metadata))
-    })
-    .await
-    .map_err(DownloadError::internal)?
-    .map_err(|_| DownloadError::NotFound("Track file not found on disk"))?;
+    let file = opened.located;
+    let handle = opened.file;
+    let metadata = opened.metadata;
     let size = metadata.len();
     let etag = file_etag(&metadata);
     let conditions = StreamConditions::from_headers(&request_headers);
@@ -337,11 +331,7 @@ fn locate(
     registry: &RootRegistry,
     file: &CatalogFile,
 ) -> Result<(LocatedFile, u64, i64), PathRefusal> {
-    let located = super::local_files::resolve(registry, file)?;
-    let metadata = located
-        .open()
-        .and_then(|opened| opened.metadata())
-        .map_err(|_| PathRefusal::Missing)?;
+    let (located, _opened, metadata) = super::local_files::resolve_opened(registry, file)?;
     let modified = metadata
         .modified()
         .ok()

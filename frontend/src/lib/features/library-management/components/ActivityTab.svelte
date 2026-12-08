@@ -35,6 +35,7 @@
 	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
+	import { formatRelativeTime as formatRelativeDate } from '$lib/utils/formatting';
 	import { createUuid } from '$lib/utils/uuid';
 	import { shortDate } from './LibraryManagementDisplay';
 	import MixedUndoSheet from './MixedUndoSheet.svelte';
@@ -74,22 +75,7 @@
 	const scans = $derived(scansQuery.data?.pages.flatMap((page) => page.items) ?? []);
 
 	function formatRelativeTime(epochSeconds: number | null | undefined): string {
-		if (!epochSeconds) return '';
-		const diffSec = Math.max(0, Math.round(Date.now() / 1000 - epochSeconds));
-		if (diffSec < 60) return 'Just now';
-		if (diffSec < 3600) {
-			const mins = Math.floor(diffSec / 60);
-			return `${mins} ${mins === 1 ? 'min' : 'mins'} ago`;
-		}
-		if (diffSec < 86400) {
-			const hours = Math.floor(diffSec / 3600);
-			return `${hours} ${hours === 1 ? 'hour' : 'hours'} ago`;
-		}
-		if (diffSec < 172800) return 'Yesterday';
-		return new Date(epochSeconds * 1000).toLocaleDateString(undefined, {
-			day: 'numeric',
-			month: 'short'
-		});
+		return epochSeconds ? formatRelativeDate(new Date(epochSeconds * 1000)) : '';
 	}
 
 	function formatShortDate(epochSeconds: number | null | undefined): string {

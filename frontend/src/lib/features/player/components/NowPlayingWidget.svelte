@@ -10,6 +10,7 @@
 	import AudioQualityBadge from '$lib/features/player/components/AudioQualityBadge.svelte';
 	import SectionHead from '$lib/ui/SectionHead.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import { formatDurationSec } from '$lib/utils/formatting';
 	import type { NowPlayingSession } from '$lib/features/player/state/nowPlayingSessions.svelte';
 
 	interface Props {
@@ -19,10 +20,7 @@
 	let { sessions }: Props = $props();
 
 	function formatTime(ms: number): string {
-		const totalSeconds = Math.floor(ms / 1000);
-		const m = Math.floor(totalSeconds / 60);
-		const s = totalSeconds % 60;
-		return `${m}:${s.toString().padStart(2, '0')}`;
+		return formatDurationSec(Math.floor(ms / 1000), '0:00');
 	}
 
 	function progressPercent(session: NowPlayingSession): number | null {

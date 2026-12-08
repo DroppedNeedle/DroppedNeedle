@@ -294,9 +294,6 @@ droppedneedle_kernel::sql! {
                          state = excluded.state, resolved_by_user_id = excluded.resolved_by_user_id, \
                          selected_candidate_key = excluded.selected_candidate_key, \
                          updated_at = excluded.updated_at";
-    pub(super) SET_STATE = "UPDATE library_identify_reviews SET state = ?1, \
-                         resolved_by_user_id = (SELECT id FROM auth_users WHERE id = ?2), selected_candidate_key = ?3, updated_at = ?4 \
-                         WHERE id = ?5";
     pub(super) APPROVE_TX = "UPDATE library_identify_reviews SET state = 'approved', \
          resolved_by_user_id = (SELECT id FROM auth_users WHERE id = ?1), selected_candidate_key = ?2, updated_at = ?3 \
          WHERE id = ?4 AND state = 'pending' AND (?5 IS NULL OR row_revision = ?5)";
@@ -457,8 +454,6 @@ droppedneedle_kernel::sql! {
     pub(super) JOBS_FOR_ALBUM = "SELECT " + JOB_COLUMNS + " FROM library_identify_jobs \
                  WHERE local_album_id = ?1 ORDER BY created_at, rowid";
     pub(super) GET = "SELECT " + REVIEW_COLUMNS + " FROM library_identify_reviews WHERE id = ?1";
-    pub(super) PENDING_FOR_ALBUM = "SELECT " + REVIEW_COLUMNS + " FROM library_identify_reviews \
-                 WHERE local_album_id = ?1 AND state = 'pending' ORDER BY created_at, id";
     /// The rows the app linked, in id order after `?1`, at most `?2`. Every
     /// link is MusicBrainz's (a CHECK), so the walk goes by the primary key.
     pub(super) AUTOMATIC_LINKS_FROM = "SELECT local_artist_id FROM local_artist_external_identities \
@@ -540,8 +535,6 @@ droppedneedle_kernel::sql! {
     pub(super) RETARGET_ALBUM_PLAYS = "UPDATE library_play_history SET local_album_id = ?1 WHERE local_album_id = ?2";
     pub(super) RETARGET_ARTIST_PLAYS = "UPDATE library_play_history SET local_artist_id = ?1 WHERE local_artist_id = ?2";
     pub(super) RETARGET_TRACK_PLAYS = "UPDATE library_play_history SET local_track_id = ?1 WHERE local_track_id = ?2";
-    pub(super) ALBUM_ALIASES = "SELECT alias FROM local_album_aliases WHERE local_album_id = ?1 ORDER BY alias";
-    pub(super) ARTIST_ALIASES = "SELECT alias FROM local_artist_aliases WHERE local_artist_id = ?1 ORDER BY alias";
 
     pub(super) row CreditRow for [ALBUM_CREDIT_ROWS, TRACK_CREDIT_ROWS] {
         position: i64,
@@ -610,7 +603,7 @@ droppedneedle_kernel::sql! {
         id: String,
         failure_code: String,
     }
-    pub(super) row ReviewRow for [GET, PENDING_FOR_ALBUM] {
+    pub(super) row ReviewRow for [GET] {
         id: String,
         local_album_id: String,
         reason_code: String,

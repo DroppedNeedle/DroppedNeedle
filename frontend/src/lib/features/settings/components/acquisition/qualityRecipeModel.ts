@@ -1,8 +1,6 @@
 import type { components } from '$lib/api/v3/openapi';
 import type { DownloadPolicySettings } from '$lib/features/downloads/queries/DownloadClientsQueries.svelte';
 
-export type QualityRecipeFormat = components['schemas']['RecipeFormat'];
-
 export type QualityRecipeQuality = components['schemas']['RecipeQuality'];
 
 export type QualityRecipeEntry = components['schemas']['QualityRecipeEntry'];

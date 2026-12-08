@@ -29,16 +29,41 @@ fn css(text: &str) -> Value {
     json!({ "custom_css": { "text": text } })
 }
 
+/// All appearance journeys share one boot using distinct users and explicit
+/// site-setting resets between site-mutating phases.
+#[tokio::test]
+async fn appearance_preferences_css_history_imports_and_admin_controls() {
+    let app = TestApp::start("appearance").await;
+    let admin = app.login_admin().await;
+
+    phase_album_flames(&app).await;
+    phase_saves_keep_newest_ten(&app).await;
+    phase_browser_move_writes_once(&app).await;
+    phase_admin_turns_off_one_users_css(&app, &admin).await;
+    phase_refused_change_saves_nothing(&app, &admin).await;
+
+    // Reset site appearance defaults before sidebar phase.
+    let (status, body) = call(
+        &app,
+        &admin,
+        "PUT",
+        SITE,
+        Some(json!({"site_css": "", "allow_user_css": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    phase_sidebar_expanded(&app, &admin).await;
+    app.stop().await;
+}
+
 /// A refused, oversized or turned-off change saves none of its parts,
 /// while clearing the CSS, switching it off and the theme still save with
 /// the site's switch off. The site CSS passes the same check.
-#[tokio::test]
-async fn a_refused_change_saves_nothing() {
-    let app = TestApp::start("appearance-refused").await;
-    let admin = app.login_admin().await;
-    let ada = app.login_user("ada").await.authorization;
+async fn phase_refused_change_saves_nothing(app: &TestApp, admin: &str) {
+    let ada = app.login_user("refused-ada").await.authorization;
 
-    let (status, body) = call(&app, &ada, "GET", MINE, None).await;
+    let (status, body) = call(app, &ada, "GET", MINE, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["stored"], json!(false));
     assert_eq!(body["theme"], Value::Null);
@@ -49,7 +74,7 @@ async fn a_refused_change_saves_nothing() {
     assert_eq!(body["site"], json!({"css": "", "allow_user_css": true}));
 
     let refused = json!({"theme": "dark", "custom_css": {"text": "a {}\nb { c: url(x); }"}});
-    let (status, body) = call(&app, &ada, "PUT", MINE, Some(refused)).await;
+    let (status, body) = call(app, &ada, "PUT", MINE, Some(refused)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_REFUSED"));
     assert_eq!(
@@ -57,36 +82,36 @@ async fn a_refused_change_saves_nothing() {
         json!([{"what": "function:url", "line": 2}])
     );
     let long = json!({"theme": "dark", "custom_css": {"text": "a".repeat(20_001)}});
-    let (status, body) = call(&app, &ada, "PUT", MINE, Some(long)).await;
+    let (status, body) = call(app, &ada, "PUT", MINE, Some(long)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_TOO_LONG"));
-    let (status, body) = call(&app, &ada, "PUT", MINE, Some(json!({"theme": null}))).await;
+    let (status, body) = call(app, &ada, "PUT", MINE, Some(json!({"theme": null}))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "a null theme: {body}");
-    let (_, body) = call(&app, &ada, "GET", MINE, None).await;
+    let (_, body) = call(app, &ada, "GET", MINE, None).await;
     assert_eq!(
         body["stored"],
         json!(false),
         "a refused change saved: {body}"
     );
 
-    let (status, body) = call(&app, &ada, "PUT", MINE, Some(css(":root { --x: 1px; }"))).await;
+    let (status, body) = call(app, &ada, "PUT", MINE, Some(css(":root { --x: 1px; }"))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["custom_css"]["text"], json!(":root { --x: 1px; }"));
     assert!(body["custom_css"]["saved_at"].is_i64(), "{body}");
 
     let site = json!({"site_css": "a { b: src(x); }", "allow_user_css": false});
-    let (status, body) = call(&app, &admin, "PUT", SITE, Some(site)).await;
+    let (status, body) = call(app, admin, "PUT", SITE, Some(site)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_REFUSED"));
     let site = json!({"site_css": "a".repeat(50_000), "allow_user_css": false});
-    let (status, body) = call(&app, &admin, "PUT", SITE, Some(site)).await;
+    let (status, body) = call(app, admin, "PUT", SITE, Some(site)).await;
     assert_eq!(
         status,
         StatusCode::OK,
         "the site's limit is its own: {body}"
     );
     let site = json!({"site_css": ":root { --site: 1px; }", "allow_user_css": false});
-    let (status, body) = call(&app, &admin, "PUT", SITE, Some(site)).await;
+    let (status, body) = call(app, admin, "PUT", SITE, Some(site)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
     for (what, change) in [
@@ -99,11 +124,11 @@ async fn a_refused_change_saves_nothing() {
             json!({"theme": "light", "custom_css": {"enabled": true}}),
         ),
     ] {
-        let (status, body) = call(&app, &ada, "PUT", MINE, Some(change)).await;
+        let (status, body) = call(app, &ada, "PUT", MINE, Some(change)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{what}: {body}");
         assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_TURNED_OFF"));
     }
-    let (_, body) = call(&app, &ada, "GET", MINE, None).await;
+    let (_, body) = call(app, &ada, "GET", MINE, None).await;
     assert_eq!(
         body["theme"],
         Value::Null,
@@ -115,28 +140,25 @@ async fn a_refused_change_saves_nothing() {
     );
 
     let off = json!({"theme": "light", "custom_css": {"enabled": false}});
-    let (status, body) = call(&app, &ada, "PUT", MINE, Some(off)).await;
+    let (status, body) = call(app, &ada, "PUT", MINE, Some(off)).await;
     assert_eq!(status, StatusCode::OK, "switching off: {body}");
     assert_eq!(body["custom_css"]["enabled"], json!(false));
-    let (status, body) = call(&app, &ada, "PUT", MINE, Some(css(""))).await;
+    let (status, body) = call(app, &ada, "PUT", MINE, Some(css(""))).await;
     assert_eq!(status, StatusCode::OK, "clearing: {body}");
     assert_eq!(body["theme"], json!("light"));
     assert_eq!(body["custom_css"]["text"], json!(""));
-    app.stop().await;
 }
 
 /// The flames choice starts at all, stays on its account across writes to
 /// other appearance fields, and refuses a value outside its three.
-#[tokio::test]
-async fn album_flames_are_an_account_preference() {
-    let app = TestApp::start("appearance-track-popularity").await;
-    let ada = app.login_user("ada").await.authorization;
-    let bob = app.login_user("bob").await.authorization;
+async fn phase_album_flames(app: &TestApp) {
+    let ada = app.login_user("flames-ada").await.authorization;
+    let bob = app.login_user("flames-bob").await.authorization;
 
-    let (_, body) = call(&app, &ada, "GET", MINE, None).await;
+    let (_, body) = call(app, &ada, "GET", MINE, None).await;
     assert_eq!(body["track_popularity_flames"], json!("all"));
     let (status, body) = call(
-        &app,
+        app,
         &ada,
         "PUT",
         MINE,
@@ -145,11 +167,11 @@ async fn album_flames_are_an_account_preference() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["track_popularity_flames"], json!("standouts"));
-    let (status, body) = call(&app, &ada, "PUT", MINE, Some(json!({"theme": "dark"}))).await;
+    let (status, body) = call(app, &ada, "PUT", MINE, Some(json!({"theme": "dark"}))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["track_popularity_flames"], json!("standouts"));
     let (status, body) = call(
-        &app,
+        app,
         &ada,
         "PUT",
         MINE,
@@ -157,41 +179,32 @@ async fn album_flames_are_an_account_preference() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    let (_, body) = call(&app, &ada, "GET", MINE, None).await;
+    let (_, body) = call(app, &ada, "GET", MINE, None).await;
     assert_eq!(body["track_popularity_flames"], json!("standouts"));
-    let (_, body) = call(&app, &bob, "GET", MINE, None).await;
+    let (_, body) = call(app, &bob, "GET", MINE, None).await;
     assert_eq!(body["track_popularity_flames"], json!("all"));
-    app.stop().await;
 }
 
 /// The newest ten saves are kept, newest first. Saving the same text again,
 /// clearing it and saving only a byte order mark add none, and a clear keeps
 /// the history. A sheet of only U+0085 is not blank, so it is kept.
-#[tokio::test]
-async fn the_saves_keep_the_newest_ten() {
-    let app = TestApp::start("appearance-saves").await;
-    let ada = app.login_user("ada").await.authorization;
+async fn phase_saves_keep_newest_ten(app: &TestApp) {
+    let ada = app.login_user("saves-ada").await.authorization;
     for at in 1..=12 {
-        let (status, body) = call(
-            &app,
-            &ada,
-            "PUT",
-            MINE,
-            Some(css(&format!("a{{--n:{at}}}"))),
-        )
-        .await;
+        let (status, body) =
+            call(app, &ada, "PUT", MINE, Some(css(&format!("a{{--n:{at}}}")))).await;
         assert_eq!(status, StatusCode::OK, "{body}");
     }
-    call(&app, &ada, "PUT", MINE, Some(css("a{--n:12}"))).await;
-    call(&app, &ada, "PUT", MINE, Some(json!({"theme": "dark"}))).await;
-    call(&app, &ada, "PUT", MINE, Some(css(""))).await;
-    let (_, body) = call(&app, &ada, "PUT", MINE, Some(css("\u{feff}"))).await;
+    call(app, &ada, "PUT", MINE, Some(css("a{--n:12}"))).await;
+    call(app, &ada, "PUT", MINE, Some(json!({"theme": "dark"}))).await;
+    call(app, &ada, "PUT", MINE, Some(css(""))).await;
+    let (_, body) = call(app, &ada, "PUT", MINE, Some(css("\u{feff}"))).await;
     assert_eq!(
         body["custom_css"]["text"],
         json!(""),
         "a byte order mark alone is blank: {body}"
     );
-    let (status, body) = call(&app, &ada, "GET", SAVES, None).await;
+    let (status, body) = call(app, &ada, "GET", SAVES, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let kept: Vec<&str> = body
         .as_array()
@@ -201,25 +214,22 @@ async fn the_saves_keep_the_newest_ten() {
         .collect();
     let wanted: Vec<String> = (3..=12).rev().map(|at| format!("a{{--n:{at}}}")).collect();
     assert_eq!(kept, wanted);
-    let (_, body) = call(&app, &ada, "PUT", MINE, Some(css("\u{85}"))).await;
+    let (_, body) = call(app, &ada, "PUT", MINE, Some(css("\u{85}"))).await;
     assert_eq!(
         body["custom_css"]["text"],
         json!("\u{85}"),
         "a sheet of only U+0085 is kept as text: {body}"
     );
-    app.stop().await;
 }
 
 /// The move from the browser writes once, while the account holds nothing,
 /// and passes the same check.
-#[tokio::test]
-async fn the_browser_move_writes_once() {
-    let app = TestApp::start("appearance-import").await;
-    let ada = app.login_user("ada").await.authorization;
-    let bob = app.login_user("bob").await.authorization;
+async fn phase_browser_move_writes_once(app: &TestApp) {
+    let ada = app.login_user("import-ada").await.authorization;
+    let bob = app.login_user("import-bob").await.authorization;
 
     let (status, body) = call(
-        &app,
+        app,
         &ada,
         "POST",
         IMPORT,
@@ -228,7 +238,7 @@ async fn the_browser_move_writes_once() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     let first = json!({"theme": "midnight", "custom_css": {"text": "a {}"}});
-    let (status, body) = call(&app, &ada, "POST", IMPORT, Some(first)).await;
+    let (status, body) = call(app, &ada, "POST", IMPORT, Some(first)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         (body["imported"].clone(), body["stored"].clone()),
@@ -236,31 +246,27 @@ async fn the_browser_move_writes_once() {
     );
     assert_eq!(body["theme"], json!("midnight"));
     let again = json!({"theme": "light", "custom_css": {"text": "b {}"}});
-    let (status, body) = call(&app, &ada, "POST", IMPORT, Some(again.clone())).await;
+    let (status, body) = call(app, &ada, "POST", IMPORT, Some(again.clone())).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["imported"], json!(false));
     assert_eq!(body["theme"], json!("midnight"));
     assert_eq!(body["custom_css"]["text"], json!("a {}"));
 
-    call(&app, &bob, "PUT", MINE, Some(json!({"theme": "dark"}))).await;
-    let (_, body) = call(&app, &bob, "POST", IMPORT, Some(again)).await;
+    call(app, &bob, "PUT", MINE, Some(json!({"theme": "dark"}))).await;
+    let (_, body) = call(app, &bob, "POST", IMPORT, Some(again)).await;
     assert_eq!(body["imported"], json!(false), "{body}");
     assert_eq!(body["theme"], json!("dark"));
-    app.stop().await;
 }
 
 /// An admin's switch-off reaches only its user, keeps their text, and
 /// makes no row for a user with none. The summary never holds the text.
-#[tokio::test]
-async fn an_admin_turns_off_one_users_css() {
-    let app = TestApp::start("appearance-admin").await;
-    let admin = app.login_admin().await;
-    let ada = app.login_user("ada").await;
-    let bob = app.login_user("bob").await;
-    let cy = app.login_user("cyd").await;
+async fn phase_admin_turns_off_one_users_css(app: &TestApp, admin: &str) {
+    let ada = app.login_user("admin-ada").await;
+    let bob = app.login_user("admin-bob").await;
+    let cy = app.login_user("admin-cyd").await;
     for who in [&ada, &bob] {
         call(
-            &app,
+            app,
             &who.authorization,
             "PUT",
             MINE,
@@ -271,7 +277,7 @@ async fn an_admin_turns_off_one_users_css() {
     let summary = |id: &str| format!("/api/v3/admin/users/{id}/custom-css");
     let turn_off = |id: &str| format!("/api/v3/admin/users/{id}/custom-css/turn-off");
 
-    let (status, body) = call(&app, &admin, "GET", &summary(&bob.user_id), None).await;
+    let (status, body) = call(app, admin, "GET", &summary(&bob.user_id), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["has_css"], json!(true));
     assert_eq!(body["length"], json!(17));
@@ -279,52 +285,48 @@ async fn an_admin_turns_off_one_users_css() {
     keys.sort();
     assert_eq!(keys, ["enabled", "has_css", "length", "saved_at"]);
 
-    let (status, body) = call(&app, &admin, "POST", &turn_off(&bob.user_id), None).await;
+    let (status, body) = call(app, admin, "POST", &turn_off(&bob.user_id), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["enabled"], json!(false));
-    let (_, body) = call(&app, &bob.authorization, "GET", MINE, None).await;
+    let (_, body) = call(app, &bob.authorization, "GET", MINE, None).await;
     assert_eq!(body["custom_css"]["text"], json!("a { color: red; }"));
     assert_eq!(body["custom_css"]["enabled"], json!(false));
-    let (_, body) = call(&app, &ada.authorization, "GET", MINE, None).await;
+    let (_, body) = call(app, &ada.authorization, "GET", MINE, None).await;
     assert_eq!(
         body["custom_css"]["enabled"],
         json!(true),
         "A was turned off: {body}"
     );
 
-    let (status, body) = call(&app, &admin, "POST", &turn_off(&cy.user_id), None).await;
+    let (status, body) = call(app, admin, "POST", &turn_off(&cy.user_id), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         body,
         json!({"has_css": false, "enabled": true, "length": 0, "saved_at": null})
     );
-    let (_, body) = call(&app, &cy.authorization, "GET", MINE, None).await;
+    let (_, body) = call(app, &cy.authorization, "GET", MINE, None).await;
     assert_eq!(body["stored"], json!(false), "a row was made: {body}");
 
     for (method, uri) in [("GET", summary("nobody")), ("POST", turn_off("nobody"))] {
-        let (status, body) = call(&app, &admin, method, &uri, None).await;
+        let (status, body) = call(app, admin, method, &uri, None).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}: {body}");
     }
-    app.stop().await;
 }
 
 /// Desktop sidebar expanded state defaults to false, saves via PUT without
 /// clobbering theme or custom CSS, still saves when site user CSS is off,
 /// rejects null with 400, and saves nothing when paired with refused CSS.
-#[tokio::test]
-async fn sidebar_expanded_saves_on_the_account_all_or_nothing() {
-    let app = TestApp::start("appearance-sidebar").await;
-    let admin = app.login_admin().await;
-    let ada = app.login_user("ada").await.authorization;
+async fn phase_sidebar_expanded(app: &TestApp, admin: &str) {
+    let ada = app.login_user("sidebar-ada").await.authorization;
 
     // Defaults to false before any row exists.
-    let (status, body) = call(&app, &ada, "GET", MINE, None).await;
+    let (status, body) = call(app, &ada, "GET", MINE, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["sidebar_expanded"], json!(false));
 
     // Rejects null with 400 and leaves the account untouched.
     let (status, body) = call(
-        &app,
+        app,
         &ada,
         "PUT",
         MINE,
@@ -335,7 +337,7 @@ async fn sidebar_expanded_saves_on_the_account_all_or_nothing() {
 
     // Pairing with refused CSS rejects the whole request and saves nothing.
     let (status, body) = call(
-        &app,
+        app,
         &ada,
         "PUT",
         MINE,
@@ -347,14 +349,14 @@ async fn sidebar_expanded_saves_on_the_account_all_or_nothing() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_REFUSED"));
-    let (_, body) = call(&app, &ada, "GET", MINE, None).await;
+    let (_, body) = call(app, &ada, "GET", MINE, None).await;
     assert_eq!(body["stored"], json!(false), "refused change saved: {body}");
     assert_eq!(body["sidebar_expanded"], json!(false));
 
     // Seed theme and custom CSS, then toggle sidebar_expanded and confirm
     // theme and custom CSS stay intact.
     let (status, body) = call(
-        &app,
+        app,
         &ada,
         "PUT",
         MINE,
@@ -368,7 +370,7 @@ async fn sidebar_expanded_saves_on_the_account_all_or_nothing() {
     assert_eq!(body["sidebar_expanded"], json!(false));
 
     let (status, body) = call(
-        &app,
+        app,
         &ada,
         "PUT",
         MINE,
@@ -381,7 +383,7 @@ async fn sidebar_expanded_saves_on_the_account_all_or_nothing() {
     assert_eq!(body["custom_css"]["text"], json!(":root { --a: 1px; }"));
 
     // Updating theme alone keeps sidebar_expanded = true.
-    let (status, body) = call(&app, &ada, "PUT", MINE, Some(json!({"theme": "light"}))).await;
+    let (status, body) = call(app, &ada, "PUT", MINE, Some(json!({"theme": "light"}))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["sidebar_expanded"], json!(true));
     assert_eq!(body["theme"], json!("light"));
@@ -389,8 +391,8 @@ async fn sidebar_expanded_saves_on_the_account_all_or_nothing() {
     // Turning off site allow_user_css still allows saving sidebar_expanded,
     // while pairing it with new CSS rejects the whole request and saves nothing.
     let (status, body) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         SITE,
         Some(json!({"site_css": "", "allow_user_css": false})),
@@ -399,7 +401,7 @@ async fn sidebar_expanded_saves_on_the_account_all_or_nothing() {
     assert_eq!(status, StatusCode::OK, "{body}");
 
     let (status, body) = call(
-        &app,
+        app,
         &ada,
         "PUT",
         MINE,
@@ -411,7 +413,7 @@ async fn sidebar_expanded_saves_on_the_account_all_or_nothing() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_TURNED_OFF"));
-    let (_, body) = call(&app, &ada, "GET", MINE, None).await;
+    let (_, body) = call(app, &ada, "GET", MINE, None).await;
     assert_eq!(
         body["sidebar_expanded"],
         json!(true),
@@ -419,7 +421,7 @@ async fn sidebar_expanded_saves_on_the_account_all_or_nothing() {
     );
 
     let (status, body) = call(
-        &app,
+        app,
         &ada,
         "PUT",
         MINE,
@@ -430,6 +432,4 @@ async fn sidebar_expanded_saves_on_the_account_all_or_nothing() {
     assert_eq!(body["sidebar_expanded"], json!(false));
     assert_eq!(body["theme"], json!("light"));
     assert_eq!(body["custom_css"]["text"], json!(":root { --a: 1px; }"));
-
-    app.stop().await;
 }

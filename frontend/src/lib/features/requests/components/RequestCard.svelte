@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { albumHref, artistHref } from '$lib/utils/entityRoutes';
 	import { withBasePath } from '$lib/utils/basePath';
+	import { formatBytes, formatRelativeTime } from '$lib/utils/formatting';
+	import { formatEta } from './requestItems';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import DeleteAlbumModal from '$lib/features/album/components/DeleteAlbumModal.svelte';
 	import type { RequestItem, RequestKind } from '$lib/features/requests/queries/types';
@@ -79,18 +81,6 @@
 	let confirmingCancel = $state(false);
 	let showDeleteModal = $state(false);
 
-	function formatRelativeTime(epochSeconds: number): string {
-		const diffMs = Date.now() - epochSeconds * 1000;
-		const diffMin = Math.floor(diffMs / 60000);
-		if (diffMin < 1) return 'just now';
-		if (diffMin < 60) return `${diffMin}m ago`;
-		const diffHr = Math.floor(diffMin / 60);
-		if (diffHr < 24) return `${diffHr}h ago`;
-		const diffDays = Math.floor(diffHr / 24);
-		if (diffDays < 7) return `${diffDays}d ago`;
-		return new Date(epochSeconds * 1000).toLocaleDateString();
-	}
-
 	function formatDate(epochSeconds: number): string {
 		return new Date(epochSeconds * 1000).toLocaleString(undefined, {
 			month: 'short',
@@ -99,23 +89,6 @@
 			hour: 'numeric',
 			minute: '2-digit'
 		});
-	}
-
-	function formatSize(bytes: number): string {
-		if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-		if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-		return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-	}
-
-	function formatEta(epochSeconds: number): string {
-		const diffMs = epochSeconds * 1000 - Date.now();
-		if (diffMs <= 0) return 'any moment';
-		const diffMin = Math.floor(diffMs / 60000);
-		if (diffMin < 1) return '< 1 min';
-		if (diffMin < 60) return `${diffMin} min`;
-		const diffHr = Math.floor(diffMin / 60);
-		const remainMin = diffMin % 60;
-		return remainMin > 0 ? `${diffHr}h ${remainMin}m` : `${diffHr}h`;
 	}
 
 	type StatusConfig = {
@@ -411,11 +384,11 @@
 			</div>
 			<div class="rq-progress__meta">
 				{#if item.eta}
-					<span>{formatEta(item.eta)}</span>
+					<span>{formatEta(item.eta - Date.now() / 1000, 'remaining')}</span>
 				{/if}
 				{#if item.size && item.size_remaining != null}
 					<span>
-						{formatSize(item.size - (item.size_remaining ?? 0))}/{formatSize(item.size)}
+						{formatBytes(item.size - (item.size_remaining ?? 0))}/{formatBytes(item.size)}
 					</span>
 				{/if}
 			</div>
@@ -575,7 +548,9 @@
 		<p class="rq-artist">{item.artist_name}</p>
 	{/if}
 	<p class="rq-meta mt-2">
-		<span>Asked {formatRelativeTime(item.requested_at)}</span>
+		<span>
+			Asked {formatRelativeTime(new Date(item.requested_at * 1000), { lowercaseJustNow: true })}
+		</span>
 		{#if item.year}
 			<span>Year {item.year}</span>
 		{/if}

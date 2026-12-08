@@ -234,15 +234,61 @@ pub fn escape_lucene_phrase(value: &str) -> String {
     escaped
 }
 
+/// The names in an artist credit, for searching. A credit splits at a
+/// joining word standing on its own (`&`, `×`, `+`, `/`, `;`, `x`, feat.,
+/// ft., featuring, with, vs) and after a word ending in `,` or `;`, so
+/// files joined differently from MusicBrainz still find the release. A
+/// joiner inside a word stays ("AB/CD" is one name), and a credit that
+/// gives fewer than two names comes back whole.
+pub fn credit_names(credit: &str) -> Vec<String> {
+    let mut names = vec![String::new()];
+    for word in credit.split_whitespace() {
+        let bare = word
+            .trim_matches(|c| c == '(' || c == ')')
+            .trim_end_matches('.')
+            .to_lowercase();
+        if matches!(
+            bare.as_str(),
+            "&" | "×" | "+" | "/" | ";" | "x" | "feat" | "ft" | "featuring" | "with" | "vs"
+        ) {
+            names.push(String::new());
+            continue;
+        }
+        let head = word.strip_suffix([',', ';']);
+        if let Some(name) = names.last_mut() {
+            if !name.is_empty() {
+                name.push(' ');
+            }
+            name.push_str(head.unwrap_or(word));
+        }
+        if head.is_some() {
+            names.push(String::new());
+        }
+    }
+    names.retain(|name| !name.is_empty());
+    if names.len() < 2 {
+        return vec![credit.to_owned()];
+    }
+    names
+}
+
+/// ` AND artist:"…"` for each of the credit's [`credit_names`]; nothing
+/// for a blank credit. Each name is required, so this finds every release
+/// the whole credit as one phrase would.
+fn artist_clauses(artist: &str) -> String {
+    if artist.is_empty() {
+        return String::new();
+    }
+    credit_names(artist)
+        .iter()
+        .map(|name| format!(r#" AND artist:"{}""#, escape_lucene_phrase(name)))
+        .collect()
+}
+
 /// Release query, live-verified against MusicBrainz WS/2 on 2026-08-13.
 pub fn build_release_search_query(title: &str, artist: &str) -> String {
     let mut query = format!(r#"release:"{}""#, escape_lucene_phrase(title));
-    if !artist.is_empty() {
-        query.push_str(&format!(
-            r#" AND artist:"{}""#,
-            escape_lucene_phrase(artist)
-        ));
-    }
+    query.push_str(&artist_clauses(artist));
     query
 }
 
@@ -284,7 +330,7 @@ pub fn build_release_words_query(
     Some(match_query(&clause, artist, track_count, artist_id))
 }
 
-/// The title clause, the artist phrase when there is one, and the boosts
+/// The title clause, the artist's names when there are any, and the boosts
 /// ORed with the title clause.
 fn match_query(
     title_clause: &str,
@@ -293,12 +339,7 @@ fn match_query(
     artist_id: Option<&str>,
 ) -> String {
     let mut query = title_clause.to_owned();
-    if !artist.is_empty() {
-        query.push_str(&format!(
-            r#" AND artist:"{}""#,
-            escape_lucene_phrase(artist)
-        ));
-    }
+    query.push_str(&artist_clauses(artist));
     let mut boosts = Vec::new();
     if let Some(count) = track_count.filter(|count| *count > 0) {
         boosts.push(format!("tracks:{count}^2"));
@@ -498,15 +539,10 @@ pub fn build_release_group_search_query(text: &str, term: SearchTerm) -> Option<
 }
 
 /// Recording query: the recording title as a phrase and, unless blank,
-/// the artist as a phrase.
+/// each of the artist's names as a phrase.
 pub fn build_recording_query(title: &str, artist: &str) -> String {
     let mut query = format!(r#"recording:"{}""#, escape_lucene_phrase(title));
-    if !artist.is_empty() {
-        query.push_str(&format!(
-            r#" AND artist:"{}""#,
-            escape_lucene_phrase(artist)
-        ));
-    }
+    query.push_str(&artist_clauses(artist));
     query
 }
 
@@ -688,6 +724,38 @@ mod tests {
         assert_eq!(
             build_recording_query("Tuesday Morning", "Paul Kossoff"),
             r#"recording:"Tuesday Morning" AND artist:"Paul Kossoff""#
+        );
+    }
+
+    #[test]
+    fn a_joined_credit_searches_each_name() {
+        for (credit, names) in [
+            ("Artist A x Artist B", &["Artist A", "Artist B"][..]),
+            ("Artist A & Artist B", &["Artist A", "Artist B"]),
+            ("Artist A, Artist B", &["Artist A", "Artist B"]),
+            (
+                "Artist A × Artist B feat. Artist C",
+                &["Artist A", "Artist B", "Artist C"],
+            ),
+            ("AB/CD", &["AB/CD"]),
+            ("Artist A and Artist B", &["Artist A and Artist B"]),
+            ("Group X", &["Group X"]),
+            ("X Group", &["X Group"]),
+            ("With Band", &["With Band"]),
+        ] {
+            assert_eq!(credit_names(credit), names, "{credit}");
+        }
+        assert_eq!(
+            build_release_match_query("Single", "Artist A x Artist B", None, None),
+            r#"release:"Single" AND artist:"Artist A" AND artist:"Artist B""#
+        );
+        assert_eq!(
+            build_release_search_query("Single", "Artist A, Artist B"),
+            r#"release:"Single" AND artist:"Artist A" AND artist:"Artist B""#
+        );
+        assert_eq!(
+            build_recording_query("Song", "Artist A & Artist B"),
+            r#"recording:"Song" AND artist:"Artist A" AND artist:"Artist B""#
         );
     }
 

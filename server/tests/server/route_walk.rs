@@ -13,9 +13,11 @@ use crate::common::TestApp;
 const PARAMETER: &str = "route-walk-x";
 
 #[tokio::test]
-async fn undocumented_methods_answer_405() {
+async fn undocumented_methods_answer_405_and_nothing_answers_under_api_v1() {
     let app = TestApp::start("route-walk").await;
     let doc = ApiDoc::openapi();
+
+    // 1. Every documented path answers 405 to undocumented methods.
     let mut wrong = Vec::new();
     for (path, item) in &doc.paths.paths {
         // Upgrade mode alone serves these; `upgrade_mode` walks them there.
@@ -43,15 +45,11 @@ async fn undocumented_methods_answer_405() {
         wrong.is_empty(),
         "methods answering that the document does not list: {wrong:#?}"
     );
-}
 
-/// v3 serves its API under `/api/v3` only. Nothing is documented under
-/// `/api/v1`, and the addresses v2 was called back on there (single
-/// sign-on, Spotify, MusicBrainz contributions) answer 404. `route_gate`
-/// refuses any other way to register a route.
-#[tokio::test]
-async fn nothing_answers_under_api_v1() {
-    let doc = ApiDoc::openapi();
+    // 2. v3 serves its API under `/api/v3` only. Nothing is documented under
+    // `/api/v1`, and the addresses v2 was called back on there (single
+    // sign-on, Spotify, MusicBrainz contributions) answer 404. `route_gate`
+    // refuses any other way to register a route.
     let v1: Vec<&String> = doc
         .paths
         .paths
@@ -59,7 +57,6 @@ async fn nothing_answers_under_api_v1() {
         .filter(|path| path.starts_with("/api/v1"))
         .collect();
     assert!(v1.is_empty(), "documented under /api/v1: {v1:?}");
-    let app = TestApp::start("route-walk-v1").await;
     for path in [
         "/api/v1/auth/oidc/callback",
         "/api/v1/me/connections/spotify/auth/callback",
@@ -70,6 +67,7 @@ async fn nothing_answers_under_api_v1() {
             .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
     }
+    app.stop().await;
 }
 
 fn fill_parameters(template: &str) -> String {

@@ -532,9 +532,14 @@ impl<'c> HeldRows<'c> {
         Ok((entry_id, held))
     }
 
-    /// Whether the open entry `entry` names already holds this file's
-    /// track (or, unpaired, a file of its name).
-    pub fn already_held(&self, entry: &NewEntry, file: &NewFile) -> rusqlite::Result<bool> {
+    /// For each file in `files`, whether the open entry `entry` names already
+    /// holds its track (or, unpaired, a file of its name), using one entry
+    /// lookup for the whole batch.
+    pub fn already_held_files(
+        &self,
+        entry: &NewEntry,
+        files: &[NewFile],
+    ) -> rusqlite::Result<Vec<bool>> {
         let found: Option<i64> = self
             .conn
             .query_row(
@@ -544,24 +549,28 @@ impl<'c> HeldRows<'c> {
             )
             .optional()?;
         let Some(entry_id) = found else {
-            return Ok(false);
+            return Ok(vec![false; files.len()]);
         };
-        Ok(self
-            .conn
-            .query_row(
-                sql::SAME_FILE.text(),
-                params![
-                    entry_id,
-                    file.pairing
-                        .release_track_mbid
-                        .as_deref()
-                        .filter(|id| !id.is_empty()),
-                    file.original_name
-                ],
-                |row| row.get::<_, i64>(0),
-            )
-            .optional()?
-            .is_some())
+        let mut same = self.conn.prepare_cached(sql::SAME_FILE.text())?;
+        let mut out = Vec::with_capacity(files.len());
+        for file in files {
+            let exists = same
+                .query_row(
+                    params![
+                        entry_id,
+                        file.pairing
+                            .release_track_mbid
+                            .as_deref()
+                            .filter(|id| !id.is_empty()),
+                        file.original_name
+                    ],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()?
+                .is_some();
+            out.push(exists);
+        }
+        Ok(out)
     }
 
     /// Open entries with their held files, newest first: one owner's (or

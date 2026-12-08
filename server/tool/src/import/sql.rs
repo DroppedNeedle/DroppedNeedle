@@ -1,5 +1,6 @@
-//! The importer's reads of the target, and its audit rows. Everything else
-//! the import writes goes through the owning area's repository.
+//! The importer's reads of the target, its follow/approval/concert row
+//! writes, and its audit rows. Account, sign-in, app-password and recycle-bin
+//! writes still go through `auth` and `library`.
 
 use droppedneedle_kernel::db::statement::Statement;
 use droppedneedle_kernel::db::time::Millis;
@@ -101,6 +102,30 @@ droppedneedle_kernel::sql! {
         user_id: String,
         seen_at: Millis,
     }
+
+    /// Add a follow as it stands, with its own times.
+    pub(super) INSERT_FOLLOW_ROW = "INSERT INTO acquire_followed_artists (user_id, artist_mbid, \
+             artist_mbid_lower, artist_name, auto_download, followed_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+    /// Write a follow's merged values.
+    pub(super) MERGE_FOLLOW_ROW = "UPDATE acquire_followed_artists SET auto_download = ?3, \
+             followed_at = ?4, updated_at = ?5 WHERE user_id = ?1 AND artist_mbid_lower = ?2";
+    /// Add an approval as it stands.
+    pub(super) INSERT_APPROVAL_ROW = "INSERT INTO auto_download_approvals (user_id, artist_mbid, \
+             artist_mbid_lower, artist_name, state, requested_at, reviewed_by_id, reviewed_by_name, \
+             reviewed_at, batch_id, source) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)";
+    /// Write an approval's merged values.
+    pub(super) MERGE_APPROVAL_ROW = "UPDATE auto_download_approvals SET state = ?3, requested_at = ?4, \
+             reviewed_by_id = ?5, reviewed_by_name = ?6, reviewed_at = ?7, batch_id = ?8, source = ?9 \
+             WHERE user_id = ?1 AND artist_mbid_lower = ?2";
+    /// Add one saved concert city; a repeated coordinate keeps its first entry.
+    pub(super) INSERT_EVENT_CITY = "INSERT INTO catalog_event_cities (user_id, city_name, country_code, \
+             latitude, longitude, radius_km, position) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+             ON CONFLICT(user_id, latitude, longitude) DO NOTHING";
+    /// Stamp when a user last opened the events page.
+    pub(super) SET_EVENT_SEEN = "INSERT INTO catalog_event_seen_marks (user_id, seen_at) VALUES (?1, ?2) \
+             ON CONFLICT(user_id) DO UPDATE SET seen_at = excluded.seen_at";
 
     /// Add the audit row of an import run.
     pub(super) INSERT_IMPORT_RUN = "INSERT INTO import_runs (id, instance_id, exported_at, exit_code, \

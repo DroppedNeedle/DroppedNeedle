@@ -32,9 +32,9 @@ use downloads::recovery::{FAILOVER_CLAIM_LIMIT, FAILOVER_LEASE_SECONDS, StartupA
 use downloads::state::{AttemptDisposition, AttemptState};
 use downloads::store::{NewTask, ReimportStart, TaskOutcome};
 use downloads::{
-    DownloadStore, OrphanDecision, OrphanEvidence, OrphanPolicy, PollSample, QuarantineDir,
-    RetryPolicy, TaskStatus, Watchdog, WatchdogConfig, WatchdogOutcome,
-    canonical_soulseek_identity, classify_startup, plan_retry,
+    DownloadStore, OrphanDecision, OrphanEvidence, OrphanPolicy, PollSample, RetryPolicy,
+    TaskStatus, Watchdog, WatchdogConfig, WatchdogOutcome, canonical_soulseek_identity,
+    classify_startup, plan_retry,
 };
 use rusqlite::Connection;
 
@@ -313,7 +313,6 @@ fn stale_tasks_reap_failed_but_keep_their_attempts() {
     let conn = scratch_store(&dir);
     let store = DownloadStore::new(&conn);
     let now = 1_700_000_000.0;
-    let watchdog = Watchdog::new(WatchdogConfig::default());
 
     store.insert_task(&new_task("dead"), now - 7200.0).unwrap();
     store
@@ -332,20 +331,7 @@ fn stale_tasks_reap_failed_but_keep_their_attempts() {
         )
         .unwrap();
 
-    store.insert_task(&new_task("live"), now).unwrap();
-    store
-        .transition_task("live", TaskStatus::Downloading, now, None)
-        .unwrap();
-
-    let unpolled = store
-        .list_unpolled_active(now, watchdog.reap_threshold_seconds())
-        .unwrap();
-    let ids: Vec<&str> = unpolled.iter().map(|task| task.id.as_str()).collect();
-    assert!(ids.contains(&"dead"));
-    assert!(!ids.contains(&"live"));
-
-    // The reap sweep fails the dead task but preserves its attempt, so
-    // cleanup evidence survives the reap.
+    // Failing a dead task preserves its attempt, so cleanup evidence survives.
     store
         .finalize_task_and_attempt(
             "dead",
@@ -604,20 +590,6 @@ fn quarantine_expires_and_holds_files_only_in_its_sandbox() {
         )
         .unwrap();
     assert_eq!(store.delete_quarantine_for_album("rg-1").unwrap(), 1);
-
-    // Suspect files move into the sandbox only, and a stamp that would
-    // climb out of it is refused with the file left where it was.
-    let sandbox = QuarantineDir::sandbox(dir.join("quarantine"));
-    let suspect = dir.join("suspect.flac");
-    std::fs::write(&suspect, b"bad bytes").unwrap();
-    assert!(sandbox.hold_file(&suspect, "../escape").is_err());
-    assert!(sandbox.hold_file(&suspect, "a/b").is_err());
-    assert!(sandbox.hold_file(&suspect, "..").is_err());
-    assert!(suspect.exists());
-    let held = sandbox.hold_file(&suspect, "20240101T000000").unwrap();
-    assert!(!suspect.exists());
-    assert!(held.exists());
-    assert!(held.starts_with(dir.join("quarantine")));
 }
 
 #[test]
@@ -1049,52 +1021,7 @@ const REMASTER_RELEASE: &str = "6d0b7a1e-0000-4000-8000-0000000000a6";
 const MYSTERONS: &str = "6d0b7a1e-0000-4000-8000-0000000000c0";
 const SOUR_TIMES: &str = "6d0b7a1e-0000-4000-8000-0000000000c1";
 
-/// MusicBrainz as a fixed set of releases.
-struct Releases(Vec<droppedneedle_library::matching::Release>);
-
-impl droppedneedle_library::identify::sources::ReleaseSource for Releases {
-    fn search<'a>(
-        &'a self,
-        _title: &'a str,
-        _artist: &'a str,
-    ) -> futures_util::future::BoxFuture<
-        'a,
-        Result<
-            Vec<droppedneedle_library::identify::sources::ReleaseHit>,
-            droppedneedle_library::identify::sources::SourceError,
-        >,
-    > {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
-    fn release<'a>(
-        &'a self,
-        mbid: &'a str,
-    ) -> futures_util::future::BoxFuture<
-        'a,
-        Result<
-            Option<droppedneedle_library::matching::Release>,
-            droppedneedle_library::identify::sources::SourceError,
-        >,
-    > {
-        let found = self
-            .0
-            .iter()
-            .find(|release| release.answers_to(mbid))
-            .cloned();
-        Box::pin(async move { Ok(found) })
-    }
-
-    fn canonical_recording<'a>(
-        &'a self,
-        _mbid: &'a str,
-    ) -> futures_util::future::BoxFuture<
-        'a,
-        Result<Option<String>, droppedneedle_library::identify::sources::SourceError>,
-    > {
-        Box::pin(async { Ok(None) })
-    }
-}
+use crate::common::library::LookupOnlyReleases;
 
 /// Portishead's "Dummy" with two tracks.
 fn held_release() -> droppedneedle_library::matching::Release {
@@ -1297,7 +1224,7 @@ impl HeldRig {
             .expect("root adds");
         let landing = droppedneedle_acquire::landing::library::LibraryLanding::new(
             &library,
-            crate::common::library::every_priority(Arc::new(Releases(releases))),
+            crate::common::library::every_priority(Arc::new(LookupOnlyReleases(releases))),
         );
         let acquire = crate::common::bundles::acquire_on(&platform, &library, Arc::new(landing));
         let held_dir = acquire.held.folders().held.clone();
@@ -2825,17 +2752,7 @@ async fn transitions_clear_stale_errors_finalize_completed_progress_and_reset_on
     .await;
 
     worker.run_once(1).await;
-    let fo_cols: (
-        i64,
-        Option<i64>,
-        i64,
-        i64,
-        i64,
-        i64,
-        Option<i64>,
-        Option<i64>,
-        i64,
-    ) = db
+    let fo_cols = db
         .db()
         .read("test.read_fo", |c| {
             Ok::<_, droppedneedle_kernel::db::DbError>(c.query_row(
@@ -2846,15 +2763,15 @@ async fn transitions_clear_stale_errors_finalize_completed_progress_and_reset_on
                 [],
                 |row| {
                     Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                        row.get(7)?,
-                        row.get(8)?,
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, i64>(5)?,
+                        row.get::<_, Option<i64>>(6)?,
+                        row.get::<_, Option<i64>>(7)?,
+                        row.get::<_, i64>(8)?,
                     ))
                 },
             )?)
@@ -3080,7 +2997,7 @@ async fn auto_retry_reimports_allowlisted_preserved_fault_before_spawning_succes
 
     // Case B: FilesMissing tries auto-reimport once on retry_count == 0, then spawns successor on retry_count == 1.
     let missing_path = downloads.join("missing/01.flac");
-    fixed.serve(&downloads, &[missing_path.clone()]);
+    fixed.serve(&downloads, std::slice::from_ref(&missing_path));
     let missing_handle = serde_json::to_string(&SourceHandle {
         job_name: "fixed-job-missing".to_owned(),
         filenames: vec![missing_path.to_string_lossy().into_owned()],

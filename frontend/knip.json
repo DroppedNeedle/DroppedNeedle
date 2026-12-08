@@ -1,0 +1,12 @@
+{
+	"$schema": "https://unpkg.com/knip@6/schema.json",
+	"ignoreExportsUsedInFile": true,
+	"entry": [
+		"scripts/notices.mjs",
+		"src/lib/features/cards/frame/sdk.ts",
+		"static/boot-retry.js",
+		"tests/journeys/playwright.config.ts"
+	],
+	"ignore": ["src/lib/features/cards/frame/dn-card.css"],
+	"ignoreDependencies": ["@vitest/browser", "openapi-typescript"]
+}

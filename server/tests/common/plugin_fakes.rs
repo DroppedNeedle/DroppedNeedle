@@ -6,10 +6,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use droppedneedle_plugins::host::HostRequests;
 use droppedneedle_plugins::protocol::RpcError;
 use droppedneedle_plugins::runtime::{
-    BoxFuture, CallError, EventKind, EventPayload, HostServices, LaunchSpec, PluginConnection,
-    PluginEvent, PluginLauncher, RuntimeState, RuntimeStatus, ScrobbleEvent,
+    BoxFuture, CallError, EventKind, EventPayload, LaunchSpec, PluginConnection, PluginEvent,
+    PluginLauncher, RuntimeState, RuntimeStatus, ScrobbleEvent,
 };
 use droppedneedle_providers::executor::{Prepared, WireAnswer, WireError};
 use droppedneedle_providers::github::GitHubRepos;
@@ -27,7 +28,7 @@ pub struct FakeConnection {
     pub notifications: Mutex<Vec<(String, Value)>>,
     /// How long every call takes.
     pub delay: Mutex<Duration>,
-    services: Mutex<Option<(String, Arc<dyn HostServices>)>>,
+    services: Mutex<Option<(String, Arc<HostRequests>)>>,
     stopped: Mutex<bool>,
 }
 
@@ -138,6 +139,15 @@ impl PluginConnection for FakeConnection {
                 *stopped = true;
             }
         })
+    }
+}
+
+/// Launcher that always hands out one pre-built [`PluginConnection`].
+pub struct SingleLauncher(pub Arc<dyn PluginConnection>);
+
+impl PluginLauncher for SingleLauncher {
+    fn launch(&self, _spec: LaunchSpec) -> Result<Arc<dyn PluginConnection>, String> {
+        Ok(Arc::clone(&self.0))
     }
 }
 

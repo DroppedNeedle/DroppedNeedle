@@ -843,18 +843,6 @@ function triggersOf(assignment: LibraryManagementRootAssignment): AutomaticTrigg
 	};
 }
 
-export function profileAspects(profile: LibraryManagementProfile): string[] {
-	const aspects: string[] = [];
-	if (profile.metadata.enabled) aspects.push('tags');
-	if (profile.genres.enabled) aspects.push('genres');
-	if (profile.artwork.embedded_enabled || profile.artwork.external_enabled) aspects.push('artwork');
-	if (profile.enrichment.lyrics.enabled) aspects.push('lyrics');
-	if (profile.enrichment.replaygain.enabled) aspects.push('ReplayGain');
-	if (profile.organization.rename_enabled) aspects.push('rename');
-	if (profile.organization.move_enabled) aspects.push('move');
-	return aspects;
-}
-
 export function emptyOverrides(): LibraryManagementRootOverrides {
 	return {
 		metadata_enabled: null,
@@ -1806,5 +1794,3 @@ export function createManagementSettings() {
 		}
 	};
 }
-
-export type ManagementSettings = ReturnType<typeof createManagementSettings>;
