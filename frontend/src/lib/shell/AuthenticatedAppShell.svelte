@@ -103,9 +103,8 @@
 			? window.matchMedia(DESKTOP_SIDEBAR_QUERY).matches
 			: false
 	);
-	// Settings runs as a fixed two-pane app surface: the tab rail and the content
-	// pane scroll, the document itself must not.
-	const isSettingsPane = $derived(currentPath.startsWith('/settings'));
+	// Only the Settings index has its own scrolling panes. The setup guide scrolls with the page.
+	const isSettingsPane = $derived(currentPath === '/settings');
 	// Working pages stay plain: Settings, Library Management and Downloads.
 	const PLAIN_PAGES = /^\/(settings|library\/management|downloads)(\/|$)/;
 	const framed = $derived(!PLAIN_PAGES.test(currentPath));
