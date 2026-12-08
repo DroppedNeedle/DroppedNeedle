@@ -1150,7 +1150,6 @@ async fn one_similar_answer_leads_every_list_in_one_order() {
 
     let mix = shared::similar_artists(
         &KeptFacts::new(rig.platform.db.clone(), rig.platform.clock.clone()),
-        &providers.cache,
         &providers.listenbrainz,
         SEED,
         10,
@@ -1266,7 +1265,6 @@ async fn a_kept_list_answers_and_a_failed_labs_read_rests_labs() {
     let read = |artist: &'static str| {
         shared::similar_artists(
             &facts,
-            &providers.cache,
             &providers.listenbrainz,
             artist,
             100,
@@ -1361,7 +1359,6 @@ async fn labs_reads_rest_after_a_failure_with_the_cache_off() {
     let pass = || {
         shared::similar_artists_each(
             &facts,
-            &providers.cache,
             &providers.listenbrainz,
             &artists,
             10,
@@ -1412,7 +1409,6 @@ async fn a_failed_count_read_keeps_the_list() {
     let read = || {
         shared::similar_artists(
             &facts,
-            &providers.cache,
             &providers.listenbrainz,
             RADIOHEAD,
             3,

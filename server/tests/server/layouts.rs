@@ -60,24 +60,63 @@ async fn next_event(sub: &mut Subscription, want: &str) -> Value {
             .await
             .expect("SSE frame arrives in time")
             .expect("event hub stays open");
-        if frame.name() == want {
+        if frame.seq() > sub.hello().seq && frame.name() == want {
             return serde_json::from_str(frame.data()).expect("SSE data is JSON");
         }
     }
 }
 
+/// All personal-layout journeys (CRUD/validation, lenient reads & rollback,
+/// role/reference preservation, and desktop grid placement) share one boot
+/// using distinct users under default `allow` policy.
+#[tokio::test]
+async fn personal_layouts_crud_lenient_roles_and_places() {
+    let app = TestApp::start("layouts-personal").await;
+    let admin = app.login_admin().await;
+
+    phase_personal_crud_concurrency_and_validation(&app, &admin).await;
+    phase_lenient_read_and_rollback(&app).await;
+    phase_role_preserving_projection_and_refs(&app, &admin).await;
+    phase_desktop_places(&app).await;
+
+    app.stop().await;
+}
+
+/// All house-layout and policy journeys (inherited preview, policies + SSE +
+/// reset-all, and service/source-gone availability) share one boot in order,
+/// resetting policy and house layout cleanly between phases.
+#[tokio::test]
+async fn house_layouts_policies_sse_inherited_and_availability() {
+    let app = TestApp::start("layouts-policies").await;
+    let admin = app.login_admin().await;
+
+    phase_inherited_layout(&app, &admin).await;
+    phase_policies_shared_house_reset_all_and_sse(&app, &admin).await;
+
+    // Reset policy back to `allow` before availability phase.
+    let (status, _) = call(
+        &app,
+        &admin,
+        "PUT",
+        POLICY,
+        Some(json!({ "mode": "allow" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    phase_service_and_source_gone_availability(&app, &admin).await;
+    app.stop().await;
+}
+
 /// Personal CRUD lifecycle, optimistic concurrency (`409 STALE_REVISION`),
 /// strict validation bounds, per-widget width/row rules, and role-preserving
 /// `import_card` availability.
-#[tokio::test]
-async fn personal_layout_crud_concurrency_and_validation() {
-    let app = TestApp::start("layouts-crud-validation").await;
-    let admin = app.login_admin().await;
-    let ada = app.login_user("ada").await;
-    let tia = app.login_user("tia").await;
+async fn phase_personal_crud_concurrency_and_validation(app: &TestApp, admin: &str) {
+    let ada = app.login_user("crud-ada").await;
+    let tia = app.login_user("crud-tia").await;
     let (status, body) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         &format!("/api/v3/admin/users/{}/role", tia.user_id),
         Some(json!({ "role": "trusted" })),
@@ -87,7 +126,7 @@ async fn personal_layout_crud_concurrency_and_validation() {
 
     // Unknown page returns 400 INVALID_INPUT.
     let (status, body) = call(
-        &app,
+        app,
         &ada.authorization,
         "GET",
         "/api/v3/me/layouts/nope",
@@ -98,7 +137,7 @@ async fn personal_layout_crud_concurrency_and_validation() {
     assert_eq!(body["error"]["code"], json!("INVALID_INPUT"));
 
     // Fresh user sees built-in default in exact order, with import_card marked unavailable by role.
-    let (status, body) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (status, body) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["page"], json!("home"));
     assert_eq!(body["mode"], json!("allow"));
@@ -126,7 +165,7 @@ async fn personal_layout_crud_concurrency_and_validation() {
     assert_eq!(items[11]["rows"], json!(2));
 
     // Trusted curator sees import_card available.
-    let (status, tia_body) = call(&app, &tia.authorization, "GET", ME_HOME, None).await;
+    let (status, tia_body) = call(app, &tia.authorization, "GET", ME_HOME, None).await;
     assert_eq!(status, StatusCode::OK, "{tia_body}");
     assert_eq!(tia_body["document"]["items"][1]["available"], json!(true));
 
@@ -138,7 +177,7 @@ async fn personal_layout_crud_concurrency_and_validation() {
         "hidden": all_hidden_except(&["your_music_card"]),
     });
     let (status, body) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -151,7 +190,7 @@ async fn personal_layout_crud_concurrency_and_validation() {
 
     // Unknown field rejected by deny_unknown_fields.
     let (status, body) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -423,7 +462,7 @@ async fn personal_layout_crud_concurrency_and_validation() {
     ];
     for (label, doc) in invalid_cases {
         let (status, body) = call(
-            &app,
+            app,
             &ada.authorization,
             "PUT",
             ME_HOME,
@@ -440,7 +479,7 @@ async fn personal_layout_crud_concurrency_and_validation() {
 
     // Removed rating_desc sort is rejected by closed LibraryShelfSort enum.
     let (status, body) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -543,7 +582,7 @@ async fn personal_layout_crud_concurrency_and_validation() {
         "hidden": all_hidden_except(&["your_music_card"]),
     });
     let (status, body) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -560,7 +599,7 @@ async fn personal_layout_crud_concurrency_and_validation() {
 
     // Repeating with expected_revision=0 returns 409 STALE_REVISION.
     let (status, body) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -573,7 +612,7 @@ async fn personal_layout_crud_concurrency_and_validation() {
 
     // Matching expected_revision=1 advances to revision 2.
     let (status, body) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -584,23 +623,19 @@ async fn personal_layout_crud_concurrency_and_validation() {
     assert_eq!(body["revision"], json!(2));
 
     // DELETE resets back to built-in default.
-    let (status, body) = call(&app, &ada.authorization, "DELETE", ME_HOME, None).await;
+    let (status, body) = call(app, &ada.authorization, "DELETE", ME_HOME, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["source"], json!("default"));
     assert_eq!(body["has_personal_layout"], json!(false));
     assert_eq!(body["revision"], json!(0));
     assert_eq!(body["document"]["items"].as_array().unwrap().len(), 17);
-
-    app.stop().await;
 }
 
 /// Lenient reads drop unknown/removed widget variants with a warning and
 /// auto-merge any registry built-in absent from both `items` and `hidden`
 /// into its registry anchor while keeping explicitly hidden built-ins hidden.
-#[tokio::test]
-async fn lenient_read_drops_unknown_variants_and_automerge_future_builtins() {
-    let app = TestApp::start("layouts-lenient-merge").await;
-    let ada = app.login_user("ada").await;
+async fn phase_lenient_read_and_rollback(app: &TestApp) {
+    let ada = app.login_user("lenient-ada").await;
 
     // Keep your_music_card, popular_albums, recently_added visible; explicitly hide
     // everything else EXCEPT trending_artists (anchor right after popular_albums)
@@ -654,7 +689,7 @@ async fn lenient_read_drops_unknown_variants_and_automerge_future_builtins() {
     ))
     .await;
 
-    let (status, body) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (status, body) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["source"], json!("own"));
     assert_eq!(body["revision"], json!(3));
@@ -749,7 +784,7 @@ async fn lenient_read_drops_unknown_variants_and_automerge_future_builtins() {
     ))
     .await;
 
-    let (status, body) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (status, body) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["document"]["version"], json!(1));
     let resolved_items = body["document"]["items"].as_array().unwrap();
@@ -776,7 +811,7 @@ async fn lenient_read_drops_unknown_variants_and_automerge_future_builtins() {
         })
         .collect();
     let (status, body) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -797,22 +832,17 @@ async fn lenient_read_drops_unknown_variants_and_automerge_future_builtins() {
         "normalized rollback doc saves cleanly: {body}"
     );
     assert_eq!(body["revision"], json!(5));
-
-    app.stop().await;
 }
 
 /// Newly added role and playlist/smart-playlist checks enforce access on PUT
 /// while previously saved slots survive role downgrades or deleted playlists.
-#[tokio::test]
-async fn role_preserving_projection_and_newly_added_reference_checks() {
-    let app = TestApp::start("layouts-role-refs").await;
-    let admin_auth = app.login_admin().await;
-    let ada = app.login_user("ada").await;
-    let bob = app.login_user("bob").await;
-    let ex_admin = app.login_user("exadmin").await;
+async fn phase_role_preserving_projection_and_refs(app: &TestApp, admin_auth: &str) {
+    let ada = app.login_user("refs-ada").await;
+    let bob = app.login_user("refs-bob").await;
+    let ex_admin = app.login_user("refs-exadmin").await;
     let (status, body) = call(
-        &app,
-        &admin_auth,
+        app,
+        admin_auth,
         "PUT",
         &format!("/api/v3/admin/users/{}/role", ex_admin.user_id),
         Some(json!({ "role": "admin" })),
@@ -837,7 +867,7 @@ async fn role_preserving_projection_and_newly_added_reference_checks() {
 
     // Non-admin cannot add admin_downloads.
     let (status, body) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -860,7 +890,7 @@ async fn role_preserving_projection_and_newly_added_reference_checks() {
 
     // Bob cannot pin Ada's private playlist or Ada's smart playlist.
     let (status, body) = call(
-        &app,
+        app,
         &bob.authorization,
         "PUT",
         ME_HOME,
@@ -882,7 +912,7 @@ async fn role_preserving_projection_and_newly_added_reference_checks() {
     assert_eq!(body["error"]["code"], json!("INVALID_WIDGET_REFERENCE"));
 
     let (status, body) = call(
-        &app,
+        app,
         &bob.authorization,
         "PUT",
         ME_HOME,
@@ -905,7 +935,7 @@ async fn role_preserving_projection_and_newly_added_reference_checks() {
 
     // Bob CAN pin Ada's public + shared playlists.
     let (status, body) = call(
-        &app,
+        app,
         &bob.authorization,
         "PUT",
         ME_HOME,
@@ -928,7 +958,7 @@ async fn role_preserving_projection_and_newly_added_reference_checks() {
     // Ada pins her own private playlist and smart playlist, then her private playlist is deleted;
     // rearranging an unrelated item still succeeds because only newly added IDs are checked.
     let (status, body) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -957,7 +987,7 @@ async fn role_preserving_projection_and_newly_added_reference_checks() {
     app.seed("DELETE FROM catalog_playlists WHERE id = 'pl_priv';".to_owned())
         .await;
     let (status, body) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -992,7 +1022,7 @@ async fn role_preserving_projection_and_newly_added_reference_checks() {
     // GET keeps both slots with available=false, unavailable_reason="role", and
     // rearranging succeeds while adding a NEW admin_downloads is rejected.
     let (status, body) = call(
-        &app,
+        app,
         &ex_admin.authorization,
         "PUT",
         ME_HOME,
@@ -1016,8 +1046,8 @@ async fn role_preserving_projection_and_newly_added_reference_checks() {
     assert_eq!(status, StatusCode::OK, "{body}");
 
     let (status, body) = call(
-        &app,
-        &admin_auth,
+        app,
+        admin_auth,
         "PUT",
         &format!("/api/v3/admin/users/{}/role", ex_admin.user_id),
         Some(json!({ "role": "user" })),
@@ -1025,7 +1055,7 @@ async fn role_preserving_projection_and_newly_added_reference_checks() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    let (status, body) = call(&app, &ex_admin.authorization, "GET", ME_HOME, None).await;
+    let (status, body) = call(app, &ex_admin.authorization, "GET", ME_HOME, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let items = body["document"]["items"].as_array().unwrap();
     assert_eq!(items.len(), 2, "downgraded user keeps saved slots");
@@ -1036,7 +1066,7 @@ async fn role_preserving_projection_and_newly_added_reference_checks() {
 
     // Keeping existing cw_dl while resizing works.
     let (status, body) = call(
-        &app,
+        app,
         &ex_admin.authorization,
         "PUT",
         ME_HOME,
@@ -1061,7 +1091,7 @@ async fn role_preserving_projection_and_newly_added_reference_checks() {
 
     // Adding a NEW admin_downloads slot is forbidden.
     let (status, body) = call(
-        &app,
+        app,
         &ex_admin.authorization,
         "PUT",
         ME_HOME,
@@ -1087,24 +1117,19 @@ async fn role_preserving_projection_and_newly_added_reference_checks() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(body["error"]["code"], json!("ADMIN_WIDGET_FORBIDDEN"));
-
-    app.stop().await;
 }
 
 /// Admin personalization policy (`allow` / `house_default` / `force`),
 /// multi-admin shared house layout editing, privacy enforcement on shared
 /// layouts, `reset-all` mode gating, and SSE event publication.
-#[tokio::test]
-async fn personalization_policies_shared_house_layout_reset_all_and_sse() {
-    let app = TestApp::start("layouts-policies-sse").await;
-    let admin1_auth = app.login_admin().await;
-    let admin2 = app.login_user("admin2").await;
-    let ada = app.login_user("ada").await;
-    let bob = app.login_user("bob").await;
+async fn phase_policies_shared_house_reset_all_and_sse(app: &TestApp, admin1_auth: &str) {
+    let admin2 = app.login_user("pol-admin2").await;
+    let ada = app.login_user("pol-ada").await;
+    let bob = app.login_user("pol-bob").await;
 
     let (status, body) = call(
-        &app,
-        &admin1_auth,
+        app,
+        admin1_auth,
         "PUT",
         &format!("/api/v3/admin/users/{}/role", admin2.user_id),
         Some(json!({ "role": "admin" })),
@@ -1125,16 +1150,16 @@ async fn personalization_policies_shared_house_layout_reset_all_and_sse() {
     let mut ada_events = app.state().events.subscribe(&ada.user_id);
 
     // Personalization settings are admin-only and default to `allow`.
-    let (status, _) = call(&app, &ada.authorization, "GET", POLICY, None).await;
+    let (status, _) = call(app, &ada.authorization, "GET", POLICY, None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, body) = call(&app, &admin1_auth, "GET", POLICY, None).await;
+    let (status, body) = call(app, admin1_auth, "GET", POLICY, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, json!({ "mode": "allow" }));
 
     // Shared house layout rejects smart_playlist_shelf and private playlists.
     let (status, body) = call(
-        &app,
-        &admin1_auth,
+        app,
+        admin1_auth,
         "PUT",
         ADMIN_HOME,
         Some(json!({
@@ -1155,8 +1180,8 @@ async fn personalization_policies_shared_house_layout_reset_all_and_sse() {
     assert_eq!(body["error"]["code"], json!("PRIVATE_WIDGET_NOT_SHARED"));
 
     let (status, body) = call(
-        &app,
-        &admin1_auth,
+        app,
+        admin1_auth,
         "PUT",
         ADMIN_HOME,
         Some(json!({
@@ -1194,8 +1219,8 @@ async fn personalization_policies_shared_house_layout_reset_all_and_sse() {
         "hidden": all_hidden_except(&["your_music_card"]),
     });
     let (status, body) = call(
-        &app,
-        &admin1_auth,
+        app,
+        admin1_auth,
         "PUT",
         ADMIN_HOME,
         Some(json!({ "expected_revision": 0, "document": house_doc })),
@@ -1210,7 +1235,7 @@ async fn personalization_policies_shared_house_layout_reset_all_and_sse() {
 
     // Second admin can edit the same house layout with optimistic concurrency.
     let (status, body) = call(
-        &app,
+        app,
         &admin2.authorization,
         "PUT",
         ADMIN_HOME,
@@ -1232,7 +1257,7 @@ async fn personalization_policies_shared_house_layout_reset_all_and_sse() {
         "hidden": all_hidden_except(&["popular_albums"]),
     });
     let (status, body) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -1240,12 +1265,12 @@ async fn personalization_policies_shared_house_layout_reset_all_and_sse() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let (_, bob_allow) = call(&app, &bob.authorization, "GET", ME_HOME, None).await;
+    let (_, bob_allow) = call(app, &bob.authorization, "GET", ME_HOME, None).await;
     assert_eq!(bob_allow["source"], json!("default"));
     assert_eq!(bob_allow["edit_targets"], json!(["own"]));
-    let (_, admin_allow) = call(&app, &admin1_auth, "GET", ME_HOME, None).await;
+    let (_, admin_allow) = call(app, admin1_auth, "GET", ME_HOME, None).await;
     assert_eq!(admin_allow["edit_targets"], json!(["own"]));
-    let (status, _) = call(&app, &admin1_auth, "POST", RESET_ALL_HOME, None).await;
+    let (status, _) = call(app, admin1_auth, "POST", RESET_ALL_HOME, None).await;
     assert_eq!(
         status,
         StatusCode::BAD_REQUEST,
@@ -1254,8 +1279,8 @@ async fn personalization_policies_shared_house_layout_reset_all_and_sse() {
 
     // Switch to `house_default` -> emits `layout.policy_changed`.
     let (status, body) = call(
-        &app,
-        &admin1_auth,
+        app,
+        admin1_auth,
         "PUT",
         POLICY,
         Some(json!({ "mode": "house_default" })),
@@ -1270,10 +1295,10 @@ async fn personalization_policies_shared_house_layout_reset_all_and_sse() {
 
     // Ada keeps her personal layout; rowless Bob inherits house with admin_downloads marked unavailable;
     // Admin sees edit_targets=["own", "house"].
-    let (_, ada_hd) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (_, ada_hd) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(ada_hd["source"], json!("own"));
     assert_eq!(ada_hd["edit_targets"], json!(["own"]));
-    let (_, bob_hd) = call(&app, &bob.authorization, "GET", ME_HOME, None).await;
+    let (_, bob_hd) = call(app, &bob.authorization, "GET", ME_HOME, None).await;
     assert_eq!(bob_hd["source"], json!("house"));
     assert_eq!(bob_hd["has_personal_layout"], json!(false));
     assert_eq!(bob_hd["revision"], json!(0));
@@ -1284,13 +1309,13 @@ async fn personalization_policies_shared_house_layout_reset_all_and_sse() {
         bob_hd["document"]["items"][2]["unavailable_reason"],
         json!("role")
     );
-    let (_, admin_hd) = call(&app, &admin1_auth, "GET", ME_HOME, None).await;
+    let (_, admin_hd) = call(app, admin1_auth, "GET", ME_HOME, None).await;
     assert_eq!(admin_hd["edit_targets"], json!(["own", "house"]));
 
     // Bob can save his first personal arrangement starting from the inherited house layout
     // (preserving the inherited admin_downloads slot without a 403).
     let (status, body) = call(
-        &app,
+        app,
         &bob.authorization,
         "PUT",
         ME_HOME,
@@ -1301,13 +1326,13 @@ async fn personalization_policies_shared_house_layout_reset_all_and_sse() {
     assert_eq!(body["source"], json!("own"));
     assert_eq!(body["revision"], json!(1));
 
-    let (_, shared_view) = call(&app, &admin1_auth, "GET", ADMIN_HOME, None).await;
+    let (_, shared_view) = call(app, admin1_auth, "GET", ADMIN_HOME, None).await;
     assert_eq!(shared_view["personal_override_count"], json!(2));
 
     // Switch to `force` -> everyone sees house, personal rows stay preserved, mutations locked.
     let (status, body) = call(
-        &app,
-        &admin1_auth,
+        app,
+        admin1_auth,
         "PUT",
         POLICY,
         Some(json!({ "mode": "force" })),
@@ -1320,13 +1345,13 @@ async fn personalization_policies_shared_house_layout_reset_all_and_sse() {
         json!({ "mode": "force", "code_cards_policy": "admins_only" })
     );
 
-    let (_, ada_force) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (_, ada_force) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(ada_force["source"], json!("house"));
     assert_eq!(ada_force["edit_targets"], json!([]));
     assert_eq!(ada_force["has_personal_layout"], json!(true));
     assert_eq!(ada_force["revision"], json!(1));
     let (status, body) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -1335,14 +1360,14 @@ async fn personalization_policies_shared_house_layout_reset_all_and_sse() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(body["error"]["code"], json!("LAYOUT_LOCKED"));
-    let (status, body) = call(&app, &ada.authorization, "DELETE", ME_HOME, None).await;
+    let (status, body) = call(app, &ada.authorization, "DELETE", ME_HOME, None).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(body["error"]["code"], json!("LAYOUT_LOCKED"));
 
-    let (_, admin_force) = call(&app, &admin1_auth, "GET", ME_HOME, None).await;
+    let (_, admin_force) = call(app, admin1_auth, "GET", ME_HOME, None).await;
     assert_eq!(admin_force["source"], json!("house"));
     assert_eq!(admin_force["edit_targets"], json!(["house"]));
-    let (status, _) = call(&app, &admin1_auth, "POST", RESET_ALL_HOME, None).await;
+    let (status, _) = call(app, admin1_auth, "POST", RESET_ALL_HOME, None).await;
     assert_eq!(
         status,
         StatusCode::BAD_REQUEST,
@@ -1351,8 +1376,8 @@ async fn personalization_policies_shared_house_layout_reset_all_and_sse() {
 
     // Switch back to `house_default`: Ada's saved layout returns untouched, then reset-all clears both.
     let (status, _) = call(
-        &app,
-        &admin1_auth,
+        app,
+        admin1_auth,
         "PUT",
         POLICY,
         Some(json!({ "mode": "house_default" })),
@@ -1361,44 +1386,39 @@ async fn personalization_policies_shared_house_layout_reset_all_and_sse() {
     assert_eq!(status, StatusCode::OK);
     let _ = next_event(&mut ada_events, "layout.policy_changed").await;
 
-    let (_, ada_back) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (_, ada_back) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(ada_back["source"], json!("own"));
     assert_eq!(ada_back["revision"], json!(1));
 
-    let (status, body) = call(&app, &admin1_auth, "POST", RESET_ALL_HOME, None).await;
+    let (status, body) = call(app, admin1_auth, "POST", RESET_ALL_HOME, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, json!({ "page": "home", "cleared_users": 2 }));
     let shared_event = next_event(&mut ada_events, "layout.shared_changed").await;
     assert_eq!(shared_event, json!({ "page": "home", "revision": 2 }));
 
-    let (_, ada_reset) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (_, ada_reset) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(ada_reset["source"], json!("house"));
     assert_eq!(ada_reset["has_personal_layout"], json!(false));
     assert_eq!(ada_reset["revision"], json!(0));
 
     // DELETE shared layout reverts house to default and notifies clients.
-    let (status, body) = call(&app, &admin1_auth, "DELETE", ADMIN_HOME, None).await;
+    let (status, body) = call(app, admin1_auth, "DELETE", ADMIN_HOME, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["is_customized"], json!(false));
     assert_eq!(body["revision"], json!(0));
     let shared_event = next_event(&mut ada_events, "layout.shared_changed").await;
     assert_eq!(shared_event, json!({ "page": "home", "revision": 0 }));
 
-    let (_, ada_default) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (_, ada_default) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(ada_default["source"], json!("default"));
     assert_eq!(ada_default["shared_revision"], json!(0));
-
-    app.stop().await;
 }
 
 /// Built-in service requirements (`Service`), custom source liveness
 /// (`SourceGone` for deleted/unshared playlists, deleted smart playlists, and
 /// retired artists), and hidden `discover-list:` playlist rejection.
-#[tokio::test]
-async fn service_and_source_gone_availability_and_discover_list_exclusion() {
-    let app = TestApp::start("layouts-availability").await;
-    let admin_auth = app.login_admin().await;
-    let ada = app.login_user("ada").await;
+async fn phase_service_and_source_gone_availability(app: &TestApp, admin_auth: &str) {
+    let ada = app.login_user("avail-ada").await;
 
     // Seed a regular playlist, a public playlist (for house), a discover-list:
     // playlist owned by Ada, a smart playlist, and two local artists (one live, one retired).
@@ -1422,7 +1442,7 @@ async fn service_and_source_gone_availability_and_discover_list_exclusion() {
 
     // Without a ListenBrainz link, weekly_exploration is unavailable with reason `service`,
     // while library-requiring built-ins are available with requires = "library".
-    let (status, body) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (status, body) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let weekly_item = body["document"]["items"]
         .as_array()
@@ -1457,7 +1477,7 @@ async fn service_and_source_gone_availability_and_discover_list_exclusion() {
         ada.user_id
     ))
     .await;
-    let (_, body) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (_, body) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     let weekly_item = body["document"]["items"]
         .as_array()
         .unwrap()
@@ -1469,15 +1489,15 @@ async fn service_and_source_gone_availability_and_discover_list_exclusion() {
 
     // Turning off the admin ListenBrainz reads switch flips it back to unavailable (`service`).
     let (status, _) = call(
-        &app,
-        &admin_auth,
+        app,
+        admin_auth,
         "PUT",
         "/api/v3/settings/listenbrainz",
         Some(json!({ "reads_enabled": false })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (_, body) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (_, body) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     let weekly_item = body["document"]["items"]
         .as_array()
         .unwrap()
@@ -1487,8 +1507,8 @@ async fn service_and_source_gone_availability_and_discover_list_exclusion() {
     assert_eq!(weekly_item["available"], json!(false));
     assert_eq!(weekly_item["unavailable_reason"], json!("service"));
     let (status, _) = call(
-        &app,
-        &admin_auth,
+        app,
+        admin_auth,
         "PUT",
         "/api/v3/settings/listenbrainz",
         Some(json!({ "reads_enabled": true })),
@@ -1498,7 +1518,7 @@ async fn service_and_source_gone_availability_and_discover_list_exclusion() {
 
     // Hidden discover-list: playlists cannot be pinned even by their owner.
     let (status, body) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -1522,7 +1542,7 @@ async fn service_and_source_gone_availability_and_discover_list_exclusion() {
     // Pin live playlist, smart playlist, live artist, retired/merged artist, aliased artist,
     // and missing artist on Ada's board.
     let (status, body) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -1591,7 +1611,7 @@ async fn service_and_source_gone_availability_and_discover_list_exclusion() {
             .to_owned(),
     )
     .await;
-    let (_, body) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (_, body) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     let items = body["document"]["items"].as_array().unwrap();
     for idx in [0usize, 1, 2, 5] {
         assert_eq!(items[idx]["available"], json!(false), "{}", items[idx]);
@@ -1608,8 +1628,8 @@ async fn service_and_source_gone_availability_and_discover_list_exclusion() {
     // House layout: pinning a public playlist works, and making it private later marks it
     // source_gone on both GET /admin/layouts/home and GET /me/layouts/home (in force mode).
     let (status, body) = call(
-        &app,
-        &admin_auth,
+        app,
+        admin_auth,
         "PUT",
         ADMIN_HOME,
         Some(json!({
@@ -1630,8 +1650,8 @@ async fn service_and_source_gone_availability_and_discover_list_exclusion() {
     assert_eq!(body["document"]["items"][0]["available"], json!(true));
 
     let (status, _) = call(
-        &app,
-        &admin_auth,
+        app,
+        admin_auth,
         "PUT",
         POLICY,
         Some(json!({ "mode": "force" })),
@@ -1642,7 +1662,7 @@ async fn service_and_source_gone_availability_and_discover_list_exclusion() {
     app.seed("UPDATE catalog_playlists SET is_public = 0 WHERE id = 'pl_house';".to_owned())
         .await;
 
-    let (_, admin_view) = call(&app, &admin_auth, "GET", ADMIN_HOME, None).await;
+    let (_, admin_view) = call(app, admin_auth, "GET", ADMIN_HOME, None).await;
     assert_eq!(
         admin_view["document"]["items"][0]["available"],
         json!(false)
@@ -1653,7 +1673,7 @@ async fn service_and_source_gone_availability_and_discover_list_exclusion() {
     );
     // Even Ada (the playlist owner!) sees source_gone when viewing the house layout because
     // a non-public playlist is no longer eligible on the shared house layout.
-    let (_, ada_house_view) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (_, ada_house_view) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(ada_house_view["source"], json!("house"));
     assert_eq!(
         ada_house_view["document"]["items"][0]["available"],
@@ -1667,8 +1687,8 @@ async fn service_and_source_gone_availability_and_discover_list_exclusion() {
     // An unrelated drag/resize save on the house layout succeeds even though the previously
     // pinned playlist is now private (only newly added playlists are re-checked on PUT).
     let (status, body) = call(
-        &app,
-        &admin_auth,
+        app,
+        admin_auth,
         "PUT",
         ADMIN_HOME,
         Some(json!({
@@ -1705,8 +1725,8 @@ async fn service_and_source_gone_availability_and_discover_list_exclusion() {
     ))
     .await;
     let (status, body) = call(
-        &app,
-        &admin_auth,
+        app,
+        admin_auth,
         "PUT",
         ADMIN_HOME,
         Some(json!({
@@ -1725,19 +1745,14 @@ async fn service_and_source_gone_availability_and_discover_list_exclusion() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["error"]["code"], json!("PRIVATE_WIDGET_NOT_SHARED"));
-
-    app.stop().await;
 }
 
 /// A person with their own layout reads what they would fall back to, as
 /// they would see it, so arranging can show a reset before it is saved: the
 /// default under `allow`, the house layout under `house_default`, with an
 /// admin-only widget kept and marked for their role. Their own layout stays.
-#[tokio::test]
-async fn the_inherited_layout_is_the_house_or_the_default_as_the_caller_sees_it() {
-    let app = TestApp::start("layouts-inherited").await;
-    let admin = app.login_admin().await;
-    let ada = app.login_user("ada").await;
+async fn phase_inherited_layout(app: &TestApp, admin: &str) {
+    let ada = app.login_user("inh-ada").await;
 
     let own = json!({
         "version": 1,
@@ -1746,7 +1761,7 @@ async fn the_inherited_layout_is_the_house_or_the_default_as_the_caller_sees_it(
         "hidden": all_hidden_except(&["genre_list"]),
     });
     let (status, body) = call(
-        &app,
+        app,
         &ada.authorization,
         "PUT",
         ME_HOME,
@@ -1768,8 +1783,8 @@ async fn the_inherited_layout_is_the_house_or_the_default_as_the_caller_sees_it(
         "hidden": all_hidden_except(&["your_music_card"]),
     });
     let (status, body) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         ADMIN_HOME,
         Some(json!({ "expected_revision": 0, "document": house })),
@@ -1778,7 +1793,7 @@ async fn the_inherited_layout_is_the_house_or_the_default_as_the_caller_sees_it(
     assert_eq!(status, StatusCode::OK, "{body}");
 
     // Under allow a reset goes back to the built-in default.
-    let (status, body) = call(&app, &ada.authorization, "GET", INHERITED_HOME, None).await;
+    let (status, body) = call(app, &ada.authorization, "GET", INHERITED_HOME, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         body["document"]["items"].as_array().map(Vec::len),
@@ -1789,15 +1804,15 @@ async fn the_inherited_layout_is_the_house_or_the_default_as_the_caller_sees_it(
 
     // Under house_default it goes back to the house layout, projected for Ada.
     let (status, body) = call(
-        &app,
-        &admin,
+        app,
+        admin,
         "PUT",
         POLICY,
         Some(json!({ "mode": "house_default" })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let (status, body) = call(&app, &ada.authorization, "GET", INHERITED_HOME, None).await;
+    let (status, body) = call(app, &ada.authorization, "GET", INHERITED_HOME, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let ids: Vec<&str> = body["document"]["items"]
         .as_array()
@@ -1817,13 +1832,19 @@ async fn the_inherited_layout_is_the_house_or_the_default_as_the_caller_sees_it(
     assert_eq!(body["document"]["show_year_in_review"], json!(false));
 
     // Reading it changes nothing: Ada still has her own layout.
-    let (status, body) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (status, body) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["has_personal_layout"], json!(true));
     assert_eq!(body["source"], json!("own"));
     assert_eq!(body["document"]["items"][0]["id"], json!("bi_genre_list"));
 
-    app.stop().await;
+    // Clean up personal layout, shared layout, and policy for the next phase.
+    let (status, _) = call(app, &ada.authorization, "DELETE", ME_HOME, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(app, admin, "DELETE", ADMIN_HOME, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(app, admin, "PUT", POLICY, Some(json!({ "mode": "allow" }))).await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 fn placed_item(widget: &str, width: &str, col: u8, row: u16) -> Value {
@@ -1836,12 +1857,10 @@ fn placed_item(widget: &str, width: &str, col: u8, row: u16) -> Value {
 /// Widgets keep the desktop cell a person put them in, gaps included; the
 /// default board comes placed; a place off the grid, too deep, half set or
 /// on another widget is refused.
-#[tokio::test]
-async fn desktop_places_are_kept_and_bad_places_are_refused() {
-    let app = TestApp::start("layouts-places").await;
-    let ada = app.login_user("ada").await;
+async fn phase_desktop_places(app: &TestApp) {
+    let ada = app.login_user("places-ada").await;
 
-    let (status, body) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (status, body) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let place = |item: &Value| {
         (
@@ -1900,7 +1919,7 @@ async fn desktop_places_are_kept_and_bad_places_are_refused() {
             vec![item]
         }),
     ] {
-        let (status, body) = call(&app, &ada.authorization, "PUT", ME_HOME, Some(doc(items))).await;
+        let (status, body) = call(app, &ada.authorization, "PUT", ME_HOME, Some(doc(items))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{case}: {body}");
         assert_eq!(body["error"]["code"], json!("INVALID_LAYOUT"), "{case}");
     }
@@ -1913,10 +1932,10 @@ async fn desktop_places_are_kept_and_bad_places_are_refused() {
         placed_item("trending_artists", "full", 0, 3),
         builtin_item("recently_added", "full", None),
     ];
-    let (status, body) = call(&app, &ada.authorization, "PUT", ME_HOME, Some(doc(sparse))).await;
+    let (status, body) = call(app, &ada.authorization, "PUT", ME_HOME, Some(doc(sparse))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    let (status, body) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    let (status, body) = call(app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let items = body["document"]["items"].as_array().expect("items");
     assert_eq!(

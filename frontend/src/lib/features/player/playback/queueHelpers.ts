@@ -116,7 +116,11 @@ export function buildQueueItem(meta: TrackMeta, data: TrackSourceData): QueueIte
 	const best = selectBestSource(data);
 	if (!best) return null;
 
-	const normalizedCoverUrl = getCoverUrl(meta.coverUrl, meta.albumId);
+	const localCover = best.sourceType === 'local' ? data.localTrack?.cover_url : undefined;
+	const normalizedCoverUrl =
+		localCover === undefined
+			? getCoverUrl(meta.coverUrl, meta.albumId)
+			: localCover && getApiUrl(localCover);
 
 	const sourceIds: Partial<
 		Record<import('$lib/features/player/playback/types').SourceType, string>
@@ -216,8 +220,10 @@ export function buildQueueItemsFromLocal(tracks: LocalTrackInfo[], meta: TrackMe
 		discNumber: normalizeDiscNumber(t.disc_number),
 		albumId: meta.albumId,
 		albumName: meta.albumName,
-		coverUrl: normalizedCoverUrl,
-		coverRemoteUrl: meta.coverUrl?.startsWith('http') ? meta.coverUrl : null,
+		coverUrl:
+			t.cover_url === undefined ? normalizedCoverUrl : t.cover_url && getApiUrl(t.cover_url),
+		coverRemoteUrl:
+			t.cover_url === undefined && meta.coverUrl?.startsWith('http') ? meta.coverUrl : null,
 		sourceType: 'local' as const,
 		artistId: meta.artistId,
 		format: t.format.toLowerCase(),
@@ -307,10 +313,7 @@ export function playlistTrackToQueueItem(track: PlaylistTrack): QueueItem | null
 
 export function buildDiscoveryQueueFromLocal(tracks: TrackView[]): QueueItem[] {
 	return tracks.map((t) => {
-		// A library album id is a UUID like a MusicBrainz id, so `getCoverUrl` would
-		// build a release-group route from it. Use the album's linked release group,
-		// else its own art, else none.
-		const coverPath = libraryCoverPath(t.album_id, t.release_group_mbid, t.art_missing);
+		const coverPath = libraryCoverPath(t.album_id, t.art_missing);
 		return {
 			trackSourceId: t.id,
 			trackName: t.title,

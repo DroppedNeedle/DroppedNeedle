@@ -6,7 +6,7 @@
 //! 1. by ISRC: the Deezer track's ISRC is one of the target track's, the
 //!    lengths agree (or one is unknown), and the position or the title
 //!    agrees (every same-position pair is made before any by title);
-//! 2. by position: same disc and position, lengths within 3 s, the title
+//! 2. by position: same disc and position, lengths within 10 s, the title
 //!    fits;
 //! 3. with a length missing: same disc and position, the title fits.
 //!
@@ -43,9 +43,8 @@ const TRIBUTE_MARKERS: [&str; 4] = ["tribute", "karaoke", "cover", "covers"];
 /// Words that never identify an artist on their own.
 const NAME_STOP_WORDS: [&str; 7] = ["the", "a", "an", "and", "of", "feat", "ft"];
 
-/// Lengths of a position pair agree within this, slskd's
-/// `CLOSE_LENGTH_SECONDS` (`slskd/folders.rs`).
-const POSITION_LENGTH_SECONDS: f64 = 3.0;
+/// Lengths of a position pair agree within this.
+const POSITION_LENGTH_SECONDS: f64 = 10.0;
 
 /// Lengths of an ISRC pair agree within this: the ISRC already says it is
 /// the recording, so the length only catches a wrong cut.
@@ -57,8 +56,11 @@ const ISRC_LENGTH_SECONDS: f64 = 10.0;
 /// still places a track at this gap.
 const ISRC_IN_PLACE_LENGTH_SECONDS: f64 = 30.0;
 
-/// Lengths this close count toward the score.
+/// Lengths this close count toward `close_pairs` in the score.
 const EXACT_LENGTH_SECONDS: f64 = 1.0;
+
+/// Lengths this close count toward `tight_pairs` in the score.
+const TIGHT_LENGTH_SECONDS: f64 = 3.0;
 
 /// Version words that make a track another recording than the one asked
 /// for: a title fits only when both titles name each as often, or the
@@ -122,6 +124,8 @@ pub struct Score {
     pub isrc_pairs: usize,
     /// Pairs whose lengths agree within 1 s.
     pub close_pairs: usize,
+    /// Pairs whose lengths agree within 3 s.
+    pub tight_pairs: usize,
     /// Target tracks whose ISRCs the Deezer track at their position
     /// disagrees with.
     pub isrc_mismatches: usize,
@@ -132,19 +136,14 @@ pub struct Score {
 }
 
 impl Score {
-    /// Every pair was made by ISRC.
-    #[must_use]
-    pub fn every_pair_by_isrc(&self) -> bool {
-        self.pairs > 0 && self.isrc_pairs == self.pairs
-    }
-
-    /// Order of preference: ISRC pairs, pairs within 1 s, fewest ISRC
-    /// mismatches, explicit over clean, then the closer album title.
+    /// Order of preference: ISRC pairs, pairs within 1 s, pairs within 3 s,
+    /// fewest ISRC mismatches, explicit over clean, then the closer album title.
     #[must_use]
     pub fn ordering(&self, other: &Score) -> Ordering {
         self.isrc_pairs
             .cmp(&other.isrc_pairs)
             .then(self.close_pairs.cmp(&other.close_pairs))
+            .then(self.tight_pairs.cmp(&other.tight_pairs))
             .then(other.isrc_mismatches.cmp(&self.isrc_mismatches))
             .then(self.explicit.cmp(&other.explicit))
             .then(other.title_distance.total_cmp(&self.title_distance))
@@ -174,7 +173,13 @@ pub fn fit(target: &SearchTarget, album: &Tracklist) -> Result<Score, Misfit> {
     if expected.is_empty() {
         return Err(Misfit::NoTargetTracks);
     }
-    let pairs = pair(&target.album_title, expected, &album.tracks);
+    let allow_flattened = mode != Mode::Pin && is_flattened_multidisc(expected, &album.tracks);
+    let pairs = pair(
+        &target.album_title,
+        expected,
+        &album.tracks,
+        allow_flattened,
+    );
     if pairs.len() < expected.len() {
         if mode == Mode::Song {
             return fit_song_reissue(target, album, Misfit::TargetTrackUnpaired);
@@ -205,7 +210,7 @@ pub fn fit(target: &SearchTarget, album: &Tracklist) -> Result<Score, Misfit> {
     if needed_unreadable {
         return Err(Misfit::Unreadable);
     }
-    let mismatches = isrc_mismatches(expected, &album.tracks);
+    let mismatches = isrc_mismatches(expected, &album.tracks, allow_flattened);
     let has_extras = pairs.len() < album.tracks.len();
     match mode {
         Mode::Pin => {
@@ -236,7 +241,7 @@ pub fn fit(target: &SearchTarget, album: &Tracklist) -> Result<Score, Misfit> {
             }
         }
         Mode::Preferred | Mode::Song => {
-            if has_extras && !extras_allowed(target, album, &pairs) {
+            if has_extras && !extras_allowed(target, album, &pairs, allow_flattened) {
                 if mode == Mode::Song {
                     return fit_song_reissue(target, album, Misfit::ExtraTracks);
                 }
@@ -251,6 +256,13 @@ pub fn fit(target: &SearchTarget, album: &Tracklist) -> Result<Score, Misfit> {
                 .is_some_and(|gap| gap <= EXACT_LENGTH_SECONDS)
         })
         .count();
+    let tight_pairs = pairs
+        .iter()
+        .filter(|pair| {
+            length_gap(&expected[pair.target], &album.tracks[pair.deezer])
+                .is_some_and(|gap| gap <= TIGHT_LENGTH_SECONDS)
+        })
+        .count();
     Ok(Score {
         pairs: pairs.len(),
         isrc_pairs: pairs
@@ -258,6 +270,7 @@ pub fn fit(target: &SearchTarget, album: &Tracklist) -> Result<Score, Misfit> {
             .filter(|pair| pair.kind == PairKind::Isrc)
             .count(),
         close_pairs,
+        tight_pairs,
         isrc_mismatches: mismatches,
         explicit: album.explicit_lyrics == Some(true),
         title_distance: string_dist(&album.title, &target.album_title),
@@ -275,11 +288,18 @@ pub fn paired_track<'a>(
         .tracklist
         .iter()
         .position(|track| at(track, position))?;
-    let pairs = pair(&target.album_title, &target.tracklist, &album.tracks);
+    let allow_flattened =
+        Mode::of(target) != Mode::Pin && is_flattened_multidisc(&target.tracklist, &album.tracks);
+    let pairs = pair(
+        &target.album_title,
+        &target.tracklist,
+        &album.tracks,
+        allow_flattened,
+    );
     let full_edition = pairs.len() == target.tracklist.len()
         && (pairs.len() == album.tracks.len()
             || Mode::of(target) == Mode::Pin
-            || extras_allowed(target, album, &pairs));
+            || extras_allowed(target, album, &pairs, allow_flattened));
     if full_edition {
         return pairs
             .into_iter()
@@ -323,12 +343,20 @@ pub fn best_fit<'a>(
 /// first, then ISRC pairs whose title fits, then position pairs with
 /// lengths, then position pairs where a length is missing. An ISRC pair at
 /// the same position skips the title check: the ISRC names the recording.
-fn pair(album_title: &str, expected: &[ExpectedTrack], tracks: &[Track]) -> Vec<Pair> {
+fn pair(
+    album_title: &str,
+    expected: &[ExpectedTrack],
+    tracks: &[Track],
+    allow_flattened: bool,
+) -> Vec<Pair> {
     let target_keys: Vec<Vec<String>> = expected.iter().map(isrc_keys).collect();
     let deezer_keys: Vec<Option<String>> = tracks
         .iter()
         .map(|track| track.isrc.as_deref().and_then(isrc_key))
         .collect();
+    let ordinals = allow_flattened
+        .then(|| canonical_ordinals(expected))
+        .flatten();
     let mut pairs: Vec<Pair> = Vec::new();
     let mut taken = vec![false; tracks.len()];
     for at_position in [true, false] {
@@ -378,7 +406,7 @@ fn pair(album_title: &str, expected: &[ExpectedTrack], tracks: &[Track]) -> Vec<
                 };
                 !taken[*index]
                     && lengths
-                    && same_position(track, deezer)
+                    && matches_position(expected, target, deezer, ordinals.as_deref())
                     && title_fits(track.title.as_deref(), album_title, deezer)
             });
             if let Some((deezer, _)) = chosen {
@@ -434,6 +462,13 @@ fn fit_song_reissue(
                 .is_some_and(|gap| gap <= EXACT_LENGTH_SECONDS)
         })
         .count();
+    let tight_pairs = pairs
+        .iter()
+        .filter(|pair| {
+            length_gap(&target.tracklist[pair.target], &album.tracks[pair.deezer])
+                .is_some_and(|gap| gap <= TIGHT_LENGTH_SECONDS)
+        })
+        .count();
     let isrc_pairs = pairs
         .iter()
         .filter(|pair| pair.kind == PairKind::Isrc)
@@ -442,6 +477,7 @@ fn fit_song_reissue(
         pairs: pairs.len(),
         isrc_pairs,
         close_pairs,
+        tight_pairs,
         isrc_mismatches: 0,
         explicit: album.explicit_lyrics == Some(true),
         title_distance: string_dist(&album.title, &target.album_title),
@@ -469,7 +505,7 @@ fn wanted_indices(target: &SearchTarget) -> Option<Vec<usize>> {
 
 /// Pair `target`'s wanted track(s) anywhere on `album.tracks` for a
 /// reissued or reordered edition under `Mode::Song`: first by ISRC (same
-/// position before title), else by title and length within 3 s (same
+/// position before title), else by title and length within 10 s (same
 /// position before other positions, requiring known lengths on both sides).
 fn pair_song_reissue(target: &SearchTarget, album: &Tracklist) -> Option<Vec<Pair>> {
     let wanted = wanted_indices(target)?;
@@ -545,7 +581,7 @@ fn pair_song_reissue(target: &SearchTarget, album: &Tracklist) -> Option<Vec<Pai
 
 /// Whether at least one other distinct target track also appears on
 /// `album.tracks` (on a distinct Deezer track), by ISRC or by title and
-/// length within 3 s.
+/// length within 10 s.
 fn has_album_overlap(target: &SearchTarget, album: &Tracklist, wanted_pairs: &[Pair]) -> bool {
     let deezer_keys: Vec<Option<String>> = album
         .tracks
@@ -587,7 +623,12 @@ fn has_album_overlap(target: &SearchTarget, album: &Tracklist, wanted_pairs: &[P
 /// the same album only when its title holds the target's, the artist
 /// agrees, every target track sits at its own place, and every extra comes
 /// after them. A compilation fails the title or the artist.
-fn extras_allowed(target: &SearchTarget, album: &Tracklist, pairs: &[Pair]) -> bool {
+fn extras_allowed(
+    target: &SearchTarget,
+    album: &Tracklist,
+    pairs: &[Pair],
+    allow_flattened: bool,
+) -> bool {
     let wanted_title = fold(&target.album_title);
     if wanted_title.is_empty() || !fold(&album.title).contains(&wanted_title) {
         return false;
@@ -595,9 +636,17 @@ fn extras_allowed(target: &SearchTarget, album: &Tracklist, pairs: &[Pair]) -> b
     if !artists_agree(&album.artist.name, &target.artist) {
         return false;
     }
-    let in_place = pairs
-        .iter()
-        .all(|pair| same_position(&target.tracklist[pair.target], &album.tracks[pair.deezer]));
+    let ordinals = allow_flattened
+        .then(|| canonical_ordinals(&target.tracklist))
+        .flatten();
+    let in_place = pairs.iter().all(|pair| {
+        matches_position(
+            &target.tracklist,
+            pair.target,
+            &album.tracks[pair.deezer],
+            ordinals.as_deref(),
+        )
+    });
     if !in_place {
         return false;
     }
@@ -619,15 +668,19 @@ fn extras_allowed(target: &SearchTarget, album: &Tracklist, pairs: &[Pair]) -> b
 
 /// Target tracks with ISRCs where the Deezer track at their position
 /// carries an ISRC that is not one of them.
-fn isrc_mismatches(expected: &[ExpectedTrack], tracks: &[Track]) -> usize {
+fn isrc_mismatches(expected: &[ExpectedTrack], tracks: &[Track], allow_flattened: bool) -> usize {
+    let ordinals = allow_flattened
+        .then(|| canonical_ordinals(expected))
+        .flatten();
     expected
         .iter()
-        .filter(|track| {
+        .enumerate()
+        .filter(|(index, track)| {
             let keys = isrc_keys(track);
             !keys.is_empty()
                 && tracks
                     .iter()
-                    .find(|deezer| same_position(track, deezer))
+                    .find(|deezer| matches_position(expected, *index, deezer, ordinals.as_deref()))
                     .and_then(|deezer| deezer.isrc.as_deref())
                     .and_then(isrc_key)
                     .is_some_and(|key| !keys.contains(&key))
@@ -672,7 +725,7 @@ fn title_fits(target: Option<&str>, album_title: &str, track: &Track) -> bool {
 
 /// Whether `deezer` names each version word as often as `target`, leaving
 /// out the words `album_title` names ("Live at Leeds").
-fn versions_agree(target: &str, album_title: &str, deezer: &str) -> bool {
+pub(crate) fn versions_agree(target: &str, album_title: &str, deezer: &str) -> bool {
     let album = version_words(album_title);
     let wanted = version_words(target);
     let seen = version_words(deezer);
@@ -760,6 +813,50 @@ fn names_agree(left: &str, right: &str) -> bool {
     !folded.is_empty() && (folded == fold(right) || string_dist(left, right) <= TITLE_BOUND)
 }
 
+/// Canonical 1-based ordinal of each track in `expected` ordered by
+/// `(disc_number, track_number)`, or `None` if `expected` has duplicate
+/// `(disc_number, track_number)` positions.
+pub(crate) fn canonical_ordinals(expected: &[ExpectedTrack]) -> Option<Vec<usize>> {
+    let mut order: Vec<usize> = (0..expected.len()).collect();
+    order.sort_by_key(|&i| (expected[i].disc_number, expected[i].track_number));
+    if order.windows(2).any(|w| {
+        (expected[w[0]].disc_number, expected[w[0]].track_number)
+            == (expected[w[1]].disc_number, expected[w[1]].track_number)
+    }) {
+        return None;
+    }
+    let mut ordinals = vec![0; expected.len()];
+    for (rank, index) in order.into_iter().enumerate() {
+        ordinals[index] = rank + 1;
+    }
+    Some(ordinals)
+}
+
+/// Whether `expected` spans multiple discs while Deezer lists every track on
+/// a single disc with at least as many tracks.
+pub(crate) fn is_flattened_multidisc(expected: &[ExpectedTrack], tracks: &[Track]) -> bool {
+    disc_count(expected.iter().map(|t| t.disc_number)) > 1
+        && disc_count(tracks.iter().map(|t| i64::from(t.disk_number))) == 1
+        && tracks.len() >= expected.len()
+}
+
+/// Whether `deezer` sits at `expected[target_index]`'s position, either
+/// directly or at its flattened disc-1 ordinal when `ordinals` is given.
+pub(crate) fn matches_position(
+    expected: &[ExpectedTrack],
+    target_index: usize,
+    deezer: &Track,
+    ordinals: Option<&[usize]>,
+) -> bool {
+    if same_position(&expected[target_index], deezer) {
+        return true;
+    }
+    ordinals.is_some_and(|ordinals| {
+        deezer.disk_number == 1
+            && usize::try_from(deezer.track_position) == Ok(ordinals[target_index])
+    })
+}
+
 fn same_position(track: &ExpectedTrack, deezer: &Track) -> bool {
     track.disc_number == i64::from(deezer.disk_number)
         && track.track_number == i64::from(deezer.track_position)
@@ -813,7 +910,7 @@ fn tier(bitrate: Bitrate) -> QualityTier {
 }
 
 /// The recipe step a bitrate's files take: Deezer's FLAC is 16-bit 44.1 kHz.
-fn recipe_step(policy: &UsenetPolicy, bitrate: Bitrate) -> Option<usize> {
+pub(crate) fn recipe_step(policy: &UsenetPolicy, bitrate: Bitrate) -> Option<usize> {
     let fit = match bitrate {
         Bitrate::Flac => recipe_fit(&policy.quality_recipe, "flac", None, Some(16), Some(44_100)),
         Bitrate::Mp3At320 => recipe_fit(&policy.quality_recipe, "mp3", Some(320), None, None),
@@ -834,12 +931,16 @@ pub struct AddFor {
     /// The add upgrades a copy held below the cutoff: only a tier at or
     /// above `quality_cutoff` beats it.
     pub upgrade: bool,
+    /// Worst tier held in the library for this album; an upgrade bitrate
+    /// must strictly beat it (`tier(bitrate) > held`), even when waived.
+    pub held_tier: Option<QualityTier>,
 }
 
 /// The bitrate to add among `candidates`. An upgrade keeps only tiers at
-/// or above the cutoff. Then a waived pick takes the best the account can
-/// stream; any other add takes, of those the account streams and the band
-/// and recipe allow, the earliest recipe step, the higher tier on a tie.
+/// or above the cutoff and strictly above `held_tier`. Then a waived pick
+/// takes the best the account can stream; any other add takes, of those
+/// the account streams and the band and recipe allow, the earliest recipe
+/// step, the higher tier on a tie.
 fn best_of(
     candidates: impl Iterator<Item = Bitrate>,
     account: AccountFlags,
@@ -848,7 +949,8 @@ fn best_of(
 ) -> Option<Bitrate> {
     let mut usable = candidates
         .filter(|bitrate| account.streams(*bitrate))
-        .filter(|bitrate| !add.upgrade || tier(*bitrate) >= policy.quality_cutoff);
+        .filter(|bitrate| !add.upgrade || tier(*bitrate) >= policy.quality_cutoff)
+        .filter(|bitrate| add.held_tier.is_none_or(|held| tier(*bitrate) > held));
     if add.waived {
         return usable.next();
     }
@@ -956,6 +1058,8 @@ mod tests {
                 crate::edition::EditionMode::Pinned
             },
             tracklist_unread: false,
+            is_upgrade: false,
+            held_tier: None,
         }
     }
 
@@ -1305,8 +1409,8 @@ mod tests {
                 Ok(0),
             ),
             (
-                "position pin with a length 4 s off",
-                rainbows_release(4.0, false, Mode::Pin),
+                "position pin with a length 11 s off",
+                rainbows_release(11.0, false, Mode::Pin),
                 &rainbows,
                 Err(Misfit::TargetTrackUnpaired),
             ),
@@ -1640,18 +1744,22 @@ mod tests {
     const PLAIN: AddFor = AddFor {
         waived: false,
         upgrade: false,
+        held_tier: None,
     };
     const WAIVED: AddFor = AddFor {
         waived: true,
         upgrade: false,
+        held_tier: None,
     };
     const UPGRADE: AddFor = AddFor {
         waived: false,
         upgrade: true,
+        held_tier: None,
     };
     const WAIVED_UPGRADE: AddFor = AddFor {
         waived: true,
         upgrade: true,
+        held_tier: None,
     };
 
     /// The bitrate an add asks for, one account and set of settings a row,
@@ -1756,6 +1864,39 @@ mod tests {
                 &cutoff_320,
                 WAIVED_UPGRADE,
                 None,
+            ),
+            (
+                "upgrade over held mp3_320, hq only, cutoff 320",
+                hq_only,
+                &cutoff_320,
+                AddFor {
+                    waived: false,
+                    upgrade: true,
+                    held_tier: Some(QualityTier::Mp3_320),
+                },
+                None,
+            ),
+            (
+                "waived upgrade over held mp3_320, hq only",
+                hq_only,
+                &cutoff_320,
+                AddFor {
+                    waived: true,
+                    upgrade: true,
+                    held_tier: Some(QualityTier::Mp3_320),
+                },
+                None,
+            ),
+            (
+                "waived upgrade over held mp3_320, paid",
+                paid,
+                &cutoff_320,
+                AddFor {
+                    waived: true,
+                    upgrade: true,
+                    held_tier: Some(QualityTier::Mp3_320),
+                },
+                Some(Flac),
             ),
         ];
         let wrong = wrong_rows(rows.iter().map(|(case, account, settings, add, want)| {
@@ -2286,5 +2427,272 @@ mod tests {
         );
         let chosen = best_fit(&target_song_isrc, &[reissue_isrc, exact]).map(|(album, _)| album.id);
         assert_eq!(chosen, Some(1));
+    }
+
+    #[test]
+    fn position_match_accepts_up_to_10s_and_tiebreaks_by_closer_length() {
+        let rainbows = in_rainbows();
+        let make_release = |drift: f64, mode: Mode| {
+            target(
+                "In Rainbows",
+                "Radiohead",
+                release_of(&rainbows, drift, false),
+                mode,
+            )
+        };
+
+        // 4s, 9s, and 10s length drift fit by position; 11s fails.
+        for drift in [4.0, 9.0, 10.0] {
+            assert!(
+                fit(&make_release(drift, Mode::Pin), &rainbows).is_ok(),
+                "pin with {drift}s drift should fit"
+            );
+            assert!(
+                fit(&make_release(drift, Mode::Preferred), &rainbows).is_ok(),
+                "preferred with {drift}s drift should fit"
+            );
+        }
+        assert_eq!(
+            fit(&make_release(11.0, Mode::Pin), &rainbows),
+            Err(Misfit::TargetTrackUnpaired)
+        );
+        assert_eq!(
+            fit(&make_release(11.0, Mode::Preferred), &rainbows),
+            Err(Misfit::TargetTrackUnpaired)
+        );
+
+        // Tiebreak order: close_pairs (<= 1s) > tight_pairs (<= 3s) > wider position match (<= 10s).
+        let base = target(
+            "In Rainbows",
+            "Radiohead",
+            release_of(&rainbows, 0.0, false),
+            Mode::Preferred,
+        );
+        let shifted = |id: u64, delta: u32, explicit: bool| {
+            let mut album = rainbows.clone();
+            album.id = id;
+            album.explicit_lyrics = Some(explicit);
+            for track in &mut album.tracks {
+                track.isrc = None;
+                track.duration = track.duration.map(|s| s + delta);
+            }
+            album
+        };
+        let wide_7s_explicit = shifted(10, 7, true);
+        let tight_2s_clean = shifted(11, 2, false);
+        let close_1s_clean = shifted(12, 1, false);
+
+        let wide_score = fit(&base, &wide_7s_explicit).expect("7s fits");
+        assert_eq!(wide_score.close_pairs, 0);
+        assert_eq!(wide_score.tight_pairs, 0);
+
+        let tight_score = fit(&base, &tight_2s_clean).expect("2s fits");
+        assert_eq!(tight_score.close_pairs, 0);
+        assert_eq!(tight_score.tight_pairs, 10);
+
+        let close_score = fit(&base, &close_1s_clean).expect("1s fits");
+        assert_eq!(close_score.close_pairs, 10);
+        assert_eq!(close_score.tight_pairs, 10);
+
+        assert_eq!(
+            best_fit(&base, &[wide_7s_explicit.clone(), tight_2s_clean.clone()])
+                .map(|(album, _)| album.id),
+            Some(11),
+            "tight_pairs (<= 3s) must beat wider 7s match even when wider is explicit"
+        );
+        assert_eq!(
+            best_fit(&base, &[tight_2s_clean, close_1s_clean]).map(|(album, _)| album.id),
+            Some(12),
+            "close_pairs (<= 1s) must beat tight_pairs (<= 3s)"
+        );
+    }
+
+    #[test]
+    fn flattened_multidisc_deezer_album_aligns_in_preferred_and_song_modes_while_pin_stays_strict()
+    {
+        // Two-disc target with no ISRCs.
+        let ordered_tracks = vec![
+            expected(1, 1, Some(200.0), None, "Alpha"),
+            expected(1, 2, Some(210.0), None, "Beta"),
+            expected(2, 1, Some(220.0), None, "Gamma"),
+            expected(2, 2, Some(230.0), None, "Delta"),
+        ];
+        // Same target tracks supplied out of order to prove canonical_ordinals sorts them.
+        let unsorted_tracks = vec![
+            expected(2, 2, Some(230.0), None, "Delta"),
+            expected(1, 2, Some(210.0), None, "Beta"),
+            expected(2, 1, Some(220.0), None, "Gamma"),
+            expected(1, 1, Some(200.0), None, "Alpha"),
+        ];
+        let flattened = built(
+            "Double Album",
+            "Artist",
+            &[
+                (1, 1, Some(200), None, "Alpha", ""),
+                (1, 2, Some(210), None, "Beta", ""),
+                (1, 3, Some(220), None, "Gamma", ""),
+                (1, 4, Some(230), None, "Delta", ""),
+            ],
+        );
+        let flattened_with_bonus = built(
+            "Double Album (Deluxe)",
+            "Artist",
+            &[
+                (1, 1, Some(200), None, "Alpha", ""),
+                (1, 2, Some(210), None, "Beta", ""),
+                (1, 3, Some(220), None, "Gamma", ""),
+                (1, 4, Some(230), None, "Delta", ""),
+                (1, 5, Some(190), None, "Bonus Track", ""),
+            ],
+        );
+
+        // Mode::Preferred fits both ordered and unsorted multi-disc targets, and with bonus tracks.
+        let pref_ordered = target(
+            "Double Album",
+            "Artist",
+            ordered_tracks.clone(),
+            Mode::Preferred,
+        );
+        let pref_unsorted = target(
+            "Double Album",
+            "Artist",
+            unsorted_tracks.clone(),
+            Mode::Preferred,
+        );
+        assert_eq!(fit(&pref_ordered, &flattened).map(|s| s.pairs), Ok(4));
+        assert_eq!(fit(&pref_unsorted, &flattened).map(|s| s.pairs), Ok(4));
+        assert_eq!(
+            fit(&pref_unsorted, &flattened_with_bonus).map(|s| s.pairs),
+            Ok(4)
+        );
+
+        // Mode::Song targeting Disc 2 Track 1 fits and paired_track resolves Deezer track 3 (id 102),
+        // even when expected tracks are unsorted and when a bonus track follows.
+        let song_unsorted = song(
+            target("Double Album", "Artist", unsorted_tracks, Mode::Pin),
+            2,
+            1,
+        );
+        assert_eq!(fit(&song_unsorted, &flattened).map(|s| s.pairs), Ok(4));
+        assert_eq!(
+            paired_track(
+                &song_unsorted,
+                &flattened,
+                TrackPosition { disc: 2, track: 1 }
+            )
+            .map(|track| track.id),
+            Some(102)
+        );
+        assert_eq!(
+            fit(&song_unsorted, &flattened_with_bonus).map(|s| s.pairs),
+            Ok(4)
+        );
+        assert_eq!(
+            paired_track(
+                &song_unsorted,
+                &flattened_with_bonus,
+                TrackPosition { disc: 2, track: 1 }
+            )
+            .map(|track| track.id),
+            Some(102)
+        );
+
+        // Mode::Pin stays strict: never flattens non-ISRC disc 2 tracks (TargetTrackUnpaired)
+        // and still returns Misfit::DiscCount when disc 2 pairs by ISRC alongside non-ISRC tracks.
+        let pin_target = target("Double Album", "Artist", ordered_tracks, Mode::Pin);
+        assert_eq!(
+            fit(&pin_target, &flattened),
+            Err(Misfit::TargetTrackUnpaired)
+        );
+        let pin_mixed_isrc = target(
+            "Double Album",
+            "Artist",
+            vec![
+                expected(1, 1, Some(200.0), None, "Alpha"),
+                expected(1, 2, Some(210.0), None, "Beta"),
+                expected(2, 1, Some(220.0), Some("GBAAA0000003"), "Gamma"),
+                expected(2, 2, Some(230.0), Some("GBAAA0000004"), "Delta"),
+            ],
+            Mode::Pin,
+        );
+        let flattened_mixed_isrc = built(
+            "Double Album",
+            "Artist",
+            &[
+                (1, 1, Some(200), None, "Alpha", ""),
+                (1, 2, Some(210), None, "Beta", ""),
+                (1, 3, Some(220), Some("GBAAA0000003"), "Gamma", ""),
+                (1, 4, Some(230), Some("GBAAA0000004"), "Delta", ""),
+            ],
+        );
+        assert_eq!(
+            fit(&pin_mixed_isrc, &flattened_mixed_isrc),
+            Err(Misfit::DiscCount)
+        );
+
+        // Duplicate (disc, track) positions disable flattened alignment safely.
+        let dup_target = target(
+            "Double Album",
+            "Artist",
+            vec![
+                expected(1, 1, Some(200.0), None, "Alpha"),
+                expected(2, 1, Some(210.0), None, "Beta"),
+                expected(2, 1, Some(220.0), None, "Gamma"),
+            ],
+            Mode::Preferred,
+        );
+        assert_eq!(
+            fit(&dup_target, &flattened),
+            Err(Misfit::TargetTrackUnpaired)
+        );
+
+        // Pass 1 (at_position ISRC, 30s) still requires exact same_position, so an ISRC track
+        // on Disc 2 Track 1 with an 11s length gap against flattened Disc 1 Track 3 stays unpaired.
+        let isrc_11s_target = target(
+            "Double Album",
+            "Artist",
+            vec![
+                expected(1, 1, Some(200.0), None, "Alpha"),
+                expected(1, 2, Some(210.0), None, "Beta"),
+                expected(2, 1, Some(220.0), Some("GBAAA0000003"), "Gamma"),
+            ],
+            Mode::Preferred,
+        );
+        let flattened_11s = built(
+            "Double Album",
+            "Artist",
+            &[
+                (1, 1, Some(200), None, "Alpha", ""),
+                (1, 2, Some(210), None, "Beta", ""),
+                (1, 3, Some(231), Some("GBAAA0000003"), "Gamma", ""),
+            ],
+        );
+        assert_eq!(
+            fit(&isrc_11s_target, &flattened_11s),
+            Err(Misfit::TargetTrackUnpaired)
+        );
+
+        // isrc_mismatches counts mismatches at flattened ordinals too.
+        let isrc_mismatch_target = target(
+            "Double Album",
+            "Artist",
+            vec![
+                expected(1, 1, Some(200.0), Some("GBAAA0000001"), "Alpha"),
+                expected(2, 1, Some(220.0), Some("GBAAA0000002"), "Gamma"),
+            ],
+            Mode::Preferred,
+        );
+        let flattened_mismatch = built(
+            "Double Album",
+            "Artist",
+            &[
+                (1, 1, Some(200), Some("GBAAA0000001"), "Alpha", ""),
+                (1, 2, Some(220), Some("USXXX9999999"), "Gamma", ""),
+            ],
+        );
+        assert_eq!(
+            fit(&isrc_mismatch_target, &flattened_mismatch).map(|s| s.isrc_mismatches),
+            Ok(1)
+        );
     }
 }

@@ -46,7 +46,7 @@ pub mod worker;
 pub use http::{DownloadsRoutes, ReimportResponse, routes, search_routes};
 pub use orphans::{OrphanDecision, OrphanEvidence, OrphanPolicy, evaluate_orphan, job_name_parts};
 pub use plan::{ExpectedTrack, PlannedAlbum, ReplaceVersion, TaskPlan, TrackAlbum, TrackPosition};
-pub use quarantine::{QUARANTINE_TTL_SECONDS, QuarantineDir, canonical_soulseek_identity};
+pub use quarantine::{QUARANTINE_TTL_SECONDS, canonical_soulseek_identity};
 pub use recovery::{RetrySpawn, StartupAction, classify_startup, plan_retry};
 pub use source_tag::{SourceTag, UnknownSource};
 pub use sources::{

@@ -66,7 +66,7 @@ make frontend-format-check  # prettier
 make frontend-test-server   # vitest, node project
 make frontend-test-client   # vitest, browser project
 make library-file-gate      # no file changes in the library outside the publisher
-make check                  # all of the above (not cargo audit, cargo deny or the container test)
+make check                  # all of the above (not cargo deny or the container test)
 ```
 
 `python3 -I server/scripts/dead-code-scan.py server` fails on a public item nothing references; one that must stay goes in `server/scripts/dead-code-allowlist.txt` with its reason.
@@ -131,7 +131,7 @@ A column that stores an enum as text declares the enum's spellings with `dropped
 4. Make sure tests pass before submitting.
 5. Keep changes focused. One PR per fix or feature.
 
-Outside pull requests are welcome. Each one is reviewed against the rules in [CLAUDE.md](CLAUDE.md) and checked on the current tip before it is taken. A pull request taken as it is merges with your authorship; one that needs changes is taken as your commit with the fixes folded in or added beside it, and the pull request is closed with a note saying which. New features and changes to product rules are the maintainer's call, so open an issue first for those.
+Outside pull requests are welcome. Each one is reviewed against the rules in [AGENTS.md](AGENTS.md) (and any matching area contract in `contracts/`) and checked on the current tip before it is taken. A pull request taken as it is merges with your authorship; one that needs changes is taken as your commit with the fixes folded in or added beside it, and the pull request is closed with a note saying which. New features and changes to product rules are the maintainer's call, so open an issue first for those.
 
 ## Code style
 

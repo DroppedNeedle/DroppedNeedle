@@ -149,7 +149,6 @@ export function searchSongQueueItem(song: SearchLibrarySong): QueueItem {
 	const detail = song.track;
 	const cover = libraryCoverPath(
 		detail.album_id,
-		detail.release_group_mbid,
 		song.art_missing || (!detail.release_group_mbid && !detail.cover_available)
 	);
 	return {

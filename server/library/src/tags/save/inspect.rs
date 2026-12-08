@@ -234,25 +234,46 @@ fn check_parsed<F: TagFormat>(
     Ok(())
 }
 
+fn read_only_inspected(path: &Path, format: AudioFormat) -> InspectedFile {
+    InspectedFile {
+        path: path.to_path_buf(),
+        format,
+        parsed: Ok(ParsedTruth::ReadOnly),
+        pictures: Ok(Vec::new()),
+        audio_bounds: Ok(()),
+        needs_healing: false,
+    }
+}
+
 /// Inspect `at` in one seekable pass without reading audio payloads into RAM.
 pub fn inspect_file(at: TrackFile<'_>, check_healing: bool) -> Result<InspectedFile, TagsError> {
     let path = at.path();
     let format = format_for_path(path)?;
     if matches!(format, AudioFormat::Aac | AudioFormat::Wav) {
-        return Ok(InspectedFile {
-            path: path.to_path_buf(),
-            format,
-            parsed: Ok(ParsedTruth::ReadOnly),
-            pictures: Ok(Vec::new()),
-            audio_bounds: Ok(()),
-            needs_healing: false,
-        });
+        return Ok(read_only_inspected(path, format));
+    }
+    let file = at.open().map_err(|source| TagsError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    inspect_opened(path, file, check_healing)
+}
+
+/// Inspect an already-opened seekable file in one header-only pass without
+/// reading audio payloads into RAM.
+pub(crate) fn inspect_opened(
+    path: &Path,
+    mut file: File,
+    check_healing: bool,
+) -> Result<InspectedFile, TagsError> {
+    let format = format_for_path(path)?;
+    if matches!(format, AudioFormat::Aac | AudioFormat::Wav) {
+        return Ok(read_only_inspected(path, format));
     }
     let io_err = |source: std::io::Error| TagsError::Io {
         path: path.display().to_string(),
         source,
     };
-    let mut file = at.open().map_err(io_err)?;
     let file_len = file.metadata().map_err(io_err)?.len();
     match format {
         AudioFormat::Flac => inspect_flac(path, &mut file, file_len, check_healing).map_err(io_err),

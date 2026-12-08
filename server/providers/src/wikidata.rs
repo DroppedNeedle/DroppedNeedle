@@ -371,7 +371,7 @@ fn reads_as_absent(code: &str) -> bool {
 }
 
 /// The ids an artist's picture is found by, read from its Wikidata item.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ArtistPictureIds {
     /// The Commons file name (P18).
     pub commons_file: Option<String>,
@@ -498,8 +498,9 @@ impl WikidataClient {
     }
 
     /// Resolve a Wikidata id to its Wikipedia title in one language and, when
-    /// the entity payload carries claims, its P18 image filename in the same
-    /// round-trip (`Some(p18)` when claims were present, `None` when absent).
+    /// the entity payload carries claims, its P18 image filename and P2722
+    /// Deezer artist id in the same round-trip (`Some(ids)` when claims were
+    /// present, `None` when absent).
     ///
     /// # Errors
     ///
@@ -509,7 +510,7 @@ impl WikidataClient {
         wikidata_id: &str,
         lang: &str,
         priority: RequestPriority,
-    ) -> Result<(Option<String>, Option<Option<String>>), ProviderError> {
+    ) -> Result<(Option<String>, Option<ArtistPictureIds>), ProviderError> {
         let Some(answer) = self.entity_data(wikidata_id, priority).await? else {
             return Ok((None, None));
         };
@@ -518,21 +519,8 @@ impl WikidataClient {
             .sitelinks
             .get(&format!("{lang}wiki"))
             .and_then(|link| link.title.clone());
-        let p18 = if entity.claims.is_empty() {
-            None
-        } else {
-            let filename = entity
-                .claims
-                .get(PROPERTY_IMAGE)
-                .and_then(|statements| statements.first())
-                .and_then(|claim| claim.mainsnak.as_ref())
-                .and_then(|snak| snak.datavalue.as_ref())
-                .and_then(|datavalue| datavalue.value.text())
-                .filter(|name| !name.is_empty())
-                .map(str::to_owned);
-            Some(filename)
-        };
-        Ok((title, p18))
+        let ids = (!entity.claims.is_empty()).then(|| picture_ids(&entity.claims));
+        Ok((title, ids))
     }
 
     /// Resolve a Wikidata id to its Wikipedia title in one language.

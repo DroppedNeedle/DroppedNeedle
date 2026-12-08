@@ -20,8 +20,8 @@ use droppedneedle_catalog::discover::facts::KeptFacts;
 use droppedneedle_catalog::discover::listening::band_links::BandLink;
 use droppedneedle_catalog::discover::listening::{
     AlbumRow, ArtistRow, Ask, FreshRow, JellyfinList, ListenedAlbum, ListeningData, ListeningError,
-    ListeningNetwork, LovedTrack, PlayedArtist, RankedAlbum, Read, ReleaseGroupFacts, ScoredArtist,
-    SourceContext, StatsRange, TagAlbum, UserMusic, WeeklyPlaylist,
+    ListeningNetwork, LovedTrack, PlayedArtist, RankedAlbum, Read, ScoredArtist, SourceContext,
+    StatsRange, TagAlbum, UserMusic, WeeklyPlaylist,
 };
 use droppedneedle_catalog::discover::ports::BoxFuture;
 use droppedneedle_catalog::discover::services::DiscoverDeps;
@@ -47,9 +47,8 @@ fn group(n: u8) -> String {
 }
 
 /// Scripted listening answers, the network behind the listening data.
-/// Each read answers its field (empty by default). Release-group facts
-/// fail while `musicbrainz_down` is set, the sitewide fresh releases
-/// (counted) while `fresh_down` is, the weekly playlist while
+/// Each read answers its field (empty by default). The sitewide fresh releases
+/// (counted) fail while `fresh_down` is set, the weekly playlist while
 /// `weekly_down` is, similar artists while `similar_down` is and an
 /// artist's discography while `albums_down` is. ListenBrainz's similar list
 /// answers `similar`, each row's score as its co-listening score, and
@@ -111,7 +110,6 @@ pub(crate) struct Script {
     pub tag_artists: Vec<ArtistRow>,
     pub tag_artists_reads: AtomicUsize,
     pub tag_albums: Vec<TagAlbum>,
-    pub release_group: Option<ReleaseGroupFacts>,
     /// The user's ListenBrainz weekly exploration playlist.
     pub weekly: Option<WeeklyPlaylist>,
     pub weekly_reads: AtomicUsize,
@@ -119,7 +117,6 @@ pub(crate) struct Script {
     pub recording_groups: HashMap<String, String>,
     /// When set, MusicBrainz release lookups never answer.
     pub release_lookups_hang: bool,
-    pub musicbrainz_down: AtomicBool,
     pub fresh_down: AtomicBool,
     /// When set, the sitewide fresh releases answer an empty list.
     pub fresh_empty: AtomicBool,
@@ -412,21 +409,6 @@ impl ListeningNetwork for Script {
         }
         ok(None)
     }
-    fn release_group<'a>(
-        &'a self,
-        _m: &'a str,
-        _p: RequestPriority,
-    ) -> Answer<'a, Option<ReleaseGroupFacts>> {
-        if self.musicbrainz_down.load(Ordering::SeqCst) {
-            return Box::pin(async {
-                Err(ListeningError::Provider(ProviderError::Unavailable {
-                    provider: "musicbrainz",
-                    retry_after: None,
-                }))
-            });
-        }
-        ok(self.release_group.clone())
-    }
     fn jellyfin_artists<'a>(
         &'a self,
         _id: &'a str,
@@ -500,15 +482,6 @@ fn queue_script() -> Script {
                 }
             })
             .collect(),
-        release_group: Some(ReleaseGroupFacts {
-            title: "Album".to_owned(),
-            artist_mbid: Some(SIMILAR.to_owned()),
-            artist_name: Some("Similar".to_owned()),
-            tags: vec!["shoegaze".to_owned()],
-            youtube_url: Some("https://youtu.be/dQw4w9WgXcQ".to_owned()),
-            first_release_id: None,
-            first_release_date: Some("1991-11-04".to_owned()),
-        }),
         ..Script::default()
     }
 }

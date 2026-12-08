@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { ArrowRight, ChevronDown, X } from 'lucide-svelte';
-	import { onMount } from 'svelte';
 
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
@@ -39,8 +38,8 @@
 	let dismissedFailureKeys = $state<string[]>([]);
 	const effectiveNow = $derived(now ?? currentTime);
 
-	onMount(() => {
-		if (now !== undefined) return;
+	$effect(() => {
+		if (now !== undefined || rawWorkItems.length === 0) return;
 		let timer: number | null = null;
 		const startTimer = () => {
 			if (timer !== null || document.hidden) return;

@@ -33,20 +33,10 @@ export interface RemoteTrackParams extends RemotePageParams {
 	genre?: string;
 }
 
-export interface RemoteSearchParams {
-	q: string;
-	limit?: number;
-}
-
 /** The album's title and artist, so Plex and Navidrome can match by name. */
 export interface RemoteMatchHints {
 	title?: string;
 	artist?: string;
-}
-
-export interface RemoteLyricsParams {
-	artist?: string;
-	title?: string;
 }
 
 export interface RemoteMixParams {

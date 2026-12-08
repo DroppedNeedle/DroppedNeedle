@@ -506,41 +506,78 @@ async fn a_play_of_a_generated_link_is_filed_under_its_recording() {
     app.stop().await;
 }
 
+async fn clear_youtube_tables(app: &TestApp) {
+    app.seed(
+        "DELETE FROM catalog_youtube_track_links;
+         DELETE FROM catalog_youtube_links;
+         DELETE FROM library_play_history;
+         DELETE FROM library_repair_snapshots;
+         DELETE FROM library_operation_jobs;
+         DELETE FROM catalog_playlist_tracks;
+         DELETE FROM catalog_playlists;
+         DELETE FROM library_album_match_state;
+         DELETE FROM local_album_external_identities;
+         DELETE FROM local_tracks;
+         DELETE FROM local_albums;
+         DELETE FROM local_artists;"
+            .to_owned(),
+    )
+    .await;
+}
+
+/// Offline-MusicBrainz YouTube journeys (unproven recordings, legacy links,
+/// late-arriving recordings, replacing links, imported playlist entries, and
+/// cover-URL sanitization) share one boot with table cleanup between phases.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn youtube_recording_rules_filing_imports_and_cover_sanitization() {
+    let (app, user) = searching_app("youtube-offline-suite", None).await;
+
+    phase_stores_only_provable_recording(&app, &user).await;
+    clear_youtube_tables(&app).await;
+    phase_older_link_takes_recording_only_from_one_accepted_track(&app).await;
+    clear_youtube_tables(&app).await;
+    phase_recording_held_later_is_filed_by_job(&app).await;
+    clear_youtube_tables(&app).await;
+    phase_replacing_a_link_clears_its_recording(&app).await;
+    clear_youtube_tables(&app).await;
+    phase_imported_entry_carries_recording_to_filed_play(&app).await;
+    clear_youtube_tables(&app).await;
+    phase_youtube_link_covers_only_from_known_addresses(&app, &user).await;
+
+    app.stop().await;
+}
+
 /// While MusicBrainz is down a new link stores no recording it cannot
 /// prove. From the library's copy it reads the id only under the rule for
 /// what the library holds, so a guess gives none; and a tag that is no
 /// MusicBrainz id reads as none. Each case has its own album and group.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_link_stores_only_a_recording_it_can_prove() {
-    let (app, user) = searching_app("youtube-mb-down", None).await;
-
-    hold_album(&app, "al1", GROUP, "Roads", Some(RECORDING)).await;
-    let made = generate(&app, &user, GROUP, "Roads").await;
+async fn phase_stores_only_provable_recording(app: &TestApp, user: &Login) {
+    hold_album(app, "al1", GROUP, "Roads", Some(RECORDING)).await;
+    let made = generate(app, user, GROUP, "Roads").await;
     assert_eq!(
         made["track_link"]["recording_mbid"], RECORDING,
         "musicbrainz down"
     );
-    assert_eq!(stored_recording_of(&app, GROUP), None, "musicbrainz down");
-    flag_unconfirmed(&app, "al1").await;
+    assert_eq!(stored_recording_of(app, GROUP), None, "musicbrainz down");
+    flag_unconfirmed(app, "al1").await;
     assert_eq!(
-        recording_listed_for(&app, &user, GROUP).await,
+        recording_listed_for(app, user, GROUP).await,
         Value::Null,
         "a guess"
     );
 
-    hold_album(&app, "al2", OTHER_GROUP, "Roads", Some("not-a-recording")).await;
-    generate(&app, &user, OTHER_GROUP, "Roads").await;
+    hold_album(app, "al2", OTHER_GROUP, "Roads", Some("not-a-recording")).await;
+    generate(app, user, OTHER_GROUP, "Roads").await;
     assert_eq!(
-        stored_recording_of(&app, OTHER_GROUP),
+        stored_recording_of(app, OTHER_GROUP),
         None,
         "a malformed tag"
     );
     assert_eq!(
-        recording_listed_for(&app, &user, OTHER_GROUP).await,
+        recording_listed_for(app, user, OTHER_GROUP).await,
         Value::Null,
         "a malformed tag"
     );
-    app.stop().await;
 }
 
 /// A link from before the column takes a recording only from the one
@@ -549,27 +586,25 @@ async fn a_link_stores_only_a_recording_it_can_prove() {
 /// disagree and a slot with no recording give it nothing; one recording on
 /// two tracks leaves its play by name. Each case has its own release group
 /// and user, so their plays are told apart.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_older_link_takes_a_recording_only_from_one_accepted_track() {
-    let app = TestApp::start("youtube-older").await;
+async fn phase_older_link_takes_recording_only_from_one_accepted_track(app: &TestApp) {
     let group = |n: u8| format!("11111111-1111-4111-8111-1111111111{n:02}");
 
     // It takes the id of the one track it fits, and its play is filed. First,
     // while it is the only track holding the recording.
     let user = app.login_user("listener-1").await;
     let fits = group(1);
-    hold_album(&app, "al1", &fits, "Roads", Some(RECORDING)).await;
-    saved_link(&app, &fits, " ROADS ", None).await;
-    let listed = recording_listed_for(&app, &user, &fits).await;
+    hold_album(app, "al1", &fits, "Roads", Some(RECORDING)).await;
+    saved_link(app, &fits, " ROADS ", None).await;
+    let listed = recording_listed_for(app, &user, &fits).await;
     assert_eq!(listed, RECORDING, "one track fits");
     assert_eq!(
-        stored_recording_of(&app, &fits),
+        stored_recording_of(app, &fits),
         None,
         "reading writes nothing"
     );
-    play(&app, &user, "youtube", &listed).await;
+    play(app, &user, "youtube", &listed).await;
     assert_eq!(
-        filed(&app, &user).0.as_deref(),
+        filed(app, &user).0.as_deref(),
         Some("al1-t"),
         "one track fits"
     );
@@ -577,21 +612,21 @@ async fn an_older_link_takes_a_recording_only_from_one_accepted_track() {
     // An unconfirmed best guess is not an accepted release group, whatever
     // its files' tags say.
     let guessed = group(2);
-    hold_album(&app, "al2", &guessed, "Roads", Some(RECORDING)).await;
-    flag_unconfirmed(&app, "al2").await;
-    saved_link(&app, &guessed, "Roads", None).await;
+    hold_album(app, "al2", &guessed, "Roads", Some(RECORDING)).await;
+    flag_unconfirmed(app, "al2").await;
+    saved_link(app, &guessed, "Roads", None).await;
     assert_eq!(
-        recording_listed_for(&app, &user, &guessed).await,
+        recording_listed_for(app, &user, &guessed).await,
         Value::Null,
         "a guessed album"
     );
 
     // The same disc and number under another title is another track.
     let retitled = group(3);
-    hold_album(&app, "al3", &retitled, "Roads", Some(RECORDING)).await;
-    saved_link(&app, &retitled, "Sour Times", None).await;
+    hold_album(app, "al3", &retitled, "Roads", Some(RECORDING)).await;
+    saved_link(app, &retitled, "Sour Times", None).await;
     assert_eq!(
-        recording_listed_for(&app, &user, &retitled).await,
+        recording_listed_for(app, &user, &retitled).await,
         Value::Null,
         "another title"
     );
@@ -599,11 +634,11 @@ async fn an_older_link_takes_a_recording_only_from_one_accepted_track() {
     // Two editions with different recordings at the slot: which one the
     // link stands for cannot be told.
     let editions = group(4);
-    hold_album(&app, "al4", &editions, "Roads", Some(RECORDING)).await;
-    hold_album(&app, "al5", &editions, "Roads", Some(OTHER_RECORDING)).await;
-    saved_link(&app, &editions, "Roads", None).await;
+    hold_album(app, "al4", &editions, "Roads", Some(RECORDING)).await;
+    hold_album(app, "al5", &editions, "Roads", Some(OTHER_RECORDING)).await;
+    saved_link(app, &editions, "Roads", None).await;
     assert_eq!(
-        recording_listed_for(&app, &user, &editions).await,
+        recording_listed_for(app, &user, &editions).await,
         Value::Null,
         "editions that disagree"
     );
@@ -612,14 +647,14 @@ async fn an_older_link_takes_a_recording_only_from_one_accepted_track() {
     // play stays by name, with its id.
     let user = app.login_user("listener-5").await;
     let (shared, elsewhere) = (group(5), group(6));
-    hold_album(&app, "al6", &shared, "Roads", Some(RECORDING)).await;
-    hold_album(&app, "al7", &elsewhere, "Roads", Some(RECORDING)).await;
-    saved_link(&app, &shared, "Roads", None).await;
-    let listed = recording_listed_for(&app, &user, &shared).await;
+    hold_album(app, "al6", &shared, "Roads", Some(RECORDING)).await;
+    hold_album(app, "al7", &elsewhere, "Roads", Some(RECORDING)).await;
+    saved_link(app, &shared, "Roads", None).await;
+    let listed = recording_listed_for(app, &user, &shared).await;
     assert_eq!(listed, RECORDING, "a recording on two tracks");
-    play(&app, &user, "youtube", &listed).await;
+    play(app, &user, "youtube", &listed).await;
     assert_eq!(
-        filed(&app, &user),
+        filed(app, &user),
         (None, Some(RECORDING.to_owned())),
         "a recording on two tracks"
     );
@@ -628,39 +663,33 @@ async fn an_older_link_takes_a_recording_only_from_one_accepted_track() {
     // though its names fit a track.
     let user = app.login_user("listener-6").await;
     let untagged = group(7);
-    hold_album(&app, "al8", &untagged, "Roads", None).await;
-    saved_link(&app, &untagged, "Roads", None).await;
-    let listed = recording_listed_for(&app, &user, &untagged).await;
+    hold_album(app, "al8", &untagged, "Roads", None).await;
+    saved_link(app, &untagged, "Roads", None).await;
+    let listed = recording_listed_for(app, &user, &untagged).await;
     assert_eq!(listed, Value::Null, "no recording");
-    play(&app, &user, "youtube", &listed).await;
-    run_filing_job(&app).await;
-    assert_eq!(filed(&app, &user), (None, None), "no recording");
-    app.stop().await;
+    play(app, &user, "youtube", &listed).await;
+    run_filing_job(app).await;
+    assert_eq!(filed(app, &user), (None, None), "no recording");
 }
 
 /// A recording the library gets later: the filing job files the play kept
 /// with it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_recording_held_later_is_filed_by_the_job() {
-    let app = TestApp::start("youtube-later").await;
-    let user = app.login_user("listener").await;
-    saved_link(&app, GROUP, "Roads", Some(RECORDING)).await;
+async fn phase_recording_held_later_is_filed_by_job(app: &TestApp) {
+    let user = app.login_user("listener-later").await;
+    saved_link(app, GROUP, "Roads", Some(RECORDING)).await;
 
-    let listed = listed_recording(&app, &user).await;
+    let listed = listed_recording(app, &user).await;
     assert_eq!(listed, RECORDING);
-    play(&app, &user, "youtube", &listed).await;
-    assert_eq!(filed(&app, &user).0, None);
+    play(app, &user, "youtube", &listed).await;
+    assert_eq!(filed(app, &user).0, None);
 
-    hold_album(&app, "al1", GROUP, "Roads", Some(RECORDING)).await;
-    run_filing_job(&app).await;
-    assert_eq!(filed(&app, &user).0.as_deref(), Some("al1-t"));
-    app.stop().await;
+    hold_album(app, "al1", GROUP, "Roads", Some(RECORDING)).await;
+    run_filing_job(app).await;
+    assert_eq!(filed(app, &user).0.as_deref(), Some("al1-t"));
 }
 
 /// A link saved again over an old one keeps no old recording.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn replacing_a_link_clears_its_recording() {
-    let app = TestApp::start("youtube-replace").await;
+async fn phase_replacing_a_link_clears_its_recording(app: &TestApp) {
     let store = LinkStore::new(CollectionsDb::new(
         app.state().library.db.clone(),
         Arc::new(SystemClock),
@@ -682,26 +711,23 @@ async fn replacing_a_link_clears_its_recording() {
         .save_track_links(album.clone(), vec![track("old-video-1", Some(RECORDING))])
         .await
         .expect("the link saves");
-    assert_eq!(stored_recording(&app).as_deref(), Some(RECORDING));
+    assert_eq!(stored_recording(app).as_deref(), Some(RECORDING));
     store
         .save_track_links(album, vec![track("new-video-1", None)])
         .await
         .expect("the link saves again");
-    assert_eq!(stored_recording(&app), None);
-    app.stop().await;
+    assert_eq!(stored_recording(app), None);
 }
 
 /// An imported entry keeps the id its server gave, cleaned, and a play of it
 /// is filed. Moved to another source it no longer speaks for that source.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_imported_entry_carries_its_recording_to_a_filed_play() {
+async fn phase_imported_entry_carries_recording_to_filed_play(app: &TestApp) {
     use droppedneedle_catalog::collections::remote_import::PlaylistImportSink;
     use droppedneedle_media::remotes::models::{SourceName, TrackView};
     use droppedneedle_media::remotes::source::ImportSink as _;
 
-    let app = TestApp::start("youtube-imported").await;
-    let user = app.login_user("listener").await;
-    hold_album(&app, "al1", GROUP, "Roads", Some(RECORDING)).await;
+    let user = app.login_user("listener-imported").await;
+    hold_album(app, "al1", GROUP, "Roads", Some(RECORDING)).await;
     let entry = |id: &str, recording: &str| TrackView {
         source: SourceName::Jellyfin,
         id: id.to_owned(),
@@ -741,13 +767,13 @@ async fn an_imported_entry_carries_its_recording_to_a_filed_play() {
     assert_eq!(detail["tracks"][1]["recording_mbid"], Value::Null);
 
     play(
-        &app,
+        app,
         &user,
         "jellyfin",
         &detail["tracks"][0]["recording_mbid"],
     )
     .await;
-    assert_eq!(filed(&app, &user).0.as_deref(), Some("al1-t"));
+    assert_eq!(filed(app, &user).0.as_deref(), Some("al1-t"));
 
     let entry_id = detail["tracks"][0]["id"].as_str().expect("entry id");
     let (status, moved) = app
@@ -760,21 +786,18 @@ async fn an_imported_entry_carries_its_recording_to_a_filed_play() {
         .await;
     assert_eq!(status, StatusCode::OK, "{moved}");
     assert_eq!(moved["recording_mbid"], Value::Null);
-    app.stop().await;
 }
 
 /// Cover addresses on shared YouTube links are kept only when viewers'
 /// browsers may load them: an own image route, a base path cut off, or
 /// https on a known art host. Every write applies the rule, and a stored
 /// address that does not pass it reads as no cover.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn youtube_link_covers_only_from_known_addresses() {
+async fn phase_youtube_link_covers_only_from_known_addresses(app: &TestApp, user: &Login) {
     const TRACKER: &str = "https://tracker.example/pixel.png?viewer=1";
     const YOUTUBE: &str = "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg";
     const MBID: &str = "8a7b6c5d-1234-4abc-9def-0123456789ab";
     let route = format!("/api/v3/covers/release-group/{MBID}?size=250");
     let based = format!("/music/api/v3/covers/release-group/{MBID}?size=250");
-    let (app, user) = searching_app("youtube-covers", None).await;
     let headers = [("authorization", user.authorization.as_str())];
 
     // A row stored before the rule reads as no cover, in both lists.
@@ -984,5 +1007,4 @@ async fn youtube_link_covers_only_from_known_addresses() {
             .await;
         assert_eq!(entry["cover_url"], kept, "{album}");
     }
-    app.stop().await;
 }

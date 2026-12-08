@@ -4,74 +4,176 @@
 //! clients consume, with the shipped defaults; the acquisition clients fill it
 //! from the download policy settings ([`UsenetPolicy::from_saved`]).
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::landing::quality::{RecipeFit, names_format, recipe_fit};
-use crate::settings::{clamp_u32, clamp_u64};
+use crate::settings::{
+    clamp_u32, clamp_u64, has_ignored_term, missing_required_term, normalise_terms,
+};
 use droppedneedle_kernel::runtime_config::sections::{DownloadPolicy, QualityRecipeEntry};
 
 /// Words in a release title that name a format a recipe cannot list.
 const OTHER_FORMAT_WORDS: [&str; 7] = ["ogg", "vorbis", "opus", "aac", "m4a", "alac", "wav"];
 
-/// Sampling rates above CD's, in kHz as titles give them (88.2 as 88).
-const ABOVE_CD_RATES: [&str; 4] = ["88", "96", "176", "192"];
+/// Sample-rate tokens recognized in Usenet release titles, highest first.
+const SAMPLE_RATES: [(&str, &str, i32); 10] = [
+    ("384", "384khz", 384_000),
+    ("192", "192khz", 192_000),
+    ("176.4", "176.4khz", 176_400),
+    ("176", "176khz", 176_400),
+    ("96", "96khz", 96_000),
+    ("88.2", "88.2khz", 88_200),
+    ("88", "88khz", 88_200),
+    ("48", "48khz", 48_000),
+    ("44.1", "44.1khz", 44_100),
+    ("44", "44khz", 44_100),
+];
 
-/// A text's words, lowercased.
-fn words(text: &str) -> Vec<String> {
-    text.split(|ch: char| !ch.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(str::to_lowercase)
-        .collect()
+/// CD-range sample rates accepted alongside a `16` bit-depth pair.
+const CD_RATES: [(&str, &str, i32); 3] = [
+    ("48", "48khz", 48_000),
+    ("44.1", "44.1khz", 44_100),
+    ("44", "44khz", 44_100),
+];
+
+/// Whether `chars[i]` is a decimal dot in an audio sample rate (`44.1`,
+/// `88.2`, `176.4`, `352.8`, with or without `kHz`) rather than a dot
+/// separating dotted scene release tokens (`1994.24-96`, `1994.24bit`,
+/// `1994.96kHz`, `1994.128kbps`, `24.96`).
+fn is_decimal_dot(current: &str, chars: &[char], i: usize) -> bool {
+    chars[i] == '.'
+        && (2..=3).contains(&current.len())
+        && current.bytes().all(|b| b.is_ascii_digit())
+        && chars.get(i + 1).is_some_and(char::is_ascii_digit)
+        && chars.get(i + 2).is_none_or(|c| !c.is_ascii_digit())
 }
 
-/// The words a release title says: its own, less those of the artist and
-/// title asked for, which say nothing about the release. An album called
-/// Opus does not make its release an Opus one.
-pub(crate) struct TitleWords(Vec<String>);
+/// Split `text` into lowercased tokens, keeping a decimal `.` in sample rates
+/// intact (`44.1kHz` -> `44.1khz`, `88.2` -> `88.2`) while splitting dotted
+/// scene names (`Artist.Album.1994.24-96.FLAC`).
+fn words(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch.is_alphanumeric() || is_decimal_dot(&current, &chars, i) {
+            current.extend(ch.to_lowercase());
+        } else if !current.is_empty() {
+            out.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+/// The words a release title says: its own, with requested artist/album tokens
+/// masked to `None` gaps outside brackets so an album called Opus or 24 does
+/// not disguise or fabricate quality signals, while bracketed release tags
+/// remain intact and adjacent pairs never bridge across a masked token or
+/// bracket edge.
+pub(crate) struct TitleWords(Vec<Option<String>>);
 
 impl TitleWords {
     pub(crate) fn new(title: &str, names: &[&str]) -> Self {
-        let asked: Vec<String> = names.iter().flat_map(|name| words(name)).collect();
-        TitleWords(
-            words(title)
-                .into_iter()
-                .filter(|word| !asked.contains(word))
-                .collect(),
-        )
+        let mut asked: HashMap<String, usize> = HashMap::new();
+        for name in names {
+            for word in words(name) {
+                *asked.entry(word).or_insert(0) += 1;
+            }
+        }
+
+        let chars: Vec<char> = title.chars().collect();
+        let mut out: Vec<Option<String>> = Vec::new();
+        let mut current = String::new();
+        let mut depth: usize = 0;
+
+        let flush = |current: &mut String,
+                     inside_brackets: bool,
+                     asked: &mut HashMap<String, usize>,
+                     out: &mut Vec<Option<String>>| {
+            if current.is_empty() {
+                return;
+            }
+            let word = std::mem::take(current);
+            if !inside_brackets
+                && let Some(count) = asked.get_mut(&word)
+                && *count > 0
+            {
+                *count -= 1;
+                out.push(None);
+                return;
+            }
+            out.push(Some(word));
+        };
+
+        for (i, &ch) in chars.iter().enumerate() {
+            if ch.is_alphanumeric() || is_decimal_dot(&current, &chars, i) {
+                current.extend(ch.to_lowercase());
+            } else {
+                flush(&mut current, depth > 0, &mut asked, &mut out);
+                match ch {
+                    '(' | '[' | '{' => {
+                        out.push(None);
+                        depth += 1;
+                    }
+                    ')' | ']' | '}' => {
+                        out.push(None);
+                        depth = depth.saturating_sub(1);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        flush(&mut current, depth > 0, &mut asked, &mut out);
+        TitleWords(out)
     }
 
     /// Whether the title has this word.
     pub(crate) fn says(&self, word: &str) -> bool {
-        self.0.iter().any(|known| known == word)
+        self.0.iter().any(|known| known.as_deref() == Some(word))
     }
 
-    /// Whether the title has these two words in a row.
+    /// Whether the title has these two words immediately adjacent with no gap.
     fn says_pair(&self, first: &str, second: &str) -> bool {
         self.0
             .windows(2)
-            .any(|pair| pair[0] == first && pair[1] == second)
+            .any(|pair| pair[0].as_deref() == Some(first) && pair[1].as_deref() == Some(second))
+    }
+}
+
+/// Quality facts inferred from a Usenet release's Newznab categories and
+/// title words (excluding the requested artist and album names).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UsenetQuality {
+    pub format: Option<&'static str>,
+    pub other_format_only: bool,
+    pub bitrate_kbps: Option<i32>,
+    pub is_v0: bool,
+    pub bit_depth: Option<i32>,
+    pub sample_rate_hz: Option<i32>,
+    pub hi_res_claimed: bool,
+    pub tier: Option<QualityTier>,
+    pub max_possible_tier: Option<QualityTier>,
+}
+
+impl UsenetQuality {
+    /// Whether the title claims above-CD resolution (24-bit, hi-res, or > 48 kHz).
+    pub(crate) fn is_above_cd(&self) -> bool {
+        self.hi_res_claimed
+            || self.bit_depth.is_some_and(|depth| depth > 16)
+            || self.sample_rate_hz.is_some_and(|rate| rate > 48_000)
     }
 
-    /// Whether the title says 24-bit or hi-res.
-    fn says_hi_res(&self) -> bool {
-        self.says("24bit")
-            || self.says_pair("24", "bit")
-            || self.says("hires")
-            || self.says_pair("hi", "res")
-    }
-
-    /// Whether the title says more than CD quality: 24-bit (also `24 bits`)
-    /// or hi-res, or a rate above 48 kHz (`24-96`, `24/192`, `96kHz`,
-    /// `192 kHz`).
-    pub(crate) fn says_above_cd(&self) -> bool {
-        self.says_hi_res()
-            || self.says("24bits")
-            || self.says_pair("24", "bits")
-            || ABOVE_CD_RATES.iter().any(|rate| {
-                self.says_pair("24", rate)
-                    || self.says_pair(rate, "khz")
-                    || self.says(&format!("{rate}khz"))
-            })
+    /// Whether the release carries lossless or hi-res/bit-depth/>48kHz claims
+    /// that should be judged against FLAC entries in a quality recipe.
+    pub(crate) fn is_flac_like(&self) -> bool {
+        self.format == Some("flac")
+            || self.hi_res_claimed
+            || self.bit_depth.is_some()
+            || self.sample_rate_hz.is_some_and(|rate| rate > 48_000)
     }
 }
 
@@ -130,6 +232,169 @@ impl QualityTier {
     }
 }
 
+/// Infer format, bitrate, bit depth, sample rate and tier bounds from a
+/// Usenet release's Newznab categories and title (excluding requested names).
+pub(crate) fn infer_usenet_quality(
+    category_ids: &[i32],
+    title: &str,
+    names: &[&str],
+) -> UsenetQuality {
+    let said = TitleWords::new(title, names);
+    infer_usenet_quality_from_words(category_ids, &said)
+}
+
+fn infer_usenet_quality_from_words(category_ids: &[i32], said: &TitleWords) -> UsenetQuality {
+    let other_format_only = OTHER_FORMAT_WORDS.iter().any(|word| said.says(word))
+        && !said.says("flac")
+        && !said.says("mp3");
+    let mut out = UsenetQuality {
+        format: None,
+        other_format_only,
+        bitrate_kbps: None,
+        is_v0: false,
+        bit_depth: None,
+        sample_rate_hz: None,
+        hi_res_claimed: false,
+        tier: None,
+        max_possible_tier: None,
+    };
+
+    let lossless = category_ids.contains(&3040) || said.says("flac") || said.says("lossless");
+    if lossless {
+        out.format = Some("flac");
+        out.tier = Some(QualityTier::Lossless);
+        out.max_possible_tier = Some(QualityTier::Lossless);
+    }
+
+    out.hi_res_claimed = said.says("hires") || said.says_pair("hi", "res");
+
+    if said.says("24bit")
+        || said.says_pair("24", "bit")
+        || said.says("24bits")
+        || said.says_pair("24", "bits")
+    {
+        out.bit_depth = Some(24);
+    } else if said.says("16bit")
+        || said.says_pair("16", "bit")
+        || said.says("16bits")
+        || said.says_pair("16", "bits")
+    {
+        out.bit_depth = Some(16);
+    }
+
+    for &(rate, rate_khz, hz) in &SAMPLE_RATES {
+        if said.says(rate_khz) || said.says_pair(rate, "khz") {
+            out.sample_rate_hz = Some(hz);
+            break;
+        }
+    }
+
+    for &(rate, rate_khz, hz) in &SAMPLE_RATES {
+        if said.says_pair("24", rate) || said.says_pair("24", rate_khz) {
+            out.bit_depth = Some(24);
+            out.sample_rate_hz = Some(out.sample_rate_hz.map_or(hz, |prev| prev.max(hz)));
+            break;
+        }
+    }
+    if out.bit_depth.is_none() {
+        for &(rate, rate_khz, hz) in &CD_RATES {
+            if said.says_pair("16", rate) || said.says_pair("16", rate_khz) {
+                out.bit_depth = Some(16);
+                out.sample_rate_hz.get_or_insert(hz);
+                break;
+            }
+        }
+    }
+
+    if out.hi_res_claimed
+        || out.bit_depth.is_some()
+        || out.sample_rate_hz.is_some_and(|rate| rate > 48_000)
+    {
+        out.max_possible_tier = Some(QualityTier::Lossless);
+    }
+
+    if !lossless
+        && !out.hi_res_claimed
+        && out.bit_depth.is_none()
+        && out.sample_rate_hz.is_none_or(|rate| rate <= 48_000)
+    {
+        let mp3_context = category_ids.contains(&3010)
+            || said.says("mp3")
+            || said.says("cbr")
+            || said.says("vbr")
+            || said.says("kbps");
+        if said.says("320kbps")
+            || said.says("cbr320")
+            || said.says_pair("320", "kbps")
+            || (mp3_context && said.says("320"))
+        {
+            out.format = Some("mp3");
+            out.bitrate_kbps = Some(320);
+            out.tier = Some(QualityTier::Mp3_320);
+            out.max_possible_tier = Some(QualityTier::Mp3_320);
+        } else if said.says("256kbps")
+            || said.says("cbr256")
+            || said.says_pair("256", "kbps")
+            || (mp3_context && said.says("256"))
+        {
+            out.format = Some("mp3");
+            out.bitrate_kbps = Some(256);
+            out.tier = Some(QualityTier::Mp3_256);
+            out.max_possible_tier = Some(QualityTier::Mp3_256);
+        } else if said.says("v0") || said.says("vbr0") || said.says_pair("vbr", "0") {
+            out.format = Some("mp3");
+            out.bitrate_kbps = Some(245);
+            out.is_v0 = true;
+            out.tier = Some(QualityTier::Mp3_192);
+            out.max_possible_tier = Some(QualityTier::Mp3_256);
+        } else if said.says("192kbps")
+            || said.says("cbr192")
+            || said.says_pair("192", "kbps")
+            || said.says("v2")
+            || said.says("vbr2")
+            || said.says_pair("vbr", "2")
+            || (mp3_context && said.says("192"))
+        {
+            out.format = Some("mp3");
+            out.bitrate_kbps = Some(192);
+            out.tier = Some(QualityTier::Mp3_192);
+            out.max_possible_tier = Some(QualityTier::Mp3_192);
+        } else if said.says("128kbps")
+            || said.says("cbr128")
+            || said.says_pair("128", "kbps")
+            || (mp3_context && said.says("128"))
+        {
+            out.format = Some("mp3");
+            out.bitrate_kbps = Some(128);
+            out.tier = Some(QualityTier::Low);
+            out.max_possible_tier = Some(QualityTier::Low);
+        } else if category_ids.contains(&3010) || said.says("mp3") {
+            out.format = Some("mp3");
+            out.max_possible_tier = Some(QualityTier::Mp3_320);
+        }
+    }
+
+    if out.format.is_none()
+        && out.max_possible_tier.is_none()
+        && (said.says("ogg") || said.says("vorbis") || said.says("opus") || said.says("aac"))
+    {
+        out.max_possible_tier = Some(QualityTier::Mp3_320);
+    }
+
+    out
+}
+
+/// Highest quality tier a Usenet release could plausibly hold from its Newznab
+/// categories and title words (excluding the requested artist and album names).
+/// Returns `None` when neither categories nor title identify a format/tier.
+pub(crate) fn max_possible_tier(
+    category_ids: &[i32],
+    title: &str,
+    names: &[&str],
+) -> Option<QualityTier> {
+    infer_usenet_quality(category_ids, title, names).max_possible_tier
+}
+
 /// Accepted quality range plus the Usenet timeout/retention knobs.
 ///
 /// Shipped defaults: `quality_min "mp3_320"`, `quality_max "lossless"`,
@@ -161,6 +426,10 @@ pub struct UsenetPolicy {
     pub retention_days: u32,
     /// Hard upper bound on one album's total size in MB (0 = unbounded).
     pub max_size_mb: u64,
+    /// Normalised terms whose appearance in a release title refuses it.
+    pub ignored_terms: Vec<String>,
+    /// Normalised terms that must all appear in a release title.
+    pub required_terms: Vec<String>,
     /// Stored `DownloadPolicy` revision this policy was built from, when read
     /// from the live config store.
     pub policy_revision: Option<i64>,
@@ -180,6 +449,8 @@ impl Default for UsenetPolicy {
             queued_timeout: Duration::from_secs(120 * 60),
             retention_days: 0,
             max_size_mb: 0,
+            ignored_terms: Vec::new(),
+            required_terms: Vec::new(),
             policy_revision: None,
         }
     }
@@ -211,6 +482,8 @@ impl UsenetPolicy {
         out.quality_recipe.clone_from(&policy.quality_recipe);
         out.retention_days = clamp_u32(policy.usenet_retention_days);
         out.max_size_mb = clamp_u64(policy.max_size_mb);
+        out.ignored_terms = normalise_terms(&policy.ignored_terms);
+        out.required_terms = normalise_terms(&policy.required_terms);
         out.stall_timeout =
             Duration::from_secs(clamp_u64(policy.download_stall_timeout_minutes).max(1) * 60);
         out.queued_timeout =
@@ -237,19 +510,92 @@ impl UsenetPolicy {
         !(lossless_out || lossy_out)
     }
 
-    /// Whether a release's title leaves it inside the recipe. It is refused
-    /// when it names another format and neither FLAC nor MP3, or says 24-bit
-    /// or hi-res where no FLAC entry admits 24-bit. Words of `names` (the
-    /// artist and title asked for) say nothing, so an album called Opus
-    /// stands. Whatever the title does not say, the landing decides.
-    pub fn accepts_title(&self, title: &str, names: &[&str]) -> bool {
-        let said = TitleWords::new(title, names);
-        let other_format = OTHER_FORMAT_WORDS.iter().any(|word| said.says(word));
-        if other_format && !said.says("flac") && !said.says("mp3") {
+    /// Whether a release's Newznab categories and title leave it inside the
+    /// recipe and tier band. Refuses unsupported formats when neither FLAC nor
+    /// MP3 is named, enforces FLAC depth/rate ceilings when lossless or hi-res
+    /// is claimed, and checks MP3 bitrates against both the recipe and tier
+    /// band. Words of `names` (the artist and title asked for) say nothing
+    /// outside brackets.
+    pub fn accepts_release(&self, category_ids: &[i32], title: &str, names: &[&str]) -> bool {
+        if !self.accepts_categories(category_ids) {
             return false;
         }
-        !said.says_hi_res()
-            || recipe_fit(&self.quality_recipe, "flac", None, Some(24), None) != RecipeFit::Outside
+        let said = TitleWords::new(title, names);
+        let inferred = infer_usenet_quality_from_words(category_ids, &said);
+        if inferred.other_format_only {
+            return false;
+        }
+        if inferred.is_flac_like() {
+            let depth = inferred.bit_depth.or(inferred.hi_res_claimed.then_some(24));
+            return recipe_fit(
+                &self.quality_recipe,
+                "flac",
+                None,
+                depth,
+                inferred.sample_rate_hz,
+            ) != RecipeFit::Outside;
+        }
+        if inferred.format == Some("mp3") {
+            if !names_format(&self.quality_recipe, "mp3") {
+                return false;
+            }
+            if let Some(rate) = inferred.bitrate_kbps
+                && recipe_fit(&self.quality_recipe, "mp3", Some(rate), None, None)
+                    == RecipeFit::Outside
+            {
+                return false;
+            }
+            return inferred.tier.is_none_or(|tier| self.accepts_tier(tier));
+        }
+        true
+    }
+
+    /// Whether a release's title alone leaves it inside the recipe.
+    pub fn accepts_title(&self, title: &str, names: &[&str]) -> bool {
+        self.accepts_release(&[], title, names)
+    }
+
+    /// Position in `quality_recipe` that admits this release: `Step(step)` ->
+    /// `step`, `Unshown` or unknown -> `quality_recipe.len()`, `Outside` ->
+    /// `usize::MAX`.
+    pub fn recipe_rank_for(&self, category_ids: &[i32], title: &str, names: &[&str]) -> usize {
+        if !self.accepts_categories(category_ids) {
+            return usize::MAX;
+        }
+        let said = TitleWords::new(title, names);
+        let inferred = infer_usenet_quality_from_words(category_ids, &said);
+        if inferred.other_format_only {
+            return usize::MAX;
+        }
+        let fit = if inferred.is_flac_like() {
+            let depth = inferred.bit_depth.or(inferred.hi_res_claimed.then_some(24));
+            recipe_fit(
+                &self.quality_recipe,
+                "flac",
+                None,
+                depth,
+                inferred.sample_rate_hz,
+            )
+        } else if inferred.format == Some("mp3") {
+            if inferred.tier.is_some_and(|tier| !self.accepts_tier(tier)) {
+                RecipeFit::Outside
+            } else {
+                recipe_fit(
+                    &self.quality_recipe,
+                    "mp3",
+                    inferred.bitrate_kbps,
+                    None,
+                    None,
+                )
+            }
+        } else {
+            RecipeFit::Unshown
+        };
+        match fit {
+            RecipeFit::Step(step) => step,
+            RecipeFit::Unshown => self.quality_recipe.len(),
+            RecipeFit::Outside => usize::MAX,
+        }
     }
 
     /// Retention gate: `None` age is unknown, never rejected; otherwise the
@@ -269,7 +615,17 @@ impl UsenetPolicy {
         if self.max_size_mb == 0 {
             return true;
         }
-        size_bytes <= self.max_size_mb * 1024 * 1024
+        size_bytes <= self.max_size_mb.saturating_mul(1024 * 1024)
+    }
+
+    /// Whether `title` contains any configured ignored term (case-insensitive).
+    pub fn has_ignored_term(&self, title: &str) -> bool {
+        has_ignored_term(title, &self.ignored_terms)
+    }
+
+    /// Whether `title` is missing any configured required term (case-insensitive).
+    pub fn missing_required_term(&self, title: &str) -> bool {
+        missing_required_term(title, &self.required_terms)
     }
 }
 
@@ -309,5 +665,307 @@ mod tests {
         for (policy, title, names, want) in rows {
             assert_eq!(policy.accepts_title(title, names), *want, "{title}");
         }
+    }
+
+    #[test]
+    fn max_possible_tier_parses_lossless_mp3_and_unknown_releases() {
+        let names: &[&str] = &["Portishead", "Dummy"];
+        let rows: &[(&[i32], &str, Option<QualityTier>)] = &[
+            (
+                &[3040],
+                "Portishead - Dummy (1994)",
+                Some(QualityTier::Lossless),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy [FLAC 24-192]",
+                Some(QualityTier::Lossless),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy [24 bit]",
+                Some(QualityTier::Lossless),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy Lossless",
+                Some(QualityTier::Lossless),
+            ),
+            (&[3010], "Portishead - Dummy", Some(QualityTier::Mp3_320)),
+            (
+                &[3000],
+                "Portishead - Dummy [MP3]",
+                Some(QualityTier::Mp3_320),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy [320kbps]",
+                Some(QualityTier::Mp3_320),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy [CBR320]",
+                Some(QualityTier::Mp3_320),
+            ),
+            (
+                &[3010],
+                "Portishead - Dummy (1994) 256",
+                Some(QualityTier::Mp3_256),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy [V0]",
+                Some(QualityTier::Mp3_256),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy [VBR0]",
+                Some(QualityTier::Mp3_256),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy [V2]",
+                Some(QualityTier::Mp3_192),
+            ),
+            (
+                &[3010],
+                "Portishead - Dummy 192",
+                Some(QualityTier::Mp3_192),
+            ),
+            (
+                &[3010],
+                "Portishead - Dummy (1994) 128",
+                Some(QualityTier::Low),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy [128kbps]",
+                Some(QualityTier::Low),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy [OGG]",
+                Some(QualityTier::Mp3_320),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy [OPUS]",
+                Some(QualityTier::Mp3_320),
+            ),
+            (
+                &[3000],
+                "Portishead - Dummy [AAC]",
+                Some(QualityTier::Mp3_320),
+            ),
+            (&[3000], "Portishead - Dummy (1994)", None),
+        ];
+        for (cats, title, want) in rows {
+            assert_eq!(max_possible_tier(cats, title, names), *want, "{title}");
+        }
+        assert_eq!(
+            max_possible_tier(&[3000], "Schiller - Opus (2013)", &["Schiller", "Opus"]),
+            None
+        );
+    }
+
+    #[test]
+    fn usenet_policy_parses_decimal_khz_numeric_titles_v0_and_hires_ceilings() {
+        let default = UsenetPolicy::v2_defaults();
+        let album: &[&str] = &["Portishead", "Dummy"];
+
+        // Decimal kHz parsing: 44.1kHz, 88.2kHz, 176.4kHz.
+        assert_eq!(
+            infer_usenet_quality(&[3000], "Portishead - Dummy [FLAC 44.1kHz]", album)
+                .sample_rate_hz,
+            Some(44_100)
+        );
+        assert_eq!(
+            infer_usenet_quality(&[3000], "Portishead - Dummy [FLAC 88.2 kHz]", album)
+                .sample_rate_hz,
+            Some(88_200)
+        );
+        assert_eq!(
+            infer_usenet_quality(&[3000], "Portishead - Dummy [FLAC 176.4kHz]", album)
+                .sample_rate_hz,
+            Some(176_400)
+        );
+
+        // 24/48 ceiling rejects 24-96 and 88.2kHz while accepting 24-48 and 44.1kHz.
+        let cap_24_48 = UsenetPolicy {
+            quality_recipe: serde_json::from_value(serde_json::json!([
+                {"format": "flac", "quality": "24_48"},
+            ]))
+            .expect("recipe"),
+            quality_min: QualityTier::Lossless,
+            quality_max: QualityTier::Lossless,
+            ..UsenetPolicy::v2_defaults()
+        };
+        assert!(!cap_24_48.accepts_release(&[3040], "Portishead - Dummy [FLAC 24-96]", album));
+        assert!(!cap_24_48.accepts_release(&[3040], "Portishead - Dummy [FLAC 88.2kHz]", album));
+        assert!(cap_24_48.accepts_release(&[3040], "Portishead - Dummy [FLAC 24-48]", album));
+        assert!(cap_24_48.accepts_release(&[3040], "Portishead - Dummy [FLAC 44.1kHz]", album));
+
+        // MP3 with CD sample rate parses as MP3, never FLAC.
+        let mp3_320_44 =
+            infer_usenet_quality(&[3000], "Portishead - Dummy [MP3 320kbps 44.1kHz]", album);
+        assert_eq!(mp3_320_44.format, Some("mp3"));
+        assert_eq!(mp3_320_44.bitrate_kbps, Some(320));
+        assert_eq!(mp3_320_44.sample_rate_hz, Some(44_100));
+        assert_eq!(mp3_320_44.max_possible_tier, Some(QualityTier::Mp3_320));
+
+        let mp3_128_48 =
+            infer_usenet_quality(&[3000], "Portishead - Dummy [MP3 128kbps 48kHz]", album);
+        assert_eq!(mp3_128_48.format, Some("mp3"));
+        assert_eq!(mp3_128_48.bitrate_kbps, Some(128));
+        assert_eq!(mp3_128_48.max_possible_tier, Some(QualityTier::Low));
+
+        let mp3_only = UsenetPolicy {
+            quality_recipe: serde_json::from_value(serde_json::json!([
+                {"format": "mp3", "quality": "custom", "min_bitrate_kbps": 320},
+            ]))
+            .expect("recipe"),
+            quality_min: QualityTier::Mp3_320,
+            quality_max: QualityTier::Mp3_320,
+            ..UsenetPolicy::v2_defaults()
+        };
+        let flac_only_cd = UsenetPolicy {
+            quality_recipe: serde_json::from_value(serde_json::json!([
+                {"format": "flac", "quality": "cd"},
+            ]))
+            .expect("recipe"),
+            quality_min: QualityTier::Lossless,
+            quality_max: QualityTier::Lossless,
+            ..UsenetPolicy::v2_defaults()
+        };
+        assert!(mp3_only.accepts_release(
+            &[3000],
+            "Portishead - Dummy [MP3 320kbps 44.1kHz]",
+            album
+        ));
+        assert!(!flac_only_cd.accepts_release(
+            &[3000],
+            "Portishead - Dummy [MP3 320kbps 44.1kHz]",
+            album
+        ));
+        assert!(!flac_only_cd.accepts_release(
+            &[3000],
+            "Portishead - Dummy [MP3 128kbps 44.1kHz]",
+            album
+        ));
+        assert!(
+            max_possible_tier(&[3000], "Portishead - Dummy [MP3 128kbps 44.1kHz]", album)
+                .is_some_and(|tier| tier <= QualityTier::Mp3_320)
+        );
+
+        // Per-token outside-brackets masking & gap preservation.
+        assert!(default.accepts_release(
+            &[3000],
+            "Schiller - Opus (2013)",
+            &["Schiller", "Opus (Deluxe Edition)"],
+        ));
+        assert!(
+            !default.accepts_release(&[3000], "Schiller - Opus [OPUS]", &["Schiller", "Opus"],)
+        );
+        let niki = infer_usenet_quality(&[3000], "NIKI - 24 [FLAC 24-96]", &["NIKI", "24"]);
+        assert_eq!(niki.format, Some("flac"));
+        assert_eq!(niki.bit_depth, Some(24));
+        assert_eq!(niki.sample_rate_hz, Some(96_000));
+        let niki_scene = infer_usenet_quality(&[3000], "NIKI - 24 - 24-96 FLAC", &["NIKI", "24"]);
+        assert_eq!(niki_scene.bit_depth, Some(24));
+        assert_eq!(niki_scene.sample_rate_hz, Some(96_000));
+        let gap = infer_usenet_quality(&[3000], "24 Dummy 96", album);
+        assert_eq!(gap.bit_depth, None);
+        assert_eq!(gap.sample_rate_hz, None);
+
+        // Category 3010 + bare bitrate caught by accepts_release.
+        assert!(!default.accepts_release(&[3010], "Portishead - Dummy (1994) 128", album));
+
+        // 24-bit and Hi-Res without the FLAC word still trigger FLAC recipe_fit.
+        assert!(!flac_only_cd.accepts_release(&[3000], "Portishead - Dummy [24 bit]", album));
+        assert!(!flac_only_cd.accepts_release(&[3000], "Portishead - Dummy Hi-Res", album));
+
+        // V0/VBR0 maps to 245 kbps (rejected under default mp3_320..=lossless,
+        // accepted when recipe allows MP3 192..=255).
+        let v0 = infer_usenet_quality(&[3000], "Portishead - Dummy [MP3 V0]", album);
+        assert_eq!(v0.format, Some("mp3"));
+        assert_eq!(v0.bitrate_kbps, Some(245));
+        assert!(v0.is_v0);
+        assert_eq!(v0.tier, Some(QualityTier::Mp3_192));
+        assert_eq!(v0.max_possible_tier, Some(QualityTier::Mp3_256));
+        assert!(!default.accepts_release(&[3000], "Portishead - Dummy [MP3 V0]", album));
+        assert!(!default.accepts_release(&[3000], "Portishead - Dummy [VBR0]", album));
+        let allows_v0 = UsenetPolicy {
+            quality_recipe: serde_json::from_value(serde_json::json!([
+                {"format": "flac", "quality": "hi_res"},
+                {"format": "mp3", "quality": "custom", "min_bitrate_kbps": 192, "max_bitrate_kbps": 255},
+            ]))
+            .expect("recipe"),
+            quality_min: QualityTier::Mp3_192,
+            quality_max: QualityTier::Lossless,
+            ..UsenetPolicy::v2_defaults()
+        };
+        assert!(allows_v0.accepts_release(&[3000], "Portishead - Dummy [MP3 V0]", album));
+
+        // [FLAC 24-192] is never misread as MP3 192.
+        let flac_24_192 = infer_usenet_quality(&[3000], "Portishead - Dummy [FLAC 24-192]", album);
+        assert_eq!(flac_24_192.format, Some("flac"));
+        assert_eq!(flac_24_192.bitrate_kbps, None);
+        assert_eq!(flac_24_192.bit_depth, Some(24));
+        assert_eq!(flac_24_192.sample_rate_hz, Some(192_000));
+        assert_eq!(flac_24_192.tier, Some(QualityTier::Lossless));
+
+        // Dotted scene names keep year/bit-depth tokens separate from quality tags
+        // while still preserving decimal sample rates.
+        let dotted_24_96 = infer_usenet_quality(&[3040], "Portishead.Dummy.1994.24-96.FLAC", album);
+        assert_eq!(dotted_24_96.bit_depth, Some(24));
+        assert_eq!(dotted_24_96.sample_rate_hz, Some(96_000));
+        assert!(!cap_24_48.accepts_release(&[3040], "Portishead.Dummy.1994.24-96.FLAC", album));
+        assert!(!flac_only_cd.accepts_release(&[3040], "Portishead.Dummy.1994.24bit.FLAC", album));
+        assert!(!cap_24_48.accepts_release(&[3040], "Portishead.Dummy.1994.96kHz.FLAC", album));
+        assert!(!default.accepts_release(&[3010], "Portishead.Dummy.1994.128kbps.MP3", album));
+        assert!(!default.accepts_release(&[3010], "Portishead.Dummy.1994.128.MP3", album));
+        let dotted_pair = infer_usenet_quality(&[3040], "Portishead.Dummy.FLAC.24.96", album);
+        assert_eq!(dotted_pair.bit_depth, Some(24));
+        assert_eq!(dotted_pair.sample_rate_hz, Some(96_000));
+        let dotted_dec = infer_usenet_quality(&[3040], "Portishead.Dummy.1994.44.1kHz.FLAC", album);
+        assert_eq!(dotted_dec.sample_rate_hz, Some(44_100));
+
+        // recipe_rank_for agrees with accepts_release on category and tier-band checks.
+        assert_eq!(
+            flac_only_cd.recipe_rank_for(&[3040, 3010], "Portishead - Dummy [FLAC]", album),
+            usize::MAX
+        );
+    }
+
+    #[test]
+    fn usenet_policy_normalises_terms_and_guards_max_size_mb_overflow() {
+        let saved = DownloadPolicy {
+            max_size_mb: 500,
+            ignored_terms: vec!["  Vinyl  ".to_owned(), " ".to_owned()],
+            required_terms: vec!["  WEB ".to_owned(), String::new()],
+            ..DownloadPolicy::default()
+        };
+        let policy = UsenetPolicy::from_saved(&saved);
+        assert_eq!(policy.max_size_mb, 500);
+        assert_eq!(policy.ignored_terms, vec!["vinyl"]);
+        assert_eq!(policy.required_terms, vec!["web"]);
+        assert!(policy.has_ignored_term("Artist - Album [VINYL] [WEB]"));
+        assert!(!policy.has_ignored_term("Artist - Album [WEB]"));
+        assert!(!policy.missing_required_term("Artist - Album [web]"));
+        assert!(policy.missing_required_term("Artist - Album [CD]"));
+        assert!(policy.within_size_cap(500 * 1024 * 1024));
+        assert!(!policy.within_size_cap(500 * 1024 * 1024 + 1));
+
+        // Huge max_size_mb values saturate instead of overflowing.
+        let huge = UsenetPolicy {
+            max_size_mb: u64::MAX,
+            ..UsenetPolicy::v2_defaults()
+        };
+        assert!(huge.within_size_cap(u64::MAX));
+        let half_huge = UsenetPolicy {
+            max_size_mb: u64::MAX / 2,
+            ..UsenetPolicy::v2_defaults()
+        };
+        assert!(half_huge.within_size_cap(1_000_000_000));
     }
 }

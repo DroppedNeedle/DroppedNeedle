@@ -1584,12 +1584,12 @@ async fn newznab_query_ladder() {
     );
 
     // A genuinely empty (but punctuated) query runs both rungs, then gives up.
-    let hits = indexer.search_album("x,", "xyzzynomatch", None, USER).await;
+    let hits = indexer.search_album("x", "xyzzynomatch,", None, USER).await;
     assert!(hits.is_empty());
     assert_eq!(log.calls().len(), 4);
 
-    // German spelling fold: all lowercase/uppercase umlauts and ß/ẞ, skipping
-    // the punctuation rung when there is no punctuation to strip.
+    // Diacritic and German spelling folds: ASCII diacritic fold first, then
+    // German umlaut/ß spelling fold, skipping punctuation when none exists.
     let before = log.calls().len();
     let hits = indexer
         .search_album("ä ö ü ß", "Ä Ö Ü ẞ xyzzynomatch", None, USER)
@@ -1603,11 +1603,12 @@ async fn newznab_query_ladder() {
         queries,
         vec![
             "ä ö ü ß Ä Ö Ü ẞ xyzzynomatch",
+            "a o u ss A O U SS xyzzynomatch",
             "ae oe ue ss Ae Oe Ue SS xyzzynomatch",
         ]
     );
 
-    // NFD decomposed umlauts (u + combining diaeresis) compose before folding.
+    // NFD decomposed umlauts (u + combining diaeresis) fold to ASCII, then German spelling.
     let before = log.calls().len();
     let hits = indexer
         .search_album("Marteria", "Zum Glu\u{0308}ck nfd xyzzynomatch", None, USER)
@@ -1621,16 +1622,16 @@ async fn newznab_query_ladder() {
         queries,
         vec![
             "Marteria Zum Glu\u{0308}ck nfd xyzzynomatch",
+            "Marteria Zum Gluck nfd xyzzynomatch",
             "Marteria Zum Glueck nfd xyzzynomatch",
         ]
     );
 
-    // Clean ASCII, already-folded text (idempotence), and non-German NFD
-    // accents fire no retry rungs.
+    // Clean ASCII and already-folded text fire no retry rungs, while non-German
+    // NFD accents retry once with ASCII diacritics folded.
     for (artist, album) in [
         ("Plain", "xyzzynomatch"),
         ("Marteria", "Zum Glueck idempotent xyzzynomatch"),
-        ("Cafe\u{0301}", "xyzzynomatch"),
     ] {
         let before = log.calls().len();
         let hits = indexer.search_album(artist, album, None, USER).await;
@@ -1641,8 +1642,21 @@ async fn newznab_query_ladder() {
             "no retry for {artist} {album}"
         );
     }
+    let before = log.calls().len();
+    let hits = indexer
+        .search_album("Cafe\u{0301}", "xyzzynomatch", None, USER)
+        .await;
+    assert!(hits.is_empty());
+    let queries: Vec<String> = log.calls()[before..]
+        .iter()
+        .map(|call| call.q.clone())
+        .collect();
+    assert_eq!(
+        queries,
+        vec!["Cafe\u{0301} xyzzynomatch", "Cafe xyzzynomatch"]
+    );
 
-    // Umlaut-only query skips the punctuation rung and tries German spelling once.
+    // Umlaut-only query skips punctuation and tries ASCII then German spelling.
     let before = log.calls().len();
     let hits = indexer
         .search_album("Marteria", "Zum Glück xyzzynomatch", None, USER)
@@ -1656,6 +1670,7 @@ async fn newznab_query_ladder() {
         queries,
         vec![
             "Marteria Zum Glück xyzzynomatch",
+            "Marteria Zum Gluck xyzzynomatch",
             "Marteria Zum Glueck xyzzynomatch",
         ]
     );
@@ -1678,7 +1693,7 @@ async fn newznab_query_ladder() {
         ]
     );
 
-    // Punctuated umlaut title that stays cleanly empty falls through to German spelling.
+    // Punctuated umlaut title that stays cleanly empty tries punctuation, ASCII, then German.
     let before = log.calls().len();
     let hits = indexer
         .search_album("Mötley Crüe", "xyzzynomatch,", None, USER)
@@ -1693,6 +1708,7 @@ async fn newznab_query_ladder() {
         vec![
             "Mötley Crüe xyzzynomatch,",
             "Mötley Crüe xyzzynomatch",
+            "Motley Crue xyzzynomatch",
             "Moetley Cruee xyzzynomatch",
         ]
     );
@@ -1727,6 +1743,7 @@ async fn newznab_query_ladder() {
         vec![
             "Mötley Crüe Girls, Girls, Girls",
             "Mötley Crüe Girls Girls Girls",
+            "Motley Crue Girls Girls Girls",
             "Moetley Cruee Girls Girls Girls",
         ]
     );
@@ -2121,34 +2138,7 @@ async fn hostile_bodies_are_refused() {
 /// Stands in for an API key. Anything that prints it has leaked a URL.
 const MARKER: &str = "MARKERKEY7f3a91";
 
-type LogBuffer = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
-
-/// Collect this thread's log output until the guard drops.
-fn capture_logs() -> (LogBuffer, tracing::subscriber::DefaultGuard) {
-    struct Capture(LogBuffer);
-    impl std::io::Write for Capture {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("log buffer").extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let buffer = LogBuffer::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer({
-            let buffer = buffer.clone();
-            move || Capture(buffer.clone())
-        })
-        .with_max_level(tracing::level_filters::LevelFilter::TRACE)
-        .finish();
-    (buffer, tracing::subscriber::set_default(subscriber))
-}
-
-fn logged(buffer: &LogBuffer) -> String {
-    String::from_utf8_lossy(&buffer.lock().expect("log buffer")).into_owned()
-}
+use crate::common::logs::{capture_guard as capture_logs, read_captured as logged};
 
 /// The error as a log line, a stored reason or a debug dump would show it.
 fn shown(error: &(impl std::fmt::Display + std::fmt::Debug)) -> String {
@@ -2813,4 +2803,325 @@ async fn a_failover_names_its_new_source_and_is_never_a_pick() {
         Some("peer-1"),
         "the task names the peer it gave way to"
     );
+}
+
+#[tokio::test]
+async fn newznab_cache_key_post_caps_avoids_duplicate_t_search_calls_and_falls_back_cleanly() {
+    use axum::Router;
+    use axum::extract::Query;
+    use axum::http::header;
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    const EMPTY_RSS: &str = r#"<?xml version="1.0"?><rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel></channel></rss>"#;
+    const ONE_HIT_RSS: &str = r#"<?xml version="1.0"?><rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel><item><title>Portishead - Dummy (1994) [FLAC]</title><guid>dummy-1</guid><enclosure url="http://idx.invalid/nzb/1" length="300000000" type="application/x-nzb"/><newznab:attr name="category" value="3040"/><newznab:attr name="size" value="300000000"/></item></channel></rss>"#;
+    const MUSIC_YEAR_CAPS: &str = r#"<?xml version="1.0"?><caps><limits max="100" default="100"/><searching><search available="yes" supportedParams="q"/><audio-search available="yes" supportedParams="q,artist,album,year"/></searching><categories/></caps>"#;
+    const SEARCH_ONLY_CAPS: &str = r#"<?xml version="1.0"?><caps><limits max="100" default="100"/><searching><search available="yes" supportedParams="q"/><audio-search available="no" supportedParams=""/></searching><categories/></caps>"#;
+    const ERR_202: &str =
+        r#"<?xml version="1.0"?><error code="202" description="No such function (music)"/>"#;
+
+    let xml = |body: &'static str| ([(header::CONTENT_TYPE, "application/rss+xml")], body);
+
+    // Indexer A supports t=music with year, returns empty on Rung 0 & Rung 1, hits on Rung 2 (t=search).
+    let a_calls: Arc<Mutex<Vec<(String, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let a_log = Arc::clone(&a_calls);
+    let (a_base, _a_srv) = serve_loopback(Router::new().route(
+        "/api",
+        get(move |Query(params): Query<HashMap<String, String>>| {
+            let a_log = Arc::clone(&a_log);
+            async move {
+                let kind = params.get("t").cloned().unwrap_or_default();
+                if kind == "caps" {
+                    return xml(MUSIC_YEAR_CAPS).into_response();
+                }
+                let q = params.get("q").cloned().unwrap_or_default();
+                let year = params.get("year").cloned().unwrap_or_default();
+                a_log.lock().expect("lock").push((kind.clone(), q, year));
+                if kind == "search" {
+                    xml(ONE_HIT_RSS).into_response()
+                } else {
+                    xml(EMPTY_RSS).into_response()
+                }
+            }
+        }),
+    ))
+    .await
+    .expect("serve A");
+
+    // Indexer B only supports t=search and returns empty.
+    let b_calls: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let b_log = Arc::clone(&b_calls);
+    let (b_base, _b_srv) = serve_loopback(Router::new().route(
+        "/api",
+        get(move |Query(params): Query<HashMap<String, String>>| {
+            let b_log = Arc::clone(&b_log);
+            async move {
+                let kind = params.get("t").cloned().unwrap_or_default();
+                if kind == "caps" {
+                    return xml(SEARCH_ONLY_CAPS).into_response();
+                }
+                let q = params.get("q").cloned().unwrap_or_default();
+                b_log.lock().expect("lock").push((kind, q));
+                xml(EMPTY_RSS).into_response()
+            }
+        }),
+    ))
+    .await
+    .expect("serve B");
+
+    let indexer = newznab_indexer(vec![
+        entry_for(newznab_client(&a_base, "a", "A"), "a", "A", 1),
+        entry_for(newznab_client(&b_base, "b", "B"), "b", "B", 2),
+    ]);
+
+    let hits = indexer
+        .search_album("Portishead", "Dummy", Some(1994), USER)
+        .await;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(
+        *a_calls.lock().expect("lock"),
+        vec![
+            ("music".to_owned(), String::new(), "1994".to_owned()),
+            ("music".to_owned(), String::new(), String::new()),
+            (
+                "search".to_owned(),
+                "Portishead Dummy".to_owned(),
+                String::new()
+            ),
+        ]
+    );
+    assert_eq!(
+        *b_calls.lock().expect("lock"),
+        vec![("search".to_owned(), "Portishead Dummy".to_owned())],
+        "t=search-only indexer hits its own post-caps cache on Rung 1 and Rung 2"
+    );
+
+    // Repeat search hits cached empty Rung 0 on both indexers and preserves
+    // FanOutMeta so it still escalates to Rung 1 & Rung 2 with 0 new HTTP calls.
+    let repeat = indexer
+        .search_album("Portishead", "Dummy", Some(1994), USER)
+        .await;
+    assert_eq!(repeat.len(), 1);
+    assert_eq!(a_calls.lock().expect("lock").len(), 3);
+    assert_eq!(b_calls.lock().expect("lock").len(), 1);
+
+    // Cached empty Rung 0 still escalates to Rung 1 when Rung 1 was previously uncached
+    // (e.g., Rung 1 failed on first call, succeeded on second call).
+    const ERR_100: &str =
+        r#"<?xml version="1.0"?><error code="100" description="Incorrect user credentials"/>"#;
+    let d_calls: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let d_log = Arc::clone(&d_calls);
+    let d_fail_rung1 = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let d_flag = Arc::clone(&d_fail_rung1);
+    let (d_base, _d_srv) = serve_loopback(Router::new().route(
+        "/api",
+        get(move |Query(params): Query<HashMap<String, String>>| {
+            let d_log = Arc::clone(&d_log);
+            let d_flag = Arc::clone(&d_flag);
+            async move {
+                let kind = params.get("t").cloned().unwrap_or_default();
+                if kind == "caps" {
+                    return xml(MUSIC_YEAR_CAPS).into_response();
+                }
+                let year = params.get("year").cloned().unwrap_or_default();
+                d_log
+                    .lock()
+                    .expect("lock")
+                    .push((kind.clone(), year.clone()));
+                if kind == "music" && !year.is_empty() {
+                    return xml(EMPTY_RSS).into_response();
+                }
+                if d_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                    return xml(ERR_100).into_response();
+                }
+                xml(ONE_HIT_RSS).into_response()
+            }
+        }),
+    ))
+    .await
+    .expect("serve D");
+    let d_indexer = newznab_indexer(vec![entry_for(
+        newznab_client(&d_base, "d", "D"),
+        "d",
+        "D",
+        1,
+    )]);
+    assert!(
+        d_indexer
+            .search_album("Portishead", "Dummy", Some(1994), USER)
+            .await
+            .is_empty()
+    );
+    d_fail_rung1.store(false, std::sync::atomic::Ordering::SeqCst);
+    let second = d_indexer
+        .search_album("Portishead", "Dummy", Some(1994), USER)
+        .await;
+    assert_eq!(
+        second.len(),
+        1,
+        "cached empty Rung 0 must preserve FanOutMeta and escalate to Rung 1"
+    );
+    let d_recorded = d_calls.lock().expect("lock").clone();
+    assert_eq!(
+        d_recorded
+            .iter()
+            .filter(|(kind, year)| kind == "music" && year == "1994")
+            .count(),
+        1,
+        "Rung 0 served from cache on second call: {d_recorded:?}"
+    );
+
+    // Indexer C returning 202 UNKNOWN_FUNCTION caches under (id, query, None, false),
+    // sets used_music = false, and does not re-run t=search on Rung 2.
+    let c_calls: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let c_log = Arc::clone(&c_calls);
+    let (c_base, _c_srv) = serve_loopback(Router::new().route(
+        "/api",
+        get(move |Query(params): Query<HashMap<String, String>>| {
+            let c_log = Arc::clone(&c_log);
+            async move {
+                let kind = params.get("t").cloned().unwrap_or_default();
+                if kind == "caps" {
+                    return xml(MUSIC_YEAR_CAPS).into_response();
+                }
+                let q = params.get("q").cloned().unwrap_or_default();
+                c_log.lock().expect("lock").push((kind.clone(), q));
+                if kind == "music" {
+                    xml(ERR_202).into_response()
+                } else {
+                    xml(EMPTY_RSS).into_response()
+                }
+            }
+        }),
+    ))
+    .await
+    .expect("serve C");
+
+    let ac_indexer = newznab_indexer(vec![
+        entry_for(newznab_client(&a_base, "a2", "A2"), "a2", "A2", 1),
+        entry_for(newznab_client(&c_base, "c", "C"), "c", "C", 2),
+    ]);
+    let hits = ac_indexer
+        .search_album("Portishead", "Dummy", Some(1994), USER)
+        .await;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(
+        *c_calls.lock().expect("lock"),
+        vec![
+            ("music".to_owned(), String::new()),
+            ("search".to_owned(), "Portishead Dummy".to_owned()),
+        ],
+        "202 fallback disables audio-search in caps_cache and caches under (id, query, None, false) so Rung 1 and Rung 2 make 0 extra calls"
+    );
+
+    // Repeat search hits the cached t=search entry on indexer C with 0 extra HTTP calls.
+    let repeat_hits = ac_indexer
+        .search_album("Portishead", "Dummy", Some(1994), USER)
+        .await;
+    assert_eq!(repeat_hits.len(), 1);
+    assert_eq!(
+        c_calls.lock().expect("lock").len(),
+        2,
+        "repeat search must hit indexer C's cached t=search result with 0 extra HTTP calls"
+    );
+}
+
+#[tokio::test]
+async fn newznab_and_prowlarr_use_primary_artist_diacritics_and_stripped_album_fallbacks() {
+    let log = NewznabMock::new();
+    let (base, _server) = serve_loopback(log.router(NewznabScenario::DrunkenSlug))
+        .await
+        .expect("mock serves");
+    let indexer = newznab_indexer(vec![entry_for(
+        newznab_client(&base, "ds", "DS"),
+        "ds",
+        "DS",
+        1,
+    )]);
+
+    // Primary artist strips featured guests, then escalates through ASCII
+    // diacritic fold and edition-stripped album title.
+    let hits = indexer
+        .search_album(
+            "Sigur Rós feat. Guest",
+            "Ágætis byrjun xyzzynomatch (Deluxe Edition)",
+            None,
+            USER,
+        )
+        .await;
+    assert!(hits.is_empty());
+    let queries: Vec<String> = log.calls().iter().map(|call| call.q.clone()).collect();
+    assert_eq!(
+        queries,
+        vec![
+            "Sigur Rós Ágætis byrjun xyzzynomatch (Deluxe Edition)",
+            "Sigur Ros Agaetis byrjun xyzzynomatch (Deluxe Edition)",
+            "Sigur Rós Ágætis byrjun xyzzynomatch",
+            "Sigur Ros Agaetis byrjun xyzzynomatch",
+        ]
+    );
+
+    // Track search also uses primary_artist.
+    let before = log.calls().len();
+    let hits = indexer
+        .search_track("Artist feat. Guest", "xyzzynomatch", USER)
+        .await;
+    assert!(hits.is_empty());
+    let track_queries: Vec<String> = log.calls()[before..]
+        .iter()
+        .map(|call| call.q.clone())
+        .collect();
+    assert_eq!(track_queries, vec!["Artist xyzzynomatch"]);
+
+    // Prowlarr follows the same primary_artist + diacritic + stripped album ladder.
+    let prowlarr_log = ProwlarrMock::new();
+    let (p_base, _p_server) = serve_loopback(prowlarr_log.router(ProwlarrScenario {
+        torrents_only: true,
+        ..ProwlarrScenario::default()
+    }))
+    .await
+    .expect("mock serves");
+    let prowlarr = usenet::prowlarr::ProwlarrIndexer::new(
+        Some(prowlarr_client(&p_base)),
+        vec![3000],
+        true,
+        Duration::from_secs(300),
+        Duration::from_secs(300),
+        TIMEOUT,
+    );
+    let hits = prowlarr
+        .search_album(
+            "Sigur Rós feat. Guest",
+            "Ágætis byrjun (Deluxe Edition)",
+            TIMEOUT,
+        )
+        .await;
+    assert!(hits.is_empty());
+    let p_queries: Vec<String> = prowlarr_log
+        .calls()
+        .iter()
+        .map(|call| call.query.clone())
+        .collect();
+    assert_eq!(
+        p_queries,
+        vec![
+            "Sigur Rós Ágætis byrjun (Deluxe Edition)",
+            "Sigur Ros Agaetis byrjun (Deluxe Edition)",
+            "Sigur Rós Ágætis byrjun",
+            "Sigur Ros Agaetis byrjun",
+        ]
+    );
+
+    let before = prowlarr_log.calls().len();
+    let hits = prowlarr
+        .search_track("Artist feat. Guest", "Song Name", TIMEOUT)
+        .await;
+    assert!(hits.is_empty());
+    let p_track_queries: Vec<String> = prowlarr_log.calls()[before..]
+        .iter()
+        .map(|call| call.query.clone())
+        .collect();
+    assert_eq!(p_track_queries, vec!["Artist Song Name"]);
 }

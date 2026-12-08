@@ -270,6 +270,12 @@ impl Policy {
         fresh: Duration::from_secs(7 * 24 * HOUR),
         miss: Duration::from_secs(24 * HOUR),
     };
+    /// Deezer barcode (GTIN-14) to album id lookup: barcodes are immutable,
+    /// and a miss is re-checked after a day in case Deezer adds the release.
+    pub const DEEZER_UPC: Self = Self {
+        fresh: Duration::from_secs(7 * 24 * HOUR),
+        miss: Duration::from_secs(24 * HOUR),
+    };
 }
 
 /// What a fetch found.
@@ -605,24 +611,32 @@ impl ProviderCacheStore {
         flight
     }
 
-    fn keep_answer<T: Serialize, E>(
-        &self,
-        key: &CacheKey,
-        policy: Policy,
-        result: &Result<Fetched<T>, E>,
-    ) {
-        let (kind, value, fresh) = match result {
-            Ok(Fetched::Found(value)) => match serde_json::to_vec(value) {
+    /// Store a settled answer (`Found` or `Missing`) directly under `key`
+    /// with `policy`. Partial answers are ignored.
+    pub fn keep<T: Serialize>(&self, key: &CacheKey, policy: Policy, fetched: &Fetched<T>) {
+        let (kind, value, fresh) = match fetched {
+            Fetched::Found(value) => match serde_json::to_vec(value) {
                 Ok(bytes) => (CacheKind::Found, Some(bytes), policy.fresh),
                 Err(error) => {
                     tracing::warn!(%error, key = key.as_str(), "provider answer did not encode; not stored");
                     return;
                 }
             },
-            Ok(Fetched::Missing) => (CacheKind::Missing, None, policy.miss),
-            Ok(Fetched::Partial(_)) | Err(_) => return,
+            Fetched::Missing => (CacheKind::Missing, None, policy.miss),
+            Fetched::Partial(_) => return,
         };
         self.store(key, kind, value, fresh);
+    }
+
+    fn keep_answer<T: Serialize, E>(
+        &self,
+        key: &CacheKey,
+        policy: Policy,
+        result: &Result<Fetched<T>, E>,
+    ) {
+        if let Ok(fetched) = result {
+            self.keep(key, policy, fetched);
+        }
     }
 
     fn store(&self, key: &CacheKey, kind: CacheKind, value: Option<Vec<u8>>, fresh: Duration) {

@@ -1,4 +1,4 @@
-import { albumArtworkPath, artistArtworkPath, coverPath } from '$lib/api/covers';
+import { preferredAlbumCoverPath, artistArtworkPath, coverPath } from '$lib/api/covers';
 import { isValidMbid } from '$lib/utils/formatting';
 import { wholeHours } from '../../components/yearFormat';
 import type { YearReview } from '../../queries/year.svelte';
@@ -46,15 +46,11 @@ const BARS = [4, 8, 4, 10, 4, 6, 4, 8, 4, 4, 10, 4, 6, 4, 8, 4];
 
 const numbers = new Intl.NumberFormat('en-US');
 
-// Each image's route is picked as AlbumImage and ArtistImage pick it: the
-// library's own art first, else the MusicBrainz cover. Art the library says
-// is missing is never asked for.
+// Use the same preferred album cover as the recap, at the export's size.
 function albumArt(album: Album | undefined, drawn: number): string | null {
 	if (!album || album.art_missing) return null;
 	const size = drawn > 500 ? 1200 : 500;
-	if (album.cover_available) return albumArtworkPath(album.id, undefined, size);
-	const group = album.release_group_mbid;
-	return isValidMbid(group) && group ? coverPath('release-group', group, size) : null;
+	return preferredAlbumCoverPath(album.id, size);
 }
 
 /** The colours of an album's placeholder come from its release group, else its name. */

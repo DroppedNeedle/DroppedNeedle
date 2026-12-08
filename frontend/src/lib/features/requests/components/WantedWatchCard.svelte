@@ -17,6 +17,7 @@
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import RequestRow from './RequestRow.svelte';
+	import { formatEta } from './requestItems';
 
 	interface Props {
 		item: WantedWatchItem;
@@ -31,13 +32,6 @@
 	let { item, busy = false, ownerName, onstop, onresume, onseen, onremove }: Props = $props();
 
 	onMount(() => startSharedClock());
-
-	function formatEta(seconds: number): string {
-		if (seconds <= 60) return 'any moment now';
-		if (seconds < 3600) return `in ${Math.round(seconds / 60)} min`;
-		if (seconds < 86400) return `in ${Math.round(seconds / 3600)} h`;
-		return `in ${Math.round(seconds / 86400)} d`;
-	}
 
 	const nextCheckLabel = $derived(
 		item.next_check_at == null ? null : formatEta(item.next_check_at - nowSeconds())

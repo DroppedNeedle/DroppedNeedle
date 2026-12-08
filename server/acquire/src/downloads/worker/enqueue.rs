@@ -26,6 +26,22 @@ enum Journaled {
     AlreadyTerminal,
 }
 
+/// Precedence when multiple sources reject the same task: a better copy that
+/// was only blocked by settings outweighs a track-specific album-path reason,
+/// which outweighs finding only non-upgrade copies, which outweighs generic
+/// absence.
+fn rejection_precedence(reason: Reason) -> u8 {
+    if reason == Reason::NothingAllowed {
+        3
+    } else if TrackReason::from_reason(reason).is_some() {
+        2
+    } else if reason == Reason::NoBetterCopy {
+        1
+    } else {
+        0
+    }
+}
+
 impl DownloadWorker {
     /// Enqueue queued tasks while under the concurrency cap, skipping any
     /// task whose ID is in `skip`. With no source on, the queue is held as it
@@ -248,12 +264,9 @@ impl DownloadWorker {
                         SourceError::Rejected {
                             reason: refused, ..
                         } => {
-                            // "Only copies your settings refuse" says more
-                            // than another source having nothing.
-                            if *refused == Reason::NothingAllowed
-                                || (reason != Some(Reason::NothingAllowed)
-                                    && TrackReason::from_reason(*refused).is_some())
-                            {
+                            if reason.is_none_or(|current| {
+                                rejection_precedence(*refused) > rejection_precedence(current)
+                            }) {
                                 reason = Some(*refused);
                             }
                         }
@@ -305,14 +318,22 @@ impl DownloadWorker {
     /// looks again. A person's request that joined the upgrade keeps it
     /// waiting for their pick, as any request does.
     async fn settle_upgrade(&self, task: &TaskRow, now: f64) {
-        let task_id = task.id.clone();
+        self.settle_upgrade_now(&task.id, now).await;
+    }
+
+    /// Atomically settle an unserved, unpicked queued upgrade as cancelled
+    /// with `Reason::NoBetterCopy`. Returns `true` when this call settled the
+    /// task, or `false` when it was already picked, moved on, or joined by a
+    /// user request.
+    pub(super) async fn settle_upgrade_now(&self, task_id: &str, now: f64) -> bool {
+        let task_id = task_id.to_owned();
         self.step("downloads.settle_upgrade", move |store| {
             // A person's pick since the pass read the queue stands.
             let still_parked = store.get_task(&task_id)?.is_some_and(|task| {
                 task.status == TaskStatus::Queued && task.candidate_index.is_none()
             });
             if !still_parked {
-                return Ok(());
+                return Ok(false);
             }
             let serves_request: bool = store.conn().query_row(
                 crate::downloads::sql::TASK_SERVES_REQUEST.text(),
@@ -320,7 +341,7 @@ impl DownloadWorker {
                 |row| row.get(0),
             )?;
             if serves_request {
-                return Ok(());
+                return Ok(false);
             }
             store.finalize_task_and_attempt(
                 &task_id,
@@ -332,9 +353,11 @@ impl DownloadWorker {
                 )),
                 None,
                 true,
-            )
+            )?;
+            Ok(true)
         })
-        .await;
+        .await
+        .unwrap_or(false)
     }
 
     /// Settle a task no source can serve any more, keeping its last
@@ -350,6 +373,7 @@ impl DownloadWorker {
         reason: Option<Reason>,
     ) {
         let task_id = task.id.clone();
+        let is_upgrade = task.origin == DispatchOrigin::Upgrade;
         let last_attempt = attempts.last().map(|attempt| attempt.row.id.clone());
         // The history and the settle share one transaction: a history that
         // cannot be read settles nothing and the next pass tries again, so
@@ -369,6 +393,26 @@ impl DownloadWorker {
                         held,
                         format!("Held for review: {}", held.message()),
                     )
+                } else if is_upgrade && reason == Some(Reason::NoBetterCopy) {
+                    let serves_request: bool = store.conn().query_row(
+                        crate::downloads::sql::TASK_SERVES_REQUEST.text(),
+                        [&task_id],
+                        |row| row.get(0),
+                    )?;
+                    if serves_request {
+                        let r = Reason::NoBetterCopy;
+                        (
+                            TaskStatus::Failed,
+                            r,
+                            format!("{r}: {} {}", r.message(), r.action()),
+                        )
+                    } else {
+                        (
+                            TaskStatus::Cancelled,
+                            Reason::NoBetterCopy,
+                            "no copy looked better than the library's".to_owned(),
+                        )
+                    }
                 } else {
                     let reason = reason.unwrap_or(Reason::NoSource);
                     let text = match reason {
@@ -391,18 +435,31 @@ impl DownloadWorker {
         let Some(status) = settled else {
             return;
         };
-        let (kind, outcome) = if status == TaskStatus::Partial {
-            (
-                droppedneedle_plugins::runtime::EventKind::DownloadCompleted,
-                "partial",
-            )
-        } else {
-            (
-                droppedneedle_plugins::runtime::EventKind::DownloadFailed,
-                "failed",
-            )
-        };
-        crate::plugin_events::download_event(&self.plugins, kind, task, &task.source, outcome);
+        match status {
+            TaskStatus::Partial => {
+                crate::plugin_events::download_event(
+                    &self.plugins,
+                    droppedneedle_plugins::runtime::EventKind::DownloadCompleted,
+                    task,
+                    &task.source,
+                    "partial",
+                );
+            }
+            TaskStatus::Failed => {
+                crate::plugin_events::download_event(
+                    &self.plugins,
+                    droppedneedle_plugins::runtime::EventKind::DownloadFailed,
+                    task,
+                    &task.source,
+                    "failed",
+                );
+            }
+            TaskStatus::Cancelled
+            | TaskStatus::Queued
+            | TaskStatus::Downloading
+            | TaskStatus::Processing
+            | TaskStatus::Completed => {}
+        }
     }
 
     /// Journal one successful enqueue: the attempt row, the task's source
@@ -539,5 +596,25 @@ impl DownloadWorker {
         if let Ok(mut backoff) = self.enqueue_not_before.lock() {
             backoff.insert(task_id.to_owned(), at);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejection_precedence_orders_settings_track_upgrade_and_absence() {
+        assert_eq!(rejection_precedence(Reason::NothingAllowed), 3);
+        assert_eq!(rejection_precedence(Reason::TrackNotFound), 2);
+        assert_eq!(rejection_precedence(Reason::NoBetterCopy), 1);
+        assert_eq!(rejection_precedence(Reason::NoSource), 0);
+        assert!(
+            rejection_precedence(Reason::NothingAllowed)
+                > rejection_precedence(Reason::NoBetterCopy)
+        );
+        assert!(
+            rejection_precedence(Reason::NoBetterCopy) > rejection_precedence(Reason::NoSource)
+        );
     }
 }

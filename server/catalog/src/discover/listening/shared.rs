@@ -138,20 +138,11 @@ pub async fn artist_albums(
     count: usize,
     priority: RequestPriority,
 ) -> Result<Option<Vec<RankedAlbum>>, ProviderError> {
-    let (_, namespace) = catalog.upstream().musicbrainz(priority);
     let reads = Arc::new(albums::CatalogReads {
         catalog: catalog.clone(),
         client: client.clone(),
     });
-    let rows = albums::artist_albums(
-        catalog.facts(),
-        catalog.upstream().cache(),
-        reads,
-        (&namespace, artist_mbid),
-        true,
-        priority,
-    )
-    .await?;
+    let rows = albums::artist_albums(catalog.facts(), reads, artist_mbid, true, priority).await?;
     Ok(rows.map(|mut rows| {
         rows.truncate(count);
         rows
@@ -234,7 +225,6 @@ pub(crate) async fn artist_albums_or_page0(
     count: usize,
     priority: RequestPriority,
 ) -> Result<ArtistAlbumsRead, ProviderError> {
-    let (_, namespace) = catalog.upstream().musicbrainz(priority);
     let reads = Arc::new(CapturingCatalogReads {
         catalog: catalog.clone(),
         client: client.clone(),
@@ -242,9 +232,8 @@ pub(crate) async fn artist_albums_or_page0(
     });
     let rows = albums::artist_albums_status(
         catalog.facts(),
-        catalog.upstream().cache(),
         Arc::clone(&reads),
-        (&namespace, artist_mbid),
+        artist_mbid,
         true,
         priority,
     )
@@ -338,14 +327,13 @@ async fn release_group_rows(
 /// ListenBrainz's failure.
 pub async fn similar_artists(
     facts: &KeptFacts,
-    cache: &ProviderCacheStore,
     client: &ListenBrainzClient,
     artist_mbid: &str,
     limit: usize,
     priority: RequestPriority,
 ) -> Result<Vec<ScoredArtist>, ProviderError> {
     let reads = similar::ClientReads::new(client);
-    let mut rows = similar::neighbours(facts, cache, reads, artist_mbid, priority).await?;
+    let mut rows = similar::neighbours(facts, reads, artist_mbid, priority).await?;
     rows.truncate(limit);
     Ok(rows)
 }
@@ -354,14 +342,13 @@ pub async fn similar_artists(
 /// pass.
 pub async fn similar_artists_each(
     facts: &KeptFacts,
-    cache: &ProviderCacheStore,
     client: &ListenBrainzClient,
     artist_mbids: &[String],
     limit: usize,
     priority: RequestPriority,
 ) -> Vec<Result<Vec<ScoredArtist>, ProviderError>> {
     let reads = similar::ClientReads::new(client);
-    similar::neighbours_each(facts, cache, reads, artist_mbids, priority)
+    similar::neighbours_each(facts, reads, artist_mbids, priority)
         .await
         .0
         .into_iter()

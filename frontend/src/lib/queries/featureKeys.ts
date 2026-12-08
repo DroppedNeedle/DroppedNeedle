@@ -189,11 +189,6 @@ export const CardQueryKeyFactory = {
 		params === undefined
 			? key(userScope(userId), 'cards', 'read', feed)
 			: key(userScope(userId), 'cards', 'read', feed, params),
-	/** Every Studio card source a person reads. */
-	visuals: (userId: UserId) => key(userScope(userId), 'cards', 'visual'),
-	/** A Studio card's source, read through the same shared read as `read`. */
-	visual: (userId: UserId, feed: string, params: unknown) =>
-		key(userScope(userId), 'cards', 'visual', feed, params),
 	pluginRoutes: (userId: UserId) => key(userScope(userId), 'cards', 'plugin-routes'),
 	viewerFeeds: (userId: UserId) => key(userScope(userId), 'cards', 'feeds'),
 	feedData: (userId: UserId, slug: string) => key(userScope(userId), 'cards', 'feed-data', slug),

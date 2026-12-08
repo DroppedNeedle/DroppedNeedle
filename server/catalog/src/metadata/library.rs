@@ -39,8 +39,8 @@ pub struct LocalAlbum {
     pub artist_name: String,
     /// Album artist MBID, when identified.
     pub artist_mbid: Option<String>,
-    /// Year.
-    pub year: Option<i32>,
+    /// Original release date, or the indexed year when no original date is known.
+    pub release_date: Option<String>,
     /// Whether the library owns this copy: it has at least one indexed
     /// track.
     pub owned: bool,
@@ -180,7 +180,7 @@ impl LocalCatalog {
     /// Every identified artist credited on an owned album: (lowercase MBID,
     /// display name), by name.
     pub async fn identified_artists(&self) -> Result<Vec<(String, String)>, StoreError> {
-        self.read("catalog.library.identified_artists", |conn| {
+        self.read_long("catalog.library.identified_artists", |conn| {
             rows(conn, sql::IDENTIFIED_ARTISTS.text(), &[], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })
@@ -206,7 +206,7 @@ impl LocalCatalog {
     /// Every identified owned album: (lowercase release-group MBID, title,
     /// album artist name).
     pub async fn identified_albums(&self) -> Result<Vec<(String, String, String)>, StoreError> {
-        self.read("catalog.library.identified_albums", |conn| {
+        self.read_long("catalog.library.identified_albums", |conn| {
             rows(conn, sql::IDENTIFIED_ALBUMS.text(), &[], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })
@@ -290,7 +290,7 @@ impl LocalCatalog {
     /// Every owned release-group MBID (lowercase, sorted): the unfiltered
     /// form of [`Self::owned_albums`].
     pub async fn all_owned_release_groups(&self) -> Result<Vec<String>, StoreError> {
-        self.read("catalog.library.owned_groups", |conn| {
+        self.read_long("catalog.library.owned_groups", |conn| {
             rows(conn, sql::OWNED_GROUPS.text(), &[], |row| row.get(0))
         })
         .await
@@ -366,7 +366,7 @@ impl LocalCatalog {
                         LocalAlbum {
                             title: row.get(1)?,
                             artist_name: row.get(2)?,
-                            year: row.get(3)?,
+                            release_date: row.get(3)?,
                             artist_mbid: row.get(4)?,
                             owned: row.get(5)?,
                             tracks: Vec::new(),

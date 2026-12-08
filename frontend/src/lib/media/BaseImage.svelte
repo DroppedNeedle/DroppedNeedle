@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { coverSrc, coverSrcset, type CoverKind } from '$lib/api/covers';
-	import { useDirectRemoteImages } from '$lib/features/settings/queries/AdvancedSettingsReads.svelte';
+	import { directRemoteImages } from '$lib/features/settings/queries/AdvancedSettingsReads.svelte';
 	import { onDestroy } from 'svelte';
 	import { lazyImage, resetLazyImage, swapEagerImage } from '$lib/media/lazyImage';
-	import { coverRefreshToken } from '$lib/media/coverRefresh.svelte';
+	import { coverPreferenceEpoch, coverRefreshToken } from '$lib/media/coverRefresh.svelte';
 	import { API_SIZES } from '$lib/constants';
 	import { isValidMbid } from '$lib/utils/formatting';
 	import { appendAudioDBSizeSuffix } from '$lib/media/imageSuffix';
@@ -15,8 +15,6 @@
 		type CoverWarmUpdate
 	} from '$lib/media/coverWarmCoordinator';
 	import CoverPlaceholder from '$lib/ui/CoverPlaceholder.svelte';
-
-	const directRemoteImages = useDirectRemoteImages();
 
 	interface Props {
 		mbid: string;
@@ -126,24 +124,34 @@
 	let refreshToken = $derived(
 		imageType === 'album' && hasValidMbid ? coverRefreshToken(mbid) : null
 	);
+	let preferenceEpoch = $derived(imageType === 'album' ? coverPreferenceEpoch() : 0);
 	let remoteRequestSize = $derived(
 		requestSize === 250 ? 'md' : requestSize === 500 ? 'lg' : requestSize === 1200 ? 'full' : size
 	);
-	let useRemoteUrl = $derived(remoteUrl && directRemoteImages.current && !refreshToken);
-	let resolvedRemoteUrl = $derived(
-		remoteUrl ? appendAudioDBSizeSuffix(remoteUrl, remoteRequestSize) : null
-	);
-	let responsiveRemoteUrl = $derived(
-		remoteUrl && requestSize === 250 && responsiveSizes
-			? appendAudioDBSizeSuffix(remoteUrl, 'lg')
-			: null
-	);
 	let resolvedCustomUrl = $derived(customUrl ? getApiUrl(customUrl) : null);
 
-	function withRefreshParam(url: string, token: string | null): string {
-		if (!url || !token) return url;
-		const sep = url.includes('?') ? '&' : '?';
-		return `${url}${sep}_r=${encodeURIComponent(token)}`;
+	function isPreferredAlbumCoverPath(url: string | null | undefined): boolean {
+		if (!url) return false;
+		const path = url.split(/[?#]/, 1)[0];
+		return /(?:^|\/)api\/v3\/covers\/album\/[^/]+$/.test(path);
+	}
+
+	function isPreferenceAwareCoverPath(url: string | null | undefined): boolean {
+		if (!url) return false;
+		const path = url.split(/[?#]/, 1)[0];
+		return /(?:^|\/)api\/v3\/covers\/(?:album|release-group)\/[^/]+$/.test(path);
+	}
+
+	function withCoverParams(url: string, token: string | null, epoch: number): string {
+		if (!url || !isPreferenceAwareCoverPath(url)) return url;
+		let out = url;
+		if (token && !/[?&]_r=/.test(out)) {
+			out = `${out}${out.includes('?') ? '&' : '?'}_r=${encodeURIComponent(token)}`;
+		}
+		if (epoch > 0 && !/[?&]_p=/.test(out)) {
+			out = `${out}${out.includes('?') ? '&' : '?'}_p=${epoch}`;
+		}
+		return out;
 	}
 
 	function stripRefreshParam(url: string): string {
@@ -154,13 +162,33 @@
 		const kept = url
 			.slice(qIndex + 1)
 			.split('&')
-			.filter((part) => part.length > 0 && !part.startsWith('_r='));
+			.filter((part) => part.length > 0 && !part.startsWith('_r=') && !part.startsWith('_p='));
 		return kept.length > 0 ? `${base}?${kept.join('&')}` : base;
 	}
 
+	let preferredCustomAlbumUrl = $derived(
+		imageType === 'album' && resolvedCustomUrl && isPreferredAlbumCoverPath(resolvedCustomUrl)
+			? withCoverParams(resolvedCustomUrl, refreshToken, preferenceEpoch)
+			: null
+	);
+	let useRemoteUrl = $derived(
+		remoteUrl && directRemoteImages.current && !refreshToken && !preferredCustomAlbumUrl
+	);
+	let resolvedRemoteUrl = $derived(
+		remoteUrl ? appendAudioDBSizeSuffix(remoteUrl, remoteRequestSize) : null
+	);
+	let responsiveRemoteUrl = $derived(
+		remoteUrl && requestSize === 250 && responsiveSizes
+			? appendAudioDBSizeSuffix(remoteUrl, 'lg')
+			: null
+	);
 	let canonicalAlbumCoverUrl = $derived(
 		imageType === 'album' && hasValidMbid
-			? withRefreshParam(coverSrc('release-group', mbid, requestedPixels), refreshToken)
+			? withCoverParams(
+					coverSrc('release-group', mbid, requestedPixels),
+					refreshToken,
+					preferenceEpoch
+				)
 			: null
 	);
 	let apiEndpoint: CoverKind = $derived(imageType === 'album' ? 'release-group' : 'artist');
@@ -168,15 +196,22 @@
 	// a remote or local library id belongs to its own cover route (customUrl).
 	let fallbackCoverUrl = $derived(
 		hasValidMbid
-			? withRefreshParam(
+			? withCoverParams(
 					coverSrc(apiEndpoint, mbid, requestedPixels),
-					imageType === 'album' ? refreshToken : null
+					imageType === 'album' ? refreshToken : null,
+					imageType === 'album' ? preferenceEpoch : 0
 				)
 			: null
 	);
 	let coverUrl = $derived(
 		imageType === 'album'
-			? (canonicalAlbumCoverUrl ?? resolvedCustomUrl ?? fallbackCoverUrl ?? '')
+			? (preferredCustomAlbumUrl ??
+					canonicalAlbumCoverUrl ??
+					(resolvedCustomUrl
+						? withCoverParams(resolvedCustomUrl, refreshToken, preferenceEpoch)
+						: null) ??
+					fallbackCoverUrl ??
+					'')
 			: (resolvedCustomUrl ?? fallbackCoverUrl ?? '')
 	);
 	let hasSource = $derived(
@@ -231,8 +266,18 @@
 		}
 	});
 
-	$effect(() => {
+	// Eager images start loading on mount; lazy images wait until lazyImage assigns img.src.
+	const lazyImageOptions = { onLoadStart: handleLazyLoadStart };
+	const eagerImageOptions = { eager: true };
+
+	function handleLazyLoadStart() {
 		if (hasSource && showPlaceholder && !imgLoaded && !visualSettled) {
+			scheduleVisualSettlement();
+		}
+	}
+
+	$effect(() => {
+		if (eager && hasSource && showPlaceholder && !imgLoaded && !visualSettled) {
 			scheduleVisualSettlement();
 		}
 	});
@@ -401,7 +446,7 @@
 					class:opacity-0={!imgLoaded}
 					referrerpolicy="no-referrer"
 					decoding="async"
-					use:lazyImage
+					use:lazyImage={lazyImageOptions}
 					onerror={onRemoteError}
 					onload={onImgLoad}
 				/>
@@ -417,7 +462,7 @@
 				{alt}
 				class="relative w-full h-full object-cover opacity-0 transition-opacity duration-300"
 				decoding="async"
-				use:lazyImage
+				use:lazyImage={lazyImageOptions}
 				use:bindImgElement
 				onerror={onImgError}
 				onload={onImgLoad}
@@ -435,7 +480,7 @@
 				loading="eager"
 				fetchpriority={fetchPriority}
 				decoding="async"
-				use:lazyImage={{ eager: true }}
+				use:lazyImage={eagerImageOptions}
 				use:bindImgElement
 				onerror={onImgError}
 				onload={onImgLoad}

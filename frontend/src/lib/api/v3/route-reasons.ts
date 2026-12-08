@@ -1,6 +1,7 @@
 /**
- * Operations in the API document that no builder in the web app names, each
- * with the reason it stays. `route-coverage.spec.ts` reads this list.
+ * Operations in the API document that the web app does not call, each with the
+ * reason it stays. `route-coverage.spec.ts` checks every `(METHOD, path)` pair
+ * against this list and fails if an entry disappears or gains a web caller.
  */
 export const ROUTE_REASONS: readonly { method: string; path: string; reason: string }[] = [
 	{ method: 'GET', path: '/health', reason: 'container health check' },
@@ -37,8 +38,6 @@ export const ROUTE_REASONS: readonly { method: string; path: string; reason: str
 		path: '/api/v3/acquire/spotify/auth/callback',
 		reason: 'Spotify sends the browser back here'
 	},
-	{ method: 'POST', path: '/api/v3/plugins/ext/{name}/{subpath}', reason: 'plugin routes' },
-	{ method: 'DELETE', path: '/api/v3/plugins/ext/{name}/{subpath}', reason: 'plugin routes' },
 	{
 		method: 'GET',
 		path: '/api/v3/stream/{source}/{*key}',
@@ -56,8 +55,8 @@ export const ROUTE_REASONS: readonly { method: string; path: string; reason: str
 	},
 	{
 		method: 'GET',
-		path: '/api/v3/remotes/{source}/images/{id}',
-		reason: 'the server hands the browser this URL'
+		path: '/api/v3/library/albums/{id}/artwork',
+		reason: 'API clients can ask for the local artwork directly'
 	},
 	{
 		method: 'GET',
@@ -68,5 +67,15 @@ export const ROUTE_REASONS: readonly { method: string; path: string; reason: str
 		method: 'GET',
 		path: '/api/v3/admin/discover/health',
 		reason: 'admin read with no screen yet'
+	},
+	{
+		method: 'GET',
+		path: '/api/v3/library/scan/runs/{id}/diagnostics',
+		reason: 'admin API diagnostics export'
+	},
+	{
+		method: 'POST',
+		path: '/api/v3/library/albums/{album_id}/undo-automatic-edition',
+		reason: 'kept while awaiting album-page undo UI so automatic scan editions stay undoable'
 	}
 ];

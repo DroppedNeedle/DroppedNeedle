@@ -433,10 +433,7 @@
 		</div>
 	</header>
 
-	<div
-		class="space-y-6 px-4 sm:space-y-8 sm:px-6 lg:px-8"
-		class:is-refreshing={homeData?.refreshing}
-	>
+	<div class="space-y-6 px-4 sm:space-y-8 sm:px-6 lg:px-8">
 		{#if !session}
 			{#if welcome && downloadClientPrompt}
 				<Card

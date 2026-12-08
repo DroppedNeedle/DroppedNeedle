@@ -47,9 +47,10 @@ fn cors(headers: &HeaderMap) -> Option<&str> {
 }
 
 #[tokio::test]
-async fn kill_switches_default_off() {
-    let app = TestApp::start("compat-off").await;
-    // First as shipped, then saved off after being on.
+async fn kill_switches_mounts_cors_and_gzip() {
+    let app = TestApp::start("compat-wiring").await;
+
+    // 1. Kill switches default off, and stay off when toggled on then off.
     for saved in [false, true] {
         if saved {
             app.set_compat(true, true).await;
@@ -73,48 +74,73 @@ async fn kill_switches_default_off() {
             assert_eq!((status, body.len()), (StatusCode::NOT_FOUND, 0), "{uri}");
         }
     }
-}
 
-#[tokio::test]
-async fn compat_mounts_outside_the_session_gate_with_cors() {
-    let on = enabled("compat-mounts").await;
-    // Public endpoints answer with no credentials (the `/api` gate would
-    // 401), with `*` CORS and credentials off, including uppercase paths.
+    // Turn both protocols on and wait for Jellyfin id fill.
+    app.set_compat(true, true).await;
+    let ids = app.state().compat.jellyfin_ids().clone();
+    let deadline = std::time::Instant::now() + crate::common::PATIENCE;
+    while !ids.ready() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the jellyfin ids load"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    // 2. API bodies compress when the client accepts gzip.
+    let gzip_uri = "/subsonic/rest/getOpenSubsonicExtensions?f=json";
+    let (_, headers, body) =
+        oneshot(&app, "GET", gzip_uri, &[("accept-encoding", "gzip")], b"").await;
+    assert_eq!(
+        headers
+            .get("content-encoding")
+            .and_then(|v| v.to_str().ok()),
+        Some("gzip")
+    );
+    let mut plain = String::new();
+    std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&body[..]), &mut plain)
+        .expect("gzip body");
+    assert!(plain.contains("songLyrics"), "{plain}");
+    let (_, headers, _) = oneshot(&app, "GET", gzip_uri, &[], b"").await;
+    assert!(headers.get("content-encoding").is_none());
+
+    // 3. Compat mounts outside the session gate with CORS, preflights,
+    // case-insensitive paths, Feishin lowercase login, and unknown methods.
     for uri in [
         "/subsonic/rest/getOpenSubsonicExtensions",
         "/SUBSONIC/rest/getOpenSubsonicExtensions",
         "/subsonic/rest/getopensubsonicextensions.view",
         "/jellyfin/System/Info/Public",
     ] {
-        let (status, headers, _) = oneshot(&on, "GET", uri, &[], b"").await;
+        let (status, headers, _) = oneshot(&app, "GET", uri, &[], b"").await;
         assert_eq!(status, StatusCode::OK, "{uri}");
         assert_eq!(cors(&headers), Some("*"), "{uri}");
         assert!(headers.get("access-control-allow-credentials").is_none());
     }
     // Authed paths answer in the compat posture, never a session challenge.
-    let (_, _, bytes) = oneshot(&on, "GET", "/subsonic/rest/ping?f=json", &[], b"").await;
+    let (_, _, bytes) = oneshot(&app, "GET", "/subsonic/rest/ping?f=json", &[], b"").await;
     assert_eq!(subsonic_code(&bytes), Value::from(10));
-    let (status, _, body) = oneshot(&on, "GET", "/jellyfin/Users/x/Views", &[], b"").await;
+    let (status, _, body) = oneshot(&app, "GET", "/jellyfin/Users/x/Views", &[], b"").await;
     assert_eq!((status, body.len()), (StatusCode::UNAUTHORIZED, 0));
 
     // Preflights short-circuit 204 before auth.
     for uri in ["/jellyfin/Users/x/Views", "/SUBSONIC/rest/ping"] {
-        let (status, headers, body) = oneshot(&on, "OPTIONS", uri, &[], b"").await;
+        let (status, headers, body) = oneshot(&app, "OPTIONS", uri, &[], b"").await;
         assert_eq!((status, body.len()), (StatusCode::NO_CONTENT, 0), "{uri}");
         assert_eq!(cors(&headers), Some("*"), "{uri}");
     }
     // Unknown compat paths 404 with CORS whether or not the protocol is on;
     // non-compat 404s carry none.
-    let (status, headers, _) = oneshot(&on, "GET", "/jellyfin/NoSuchRoute", &[], b"").await;
+    let (status, headers, _) = oneshot(&app, "GET", "/jellyfin/NoSuchRoute", &[], b"").await;
     assert_eq!((status, cors(&headers)), (StatusCode::NOT_FOUND, Some("*")));
-    let (status, headers, _) = oneshot(&on, "GET", "/nope", &[], b"").await;
+    let (status, headers, _) = oneshot(&app, "GET", "/nope", &[], b"").await;
     assert_eq!((status, cors(&headers)), (StatusCode::NOT_FOUND, None));
 
     // Feishin posts lowercase Jellyfin paths: the login handler answers
     // instead of a 404, signing a real app password in and refusing the
     // unknown account with its 401.
-    let dave = on.login_user("dave").await;
-    let (status, created) = on
+    let dave = app.login_user("dave").await;
+    let (status, created) = app
         .call_through_busy(
             "POST",
             "/api/v3/me/app-passwords",
@@ -133,7 +159,7 @@ async fn compat_mounts_outside_the_session_gate_with_cors() {
         ),
     ] {
         let (status, _, _) = oneshot(
-            &on,
+            &app,
             "POST",
             "/jellyfin/users/authenticatebyname",
             &[("content-type", "application/json")],
@@ -143,26 +169,35 @@ async fn compat_mounts_outside_the_session_gate_with_cors() {
         assert_eq!(status, expected, "lowercase login");
     }
     // Unknown methods on Subsonic answer code 0, never a native 405.
-    let (_, _, bytes) = oneshot(&on, "DELETE", "/subsonic/rest/ping?f=json", &[], b"").await;
+    let (_, _, bytes) = oneshot(&app, "DELETE", "/subsonic/rest/ping?f=json", &[], b"").await;
     assert_eq!(subsonic_code(&bytes), Value::from(0));
 
-    on.set_compat(false, false).await;
-    let (status, headers, _) = oneshot(&on, "GET", "/jellyfin/NoSuchRoute", &[], b"").await;
+    app.set_compat(false, false).await;
+    let (status, headers, _) = oneshot(&app, "GET", "/jellyfin/NoSuchRoute", &[], b"").await;
     assert_eq!((status, cors(&headers)), (StatusCode::NOT_FOUND, Some("*")));
+    app.stop().await;
 }
 
+/// Layered rate limits (Subsonic code-0 / Jellyfin 429), artwork exemption,
+/// and IPv6 /64 bucketing share one boot using distinct client IPs through the
+/// trusted loopback proxy.
 #[tokio::test]
-async fn layered_limits_reject_in_each_protocol_shape() {
-    // Subsonic rejects with a code-0 envelope over HTTP 200, Jellyfin with
+async fn layered_limits_artwork_exemption_and_ipv6_bucketing() {
+    let app = enabled("compat-limits").await;
+
+    // 1. Subsonic rejects with a code-0 envelope over HTTP 200, Jellyfin with
     // an empty 429; both carry Retry-After and compat CORS.
-    for uri in [
-        "/subsonic/rest/getOpenSubsonicExtensions?f=json",
-        "/jellyfin/System/Info/Public",
+    for (uri, client) in [
+        (
+            "/subsonic/rest/getOpenSubsonicExtensions?f=json",
+            "198.51.100.1",
+        ),
+        ("/jellyfin/System/Info/Public", "198.51.100.2"),
     ] {
-        let app = enabled("compat-limits").await;
         let mut rejected = false;
         for _ in 0..100 {
-            let (status, headers, body) = oneshot(&app, "GET", uri, &[], b"").await;
+            let (status, headers, body) =
+                oneshot(&app, "GET", uri, &[("x-forwarded-for", client)], b"").await;
             let is_reject = if uri.starts_with("/subsonic") {
                 assert_eq!(status, StatusCode::OK);
                 !subsonic_code(&body).is_null()
@@ -183,23 +218,24 @@ async fn layered_limits_reject_in_each_protocol_shape() {
         }
         assert!(rejected, "{uri}: the public bucket never tripped");
     }
-    // Artwork skips the public bucket: a cover grid is dozens of anonymous
+
+    // 2. Artwork skips the public bucket: a cover grid is dozens of anonymous
     // image requests at once and must not see 429s.
-    let app = enabled("compat-artwork").await;
     for _ in 0..60 {
-        let (status, _, _) =
-            oneshot(&app, "GET", "/jellyfin/Items/abc/Images/Primary", &[], b"").await;
+        let (status, _, _) = oneshot(
+            &app,
+            "GET",
+            "/jellyfin/Items/abc/Images/Primary",
+            &[("x-forwarded-for", "198.51.100.3")],
+            b"",
+        )
+        .await;
         assert_ne!(status, StatusCode::TOO_MANY_REQUESTS);
     }
-}
 
-/// An IPv6 client is keyed by its /64, as the native limiter keys it:
-/// another address in the same /64 gets no fresh public bucket and no
-/// fresh sign-in backoff, while another /64 is another client. The
-/// addresses come through the trusted loopback proxy.
-#[tokio::test]
-async fn ipv6_clients_share_limits_across_their_64() {
-    let app = enabled("compat-ipv6").await;
+    // 3. An IPv6 client is keyed by its /64, as the native limiter keys it:
+    // another address in the same /64 gets no fresh public bucket and no
+    // fresh sign-in backoff, while another /64 is another client.
     let ask = |uri: &'static str, client: &'static str| {
         let app = &app;
         async move {
@@ -218,10 +254,6 @@ async fn ipv6_clients_share_limits_across_their_64() {
         }
         false
     };
-    // The bucket refills five tokens a second, so a stall on a loaded host
-    // between tripping it and asking from `::b` can hand `::b` a fresh
-    // token. A bucket of its own would answer `::b` at least twenty times,
-    // so the shared one is the only way any of a few tries is refused.
     let mut shared = false;
     for _ in 0..5 {
         assert!(drain().await, "the public bucket never tripped");
@@ -239,23 +271,5 @@ async fn ipv6_clients_share_limits_across_their_64() {
     }
     assert_eq!(ask(ping, "2001:db8:5:6::2").await, limited);
     assert_eq!(ask(ping, "2001:db8:5:7::1").await, (Value::from(10), false));
-}
-
-#[tokio::test]
-async fn api_bodies_compress_when_the_client_accepts() {
-    let app = enabled("compat-gzip").await;
-    let uri = "/subsonic/rest/getOpenSubsonicExtensions?f=json";
-    let (_, headers, body) = oneshot(&app, "GET", uri, &[("accept-encoding", "gzip")], b"").await;
-    assert_eq!(
-        headers
-            .get("content-encoding")
-            .and_then(|v| v.to_str().ok()),
-        Some("gzip")
-    );
-    let mut plain = String::new();
-    std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&body[..]), &mut plain)
-        .expect("gzip body");
-    assert!(plain.contains("songLyrics"), "{plain}");
-    let (_, headers, _) = oneshot(&app, "GET", uri, &[], b"").await;
-    assert!(headers.get("content-encoding").is_none());
+    app.stop().await;
 }

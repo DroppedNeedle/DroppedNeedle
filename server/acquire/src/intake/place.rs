@@ -67,7 +67,7 @@ async fn run(
         let planned = plan(library, batch, pairing, &mut answers).await?;
         let (failure, mut planned) = match import(library, batch, pairing, planned, local).await {
             Ok(placement) => return Ok(placement),
-            Err(failed) => failed,
+            Err(failed) => *failed,
         };
         match failure {
             ImportFailure::Occupied(detail) | ImportFailure::LibraryChanged(detail) if !retried => {
@@ -663,7 +663,7 @@ async fn import(
     pairing: &Pairing,
     mut planned: Planned,
     local: Option<&LocalOnlyAlbum>,
-) -> Result<Placement, (ImportFailure, Planned)> {
+) -> Result<Placement, Box<(ImportFailure, Planned)>> {
     if planned.import.is_empty() && pairing.extras.is_empty() {
         return Ok(Placement {
             outcomes: planned.outcomes,
@@ -732,7 +732,7 @@ async fn import(
         None => library.import(request).await,
     } {
         Ok(receipt) => receipt,
-        Err(failure) => return Err((failure, planned)),
+        Err(failure) => return Err(Box::new((failure, planned))),
     };
     let skipped: HashMap<usize, String> = receipt.skipped.into_iter().collect();
     let blocked: HashMap<usize, String> = receipt.blocked.into_iter().collect();

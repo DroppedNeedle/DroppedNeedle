@@ -66,10 +66,10 @@ use droppedneedle_providers::preview::PreviewClient;
 const MEMO_MS: i64 = 1_000;
 
 /// Album hits asked of Deemix's search.
-const SEARCH_HITS: u32 = 10;
+const SEARCH_HITS: u32 = 20;
 
 /// Search hits whose tracklists are read, the closest by name.
-const CLOSEST_HITS: usize = 4;
+const CLOSEST_HITS: usize = 6;
 
 /// An item waiting with nothing downloading is judged stranded once two
 /// polls this far apart saw it so.
@@ -78,6 +78,10 @@ const STRANDED_MS: i64 = 60_000;
 /// Adds of one item that queued nothing and are tried again; the next one
 /// gives the item up for the task.
 const EMPTY_ADDS_WAITED: u32 = 2;
+/// How long an in-memory Deemix tracklist answer is reused.
+const TRACKLIST_CACHE_TTL_MS: i64 = 5 * 60 * 1_000;
+/// Maximum entries kept in the in-memory tracklist cache.
+const TRACKLIST_CACHE_CAP: usize = 256;
 
 const LOST: &str = "Deemix lost its Deezer sign-in. Sign in on Deemix's page.";
 const NOT_SIGNED_IN: &str = "Deemix is not signed in to Deezer.";
@@ -114,6 +118,7 @@ pub struct DeemixSource {
     parts: DeemixParts,
     connect: Memo<Connect>,
     queue: Memo<Queue>,
+    tracklists: Mutex<HashMap<u64, (i64, Option<Tracklist>)>>,
     shape_warned: AtomicBool,
 }
 
@@ -357,18 +362,23 @@ fn queue_target(target: &SearchTarget, album: &Tracklist) -> Option<QueueTarget>
 /// Target tracks that have a Deezer track at their position or one sharing
 /// an ISRC: what a misfit holds, for the search page.
 fn tracks_held(target: &SearchTarget, album: &Tracklist) -> usize {
+    let allow_flattened = Mode::of(target) != Mode::Pin
+        && pick::is_flattened_multidisc(&target.tracklist, &album.tracks);
+    let ordinals = allow_flattened
+        .then(|| pick::canonical_ordinals(&target.tracklist))
+        .flatten();
     target
         .tracklist
         .iter()
-        .filter(|expected| {
+        .enumerate()
+        .filter(|(index, expected)| {
             let keys: Vec<String> = expected
                 .isrcs
                 .iter()
                 .filter_map(|isrc| isrc_key(isrc))
                 .collect();
             album.tracks.iter().any(|track| {
-                (i64::from(track.disk_number) == expected.disc_number
-                    && i64::from(track.track_position) == expected.track_number)
+                pick::matches_position(&target.tracklist, *index, track, ordinals.as_deref())
                     || track
                         .isrc
                         .as_deref()
@@ -433,6 +443,7 @@ impl DeemixSource {
             parts,
             connect: Memo::default(),
             queue: Memo::default(),
+            tracklists: Mutex::new(HashMap::new()),
             shape_warned: AtomicBool::new(false),
         }
     }
@@ -565,15 +576,36 @@ impl DeemixSource {
     /// person confirmed (`pinned`).
     async fn add_for(&self, task: &TaskRow, pinned: bool) -> Result<AddFor, SourceError> {
         let task_id = task.id.clone();
-        let plan = self
+        // Read the task row and plan in one snapshot so a newly persisted
+        // release_group_mbid (from single-track resolution) and planned_album agree.
+        let (fresh_task, plan) = self
             .parts
             .journal
-            .read("deemix.plan", move |store| store.task_plan(&task_id))
+            .read("deemix.plan", move |store| {
+                Ok((store.get_task(&task_id)?, store.task_plan(&task_id)?))
+            })
             .await
             .map_err(local)?;
+        let upgrade = task.origin == DispatchOrigin::Upgrade;
+        let group_mbid = fresh_task
+            .as_ref()
+            .map(|row| row.release_group_mbid.as_str())
+            .filter(|mbid| !mbid.is_empty())
+            .unwrap_or(task.release_group_mbid.as_str());
+        let held_tier = if upgrade && !group_mbid.is_empty() {
+            crate::landing::library::held_tier_for_group(
+                self.parts.journal.db().db(),
+                group_mbid,
+                plan.planned_album.as_ref().map(|a| a.album_id.as_str()),
+            )
+            .await
+        } else {
+            None
+        };
         Ok(AddFor {
             waived: pinned && plan.quality_waived,
-            upgrade: task.origin == DispatchOrigin::Upgrade,
+            upgrade,
+            held_tier,
         })
     }
 
@@ -589,16 +621,46 @@ impl DeemixSource {
     }
 
     async fn tracklist(&self, id: u64) -> Result<Option<Tracklist>, SourceError> {
-        self.parts
+        let now = self.now();
+        {
+            let guard = self
+                .tracklists
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((fetched_at, cached)) = guard.get(&id)
+                && now - *fetched_at < TRACKLIST_CACHE_TTL_MS
+            {
+                return Ok(cached.clone());
+            }
+        }
+        let fetched = self
+            .parts
             .client
             .album_tracklist(id)
             .await
-            .map_err(|error| self.failed(&error))
+            .map_err(|error| self.failed(&error))?;
+        let now = self.now();
+        let mut guard = self
+            .tracklists
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.retain(|_, (fetched_at, _)| now - *fetched_at < TRACKLIST_CACHE_TTL_MS);
+        if !guard.contains_key(&id)
+            && guard.len() >= TRACKLIST_CACHE_CAP
+            && let Some(oldest_id) = guard
+                .iter()
+                .min_by_key(|(_, (fetched_at, _))| *fetched_at)
+                .map(|(album_id, _)| *album_id)
+        {
+            guard.remove(&oldest_id);
+        }
+        guard.insert(id, (now, fetched.clone()));
+        Ok(fetched)
     }
 
-    /// The albums that may be `target`'s edition, barcode hit first: at
-    /// most five tracklists. A barcode hit `take_at_once` accepts is the
-    /// only one read.
+    /// The albums that may be `target`'s edition, barcode hit first plus the
+    /// closest search hits. A barcode hit `take_at_once` accepts is the only
+    /// one read.
     async fn candidates(
         &self,
         target: &SearchTarget,
@@ -627,7 +689,12 @@ impl DeemixSource {
                 }
             }
         }
-        let term = format!("{} {}", target.artist, target.album_title);
+        let primary = crate::slskd::query::primary_artist(&target.artist).trim();
+        let term = if primary.is_empty() {
+            target.album_title.clone()
+        } else {
+            format!("{primary} {}", target.album_title)
+        };
         let mut hits = match self.parts.client.search_albums(&term, SEARCH_HITS).await {
             Ok(hits) => hits,
             Err(error) if !albums.is_empty() => {
@@ -637,19 +704,51 @@ impl DeemixSource {
             Err(error) => return Err(self.failed(&error)),
         };
         let stripped_target = strip_edition_words(&target.album_title);
-        let has_plausible = hits.iter().any(|hit| {
-            pick::artists_agree(&hit.artist.name, &target.artist)
-                && string_dist(&strip_edition_words(&hit.title), &stripped_target)
-                    <= pick::TITLE_BOUND
-        });
-        if !has_plausible
-            && !target.artist.trim().is_empty()
-            && !target.album_title.trim().is_empty()
-        {
+        let has_plausible = |hits: &[super::models::SearchAlbum]| {
+            hits.iter().any(|hit| {
+                pick::artists_agree(&hit.artist.name, &target.artist)
+                    && string_dist(&strip_edition_words(&hit.title), &stripped_target)
+                        <= pick::TITLE_BOUND
+            })
+        };
+        let stripped_differs = !stripped_target.is_empty()
+            && stripped_target != target.album_title.trim().to_lowercase();
+        if !has_plausible(&hits) && !primary.is_empty() && stripped_differs {
+            let stripped_term = format!("{primary} {stripped_target}");
             match self
                 .parts
                 .client
-                .search_albums(&target.album_title, SEARCH_HITS)
+                .search_albums(&stripped_term, SEARCH_HITS)
+                .await
+            {
+                Ok(extra) => {
+                    for hit in extra {
+                        if !hits.iter().any(|seen| seen.id == hit.id) {
+                            hits.push(hit);
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        "Deemix stripped-title fallback search failed; continuing with primary hits"
+                    );
+                }
+            }
+        }
+        if !has_plausible(&hits)
+            && !target.artist.trim().is_empty()
+            && !target.album_title.trim().is_empty()
+        {
+            let title_term = if stripped_differs {
+                stripped_target.as_str()
+            } else {
+                target.album_title.as_str()
+            };
+            match self
+                .parts
+                .client
+                .search_albums(title_term, SEARCH_HITS)
                 .await
             {
                 Ok(extra) => {
@@ -680,7 +779,14 @@ impl DeemixSource {
                 } else {
                     string_dist(&hit.artist.name, &target.artist)
                 };
-                (title_dist + artist_dist, hit.id)
+                let track_penalty = match (hit.nb_tracks, target.tracklist.len()) {
+                    (Some(have), want) if want > 0 => {
+                        let diff = (have as usize).abs_diff(want);
+                        (diff as f64 / want as f64).min(1.0) * 0.25
+                    }
+                    _ => 0.0,
+                };
+                (title_dist + artist_dist + track_penalty, hit.id)
             })
             .collect();
         ranked.sort_by(|left, right| left.0.total_cmp(&right.0));
@@ -767,9 +873,7 @@ impl DeemixSource {
             }
             | JobCandidatePlan::LiveSearch => {}
         }
-        let at_once = |album: &Tracklist| {
-            usable(album) && pick::fit(target, album).is_ok_and(|score| score.every_pair_by_isrc())
-        };
+        let at_once = |album: &Tracklist| usable(album) && pick::fit(target, album).is_ok();
         let albums: Vec<Tracklist> = self
             .candidates(target, RequestPriority::BackgroundSync, at_once)
             .await?
@@ -794,12 +898,24 @@ impl DeemixSource {
         }
         let plain = AddFor {
             upgrade: false,
+            held_tier: None,
             ..add
         };
-        if add.upgrade && pick::choose_bitrate(account, policy, plain).is_some() {
+        if add.upgrade
+            && (pick::choose_bitrate(
+                account,
+                policy,
+                AddFor {
+                    waived: true,
+                    ..add
+                },
+            )
+            .is_none()
+                || pick::choose_bitrate(account, policy, plain).is_some())
+        {
             return Err(SourceError::rejected(
                 Reason::NoBetterCopy,
-                "Deezer has nothing above your quality cutoff for this account.",
+                "Deezer has nothing better than the library copy or above your quality cutoff for this account.",
             ));
         }
         let best = pick::choose_bitrate(
@@ -808,6 +924,7 @@ impl DeemixSource {
             AddFor {
                 waived: true,
                 upgrade: false,
+                held_tier: None,
             },
         )
         .unwrap_or(Bitrate::Mp3At128);
@@ -1258,6 +1375,41 @@ impl DeemixSource {
             .map(|connect| flags(&connect))
             .unwrap_or_default();
         let Some(lower) = pick::step_down(current, account, &policy, add) else {
+            let plain = AddFor {
+                upgrade: false,
+                held_tier: None,
+                ..add
+            };
+            let lower_exists = pick::step_down(
+                current,
+                account,
+                &policy,
+                AddFor {
+                    waived: true,
+                    upgrade: false,
+                    held_tier: None,
+                },
+            )
+            .is_some();
+            let upgrade_possible = pick::step_down(
+                current,
+                account,
+                &policy,
+                AddFor {
+                    waived: true,
+                    ..add
+                },
+            )
+            .is_some();
+            if add.upgrade
+                && ((lower_exists && !upgrade_possible)
+                    || pick::step_down(current, account, &policy, plain).is_some())
+            {
+                return Err(SourceError::rejected(
+                    Reason::NoBetterCopy,
+                    "Deezer has no file of this album better than the library copy.",
+                ));
+            }
             return Err(SourceError::rejected(
                 Reason::NothingAllowed,
                 "Deezer has no file of this album at a quality your settings allow.",
@@ -1415,19 +1567,26 @@ impl DeemixSource {
         let connect = self.connect_now().await.map_err(|e| self.failed(&e))?;
         let account = flags(&connect);
         let policy = self.quality()?;
-        let allowed = pick::choose_bitrate(account, &policy, AddFor::default());
-        let shown = allowed
-            .or_else(|| {
-                pick::choose_bitrate(
-                    account,
-                    &policy,
-                    AddFor {
-                        waived: true,
-                        upgrade: false,
-                    },
-                )
-            })
-            .unwrap_or(Bitrate::Mp3At128);
+        let add = AddFor {
+            waived: false,
+            upgrade: target.is_upgrade,
+            held_tier: target.held_tier,
+        };
+        let allowed = pick::choose_bitrate(account, &policy, add);
+        let waived_choice = allowed.or_else(|| {
+            pick::choose_bitrate(
+                account,
+                &policy,
+                AddFor {
+                    waived: true,
+                    ..add
+                },
+            )
+        });
+        if target.is_upgrade && waived_choice.is_none() {
+            return Ok(Vec::new());
+        }
+        let shown = waived_choice.unwrap_or(Bitrate::Mp3At128);
         let blocked = blocklist(&self.parts.journal, &SourceTag::Deezer).await?;
         let albums = self
             .candidates(target, RequestPriority::UserInitiated, |_| false)
@@ -1448,11 +1607,20 @@ impl DeemixSource {
             (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
             (Err(_), Err(_)) => std::cmp::Ordering::Equal,
         });
+        let quality_step = pick::recipe_step(&policy, shown);
         let mut listing: Vec<Candidate> = judged
             .into_iter()
             .map(|(album, fit)| {
                 let held = tracks_held(target, album);
-                Candidate::from_deezer(album, fit, held, target, shown, allowed.is_none())
+                Candidate::from_listed_deezer(
+                    album,
+                    fit,
+                    held,
+                    target,
+                    shown,
+                    quality_step,
+                    allowed.is_none(),
+                )
             })
             .collect();
         listing.truncate(MAX_PER_SOURCE);

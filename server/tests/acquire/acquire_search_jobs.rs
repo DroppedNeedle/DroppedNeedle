@@ -2513,6 +2513,7 @@ async fn fit_other_edition_checks_cached_first_clones_across_editions_and_preser
             isrcs: Vec::new(),
         }];
         let policy = DownloadPolicy::default();
+        let no_cooldown = std::collections::HashSet::new();
         // Pinned 1-track initial ranking trims pick.files to 1 file via only_paired,
         // while pick.folder_hits keeps all 4 files!
         let mut pick = rank_listing(
@@ -2521,8 +2522,11 @@ async fn fit_other_edition_checks_cached_first_clones_across_editions_and_preser
                 tracklist: &one_track,
                 wanted: &[],
                 single_track: false,
+                artist_name: "Massive Attack",
                 album_title: "Blue Lines",
                 edition_mode: EditionMode::Pinned,
+                cooled_down_peers: &no_cooldown,
+                held_tier: None,
             },
             &policy,
         )
@@ -2531,7 +2535,14 @@ async fn fit_other_edition_checks_cached_first_clones_across_editions_and_preser
         assert_eq!(pick.folder_hits.len(), 4, "folder_hits retains all 4 hits");
         // Mark as unfit for a 5-track edition so fit_edition runs against the 4-track edition.
         pick.total = 5;
-        let mut candidate = Candidate::from_listed_folder(pick, &policy, "Blue Lines", false);
+        let mut candidate = Candidate::from_listed_folder(
+            pick,
+            &policy,
+            "Massive Attack",
+            "Blue Lines",
+            false,
+            None,
+        );
         assert_eq!(candidate.listed_audio(), 4);
         assert_eq!(candidate.view.files.len(), 1);
         let four_tracks: Vec<ExpectedTrack> = TITLES
@@ -2871,7 +2882,7 @@ async fn failover_invalidates_cached_candidates_after_download_policy_edit() {
         ),
         peer(
             "peer_live_flac",
-            "@@music\\Massive Attack\\Blue Lines Live",
+            "@@music\\Massive Attack\\Blue Lines Fresh",
             &[0, 1, 2, 3],
         ),
     ]);
@@ -2917,6 +2928,7 @@ async fn failover_invalidates_cached_candidates_after_download_policy_edit() {
             completion_grace: std::time::Duration::from_secs(2),
             poll_interval: std::time::Duration::from_millis(10),
             policy_revision: None,
+            ..SlskdPolicy::default()
         };
         let repo = Arc::new(SlskdRepository::new(
             SlskdClient::new(ReqwestSlskdHttp::new(
@@ -3068,7 +3080,7 @@ async fn failover_skips_refused_expired_and_mutated_source_initial_candidate() {
         clock.advance(25 * MINUTE);
         mock.script_responses(vec![peer_hires(
             "peer_live",
-            "@@music\\Massive Attack\\Blue Lines Live",
+            "@@music\\Massive Attack\\Blue Lines Fresh",
             0,
         )]);
         let task_id = rig
@@ -3727,5 +3739,1298 @@ async fn cached_failover_advances_past_offline_peer_without_backoff() {
         searches_before,
         "advancing past offline cached peer must spend zero new slskd searches"
     );
+    drop(rig.staging);
+}
+
+fn mp3_peer(username: &str, folder: &str, bitrate: i32, upload_speed: i64) -> Value {
+    let files: Vec<Value> = TITLES
+        .iter()
+        .enumerate()
+        .map(|(index, (title, length))| {
+            json!({
+                "filename": format!("{folder}\\0{} {title}.mp3", index + 1),
+                "size": 10_000_000,
+                "extension": "mp3",
+                "bitRate": bitrate,
+                "sampleRate": 44_100,
+                "length": length,
+            })
+        })
+        .collect();
+    json!({
+        "username": username,
+        "hasFreeUploadSlot": true,
+        "uploadSpeed": upload_speed,
+        "queueLength": 0,
+        "fileCount": files.len(),
+        "lockedFileCount": 0,
+        "files": files,
+        "lockedFiles": [],
+        "token": 1,
+    })
+}
+
+async fn seed_library_held_tier(db: &AcquireDb, group_mbid: &str, format: &str, bitrate: i64) {
+    let group_mbid = group_mbid.to_owned();
+    let format = format.to_owned();
+    db.write("test.seed_library_held_tier", move |tx| {
+        tx.execute_batch(
+            "INSERT OR IGNORE INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+               VALUES ('ar-ma', 'Massive Attack', 'massive attack', 'group', 0, 0);
+             INSERT OR IGNORE INTO local_albums (id, root_id, grouping_key, title, title_folded,
+               album_artist_id, album_artist_name, grouping_source, created_at, updated_at)
+               VALUES ('al-bl', 'r1', 'al-bl', 'Blue Lines', 'blue lines', 'ar-ma', 'Massive Attack', 'automatic', 0, 0);",
+        )?;
+        tx.execute(
+            "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+               path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+               album_title, album_title_folded, file_format, bit_rate, ingest_source,
+               imported_at, membership_source, availability, embedded_release_group_mbid)
+               VALUES ('tr-bl-1', 'al-bl', 'r1', '/m/01.mp3', '01.mp3', 'h-bl-1', 1, 0, 's',
+                 'Safe From Harm', 'safe from harm', 'Blue Lines', 'blue lines', ?1, ?2,
+                 'scan', 0, 'automatic', 'indexed', ?3)",
+            rusqlite::params![format, bitrate, group_mbid],
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("library seeds");
+}
+
+fn recording_plugin_host(
+    platform: &droppedneedle_kernel::platform::Platform,
+    library: droppedneedle_library::wiring::LibraryCore,
+) -> (
+    Arc<droppedneedle_plugins::host::PluginHost>,
+    Arc<crate::common::plugin_fakes::FakeConnection>,
+) {
+    let folder = platform.config.plugins_dir().join("recorder");
+    std::fs::create_dir_all(&folder).expect("plugin folder");
+    std::fs::write(
+        folder.join("plugin.toml"),
+        "[plugin]\n\
+         name = \"recorder\"\n\
+         version = \"1.0.0\"\n\
+         api_version = 2\n\
+         entrypoint = \"plugin:Recorder\"\n\
+         capabilities = [\"subscriber\"]\n",
+    )
+    .expect("manifest");
+    let recorder = Arc::new(crate::common::plugin_fakes::FakeConnection::new());
+    recorder.answer(
+        droppedneedle_plugins::protocol::methods::EVENT,
+        Ok(json!({"ok": true})),
+    );
+    let launcher = Arc::new(crate::common::plugin_fakes::FakeLauncher::new());
+    launcher.insert("recorder", recorder.clone());
+    let host = droppedneedle_plugins::host::PluginHost::new(
+        platform.config.plugins_dir(),
+        platform.settings.clone(),
+        launcher,
+        droppedneedle_plugins::wiring::tick_store(platform),
+        library,
+    );
+    host.load_all();
+    assert!(
+        host.get("recorder").is_some(),
+        "recorder subscriber plugin must load"
+    );
+    std::fs::create_dir_all(host.data_dir("recorder")).expect("data dir");
+    host.update_settings("recorder", true, std::collections::HashMap::new())
+        .expect("recorder enabled");
+    (host, recorder)
+}
+
+fn recorded_event_count(
+    recorder: &crate::common::plugin_fakes::FakeConnection,
+    kind: &str,
+) -> usize {
+    recorder
+        .calls_to(droppedneedle_plugins::protocol::methods::EVENT)
+        .iter()
+        .filter(|params| params.get("kind").and_then(Value::as_str) == Some(kind))
+        .count()
+}
+
+async fn wait_reviews_idle(worker: &DownloadWorker) {
+    tokio::time::timeout(crate::common::PATIENCE, async {
+        while worker.reviews_running() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("review finishes");
+}
+
+fn newznab_xml_router(items_xml: String) -> axum::Router {
+    use axum::extract::Query;
+    use axum::http::header;
+    use axum::response::IntoResponse;
+
+    axum::Router::new().route(
+        "/api",
+        axum::routing::get(
+            move |Query(params): Query<std::collections::HashMap<String, String>>| {
+                let items_xml = items_xml.clone();
+                async move {
+                    let body = if params.get("t").map(String::as_str) == Some("caps") {
+                        r#"<?xml version="1.0" encoding="UTF-8"?>
+<caps>
+  <searching>
+    <search available="yes" supportedParams="q"/>
+    <music-search available="yes" supportedParams="q,artist,album,year"/>
+  </searching>
+  <categories>
+    <category id="3000" name="Audio">
+      <subcat id="3010" name="MP3"/>
+      <subcat id="3040" name="Lossless"/>
+    </category>
+  </categories>
+</caps>"#
+                            .to_owned()
+                    } else {
+                        format!(
+                            r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">
+  <channel>{items_xml}</channel>
+</rss>"#
+                        )
+                    };
+                    ([(header::CONTENT_TYPE, "application/xml")], body).into_response()
+                }
+            },
+        ),
+    )
+}
+
+#[tokio::test]
+async fn upgrade_review_omits_non_upgrade_candidates_and_settles_unserved_as_no_better_copy_without_download_failed_event()
+ {
+    use droppedneedle_acquire::clients::LiveClients;
+    use droppedneedle_acquire::downloads::worker::{WorkerPorts, WorkerSettings};
+    use droppedneedle_acquire::landing::LandingService;
+    use droppedneedle_acquire::landing::library::LibraryLanding;
+    use droppedneedle_acquire::readiness::SourceReadiness;
+    use droppedneedle_acquire::target::Targets;
+    use droppedneedle_acquire::usenet::policy::QualityTier;
+    use droppedneedle_acquire::wiring::ClientLives;
+    use droppedneedle_kernel::http_client::HttpClientFactory;
+    use droppedneedle_kernel::runtime_config::secret_sections::NewznabIndexer as Indexer;
+    use droppedneedle_providers::{ProviderEndpoints, Providers, ReqwestWire};
+    use droppedneedle_testkit::usenet::{SabnzbdMock, serve_loopback};
+
+    let mock = MockSlskd::start().await.expect("slskd mock");
+    mock.script_responses(vec![
+        mp3_peer(
+            "peer-320",
+            "@@music\\Massive Attack\\Blue Lines 320",
+            320,
+            2_000_000,
+        ),
+        mp3_peer(
+            "peer-256",
+            "@@music\\Massive Attack\\Blue Lines 256",
+            256,
+            2_000_000,
+        ),
+    ]);
+    let sab = SabnzbdMock::new();
+    let (sab_base, _sab_server) = serve_loopback(sab.router()).await.expect("sab serves");
+    let mp3_rss = r#"
+    <item>
+      <title>Massive Attack - Blue Lines (1991) [MP3 320]</title>
+      <guid>mp3-320-guid</guid>
+      <enclosure url="http://127.0.0.1/nzb/mp3.nzb" length="120000000" type="application/x-nzb"/>
+      <newznab:attr name="category" value="3010"/>
+      <newznab:attr name="size" value="120000000"/>
+      <newznab:attr name="files" value="4"/>
+    </item>"#
+        .to_owned();
+    let (indexer_base, _indexer_server) = serve_loopback(newznab_xml_router(mp3_rss))
+        .await
+        .expect("indexer serves");
+
+    let scratch = AcquireDb::scratch().expect("scratch db");
+    let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+        1_800_000_000_000,
+    ));
+    let db = AcquireDb::new(scratch.db().clone(), clock.clone());
+    db.add_user("u1", "U", "user").await.expect("user seeds");
+    seed_library_held_tier(&db, GROUP, "mp3", 320).await;
+
+    let staging = crate::common::ScratchDir::new("upgrade-review-test");
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+    let settings = droppedneedle_acquire::test_support::scratch_settings(&staging.join("settings"))
+        .expect("settings");
+    save_slskd(&settings, &mock.base_url());
+    std::fs::create_dir_all(staging.join("sab")).expect("sab dir");
+    crate::common::acquire::save_sabnzbd(&settings, &sab_base, &staging.join("sab"));
+    settings
+        .save_indexer_blocking(Indexer {
+            name: "Mp3Indexer".to_owned(),
+            url: format!("{indexer_base}/api"),
+            api_key: "NZKEY".into(),
+            categories: vec![3010, 3040],
+            enabled: true,
+            ..Default::default()
+        })
+        .expect("indexer saves");
+
+    let dir = db.path().parent().expect("dir").to_path_buf();
+    let platform = crate::common::TestPlatform::on(db.db(), &dir).build().await;
+    let (library, _) = crate::common::library::library_at(&platform);
+    let (plugins, recorder) = recording_plugin_host(&platform, library.core.clone());
+
+    let mut albums = fixed_albums();
+    albums.recordings.insert(
+        "aaaaaaaa-0000-4000-8000-000000000000".to_owned(),
+        vec![ReleaseCandidate {
+            id: RELEASE.to_owned(),
+            status: Some("Official".to_owned()),
+            date: Some("1991-04-08".to_owned()),
+            release_group_mbid: GROUP.to_owned(),
+            primary_type: Some("Album".to_owned()),
+            secondary_types: Vec::new(),
+        }],
+    );
+    let targets = Arc::new(Targets::new(
+        journal.clone(),
+        Arc::new(albums),
+        crate::common::bundles::closed_catalog(db.db()).await,
+    ));
+    let landing = Arc::new(LandingService::new(
+        journal.clone(),
+        Arc::new(LibraryLanding::new(
+            &library,
+            library.imports.releases.clone(),
+        )),
+        settings.live(),
+        dir.join("held"),
+        settings.live(),
+        settings.live(),
+    ));
+    let http = HttpClientFactory::new().expect("http");
+    let newznab = Providers::unpaced_on(
+        Arc::new(ReqwestWire::new(&http)),
+        clock.clone(),
+        ProviderEndpoints::closed(),
+    )
+    .newznab;
+    let clients = Arc::new(LiveClients::new(
+        http.no_redirect().clone(),
+        http.same_host_redirects().clone(),
+        http.public_no_redirect().clone(),
+        newznab,
+        ClientLives::new(&settings),
+        staging.join("slskd"),
+        journal.clone(),
+        targets.clone(),
+        plugins.clone(),
+        droppedneedle_acquire::test_support::deemix_wiring(
+            &settings,
+            clock.clone(),
+            &Providers::closed(),
+        )
+        .expect("deemix wiring"),
+    ));
+    let worker_settings = Arc::new(WorkerSettings::new(&settings, clients));
+    let worker = Arc::new(DownloadWorker::new(
+        journal.clone(),
+        worker_settings.clone(),
+        SourceReadiness::new(worker_settings),
+        EventHub::new(),
+        Default::default(),
+        WorkerPorts {
+            landing,
+            plugins,
+            targets: targets.clone(),
+        },
+    ));
+
+    let task_id = "0123456789abcdef0123456789ab0001";
+    seed_album_task(&journal, task_id, "upgrade").await;
+
+    worker.run_once(1).await;
+    wait_reviews_idle(&worker).await;
+    worker.run_once(2).await;
+
+    // Allow any background subscriber dispatch to flush.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let task = journal
+        .read_task(task_id)
+        .await
+        .expect("reads")
+        .expect("exists");
+    assert_eq!(task.status.as_str(), "cancelled");
+    assert_eq!(task.outcome_code, Some(Reason::NoBetterCopy));
+    assert!(
+        journal
+            .read_source_handles(
+                task_id,
+                &droppedneedle_acquire::downloads::SourceTag::Soulseek,
+            )
+            .await
+            .expect("handles")
+            .is_empty(),
+        "0 Soulseek downloads enqueued"
+    );
+    assert!(
+        journal
+            .read_source_handles(
+                task_id,
+                &droppedneedle_acquire::downloads::SourceTag::Usenet,
+            )
+            .await
+            .expect("handles")
+            .is_empty(),
+        "0 Usenet downloads enqueued"
+    );
+    assert_eq!(
+        recorded_event_count(&recorder, "download_failed"),
+        0,
+        "settling an upgrade as NoBetterCopy must not emit DownloadFailed"
+    );
+
+    // Single-track upgrade in Targets::remember resolves held_tier via &release.release_group_mbid.
+    let track_task_id = "0123456789abcdef0123456789ab0002";
+    journal
+        .run("test.seed_track_upgrade", |store| {
+            store.insert_track_task(
+                &NewTask {
+                    id: track_task_id.to_owned(),
+                    user_id: "u1".to_owned(),
+                    artist_name: "Massive Attack".to_owned(),
+                    album_title: "Safe From Harm".to_owned(),
+                    release_group_mbid: String::new(),
+                    origin: "upgrade".to_owned(),
+                    retry_count: 0,
+                },
+                "aaaaaaaa-0000-4000-8000-000000000000",
+                1_800_000_000.0,
+            )
+        })
+        .await
+        .expect("track upgrade seeds");
+    let track_row = journal
+        .read_task(track_task_id)
+        .await
+        .expect("reads")
+        .expect("exists");
+    assert!(track_row.release_group_mbid.is_empty());
+    let resolved = targets.target(&track_row).await.expect("resolves");
+    assert!(resolved.is_upgrade);
+    assert_eq!(resolved.held_tier, Some(QualityTier::Mp3_320));
+    drop(staging);
+}
+
+#[tokio::test]
+async fn user_joined_upgrade_with_no_upgrade_candidates_settles_without_wedging_in_queued() {
+    let mock = MockSlskd::start().await.expect("mock starts");
+    mock.script_responses(vec![mp3_peer(
+        "peer-320",
+        "@@music\\Massive Attack\\Blue Lines",
+        320,
+        2_000_000,
+    )]);
+    let rig = rig(&mock, true).await;
+    seed_library_held_tier(&rig.db, GROUP, "mp3", 320).await;
+
+    let task_id = "0123456789abcdef0123456789ab0010";
+    seed_album_task(&rig.journal, task_id, "upgrade").await;
+    rig.journal
+        .db()
+        .write("test.join_request", |tx| {
+            tx.execute(
+                "INSERT INTO request_history (musicbrainz_id_lower, musicbrainz_id, artist_name, \
+                 album_title, requested_at, status, user_id, download_task_id, request_kind) \
+                 VALUES (?1, ?1, 'Massive Attack', 'Blue Lines', 1, 'downloading', 'u1', ?2, \
+                 'album')",
+                [GROUP, task_id],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("request joins upgrade");
+
+    rig.worker.run_once(1).await;
+    wait_reviews_idle(&rig.worker).await;
+    rig.worker.run_once(2).await;
+
+    let task = rig
+        .journal
+        .read_task(task_id)
+        .await
+        .expect("reads")
+        .expect("exists");
+    assert_eq!(
+        task.search_job_id, None,
+        "must not park a 0-candidate search job on a user-joined upgrade"
+    );
+    assert_eq!(
+        task.status.as_str(),
+        "failed",
+        "user-joined upgrade with no better copy settles honestly instead of wedging in queued"
+    );
+    assert_eq!(task.outcome_code, Some(Reason::NoBetterCopy));
+    assert!(
+        rig.journal
+            .read_source_handles(
+                task_id,
+                &droppedneedle_acquire::downloads::SourceTag::Soulseek,
+            )
+            .await
+            .expect("handles")
+            .is_empty(),
+        "0 downloads enqueued"
+    );
+    drop(rig.staging);
+}
+
+#[tokio::test]
+async fn multi_source_rejection_precedence_prefers_nothing_allowed_over_no_better_copy_over_no_source()
+ {
+    use droppedneedle_acquire::clients::LiveClients;
+    use droppedneedle_acquire::downloads::worker::{WorkerPorts, WorkerSettings};
+    use droppedneedle_acquire::landing::LandingService;
+    use droppedneedle_acquire::landing::library::LibraryLanding;
+    use droppedneedle_acquire::readiness::SourceReadiness;
+    use droppedneedle_acquire::target::Targets;
+    use droppedneedle_acquire::wiring::ClientLives;
+    use droppedneedle_kernel::http_client::HttpClientFactory;
+    use droppedneedle_kernel::runtime_config::secret_sections::NewznabIndexer as Indexer;
+    use droppedneedle_providers::{ProviderEndpoints, Providers, ReqwestWire};
+    use droppedneedle_testkit::usenet::{SabnzbdMock, serve_loopback};
+
+    async fn run_case(
+        case_name: &str,
+        slskd_responses: Vec<Value>,
+        usenet_rss: String,
+        source_order: Vec<&str>,
+        cd_only_flac: bool,
+    ) -> (String, Option<Reason>, usize) {
+        let slskd = MockSlskd::start().await.expect("slskd");
+        slskd.script_responses(slskd_responses);
+        let sab = SabnzbdMock::new();
+        let (sab_base, _sab_server) = serve_loopback(sab.router()).await.expect("sab");
+        let (idx_base, _idx_server) = serve_loopback(newznab_xml_router(usenet_rss))
+            .await
+            .expect("indexer");
+
+        let scratch = AcquireDb::scratch().expect("scratch");
+        let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+            1_800_000_000_000,
+        ));
+        let db = AcquireDb::new(scratch.db().clone(), clock.clone());
+        db.add_user("u1", "U", "user").await.expect("user");
+        seed_library_held_tier(&db, GROUP, "mp3", 320).await;
+
+        let staging = crate::common::ScratchDir::new("precedence-test");
+        let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+        let settings =
+            droppedneedle_acquire::test_support::scratch_settings(&staging.join("settings"))
+                .expect("settings");
+        save_slskd(&settings, &slskd.base_url());
+        std::fs::create_dir_all(staging.join("sab")).expect("sab dir");
+        crate::common::acquire::save_sabnzbd(&settings, &sab_base, &staging.join("sab"));
+        settings
+            .save_indexer_blocking(Indexer {
+                name: "PrecIndexer".to_owned(),
+                url: format!("{idx_base}/api"),
+                api_key: "NZKEY".into(),
+                categories: vec![3010, 3040],
+                enabled: true,
+                ..Default::default()
+            })
+            .expect("indexer saves");
+        settings
+            .save_blocking(
+                droppedneedle_kernel::runtime_config::sections::SourcePriority(
+                    source_order.into_iter().map(str::to_owned).collect(),
+                ),
+            )
+            .expect("source priority saves");
+        save_policy(&settings, |policy| {
+            policy.search_review = "off".to_owned();
+            if cd_only_flac {
+                policy.quality_recipe = serde_json::from_value(json!([
+                    {"format": "flac", "quality": "cd"},
+                ]))
+                .expect("recipe");
+            }
+        });
+
+        let dir = db.path().parent().expect("dir").to_path_buf();
+        let platform = crate::common::TestPlatform::on(db.db(), &dir).build().await;
+        let (library, _) = crate::common::library::library_at(&platform);
+        let (plugins, recorder) = recording_plugin_host(&platform, library.core.clone());
+        let targets = Arc::new(Targets::new(
+            journal.clone(),
+            Arc::new(fixed_albums()),
+            crate::common::bundles::closed_catalog(db.db()).await,
+        ));
+        let landing = Arc::new(LandingService::new(
+            journal.clone(),
+            Arc::new(LibraryLanding::new(
+                &library,
+                library.imports.releases.clone(),
+            )),
+            settings.live(),
+            dir.join("held"),
+            settings.live(),
+            settings.live(),
+        ));
+        let http = HttpClientFactory::new().expect("http");
+        let newznab = Providers::unpaced_on(
+            Arc::new(ReqwestWire::new(&http)),
+            clock.clone(),
+            ProviderEndpoints::closed(),
+        )
+        .newznab;
+        let clients = Arc::new(LiveClients::new(
+            http.no_redirect().clone(),
+            http.same_host_redirects().clone(),
+            http.public_no_redirect().clone(),
+            newznab,
+            ClientLives::new(&settings),
+            staging.join("slskd"),
+            journal.clone(),
+            targets.clone(),
+            plugins.clone(),
+            droppedneedle_acquire::test_support::deemix_wiring(
+                &settings,
+                clock.clone(),
+                &Providers::closed(),
+            )
+            .expect("deemix"),
+        ));
+        let worker_settings = Arc::new(WorkerSettings::new(&settings, clients));
+        let worker = Arc::new(DownloadWorker::new(
+            journal.clone(),
+            worker_settings.clone(),
+            SourceReadiness::new(worker_settings),
+            EventHub::new(),
+            Default::default(),
+            WorkerPorts {
+                landing,
+                plugins,
+                targets,
+            },
+        ));
+
+        let task_id = "0123456789abcdef0123456789ab0020";
+        seed_album_task(&journal, task_id, "upgrade").await;
+        worker.run_once(1).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        let task = journal
+            .read_task(task_id)
+            .await
+            .expect("reads")
+            .expect(case_name);
+        let failed_events = recorded_event_count(&recorder, "download_failed");
+        drop(staging);
+        (
+            task.status.as_str().to_owned(),
+            task.outcome_code,
+            failed_events,
+        )
+    }
+
+    let mp3_only = vec![mp3_peer(
+        "p320",
+        "@@music\\Massive Attack\\Blue Lines",
+        320,
+        1_000_000,
+    )];
+    let hires_only = vec![peer_hires("p24", "@@music\\Massive Attack\\Blue Lines", 0)];
+    let mp3_rss = r#"
+    <item>
+      <title>Massive Attack - Blue Lines (1991) [MP3 320]</title>
+      <guid>mp3-guid</guid>
+      <enclosure url="http://127.0.0.1/nzb/mp3.nzb" length="120000000" type="application/x-nzb"/>
+      <newznab:attr name="category" value="3010"/>
+      <newznab:attr name="size" value="120000000"/>
+      <newznab:attr name="files" value="4"/>
+    </item>"#
+        .to_owned();
+
+    // Soulseek NoBetterCopy + Usenet NoSource -> Cancelled / NoBetterCopy, 0 DownloadFailed events.
+    let (status, reason, failed_events) = run_case(
+        "slskd-no-better-usenet-no-source",
+        mp3_only.clone(),
+        String::new(),
+        vec!["soulseek", "usenet"],
+        false,
+    )
+    .await;
+    assert_eq!(status, "cancelled");
+    assert_eq!(reason, Some(Reason::NoBetterCopy));
+    assert_eq!(failed_events, 0);
+
+    // Usenet NoSource + Soulseek NoBetterCopy -> Cancelled / NoBetterCopy, 0 DownloadFailed events.
+    let (status, reason, failed_events) = run_case(
+        "usenet-no-source-slskd-no-better",
+        mp3_only,
+        String::new(),
+        vec!["usenet", "soulseek"],
+        false,
+    )
+    .await;
+    assert_eq!(status, "cancelled");
+    assert_eq!(reason, Some(Reason::NoBetterCopy));
+    assert_eq!(failed_events, 0);
+
+    // Soulseek NothingAllowed (24/96 FLAC blocked by CD-only recipe) + Usenet NoBetterCopy -> Failed / NothingAllowed.
+    let (status, reason, failed_events) = run_case(
+        "slskd-nothing-allowed-usenet-no-better",
+        hires_only.clone(),
+        mp3_rss.clone(),
+        vec!["soulseek", "usenet"],
+        true,
+    )
+    .await;
+    assert_eq!(status, "failed");
+    assert_eq!(reason, Some(Reason::NothingAllowed));
+    assert_eq!(failed_events, 1);
+
+    // Usenet NoBetterCopy + Soulseek NothingAllowed -> Failed / NothingAllowed (order-independent).
+    let (status, reason, failed_events) = run_case(
+        "usenet-no-better-slskd-nothing-allowed",
+        hires_only,
+        mp3_rss,
+        vec!["usenet", "soulseek"],
+        true,
+    )
+    .await;
+    assert_eq!(status, "failed");
+    assert_eq!(reason, Some(Reason::NothingAllowed));
+    assert_eq!(failed_events, 1);
+
+    // All NoSource -> Failed / NoSource.
+    let (status, reason, _) = run_case(
+        "all-no-source",
+        Vec::new(),
+        String::new(),
+        vec!["soulseek", "usenet"],
+        false,
+    )
+    .await;
+    assert_eq!(status, "failed");
+    assert_eq!(reason, Some(Reason::NoSource));
+}
+
+#[tokio::test]
+async fn upgrade_review_takes_lossless_over_mp3_320() {
+    let mock = MockSlskd::start().await.expect("mock starts");
+    mock.script_responses(vec![
+        mp3_peer(
+            "fast-mp3",
+            "@@music\\Massive Attack\\Blue Lines MP3",
+            320,
+            5_000_000,
+        ),
+        peer(
+            "lossless-peer",
+            "@@music\\Massive Attack\\Blue Lines FLAC",
+            &[0, 1, 2, 3],
+        ),
+    ]);
+    let rig = rig(&mock, true).await;
+    seed_library_held_tier(&rig.db, GROUP, "mp3", 320).await;
+
+    let task_id = "0123456789abcdef0123456789ab0030";
+    seed_album_task(&rig.journal, task_id, "upgrade").await;
+
+    let mut updates = rig.events.subscribe("u1");
+    rig.worker.run_once(1).await;
+    look_finishes(&mut updates, &rig.worker).await;
+    rig.worker.run_once(2).await;
+
+    let task = rig
+        .journal
+        .read_task(task_id)
+        .await
+        .expect("reads")
+        .expect("exists");
+    let job_id = task.search_job_id.expect("search job recorded");
+    let job = JobStore::new(rig.db.clone())
+        .get(&job_id)
+        .await
+        .expect("job reads")
+        .expect("job exists");
+    let payload: JobPayload = serde_json::from_str(&job.blob).expect("payload decodes");
+    let peers: Vec<&str> = payload
+        .candidates
+        .iter()
+        .filter_map(|c| c.view.username.as_deref())
+        .collect();
+    assert_eq!(
+        peers,
+        ["lossless-peer"],
+        "MP3 320 must be omitted from upgrade candidates"
+    );
+
+    let handles = rig
+        .journal
+        .read_source_handles(
+            task_id,
+            &droppedneedle_acquire::downloads::SourceTag::Soulseek,
+        )
+        .await
+        .expect("handles");
+    assert_eq!(handles.len(), 1);
+    let handle: SourceHandle = serde_json::from_str(&handles[0]).expect("handle decodes");
+    assert_eq!(handle.username, "lossless-peer");
+    drop(rig.staging);
+}
+
+#[tokio::test]
+async fn fit_other_edition_promotes_deezer_misfit_on_unpinned_download_and_skips_unreadable() {
+    use droppedneedle_acquire::deemix::client::Bitrate;
+    use droppedneedle_acquire::deemix::models::{Artist, Track, Tracklist};
+    use droppedneedle_acquire::deemix::pick::{self, Misfit};
+    use droppedneedle_acquire::downloads::plan::ExpectedTrack;
+    use droppedneedle_acquire::edition::EditionMode;
+    use droppedneedle_acquire::search_jobs::candidates::{Candidate, Pin};
+    use droppedneedle_acquire::slskd::folders::{RankRequest, rank_listing};
+    use droppedneedle_acquire::slskd::{DownloadPolicy as SlskPolicy, SearchResult};
+    use droppedneedle_acquire::target::SearchTarget;
+    use droppedneedle_acquire::usenet::policy::QualityTier;
+    use droppedneedle_kernel::runtime_config::sections::DeemixConnection;
+    use droppedneedle_providers::executor::Method;
+    use droppedneedle_providers::test_support::Scripted;
+    use droppedneedle_testkit::deemix::DeemixMock;
+    use droppedneedle_testkit::usenet::serve_loopback;
+
+    const DZ_GROUP: &str = "99999999-9999-4999-8999-999999999992";
+    const ED_INITIAL_5: &str = "99999999-0000-4000-8000-000000000011";
+    const ED_THREE_FLAC: &str = "99999999-0000-4000-8000-000000000012";
+    const ED_FOUR_EXTRA: &str = "99999999-0000-4000-8000-000000000013";
+
+    let answer = |body: Value| Scripted::Answer {
+        status: 200,
+        headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+        body: body.to_string().into_bytes(),
+    };
+    let make_tracks = |count: usize| -> Vec<Value> {
+        TITLES[..count]
+            .iter()
+            .enumerate()
+            .map(|(index, (title, length))| {
+                let ms = (*length * 1000.0) as u64;
+                json!({
+                    "id": format!("dddddddd-0000-4000-8000-00000000010{index}"),
+                    "position": index + 1,
+                    "number": (index + 1).to_string(),
+                    "title": title,
+                    "length": ms,
+                    "recording": {
+                        "id": format!("eeeeeeee-0000-4000-8000-00000000010{index}"),
+                        "title": title,
+                        "length": ms
+                    }
+                })
+            })
+            .collect()
+    };
+
+    let wire = Arc::new(droppedneedle_providers::test_support::ScriptedWire::new());
+    let editions = json!([
+        {"id": ED_INITIAL_5, "title": "Blue Lines", "status": "Official", "country": "US", "date": "1991",
+         "release-group": {"id": DZ_GROUP},
+         "media": [{"position": 1, "format": "Digital Media", "track-count": 5}]},
+        {"id": ED_THREE_FLAC, "title": "Blue Lines", "status": "Official", "country": "GB", "date": "1991",
+         "release-group": {"id": DZ_GROUP},
+         "media": [{"position": 1, "format": "CD", "track-count": 3}]},
+        {"id": ED_FOUR_EXTRA, "title": "Blue Lines", "status": "Official", "country": "US", "date": "1991",
+         "release-group": {"id": DZ_GROUP},
+         "media": [{"position": 1, "format": "CD", "track-count": 4}]}
+    ]);
+    wire.on(
+        Method::Get,
+        &format!("{MIRROR}/release-group/{DZ_GROUP}"),
+        answer(json!({"id": DZ_GROUP, "title": "Blue Lines", "primary-type": "Album", "releases": editions})),
+    );
+    wire.on(
+        Method::Get,
+        &format!("{MIRROR}/release"),
+        answer(json!({"count": 3, "offset": 0, "releases": editions})),
+    );
+    wire.on(
+        Method::Get,
+        &format!("{MIRROR}/release/{ED_THREE_FLAC}"),
+        answer(json!({"id": ED_THREE_FLAC, "title": "Blue Lines", "status": "Official",
+                      "media": [{"position": 1, "format": "CD", "track-count": 3, "tracks": make_tracks(3)}]})),
+    );
+    wire.on(
+        Method::Get,
+        &format!("{MIRROR}/release/{ED_FOUR_EXTRA}"),
+        answer(json!({"id": ED_FOUR_EXTRA, "title": "Blue Lines", "status": "Official",
+                      "media": [{"position": 1, "format": "CD", "track-count": 4, "tracks": make_tracks(4)}]})),
+    );
+
+    // Soulseek returns only a 2-track partial folder (matches no edition in the group).
+    let slsk_mock = MockSlskd::start().await.expect("slskd mock starts");
+    slsk_mock.script_responses(vec![peer(
+        "partial-peer",
+        "@@music\\MA\\Blue Lines Partial",
+        &[0, 1],
+    )]);
+
+    // Deemix returns two misfits against the initial 5-track edition:
+    //  - 5001: 5 unrelated tracks (pre-ranks ahead of 5002 on nb_tracks, remains a Possible misfit)
+    //  - 5002: 3 tracks (matches ED_THREE_FLAC at FLAC step 0 -> promoted & re-sorted ahead of 5001!)
+    let deemix_mock = DeemixMock::new();
+    deemix_mock.offer_saved_login();
+    let make_deezer_tracklist = |id: u64, count: usize, readable: bool| -> Value {
+        let rows: Vec<Value> = TITLES[..count]
+            .iter()
+            .enumerate()
+            .map(|(i, (title, len))| {
+                json!({
+                    "id": id * 100 + i as u64 + 1,
+                    "readable": readable,
+                    "title": title,
+                    "title_short": title,
+                    "title_version": "",
+                    "isrc": null,
+                    "duration": *len as u64,
+                    "track_position": i + 1,
+                    "disk_number": 1,
+                    "type": "track",
+                })
+            })
+            .collect();
+        json!({
+            "id": id,
+            "title": "Blue Lines",
+            "artist": { "name": "Massive Attack" },
+            "explicit_lyrics": false,
+            "tracks": rows,
+        })
+    };
+    {
+        let mut state = deemix_mock.state();
+        state.connect["settingsData"]["settings"]["overwriteFile"] = json!("y");
+        state.connect_signed_in["settingsData"]["settings"]["overwriteFile"] = json!("y");
+        // Signed-in paid account so Deezer FLAC sits at recipe step 0.
+        state.connect["autologin"] = json!(false);
+        state.connect["currentUser"] = json!({
+            "can_stream_lossless": true,
+            "can_stream_hq": true,
+        });
+        state.connect_signed_in["currentUser"]["can_stream_lossless"] = json!(true);
+        state.connect_signed_in["currentUser"]["can_stream_hq"] = json!(true);
+        state.account_bitrates = vec![1, 3, 9];
+        state.searches.insert(
+            "Massive Attack Blue Lines".to_owned(),
+            json!({
+                "data": [
+                    {
+                        "id": 5001,
+                        "title": "Blue Lines",
+                        "artist": { "name": "Massive Attack" },
+                        "nb_tracks": 5,
+                    },
+                    {
+                        "id": 5002,
+                        "title": "Blue Lines",
+                        "artist": { "name": "Massive Attack" },
+                        "nb_tracks": 3,
+                    },
+                ],
+                "total": 2,
+                "type": "album",
+            }),
+        );
+        let unrelated_rows: Vec<Value> = (0..5)
+            .map(|i| {
+                json!({
+                    "id": 500_100 + i as u64 + 1,
+                    "readable": true,
+                    "title": format!("Completely Different Track {}", i + 1),
+                    "title_short": format!("Completely Different Track {}", i + 1),
+                    "title_version": "",
+                    "isrc": null,
+                    "duration": 900,
+                    "track_position": i + 1,
+                    "disk_number": 1,
+                    "type": "track",
+                })
+            })
+            .collect();
+        state.tracklists.insert(
+            "5001".to_owned(),
+            json!({
+                "id": 5001,
+                "title": "Blue Lines",
+                "artist": { "name": "Massive Attack" },
+                "explicit_lyrics": false,
+                "tracks": unrelated_rows,
+            }),
+        );
+        state
+            .tracklists
+            .insert("5002".to_owned(), make_deezer_tracklist(5002, 3, true));
+    }
+    let (deemix_url, _deemix_server) = serve_loopback(deemix_mock.router())
+        .await
+        .expect("deemix mock serves");
+    let deemix_mount = crate::common::ScratchDir::new("deemix-fit-mount");
+
+    let mut albums = fixed_albums();
+    let mut initial = preferred_edition(ED_INITIAL_5);
+    initial.release_group_mbid = DZ_GROUP.to_owned();
+    albums.releases.insert(ED_INITIAL_5.to_owned(), initial);
+    // Also register ED_THREE_FLAC in FixedAlbums so automatic enqueue after review resolves it.
+    let mut ed3 = album();
+    ed3.id = ED_THREE_FLAC.to_owned();
+    ed3.release_group_mbid = DZ_GROUP.to_owned();
+    ed3.tracks.truncate(3);
+    albums.releases.insert(ED_THREE_FLAC.to_owned(), ed3);
+
+    let rig = rig_with(
+        &slsk_mock,
+        true,
+        Arc::new(albums),
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
+        Some(wire.clone()),
+    )
+    .await;
+    rig.settings
+        .save_blocking(DeemixConnection {
+            enabled: true,
+            url: deemix_url,
+            downloads_mount: deemix_mount.display().to_string(),
+        })
+        .expect("deemix saves");
+
+    // 1. Manual search (SearchJobs::run) promotes Deezer album 5002 to Recommended,
+    // re-sorts it ahead of Deezer misfit 5001 within the Deezer group, re-numbers
+    // candidate_index sequentially, and early-exits at quality == 0 (0 reads of ED_FOUR_EXTRA).
+    let owner = principal("u1");
+    let mut updates = rig.events.subscribe(owner.user_id());
+    let StartOutcome::Searching(job_id) = rig
+        .jobs
+        .start(
+            &owner,
+            AlbumSearch {
+                artist_name: "Massive Attack".to_owned(),
+                album_title: "Blue Lines".to_owned(),
+                year: Some(1991),
+                release_group_mbid: Some(DZ_GROUP.to_owned()),
+                release_mbid: None,
+            },
+        )
+        .await
+        .expect("manual search starts")
+    else {
+        panic!("expected Searching");
+    };
+    tokio::time::timeout(crate::common::PATIENCE, async {
+        while rig
+            .jobs
+            .get(&owner, &job_id)
+            .await
+            .expect("job reads")
+            .row
+            .status
+            == JobStatus::Searching
+        {
+            updates.next().await.expect("events open");
+        }
+    })
+    .await
+    .expect("manual search finishes");
+
+    let view = rig.jobs.get(&owner, &job_id).await.expect("job reads");
+    let payload = view.payload.expect("payload present");
+    assert_eq!(
+        payload.release_mbid.as_deref(),
+        Some(ED_THREE_FLAC),
+        "manual search must adopt the Deezer-fitted edition"
+    );
+    assert_eq!(payload.tracks_total, Some(3));
+    assert_eq!(payload.candidates.len(), 3);
+    // Soulseek partial stays at index 0; Deezer group [1..3] is re-sorted so 5002 precedes 5001.
+    assert_eq!(payload.candidates[0].view.source, "soulseek");
+    assert_eq!(payload.candidates[0].view.tier, CandidateTier::Possible);
+    assert_eq!(payload.candidates[1].view.source, "deezer");
+    assert_eq!(payload.candidates[1].view.tier, CandidateTier::Recommended);
+    assert_eq!(
+        payload.candidates[1].view.note.code,
+        CandidateNoteCode::Complete
+    );
+    assert_eq!(payload.candidates[1].view.tracks_matched, Some(3));
+    assert_eq!(payload.candidates[1].view.tracks_total, Some(3));
+    assert_eq!(
+        payload.candidates[1].pin,
+        Pin::Release {
+            identity: "deezer:album:5002".to_owned(),
+        },
+        "promoted Deezer candidate must move ahead of remaining Deezer misfit"
+    );
+    assert_eq!(payload.candidates[2].view.source, "deezer");
+    assert_eq!(payload.candidates[2].view.tier, CandidateTier::Possible);
+    assert_eq!(
+        payload.candidates[2].pin,
+        Pin::Release {
+            identity: "deezer:album:5001".to_owned(),
+        }
+    );
+    for (idx, candidate) in payload.candidates.iter().enumerate() {
+        assert_eq!(candidate.view.candidate_index, idx);
+    }
+    let ed4_reads = wire
+        .sent()
+        .iter()
+        .filter(|sent| sent.url.path() == format!("/ws/2/release/{ED_FOUR_EXTRA}"))
+        .count();
+    assert_eq!(
+        ed4_reads, 0,
+        "quality_step == Some(0) Deezer fit must early-exit before reading later editions"
+    );
+
+    // 2. Automatic review on an unpinned download takes the promoted Deezer candidate
+    // at its real index (1, NOT hardcoded slsk_start = 0!) and records ED_THREE_FLAC.
+    let task_id = "0123456789abcdef0123456789ab0099";
+    let new_task = NewTask {
+        id: task_id.to_owned(),
+        user_id: "u1".to_owned(),
+        artist_name: "Massive Attack".to_owned(),
+        album_title: "Blue Lines".to_owned(),
+        release_group_mbid: DZ_GROUP.to_owned(),
+        origin: "user".to_owned(),
+        retry_count: 0,
+    };
+    let initial_tracks: Vec<ExpectedTrack> = preferred_edition(ED_INITIAL_5)
+        .tracks
+        .into_iter()
+        .map(|track| ExpectedTrack {
+            track_number: i64::from(track.position),
+            disc_number: i64::from(track.disc),
+            duration_seconds: track.duration_seconds,
+            recording_mbid: Some(track.recording_mbid),
+            title: Some(track.title),
+            release_track_mbid: Some(track.release_track_mbid),
+            isrcs: track.isrcs,
+        })
+        .collect();
+    let initial_plan = droppedneedle_acquire::downloads::TaskPlan {
+        release_mbid: Some(ED_INITIAL_5.to_owned()),
+        release_preferred: true,
+        edition_mode: Some(EditionMode::AnyOfGroup),
+        expected_tracks: initial_tracks,
+        ..Default::default()
+    };
+    rig.journal
+        .run("test.seed_deezer_fit_task", move |store| {
+            store.insert_task(&new_task, 1.0)?;
+            store.set_task_plan(&new_task.id, &initial_plan, 1.0)
+        })
+        .await
+        .expect("task seeds");
+
+    rig.worker.run_once(1).await;
+    look_finishes(&mut updates, &rig.worker).await;
+
+    let reviewed_task = rig
+        .journal
+        .read_task(task_id)
+        .await
+        .expect("task reads")
+        .expect("task exists");
+    assert_eq!(
+        reviewed_task.source, "deezer",
+        "automatic review must select the promoted Deezer candidate"
+    );
+    assert_eq!(
+        reviewed_task.candidate_index,
+        Some(1),
+        "Fitted.index must point to the promoted Deezer candidate (1), not slsk_start (0)"
+    );
+    let review_job_id = reviewed_task.search_job_id.expect("review job recorded");
+    let review_job = JobStore::new(rig.db.clone())
+        .get(&review_job_id)
+        .await
+        .expect("review job reads")
+        .expect("review job exists");
+    let review_payload: JobPayload =
+        serde_json::from_str(&review_job.blob).expect("review payload decodes");
+    assert_eq!(
+        review_payload.release_mbid.as_deref(),
+        Some(ED_THREE_FLAC),
+        "automatic review must record the fitted edition release_mbid"
+    );
+    assert_eq!(review_payload.tracks_total, Some(3));
+
+    // 3. Typed Misfit::Unreadable is skipped by unfit_for_its_edition (zero text-grepping),
+    // and Soulseek fit_edition refuses to promote folders failing not_an_upgrade or out_of_band.
+    let expected_three: Vec<ExpectedTrack> = TITLES[..3]
+        .iter()
+        .enumerate()
+        .map(|(i, (title, len))| ExpectedTrack {
+            track_number: i as i64 + 1,
+            disc_number: 1,
+            duration_seconds: Some(*len),
+            recording_mbid: None,
+            title: Some((*title).to_owned()),
+            release_track_mbid: None,
+            isrcs: Vec::new(),
+        })
+        .collect();
+    let unreadable_album = Tracklist {
+        id: 6001,
+        title: "Blue Lines".to_owned(),
+        artist: Artist {
+            name: "Massive Attack".to_owned(),
+        },
+        explicit_lyrics: Some(false),
+        tracks: TITLES[..3]
+            .iter()
+            .enumerate()
+            .map(|(i, (title, len))| Track {
+                id: 60_000 + i as u64,
+                disk_number: 1,
+                track_position: i as u32 + 1,
+                duration: Some(*len as u32),
+                isrc: None,
+                title_short: (*title).to_owned(),
+                title_version: String::new(),
+                readable: i != 1,
+            })
+            .collect(),
+    };
+    let check_target = SearchTarget {
+        artist: "Massive Attack".to_owned(),
+        album_title: "Blue Lines".to_owned(),
+        year: Some(1991),
+        tracklist: expected_three.clone(),
+        barcode: None,
+        wanted: Vec::new(),
+        track: None,
+        edition_mode: EditionMode::AnyOfGroup,
+        tracklist_unread: false,
+        is_upgrade: false,
+        held_tier: None,
+    };
+    let unreadable_fit = pick::fit(&check_target, &unreadable_album);
+    assert_eq!(unreadable_fit, Err(Misfit::Unreadable));
+    let unreadable_candidate = Candidate::from_listed_deezer(
+        &unreadable_album,
+        unreadable_fit,
+        3,
+        &check_target,
+        Bitrate::Flac,
+        Some(0),
+        false,
+    );
+    assert_eq!(unreadable_candidate.view.tier, CandidateTier::Possible);
+    assert!(
+        !unreadable_candidate.unfit_for_its_edition(),
+        "Misfit::Unreadable must never be eligible for fit_other_edition"
+    );
+
+    // Soulseek folder failing not_an_upgrade (MP3 320 with held_tier = Mp3_320) or out_of_band
+    // must be rejected by fit_edition even when its tracks match the alternate edition.
+    let mp3_hits: Vec<SearchResult> = TITLES[..3]
+        .iter()
+        .enumerate()
+        .map(|(i, (title, len))| SearchResult {
+            username: "mp3-peer".to_owned(),
+            filename: format!("Music\\Blue Lines\\{:02} {title}.mp3", i + 1),
+            parent_directory: String::new(),
+            size: 10_000,
+            extension: "mp3".to_owned(),
+            bitrate: Some(320),
+            bit_depth: None,
+            sample_rate: Some(44_100),
+            duration: Some(*len),
+            has_free_slot: true,
+            upload_speed: 500_000,
+            queue_length: 0,
+        })
+        .collect();
+    let mut five_expected = expected_three.clone();
+    five_expected.push(ExpectedTrack {
+        track_number: 4,
+        disc_number: 1,
+        duration_seconds: Some(250.0),
+        recording_mbid: None,
+        title: Some("Extra Four".to_owned()),
+        release_track_mbid: None,
+        isrcs: Vec::new(),
+    });
+    let no_cooldown = std::collections::HashSet::new();
+    let policy = SlskPolicy::default();
+    let upgrade_picks = rank_listing(
+        &mp3_hits,
+        RankRequest {
+            tracklist: &five_expected,
+            wanted: &[],
+            single_track: false,
+            artist_name: "Massive Attack",
+            album_title: "Blue Lines",
+            edition_mode: EditionMode::AnyOfGroup,
+            cooled_down_peers: &no_cooldown,
+            held_tier: Some(QualityTier::Mp3_320),
+        },
+        &policy,
+    );
+    assert_eq!(upgrade_picks.len(), 1);
+    let mut upgrade_candidate = Candidate::from_listed_folder(
+        upgrade_picks[0].clone(),
+        &policy,
+        "Massive Attack",
+        "Blue Lines",
+        false,
+        Some(QualityTier::Mp3_320),
+    );
+    assert_eq!(
+        upgrade_candidate.fit_edition(&expected_three, EditionMode::AnyOfGroup),
+        None,
+        "Soulseek fit_edition must refuse folders that fail not_an_upgrade"
+    );
+
+    let flac_only_policy = SlskPolicy {
+        quality_min: "lossless".to_owned(),
+        quality_max: "lossless".to_owned(),
+        quality_recipe: droppedneedle_kernel::runtime_config::sections::recipe_for_range(
+            "lossless",
+            "lossless",
+            &[],
+        ),
+        ..SlskPolicy::default()
+    };
+    let oob_picks = rank_listing(
+        &mp3_hits,
+        RankRequest {
+            tracklist: &five_expected,
+            wanted: &[],
+            single_track: false,
+            artist_name: "Massive Attack",
+            album_title: "Blue Lines",
+            edition_mode: EditionMode::AnyOfGroup,
+            cooled_down_peers: &no_cooldown,
+            held_tier: None,
+        },
+        &flac_only_policy,
+    );
+    assert_eq!(oob_picks.len(), 1);
+    let mut oob_candidate = Candidate::from_listed_folder(
+        oob_picks[0].clone(),
+        &flac_only_policy,
+        "Massive Attack",
+        "Blue Lines",
+        false,
+        None,
+    );
+    assert_eq!(
+        oob_candidate.fit_edition(&expected_three, EditionMode::AnyOfGroup),
+        None,
+        "Soulseek fit_edition must refuse out_of_band folders"
+    );
+
     drop(rig.staging);
 }

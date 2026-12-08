@@ -1,7 +1,7 @@
 // The year as a story: one card per fact, in the order a person taps
 // through them. Built from the review the page already holds; a card whose
 // part the page would leave out is left out here too.
-import { albumArtworkPath, artistArtworkPath, coverPath } from '$lib/api/covers';
+import { preferredAlbumCoverPath, artistArtworkPath, coverPath } from '$lib/api/covers';
 import { isValidMbid } from '$lib/utils/formatting';
 import type { YearReview } from '../queries/year.svelte';
 import {
@@ -96,11 +96,7 @@ function artistMeta(artist: Artist): string {
 export function albumArt(album: Album): StoryArt {
 	const group = album.release_group_mbid;
 	const byGroup = isValidMbid(group) && group ? group : null;
-	const path = album.art_missing
-		? null
-		: album.cover_available
-			? albumArtworkPath(album.id, undefined, 500)
-			: byGroup && coverPath('release-group', byGroup, 500);
+	const path = album.art_missing ? null : preferredAlbumCoverPath(album.id);
 	return {
 		path,
 		seed: !album.cover_available && byGroup ? byGroup : album.name,
@@ -114,11 +110,15 @@ export function albumArt(album: Album): StoryArt {
 export function songArt(song: Song): StoryArt {
 	const group = song.release_group_mbid;
 	const byGroup = isValidMbid(group) && group ? group : null;
+	const release = song.release_mbid;
+	const byRelease = isValidMbid(release) && release ? release : null;
 	const path = song.art_missing
 		? null
-		: song.album_id && song.cover_available
-			? albumArtworkPath(song.album_id, undefined, 500)
-			: byGroup && coverPath('release-group', byGroup, 500);
+		: song.album_id
+			? preferredAlbumCoverPath(song.album_id)
+			: byRelease
+				? coverPath('release', byRelease)
+				: byGroup && coverPath('release-group', byGroup);
 	return {
 		path,
 		seed: byGroup ?? song.album_name ?? song.name,

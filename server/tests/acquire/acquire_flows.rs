@@ -1342,7 +1342,11 @@ const RG_WANTED: &str = "44444444-4444-4444-8444-444444444444";
 // answers after the cancel starts nothing, and the request stays cancelled.
 #[tokio::test]
 async fn cancelling_a_wanted_download_stops_its_watch() {
-    let db = AcquireDb::scratch().unwrap();
+    let clock = droppedneedle_kernel::test_support::ManualClock::at(NOW * 1_000);
+    let db = AcquireDb::new(
+        droppedneedle_kernel::db::Db::scratch("acquire-db").unwrap(),
+        Arc::new(clock.clone()),
+    );
     let rig = wanted(&db).await;
     seed_request(&rig.deps.ledger, RG_WANTED, "failed", None).await;
     wanted_tick(NOW, &rig.deps).await;
@@ -1359,6 +1363,7 @@ async fn cancelling_a_wanted_download_stops_its_watch() {
     let watch = rig.deps.watches.get(RG_WANTED).await.unwrap().unwrap();
     rig.slskd.reset();
     rig.slskd.set_handler_delay_ms(1_000);
+    clock.advance(6 * 60 * 1_000);
     let cancel = async {
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         while rig.slskd.max_in_flight() == 0 {

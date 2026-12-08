@@ -1,6 +1,8 @@
 //! Library browsing: views, items, latest, artists, genres, filters and
 //! the owned-only discovery routes.
 
+use std::collections::HashMap;
+
 use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{Request, StatusCode};
@@ -16,8 +18,8 @@ use super::params::{self, CiParams, SortKey};
 use super::query::{capped, page, primary_type};
 use super::router::*;
 use super::views::{
-    AlbumFilter, AlbumView, ArtistScope, ArtistView, ItemSort, MAX_ITEMS, ReadFailed, TrackFilter,
-    TrackView,
+    AlbumFilter, AlbumView, ArtistScope, ArtistView, ItemSort, MAX_ITEMS, PlaylistView, ReadFailed,
+    TrackFilter, TrackView,
 };
 
 // ===== Library browsing =====
@@ -39,7 +41,7 @@ pub(super) async fn views(
 
 /// The "Music" view as Views lists it and a fetch by its id answers it.
 async fn library_view(state: &JellyfinState, user_id: &str) -> Result<BaseItemDto, ReadFailed> {
-    let library_id = state.ids.to_jf("library", LIBRARY_INTERNAL_ID).await;
+    let library_id = state.ids.to_jf("library", LIBRARY_INTERNAL_ID);
     let (_, album_artists) = state
         .library
         .artist_page(user_id, ArtistScope::Album, None, 0, 0)
@@ -51,49 +53,96 @@ async fn library_view(state: &JellyfinState, user_id: &str) -> Result<BaseItemDt
     ))
 }
 
-/// Decode a Jellyfin id to an artist mbid, `Ok(None)` when undecodable or
-/// not an artist.
-pub(super) async fn decode_artist(
-    state: &JellyfinState,
-    jf_id: &str,
-) -> Result<Option<String>, ReadFailed> {
-    Ok(match state.ids.from_jf(jf_id).await? {
-        Some((kind, internal)) if kind == "artist" => Some(internal),
-        _ => None,
-    })
-}
-
-/// One item by decoded kind. The library is the "Music" view, which Finamp
-/// fetches by id after Views. Quirk (v2): genres have no branch in the
-/// single-item lookup, so they resolve to `None` (skipped in `Ids` lookups,
-/// 404 for direct fetch).
-pub(super) async fn fetch_item(
+/// Fetch items for `Items?Ids=`, batched by item kind while preserving exact
+/// input ordering, duplicates, and missing-id drop behavior. The library is
+/// the "Music" view, which Finamp fetches by id after Views. Quirk (v2):
+/// genres have no branch in the item lookup, so they are skipped.
+async fn fetch_items(
     state: &JellyfinState,
     user_id: &str,
-    kind: &str,
-    internal: &str,
-) -> Result<Option<super::models::BaseItemDto>, ReadFailed> {
-    let b = builder(state);
-    Ok(match kind {
-        "track" => match state.library.track(user_id, internal).await? {
-            Some(t) => Some(b.audio(&t).await),
-            None => None,
-        },
-        "album" => match state.library.album(user_id, internal).await? {
-            Some(a) => Some(b.album(&a).await),
-            None => None,
-        },
-        "artist" => match state.library.artist(user_id, internal).await? {
-            Some(a) => Some(b.artist(&a).await),
-            None => None,
-        },
-        "playlist" => match state.library.playlist_item(user_id, internal).await? {
-            Some(found) => Some(b.playlist(&found).await),
-            None => None,
-        },
-        "library" if internal == LIBRARY_INTERNAL_ID => Some(library_view(state, user_id).await?),
-        _ => None,
-    })
+    resolved: &[(String, String)],
+) -> Result<Vec<BaseItemDto>, ReadFailed> {
+    let mut track_ids = Vec::new();
+    let mut album_ids = Vec::new();
+    let mut artist_ids = Vec::new();
+    let mut playlist_ids = Vec::new();
+    let mut needs_library = false;
+    for (kind, internal) in resolved {
+        match kind.as_str() {
+            "track" => track_ids.push(internal.clone()),
+            "album" => album_ids.push(internal.clone()),
+            "artist" => artist_ids.push(internal.clone()),
+            "playlist" => playlist_ids.push(internal.clone()),
+            "library" if internal == LIBRARY_INTERNAL_ID => needs_library = true,
+            _ => {}
+        }
+    }
+    let tracks: HashMap<String, TrackView> = if track_ids.is_empty() {
+        HashMap::new()
+    } else {
+        state
+            .library
+            .tracks_by_ids(user_id, &track_ids)
+            .await?
+            .into_iter()
+            .map(|t| (t.file_id.clone(), t))
+            .collect()
+    };
+    let albums: HashMap<String, AlbumView> = if album_ids.is_empty() {
+        HashMap::new()
+    } else {
+        album_ids.sort();
+        album_ids.dedup();
+        state
+            .library
+            .albums_by_ids(user_id, &album_ids)
+            .await?
+            .into_iter()
+            .map(|a| (a.id.clone(), a))
+            .collect()
+    };
+    let artists: HashMap<String, ArtistView> = if artist_ids.is_empty() {
+        HashMap::new()
+    } else {
+        state
+            .library
+            .artists_by_ids(user_id, &artist_ids)
+            .await?
+            .into_iter()
+            .map(|a| (a.id.clone(), a))
+            .collect()
+    };
+    let mut playlists: HashMap<String, PlaylistView> = HashMap::new();
+    if !playlist_ids.is_empty() {
+        playlist_ids.sort();
+        playlist_ids.dedup();
+        for id in &playlist_ids {
+            if let Some(found) = state.library.playlist_item(user_id, id).await? {
+                playlists.insert(id.clone(), found);
+            }
+        }
+    }
+    let library = if needs_library {
+        Some(library_view(state, user_id).await?)
+    } else {
+        None
+    };
+    let mut b = builder(state);
+    let mut built = Vec::with_capacity(resolved.len());
+    for (kind, internal) in resolved {
+        let item = match kind.as_str() {
+            "track" => tracks.get(internal).map(|t| b.audio(t)),
+            "album" => albums.get(internal).map(|a| b.album(a)),
+            "artist" => artists.get(internal).map(|a| b.artist(a)),
+            "playlist" => playlists.get(internal).map(|p| b.playlist(p)),
+            "library" if internal == LIBRARY_INTERNAL_ID => library.clone(),
+            _ => None,
+        };
+        if let Some(item) = item {
+            built.push(item);
+        }
+    }
+    Ok(built)
 }
 
 /// One query result over already-built DTOs. Without a counted `total`
@@ -111,39 +160,41 @@ fn result(items: Vec<BaseItemDto>, total: Option<usize>, start: usize) -> Respon
 }
 
 /// One item in the long form Jellyfin sends for a fetch by id, the "Music"
-/// view included (see [`fetch_item`]).
+/// view included (see [`fetch_items`]).
 async fn fetch_full_item(
     state: &JellyfinState,
     user: &super::views::Principal,
     kind: &str,
     internal: &str,
 ) -> Result<Option<BaseItemDto>, ReadFailed> {
-    let b = builder(state);
+    let mut b = builder(state);
     Ok(match kind {
         "track" => match state.library.track(&user.id, internal).await? {
             Some(t) => {
                 let settings = state.settings.jellyfin();
                 let can_download = settings.policy_facts(&user.role).content_downloading;
                 let can_transcode = settings.transcoding_enabled && settings.ffmpeg_available;
-                Some(b.audio_full(&t, can_download, can_transcode).await)
+                Some(b.audio_full(&t, can_download, can_transcode))
             }
             None => None,
         },
-        "album" => match state.library.album(&user.id, internal).await? {
-            Some(a) => Some(b.album_full(&a).await),
-            None => None,
-        },
+        "album" => state
+            .library
+            .album(&user.id, internal)
+            .await?
+            .map(|a| b.album_full(&a)),
         "artist" => match state.library.artist(&user.id, internal).await? {
             Some(a) => {
-                let library_id = state.ids.to_jf("library", LIBRARY_INTERNAL_ID).await;
-                Some(b.artist_full(&a, &library_id).await)
+                let library_id = state.ids.to_jf("library", LIBRARY_INTERNAL_ID);
+                Some(b.artist_full(&a, &library_id))
             }
             None => None,
         },
-        "playlist" => match state.library.playlist_item(&user.id, internal).await? {
-            Some(found) => Some(b.playlist_full(&found).await),
-            None => None,
-        },
+        "playlist" => state
+            .library
+            .playlist_item(&user.id, internal)
+            .await?
+            .map(|found| b.playlist_full(&found)),
         "library" if internal == LIBRARY_INTERNAL_ID => Some(library_view(state, &user.id).await?),
         _ => None,
     })
@@ -203,36 +254,34 @@ async fn decode_artists(
     jf_ids: &[String],
 ) -> Result<Vec<String>, ReadFailed> {
     let mut mbids = Vec::new();
-    for jf_id in jf_ids {
-        if let Some(mbid) = decode_artist(state, jf_id).await?
-            && !mbids.contains(&mbid)
-        {
-            mbids.push(mbid);
+    for (kind, internal) in state.ids.from_jf_many(jf_ids).await?.into_iter().flatten() {
+        if kind == "artist" && !mbids.contains(&internal) {
+            mbids.push(internal);
         }
     }
     Ok(mbids)
 }
 
-async fn build_tracks(b: &Builder<'_>, tracks: &[TrackView]) -> Vec<BaseItemDto> {
+fn build_tracks(b: &mut Builder<'_>, tracks: &[TrackView]) -> Vec<BaseItemDto> {
     let mut built = Vec::with_capacity(tracks.len());
     for track in tracks {
-        built.push(b.audio(track).await);
+        built.push(b.audio(track));
     }
     built
 }
 
-async fn build_albums(b: &Builder<'_>, albums: &[AlbumView]) -> Vec<BaseItemDto> {
+fn build_albums(b: &mut Builder<'_>, albums: &[AlbumView]) -> Vec<BaseItemDto> {
     let mut built = Vec::with_capacity(albums.len());
     for album in albums {
-        built.push(b.album(album).await);
+        built.push(b.album(album));
     }
     built
 }
 
-async fn build_artists(b: &Builder<'_>, artists: &[ArtistView]) -> Vec<BaseItemDto> {
+fn build_artists(b: &mut Builder<'_>, artists: &[ArtistView]) -> Vec<BaseItemDto> {
     let mut built = Vec::with_capacity(artists.len());
     for artist in artists {
-        built.push(b.artist(artist).await);
+        built.push(b.artist(artist));
     }
     built
 }
@@ -246,7 +295,7 @@ pub(super) async fn browse(
     let raw_query = request.uri().query().map(str::to_owned);
     let user_id = authed.principal.id.clone();
     let q = CiParams::parse(raw_query.as_deref());
-    let b = builder(&state);
+    let mut b = builder(&state);
     let start = params::qint(&q, "StartIndex", 0).max(0) as usize;
     let search = q.get("SearchTerm").map(str::to_owned);
     let types = params::csv_param(&q, "IncludeItemTypes");
@@ -263,12 +312,14 @@ pub(super) async fn browse(
 
     if !ids.is_empty() {
         let limit = params::qint(&q, "Limit", missing_limit(&ids, None, recursive)).max(0) as usize;
-        let mut built = Vec::new();
-        for (kind, internal) in state.ids.from_jf_many(&ids).await?.into_iter().flatten() {
-            if let Some(item) = fetch_item(&state, &user_id, &kind, &internal).await? {
-                built.push(item);
-            }
-        }
+        let resolved: Vec<(String, String)> = state
+            .ids
+            .from_jf_many(&ids)
+            .await?
+            .into_iter()
+            .flatten()
+            .collect();
+        let built = fetch_items(&state, &user_id, &resolved).await?;
         let (items, total) = page(&built, start, limit);
         return Ok(result(items, counted.then_some(total), start));
     }
@@ -321,7 +372,7 @@ pub(super) async fn browse(
                 counted,
             )
             .await?;
-        return Ok(result(build_tracks(&b, &tracks).await, total, start));
+        return Ok(result(build_tracks(&mut b, &tracks), total, start));
     }
 
     match primary_type(&types) {
@@ -331,7 +382,7 @@ pub(super) async fn browse(
                 .library
                 .artist_page(&user_id, ArtistScope::All, search.as_deref(), start, size)
                 .await?;
-            let built = build_artists(&b, &artists).await;
+            let built = build_artists(&mut b, &artists);
             Ok(result(built, counted.then_some(total), start))
         }
         "MusicGenre" => {
@@ -339,7 +390,7 @@ pub(super) async fn browse(
             let (genres, total) = page(&genres, start, limit);
             let mut built = Vec::with_capacity(genres.len());
             for g in &genres {
-                built.push(b.genre(g).await);
+                built.push(b.genre(g));
             }
             Ok(result(built, counted.then_some(total), start))
         }
@@ -348,7 +399,7 @@ pub(super) async fn browse(
             let (views, total) = page(&views, start, limit);
             let mut built = Vec::with_capacity(views.len());
             for v in &views {
-                built.push(b.playlist(v).await);
+                built.push(b.playlist(v));
             }
             Ok(result(built, counted.then_some(total), start))
         }
@@ -399,7 +450,7 @@ pub(super) async fn favorites_browse(
         limit,
         counted,
     } = paging;
-    let b = builder(state);
+    let mut b = builder(state);
     let kind = match primary_type(types) {
         "MusicArtist" => "artist",
         "MusicAlbum" => "album",
@@ -414,7 +465,7 @@ pub(super) async fn favorites_browse(
             }
             let (tracks, total) = page(&tracks, start, limit);
             result(
-                build_tracks(&b, &tracks).await,
+                build_tracks(&mut b, &tracks),
                 counted.then_some(total),
                 start,
             )
@@ -426,7 +477,7 @@ pub(super) async fn favorites_browse(
             }
             let (albums, total) = page(&albums, start, limit);
             result(
-                build_albums(&b, &albums).await,
+                build_albums(&mut b, &albums),
                 counted.then_some(total),
                 start,
             )
@@ -435,7 +486,7 @@ pub(super) async fn favorites_browse(
             let artists = state.library.artists_by_ids(user_id, &ids).await?;
             let (artists, total) = page(&artists, start, limit);
             result(
-                build_artists(&b, &artists).await,
+                build_artists(&mut b, &artists),
                 counted.then_some(total),
                 start,
             )
@@ -461,7 +512,7 @@ pub(super) async fn audio_browse(
         limit,
         counted,
     } = paging;
-    let b = builder(state);
+    let mut b = builder(state);
     let sort = sort_or(sort_key, sort_desc, ItemSort::Catalog);
     let (mut filter, size) = if !album_artist_ids.is_empty() {
         let album_artists = decode_artists(state, album_artist_ids).await?;
@@ -495,7 +546,7 @@ pub(super) async fn audio_browse(
         .library
         .track_page(user_id, &filter, sort, start, size, counted)
         .await?;
-    Ok(result(build_tracks(&b, &tracks).await, total, start))
+    Ok(result(build_tracks(&mut b, &tracks), total, start))
 }
 
 /// Album browse arm.
@@ -517,7 +568,7 @@ pub(super) async fn album_browse(
         limit,
         counted,
     } = paging;
-    let b = builder(state);
+    let mut b = builder(state);
     let (filter, sort, size) = if !contributing_ids.is_empty() {
         let appears_on = decode_artists(state, contributing_ids).await?;
         if appears_on.is_empty() {
@@ -565,7 +616,7 @@ pub(super) async fn album_browse(
         .library
         .album_page(user_id, &filter, sort, start, size, counted)
         .await?;
-    Ok(result(build_albums(&b, &albums).await, total, start))
+    Ok(result(build_albums(&mut b, &albums), total, start))
 }
 
 /// Jellify Recently Added: a bare JSON array of the newest albums.
@@ -588,7 +639,7 @@ pub(super) async fn latest(
         limit = 10;
     }
     let limit = (limit as usize).min(MAX_ITEMS);
-    let b = builder(&state);
+    let mut b = builder(&state);
     let (albums, _) = state
         .library
         .album_page(
@@ -600,7 +651,7 @@ pub(super) async fn latest(
             false,
         )
         .await?;
-    Ok(json(StatusCode::OK, &build_albums(&b, &albums).await))
+    Ok(json(StatusCode::OK, &build_albums(&mut b, &albums)))
 }
 
 pub(super) async fn artists(
@@ -640,8 +691,8 @@ pub(super) async fn artists_scoped(
             size,
         )
         .await?;
-    let b = builder(&state);
-    let built = build_artists(&b, &artists).await;
+    let mut b = builder(&state);
+    let built = build_artists(&mut b, &artists);
     Ok(result(
         built,
         params::wants_total(&q).then_some(total),
@@ -664,7 +715,7 @@ pub(super) async fn genres(
     let b = builder(&state);
     let mut built = Vec::with_capacity(genres.len());
     for g in &genres {
-        built.push(b.genre(g).await);
+        built.push(b.genre(g));
     }
     Ok(result(
         built,
@@ -764,8 +815,8 @@ pub(super) async fn similar(
             .sound_similar(&ctx.principal.id, seed, limit)
             .await?;
         if !tracks.is_empty() {
-            let b = builder(&state);
-            return Ok(result(build_tracks(&b, &tracks).await, None, 0));
+            let mut b = builder(&state);
+            return Ok(result(build_tracks(&mut b, &tracks), None, 0));
         }
     }
     let artist_id = match kind.as_str() {
@@ -800,6 +851,6 @@ pub(super) async fn similar(
             false,
         )
         .await?;
-    let b = builder(&state);
-    Ok(result(build_tracks(&b, &tracks).await, None, 0))
+    let mut b = builder(&state);
+    Ok(result(build_tracks(&mut b, &tracks), None, 0))
 }

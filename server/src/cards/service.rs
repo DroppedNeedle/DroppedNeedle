@@ -238,54 +238,6 @@ impl CardService {
         self.store.delete_personal(caller.user_id(), card_id).await
     }
 
-    /// Duplicate caller's personal card OR any `scope = 'house'` card into a
-    /// new `scope = 'personal'` card (`source_kind = 'authored'`).
-    pub async fn duplicate(
-        &self,
-        caller: &Principal,
-        card_id: &str,
-        request: DuplicateCustomCardRequest,
-    ) -> Result<CustomCardDetail, CardError> {
-        let source = self
-            .store
-            .get_readable(caller.user_id(), card_id)
-            .await?
-            .ok_or(CardError::NotFound)?;
-        if card_runs_code(source.kind, &source.capabilities) {
-            let policy = self.require_policy()?;
-            if !policy.allows_author(caller.is_admin()) {
-                return Err(CardError::CodeCardsForbidden);
-            }
-        }
-        let title = match request.title {
-            Some(custom) => custom,
-            None => copy_title(&source.title),
-        };
-        let validated = validate_card(
-            source.kind,
-            &title,
-            &source.description,
-            source.stock,
-            source.default_width,
-            source.default_rows,
-            source.definition,
-        )?;
-        if card_runs_code(validated.kind, &validated.capabilities) {
-            let policy = self.require_policy()?;
-            if !policy.allows_author(caller.is_admin()) {
-                return Err(CardError::CodeCardsForbidden);
-            }
-        }
-        self.store
-            .create(
-                CustomCardScope::Personal,
-                caller.user_id(),
-                CustomCardSource::Authored,
-                validated,
-            )
-            .await
-    }
-
     /// Export a readable card as a portable `.dncard.html` or `.dncard.json`
     /// file with zero user IDs or host secrets.
     pub async fn export(
@@ -571,13 +523,4 @@ impl CardService {
     pub async fn clear_state(&self, caller: &Principal, card_id: &str) -> Result<(), CardError> {
         self.store.clear_state(caller.user_id(), card_id).await
     }
-}
-
-/// Build a default duplicate title (`"<title> (copy)"`) clamped to 60 chars.
-fn copy_title(original: &str) -> String {
-    const SUFFIX: &str = " (copy)";
-    const MAX: usize = 60;
-    let max_prefix = MAX - SUFFIX.chars().count();
-    let prefix: String = original.trim().chars().take(max_prefix).collect();
-    format!("{}{SUFFIX}", prefix.trim_end())
 }

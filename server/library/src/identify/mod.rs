@@ -8,8 +8,7 @@
 //! `queue` the scheduling policy, `stores` the ports, `sqlite` the
 //! durable stores, `sources` the MusicBrainz and AcoustID seams,
 //! `providers` the recall built on them, `evidence` the bridge to the
-//! matching engine, `review` the curator operations, and `service` the
-//! orchestrator.
+//! matching engine, and `service` the orchestrator.
 
 pub mod artist_links;
 pub mod evidence;
@@ -18,7 +17,6 @@ pub mod models;
 pub mod providers;
 pub mod queue;
 pub mod relook;
-pub mod review;
 pub mod rules;
 pub mod service;
 pub mod sources;

@@ -46,8 +46,30 @@ exceptions = [{ crate = "droppedneedle", allow = ["AGPL-3.0-or-later"] }]
 ignore = true
 
 [bans]
-multiple-versions = "warn"
+multiple-versions = "deny"
 wildcards = "deny"
+# Reviewed transitive duplicates pinned to the older major version; any new
+# duplicate crate or third major version fails the check.
+skip = [
+  # workspace + reqwest 0.12 use 0.22; bcrypt 0.19 and hyper-util 0.1 use 0.23
+  { crate = "base64@0.22" },
+  # chacha20poly1305 0.10 stays on the older RustCrypto/rand_core generation
+  # while aes/cbc/bcrypt/rand 0.10 moved to the newer majors
+  { crate = "chacha20@0.9" },
+  { crate = "cipher@0.4" },
+  { crate = "cpufeatures@0.2" },
+  { crate = "crypto-common@0.1" },
+  { crate = "inout@0.1" },
+  { crate = "rand_core@0.6" },
+  # ring 0.17 and rand_core 0.6 use 0.2; workspace + bcrypt 0.19 use 0.4
+  { crate = "getrandom@0.2" },
+  # string-interner 0.20 (via tract-data) uses 0.16; hashlink/indexmap use 0.17
+  { crate = "hashbrown@0.16" },
+  # png 0.18 (via image 0.25) uses 0.8; flate2 1.1 uses 0.9
+  { crate = "miniz_oxide@0.8" },
+  # proc-macro split: tracing/utoipa/prost/tract on syn 2, futures-macro/lofty_attr on syn 3
+  { crate = "syn@2" },
+]
 
 [sources]
 unknown-registry = "deny"

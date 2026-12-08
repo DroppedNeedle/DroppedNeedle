@@ -262,19 +262,32 @@ impl DownloadWorker {
                 return Reviewed::Search;
             }
         };
-        let (release_mbid, plan) = {
+        let (release_mbid, plan, serves_request) = {
             let task_id = task.id.clone();
             match self
                 .journal
                 .read("downloads.review.details", move |store| {
-                    Ok((store.task_details(&task_id)?, store.task_plan(&task_id)?))
+                    // Read details, plan, and request linkage in one snapshot so
+                    // upgrade settlement agrees with the task state.
+                    let serves_request: bool = store.conn().query_row(
+                        crate::downloads::sql::TASK_SERVES_REQUEST.text(),
+                        [&task_id],
+                        |row| row.get(0),
+                    )?;
+                    Ok((
+                        store.task_details(&task_id)?,
+                        store.task_plan(&task_id)?,
+                        serves_request,
+                    ))
                 })
                 .await
             {
-                Ok((details, plan)) => (details.release_mbid, Some(plan)),
+                Ok((details, plan, serves_request)) => {
+                    (details.release_mbid, Some(plan), serves_request)
+                }
                 Err(error) => {
                     tracing::warn!(task_id = %task.id, %error, "search review: task details unreadable");
-                    (None, None)
+                    (None, None, false)
                 }
             }
         };
@@ -323,6 +336,16 @@ impl DownloadWorker {
         let outcome = match judged {
             // A parked album keeps waiting, now on what there is today.
             Verdict::Nothing if replaces.is_some() => ReviewOutcome::Park,
+            Verdict::Nothing if upgrade && failed == 0 && !serves_request => {
+                if self.settle_upgrade_now(&task.id, self.now_unix_f64()).await {
+                    tracing::info!(
+                        task_id = %task.id,
+                        "search review: upgrade found no better copy; settled"
+                    );
+                    return Reviewed::Recorded;
+                }
+                return Reviewed::Search;
+            }
             Verdict::Nothing => return Reviewed::Search,
             // MusicBrainz did not answer for the tracklist, so no folder
             // could be judged: the album waits and is looked at again,

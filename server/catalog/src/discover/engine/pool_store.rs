@@ -82,7 +82,7 @@ pub(in crate::discover) async fn taste(db: &Db, user_id: &str) -> Result<Option<
 /// `user_id`'s taste rows as kept.
 async fn taste_rows(db: &Db, user_id: &str) -> Result<Option<Taste>, DbError> {
     let user = user_id.to_owned();
-    db.read("discover.pool.taste", move |conn| {
+    db.read_long_async("discover.pool.taste", move |conn| {
         // A background read whose statements must agree: the seeds, the
         // groups and the known sets are one taste build.
         let built: bool = conn.query_row(sql::POOL_HAS_TASTE.text(), [&user], |row| row.get(0))?;
@@ -134,7 +134,7 @@ pub(crate) struct Library {
 /// The read's failure.
 pub(crate) async fn library(db: &Db, artists: &[String]) -> Result<Library, DbError> {
     let asked = json(artists);
-    db.read("discover.pool.library", move |conn| {
+    db.read_long_async("discover.pool.library", move |conn| {
         // A library background read: who it holds, what it fetches and the
         // seeds' albums are one moment of it.
         let all = |statement: &str| -> rusqlite::Result<HashSet<String>> {

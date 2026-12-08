@@ -1,11 +1,8 @@
 import { v3 } from '$lib/api/v3/endpoint';
 import { api } from '$lib/api/client';
 import { ApiError } from '$lib/api/errors';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import type {
-	ConfirmHeldScopesBody,
-	IdentificationControlResponse,
 	OperationResponse,
 	ScanControlResponse,
 	ScanKind,
@@ -13,7 +10,6 @@ import type {
 } from './LibraryOperationsTypes';
 import {
 	anyLibraryActivityChanged,
-	catalogChanged,
 	createAppMutation,
 	libraryOperationsChanged
 } from '$lib/queries/effects';
@@ -44,25 +40,6 @@ export function createRequestLibraryRunMutation() {
 	}));
 }
 
-export function createConfirmHeldScopesMutation() {
-	return createAppMutation(() => ({
-		mutationFn: (input: ConfirmHeldScopesBody): Promise<ScanRunRequestedResponse> =>
-			api.v3.POST(v3('/api/v3/library/scan/held-scopes/confirm'), input),
-		effects: () => [...work(), catalogChanged(authStore.user?.id)],
-		onSuccess: () => {
-			toastStore.show({
-				message: 'Scan queued to mark confirmed missing files',
-				type: 'success'
-			});
-		},
-		onError: (error) =>
-			toastStore.show({
-				message: serverErrorMessage(error, 'Could not confirm missing files'),
-				type: 'error'
-			})
-	}));
-}
-
 export function createControlLibraryRunMutation(action: 'pause' | 'resume' | 'stop') {
 	return createAppMutation(() => ({
 		mutationFn: (input: {
@@ -79,20 +56,6 @@ export function createControlLibraryRunMutation(action: 'pause' | 'resume' | 'st
 		},
 		effects: work,
 		onError: () => toastStore.show({ message: `Could not ${action} the scan`, type: 'error' })
-	}));
-}
-
-export function createControlIdentificationMutation(action: 'pause' | 'resume') {
-	return createAppMutation(() => ({
-		mutationFn: (expectedRevision: number): Promise<IdentificationControlResponse> =>
-			api.v3.POST(
-				action === 'pause'
-					? v3('/api/v3/library/identification/pause')
-					: v3('/api/v3/library/identification/resume'),
-				{ expected_revision: expectedRevision }
-			),
-		effects: work,
-		onError: () => toastStore.show({ message: `Could not ${action} identification`, type: 'error' })
 	}));
 }
 
@@ -117,20 +80,3 @@ export function createControlLibraryOperationMutation(action: 'pause' | 'resume'
 		onError: () => toastStore.show({ message: `Could not ${action} this job`, type: 'error' })
 	}));
 }
-
-/** A run's diagnostic report, as a file to save, and the name the server gave it. */
-export const createScanDiagnosticsExportMutation = () =>
-	createAppMutation(() => ({
-		effects: () => [],
-		mutationFn: async (runId: string): Promise<{ blob: Blob; filename: string }> => {
-			const response = await api.raw(
-				v3('/api/v3/library/scan/runs/{id}/diagnostics', { path: { id: runId } })
-			);
-			if (!response.ok) throw new Error('Diagnostic export failed');
-			const disposition = response.headers.get('content-disposition') ?? '';
-			return {
-				blob: await response.blob(),
-				filename: disposition.match(/filename="([^"]+)"/)?.[1] ?? 'droppedneedle-library-run.json'
-			};
-		}
-	}));

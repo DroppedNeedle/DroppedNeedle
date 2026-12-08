@@ -12,12 +12,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use droppedneedle_acquire::follows::rows;
 use droppedneedle_auth::federated::users::ProviderBinding;
 use droppedneedle_auth::sqlite::{AppPasswords, Users, WriteError};
 use droppedneedle_auth::times::parse_iso_ms;
 use droppedneedle_auth::users::models::AppPasswordRecord;
-use droppedneedle_catalog::concerts::store::{insert_city_in, set_seen_in};
 use droppedneedle_kernel::db::open_connection;
 use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_kernel::runtime_config::{Crypto, LegacyConfig};
@@ -601,38 +599,105 @@ impl Plan {
                     };
                     AppPasswords::insert_in(tx, &row, *revoked)?;
                 }
-                Planned::InsertFollow(follow) => rows::insert_follow_in(tx, follow)?,
+                Planned::InsertFollow(follow) => {
+                    tx.execute(
+                        sql::INSERT_FOLLOW_ROW.text(),
+                        params![
+                            follow.user_id,
+                            follow.artist_mbid,
+                            follow.artist_mbid.to_lowercase(),
+                            follow.artist_name,
+                            follow.auto_download,
+                            follow.followed_at,
+                            follow.updated_at,
+                        ],
+                    )?;
+                }
                 Planned::MergeFollow {
                     user_id,
                     artist_mbid_lower,
                     auto_download,
                     followed_at,
                     updated_at,
-                } => rows::merge_follow_in(
-                    tx,
-                    user_id,
-                    artist_mbid_lower,
-                    *auto_download,
-                    *followed_at,
-                    *updated_at,
-                )?,
+                } => {
+                    tx.execute(
+                        sql::MERGE_FOLLOW_ROW.text(),
+                        params![
+                            user_id,
+                            artist_mbid_lower,
+                            auto_download,
+                            followed_at,
+                            updated_at,
+                        ],
+                    )?;
+                }
                 Planned::InsertApproval {
                     user_id,
                     artist_mbid,
                     artist_name,
                     fields,
-                } => rows::insert_approval_in(tx, user_id, artist_mbid, artist_name, fields)?,
+                } => {
+                    tx.execute(
+                        sql::INSERT_APPROVAL_ROW.text(),
+                        params![
+                            user_id,
+                            artist_mbid,
+                            artist_mbid.to_lowercase(),
+                            artist_name,
+                            fields.state,
+                            fields.requested_at,
+                            fields.reviewed_by_id,
+                            fields.reviewed_by_name,
+                            fields.reviewed_at,
+                            fields.batch_id,
+                            fields.source,
+                        ],
+                    )?;
+                }
                 Planned::MergeApproval {
                     user_id,
                     artist_mbid_lower,
                     fields,
-                } => rows::merge_approval_in(tx, user_id, artist_mbid_lower, fields)?,
+                } => {
+                    tx.execute(
+                        sql::MERGE_APPROVAL_ROW.text(),
+                        params![
+                            user_id,
+                            artist_mbid_lower,
+                            fields.state,
+                            fields.requested_at,
+                            fields.reviewed_by_id,
+                            fields.reviewed_by_name,
+                            fields.reviewed_at,
+                            fields.batch_id,
+                            fields.source,
+                        ],
+                    )?;
+                }
                 Planned::InsertEventCity {
                     user_id,
                     city,
                     position,
-                } => insert_city_in(tx, user_id, city, *position)?,
-                Planned::SetEventSeen { user_id, seen_at } => set_seen_in(tx, user_id, *seen_at)?,
+                } => {
+                    tx.execute(
+                        sql::INSERT_EVENT_CITY.text(),
+                        params![
+                            user_id,
+                            city.city_name,
+                            city.country_code,
+                            city.latitude,
+                            city.longitude,
+                            city.radius_km,
+                            position,
+                        ],
+                    )?;
+                }
+                Planned::SetEventSeen { user_id, seen_at } => {
+                    tx.execute(
+                        sql::SET_EVENT_SEEN.text(),
+                        params![user_id, Millis(*seen_at)],
+                    )?;
+                }
             }
         }
         // A carried account's display name counts as chosen by the rule a
