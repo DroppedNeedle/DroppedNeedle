@@ -21,15 +21,14 @@ use super::evidence::{
 };
 use super::models::{
     AlbumIdentity, AutomaticSeal, CandidateEvidence, DecisionSource, EvidenceClass,
-    IdentificationOutcome, IdentifyJob, IdentifyKind, IdentityBrief, JobState, LocalAlbumFacts,
-    MatchFlag, MatchFlagState, RecallResult, ReviewState, TrackIdentity,
+    IdentificationOutcome, IdentifyJob, IdentifyKind, JobState, LocalAlbumFacts, MatchFlag,
+    MatchFlagState, RecallResult, ReviewState, TrackIdentity,
 };
 use super::providers::{
     IdentifyProviders, RELEASE_UNREADABLE, RELEASES_UNREADABLE, RecallOutcome, Scored,
     TAGGED_RELEASE_UNREADABLE,
 };
 use super::queue::{PRIORITY_HISTORICAL_BACKLOG, PRIORITY_NEW_OR_CHANGED, PRIORITY_REVIEW_RETRY};
-use super::review::reject_review;
 use super::rules::retracts_on_contradiction;
 use super::sources::{EditionPage, EditionQuery, ReleaseAnswer, SourceError};
 use super::sqlite::SqliteIdentifyStore;
@@ -1140,11 +1139,6 @@ impl IdentifyService {
         })
     }
 
-    /// A curator rejects a review: the album keeps its tags, nothing seals.
-    pub fn reject_candidates(&self, review_id: &str, by_user_id: &str) -> Result<bool, StoreError> {
-        reject_review(self.deps.store.as_ref(), review_id, by_user_id)
-    }
-
     /// An artist record's MusicBrainz link and revision; `None` when there
     /// is no such record.
     pub fn artist_link(&self, artist: &str) -> Result<Option<ArtistLink>, StoreError> {
@@ -1174,57 +1168,6 @@ impl IdentifyService {
         self.deps
             .store
             .clear_artist_link(artist, expected_revision, by_user_id)
-    }
-
-    /// One card with the whole case for an album.
-    pub fn identity_brief(&self, local_album_id: &str) -> Result<IdentityBrief, StoreError> {
-        let identity = self.deps.store.album_identity(local_album_id)?;
-        let pending = self.deps.store.pending_for_album(local_album_id)?;
-        let revisable = identity
-            .as_ref()
-            .is_none_or(|row| row.decision_source.is_revisable());
-        Ok(IdentityBrief {
-            local_album_id: local_album_id.to_owned(),
-            protected_source: identity.as_ref().and_then(|row| {
-                (!row.decision_source.is_revisable()).then_some(row.decision_source)
-            }),
-            reason_code: pending
-                .first()
-                .map(|review| review.reason_code.clone())
-                .unwrap_or_else(|| {
-                    if identity.is_some() {
-                        "IDENTIFIED".to_owned()
-                    } else {
-                        "NO_IDENTITY".to_owned()
-                    }
-                }),
-            outcome: None,
-            pending_review_id: pending.first().map(|review| review.id.clone()),
-            candidates: pending
-                .first()
-                .map(|review| review.candidates.clone())
-                .unwrap_or_default(),
-            aliases: self.deps.store.aliases_for(local_album_id)?,
-            identity,
-            revisable,
-        })
-    }
-
-    /// Pending reviews for one album, oldest filing first.
-    pub fn pending_reviews(
-        &self,
-        local_album_id: &str,
-    ) -> Result<Vec<super::models::ReviewItem>, StoreError> {
-        self.deps.store.pending_for_album(local_album_id)
-    }
-
-    /// Review states still awaiting a curator.
-    pub fn review_is_pending(&self, review_id: &str) -> Result<bool, StoreError> {
-        Ok(self
-            .deps
-            .store
-            .get(review_id)?
-            .is_some_and(|review| review.state == ReviewState::Pending))
     }
 }
 

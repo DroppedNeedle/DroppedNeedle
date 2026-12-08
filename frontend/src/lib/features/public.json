@@ -1,6 +1,5 @@
 {
 	"album": [
-		"components/AlbumCard.svelte",
 		"components/AlbumCardOverlay.svelte",
 		"components/DeleteAlbumModal.svelte",
 		"components/LibraryBadge.svelte",
@@ -49,6 +48,7 @@
 		"components/WeeklyExploration.svelte",
 		"components/sectionRows.ts",
 		"queries/DiscoverDemand.svelte.ts",
+		"queries/DiscoverQueryKeyFactory.ts",
 		"queries/later.svelte.ts",
 		"queries/types.ts",
 		"queries/week.svelte.ts",
@@ -77,7 +77,8 @@
 	"following": [
 		"components/FollowControl.svelte",
 		"queries/AdminApprovalsMutations.svelte.ts",
-		"queries/AdminApprovalsQueries.svelte.ts"
+		"queries/AdminApprovalsQueries.svelte.ts",
+		"queries/FollowQueryKeyFactory.ts"
 	],
 	"genre": [
 		"components/GenreAlbumCard.svelte",
@@ -108,8 +109,6 @@
 		"queries/LibraryAlbumHistoryQueries.svelte.ts",
 		"queries/LibraryCatalogMutations.svelte.ts",
 		"queries/LibraryContributionMutations.svelte.ts",
-		"queries/LibraryIdentityPreparationMutations.svelte.ts",
-		"queries/LibraryIdentityPreparationQueries.svelte.ts",
 		"queries/LibraryMutations.svelte.ts",
 		"queries/LibraryQueries.svelte.ts",
 		"queries/LibraryQueryKeyFactory.ts",
@@ -135,7 +134,6 @@
 		"components/RecycledRemovals.svelte",
 		"components/ScriptWorkbench.svelte",
 		"components/SingleAlbumOrganizeModal.svelte",
-		"queries/DuplicateQueries.svelte.ts",
 		"queries/LibraryActivityQueries.svelte.ts",
 		"queries/LibraryManagementMutations.svelte.ts",
 		"queries/LibraryManagementPreviewTokens.ts",
@@ -174,6 +172,7 @@
 	"playlists": [
 		"components/AddToPlaylistModal.svelte",
 		"components/PlaylistPlayButtons.svelte",
+		"queries/PlaylistQueryKeyFactory.ts",
 		"queries/PlaylistV3Queries.svelte.ts",
 		"queries/playlistV3Adapter.ts",
 		"queries/smart.svelte.ts",

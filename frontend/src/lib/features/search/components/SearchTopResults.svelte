@@ -44,7 +44,7 @@
 	const albumLocal = $derived(album ? isLocalOnlyAlbum(album) : false);
 	const inLibrary = $derived(album ? albumInLibrary(album, removed) : false);
 	const requested = $derived(album ? albumRequested(album, removed) : false);
-	const localAlbumId = $derived(album && albumLocal ? (album.local_id ?? undefined) : undefined);
+	const localAlbumId = $derived(album?.local_id ?? undefined);
 
 	async function discography(name: string, mbid: string) {
 		if (loadingDiscography) return;

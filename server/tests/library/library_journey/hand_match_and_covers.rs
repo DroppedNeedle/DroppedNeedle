@@ -1944,7 +1944,7 @@ async fn a_file_matched_by_hand_counts_as_its_track() {
     let (status, edit) = app
         .call(
             "POST",
-            "/api/v3/library/management/tag-edit-previews",
+            "/api/v3/library/management/tag-edits",
             &headers,
             Some(json!({
                 "local_track_id": h.odd,
@@ -1980,11 +1980,12 @@ async fn a_file_matched_by_hand_counts_as_its_track() {
     let (status, undo) = app
         .call(
             "POST",
-            &format!("/api/v3/library/management/operations/{edit_job}/undo-preview"),
+            &format!("/api/v3/library/management/operations/{edit_job}/undo"),
             &headers,
             Some(json!({
                 "expected_operation_row_revision": written["operation_row_revision"],
                 "idempotency_key": "hand-match-edit-undo",
+                "mode": "preview",
             })),
         )
         .await;

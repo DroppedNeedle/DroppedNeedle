@@ -306,9 +306,15 @@ droppedneedle_kernel::sql! {
     pub(super) UNLINK_LOCAL_PLAYLIST_TRACKS = "UPDATE catalog_playlist_tracks \
              SET library_file_id = NULL, source_type = '', track_source_id = NULL, \
                  available_sources = '[]' \
-             WHERE source_type = 'local' \
-             AND (library_file_id IN (SELECT value FROM json_each(?1)) \
-                 OR track_source_id IN (SELECT value FROM json_each(?1)))";
+             WHERE id IN ( \
+               SELECT id FROM catalog_playlist_tracks \
+               WHERE source_type = 'local' AND library_file_id IS NOT NULL \
+                 AND library_file_id IN (SELECT value FROM json_each(?1)) \
+               UNION \
+               SELECT id FROM catalog_playlist_tracks \
+               WHERE source_type = 'local' AND track_source_id IS NOT NULL \
+                 AND track_source_id IN (SELECT value FROM json_each(?1)) \
+             )";
 
     /// Cross-area: unlink hybrid playlist entries from forgotten local tracks `?1`.
     pub(super) UNLINK_HYBRID_PLAYLIST_TRACKS = "UPDATE catalog_playlist_tracks \

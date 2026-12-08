@@ -5,7 +5,8 @@ import { v3 } from '$lib/api/v3/endpoint';
 import { createQuery } from '@tanstack/svelte-query';
 import { api } from '$lib/api/client';
 import type { components } from '$lib/api/v3/openapi';
-import { setQueryDataWithPersister } from '$lib/queries/QueryClient';
+import { queryClient, setQueryDataWithPersister } from '$lib/queries/QueryClient';
+import { bumpCoverPreferenceEpoch } from '$lib/media/coverRefresh.svelte';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { SettingsQueryKeyFactory } from './SettingsQueryKeyFactory';
 import {
@@ -44,7 +45,8 @@ function section<T>(
 	name: string,
 	read: (signal: AbortSignal) => Promise<T>,
 	write: (body: T) => Promise<T>,
-	effects: () => Effect[] = () => []
+	effects: () => Effect[] = () => [],
+	onSaved?: (saved: T, previous: T | undefined) => void
 ) {
 	const keys = {
 		saved: (userId: string | null | undefined) => SettingsQueryKeyFactory.section(userId, name)
@@ -60,7 +62,12 @@ function section<T>(
 		save: () =>
 			createAppMutation(() => ({
 				mutationFn: write,
-				onSuccess: (saved: T) => setQueryDataWithPersister(keys.saved(authStore.user?.id), saved),
+				onSuccess: (saved: T) => {
+					const key = keys.saved(authStore.user?.id);
+					const previous = queryClient.getQueryData<T>(key);
+					setQueryDataWithPersister(key, saved);
+					onSaved?.(saved, previous);
+				},
 				effects
 			}))
 	};
@@ -69,9 +76,14 @@ function section<T>(
 const advanced = section<AdvancedSettings>(
 	'advanced',
 	(signal) => api.v3.GET(v3('/api/v3/settings/advanced'), { signal }),
-	(body) => api.v3.PUT(v3('/api/v3/settings/advanced'), body)
+	(body) => api.v3.PUT(v3('/api/v3/settings/advanced'), body),
+	() => [],
+	(saved, previous) => {
+		if (saved.prefer_local_cover_art !== previous?.prefer_local_cover_art) {
+			bumpCoverPreferenceEpoch();
+		}
+	}
 );
-export const AdvancedSettingsQueryKeyFactory = advanced.keys;
 export const getAdvancedSettingsQuery = advanced.query;
 export const createSaveAdvancedSettingsMutation = advanced.save;
 

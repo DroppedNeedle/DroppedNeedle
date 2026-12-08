@@ -64,7 +64,11 @@ fn own_route(raw: &str) -> Option<String> {
     }
     let parts: Vec<&str> = path[API_PREFIX.len()..].split('/').collect();
     let id = match parts.as_slice() {
-        ["covers", "release-group" | "release" | "artist", id] => id,
+        [
+            "covers",
+            "album" | "release-group" | "release" | "artist",
+            id,
+        ] => id,
         ["library", "albums", id, "artwork"] => id,
         ["remotes", "plex" | "jellyfin" | "navidrome", "images", id] => id,
         _ => return None,
@@ -121,6 +125,10 @@ mod tests {
             (
                 "/api/v3/remotes/jellyfin/images/al-1?tag=abc123".to_owned(),
                 "/api/v3/remotes/jellyfin/images/al-1?tag=abc123".to_owned(),
+            ),
+            (
+                "/api/v3/covers/album/a1?size=250".to_owned(),
+                "/api/v3/covers/album/a1?size=250".to_owned(),
             ),
             (
                 "/api/v3/library/albums/a1/artwork?size=250&v=3".to_owned(),

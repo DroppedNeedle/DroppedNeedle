@@ -119,9 +119,7 @@ fn listen(at: i64, track: &str) -> String {
     )
 }
 
-#[tokio::test]
-async fn an_uploaded_export_lands_each_listen_once_and_never_as_a_play() {
-    let app = TestApp::start("listening-history").await;
+async fn phase_uploaded_export_lands_once(app: &TestApp) {
     let ada = app.login_user("ada").await;
     let auth = ada.authorization.as_str();
     let (status, body) = app
@@ -157,7 +155,7 @@ async fn an_uploaded_export_lands_each_listen_once_and_never_as_a_play() {
             ),
         )
     };
-    let plays_before = plays(&app);
+    let plays_before = plays(app);
     let listens = |app: &TestApp| {
         rows(
             app,
@@ -167,15 +165,15 @@ async fn an_uploaded_export_lands_each_listen_once_and_never_as_a_play() {
         )
     };
 
-    let (status, body) = upload(&app, auth, EXPORT).await;
+    let (status, body) = upload(app, auth, EXPORT).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    let history = imported(&app, auth).await;
+    let history = imported(app, auth).await;
     assert_eq!(history["imported_listens"], 4, "{history}");
     assert_eq!(history["plays"], 1, "{history}");
     assert_eq!(history["source"], "upload", "{history}");
     assert_eq!(history["oldest_listened_at"], 1_767_312_000, "{history}");
     assert_eq!(history["newest_listened_at"], 1_770_086_400, "{history}");
-    let kept = listens(&app);
+    let kept = listens(app);
     assert_eq!(
         kept,
         [
@@ -190,8 +188,8 @@ async fn an_uploaded_export_lands_each_listen_once_and_never_as_a_play() {
         ],
         "each listen once, the one played here left out"
     );
-    assert_eq!(plays(&app), plays_before, "no play or play count changes");
-    assert_eq!(waiting(&app), 0, "the file is deleted once read");
+    assert_eq!(plays(app), plays_before, "no play or play count changes");
+    assert_eq!(waiting(app), 0, "the file is deleted once read");
 
     // A file no import names, left by a deleted account or a crash, goes at
     // the next import run once it is an hour old; a younger one, as an
@@ -210,16 +208,16 @@ async fn an_uploaded_export_lands_each_listen_once_and_never_as_a_play() {
         .expect("dated two hours back");
 
     // The same file again adds nothing.
-    let (status, body) = upload(&app, auth, EXPORT).await;
+    let (status, body) = upload(app, auth, EXPORT).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    let again = imported(&app, auth).await;
+    let again = imported(app, auth).await;
     assert_eq!(again["imported_listens"], 4, "{again}");
-    assert_eq!(listens(&app), kept);
-    assert_eq!(plays(&app), plays_before);
+    assert_eq!(listens(app), kept);
+    assert_eq!(plays(app), plays_before);
     assert!(!old.exists(), "the old file no import names is swept");
     assert!(young.exists(), "a young one stays");
     std::fs::remove_file(&young).expect("removed");
-    assert_eq!(waiting(&app), 0);
+    assert_eq!(waiting(app), 0);
 
     // A hostile archive: a traversal name, an entry that is not a month
     // file and one that says it inflates past the limit give nothing; its
@@ -241,15 +239,15 @@ async fn an_uploaded_export_lands_each_listen_once_and_never_as_a_play() {
         ),
     ]);
     declare_size(&mut hostile, "listens/2026/4.jsonl", 100 << 20);
-    let (status, body) = upload(&app, auth, &hostile).await;
+    let (status, body) = upload(app, auth, &hostile).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    let after = imported(&app, auth).await;
+    let after = imported(app, auth).await;
     assert_eq!(after["imported_listens"], 5, "{after}");
     assert_eq!(
-        listens(&app).last().map(String::as_str),
+        listens(app).last().map(String::as_str),
         Some("1772400000000|The Real One|-|-")
     );
-    assert_eq!(waiting(&app), 0);
+    assert_eq!(waiting(app), 0);
 
     // A file that is not an export is refused and not kept.
     for (file, what) in [
@@ -259,13 +257,13 @@ async fn an_uploaded_export_lands_each_listen_once_and_never_as_a_play() {
             "a ZIP with no month file",
         ),
     ] {
-        let (status, body) = upload(&app, auth, &file).await;
+        let (status, body) = upload(app, auth, &file).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {body}");
         assert_eq!(
             body["error"]["message"], "That file is not a ListenBrainz export.",
             "{what}"
         );
-        assert_eq!(waiting(&app), 0, "{what} leaves nothing behind");
+        assert_eq!(waiting(app), 0, "{what} leaves nothing behind");
     }
     let (_, last) = app
         .call(
@@ -279,7 +277,7 @@ async fn an_uploaded_export_lands_each_listen_once_and_never_as_a_play() {
         last["state"], "current",
         "a refused file changes nothing: {last}"
     );
-    assert_eq!(plays(&app), plays_before);
+    assert_eq!(plays(app), plays_before);
 }
 
 // ---------------------------------------------------------------------------
@@ -577,18 +575,111 @@ const IMPORT: droppedneedle_kernel::jobs::queue::JobKind =
     droppedneedle_media::history::import::KIND;
 const SYNC: droppedneedle_kernel::jobs::queue::JobKind = droppedneedle_media::history::sync::KIND;
 
+/// Wait until `user_id`'s import job has settled out of `Running` (so clearing
+/// history rows cannot race a live background request), then reset tables and
+/// the mock ListenBrainz script.
+async fn wait_import_settled(app: &TestApp, user_id: &str) {
+    use droppedneedle_kernel::jobs::queue::State;
+    let (queue, _) = job_table(app);
+    app.until("the import job settled", || async {
+        match queue.latest(IMPORT, user_id).await.expect("jobs read") {
+            Some(row) if row.state == State::Running => None,
+            _ => Some(()),
+        }
+    })
+    .await;
+}
+
+async fn reset_history_state(app: &TestApp, lb: &ListenBrainz) {
+    app.until("background jobs settle", || async {
+        let running: i64 = app
+            .db()
+            .query_row(
+                "SELECT COUNT(*) FROM durable_jobs WHERE state = 'running'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        (running == 0).then_some(())
+    })
+    .await;
+    app.seed(
+        "DELETE FROM media_history_imports;
+         DELETE FROM media_imported_listens;
+         DELETE FROM library_play_history;
+         DELETE FROM catalog_background_read_days;
+         DELETE FROM user_connections;
+         DELETE FROM durable_jobs;"
+            .to_owned(),
+    )
+    .await;
+    *lb.script() = Script::default();
+}
+
+/// Upload, opt-in guard, account replacement, Discover resume, and full export
+/// flow share one boot with clean per-phase state resets.
+#[tokio::test]
+async fn upload_opt_in_replace_discover_and_export_flows() {
+    let lb = ListenBrainz::default();
+    let app = start("history-flows", &lb).await;
+
+    phase_uploaded_export_lands_once(&app).await;
+    reset_history_state(&app, &lb).await;
+
+    let opted_user = phase_opt_in_required(&app, &lb).await;
+    wait_import_settled(&app, &opted_user).await;
+    reset_history_state(&app, &lb).await;
+
+    let replaced_user = phase_linking_another_account_replaces_on_yes(&app, &lb).await;
+    wait_import_settled(&app, &replaced_user).await;
+    reset_history_state(&app, &lb).await;
+
+    let discover_user = phase_discover_visit_keeps_in_flight_moving(&app, &lb).await;
+    wait_import_settled(&app, &discover_user).await;
+    reset_history_state(&app, &lb).await;
+
+    phase_link_imports_history_through_export(&app, &lb).await;
+    app.stop().await;
+}
+
+/// Six-hourly sync, quiet conditions, reads-off switch, and 401 refused-read
+/// backoff share one boot (running the 401 phase before toggling `reads_enabled`
+/// off).
+#[tokio::test]
+async fn sync_read_quiet_conditions_and_refused_read_backoff() {
+    let lb = ListenBrainz::default();
+    let app = start("history-sync-suite", &lb).await;
+
+    phase_refused_read_backoff(&app, &lb).await;
+    reset_history_state(&app, &lb).await;
+    phase_read_starts_at_newest_and_stays_quiet(&app, &lb).await;
+
+    app.stop().await;
+}
+
+/// Refused export requests and forgetting before the first import share one
+/// boot.
+#[tokio::test]
+async fn refused_exports_and_forget_before_first_import() {
+    let lb = ListenBrainz::default();
+    let app = start("history-refused-and-forget", &lb).await;
+
+    phase_refused_export_fails_and_is_not_asked_again(&app, &lb).await;
+    reset_history_state(&app, &lb).await;
+    phase_forget_before_first_import(&app, &lb).await;
+
+    app.stop().await;
+}
+
 /// A person who links ListenBrainz with `import_history: true` gets their
 /// history through the export: asked for, waited on, downloaded and read,
 /// each listen kept once, every call with their own token and counted.
 /// Asked again after a failure, while an export is already pending at
 /// ListenBrainz, that one is taken up rather than asked for twice, and
 /// the same listens add none.
-#[tokio::test]
-async fn a_link_imports_the_history_through_an_export() {
-    let lb = ListenBrainz::default();
+async fn phase_link_imports_history_through_export(app: &TestApp, lb: &ListenBrainz) {
     lb.script().statuses = [fresh(EXPORT_WAITING), fresh(EXPORT_COMPLETED)].into();
-    let app = start("history-export", &lb).await;
-    let ada = app.login_user("ada").await;
+    let ada = app.login_user("exp-ada").await;
     let auth = ada.authorization.as_str();
 
     let (status, body) = app
@@ -604,11 +695,11 @@ async fn a_link_imports_the_history_through_an_export() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    next_step(&app, &ada.user_id, "the export is asked for").await;
+    next_step(app, &ada.user_id, "the export is asked for").await;
     assert_eq!(lb.calls(), ["GET /1/export/list", "POST /1/export/"]);
-    assert_eq!(state(&app, &ada.user_id), "exporting|ada|123");
-    next_step(&app, &ada.user_id, "the export is still being made").await;
-    let body = imported(&app, auth).await;
+    assert_eq!(state(app, &ada.user_id), "exporting|ada|123");
+    next_step(app, &ada.user_id, "the export is still being made").await;
+    let body = imported(app, auth).await;
     assert_eq!(body["imported_listens"], 5, "{body}");
     assert_eq!(body["source"], "export", "{body}");
     assert_eq!(body["account"], "ada", "{body}");
@@ -627,8 +718,8 @@ async fn a_link_imports_the_history_through_an_export() {
         lb.seen().iter().all(|seen| seen.token == "ada"),
         "every call carries the person's own token"
     );
-    assert_eq!(reads_counted(&app), 5, "each call counted against the day");
-    assert_eq!(waiting(&app), 0, "the download is deleted once read");
+    assert_eq!(reads_counted(app), 5, "each call counted against the day");
+    assert_eq!(waiting(app), 0, "the download is deleted once read");
 
     // Asked again after a failure, with an export already pending.
     app.seed(format!(
@@ -657,8 +748,8 @@ async fn a_link_imports_the_history_through_an_export() {
         .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     assert_eq!(body["imported_listens"], 5, "what is kept stays: {body}");
-    next_step(&app, &ada.user_id, "the pending export is taken up").await;
-    let body = imported(&app, auth).await;
+    next_step(app, &ada.user_id, "the pending export is taken up").await;
+    let body = imported(app, auth).await;
     assert_eq!(
         body["imported_listens"], 5,
         "the same listens add none: {body}"
@@ -687,24 +778,20 @@ async fn a_link_imports_the_history_through_an_export() {
         StatusCode::CONFLICT,
         "a kept history is not asked for again"
     );
-    app.stop().await;
 }
 
 /// The six-hourly read asks for the listens since the newest kept, from
 /// the second before it, and keeps them. With ListenBrainz reads off,
 /// without a link, after a forget, or for a person unseen for a week,
 /// nothing is queued and no request leaves.
-#[tokio::test]
-async fn the_read_starts_at_the_newest_listen_and_stays_quiet_when_it_should() {
-    let lb = ListenBrainz::default();
+async fn phase_read_starts_at_newest_and_stays_quiet(app: &TestApp, lb: &ListenBrainz) {
     lb.script().pages = [(200, LISTENS.to_owned())].into();
-    let app = start("history-sync", &lb).await;
     let history_store = app.state().media.history.clone();
-    let (queue, _) = job_table(&app);
-    let bo = linked(&app, "bowie").await;
-    let (status, body) = upload(&app, bo.authorization.as_str(), EXPORT).await;
+    let (queue, _) = job_table(app);
+    let bo = linked(app, "bowie").await;
+    let (status, body) = upload(app, bo.authorization.as_str(), EXPORT).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    imported(&app, bo.authorization.as_str()).await;
+    imported(app, bo.authorization.as_str()).await;
     let stale = |user: &str| {
         format!(
             "UPDATE media_history_imports SET last_synced_at = 1000, updated_at = 1000 \
@@ -717,7 +804,7 @@ async fn the_read_starts_at_the_newest_listen_and_stays_quiet_when_it_should() {
     history_store.tick().await;
     let body = app
         .until("the read lands", || async {
-            let body = history(&app, bo.authorization.as_str()).await;
+            let body = history(app, bo.authorization.as_str()).await;
             (body["imported_listens"] == 8).then_some(body)
         })
         .await;
@@ -749,9 +836,9 @@ async fn the_read_starts_at_the_newest_listen_and_stays_quiet_when_it_should() {
     lb.script().seen.clear();
     // No link.
     let cy = app.login_user("cyril").await;
-    history(&app, cy.authorization.as_str()).await;
+    history(app, cy.authorization.as_str()).await;
     // Unseen for eight days.
-    let di = linked(&app, "diane").await;
+    let di = linked(app, "diane").await;
     app.seed(format!(
         "INSERT INTO media_history_imports (user_id, state, source, account, entries_read, \
          last_synced_at, updated_at) VALUES ('{}', 'current', 'export', 'diane', 0, 1000, 1000)",
@@ -765,7 +852,7 @@ async fn the_read_starts_at_the_newest_listen_and_stays_quiet_when_it_should() {
     ))
     .await;
     // Forgotten.
-    let ed = linked(&app, "edgar").await;
+    let ed = linked(app, "edgar").await;
     app.seed(format!(
         "INSERT INTO media_history_imports (user_id, state, entries_read, updated_at) \
          VALUES ('{}', 'forgotten', 0, 0)",
@@ -773,11 +860,11 @@ async fn the_read_starts_at_the_newest_listen_and_stays_quiet_when_it_should() {
     ))
     .await;
     history_store.tick().await;
-    history(&app, ed.authorization.as_str()).await;
+    history(app, ed.authorization.as_str()).await;
     for user in [&cy.user_id, &di.user_id, &ed.user_id] {
         assert!(quiet(user.clone()).await, "no read queued");
     }
-    assert_eq!(state(&app, &ed.user_id), "forgotten|-|-", "a forget stays");
+    assert_eq!(state(app, &ed.user_id), "forgotten|-|-", "a forget stays");
 
     // ListenBrainz reads off: bo's next read is due, and nothing goes.
     let admin = app.login_admin().await;
@@ -793,14 +880,13 @@ async fn the_read_starts_at_the_newest_listen_and_stays_quiet_when_it_should() {
     app.seed(stale(&bo.user_id)).await;
     let before = queue.latest(SYNC, &bo.user_id).await.expect("jobs read");
     history_store.tick().await;
-    history(&app, bo.authorization.as_str()).await;
+    history(app, bo.authorization.as_str()).await;
     assert_eq!(
         queue.latest(SYNC, &bo.user_id).await.expect("jobs read"),
         before,
         "nothing queued while reads are off"
     );
     assert!(lb.seen().is_empty(), "no request left: {:?}", lb.seen());
-    app.stop().await;
 }
 
 /// Linking ListenBrainz with the default `import_history: false`, running
@@ -808,11 +894,8 @@ async fn the_read_starts_at_the_newest_listen_and_stays_quiet_when_it_should() {
 /// ListenBrainz for a data export. Asking explicitly via
 /// `POST /api/v3/me/listening-history/import` starts the first import for
 /// that person only.
-#[tokio::test]
-async fn linking_visiting_and_ticking_do_not_start_an_export_without_opt_in() {
-    let lb = ListenBrainz::default();
-    let app = start("history-opt-in", &lb).await;
-    let (queue, _kit) = job_table(&app);
+async fn phase_opt_in_required(app: &TestApp, lb: &ListenBrainz) -> String {
+    let (queue, _kit) = job_table(app);
     let admin = app.login_admin().await;
     let ada = app.login_user("listener0").await;
     let auth = ada.authorization.as_str();
@@ -829,11 +912,11 @@ async fn linking_visiting_and_ticking_do_not_start_an_export_without_opt_in() {
     assert_eq!(status, StatusCode::OK, "{body}");
 
     // Another active linked user who never opted in.
-    let other_id = app_listener(&app, &admin, "listener1").await;
+    let other_id = app_listener(app, &admin, "listener1").await;
 
     // Demand tick, Profile visit, and Discover visit stay completely quiet.
     app.state().media.history.tick().await;
-    let status_body = history(&app, auth).await;
+    let status_body = history(app, auth).await;
     assert_eq!(status_body["state"], Value::Null, "{status_body}");
     let (status, body) = app
         .call(
@@ -846,7 +929,7 @@ async fn linking_visiting_and_ticking_do_not_start_an_export_without_opt_in() {
     assert_eq!(status, StatusCode::OK, "{body}");
 
     for user_id in [&ada.user_id, &other_id] {
-        assert_eq!(state(&app, user_id), "none", "no import row created");
+        assert_eq!(state(app, user_id), "none", "no import row created");
         assert_eq!(
             queue.latest(IMPORT, user_id).await.expect("jobs read"),
             None,
@@ -881,25 +964,22 @@ async fn linking_visiting_and_ticking_do_not_start_an_export_without_opt_in() {
             .then_some(())
     })
     .await;
-    assert_eq!(state(&app, &ada.user_id), "exporting|listener0|123");
-    assert_eq!(state(&app, &other_id), "none");
+    assert_eq!(state(app, &ada.user_id), "exporting|listener0|123");
+    assert_eq!(state(app, &other_id), "none");
     let exports = export_seen();
     assert!(!exports.is_empty(), "export calls happened");
     assert!(
         exports.iter().all(|seen| seen.token == "listener0"),
         "only the person who opted in: {exports:?}"
     );
-    app.stop().await;
+    ada.user_id
 }
 
 /// A forget before any import starts is kept: the tick starts none, and
 /// no step asks ListenBrainz for anything.
-#[tokio::test]
-async fn a_forget_before_the_first_import_keeps_it_from_starting() {
-    let lb = ListenBrainz::default();
-    let app = start("history-forget-first", &lb).await;
-    let (queue, kit) = job_table(&app);
-    let kim = linked(&app, "kimber").await;
+async fn phase_forget_before_first_import(app: &TestApp, lb: &ListenBrainz) {
+    let (queue, kit) = job_table(app);
+    let kim = linked(app, "kimber").await;
     let (status, body) = app
         .call(
             "DELETE",
@@ -909,7 +989,7 @@ async fn a_forget_before_the_first_import_keeps_it_from_starting() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-    assert_eq!(state(&app, &kim.user_id), "forgotten|-|-");
+    assert_eq!(state(app, &kim.user_id), "forgotten|-|-");
 
     let steps = || async { queue.latest(IMPORT, &kim.user_id).await.expect("jobs read") };
     app.state().media.history.tick().await;
@@ -923,8 +1003,7 @@ async fn a_forget_before_the_first_import_keeps_it_from_starting() {
         "nothing sent with the person's link: {:?}",
         lb.seen()
     );
-    assert_eq!(state(&app, &kim.user_id), "forgotten|-|-");
-    app.stop().await;
+    assert_eq!(state(app, &kim.user_id), "forgotten|-|-");
 }
 
 /// Linking another account than the one a history is kept from asks
@@ -932,15 +1011,12 @@ async fn a_forget_before_the_first_import_keeps_it_from_starting() {
 /// history is forgotten with no new export; on yes with
 /// `import_history: true`, it is replaced and the new account's export is
 /// asked for.
-#[tokio::test]
-async fn linking_another_account_asks_first_and_replaces_on_yes() {
-    let lb = ListenBrainz::default();
-    let app = start("history-replace", &lb).await;
-    let fay = linked(&app, "fay").await;
+async fn phase_linking_another_account_replaces_on_yes(app: &TestApp, lb: &ListenBrainz) -> String {
+    let fay = linked(app, "fay").await;
     let auth = fay.authorization.as_str();
-    let (status, body) = upload(&app, auth, EXPORT).await;
+    let (status, body) = upload(app, auth, EXPORT).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    imported(&app, auth).await;
+    imported(app, auth).await;
     app.seed(format!(
         "UPDATE media_history_imports SET account = 'fay' WHERE user_id = '{}'",
         fay.user_id
@@ -969,7 +1045,7 @@ async fn linking_another_account_asks_first_and_replaces_on_yes() {
     assert_eq!(body["error"]["details"]["kept_account"], "fay");
     assert!(lb.seen().is_empty(), "nothing sent before the yes");
     assert_eq!(
-        history(&app, auth).await["imported_listens"],
+        history(app, auth).await["imported_listens"],
         5,
         "nothing replaced"
     );
@@ -984,7 +1060,7 @@ async fn linking_another_account_asks_first_and_replaces_on_yes() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let body = history(&app, auth).await;
+    let body = history(app, auth).await;
     assert_eq!(body["imported_listens"], 0, "the kept history goes: {body}");
     assert_eq!(body["state"], "forgotten", "left forgotten: {body}");
     assert!(
@@ -994,9 +1070,9 @@ async fn linking_another_account_asks_first_and_replaces_on_yes() {
     );
 
     // Re-seed listens under gus, then replace with hal + import_history: true.
-    let (status, body) = upload(&app, auth, EXPORT).await;
+    let (status, body) = upload(app, auth, EXPORT).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    imported(&app, auth).await;
+    imported(app, auth).await;
     app.seed(format!(
         "UPDATE media_history_imports SET account = 'gus' WHERE user_id = '{}'",
         fay.user_id
@@ -1013,7 +1089,7 @@ async fn linking_another_account_asks_first_and_replaces_on_yes() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let body = history(&app, auth).await;
+    let body = history(app, auth).await;
     assert_eq!(body["imported_listens"], 0, "the kept history goes: {body}");
     assert_eq!(body["account"], "hal", "{body}");
     app.until("the new account's export is asked for", || async {
@@ -1027,21 +1103,18 @@ async fn linking_another_account_asks_first_and_replaces_on_yes() {
         "with the new account's token: {:?}",
         lb.seen()
     );
-    app.stop().await;
+    fay.user_id
 }
 
 /// A read ListenBrainz refuses (a token revoked) is noted on the import:
 /// neither the tick nor a visit asks again within six hours.
-#[tokio::test]
-async fn a_refused_read_is_not_asked_again_within_six_hours() {
-    let lb = ListenBrainz::default();
+async fn phase_refused_read_backoff(app: &TestApp, lb: &ListenBrainz) {
     lb.script().pages = [(
         401,
         r#"{"code": 401, "error": "Invalid authorization token."}"#.to_owned(),
     )]
     .into();
-    let app = start("history-refused", &lb).await;
-    let gil = linked(&app, "gilda").await;
+    let gil = linked(app, "gilda").await;
     // Brought up to date seven hours ago: its read is due.
     let synced = droppedneedle_kernel::clock::SystemClock.now_ms() - 7 * 3_600_000;
     app.seed(format!(
@@ -1058,7 +1131,7 @@ async fn a_refused_read_is_not_asked_again_within_six_hours() {
             .count()
     };
     app.state().media.history.tick().await;
-    let (queue, _) = job_table(&app);
+    let (queue, _) = job_table(app);
     app.until("the refused read is done", || async {
         queue
             .latest(SYNC, &gil.user_id)
@@ -1080,7 +1153,7 @@ async fn a_refused_read_is_not_asked_again_within_six_hours() {
     // The first visit of this person, and the tick, queue nothing.
     let done = queue.latest(SYNC, &gil.user_id).await.expect("jobs read");
     assert_eq!(
-        history(&app, gil.authorization.as_str()).await["last_synced_at"],
+        history(app, gil.authorization.as_str()).await["last_synced_at"],
         synced.div_euclid(1000),
         "not marked up to date"
     );
@@ -1090,23 +1163,19 @@ async fn a_refused_read_is_not_asked_again_within_six_hours() {
         done
     );
     assert_eq!(reads(), 1, "asked once");
-    app.stop().await;
 }
 
 /// An export request ListenBrainz refuses ends the import failed at once,
 /// visits or not; so does one it says is already pending when its list
 /// shows none. Neither is asked again by itself.
-#[tokio::test]
-async fn a_refused_export_request_fails_and_is_not_asked_again() {
-    let lb = ListenBrainz::default();
+async fn phase_refused_export_fails_and_is_not_asked_again(app: &TestApp, lb: &ListenBrainz) {
     lb.script().creates = [(
         400,
         r#"{"code": 400, "error": "start_time must be an integer UNIX timestamp in seconds."}"#
             .to_owned(),
     )]
     .into();
-    let app = start("history-refused-export", &lb).await;
-    let (queue, kit) = job_table(&app);
+    let (queue, kit) = job_table(app);
     let creates = || {
         lb.seen()
             .iter()
@@ -1114,7 +1183,7 @@ async fn a_refused_export_request_fails_and_is_not_asked_again() {
             .count()
     };
 
-    let hal = linked(&app, "halle").await;
+    let hal = linked(app, "halle").await;
     let (status, body) = app
         .call(
             "POST",
@@ -1124,9 +1193,9 @@ async fn a_refused_export_request_fails_and_is_not_asked_again() {
         )
         .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    until_failed(&app, &hal.user_id).await;
+    until_failed(app, &hal.user_id).await;
     for _ in 0..3 {
-        history(&app, hal.authorization.as_str()).await;
+        history(app, hal.authorization.as_str()).await;
         kit.clock().advance(10 * 60_000);
         queue.wake();
     }
@@ -1138,7 +1207,7 @@ async fn a_refused_export_request_fails_and_is_not_asked_again() {
         script.seen.clear();
         script.creates = [(400, ALREADY_ASKED.to_owned())].into();
     }
-    let ivy = linked(&app, "ivy").await;
+    let ivy = linked(app, "ivy").await;
     let (status, body) = app
         .call(
             "POST",
@@ -1148,8 +1217,8 @@ async fn a_refused_export_request_fails_and_is_not_asked_again() {
         )
         .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    until_failed(&app, &ivy.user_id).await;
-    history(&app, ivy.authorization.as_str()).await;
+    until_failed(app, &ivy.user_id).await;
+    history(app, ivy.authorization.as_str()).await;
     assert_eq!(
         lb.calls(),
         [
@@ -1159,7 +1228,6 @@ async fn a_refused_export_request_fails_and_is_not_asked_again() {
         ],
         "listed again once, then failed"
     );
-    app.stop().await;
 }
 
 /// Wait until `user_id`'s import has failed.
@@ -1173,11 +1241,8 @@ async fn until_failed(app: &TestApp, user_id: &str) {
 /// Opening Discover keeps an already-in-flight import moving (e.g. a
 /// pending row whose job was lost) without starting one for a user who
 /// has not opted in.
-#[tokio::test]
-async fn a_discover_visit_keeps_an_in_flight_import_moving() {
-    let lb = ListenBrainz::default();
-    let app = start("history-discover", &lb).await;
-    let jo = linked(&app, "jolene").await;
+async fn phase_discover_visit_keeps_in_flight_moving(app: &TestApp, lb: &ListenBrainz) -> String {
+    let jo = linked(app, "jolene").await;
     app.seed(format!(
         "INSERT INTO media_history_imports (user_id, state, source, account, entries_read, \
          updated_at) VALUES ('{}', 'pending', 'export', 'jolene', 0, 0)",
@@ -1199,6 +1264,6 @@ async fn a_discover_visit_keeps_an_in_flight_import_moving() {
             .then_some(())
     })
     .await;
-    assert_eq!(state(&app, &jo.user_id), "exporting|jolene|123");
-    app.stop().await;
+    assert_eq!(state(app, &jo.user_id), "exporting|jolene|123");
+    jo.user_id
 }

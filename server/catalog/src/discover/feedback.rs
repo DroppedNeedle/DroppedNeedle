@@ -272,10 +272,17 @@ pub async fn list(
 /// Returns how many went.
 pub async fn prune(db: &Db, now_ms: i64, carried_before: i64) -> Result<usize, DbError> {
     db.write(Lane::Background, "discover.feedback.prune", move |tx| {
-        Ok(tx.execute(
-            sql::PRUNE_FEEDBACK.text(),
-            rusqlite::params![Millis(now_ms), Millis(carried_before), FeedbackKind::No],
-        )?)
+        let expired = tx
+            .prepare_cached(sql::PRUNE_EXPIRED_FEEDBACK.text())?
+            .execute(rusqlite::params![Millis(now_ms)])?;
+        let carried = tx
+            .prepare_cached(sql::PRUNE_CARRIED_FEEDBACK.text())?
+            .execute(rusqlite::params![
+                Millis(now_ms),
+                Millis(carried_before),
+                FeedbackKind::No
+            ])?;
+        Ok(expired + carried)
     })
     .await
 }

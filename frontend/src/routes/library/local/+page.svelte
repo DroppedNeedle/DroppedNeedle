@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
-	import { SvelteMap } from 'svelte/reactivity';
 	import { browser } from '$app/environment';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import { toastStore } from '$lib/stores/toast';
@@ -51,17 +50,46 @@
 	let eraDecade = $state<number | undefined>(undefined);
 
 	const CRATE_REFRESH_MS = 35_000;
-	let crateDeadline = $state(0);
-	let crateNow = $state(0);
-	const countdownFraction = $derived(
-		crateDeadline ? Math.max(0, Math.min(1, (crateDeadline - crateNow) / CRATE_REFRESH_MS)) : 1
-	);
+	let crateCycle = $state(0);
+	let cratePaused = $state(browser ? document.hidden : false);
+	let crateDeadline = 0;
+	let crateRemainingMs = CRATE_REFRESH_MS;
+	let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
-	// local `now` (not crateNow) avoids a reactive read that self-triggers callers in $effect
+	function clearCrateTimer() {
+		if (refreshTimer) {
+			clearTimeout(refreshTimer);
+			refreshTimer = null;
+		}
+	}
+
+	function scheduleCrateRefresh(delayMs: number) {
+		clearCrateTimer();
+		if (!browser || document.hidden) {
+			crateRemainingMs = Math.max(0, delayMs);
+			return;
+		}
+		const waitMs = Math.max(0, delayMs);
+		crateDeadline = Date.now() + waitMs;
+		crateRemainingMs = waitMs;
+		refreshTimer = setTimeout(() => {
+			refreshTimer = null;
+			if (document.hidden) {
+				crateRemainingMs = 0;
+				return;
+			}
+			if (!suggestionsQuery.isFetching) {
+				resetCrateCountdown();
+				void suggestionsQuery.refetch();
+			} else {
+				scheduleCrateRefresh(CRATE_REFRESH_MS);
+			}
+		}, waitMs);
+	}
+
 	function resetCrateCountdown() {
-		const now = Date.now();
-		crateNow = now;
-		crateDeadline = now + CRATE_REFRESH_MS;
+		crateCycle += 1;
+		scheduleCrateRefresh(CRATE_REFRESH_MS);
 	}
 
 	const recentQuery = getLocalRecentV3Query(() => 20);
@@ -98,19 +126,6 @@
 		const shelf = decades.find((d) => d.decade === openDecade) ?? null;
 		if (!shelf) return null;
 		return { ...shelf, albums: shelfAlbums };
-	});
-
-	// Face covers for closed decade cards, from the shelves already on
-	// screen. Decades with no card in either shelf render without art until
-	// opened, when the browse query supplies the face.
-	const faceByDecade = $derived.by(() => {
-		const faces = new SvelteMap<number, AlbumCardV3>();
-		for (const card of [...(recentQuery.data ?? []), ...(rediscoverQuery.data?.items ?? [])]) {
-			if (card.year == null) continue;
-			const decade = Math.floor(card.year / 10) * 10;
-			if (!faces.has(decade)) faces.set(decade, card);
-		}
-		return faces;
 	});
 
 	const crateTracks = $derived((suggestionsQuery.data?.items ?? []).map(suggestionToCrateTrack));
@@ -265,7 +280,6 @@
 
 	let heroEl: HTMLElement;
 	let observer: IntersectionObserver | null = null;
-	let refreshTimer: ReturnType<typeof setInterval> | null = null;
 
 	onMount(() => {
 		if (!browser) return;
@@ -283,17 +297,23 @@
 		if (heroEl) observer.observe(heroEl);
 
 		// countdown freezes while the tab is hidden so a refresh never fires unseen
-		resetCrateCountdown();
-		refreshTimer = setInterval(() => {
-			if (document.hidden) return;
-			crateNow = Date.now();
-			if (crateNow >= crateDeadline && !suggestionsQuery.isFetching) {
-				resetCrateCountdown();
-				void suggestionsQuery.refetch();
+		const onVisibility = () => {
+			cratePaused = document.hidden;
+			if (document.hidden) {
+				if (crateDeadline > 0) crateRemainingMs = Math.max(0, crateDeadline - Date.now());
+				clearCrateTimer();
+			} else {
+				scheduleCrateRefresh(crateRemainingMs);
 			}
-		}, 250);
+		};
+		cratePaused = document.hidden;
+		resetCrateCountdown();
+		document.addEventListener('visibilitychange', onVisibility);
 
-		return () => mq.removeEventListener('change', onMq);
+		return () => {
+			mq.removeEventListener('change', onMq);
+			document.removeEventListener('visibilitychange', onVisibility);
+		};
 	});
 
 	// no self-mutating counter: that would loop the effect (keyed on dataUpdatedAt)
@@ -304,7 +324,7 @@
 	onDestroy(() => {
 		setQueueMutationToastsSuppressed(false);
 		observer?.disconnect();
-		if (refreshTimer) clearInterval(refreshTimer);
+		clearCrateTimer();
 		deckFocus.set(false);
 	});
 
@@ -338,8 +358,8 @@
 					tracks={crateTracks}
 					isLoading={suggestionsQuery.isLoading || suggestionsQuery.isFetching}
 					{reducedMotion}
-					{countdownFraction}
-					refreshNonce={suggestionsQuery.dataUpdatedAt ?? 0}
+					countdownPaused={cratePaused}
+					refreshNonce={crateCycle}
 					refreshIntervalMs={CRATE_REFRESH_MS}
 					{upcomingCount}
 					onRefresh={() => suggestionsQuery.refetch()}
@@ -434,9 +454,6 @@
 				<div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-6">
 					{#each decades as shelfData (shelfData.decade)}
 						{@const active = openDecade === shelfData.decade}
-						{@const face =
-							active && shelfAlbums.length ? shelfAlbums[0] : faceByDecade.get(shelfData.decade)}
-						{@const faceCover = face ? albumCoverUrl(face) : null}
 						<button
 							type="button"
 							class="decade-card"
@@ -448,10 +465,10 @@
 							<span class="decade-card__label">{shelfData.label}</span>
 							<span class="decade-card__count">{shelfData.album_count} albums</span>
 							<ChevronDown class="decade-card__chevron" aria-hidden="true" />
-							{#if faceCover}
+							{#if shelfData.cover_album_id}
 								<span class="decade-card__sleeve" aria-hidden="true">
 									<AlbumImage
-										customUrl={faceCover}
+										albumId={shelfData.cover_album_id}
 										alt=""
 										size="full"
 										requestSize={250}

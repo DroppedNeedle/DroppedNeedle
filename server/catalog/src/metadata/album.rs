@@ -324,12 +324,18 @@ struct EditionsPage {
 impl Catalog {
     pub(super) fn group_key(&self, mbid: &str) -> CacheKey {
         let (_, namespace) = self.upstream().musicbrainz(RequestPriority::UserInitiated);
-        CacheKey::new(Source::MusicBrainz, &[&namespace, "rg", mbid])
+        CacheKey::new(
+            Source::MusicBrainz,
+            &[&namespace, "rg", &mbid.to_ascii_lowercase()],
+        )
     }
 
-    fn release_key(&self, mbid: &str) -> CacheKey {
+    pub(super) fn release_key(&self, mbid: &str) -> CacheKey {
         let (_, namespace) = self.upstream().musicbrainz(RequestPriority::UserInitiated);
-        CacheKey::new(Source::MusicBrainz, &[&namespace, "release", mbid])
+        CacheKey::new(
+            Source::MusicBrainz,
+            &[&namespace, "release", &mbid.to_ascii_lowercase()],
+        )
     }
 
     /// Cache key of TheAudioDB's album art.
@@ -340,7 +346,10 @@ impl Catalog {
     /// Cache key of the album's Wikipedia summary.
     fn album_bio_key(&self, mbid: &str) -> CacheKey {
         let (_, namespace) = self.upstream().musicbrainz(RequestPriority::UserInitiated);
-        CacheKey::new(Source::Wikidata, &[&namespace, "album_bio", mbid])
+        CacheKey::new(
+            Source::Wikidata,
+            &[&namespace, "album_bio", &mbid.to_ascii_lowercase()],
+        )
     }
 
     /// The cached release-group detail. Sources that hand over a release
@@ -419,8 +428,11 @@ impl Catalog {
                 let (client, _) = catalog.upstream().musicbrainz(priority);
                 let found = client
                     .lookup_release(&id, &RELEASE_INCLUDES, Criticality::IdentityCritical)
-                    .await
-                    .map_err(mb_error)?;
+                    .await;
+                if !found.as_ref().is_err_and(crate::discover::facts::unsent) {
+                    catalog.count_page(priority).await;
+                }
+                let found = found.map_err(mb_error)?;
                 Ok(match found {
                     None => Fetched::Missing,
                     Some(lookup) => Fetched::Found(ReleaseDetail::from_wire(lookup.entity)),
@@ -609,8 +621,8 @@ impl Catalog {
             musicbrainz_id: id.to_owned(),
             artist_name: local.artist_name.clone(),
             artist_id: local.artist_mbid.clone().unwrap_or_default(),
-            release_date: None,
-            year: local.year,
+            release_date: local.release_date.clone(),
+            year: mapping::year_of(local.release_date.as_deref()),
             album_type: None,
             disambiguation: None,
             in_library: local.owned,
@@ -1180,7 +1192,13 @@ impl Catalog {
             release_group_genres_key(&id),
         ];
         keys.extend(region.iter().map(|region| self.purchase_key(&id, region)));
-        if let Ok(Some(group)) = self.group_detail(&id).await {
+        if let Some(group) = self
+            .upstream()
+            .cache()
+            .peek::<GroupDetail>(&self.group_key(&id))
+            .await
+            .flatten()
+        {
             keys.push(self.group_key(&group.mbid));
             keys.push(self.editions_key(&group.mbid));
             keys.push(self.editions_page_one_key(&group.mbid));

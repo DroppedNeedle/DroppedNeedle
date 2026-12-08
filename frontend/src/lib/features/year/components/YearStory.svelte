@@ -454,7 +454,8 @@
 			<AlbumImage
 				mbid={art.mbid ?? ''}
 				albumId={art.albumId ?? undefined}
-				available={art.coverAvailable ?? false}
+				customUrl={!art.albumId && !art.mbid ? art.path : null}
+				available={art.coverAvailable || (!art.albumId && Boolean(art.path))}
 				artMissing={!art.path}
 				alt={art.seed}
 				size="full"

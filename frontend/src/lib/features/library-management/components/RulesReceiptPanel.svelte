@@ -29,6 +29,11 @@
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import {
+		formatTagFieldLabel,
+		isOpaqueTagField,
+		opaqueTagAction
+	} from './LibraryManagementDisplay';
 	import { profileAcoustIdEnabled, profileTagWriteMode } from './managementSettingsDraft.svelte';
 
 	type ReceiptGroup = 'paths' | 'inside' | 'artwork';
@@ -180,18 +185,6 @@
 		discogs: 'Discogs'
 	};
 
-	const TAG_FIELD_LABELS: Record<string, string> = {
-		acoustid_fingerprint: 'AcoustID fingerprint',
-		acoustid_id: 'AcoustID',
-		album_artist: 'Album artist',
-		track_number: 'Track number',
-		disc_number: 'Disc number',
-		total_tracks: 'Total tracks',
-		total_discs: 'Total discs',
-		original_date: 'Original date',
-		catalog_number: 'Catalog number'
-	};
-
 	function formatSourceName(source: string): string {
 		const key = source.trim().toLowerCase();
 		return (
@@ -206,29 +199,6 @@
 		return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 	}
 
-	function formatTagFieldLabel(field: string): string {
-		const mapped = TAG_FIELD_LABELS[field];
-		if (mapped) return mapped;
-		const cleaned = field.replaceAll('_', ' ').trim();
-		if (!cleaned) return 'Tag';
-		return (cleaned.charAt(0).toUpperCase() + cleaned.slice(1))
-			.replace(/\bMusicbrainz\b/gi, 'MusicBrainz')
-			.replace(/\bAcoustid\b/gi, 'AcoustID')
-			.replace(/\bIsrc\b/gi, 'ISRC')
-			.replace(/\bId\b/g, 'ID');
-	}
-
-	function isOpaqueTagField(field: string, values: string[]): boolean {
-		if (
-			field === 'acoustid_fingerprint' ||
-			field === 'acoustid_id' ||
-			field.startsWith('musicbrainz_')
-		) {
-			return true;
-		}
-		return values.some((value) => value.length > 48 && !value.includes(' '));
-	}
-
 	function formatTagChangeSummary(change: {
 		field: string;
 		before: string[];
@@ -236,9 +206,7 @@
 	}): string {
 		const label = formatTagFieldLabel(change.field);
 		if (isOpaqueTagField(change.field, [...change.before, ...change.after])) {
-			const action =
-				change.before.length === 0 ? 'added' : change.after.length === 0 ? 'removed' : 'updated';
-			return `${label} · ${action}`;
+			return `${label} · ${opaqueTagAction(change.before, change.after)}`;
 		}
 		return `${label}: ${formatTagSample(change.before)} -> ${formatTagSample(change.after)}`;
 	}

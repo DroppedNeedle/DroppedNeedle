@@ -514,7 +514,7 @@ async fn listenbrainz_tokens_go_out_only_in_a_safe_header() {
     let providers = listenbrainz_providers(&wire);
     providers
         .listenbrainz
-        .user_listens("listener", 25, &lb_authed(), LB_PRIORITY)
+        .listens_after("listener", 1_700_000_000, 25, &lb_authed(), LB_PRIORITY)
         .await
         .expect("listens answered");
     let sent = wire.sent();
@@ -557,7 +557,7 @@ async fn listenbrainz_tokens_go_out_only_in_a_safe_header() {
         };
         let error = providers
             .listenbrainz
-            .user_listens("listener", 25, &creds, LB_PRIORITY)
+            .listens_after("listener", 1_700_000_000, 25, &creds, LB_PRIORITY)
             .await
             .expect_err("an unsafe token is refused");
         assert!(
@@ -584,56 +584,6 @@ async fn listenbrainz_tokens_go_out_only_in_a_safe_header() {
         wire.sent().is_empty(),
         "rejected tokens never reach the wire"
     );
-}
-
-#[tokio::test]
-async fn listenbrainz_user_listens_found_with_mbid_mapping() {
-    let payload = serde_json::json!({"payload": {"listens": [
-        {
-            "listened_at": 1700000000,
-            "track_metadata": {
-                "track_name": "Weird Fishes",
-                "artist_name": "Radiohead",
-                "release_name": "In Rainbows",
-                "additional_info": {"recording_mbid": "add-mbid", "release_mbid": "rel-add"},
-                "mbid_mapping": {
-                    "recording_mbid": "map-mbid",
-                    "release_mbid": "rel-map",
-                    "artist_mbids": ["a1"]
-                },
-                "futureField": "ignored"
-            }
-        },
-        // Nameless items are skipped: names are identity, never placeholders.
-        {"listened_at": 1, "track_metadata": {"artist_name": "No Track"}},
-        {"listened_at": 2, "track_metadata": {"track_name": "No Artist"}}
-    ]}});
-    let wire = Arc::new(droppedneedle_providers::test_support::ScriptedWire::new());
-    wire.answer(
-        &lb_url("/1/user/listener/listens"),
-        200,
-        &[],
-        payload.to_string(),
-    );
-    let providers = listenbrainz_providers(&wire);
-
-    let listens = providers
-        .listenbrainz
-        .user_listens("listener", 25, &lb_anonymous(), LB_PRIORITY)
-        .await
-        .expect("listens found");
-
-    assert_eq!(listens.len(), 1);
-    assert_eq!(listens[0].track_name, "Weird Fishes");
-    assert_eq!(listens[0].listened_at, 1700000000);
-    assert_eq!(listens[0].recording_mbid.as_deref(), Some("map-mbid"));
-    assert_eq!(listens[0].release_mbid.as_deref(), Some("rel-map"));
-    assert_eq!(
-        listens[0].artist_mbids,
-        Some(vec!["a1".to_owned()]),
-        "mapping wins over additional info"
-    );
-    assert_eq!(wire.sent()[0].query("count").as_deref(), Some("25"));
 }
 
 /// An answer missing its field is never zero counts or a verdict: a

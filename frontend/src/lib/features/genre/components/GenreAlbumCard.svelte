@@ -24,6 +24,7 @@
 >
 	{#snippet art()}
 		<AlbumImage
+			albumId={album.local_id ?? undefined}
 			mbid={album.musicbrainz_id || ''}
 			alt={album.title}
 			size="full"

@@ -10,7 +10,6 @@ type WithJson<T, K extends keyof T> = Omit<T, K> & {
 
 export type ScanFrequency = Schemas['ScanFrequency'];
 export type ManagementFieldMode = Schemas['FieldMode'];
-export type ManagementSelectionKind = Schemas['ManagementSelectionKind'];
 export type ManagementEligibility = Schemas['Eligibility'];
 export type ManagementChangeKind = 'tags' | 'artwork' | 'path' | 'sidecars' | 'no_change';
 export type ManagementItemScope = NonNullable<
@@ -22,24 +21,15 @@ export type ManagementItemScope = NonNullable<
 export type ManagementListScope = ManagementItemScope | 'all';
 export type ManagementSummary = Schemas['ManagementSummaryView'];
 export type LibraryManagementTagEditMode = Schemas['ManagementTagEditMode'];
-export type ManagementPhase = Schemas['ManagementPhase'];
 export type LibraryManagementTagEditValue = string | number | boolean | string[] | null;
-export type DuplicateCollisionKind = Schemas['ManagementCollisionKind'];
-export type DuplicateResolutionAction = Schemas['ManagementDuplicateAction'];
 
 export type ManagedFieldInfo = Schemas['ManagedFieldInfo'];
-
-export type ArtistCreditSettings = Schemas['ArtistCreditSettings'];
-
-export type RelationshipCreditSettings = Schemas['RelationshipCreditSettings'];
 
 export type MetadataManagementSettings = Schemas['MetadataManagementSettings'];
 
 export type GenreManagementSettings = Schemas['GenreManagementSettings'];
 
 export type ArtworkManagementSettings = Schemas['ArtworkManagementSettings'];
-
-export type PathCompatibilitySettings = Schemas['PathCompatibilitySettings'];
 
 export type OrganizationManagementSettings = Schemas['OrganizationManagementSettings'];
 
@@ -56,10 +46,6 @@ export type LibraryManagementRootAssignment = Schemas['LibraryManagementRootAssi
 export type LibraryManagementSettings = Schemas['LibraryManagementSettings'];
 
 export type LibraryManagementSettingsResponse = Schemas['LibraryManagementSettingsResponse'];
-
-export type LibraryManagementChangeImpact = Schemas['LibraryManagementChangeImpact'];
-
-export type LibraryManagementPresetDiff = Schemas['LibraryManagementPresetDiff'];
 
 export type LibraryManagementSelection = Schemas['ManagementSelectionBody'];
 
@@ -86,8 +72,6 @@ export type LibraryManagementPreviewDetailResponse = WithJson<
 	'selection'
 >;
 
-export type LibraryManagementExternalRefresh = Schemas['ExternalRefresh'];
-
 export type LibraryManagementPlanItem = WithJson<
 	Schemas['ManagementPlanItemView'],
 	'desired_document' | 'artwork_choices' | 'diff' | 'capability' | 'collisions'
@@ -98,13 +82,7 @@ export interface LibraryManagementPlanItemPageResponse {
 	next_cursor: string | null;
 }
 
-export type LibraryManagementProfileMutationResponse =
-	Schemas['LibraryManagementProfileMutationResponse'];
-
 export type LibraryManagementActivationProof = Schemas['ManagementActivationProofBody'];
-
-export type LibraryManagementActivationHealthResponse =
-	Schemas['LibraryManagementActivationHealthResponse'];
 
 export type LibraryManagementSettingsUpdateRequest = Schemas['LibraryManagementSaveRequest'];
 
@@ -128,9 +106,6 @@ export type LibraryManagementProfileImportPreviewRequest =
 export type LibraryManagementProfileImportRequest =
 	Schemas['LibraryManagementProfileImportRequest'];
 
-export type LibraryManagementProfileImportWarning =
-	Schemas['LibraryManagementProfileImportWarning'];
-
 export type LibraryManagementProfileImportPreviewResponse =
 	Schemas['LibraryManagementProfileImportPreviewResponse'];
 
@@ -143,10 +118,8 @@ export type LibraryManagementActivationConfirmRequest = Schemas['ManagementActiv
 export type LibraryManagementApplyRequest = Schemas['ManagementApplyBody'];
 export type LibraryManagementPreviewReissueResponse = Schemas['ManagementPreviewReissueResponse'];
 export type LibraryManagementDiscardRequest = Schemas['ManagementDiscardBody'];
-export type LibraryManagementUndoPreviewRequest = Schemas['ManagementUndoPreviewBody'];
 export type LibraryManagementBaselineRestorePreviewRequest =
 	Schemas['ManagementRestorePreviewBody'];
-export type LibraryManagementDuplicateResolutionPreviewRequest = Schemas['ManagementDuplicateBody'];
 export type LibraryManagementBaselinePurgeRequest = Schemas['ManagementPurgeBody'];
 
 export type LibraryManagementResultItem = Omit<
@@ -200,15 +173,11 @@ export interface LibraryManagementPlanItemParams {
 }
 
 export type ScriptPreviewKind = Schemas['ScriptPreviewKind'];
-export type ScriptPreviewResponse = Schemas['ScriptPreviewResponse'];
 export type ScriptPreviewSample = Schemas['ScriptPreviewSample'];
 export type ScriptPreviewFault = Schemas['ScriptPreviewFault'];
 export type ExampleAlbum = Schemas['ExampleAlbum'];
 
 export type ManagementOverviewResponse = Schemas['ManagementOverviewResponse'];
-export type OverviewActiveJob = Schemas['OverviewActiveJob'];
-export type OverviewUndoableApply = Schemas['OverviewUndoableApply'];
-export type OverviewRootSummary = Schemas['OverviewRootSummary'];
 export type AlbumBucket = Schemas['AlbumBucket'];
 export type AlbumRiskTier = Schemas['AlbumRiskTier'];
 export type ApplySelection = Schemas['ApplySelection'];

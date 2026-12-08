@@ -1,6 +1,11 @@
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { bumpCoverRefresh, clearCoverRefresh } from '$lib/media/coverRefresh.svelte';
+import {
+	bumpCoverPreferenceEpoch,
+	bumpCoverRefresh,
+	clearCoverRefresh
+} from '$lib/media/coverRefresh.svelte';
+import { COVER_VISUAL_SETTLE_MS } from '$lib/media/coverWarmCoordinator';
 import { fakeApi } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 
@@ -240,7 +245,7 @@ describe('BaseImage', () => {
 		imgA.dispatchEvent(new Event('load'));
 		await vi.waitFor(() => expect(imgA.classList.contains('opacity-0')).toBe(false));
 
-		// 1. Same-mbid refresh keeps imgLoaded = true without blanking.
+		// 1. Same-mbid refresh and preference-epoch bump both keep imgLoaded = true without blanking.
 		bumpCoverRefresh([RELEASE_GROUP], 'same01');
 		await vi.waitFor(() => {
 			expect(imgA.getAttribute('src')).toContain(
@@ -249,9 +254,39 @@ describe('BaseImage', () => {
 		});
 		expect(imgA.classList.contains('opacity-0')).toBe(false);
 
+		bumpCoverPreferenceEpoch();
+		await vi.waitFor(() => {
+			expect(imgA.getAttribute('src')).toContain(
+				`/api/v3/covers/release-group/${RELEASE_GROUP}?size=500&_r=same01&_p=1`
+			);
+		});
+		expect(imgA.classList.contains('opacity-0')).toBe(false);
+
+		// A server-built preferred album cover customUrl takes precedence over mbid's release-group
+		// cover while keeping its ?size=&v= and honoring both _r= and _p=.
+		await view.rerender({
+			mbid: RELEASE_GROUP,
+			customUrl: '/api/v3/covers/album/al1?size=500&v=3',
+			alt: 'Album A Local',
+			imageType: 'album',
+			size: 'full',
+			requestSize: 500,
+			priority: true,
+			available: true
+		});
+		await vi.waitFor(() => {
+			const img = view.container.querySelector('img') as HTMLImageElement;
+			expect(img.getAttribute('src')).toContain(
+				'/api/v3/covers/album/al1?size=500&v=3&_r=same01&_p=1'
+			);
+		});
+
+		clearCoverRefresh();
+
 		// 2. Navigating Album A -> Album B resets imgLoaded so Album A does not stay painted.
 		await view.rerender({
 			mbid: RELEASE_GROUP_B,
+			customUrl: null,
 			alt: 'Album B',
 			imageType: 'album',
 			size: 'full',
@@ -300,5 +335,38 @@ describe('BaseImage', () => {
 			);
 			expect(imgC.classList.contains('opacity-0')).toBe(true);
 		});
+	});
+
+	it('does not start the settle timer on mount for an off-screen lazy remote image', async () => {
+		vi.useFakeTimers();
+		onTestFinished(() => {
+			vi.useRealTimers();
+		});
+		fakeApi({});
+
+		await renderWithQuery(BaseImage, {
+			mbid: RELEASE_GROUP,
+			alt: 'Offscreen Remote Cover',
+			imageType: 'album',
+			requestSize: 500,
+			remoteUrl: 'https://cdn.example.invalid/offscreen.jpg'
+		});
+
+		const img = page.getByRole('img', { name: 'Offscreen Remote Cover' });
+		await expect
+			.element(img)
+			.toHaveAttribute(
+				'data-src',
+				expect.stringContaining('https://cdn.example.invalid/offscreen.jpg')
+			);
+
+		vi.advanceTimersByTime(COVER_VISUAL_SETTLE_MS * 2);
+		// Still waiting on remoteUrl rather than prematurely timing out to the proxy route.
+		await expect
+			.element(page.getByRole('img', { name: 'Offscreen Remote Cover' }))
+			.toHaveAttribute(
+				'data-src',
+				expect.stringContaining('https://cdn.example.invalid/offscreen.jpg')
+			);
 	});
 });

@@ -37,8 +37,7 @@ mod ttml;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs::File;
-use std::io::{Read as _, Seek as _, SeekFrom};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use lofty::file::TaggedFileExt as _;
@@ -637,7 +636,7 @@ fn tag_lyrics_values(
     const KEYS: [ItemKey; 2] = [ItemKey::Lyrics, ItemKey::UnsyncLyrics];
     let mut file = audio.open()?;
     if format == AudioFormat::Aac {
-        let bytes = ape_tail(&mut file)?;
+        let bytes = super::read::ape_tail(&mut file)?;
         let items = super::read::parse_apev2(&bytes).unwrap_or_default();
         let mut values = Vec::new();
         for key in KEYS {
@@ -675,36 +674,4 @@ fn tag_lyrics_values(
         }
     }
     Ok(values)
-}
-
-/// Largest APEv2 tag read from the end of an AAC file. It can hold a
-/// cover, so it is allowed more room than the lyrics alone.
-const MAX_APE_TAG_BYTES: u64 = 32 * 1024 * 1024;
-
-/// The APEv2 tag at the end of `file`, footer included, or nothing when
-/// the file does not end in one. Only the tag is read, never the audio.
-fn ape_tail(file: &mut File) -> std::io::Result<Vec<u8>> {
-    let length = file.seek(SeekFrom::End(0))?;
-    if length < 32 {
-        return Ok(Vec::new());
-    }
-    let mut footer = [0u8; 32];
-    file.seek(SeekFrom::Start(length - 32))?;
-    file.read_exact(&mut footer)?;
-    if &footer[..8] != b"APETAGEX" {
-        return Ok(Vec::new());
-    }
-    let tag_size = u64::from(u32::from_le_bytes([
-        footer[12], footer[13], footer[14], footer[15],
-    ]));
-    // A size that counts the header too is read whole: the parser tries
-    // both starts.
-    let wanted = tag_size.saturating_add(32).min(length);
-    if wanted > MAX_APE_TAG_BYTES {
-        return Ok(Vec::new());
-    }
-    file.seek(SeekFrom::Start(length - wanted))?;
-    let mut bytes = Vec::new();
-    file.take(wanted).read_to_end(&mut bytes)?;
-    Ok(bytes)
 }

@@ -102,18 +102,3 @@ impl From<PluginError> for ApiError {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use axum::response::IntoResponse as _;
-
-    use super::*;
-
-    #[test]
-    fn rate_limited_carries_retry_after() {
-        let response = ApiError::from(PluginError::RateLimited { retry_after: 7 }).into_response();
-        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-        let header = response.headers().get("retry-after");
-        assert_eq!(header.and_then(|value| value.to_str().ok()), Some("7"));
-    }
-}

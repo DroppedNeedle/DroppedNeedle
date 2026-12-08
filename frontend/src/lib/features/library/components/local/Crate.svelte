@@ -26,9 +26,9 @@
 		tracks: CrateTrack[];
 		isLoading?: boolean;
 		reducedMotion?: boolean;
-		// 1 = just refreshed, 0 = about to refresh
-		countdownFraction?: number;
-		// bumped on every refresh to replay the deal-in + light-sweep
+		// pauses the countdown ring and second label while the tab is hidden
+		countdownPaused?: boolean;
+		// bumped on every refresh to replay the deal-in, light-sweep and ring drain
 		refreshNonce?: number;
 		// auto-scroll is timed to finish just before this cadence
 		refreshIntervalMs?: number;
@@ -44,7 +44,7 @@
 		tracks,
 		isLoading = false,
 		reducedMotion = false,
-		countdownFraction = 1,
+		countdownPaused = false,
 		refreshNonce = 0,
 		refreshIntervalMs = 35_000,
 		upcomingCount = 0,
@@ -130,9 +130,6 @@
 
 	// must match the SVG circle r=16 used for the countdown stroke
 	const RING_CIRCUMFERENCE = 2 * Math.PI * 16;
-	const ringOffset = $derived(
-		RING_CIRCUMFERENCE * (1 - Math.max(0, Math.min(1, countdownFraction)))
-	);
 
 	const REASONS: Record<
 		CrateReason,
@@ -144,9 +141,22 @@
 		same_era: { label: 'Same era', icon: Clock, tone: 'neutral' }
 	};
 
-	const secondsLeft = $derived(
-		Math.max(0, Math.ceil((Math.max(0, Math.min(1, countdownFraction)) * refreshIntervalMs) / 1000))
-	);
+	const totalSeconds = $derived(Math.max(1, Math.ceil(refreshIntervalMs / 1000)));
+	let secondsLeft = $state(35);
+
+	$effect(() => {
+		void refreshNonce;
+		secondsLeft = totalSeconds;
+	});
+
+	$effect(() => {
+		void refreshNonce;
+		if (countdownPaused || isLoading) return;
+		const timer = setInterval(() => {
+			secondsLeft = Math.max(0, secondsLeft - 1);
+		}, 1000);
+		return () => clearInterval(timer);
+	});
 
 	const flipDur = $derived(reducedMotion ? 0 : 340);
 	let draggingId = $state<string | null>(null);
@@ -229,17 +239,21 @@
 					aria-hidden="true"
 				>
 					<circle cx="18" cy="18" r="16" fill="none" stroke-width="2" class="crate-ring-track" />
-					<circle
-						cx="18"
-						cy="18"
-						r="16"
-						fill="none"
-						stroke-width="2.5"
-						stroke-linecap="round"
-						class="countdown-ring"
-						stroke-dasharray={RING_CIRCUMFERENCE}
-						stroke-dashoffset={ringOffset}
-					/>
+					{#key refreshNonce}
+						<circle
+							cx="18"
+							cy="18"
+							r="16"
+							fill="none"
+							stroke-width="2.5"
+							stroke-linecap="round"
+							class="countdown-ring"
+							class:is-paused={countdownPaused || isLoading}
+							stroke-dasharray={RING_CIRCUMFERENCE}
+							style:--crate-ring-circumference={RING_CIRCUMFERENCE}
+							style:--crate-refresh-ms={`${refreshIntervalMs}ms`}
+						/>
+					{/key}
 				</svg>
 				<IconButton
 					size="xs"
@@ -394,10 +408,13 @@
 		stroke: var(--dn-line);
 	}
 
-	/* transition matches the 250ms tick interval that updates it */
+	/* CSS animation drains the ring smoothly over the full refresh window */
 	.countdown-ring {
 		stroke: var(--color-primary);
-		transition: stroke-dashoffset 0.25s linear;
+		animation: crate-ring-drain var(--crate-refresh-ms) linear forwards;
+	}
+	.countdown-ring.is-paused {
+		animation-play-state: paused;
 	}
 
 	.crate-sweep {

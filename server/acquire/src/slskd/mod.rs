@@ -26,7 +26,8 @@ pub use models::{
 };
 pub use policy::DownloadPolicy;
 pub use query::{
-    album_query_ladder, artist_only_queries, sanitize_query, stripped_album_title,
+    LadderStage, QueryRung, album_query_ladder, album_query_rungs, artist_before_ampersand,
+    artist_only_queries, fold_latin_diacritics, sanitize_query, stripped_album_title,
     track_query_ladder,
 };
 pub use repository::{

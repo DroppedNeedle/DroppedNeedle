@@ -43,7 +43,7 @@ const contract = JSON.parse(
 
 function fakeMux() {
 	const listeners = new Map<string, Set<MuxEventListener>>();
-	const connects = new Set<(stale: boolean) => void>();
+	const connects = new Set<(stale: boolean, connectStartedAt?: number) => void>();
 	const mux: MuxEventStream = {
 		connect: () => undefined,
 		disconnect: () => undefined,
@@ -65,20 +65,30 @@ function fakeMux() {
 			const event = new MessageEvent(name, { data: JSON.stringify(data) });
 			for (const listener of listeners.get(name) ?? []) listener(event);
 		},
-		open(stale = true) {
-			for (const listener of connects) listener(stale);
+		open(stale = true, connectStartedAt?: number) {
+			for (const listener of connects) listener(stale, connectStartedAt);
 		}
 	};
 }
 
-function swept(queryKey: readonly unknown[]): boolean {
-	return h.invalidate.mock.calls.some(([filter]) =>
-		filter.predicate
-			? filter.predicate({ queryKey })
-			: (filter.queryKey as unknown[]).every(
+function swept(
+	queryKey: readonly unknown[],
+	options?: { dataUpdatedAt?: number; activeOnly?: boolean }
+): boolean {
+	return h.invalidate.mock.calls.some(([filter]) => {
+		if (options?.activeOnly && filter.refetchType === 'none') return false;
+		const keyMatches = filter.queryKey
+			? (filter.queryKey as unknown[]).every(
 					(part, i) => JSON.stringify(part) === JSON.stringify(queryKey[i])
 				)
-	);
+			: true;
+		if (!keyMatches) return false;
+		if (!filter.predicate) return Boolean(filter.queryKey);
+		return filter.predicate({
+			queryKey,
+			state: options?.dataUpdatedAt !== undefined ? { dataUpdatedAt: options.dataUpdatedAt } : {}
+		});
+	});
 }
 
 const revisions = (catalog: number, operation = 1) => ({
@@ -103,14 +113,17 @@ describe('event dispatcher', () => {
 		expect(Object.keys(EVENT_TABLE).sort()).toEqual([...new Set(sent)].sort());
 	});
 
-	it('refreshes the download and request queries on downloads.changed', () => {
+	it('refreshes the download and request queries on downloads.changed without actively refetching Home', () => {
 		const { mux, emit } = fakeMux();
 		const events = createEventDispatcher(mux);
 		events.start({ userId: 'user-1', isAdmin: false });
 		emit('downloads.changed', { id: 'downloads:1' });
-		expect(swept(DownloadQueryKeyFactory.tasks('user-1'))).toBe(true);
-		expect(swept(DownloadQueryKeyFactory.activity('user-1'))).toBe(true);
-		expect(swept(RequestQueryKeyFactory.active('user-1'))).toBe(true);
+		expect(swept(DownloadQueryKeyFactory.tasks('user-1'), { activeOnly: true })).toBe(true);
+		expect(swept(DownloadQueryKeyFactory.activity('user-1'), { activeOnly: true })).toBe(true);
+		expect(swept(RequestQueryKeyFactory.active('user-1'), { activeOnly: true })).toBe(true);
+		// Slow Home/Discover views are marked stale rather than actively refetched on intermediate ticks.
+		expect(swept(HomeQueryKeyFactory.home('user-1'))).toBe(true);
+		expect(swept(HomeQueryKeyFactory.home('user-1'), { activeOnly: true })).toBe(false);
 	});
 
 	it("refreshes the caller's board and Home when an admin changes layouts", () => {
@@ -234,5 +247,12 @@ describe('event dispatcher', () => {
 		expect(swept(LayoutQueryKeyFactory.personalization())).toBe(false);
 		expect(swept(DownloadQueryKeyFactory.searchJob('user-1', 'job-1'))).toBe(true);
 		expect(swept(LibraryQueryKeyFactory.currentRuns())).toBe(false);
+
+		// Queries updated at or after connectStartedAt are already fresher than the reconnect.
+		h.invalidate.mockClear();
+		open(true, 1000);
+		expect(swept(['user:user-1', 'wanted', 'list'], { dataUpdatedAt: 999 })).toBe(true);
+		expect(swept(['user:user-1', 'wanted', 'list'], { dataUpdatedAt: 1000 })).toBe(false);
+		expect(swept(['user:user-1', 'wanted', 'list'], { dataUpdatedAt: 1500 })).toBe(false);
 	});
 });

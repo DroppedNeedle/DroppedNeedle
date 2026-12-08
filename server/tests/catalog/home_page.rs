@@ -28,6 +28,7 @@ use droppedneedle_catalog::discover::page::shelves::shelf_of;
 use droppedneedle_catalog::discover::page::{DiscoverPages, PageInputs};
 use droppedneedle_catalog::discover::queue::store::QueueDb;
 use droppedneedle_catalog::local::store::LocalCatalog;
+use droppedneedle_catalog::local::stores::{After, AlbumFilter, AlbumSort};
 use droppedneedle_kernel::clock::{Clock, SystemClock};
 use droppedneedle_kernel::db::{DbError, Lane};
 use droppedneedle_kernel::test_support::ManualClock;
@@ -202,7 +203,7 @@ async fn home_and_genre_pages_build_from_library_and_listening() {
     assert_eq!(recent.local_id.as_deref(), Some("al1"));
     assert_eq!(
         recent.cover_url.as_deref(),
-        Some("/api/v3/library/albums/al1/artwork?size=500&v=3")
+        Some("/api/v3/covers/album/al1?size=500&v=3")
     );
     assert!(shelf_of(&first.sections, SectionKey::RecentlyPlayed).is_some());
     assert!(shelf_of(&first.sections, SectionKey::TrendingArtists).is_none());
@@ -673,13 +674,13 @@ async fn home_shows_only_this_weeks_playlist() {
     assert!(home_shows_weekly("2026-09-21T00:00:00+00:00").await);
 }
 
-/// Latest Releases reads across the whole library ordered by release year
-/// descending (breaking ties by newest added), skips untagged years,
+/// Latest Releases reads across the whole library by original release date,
+/// agrees with All Albums and the decade shelves, skips undated albums,
 /// retired albums and albums without indexed tracks, sits in YourLibrary
 /// between LibraryAlbums and Anniversaries, and hides when switched off in
 /// section preferences.
 #[tokio::test]
-async fn home_latest_releases_orders_whole_library_by_year_and_respects_toggle() {
+async fn home_latest_releases_orders_by_original_date_and_respects_toggle() {
     let dir = crate::common::ScratchDir::new("home-latest-releases");
     let runtime = crate::common::scratch_runtime(&dir.join("app.db")).await;
     let db = runtime.db().clone();
@@ -758,7 +759,15 @@ async fn home_latest_releases_orders_whole_library_by_year_and_respects_toggle()
          album_title, album_title_folded, file_format, availability, ingest_source, \
          imported_at, membership_source) VALUES ('t-missing', 'al-missing', 'r1', \
          '/music/missing.flac', 'missing.flac', 'h-missing', 1, 1, 's-missing', 'Song', 'song', \
-         'Missing Track Album', 'missing track album', 'flac', 'missing', 'scan', 1, 'automatic');";
+         'Missing Track Album', 'missing track album', 'flac', 'missing', 'scan', 1, 'automatic'); \
+         UPDATE local_albums SET year = 2016, original_release_date = '1976-08-25' \
+         WHERE id = 'al-old-1'; \
+         UPDATE local_albums SET year = NULL, original_release_date = '1982' \
+         WHERE id = 'al-old-2'; \
+         UPDATE local_albums SET year = 2026, original_release_date = '2025-11' \
+         WHERE id = 'al-tie-early'; \
+         UPDATE local_albums SET original_release_date = '2025-06-20' WHERE id = 'al-tie-late'; \
+         UPDATE local_albums SET original_release_date = 'unknown' WHERE id = 'al-newest';";
 
     db.write(Lane::Foreground, "latest releases seed", move |tx| {
         tx.execute_batch(&seed).map_err(DbError::from)
@@ -839,15 +848,15 @@ async fn home_latest_releases_orders_whole_library_by_year_and_respects_toggle()
         &albums[..4],
         &[
             ("Brand New".to_owned(), Some("2026".to_owned())),
-            ("Tie Late".to_owned(), Some("2025".to_owned())),
             ("Tie Early".to_owned(), Some("2025".to_owned())),
+            ("Tie Late".to_owned(), Some("2025".to_owned())),
             ("Catalog 16".to_owned(), Some("1996".to_owned())),
         ],
-        "reads across the whole library by release year desc, ties by newest added"
+        "original dates beat reissue years, including when only the month is known"
     );
     assert_eq!(
         albums.last(),
-        Some(&("Catalog 1".to_owned(), Some("1981".to_owned())))
+        Some(&("Catalog 1".to_owned(), Some("1976".to_owned())))
     );
     for forbidden in ["Untagged Year", "Retired Album", "Missing Track Album"] {
         assert!(
@@ -855,6 +864,99 @@ async fn home_latest_releases_orders_whole_library_by_year_and_respects_toggle()
             "{forbidden} must be skipped"
         );
     }
+
+    let anniversaries: Vec<(String, Option<String>)> =
+        shelf_of(&page.sections, SectionKey::Anniversaries)
+            .expect("anniversaries shelf")
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SectionItem::Album(album) => {
+                    Some((album.title.clone(), album.release_date.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+    assert_eq!(
+        anniversaries,
+        [
+            ("Catalog 1".to_owned(), Some("1976".to_owned())),
+            ("Catalog 6".to_owned(), Some("1986".to_owned())),
+            ("Catalog 16".to_owned(), Some("1996".to_owned())),
+        ],
+        "anniversaries use original release year (1976 turning 50 before 1986 turning 40 and 1996 turning 30)"
+    );
+
+    let catalog = LocalCatalog::new(db.clone());
+    let filter = AlbumFilter::default();
+    let first = catalog
+        .list_albums(&filter, AlbumSort::Year, true, 2, &After::default())
+        .await
+        .expect("newest albums");
+    let after = After {
+        key: first.next,
+        ..After::default()
+    };
+    let rest = catalog
+        .list_albums(&filter, AlbumSort::Year, true, 20, &after)
+        .await
+        .expect("continue original-date order");
+    let titles: Vec<_> = first
+        .items
+        .iter()
+        .chain(&rest.items)
+        .map(|a| a.title.as_str())
+        .collect();
+    assert!(
+        titles[..albums.len()]
+            .iter()
+            .copied()
+            .eq(albums.iter().map(|a| a.0.as_str()))
+    );
+    assert_eq!(titles.last(), Some(&"Untagged Year"));
+
+    let oldest_first = catalog
+        .list_albums(&filter, AlbumSort::Year, false, 2, &After::default())
+        .await
+        .expect("oldest albums first page");
+    let oldest_after = After {
+        key: oldest_first.next,
+        ..After::default()
+    };
+    let oldest_rest = catalog
+        .list_albums(&filter, AlbumSort::Year, false, 20, &oldest_after)
+        .await
+        .expect("continue oldest original-date order");
+    let oldest_titles: Vec<_> = oldest_first
+        .items
+        .iter()
+        .chain(&oldest_rest.items)
+        .map(|a| a.title.as_str())
+        .collect();
+    assert!(
+        oldest_titles[..albums.len()]
+            .iter()
+            .copied()
+            .eq(albums.iter().rev().map(|a| a.0.as_str()))
+    );
+    assert_eq!(oldest_titles.last(), Some(&"Untagged Year"));
+
+    let decades = catalog.decades().await.expect("decades");
+    assert_eq!((decades[0].decade, decades[0].album_count), (1970, 1));
+    assert!(!decades.iter().any(|shelf| shelf.decade == 2010));
+    let filter = AlbumFilter {
+        decade: Some(1970),
+        ..AlbumFilter::default()
+    };
+    let decade = catalog
+        .list_albums(&filter, AlbumSort::Year, false, 20, &After::default())
+        .await
+        .expect("1970s albums");
+    assert_eq!(decade.total, 1);
+    assert_eq!(
+        (decade.items[0].id.as_str(), decade.items[0].year),
+        ("al-old-1", Some(1976))
+    );
 
     let hide_latest = serde_json::json!({
         "version": 1,
@@ -930,6 +1032,9 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
            'a-old', 'automatic', 2, 2, 1997, 'al-2'), \
           ('al-va', 'r1', 'g-va', 'Compilation Hits', 'compilation hits', 'Various Artists', \
            'various artists', '00000000-0000-4000-8000-000000000001', 'automatic', 3, 3, 2005, NULL); \
+         INSERT INTO local_album_external_identities \
+          (local_album_id, provider, release_group_mbid, decision_source, selected_at) VALUES \
+          ('al-3', 'musicbrainz', '55555555-5555-5555-5555-555555555555', 'manual', 1); \
          INSERT INTO local_album_artwork (local_album_id, source, version, updated_at) \
           VALUES ('al-1', 'folder', 4, 1), ('al-2', 'folder', 9, 1); \
          INSERT INTO library_play_history (id, user_id, local_track_id, local_album_id, \
@@ -942,7 +1047,9 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
           ('p-va-track', 'user-1', NULL, 'al-va', 'a-guest', NULL, 'Guest Cut', 'Guest Soloist', \
            'Compilation Hits', {t5}), \
           ('p-va-only', 'user-1', NULL, 'al-va', NULL, NULL, 'VA Cut', 'Various Artists', \
-           'Compilation Hits', {t6}); \
+           'Compilation Hits', {t6}), \
+          ('p-dead-local', 'user-1', 't-3', 'al-3', 'a1', '55555555-5555-5555-5555-555555555555', \
+           'Track 3', 'Aurora', 'Album 3', {t7}); \
          INSERT INTO catalog_weekly_sets (user_id, week_start_at, built_at, plays_counted, \
          seeds, shelf_artists, shelf_albums, linked, tastes) \
          VALUES ('user-1', {week}, {week}, 40, 3, 1, 3, 0, '[]'); \
@@ -956,6 +1063,7 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
         t4 = now - 3000,
         t5 = now - 4000,
         t6 = now - 5000,
+        t7 = now - 6000,
     );
     db.write(Lane::Foreground, "home layout seed", move |tx| {
         tx.execute_batch(&seed).map_err(DbError::from)
@@ -1084,6 +1192,14 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
     // over `hidden` for `recently_added` even with non-string entries in `hidden`.
     let recent = shelf_of(&page.sections, SectionKey::RecentlyAdded).expect("recently added");
     assert_eq!(recent.items.len(), 24, "RecentlyAdded serves up to 24 rows");
+    let Some(SectionItem::Album(newest_artless)) = recent.items.first() else {
+        panic!("expected Album item in RecentlyAdded");
+    };
+    assert_eq!(newest_artless.local_id.as_deref(), Some("al-26"));
+    assert_eq!(
+        newest_artless.cover_url, None,
+        "artless unlinked local album omits cover_url"
+    );
     let latest = shelf_of(&page.sections, SectionKey::LatestReleases).expect("latest releases");
     assert_eq!(
         latest.items.len(),
@@ -1108,10 +1224,10 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
             other => panic!("expected Track item in RecentlyPlayed, got {other:?}"),
         })
         .collect();
-    assert_eq!(tracks.len(), 6);
+    assert_eq!(tracks.len(), 7);
     assert_eq!(
         tracks[0].cover_url.as_deref(),
-        Some("/api/v3/library/albums/al-1/artwork?size=250&v=4"),
+        Some("/api/v3/covers/album/al-1?size=250&v=4"),
         "local-only play carries local album artwork cover_url"
     );
     assert_eq!(tracks[0].local_album_id.as_deref(), Some("al-1"));
@@ -1125,7 +1241,7 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
     assert_eq!(tracks[1].local_artist_id.as_deref(), Some("a1"));
     assert_eq!(
         tracks[1].cover_url.as_deref(),
-        Some("/api/v3/library/albums/al-2/artwork?size=250&v=9")
+        Some("/api/v3/covers/album/al-2?size=250&v=9")
     );
 
     assert_eq!(
@@ -1136,7 +1252,7 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
     assert_eq!(tracks[2].local_artist_id.as_deref(), Some("a1"));
     assert_eq!(
         tracks[2].cover_url.as_deref(),
-        Some("/api/v3/library/albums/al-2/artwork?size=250&v=9")
+        Some("/api/v3/covers/album/al-2?size=250&v=9")
     );
 
     assert_eq!(
@@ -1157,12 +1273,22 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
 
     assert_eq!(tracks[5].local_album_id.as_deref(), Some("al-va"));
     assert_eq!(
+        tracks[5].cover_url, None,
+        "artless unlinked local play omits cover_url"
+    );
+    assert_eq!(
         tracks[5].local_artist_id, None,
         "play resolving to Various Artists must not leak a local artist link"
     );
     assert_eq!(
         tracks[5].artist_id, None,
         "play resolving to Various Artists must not leak a MusicBrainz artist id"
+    );
+
+    assert_eq!(tracks[6].local_album_id.as_deref(), Some("al-3"));
+    assert_eq!(
+        tracks[6].cover_url, None,
+        "local play without local art omits cover_url when its release group is in missing_covers"
     );
 
     // Hiding all built-in shelves empties page.sections completely and skips all local reads.

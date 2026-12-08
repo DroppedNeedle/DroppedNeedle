@@ -12,6 +12,7 @@ use droppedneedle_kernel::runtime_config::sections::{
 };
 
 use crate::landing::quality::{RecipeFit, in_range, recipe_fit, tier_for};
+use crate::settings::{clamp_u64, normalise_terms};
 
 /// The tier a search result shows, by the landing's rules, or `None` when
 /// the search does not show it: a lossy file with no bitrate, or an MP4
@@ -48,6 +49,12 @@ pub struct DownloadPolicy {
     pub completion_grace: Duration,
     /// Pause between search-state polls.
     pub poll_interval: Duration,
+    /// Hard upper bound on one album's total size in MB (0 = unbounded).
+    pub max_size_mb: u64,
+    /// Normalised terms whose appearance in leaf folder or file names refuses a folder.
+    pub ignored_terms: Vec<String>,
+    /// Normalised terms that must all appear in leaf folder or file names.
+    pub required_terms: Vec<String>,
     /// Stored `DownloadPolicy` revision this policy was built from, when read
     /// from the live config store.
     pub policy_revision: Option<i64>,
@@ -70,6 +77,9 @@ impl DownloadPolicy {
             search_timeout: Duration::from_secs(30),
             completion_grace: Duration::from_secs(30),
             poll_interval: Duration::from_millis(500),
+            max_size_mb: clamp_u64(saved.max_size_mb),
+            ignored_terms: normalise_terms(&saved.ignored_terms),
+            required_terms: normalise_terms(&saved.required_terms),
             policy_revision: None,
         }
     }

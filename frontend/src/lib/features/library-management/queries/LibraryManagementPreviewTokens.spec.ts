@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { LibraryManagementActivationSession } from './LibraryManagementPreviewTokens';
 import {
@@ -56,8 +56,18 @@ const session: LibraryManagementActivationSession = {
 };
 
 beforeEach(() => {
+	const storage = new Map<string, string>();
+	vi.stubGlobal('sessionStorage', {
+		getItem: (key: string) => storage.get(key) ?? null,
+		setItem: (key: string, value: string) => storage.set(key, value),
+		removeItem: (key: string) => storage.delete(key),
+		clear: () => storage.clear()
+	});
+});
+
+afterEach(() => {
 	vi.restoreAllMocks();
-	sessionStorage.clear();
+	vi.unstubAllGlobals();
 });
 
 describe('Library Management activation session', () => {
@@ -81,19 +91,19 @@ describe('Library Management activation session', () => {
 	});
 
 	it('keeps settings usable when browser storage is unavailable', () => {
-		vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+		vi.spyOn(sessionStorage, 'setItem').mockImplementation(() => {
 			throw new DOMException('Storage is unavailable', 'SecurityError');
 		});
 		expect(() => rememberLibraryManagementActivationSession('admin-1', session)).not.toThrow();
 
 		vi.restoreAllMocks();
-		vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+		vi.spyOn(sessionStorage, 'getItem').mockImplementation(() => {
 			throw new DOMException('Storage is unavailable', 'SecurityError');
 		});
 		expect(readLibraryManagementActivationSession('admin-1')).toBeNull();
 
 		vi.restoreAllMocks();
-		vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+		vi.spyOn(sessionStorage, 'removeItem').mockImplementation(() => {
 			throw new DOMException('Storage is unavailable', 'SecurityError');
 		});
 		expect(() => forgetLibraryManagementActivationSession('admin-1')).not.toThrow();

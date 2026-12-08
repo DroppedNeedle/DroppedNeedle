@@ -17,7 +17,7 @@
 //! file and from the hashes of the page's inline scripts, worked out at
 //! boot in `web.rs`.
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use axum::{
     extract::{Request, State},
@@ -249,12 +249,10 @@ fn policy_mark(settings: &SecuritySettings) -> String {
         ContentSecurityPolicyMode::Off => "off",
     };
     let digest = sha2::Sha256::digest(format!("{mode} {}", settings.framing_sources().join(" ")));
-    let short: String = digest
-        .iter()
-        .take(4)
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!("-csp{short}")
+    format!(
+        "-csp{:02x}{:02x}{:02x}{:02x}",
+        digest[0], digest[1], digest[2], digest[3]
+    )
 }
 
 /// Take the current mark off the entity tags a browser sent back, so the
@@ -313,10 +311,16 @@ pub async fn content_security(
     }
     let api_path = request.uri().path().starts_with("/api/v3/");
     let settings = security.settings();
-    // Only compute the policy ETag mark when the request carries If-None-Match
-    // or the response is the HTML app shell, skipping SHA-256 on API/media hits.
+    // Only compute the policy ETag mark when If-None-Match actually carries a
+    // `-csp` policy suffix or the response is the HTML app shell, skipping
+    // SHA-256 on conditional API/cover/static/stream hits.
     let mut cached_mark: Option<String> = None;
-    if request.headers().contains_key(header::IF_NONE_MATCH) {
+    if request
+        .headers()
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|sent| sent.contains("-csp"))
+    {
         let mark = cached_mark.get_or_insert_with(|| policy_mark(&settings));
         unmark_if_none_match(&mut request, mark);
     }
@@ -379,12 +383,30 @@ pub async fn content_security(
     response
 }
 
+/// Last formatted HSTS header value and the settings fields it was built from.
+#[derive(Debug, Clone)]
+struct CachedHsts {
+    max_age: i64,
+    include_subdomains: bool,
+    preload: bool,
+    value: Option<HeaderValue>,
+}
+
+impl CachedHsts {
+    fn matches(&self, settings: &SecuritySettings) -> bool {
+        self.max_age == settings.hsts_max_age
+            && self.include_subdomains == settings.hsts_include_subdomains
+            && self.preload == settings.hsts_preload
+    }
+}
+
 /// What the HSTS layer needs: the live settings and the proxies whose
 /// forwarded scheme counts.
 #[derive(Debug, Clone)]
 pub struct TransportSecurity {
     settings: Live<SecuritySettings>,
     trusted_proxies: TrustedProxies,
+    cached_hsts: Arc<RwLock<Option<CachedHsts>>>,
 }
 
 impl TransportSecurity {
@@ -393,7 +415,30 @@ impl TransportSecurity {
         Self {
             settings: state.auth.security.clone(),
             trusted_proxies: state.auth.session_auth.trusted_proxies.clone(),
+            cached_hsts: Arc::new(RwLock::new(None)),
         }
+    }
+
+    fn hsts_header(&self, settings: &SecuritySettings) -> Option<HeaderValue> {
+        if settings.hsts_max_age <= 0 {
+            return None;
+        }
+        if let Ok(guard) = self.cached_hsts.read()
+            && let Some(cached) = guard.as_ref()
+            && cached.matches(settings)
+        {
+            return cached.value.clone();
+        }
+        let value = hsts_value(settings);
+        if let Ok(mut guard) = self.cached_hsts.write() {
+            *guard = Some(CachedHsts {
+                max_age: settings.hsts_max_age,
+                include_subdomains: settings.hsts_include_subdomains,
+                preload: settings.hsts_preload,
+                value: value.clone(),
+            });
+        }
+        value
     }
 }
 
@@ -417,7 +462,7 @@ pub async fn strict_transport_security(
     }
     match security.settings.get() {
         Ok(settings) => {
-            if let Some(value) = hsts_value(&settings) {
+            if let Some(value) = security.hsts_header(&settings) {
                 response
                     .headers_mut()
                     .insert(axum::http::header::STRICT_TRANSPORT_SECURITY, value);

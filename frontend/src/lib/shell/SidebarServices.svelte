@@ -30,6 +30,9 @@
 	const localPlaying = $derived(
 		playerStore.isPlaying && playerStore.nowPlaying?.sourceType === 'local'
 	);
+	const jellyfinPlaying = $derived(nowPlayingMerged.isSourcePlaying('jellyfin'));
+	const navidromePlaying = $derived(nowPlayingMerged.isSourcePlaying('navidrome'));
+	const plexPlaying = $derived(nowPlayingMerged.isSourcePlaying('plex'));
 
 	// An entry, or an admin's hint to set the service up.
 	function showsEntry(key: ServiceSource): boolean {
@@ -81,13 +84,13 @@
 			>
 				<div class="relative inline-flex">
 					<JellyfinIcon class="h-5 w-5 text-info" />
-					{#if nowPlayingMerged.isSourcePlaying('jellyfin')}
+					{#if jellyfinPlaying}
 						<span class="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-primary animate-pulse"
 						></span>
 					{/if}
 				</div>
 				<span class="is-drawer-close:hidden">Jellyfin</span>
-				{#if nowPlayingMerged.isSourcePlaying('jellyfin')}
+				{#if jellyfinPlaying}
 					<div class="now-playing-bars now-playing-bars--sm ml-auto is-drawer-close:hidden">
 						<span></span><span></span><span></span>
 					</div>
@@ -114,13 +117,13 @@
 			>
 				<div class="relative inline-flex">
 					<NavidromeIcon class="h-5 w-5 text-primary" />
-					{#if nowPlayingMerged.isSourcePlaying('navidrome')}
+					{#if navidromePlaying}
 						<span class="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-primary animate-pulse"
 						></span>
 					{/if}
 				</div>
 				<span class="is-drawer-close:hidden">Navidrome</span>
-				{#if nowPlayingMerged.isSourcePlaying('navidrome')}
+				{#if navidromePlaying}
 					<div class="now-playing-bars now-playing-bars--sm ml-auto is-drawer-close:hidden">
 						<span></span><span></span><span></span>
 					</div>
@@ -147,13 +150,13 @@
 			>
 				<div class="relative inline-flex">
 					<PlexIcon class="h-5 w-5 text-[rgb(var(--brand-plex))]" />
-					{#if nowPlayingMerged.isSourcePlaying('plex')}
+					{#if plexPlaying}
 						<span class="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-primary animate-pulse"
 						></span>
 					{/if}
 				</div>
 				<span class="is-drawer-close:hidden">Plex</span>
-				{#if nowPlayingMerged.isSourcePlaying('plex')}
+				{#if plexPlaying}
 					<div class="now-playing-bars now-playing-bars--sm ml-auto is-drawer-close:hidden">
 						<span></span><span></span><span></span>
 					</div>

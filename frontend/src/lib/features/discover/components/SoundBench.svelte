@@ -20,6 +20,7 @@
 	import Button from '$lib/ui/Button.svelte';
 	import Knob from '$lib/ui/Knob.svelte';
 	import Meter from '$lib/ui/Meter.svelte';
+	import { formatDurationSec } from '$lib/utils/formatting';
 	import Modal from '$lib/ui/Modal.svelte';
 	import Panel from '$lib/ui/Panel.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
@@ -95,11 +96,8 @@
 
 	const nameOf = (track: { title: string; artist_name: string }) =>
 		`${track.title} by ${track.artist_name}`;
-	const length = (seconds: number | null | undefined) => {
-		if (!seconds || seconds <= 0) return null;
-		const whole = Math.round(seconds);
-		return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
-	};
+	const length = (seconds: number | null | undefined) =>
+		seconds && seconds > 0 ? formatDurationSec(Math.round(seconds), '') : null;
 
 	function tune(id: string) {
 		tunedId = id;

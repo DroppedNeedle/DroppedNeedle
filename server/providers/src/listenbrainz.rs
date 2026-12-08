@@ -40,11 +40,11 @@ use crate::executor::{
 use self::history::HistoryListen;
 pub use self::models::ExportStatus;
 use self::models::{
-    ArtistPopularityAnswer, ExportAnswer, ExportListAnswer, ListenCountAnswer, ListenItem,
-    ListensAnswer, ListensPageAnswer, ListensPageItem, RecordingMetadataAnswer,
-    RecordingPopularityAnswer, ReleaseGroupEntry, ReleaseGroupMetadataAnswer,
-    ReleaseGroupPopularityAnswer, ScoredSimilarArtistsAnswer, TagItem, TopRecordingRow,
-    TopRecordingsAnswer, TopReleaseGroupRow, TopReleaseGroupsAnswer, ValidateTokenAnswer,
+    ArtistPopularityAnswer, ExportAnswer, ExportListAnswer, ListenCountAnswer, ListensPageAnswer,
+    ListensPageItem, RecordingMetadataAnswer, RecordingPopularityAnswer, ReleaseGroupEntry,
+    ReleaseGroupMetadataAnswer, ReleaseGroupPopularityAnswer, ScoredSimilarArtistsAnswer, TagItem,
+    TopRecordingRow, TopRecordingsAnswer, TopReleaseGroupRow, TopReleaseGroupsAnswer,
+    ValidateTokenAnswer,
 };
 
 pub mod history;
@@ -284,26 +284,6 @@ impl std::fmt::Debug for ListenBrainzCredentials {
             )
             .finish()
     }
-}
-
-/// One listen. Track and artist names are identity: a listen without them
-/// is skipped, so placeholder text never flows into the library.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Listen {
-    /// Track title.
-    pub track_name: String,
-    /// Artist name.
-    pub artist_name: String,
-    /// Listen time, unix seconds.
-    pub listened_at: i64,
-    /// Recording MBID, from the MBID mapping or the additional info.
-    pub recording_mbid: Option<String>,
-    /// Release title.
-    pub release_name: Option<String>,
-    /// Release MBID, from the MBID mapping or the additional info.
-    pub release_mbid: Option<String>,
-    /// Artist MBIDs.
-    pub artist_mbids: Option<Vec<String>>,
 }
 
 /// The most listens one listens read may ask for: the documented maximum.
@@ -567,40 +547,6 @@ impl ListenBrainzClient {
     #[must_use]
     pub fn executor(&self) -> &Executor {
         &self.executor
-    }
-
-    /// Recent listens for a user (`GET /1/user/{user}/listens`, at most 100
-    /// per call). An empty username answers empty without touching the
-    /// wire. Items missing track or artist names are skipped.
-    ///
-    /// # Errors
-    ///
-    /// The typed failure of the call.
-    pub async fn user_listens(
-        &self,
-        username: &str,
-        count: u32,
-        creds: &ListenBrainzCredentials,
-        priority: RequestPriority,
-    ) -> Result<Vec<Listen>, ProviderError> {
-        if username.is_empty() {
-            return Ok(Vec::new());
-        }
-        let count = count.min(100).to_string();
-        let request = self.get(
-            &["1", "user", username, "listens"],
-            &[("count", &count)],
-            creds,
-        )?;
-        let Some(answer) = self.read::<ListensAnswer>(request, priority).await? else {
-            return Ok(Vec::new());
-        };
-        Ok(answer
-            .payload
-            .listens
-            .into_iter()
-            .filter_map(listen)
-            .collect())
     }
 
     /// The listens of `username` after `min_ts` (unix seconds, not
@@ -1008,6 +954,37 @@ impl ListenBrainzClient {
     }
 
     /// Public listen and listener counts for recording MBIDs (`POST
+    /// /1/popularity/recording`), anonymous, at most
+    /// [`RECORDING_POPULARITY_BATCH`] a call. Rows with no listen count are
+    /// omitted.
+    ///
+    /// # Errors
+    ///
+    /// The typed failure of the first batch that failed.
+    pub async fn recording_popularity(
+        &self,
+        recording_mbids: &[String],
+        priority: RequestPriority,
+    ) -> Result<HashMap<String, RecordingCounts>, ProviderError> {
+        let mut unique = unique_trimmed(recording_mbids);
+        unique.sort_unstable();
+        let mut counts = HashMap::new();
+        for batch in unique.chunks(RECORDING_POPULARITY_BATCH) {
+            let rows = self.fetch_recording_popularity(batch, priority).await?;
+            counts.extend(rows.into_iter().filter_map(|row| {
+                let listens = u64::try_from(row.total_listen_count?).ok()?;
+                // ListenBrainz answers both counts or neither.
+                let listeners = row
+                    .total_user_count
+                    .and_then(|count| u64::try_from(count).ok())
+                    .unwrap_or(0);
+                Some((row.recording_mbid, RecordingCounts { listens, listeners }))
+            }));
+        }
+        Ok(counts)
+    }
+
+    /// Public listen and listener counts for recording MBIDs (`POST
     /// /1/popularity/recording`), anonymous, kept row by row under
     /// [`recording_counts_key`]: search and album pages read the same rows,
     /// so a recording is read once whichever asks first. Only the ids with
@@ -1028,22 +1005,7 @@ impl ListenBrainzClient {
                 recording_mbids,
                 recording_counts_key,
                 Policy::LISTENBRAINZ_RECORDING,
-                |missing| async move {
-                    let mut counts = HashMap::new();
-                    for batch in missing.chunks(RECORDING_POPULARITY_BATCH) {
-                        let rows = self.fetch_recording_popularity(batch, priority).await?;
-                        counts.extend(rows.into_iter().filter_map(|row| {
-                            let listens = u64::try_from(row.total_listen_count?).ok()?;
-                            // ListenBrainz answers both counts or neither.
-                            let listeners = row
-                                .total_user_count
-                                .and_then(|count| u64::try_from(count).ok())
-                                .unwrap_or(0);
-                            Some((row.recording_mbid, RecordingCounts { listens, listeners }))
-                        }));
-                    }
-                    Ok(counts)
-                },
+                |missing| async move { self.recording_popularity(&missing, priority).await },
             )
             .await
     }
@@ -1587,25 +1549,6 @@ fn header_safe_token(token: &str) -> bool {
 fn non_blank(text: Option<String>) -> Option<String> {
     text.map(|text| text.trim().to_owned())
         .filter(|text| !text.is_empty())
-}
-
-/// One listen. Recording and release MBIDs prefer the MBID mapping and fall
-/// back to the additional info.
-fn listen(item: ListenItem) -> Option<Listen> {
-    let meta = item.track_metadata;
-    let track_name = meta.track_name.filter(|name| !name.trim().is_empty())?;
-    let artist_name = meta.artist_name.filter(|name| !name.trim().is_empty())?;
-    let mapping = meta.mbid_mapping.unwrap_or_default();
-    let additional = meta.additional_info.unwrap_or_default();
-    Some(Listen {
-        track_name,
-        artist_name,
-        listened_at: item.listened_at,
-        recording_mbid: non_blank(mapping.recording_mbid).or(additional.recording_mbid),
-        release_name: meta.release_name,
-        release_mbid: non_blank(mapping.release_mbid).or(additional.release_mbid),
-        artist_mbids: mapping.artist_mbids,
-    })
 }
 
 /// One artist top-release-group row: a blank MBID or a missing count skips

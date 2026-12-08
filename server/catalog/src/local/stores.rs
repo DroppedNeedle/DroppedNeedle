@@ -50,7 +50,7 @@ droppedneedle_kernel::sql_choice! {
         Name,
         /// Import time.
         DateAdded,
-        /// Release year, unknowns last.
+        /// Original release date with indexed year as a fallback, undated albums last.
         Year,
         /// Album artist, case folded.
         Artist,
@@ -468,6 +468,8 @@ pub struct DecadeRecord {
     pub decade: i64,
     /// Albums dated to this decade.
     pub album_count: u64,
+    /// A local album with an artwork source, when one is known.
+    pub cover_album_id: Option<String>,
 }
 
 /// Artist listing: page items, match total, album-artist total,

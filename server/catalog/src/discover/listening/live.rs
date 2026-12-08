@@ -6,7 +6,6 @@
 //! read goes out at the priority it is given. Nothing here caches: the
 //! cache sits in front, in [`ListeningData`](super::ListeningData).
 
-use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -14,7 +13,7 @@ use super::band_links::{self, BandLink};
 use super::network::{ListeningNetwork, Read};
 use super::rows::{
     ArtistRow, FreshRow, JellyfinList, ListenedAlbum, LovedTrack, PlayedArtist, PlaylistTrack,
-    ReleaseGroupFacts, SourceContext, StatsRange, TagAlbum, UserMusic, WeeklyPlaylist,
+    SourceContext, StatsRange, TagAlbum, UserMusic, WeeklyPlaylist,
 };
 use super::{ListeningError, ListeningResult};
 use crate::discover::ports::BoxFuture;
@@ -31,7 +30,7 @@ use droppedneedle_providers::listenbrainz::{
     ArtistPopularity, ListenBrainzClient, ListenBrainzCredentials, ReleaseGroupCounts,
     ScoredSimilarArtist,
 };
-use droppedneedle_providers::musicbrainz::models::{ArtistCreditName, Relation};
+use droppedneedle_providers::musicbrainz::models::ArtistCreditName;
 use droppedneedle_providers::musicbrainz::{Criticality, is_valid_mbid};
 use droppedneedle_providers::{ProviderError, Providers, RequestPriority, WebAddress};
 
@@ -124,14 +123,6 @@ fn musicbrainz_option<T>(result: Result<Option<T>, ProviderError>) -> ListeningR
         ) => Ok(None),
         Err(error) => Err(ListeningError::Provider(error)),
     }
-}
-
-fn first_youtube(relations: &[Relation]) -> Option<String> {
-    relations
-        .iter()
-        .filter_map(|relation| relation.url.as_ref())
-        .map(|url| url.resource.clone())
-        .find(|url| url.contains("youtube.com") || url.contains("youtu.be"))
 }
 
 fn credit_name(credit: &[ArtistCreditName]) -> String {
@@ -608,49 +599,6 @@ impl ListeningNetwork for LiveNetwork {
                 Err(error) => return Err(ListeningError::Provider(error)),
             };
             Ok(found.map(|lookup| band_links::links(artist_mbid, &lookup.entity.relations)))
-        })
-    }
-
-    fn release_group<'a>(
-        &'a self,
-        mbid: &'a str,
-        priority: RequestPriority,
-    ) -> Read<'a, Option<ReleaseGroupFacts>> {
-        Box::pin(async move {
-            if !is_valid_mbid(mbid) {
-                return Ok(None);
-            }
-            let found = musicbrainz_option(
-                self.musicbrainz(priority)
-                    .lookup_release_group(
-                        mbid,
-                        &["artist-credits", "releases", "tags", "url-rels"],
-                        Criticality::IdentityCritical,
-                    )
-                    .await,
-            )?;
-            Ok(found.map(|lookup| {
-                let group = lookup.entity;
-                let mut tags = group.tags.clone();
-                tags.sort_by_key(|a| Reverse(a.count.unwrap_or(0)));
-                let first_credit = group.artist_credit.first();
-                let first_release = group.releases.first();
-                ReleaseGroupFacts {
-                    title: group.title.clone().unwrap_or_default(),
-                    artist_mbid: first_credit.map(|credit| credit.artist.id.clone()),
-                    artist_name: first_credit
-                        .map(|credit| credit.artist.name.clone())
-                        .filter(|name| !name.is_empty()),
-                    tags: tags
-                        .into_iter()
-                        .map(|tag| tag.name)
-                        .filter(|name| !name.is_empty())
-                        .collect(),
-                    youtube_url: first_youtube(&group.relations),
-                    first_release_id: first_release.map(|release| release.id.clone()),
-                    first_release_date: first_release.and_then(|release| release.date.clone()),
-                }
-            }))
         })
     }
 
