@@ -348,18 +348,18 @@ fn kept_entry(entry: &import::ParsedEntry) -> NewEntry {
 /// album's preferred artwork when it has a cover source,
 /// its local id and its recording id, as a local track the web UI adds.
 /// A playlist read resolves the same cover from the linked file
-/// (`library_entry_cover!` in `collections/sql.rs`).
+/// (`PLAYLIST_ENTRY_COVER` in `collections/sql.rs`).
 pub(in crate::collections) fn import_entry(track: &PlayerTrack) -> NewEntry {
     let linked = track
         .release_group_mbid
         .as_deref()
         .is_some_and(|group| !group.trim().is_empty());
     let cover_url = (track.cover_available || linked).then(|| {
-        let version = track
-            .art_version
-            .map(|version| format!("&v={version}"))
-            .unwrap_or_default();
-        format!("/api/v3/covers/album/{}?size=250{version}", track.album_id)
+        crate::artwork::covers::preferred_album_cover_url(
+            &track.album_id,
+            250,
+            track.cover_available.then_some(track.art_version).flatten(),
+        )
     });
     NewEntry {
         track_name: track.title.clone(),
