@@ -31,8 +31,8 @@
 use std::collections::{HashMap, HashSet};
 
 use droppedneedle_kernel::db::statement::ListLen;
-use rusqlite::Row;
 use rusqlite::types::Value;
+use rusqlite::{OptionalExtension as _, Row};
 
 use super::sql;
 use super::sql::ArtistWalk;
@@ -1371,17 +1371,39 @@ impl LocalCatalog {
         .await
     }
 
-    /// Decade shelves of owned albums, ascending. Albums without a year
-    /// sit outside.
+    /// Decade shelves of owned albums, ascending, each paired with one
+    /// representative cover album (local art first, else a release-group link).
+    /// Albums without a year sit outside.
     pub async fn decades(&self) -> Result<Vec<DecadeRecord>, StoreError> {
         self.read("library.decades", |conn| {
-            rows(conn, sql::DECADES.text(), &[], |row| {
-                Ok(DecadeRecord {
-                    decade: row.get("decade")?,
-                    album_count: unsigned(row.get("album_count")?),
-                    cover_album_id: row.get("cover_album_id")?,
-                })
-            })
+            // Read decade counts and per-decade representative covers on one
+            // snapshot so the tiles agree with the counts.
+            let counts = rows(conn, sql::DECADES.text(), &[], |row| {
+                Ok((
+                    row.get::<_, i64>("decade")?,
+                    unsigned(row.get("album_count")?),
+                ))
+            })?;
+            let mut local_cover = conn.prepare_cached(sql::DECADE_COVER_LOCAL.text())?;
+            let mut group_cover = conn.prepare_cached(sql::DECADE_COVER_GROUP.text())?;
+            let mut decades = Vec::with_capacity(counts.len());
+            for (decade, album_count) in counts {
+                let end = decade.saturating_add(10);
+                let mut cover_album_id: Option<String> = local_cover
+                    .query_row([decade, end], |row| row.get(0))
+                    .optional()?;
+                if cover_album_id.is_none() {
+                    cover_album_id = group_cover
+                        .query_row([decade, end], |row| row.get(0))
+                        .optional()?;
+                }
+                decades.push(DecadeRecord {
+                    decade,
+                    album_count,
+                    cover_album_id,
+                });
+            }
+            Ok(decades)
         })
         .await
     }

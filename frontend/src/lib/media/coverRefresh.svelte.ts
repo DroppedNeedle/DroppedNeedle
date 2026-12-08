@@ -2,6 +2,7 @@ import { SvelteMap } from 'svelte/reactivity';
 
 const tokens = new SvelteMap<string, string>();
 let sequence = 0;
+let preferenceEpoch = $state(0);
 
 function normalizeMbid(mbid: string | null | undefined): string {
 	return (mbid ?? '').trim().toLowerCase();
@@ -12,6 +13,16 @@ export function coverRefreshToken(mbid: string | null | undefined): string | nul
 	const key = normalizeMbid(mbid);
 	if (!key) return null;
 	return tokens.get(key) ?? null;
+}
+
+/** Current cover preference epoch; bumped when Prefer local cover art changes. */
+export function coverPreferenceEpoch(): number {
+	return preferenceEpoch;
+}
+
+/** Bump the cover preference epoch so mounted album covers reload under the new setting. */
+export function bumpCoverPreferenceEpoch(): void {
+	preferenceEpoch += 1;
 }
 
 /** Record that Cover Art Archive art was refreshed for these MusicBrainz ids. */
@@ -37,4 +48,5 @@ export function bumpCoverRefresh(
 export function clearCoverRefresh(): void {
 	tokens.clear();
 	sequence = 0;
+	preferenceEpoch = 0;
 }

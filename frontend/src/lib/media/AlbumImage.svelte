@@ -1,7 +1,6 @@
 <script lang="ts">
 	import BaseImage from './BaseImage.svelte';
 	import { preferredAlbumCoverPath } from '$lib/api/covers';
-	import { coverRefreshToken } from '$lib/media/coverRefresh.svelte';
 	import { isValidMbid } from '$lib/utils/formatting';
 
 	interface Props {
@@ -51,17 +50,26 @@
 		retryOnError = undefined
 	}: Props = $props();
 
+	function isPreferredAlbumCoverUrl(url: string | null | undefined): boolean {
+		if (!url) return false;
+		const path = url.split(/[?#]/, 1)[0];
+		return /(?:^|\/)api\/v3\/covers\/album\/[^/]+$/.test(path);
+	}
+
+	const serverPreferredCover = $derived(
+		!artMissing && isPreferredAlbumCoverUrl(customUrl) ? customUrl : null
+	);
+
 	const libraryCover = $derived.by(() => {
+		if (serverPreferredCover) return serverPreferredCover;
 		if (!albumId || artMissing || (!available && !isValidMbid(mbid))) return null;
 		const pixels = requestSize ?? (size === 'xs' || size === 'sm' || size === 'md' ? 250 : 500);
-		const url = preferredAlbumCoverPath(albumId, pixels, coverVersion);
-		const token = coverRefreshToken(mbid);
-		return token ? `${url}&_r=${encodeURIComponent(token)}` : url;
+		return preferredAlbumCoverPath(albumId, pixels, coverVersion);
 	});
 </script>
 
 <BaseImage
-	mbid={libraryCover ? '' : mbid}
+	{mbid}
 	{alt}
 	{size}
 	{requestSize}

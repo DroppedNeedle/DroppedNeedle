@@ -930,6 +930,9 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
            'a-old', 'automatic', 2, 2, 1997, 'al-2'), \
           ('al-va', 'r1', 'g-va', 'Compilation Hits', 'compilation hits', 'Various Artists', \
            'various artists', '00000000-0000-4000-8000-000000000001', 'automatic', 3, 3, 2005, NULL); \
+         INSERT INTO local_album_external_identities \
+          (local_album_id, provider, release_group_mbid, decision_source, selected_at) VALUES \
+          ('al-3', 'musicbrainz', '55555555-5555-5555-5555-555555555555', 'manual', 1); \
          INSERT INTO local_album_artwork (local_album_id, source, version, updated_at) \
           VALUES ('al-1', 'folder', 4, 1), ('al-2', 'folder', 9, 1); \
          INSERT INTO library_play_history (id, user_id, local_track_id, local_album_id, \
@@ -942,7 +945,9 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
           ('p-va-track', 'user-1', NULL, 'al-va', 'a-guest', NULL, 'Guest Cut', 'Guest Soloist', \
            'Compilation Hits', {t5}), \
           ('p-va-only', 'user-1', NULL, 'al-va', NULL, NULL, 'VA Cut', 'Various Artists', \
-           'Compilation Hits', {t6}); \
+           'Compilation Hits', {t6}), \
+          ('p-dead-local', 'user-1', 't-3', 'al-3', 'a1', '55555555-5555-5555-5555-555555555555', \
+           'Track 3', 'Aurora', 'Album 3', {t7}); \
          INSERT INTO catalog_weekly_sets (user_id, week_start_at, built_at, plays_counted, \
          seeds, shelf_artists, shelf_albums, linked, tastes) \
          VALUES ('user-1', {week}, {week}, 40, 3, 1, 3, 0, '[]'); \
@@ -956,6 +961,7 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
         t4 = now - 3000,
         t5 = now - 4000,
         t6 = now - 5000,
+        t7 = now - 6000,
     );
     db.write(Lane::Foreground, "home layout seed", move |tx| {
         tx.execute_batch(&seed).map_err(DbError::from)
@@ -1084,6 +1090,14 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
     // over `hidden` for `recently_added` even with non-string entries in `hidden`.
     let recent = shelf_of(&page.sections, SectionKey::RecentlyAdded).expect("recently added");
     assert_eq!(recent.items.len(), 24, "RecentlyAdded serves up to 24 rows");
+    let Some(SectionItem::Album(newest_artless)) = recent.items.first() else {
+        panic!("expected Album item in RecentlyAdded");
+    };
+    assert_eq!(newest_artless.local_id.as_deref(), Some("al-26"));
+    assert_eq!(
+        newest_artless.cover_url, None,
+        "artless unlinked local album omits cover_url"
+    );
     let latest = shelf_of(&page.sections, SectionKey::LatestReleases).expect("latest releases");
     assert_eq!(
         latest.items.len(),
@@ -1108,7 +1122,7 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
             other => panic!("expected Track item in RecentlyPlayed, got {other:?}"),
         })
         .collect();
-    assert_eq!(tracks.len(), 6);
+    assert_eq!(tracks.len(), 7);
     assert_eq!(
         tracks[0].cover_url.as_deref(),
         Some("/api/v3/covers/album/al-1?size=250&v=4"),
@@ -1157,12 +1171,22 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
 
     assert_eq!(tracks[5].local_album_id.as_deref(), Some("al-va"));
     assert_eq!(
+        tracks[5].cover_url, None,
+        "artless unlinked local play omits cover_url"
+    );
+    assert_eq!(
         tracks[5].local_artist_id, None,
         "play resolving to Various Artists must not leak a local artist link"
     );
     assert_eq!(
         tracks[5].artist_id, None,
         "play resolving to Various Artists must not leak a MusicBrainz artist id"
+    );
+
+    assert_eq!(tracks[6].local_album_id.as_deref(), Some("al-3"));
+    assert_eq!(
+        tracks[6].cover_url, None,
+        "local play without local art omits cover_url when its release group is in missing_covers"
     );
 
     // Hiding all built-in shelves empties page.sections completely and skips all local reads.
