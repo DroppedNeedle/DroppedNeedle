@@ -4089,6 +4089,7 @@ async fn a_copy_kept_apart_stays_apart_after_a_merge() {
     // The copy is merged into a new row holding its file and its match.
     rig.run(&format!(
         "CREATE TEMP TABLE renamed AS SELECT * FROM local_albums WHERE id = '{copy}'; \
+         ALTER TABLE renamed DROP COLUMN release_sort_date; \
          UPDATE renamed SET id = 'renamed', grouping_key = 'renamed', created_at = 3; \
          INSERT INTO local_albums SELECT * FROM renamed; \
          DROP TABLE renamed; \
@@ -4124,6 +4125,7 @@ async fn a_copy_join_waits_on_an_album_edit_and_its_undo_returns_aliases() {
          INSERT INTO local_album_aliases (alias, local_album_id, kind, created_at) \
          VALUES ('player-id', '{copy}', 'compat_migration', 1); \
          CREATE TEMP TABLE earlier AS SELECT * FROM local_albums WHERE id = '{copy}'; \
+         ALTER TABLE earlier DROP COLUMN release_sort_date; \
          UPDATE earlier SET id = 'earlier', grouping_key = 'earlier', \
          retired_into_album_id = '{copy}', has_indexed_track = 0; \
          INSERT INTO local_albums SELECT * FROM earlier; \

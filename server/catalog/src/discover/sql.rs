@@ -16,8 +16,8 @@ use super::models::MixTrackKind;
 
 use crate::artwork::local::art_tracks_column;
 use crate::local::sql::{
-    ALBUM_RELEASE_DATE, ALBUM_RELEASE_KEY, ALBUM_RELEASE_YEAR, ALBUM_UNDATED, OPEN_REQUEST,
-    musicbrainz, owned_album, owned_artist, track_codec,
+    ALBUM_RELEASE_KEY, ALBUM_RELEASE_YEAR, OPEN_REQUEST, musicbrainz, owned_album, owned_artist,
+    track_codec,
 };
 use droppedneedle_library::identity::asked_groups;
 use droppedneedle_library::{all_owners, not_yet_identified, owns_group, recording_mbid};
@@ -146,16 +146,16 @@ droppedneedle_kernel::sql! {
         name: String,
     }
     /// A library album on a shelf.
-    fragment SHELF_SELECT = (concat!(
-        "SELECT a.id AS id, MIN(ae.release_group_mbid) AS release_group_mbid, a.title AS title, \
-         a.album_artist_name AS album_artist_name, MIN(aie.provider_artist_id) AS artist_mbid, \
-         a.year AS year FROM local_albums a \
-         LEFT JOIN local_album_external_identities ae ON ae.local_album_id = a.id AND ",
-        musicbrainz!("ae"),
-        " LEFT JOIN local_artist_external_identities aie \
-           ON aie.local_artist_id = a.album_artist_id AND ",
-        musicbrainz!("aie")
-    ));
+    fragment SHELF_SELECT = "SELECT a.id AS id, MIN(ae.release_group_mbid) AS release_group_mbid, \
+         a.title AS title, a.album_artist_name AS album_artist_name, \
+         MIN(aie.provider_artist_id) AS artist_mbid, "
+        + ALBUM_RELEASE_YEAR
+        + " AS year FROM local_albums a \
+         LEFT JOIN local_album_external_identities ae ON ae.local_album_id = a.id AND "
+        + (musicbrainz!("ae"))
+        + " LEFT JOIN local_artist_external_identities aie \
+           ON aie.local_artist_id = a.album_artist_id AND "
+        + (musicbrainz!("aie"));
     pub(super) row ShelfAlbumColumns for family [anniversary_albums] {
         id: String,
         release_group_mbid: Option<String>,
@@ -165,8 +165,12 @@ droppedneedle_kernel::sql! {
         year: Option<i64>,
     }
     /// Owned albums of some years, up to the list of years.
-    fragment ANNIVERSARY_ALBUMS_START = SHELF_SELECT + " WHERE " + (owned_album!("a"))
-        + " AND a.year IN (";
+    fragment ANNIVERSARY_ALBUMS_START = SHELF_SELECT
+        + " WHERE "
+        + (owned_album!("a"))
+        + " AND a.release_sort_date IS NOT NULL AND "
+        + ALBUM_RELEASE_YEAR
+        + " IN (";
     /// Owned albums of some years, oldest first, in `ShelfAlbumColumns`'
     /// columns.
     family ANNIVERSARY_ALBUMS = anniversary_albums;
@@ -266,11 +270,14 @@ droppedneedle_kernel::sql! {
     pub(super) RECENT_ALBUMS = HOME_ALBUM_SELECT
         + " AND a.has_indexed_track = 1 \
          ORDER BY a.created_at DESC, a.id LIMIT ?1";
-    /// Library albums with an indexed track, in the album list's original date order.
-    pub(super) LATEST_RELEASE_ALBUMS = HOME_ALBUM_SELECT
+    /// Library albums with an indexed track, walking
+    /// `idx_local_albums_release_sort_newest` in original release date order.
+    pub(crate) LATEST_RELEASE_ALBUMS = HOME_ALBUM_SELECT
         + " AND a.has_indexed_track = 1 AND "
-        + ALBUM_RELEASE_DATE + " IS NOT NULL ORDER BY " + ALBUM_UNDATED
-        + " ASC, " + ALBUM_RELEASE_KEY + " DESC, a.created_at DESC, a.id DESC LIMIT ?1";
+        + ALBUM_RELEASE_KEY
+        + " > '' ORDER BY "
+        + ALBUM_RELEASE_KEY
+        + " DESC, a.created_at DESC, a.id DESC LIMIT ?1";
     /// Albums with tracks tagged with one genre, recently changed first.
     pub(super) GENRE_ALBUMS = HOME_ALBUM_SELECT
         + " AND a.id IN (SELECT t.local_album_id FROM local_track_genres g \
@@ -1547,7 +1554,7 @@ pub(super) fn learned_artist_genres(artists: ListLen) -> String {
 pub(super) fn anniversary_albums(years: ListLen) -> String {
     format!(
         "{ANNIVERSARY_ALBUMS_START}{}) \
-         GROUP BY a.id ORDER BY a.year ASC, a.title COLLATE NOCASE, a.id LIMIT ?",
+         GROUP BY a.id ORDER BY {ALBUM_RELEASE_YEAR} ASC, a.title COLLATE NOCASE, a.id LIMIT ?",
         marks(years)
     )
 }
