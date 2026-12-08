@@ -178,6 +178,24 @@ impl<'a> KnownMissing<'a> {
             && !cache.holds(&audiodb_cover_key(&mbid))
     }
 
+    /// Whether the release route answers 404 for the 250 and 500 px covers:
+    /// the archive's "no art" answer for the 500 file (or the release's
+    /// shared miss marker) is fresh.
+    #[must_use]
+    pub fn release_cover(&self, mbid: &str) -> bool {
+        let mbid = mbid.trim().to_ascii_lowercase();
+        let Some(cache) = self.cache else {
+            return false;
+        };
+        if !is_valid_mbid(&mbid) {
+            return false;
+        }
+        let key_500 = caa_key(EntityKind::Release, &mbid, DownloadSize::Size500);
+        !cache.holds(&key_500)
+            && (cache.knows_missing(&key_500)
+                || cache.knows_missing(&caa_miss_key(EntityKind::Release, &mbid)))
+    }
+
     /// Whether the artist route answers 404: the artist's "no picture"
     /// answer is fresh.
     #[must_use]

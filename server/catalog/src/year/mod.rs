@@ -354,6 +354,7 @@ impl YearReviews {
         };
         review.top_albums = lists.albums.iter().map(album).collect();
         review.top_artists = lists.artists.iter().map(artist).collect();
+        let known = self.library.covers.known_missing();
         review.top_songs = lists
             .songs
             .iter()
@@ -367,10 +368,13 @@ impl YearReviews {
                 name: song.tally.name.clone(),
                 artist_name: song.artist_name.clone(),
                 plays: song.tally.plays,
-                art_missing: song.release_mbid.is_none()
-                    && song.album_id.as_ref().is_none_or(|id| {
-                        albums_missing.contains(id) || !read.albums.contains_key(id)
-                    }),
+                art_missing: match song.album_id.as_ref() {
+                    Some(id) => albums_missing.contains(id) || !read.albums.contains_key(id),
+                    None => song
+                        .release_mbid
+                        .as_deref()
+                        .is_none_or(|id| known.release_cover(id)),
+                },
             })
             .collect();
         let (month, month_plays, month_album) = &lists.busiest_month;

@@ -700,7 +700,10 @@ async fn phase_listens_count_only_when_asked(app: &TestApp) {
     seed += &format!(
         "UPDATE media_imported_listens SET track_name = 'Imported Original', \
          recording_mbid = '87654321-1234-4234-8234-123456789012', \
-         release_mbid = '{IMPORTED_RELEASE}' WHERE artist_name = 'Elsewhere One';"
+         release_mbid = '{IMPORTED_RELEASE}' WHERE artist_name = 'Elsewhere One'; \
+         UPDATE media_imported_listens SET track_name = 'Imported Unverified', \
+         recording_mbid = '97654321-1234-4234-8234-123456789012', \
+         release_mbid = 'not-a-uuid' WHERE artist_name = 'Elsewhere Two';"
     );
     app.seed(seed).await;
 
@@ -735,10 +738,40 @@ async fn phase_listens_count_only_when_asked(app: &TestApp) {
     assert_eq!(imported["id"], Value::Null, "{year}");
     assert_eq!(imported["album_id"], Value::Null, "{year}");
     assert_eq!(imported["art_missing"], false, "{year}");
+    let invalid_release = &year["top_songs"][2];
+    assert_eq!(invalid_release["name"], "Imported Unverified", "{year}");
+    assert_eq!(invalid_release["release_mbid"], Value::Null, "{year}");
+    assert_eq!(invalid_release["art_missing"], true, "{year}");
     assert_eq!(year["top_albums"][0]["id"], "alb-1", "{year}");
     assert_eq!(year["top_artists"][0]["id"], "art-1", "{year}");
     assert_eq!(year["top_artists"][1]["id"], Value::Null, "{year}");
     assert_eq!(year["top_artists"][1]["name"], "Elsewhere One", "{year}");
+
+    // Once the cover cache records a 404 for the imported release, the review
+    // reports art_missing so the web UI draws the placeholder without refetching.
+    let miss_key = format!("caa:release:{IMPORTED_RELEASE}:500");
+    app.state()
+        .catalog
+        .artwork
+        .cache()
+        .put_miss(&miss_key, 600)
+        .await;
+    let after_miss = review(
+        app,
+        &ada.authorization,
+        "/api/v3/me/year-in-review/2025?zone=UTC&listens=true",
+    )
+    .await;
+    assert_eq!(
+        after_miss["top_songs"][1]["art_missing"], true,
+        "{after_miss}"
+    );
+    app.state()
+        .catalog
+        .artwork
+        .cache()
+        .forget_keys(&[miss_key])
+        .await;
 }
 
 /// Opt-in ListenBrainz listens deduplicate against local plays within 30

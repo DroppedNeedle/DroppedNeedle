@@ -37,31 +37,8 @@ describe('storyCards', () => {
 		expect(keys).toEqual(['intro', 'minutes', 'summary']);
 	});
 
-	it('uses the listened release for artwork when the song has no library track', () => {
-		const release = '12345678-1234-4234-8234-123456789012';
-		const cards = storyCards({
-			...base,
-			top_songs: [
-				{
-					id: null,
-					name: 'Imported Original',
-					artist_name: 'Elsewhere One',
-					album_id: null,
-					album_name: null,
-					plays: 8,
-					release_group_mbid: null,
-					release_mbid: release,
-					cover_available: false,
-					art_missing: false
-				}
-			]
-		});
-		expect(cards.find((card) => card.key === 'top-song')?.art?.path).toBe(
-			`/api/v3/covers/release/${release}?size=500`
-		);
-	});
-
 	it("follows each No. 1 with its top five, shows genres and months, in the year's colours", () => {
+		const release = '12345678-1234-4234-8234-123456789012';
 		const artist = (n: number, listened_ms = 60_000) => ({
 			id: `r${n}`,
 			mbid: null,
@@ -82,17 +59,43 @@ describe('storyCards', () => {
 		const review = {
 			...base,
 			top_artists: [artist(1), artist(2), artist(3, 0)],
-			top_songs: [1, 2, 3].map((n) => ({
-				id: `s${n}`,
-				name: `Song ${n}`,
-				artist_name: 'A1',
-				album_id: null,
-				album_name: null,
-				plays: 9,
-				release_group_mbid: null,
-				cover_available: false,
-				art_missing: true
-			})),
+			top_songs: [
+				{
+					id: null,
+					name: 'Song 1',
+					artist_name: 'A1',
+					album_id: null,
+					album_name: null,
+					plays: 9,
+					release_group_mbid: null,
+					release_mbid: release,
+					cover_available: false,
+					art_missing: false
+				},
+				{
+					id: null,
+					name: 'Song 2',
+					artist_name: 'A1',
+					album_id: null,
+					album_name: null,
+					plays: 9,
+					release_group_mbid: null,
+					release_mbid: 'not-a-uuid',
+					cover_available: false,
+					art_missing: false
+				},
+				{
+					id: 's3',
+					name: 'Song 3',
+					artist_name: 'A1',
+					album_id: null,
+					album_name: null,
+					plays: 9,
+					release_group_mbid: null,
+					cover_available: false,
+					art_missing: true
+				}
+			],
 			top_albums: [album(1), album(2), album(3)],
 			new_artists: {
 				count: 2,
@@ -119,7 +122,11 @@ describe('storyCards', () => {
 			'summary'
 		]);
 		expect(cards.find((card) => card.key === 'top-artists')?.kicker).toBe('Most played');
+		expect(cards.find((card) => card.key === 'top-song')?.art?.path).toBe(
+			`/api/v3/covers/release/${release}?size=500`
+		);
 		expect(cards.find((card) => card.key === 'top-songs')?.kicker).toBe('On repeat');
+		expect(cards.find((card) => card.key === 'top-songs')?.list?.[1]?.art?.path).toBeNull();
 		expect(cards.find((card) => card.key === 'top-albums')?.kicker).toBe('Most spun');
 		expect(cards.find((card) => card.key === 'new-artists')?.line).toBe(
 			'The first was A2, on 1 Jan.'

@@ -110,12 +110,14 @@ export function albumArt(album: Album): StoryArt {
 export function songArt(song: Song): StoryArt {
 	const group = song.release_group_mbid;
 	const byGroup = isValidMbid(group) && group ? group : null;
+	const release = song.release_mbid;
+	const byRelease = isValidMbid(release) && release ? release : null;
 	const path = song.art_missing
 		? null
 		: song.album_id
 			? preferredAlbumCoverPath(song.album_id)
-			: song.release_mbid
-				? coverPath('release', song.release_mbid)
+			: byRelease
+				? coverPath('release', byRelease)
 				: byGroup && coverPath('release-group', byGroup);
 	return {
 		path,

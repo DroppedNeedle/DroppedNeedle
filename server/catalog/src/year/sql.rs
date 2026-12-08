@@ -72,7 +72,7 @@ droppedneedle_kernel::sql! {
     /// artist MBID (falling back to the matched track's or album's live artist);
     /// otherwise it counts under its own names. Its length is its track's,
     /// so a listen the library lacks adds no time.
-    pub(super) YEAR_LISTENS = "SELECT l.listened_at AS played_at, \
+    pub(crate) YEAR_LISTENS = "SELECT l.listened_at AS played_at, \
          t.id AS track_id, t.title AS track_title, l.track_name AS track_name, \
          a.id AS album_id, a.title AS album_title, \
          COALESCE(" + (owned_album!("a")) + ", 0) AS album_listed, \
@@ -92,11 +92,14 @@ droppedneedle_kernel::sql! {
          FROM media_imported_listens l \
          LEFT JOIN local_tracks t ON t.id = (SELECT t2.id FROM ( \
            SELECT tri.local_track_id AS id FROM local_track_external_identities tri \
-           WHERE lower(tri.recording_mbid) = lower(NULLIF(l.recording_mbid, '')) \
+           WHERE l.recording_mbid IS NOT NULL AND l.recording_mbid <> '' \
+             AND lower(tri.recording_mbid) = lower(l.recording_mbid) \
              AND " + (musicbrainz!("tri")) + " \
            UNION ALL \
            SELECT tagged.id FROM local_tracks tagged \
-           WHERE lower(COALESCE(tagged.embedded_recording_mbid, '')) = lower(NULLIF(l.recording_mbid, '')) \
+           WHERE l.recording_mbid IS NOT NULL AND l.recording_mbid <> '' \
+             AND tagged.embedded_recording_mbid IS NOT NULL \
+             AND lower(tagged.embedded_recording_mbid) = lower(l.recording_mbid) \
              AND NOT EXISTS (SELECT 1 FROM local_track_external_identities tri \
                WHERE tri.local_track_id = tagged.id AND " + (musicbrainz!("tri")) + " \
                  AND tri.recording_mbid IS NOT NULL) \

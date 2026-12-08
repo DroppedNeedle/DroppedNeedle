@@ -4090,6 +4090,31 @@ async fn assert_history_plans(db: &Db, state: &str) {
              {state}: {plan:?}"
         );
     }
+
+    // Imported listens look up matching tracks by recording MBID through both
+    // recording indexes (identity and partial embedded-tag), never scanning
+    // local_tracks per listen.
+    let plan = explain(
+        db,
+        crate::year::sql::YEAR_LISTENS.text(),
+        &[
+            ExplainBind::Text(Some("u1")),
+            ExplainBind::Int(0),
+            ExplainBind::Int(i64::MAX),
+        ],
+    )
+    .await;
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("idx_local_tracks_recording_lower")),
+        "YEAR_LISTENS must use idx_local_tracks_recording_lower, {state}: {plan:?}"
+    );
+    assert!(
+        !plan
+            .iter()
+            .any(|line| line.contains("SCAN tagged") || line.contains("SCAN local_tracks")),
+        "YEAR_LISTENS must not scan local_tracks, {state}: {plan:?}"
+    );
 }
 
 #[tokio::test]
