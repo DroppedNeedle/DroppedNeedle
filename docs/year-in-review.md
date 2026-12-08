@@ -34,7 +34,7 @@ Your ListenBrainz history tells which artists you had heard before the year, so 
 
 **Include my ListenBrainz listens**, under the date span once you have imported your ListenBrainz history (Profile > Scrobbling & Discovery), counts the year's imported listens beside your plays here: in the numbers, the lists, the genres, the past-year switcher, the story and the images, which then say so. It is off until you turn it on, it changes only your year, and your account remembers it across your devices. A listen counts as the library's song when a live track carries its recording, and as the library's artist when one carries its artist id (or its matched track's artist); otherwise it counts under its own names. Its minutes are its library track's length, so hours and minutes are labelled as library hours and library minutes while ListenBrainz listens count, and a listen of a song the library lacks adds a play but no minutes. A listen within 30 minutes of a matching play here is not counted twice. In your first year, with no plays here and no ListenBrainz history before it, every artist would be new, so "new to you" is left out.
 
-An imported listen can match a MusicBrainz recording ID in a music file’s tags. When the song is in your library, the recap and its exported images use the cover selected by **Prefer local cover art**.
+An imported listen can match a MusicBrainz recording ID in a music file's tags. When the song is in your library, the recap and its exported images use the cover selected by **Prefer local cover art**.
 
 How a playback ended (finished, skipped, stopped) never counts: a play is a play.
 

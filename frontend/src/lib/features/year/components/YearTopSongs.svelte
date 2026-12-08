@@ -12,6 +12,7 @@
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
+	import { isValidMbid } from '$lib/utils/formatting';
 	import { count } from './yearFormat';
 
 	type Song = YearReview['top_songs'][number];
@@ -74,9 +75,10 @@
 		{/snippet}
 		<ol class="yr-songs__list">
 			{#each shown as song, i (i)}
-				{@const releaseCover = song.release_mbid
-					? coverPath('release', song.release_mbid, 250)
-					: null}
+				{@const releaseCover =
+					isValidMbid(song.release_mbid) && song.release_mbid
+						? coverPath('release', song.release_mbid, 250)
+						: null}
 				<li class="yr-songs__row">
 					<span class="yr-songs__rank" aria-hidden="true">{i + 1}</span>
 					<span class="yr-songs__cover">
