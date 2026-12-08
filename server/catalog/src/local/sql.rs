@@ -274,7 +274,6 @@ droppedneedle_kernel::sql! {
     /// Fall back to its indexed year when the original tag is absent or malformed.
     pub(crate) fragment ALBUM_RELEASE_DATE = "a.release_sort_date";
     pub(crate) fragment ALBUM_RELEASE_YEAR = "CAST(substr(" + ALBUM_RELEASE_DATE + ", 1, 4) AS INTEGER)";
-    pub(crate) fragment ALBUM_UNDATED = "(" + ALBUM_RELEASE_DATE + " IS NULL)";
     pub(crate) fragment ALBUM_RELEASE_KEY = "COALESCE(" + ALBUM_RELEASE_DATE + ", '')";
 
     /// One album's aggregate columns over [`ALBUM_JOINS`], apart from its year.
@@ -487,34 +486,37 @@ droppedneedle_kernel::sql! {
     /// The newest owned albums' ids, walking the creation index.
     pub(crate) RECENT_ALBUM_IDS = "SELECT a.id FROM local_albums a WHERE "
         + (owned_album!("a")) + " ORDER BY a.created_at DESC, a.id DESC LIMIT ?";
-    /// Owned albums per decade, oldest first; albums without a year sit out.
+    /// Owned albums per decade, oldest first, walking
+    /// `idx_local_albums_release_sort_newest` for dated rows.
     pub(crate) DECADES = "SELECT (" + ALBUM_RELEASE_YEAR + " / 10 * 10) AS decade, \
         COUNT(*) AS album_count FROM local_albums a \
         WHERE a.retired_into_album_id IS NULL AND a.has_indexed_track = 1 \
-        AND " + ALBUM_RELEASE_DATE + " IS NOT NULL \
+        AND " + ALBUM_RELEASE_KEY + " > '' \
         GROUP BY decade ORDER BY decade ASC";
-    /// Newest owned album in `[?1, ?2)` carrying local artwork.
+    /// Newest owned album in `[?1, ?2)` carrying local artwork, walking
+    /// `idx_local_albums_release_sort_newest` and stopping at the first match.
     pub(crate) DECADE_COVER_LOCAL = "SELECT a.id FROM local_albums a \
         WHERE a.retired_into_album_id IS NULL AND a.has_indexed_track = 1 \
-        AND " + ALBUM_RELEASE_DATE + " IS NOT NULL AND " + ALBUM_RELEASE_YEAR + " >= ?1 \
-        AND " + ALBUM_RELEASE_YEAR + " < ?2 \
+        AND " + ALBUM_RELEASE_KEY + " >= printf('%04d', ?1) \
+        AND " + ALBUM_RELEASE_KEY + " < printf('%04d', ?2) \
         AND EXISTS ( \
             SELECT 1 FROM local_album_artwork w \
             WHERE w.local_album_id = a.id AND w.source IN ('folder', 'embedded') \
         ) \
-        ORDER BY " + ALBUM_RELEASE_DATE + " DESC, a.created_at DESC, a.id DESC \
+        ORDER BY " + ALBUM_RELEASE_KEY + " DESC, a.created_at DESC, a.id DESC \
         LIMIT 1";
-    /// Newest owned album in `[?1, ?2)` linked to a MusicBrainz release group.
+    /// Newest owned album in `[?1, ?2)` linked to a MusicBrainz release group,
+    /// walking `idx_local_albums_release_sort_newest` and stopping at the first match.
     pub(crate) DECADE_COVER_GROUP = "SELECT a.id FROM local_albums a \
         WHERE a.retired_into_album_id IS NULL AND a.has_indexed_track = 1 \
-        AND " + ALBUM_RELEASE_DATE + " IS NOT NULL AND " + ALBUM_RELEASE_YEAR + " >= ?1 \
-        AND " + ALBUM_RELEASE_YEAR + " < ?2 \
+        AND " + ALBUM_RELEASE_KEY + " >= printf('%04d', ?1) \
+        AND " + ALBUM_RELEASE_KEY + " < printf('%04d', ?2) \
         AND EXISTS ( \
             SELECT 1 FROM local_album_external_identities ae \
             WHERE ae.local_album_id = a.id AND " + (musicbrainz!("ae")) + " \
             AND trim(ae.release_group_mbid) != '' \
         ) \
-        ORDER BY " + ALBUM_RELEASE_DATE + " DESC, a.created_at DESC, a.id DESC \
+        ORDER BY " + ALBUM_RELEASE_KEY + " DESC, a.created_at DESC, a.id DESC \
         LIMIT 1";
 
     /// One track's columns over [`TRACK_JOINS`].
@@ -1086,7 +1088,8 @@ droppedneedle_kernel::sql! {
     /// The bare columns come from the row `MIN(b.created_at)` picks.
     pub(crate) LOCAL_ARTIST_ALBUMS = "SELECT release_group_mbid, title, year FROM ( \
         SELECT lower(e.release_group_mbid) AS release_group_mbid, b.title AS title, \
-        b.year AS year, b.title_folded AS title_folded, MIN(b.created_at) \
+        CAST(substr(b.release_sort_date, 1, 4) AS INTEGER) AS year, \
+        b.title_folded AS title_folded, MIN(b.created_at) \
         FROM ( \
             SELECT la.id AS album_id \
             FROM local_artist_external_identities ae \
@@ -1649,8 +1652,14 @@ pub(crate) fn album_keys(sort: AlbumSort, descending: bool) -> Vec<OrderKey> {
             vec![("a.created_at", d), ("a.id", d)]
         }
         AlbumSort::Year => vec![
-            (ALBUM_UNDATED, false),
-            (ALBUM_RELEASE_KEY, d),
+            (
+                if d {
+                    ALBUM_RELEASE_KEY
+                } else {
+                    "COALESCE(a.release_sort_date, '~')"
+                },
+                d,
+            ),
             ("a.created_at", d),
             ("a.id", d),
         ],

@@ -865,6 +865,28 @@ async fn home_latest_releases_orders_by_original_date_and_respects_toggle() {
         );
     }
 
+    let anniversaries: Vec<(String, Option<String>)> =
+        shelf_of(&page.sections, SectionKey::Anniversaries)
+            .expect("anniversaries shelf")
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SectionItem::Album(album) => {
+                    Some((album.title.clone(), album.release_date.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+    assert_eq!(
+        anniversaries,
+        [
+            ("Catalog 1".to_owned(), Some("1976".to_owned())),
+            ("Catalog 6".to_owned(), Some("1986".to_owned())),
+            ("Catalog 16".to_owned(), Some("1996".to_owned())),
+        ],
+        "anniversaries use original release year (1976 turning 50 before 1986 turning 40 and 1996 turning 30)"
+    );
+
     let catalog = LocalCatalog::new(db.clone());
     let filter = AlbumFilter::default();
     let first = catalog
@@ -893,20 +915,31 @@ async fn home_latest_releases_orders_by_original_date_and_respects_toggle() {
     );
     assert_eq!(titles.last(), Some(&"Untagged Year"));
 
-    let oldest = catalog
-        .list_albums(&filter, AlbumSort::Year, false, 20, &After::default())
+    let oldest_first = catalog
+        .list_albums(&filter, AlbumSort::Year, false, 2, &After::default())
         .await
-        .expect("oldest albums");
+        .expect("oldest albums first page");
+    let oldest_after = After {
+        key: oldest_first.next,
+        ..After::default()
+    };
+    let oldest_rest = catalog
+        .list_albums(&filter, AlbumSort::Year, false, 20, &oldest_after)
+        .await
+        .expect("continue oldest original-date order");
+    let oldest_titles: Vec<_> = oldest_first
+        .items
+        .iter()
+        .chain(&oldest_rest.items)
+        .map(|a| a.title.as_str())
+        .collect();
     assert!(
-        oldest.items[..albums.len()]
+        oldest_titles[..albums.len()]
             .iter()
-            .map(|a| a.title.as_str())
+            .copied()
             .eq(albums.iter().rev().map(|a| a.0.as_str()))
     );
-    assert_eq!(
-        oldest.items.last().map(|a| a.title.as_str()),
-        Some("Untagged Year")
-    );
+    assert_eq!(oldest_titles.last(), Some(&"Untagged Year"));
 
     let decades = catalog.decades().await.expect("decades");
     assert_eq!((decades[0].decade, decades[0].album_count), (1970, 1));

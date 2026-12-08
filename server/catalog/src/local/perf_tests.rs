@@ -1427,7 +1427,7 @@ async fn hot_plans_avoid_scans_and_sorts() {
 }
 
 /// Decade counts and per-decade representative covers walk
-/// `idx_local_albums_latest_release` without table scans, artwork/identity
+/// `idx_local_albums_release_sort_newest` without table scans, artwork/identity
 /// scans, or temp B-tree order-by sorts.
 #[tokio::test]
 async fn decades_plans_walk_latest_release_index() {
@@ -1438,12 +1438,18 @@ async fn decades_plans_walk_latest_release_index() {
     assert!(
         count_plan
             .iter()
-            .any(|line| line.contains("INDEX idx_local_albums_latest_release")),
-        "DECADES must walk idx_local_albums_latest_release: {count_plan:?}"
+            .any(|line| line.contains("INDEX idx_local_albums_release_sort_newest")),
+        "DECADES must walk idx_local_albums_release_sort_newest: {count_plan:?}"
     );
     assert!(
         !count_plan.iter().any(|line| line.starts_with("SCAN ")),
         "DECADES must not table-scan local_albums: {count_plan:?}"
+    );
+    assert!(
+        !count_plan
+            .iter()
+            .any(|line| line.contains("TEMP B-TREE FOR ORDER BY")),
+        "DECADES must avoid TEMP B-TREE FOR ORDER BY: {count_plan:?}"
     );
 
     for (name, query, probe_alias) in [
@@ -1462,9 +1468,9 @@ async fn decades_plans_walk_latest_release_index() {
         assert!(
             plan.iter().any(|line| {
                 line.contains("SEARCH a USING")
-                    && line.contains("INDEX idx_local_albums_latest_release")
+                    && line.contains("INDEX idx_local_albums_release_sort_newest")
             }),
-            "{name} must drive from idx_local_albums_latest_release: {plan:?}"
+            "{name} must drive from idx_local_albums_release_sort_newest: {plan:?}"
         );
         assert!(
             plan.iter()
@@ -2237,16 +2243,43 @@ async fn assert_filter_plans(db: &Db) {
         (true, "idx_local_albums_release_sort_newest"),
         (false, "idx_local_albums_release_sort_oldest"),
     ] {
-        let text = sql::album_page(AlbumSort::Year, descending, false);
-        let plan = explain_unbound(db, &text).await;
-        assert!(
-            plan.iter().any(|line| line.contains(index))
-                && !plan
-                    .iter()
-                    .any(|line| line.contains("TEMP B-TREE FOR ORDER BY")),
-            "original release date order walks {index}: {plan:?}"
-        );
+        for after in [false, true] {
+            let text = sql::album_page(AlbumSort::Year, descending, after);
+            let plan = explain_unbound(db, &text).await;
+            assert!(
+                plan.iter().any(|line| line.contains(index))
+                    && !plan
+                        .iter()
+                        .any(|line| line.contains("TEMP B-TREE FOR ORDER BY")),
+                "original release date order (desc={descending}, after={after}) walks {index}: {plan:?}"
+            );
+            if after {
+                assert!(
+                    plan.iter()
+                        .any(|line| line.contains("SEARCH a USING") && line.contains(index)),
+                    "deep-page cursor seek (desc={descending}) must SEARCH {index}: {plan:?}"
+                );
+            }
+        }
     }
+
+    let latest_plan = explain_outer(db, crate::discover::sql::LATEST_RELEASE_ALBUMS.text()).await;
+    assert!(
+        latest_plan.iter().any(|line| {
+            line.contains("SEARCH a USING") && line.contains("idx_local_albums_release_sort_newest")
+        }),
+        "LATEST_RELEASE_ALBUMS must SEARCH idx_local_albums_release_sort_newest: {latest_plan:?}"
+    );
+    assert!(
+        !latest_plan
+            .iter()
+            .any(|line| line.contains("TEMP B-TREE FOR ORDER BY")),
+        "LATEST_RELEASE_ALBUMS must avoid TEMP B-TREE FOR ORDER BY: {latest_plan:?}"
+    );
+    assert!(
+        !latest_plan.iter().any(|line| line.starts_with("SCAN ")),
+        "LATEST_RELEASE_ALBUMS must not table-scan local_albums: {latest_plan:?}"
+    );
 
     let plan = explain(db, sql::ALBUM_FORMAT_COUNTS.text(), &[]).await;
     assert!(

@@ -616,11 +616,12 @@ const SHIPPED: &[(&str, &str)] = &[
     ),
     (
         "0211_album_original_sort_date.sql",
-        "64f96a087db0fa7c37be77c1f508af98e6fec8d1924a2964eb333db28053d756",
+        "3df94bf42f5153cac46947f9d8c6918c05d4ca9543a4ede104e8f94c0fe7edeb",
     ),
 ];
 
-/// Release-date indexes can be added to a populated library.
+/// Release-date indexes can be added to a populated library, normalizing
+/// malformed month/day fragments and replacing `idx_local_albums_latest_release`.
 #[test]
 fn original_release_sort_upgrade_keeps_existing_album_dates() {
     let at = MIGRATIONS
@@ -632,6 +633,7 @@ fn original_release_sort_upgrade_keeps_existing_album_dates() {
         &Chain::new(&MIGRATIONS[..at], None),
     )
     .unwrap();
+    assert_eq!(scalar(&conn, "PRAGMA user_version"), 210);
     conn.execute_batch(
         "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
              VALUES ('artist', 'Artist', 'artist', 'person', 1, 1);
@@ -643,25 +645,69 @@ fn original_release_sort_upgrade_keeps_existing_album_dates() {
     )
     .unwrap();
     let conn = migrate(conn, &Chain::new(MIGRATIONS, None)).unwrap();
-    let original: (i64, String, String) = conn.query_row(
-        "SELECT year, original_release_date, release_sort_date FROM local_albums WHERE id = 'album'",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    ).unwrap();
-    assert_eq!(original, (2016, "1976-08-25".into(), "1976-08-25".into()));
-    conn.execute(
-        "UPDATE local_albums SET original_release_date = 'unknown' WHERE id = 'album'",
-        [],
-    )
-    .unwrap();
-    let fallback: String = conn
+    let original: (i64, String, String) = conn
         .query_row(
-            "SELECT release_sort_date FROM local_albums WHERE id = 'album'",
+            "SELECT year, original_release_date, release_sort_date FROM local_albums WHERE id = 'album'",
             [],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .unwrap();
-    assert_eq!(fallback, "2016");
+    assert_eq!(original, (2016, "1976-08-25".into(), "1976-08-25".into()));
+
+    let cases: &[(Option<i64>, Option<&str>, Option<&str>)] = &[
+        (Some(2016), Some("1976-08-25"), Some("1976-08-25")),
+        (Some(2016), Some("1976-08"), Some("1976-08")),
+        (Some(2016), Some("1976"), Some("1976")),
+        (Some(2016), Some("1998-00"), Some("1998")),
+        (Some(2016), Some("1998-13"), Some("1998")),
+        (Some(2016), Some("1998-99-99"), Some("1998")),
+        (Some(2016), Some("1998-02-00"), Some("1998")),
+        (Some(2016), Some("0000"), Some("2016")),
+        (Some(2016), Some("unknown"), Some("2016")),
+        (None, Some("0000"), None),
+        (None, Some("unknown"), None),
+        (None, None, None),
+    ];
+    for &(year, raw, want) in cases {
+        conn.execute(
+            "UPDATE local_albums SET year = ?1, original_release_date = ?2 WHERE id = 'album'",
+            rusqlite::params![year, raw],
+        )
+        .unwrap();
+        let got: Option<String> = conn
+            .query_row(
+                "SELECT release_sort_date FROM local_albums WHERE id = 'album'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            got.as_deref(),
+            want,
+            "year={year:?} original_release_date={raw:?}"
+        );
+    }
+
+    let indexes = texts(
+        &conn,
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'local_albums'",
+        [],
+    );
+    assert!(
+        !indexes
+            .iter()
+            .any(|name| name == "idx_local_albums_latest_release"),
+        "0211 must drop replaced idx_local_albums_latest_release: {indexes:?}"
+    );
+    for added in [
+        "idx_local_albums_release_sort_newest",
+        "idx_local_albums_release_sort_oldest",
+    ] {
+        assert!(
+            indexes.iter().any(|name| name == added),
+            "0211 must create {added}: {indexes:?}"
+        );
+    }
 }
 
 /// Upgrading an instance keeps existing sessions valid and outside the
@@ -7329,7 +7375,6 @@ const ALBUM_WALKS: &[&str] = &[
     "droppedneedle_catalog::local::sql::ALBUM_KEY_AT",
     "droppedneedle_catalog::local::sql::ALBUM_LETTERS",
     "droppedneedle_catalog::local::sql::ALBUM_PAGE",
-    "droppedneedle_catalog::local::sql::DECADES",
     "droppedneedle_catalog::local::sql::PLAYER_ALBUM_COUNT",
     "droppedneedle_catalog::local::sql::PLAYER_ALBUM_PAGE",
     "droppedneedle_catalog::local::sql::PLAYER_ALBUMS_UNPLAYED",

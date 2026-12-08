@@ -1108,6 +1108,7 @@ async fn musicbrainz_outage_falls_back_to_the_library() {
     assert_eq!(artist["name"], "Radiohead");
     assert_eq!(artist["service_status"], json!({"musicbrainz": "error"}));
     assert_eq!(titles(&artist["albums"]), ["OK Computer"]);
+    assert_eq!(artist["albums"][0]["year"], 1997);
 
     let releases = get(&app, &format!("/api/v3/artists/{ARTIST}/releases")).await;
     assert_eq!(releases["source"], "library");
