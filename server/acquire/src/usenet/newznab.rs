@@ -190,8 +190,6 @@ pub(crate) fn newznab_retry_queries(primary: &str, subject: &str, is_album: bool
 
 /// Newznab "No such function": fall back `t=music` → `t=search`.
 const UNKNOWN_FUNCTION: i32 = 202;
-/// Cap on cached search entries before opportunistic eviction.
-const SEARCH_CACHE_CAP: usize = 256;
 /// `(indexer id, query, effective year, effective use_music)` → expiry + pooled releases.
 type SearchCacheKey = (String, String, Option<i32>, bool);
 type SearchCache = Mutex<HashMap<SearchCacheKey, (Instant, Vec<UsenetRelease>)>>;
@@ -497,9 +495,10 @@ impl NewznabIndexer {
         };
         let effective_year = if use_music { year_param } else { None };
         let now = Instant::now();
+        let normalized_query = query.trim().to_lowercase();
         let cache_key = (
             entry.id.clone(),
-            query.to_owned(),
+            normalized_query.clone(),
             effective_year,
             use_music,
         );
@@ -513,11 +512,6 @@ impl NewznabIndexer {
                 used_music: use_music,
                 sent_year: effective_year.is_some(),
             });
-        }
-        if let Ok(mut guard) = self.search_cache.lock()
-            && guard.len() > SEARCH_CACHE_CAP
-        {
-            guard.retain(|_, (until, _)| *until > now);
         }
         let outcome = if use_music {
             let album = album.unwrap_or("");
@@ -571,14 +565,18 @@ impl NewznabIndexer {
         };
         let store_key = (
             entry.id.clone(),
-            query.to_owned(),
+            normalized_query,
             actual_year,
             actually_used_music,
         );
         if let Ok(mut guard) = self.search_cache.lock() {
-            guard.insert(
+            let stored_at = Instant::now();
+            super::cache_insert(
+                &mut guard,
                 store_key,
-                (Instant::now() + self.search_cache_ttl, releases.clone()),
+                stored_at + self.search_cache_ttl,
+                stored_at,
+                releases.clone(),
             );
         }
         Ok(SearchOneResult {

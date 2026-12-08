@@ -281,7 +281,7 @@ pub fn offline_catalog(db: &Db, users: UsersDeps) -> Catalog {
             Arc::new(Providers::unpaced(Arc::new(
                 droppedneedle_providers::test_support::ScriptedWire::new(),
             ))),
-            Arc::new(NoMusicBrainz),
+            Arc::new(TestCatalogSettings::no_musicbrainz()),
             droppedneedle_media::playback::listening::ListeningStore::new(
                 db.clone(),
                 users.crypto.clone(),
@@ -312,7 +312,7 @@ pub async fn catalog_on_wire(
     Catalog::new(
         Upstream::new(
             Arc::new(Providers::unpaced(wire)),
-            Arc::new(MirrorAt(musicbrainz.to_owned())),
+            Arc::new(TestCatalogSettings::mirror(musicbrainz)),
             droppedneedle_media::playback::listening::ListeningStore::new(
                 db.clone(),
                 users.crypto.clone(),
@@ -324,36 +324,171 @@ pub async fn catalog_on_wire(
     )
 }
 
-/// Catalog settings reading MusicBrainz as an unlimited mirror at this
-/// address, the other sections at their defaults and ListenBrainz off.
-struct MirrorAt(String);
+/// Configurable [`CatalogSettings`] test double shared across integration tests.
+pub struct TestCatalogSettings {
+    pub musicbrainz: Option<MusicBrainzSettings>,
+    pub preferences: UserPreferences,
+    pub advanced: AdvancedSettings,
+    pub listenbrainz_enabled: bool,
+    pub store_region: Option<String>,
+    pub edition_preferences: Option<droppedneedle_library::edition_prefs::Preferences>,
+    pub spotify_app: Option<droppedneedle_kernel::runtime_config::secret_sections::SpotifySettings>,
+    pub youtube_on: bool,
+    audiodb_key: Option<Arc<std::sync::Mutex<String>>>,
+}
 
-impl CatalogSettings for MirrorAt {
+impl TestCatalogSettings {
+    /// MusicBrainz as an unlimited mirror at `api_url`, defaults elsewhere,
+    /// ListenBrainz off.
+    pub fn mirror(api_url: impl Into<String>) -> Self {
+        Self {
+            musicbrainz: Some(MusicBrainzSettings {
+                source_mode: droppedneedle_kernel::runtime_config::sections::MbSourceMode::Mirror,
+                api_url: api_url.into(),
+                rate_limit: 0.0,
+                source_id: "test-source".to_owned(),
+                generation: 1,
+                ..MusicBrainzSettings::default()
+            }),
+            preferences: UserPreferences::default(),
+            advanced: AdvancedSettings::default(),
+            listenbrainz_enabled: false,
+            store_region: None,
+            edition_preferences: Some(droppedneedle_library::edition_prefs::Preferences::default()),
+            spotify_app: None,
+            youtube_on: false,
+            audiodb_key: None,
+        }
+    }
+
+    /// MusicBrainz in official mode with a stable test source id.
+    pub fn official() -> Self {
+        Self {
+            musicbrainz: Some(MusicBrainzSettings {
+                source_mode: droppedneedle_kernel::runtime_config::sections::MbSourceMode::Official,
+                source_id: "official-test".to_owned(),
+                ..MusicBrainzSettings::default()
+            }),
+            ..Self::no_musicbrainz()
+        }
+    }
+
+    /// MusicBrainz settings unreadable (`None`), ListenBrainz off.
+    pub fn no_musicbrainz() -> Self {
+        Self {
+            musicbrainz: None,
+            preferences: UserPreferences::default(),
+            advanced: AdvancedSettings::default(),
+            listenbrainz_enabled: false,
+            store_region: None,
+            edition_preferences: Some(droppedneedle_library::edition_prefs::Preferences::default()),
+            spotify_app: None,
+            youtube_on: false,
+            audiodb_key: None,
+        }
+    }
+
+    pub fn with_listenbrainz(mut self, enabled: bool) -> Self {
+        self.listenbrainz_enabled = enabled;
+        self
+    }
+
+    pub fn with_store_region(mut self, region: Option<&str>) -> Self {
+        self.store_region = region.map(str::to_owned);
+        self
+    }
+
+    pub fn with_advanced(mut self, advanced: AdvancedSettings) -> Self {
+        self.advanced = advanced;
+        self
+    }
+
+    pub fn with_edition_preferences(mut self, readable: bool) -> Self {
+        self.edition_preferences =
+            readable.then(droppedneedle_library::edition_prefs::Preferences::default);
+        self
+    }
+
+    pub fn with_song_links(mut self, enabled: bool) -> Self {
+        self.spotify_app = enabled.then(|| {
+            droppedneedle_kernel::runtime_config::secret_sections::SpotifySettings {
+                client_id: "test-client".to_owned(),
+                client_secret: droppedneedle_kernel::runtime_config::Secret::new("test-secret"),
+                enabled: true,
+                spotify_redirect_origin: String::new(),
+            }
+        });
+        self.youtube_on = enabled;
+        self
+    }
+
+    pub fn with_dynamic_audiodb_key(mut self, key: impl Into<String>) -> Self {
+        self.audiodb_key = Some(Arc::new(std::sync::Mutex::new(key.into())));
+        self
+    }
+
+    pub fn set_audiodb_key(&self, key: impl Into<String>) {
+        if let Some(slot) = &self.audiodb_key {
+            *slot.lock().expect("audiodb key") = key.into();
+        }
+    }
+}
+
+impl CatalogSettings for TestCatalogSettings {
     fn musicbrainz(&self) -> Option<MusicBrainzSettings> {
-        Some(MusicBrainzSettings {
-            source_mode: droppedneedle_kernel::runtime_config::sections::MbSourceMode::Mirror,
-            api_url: self.0.clone(),
-            rate_limit: 0.0,
-            source_id: "test-source".to_owned(),
-            generation: 1,
-            ..MusicBrainzSettings::default()
-        })
+        self.musicbrainz.clone()
     }
 
     fn preferences(&self) -> UserPreferences {
-        UserPreferences::default()
+        self.preferences.clone()
     }
 
     fn advanced(&self) -> AdvancedSettings {
-        AdvancedSettings::default()
+        let mut advanced = self.advanced.clone();
+        if let Some(key) = &self.audiodb_key {
+            advanced.audiodb_api_key = key.lock().expect("audiodb key").as_str().into();
+        }
+        advanced
     }
 
     fn listenbrainz_enabled(&self) -> bool {
-        false
+        self.listenbrainz_enabled
     }
 
     fn store_region(&self) -> Option<String> {
-        None
+        self.store_region.clone()
+    }
+
+    fn edition_preferences(&self) -> Option<droppedneedle_library::edition_prefs::Preferences> {
+        self.edition_preferences.clone()
+    }
+
+    fn spotify_app(
+        &self,
+    ) -> Option<droppedneedle_kernel::runtime_config::secret_sections::SpotifySettings> {
+        self.spotify_app.clone()
+    }
+
+    fn youtube_on(&self) -> bool {
+        self.youtube_on
+    }
+}
+
+/// Remote reader for a local-only media gateway that never resolves remote streams.
+pub struct NoRemote;
+
+impl droppedneedle_media::stream::gateway::RemoteReader for NoRemote {
+    async fn open_stream(
+        &self,
+        _source: droppedneedle_media::stream::engine::AudioSource,
+        _key: &str,
+        _user_id: &str,
+        _head_only: bool,
+    ) -> Result<
+        droppedneedle_media::stream::engine::StreamMedia,
+        droppedneedle_media::stream::engine::StreamFault,
+    > {
+        Err(droppedneedle_media::stream::engine::StreamFault::NotFound)
     }
 }
 
@@ -379,32 +514,6 @@ async fn closed_users() -> UsersDeps {
         None,
     );
     setup.users
-}
-
-/// Catalog settings whose MusicBrainz section does not read, with the
-/// other sections at their defaults and ListenBrainz off.
-struct NoMusicBrainz;
-
-impl CatalogSettings for NoMusicBrainz {
-    fn musicbrainz(&self) -> Option<MusicBrainzSettings> {
-        None
-    }
-
-    fn preferences(&self) -> UserPreferences {
-        UserPreferences::default()
-    }
-
-    fn advanced(&self) -> AdvancedSettings {
-        AdvancedSettings::default()
-    }
-
-    fn listenbrainz_enabled(&self) -> bool {
-        false
-    }
-
-    fn store_region(&self) -> Option<String> {
-        None
-    }
 }
 
 /// Image warms queued on the jobs table in `db`, stamped by `clock`, where

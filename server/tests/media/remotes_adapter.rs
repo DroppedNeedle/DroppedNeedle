@@ -684,6 +684,38 @@ async fn navidrome_folder_scope_fails_closed() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body.get("mode").and_then(Value::as_str), Some("all"));
 
+    // With mode == all, browsing skips getMusicFolders, hub() scans stats once
+    // (not twice), and a second hub() within 60s reuses the stats cache.
+    let count_nd = |endpoint: &str| {
+        mock.recorder
+            .snapshot()
+            .navidrome_queries
+            .iter()
+            .filter(|(ep, _)| ep == endpoint)
+            .count()
+    };
+    let folders_before = count_nd("getMusicFolders");
+    let artists_before = count_nd("getArtists");
+    let (status, _) = get_json(app.clone(), "/api/v3/remotes/navidrome/hub").await;
+    assert_eq!(status, StatusCode::OK, "first navidrome hub");
+    assert_eq!(
+        count_nd("getMusicFolders") - folders_before,
+        0,
+        "mode=all skips getMusicFolders on browse"
+    );
+    assert_eq!(
+        count_nd("getArtists") - artists_before,
+        1,
+        "navidrome hub scans stats once, not twice"
+    );
+    let (status, _) = get_json(app.clone(), "/api/v3/remotes/navidrome/hub").await;
+    assert_eq!(status, StatusCode::OK, "second navidrome hub");
+    assert_eq!(
+        count_nd("getArtists") - artists_before,
+        1,
+        "second navidrome hub reuses the 60s stats cache"
+    );
+
     let payload = serde_json::json!({"mode": "selected", "selected_folder_ids": ["folder-1"]});
     let (status, body) = put_json(app.clone(), "/api/v3/remotes/navidrome/folders", payload).await;
     assert_eq!(status, StatusCode::OK, "{body}");

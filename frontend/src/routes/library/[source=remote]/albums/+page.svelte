@@ -20,7 +20,7 @@
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
 	import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
-	import AddToPlaylistModal from '$lib/features/playlists/components/AddToPlaylistModal.svelte';
+	import { openGlobalPlaylistModal } from '$lib/features/playlists/state/playlistModal.svelte';
 	import SourceAlbumModal from '$lib/features/remote-library/components/SourceAlbumModal.svelte';
 	import LibraryFilterBar from '$lib/features/remote-library/components/LibraryFilterBar.svelte';
 	import Button from '$lib/ui/Button.svelte';
@@ -28,12 +28,14 @@
 	import CardTitle from '$lib/ui/CardTitle.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import VirtualRows from '$lib/ui/VirtualRows.svelte';
 	import { getCoverUrl } from '$lib/utils/errorHandling';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { ChevronLeft, ListMusic, ListPlus, ListStart, Play, Shuffle } from 'lucide-svelte';
 	import type { PageData } from './$types';
 
 	const DECADES = ['2020s', '2010s', '2000s', '1990s', '1980s', '1970s', '1960s'];
+	const LINE_PITCH = 290;
 
 	let { data }: { data: PageData } = $props();
 	const remote = $derived(data.remote);
@@ -64,7 +66,6 @@
 	let detailOpen = $state(false);
 	let playingId = $state<string | null>(null);
 	let menuLoadingId = $state<string | null>(null);
-	let playlistModal = $state<{ open: (tracks: QueueItem[]) => void } | null>(null);
 
 	// Plex filters by mood and decade; Jellyfin by studio, year and tag from its facets.
 	const albumParams = $derived({
@@ -101,6 +102,7 @@
 	getRemoteFoldersQuery(() => caps.folders);
 
 	const total = $derived(albumsQuery.data?.pages.at(-1)?.total ?? 0);
+	const albums = $derived(albumsQuery.data?.pages.flatMap((p) => p.items) ?? []);
 	const recentAlbums = $derived(recentQuery.data ?? []);
 	const favoriteAlbums = $derived(caps.favorites ? (favoritesQuery.data?.albums ?? []) : []);
 	const moodChips = $derived(
@@ -190,7 +192,7 @@
 			{
 				label: 'Add to Playlist',
 				icon: ListMusic,
-				onclick: () => void withAlbumQueue(album, (items) => playlistModal?.open(items)),
+				onclick: () => void withAlbumQueue(album, openGlobalPlaylistModal),
 				disabled
 			}
 		];
@@ -310,11 +312,16 @@
 				</p>
 			</Card>
 		{/snippet}
-		{#snippet children(result)}
-			<div
-				class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4"
-			>
-				{#each result.pages.flatMap((p) => p.items) as album (album.id)}
+		<VirtualRows
+			count={albums.length}
+			pitch={LINE_PITCH}
+			layout="grid"
+			label="{remote.label} albums"
+			class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4"
+		>
+			{#snippet item(index)}
+				{@const album = albums[index]}
+				{#if album}
 					<Card
 						variant="raised"
 						padding="none"
@@ -390,25 +397,23 @@
 							<p class="text-xs opacity-70 line-clamp-1">{album.artist_name}</p>
 						</div>
 					</Card>
-				{/each}
-			</div>
+				{/if}
+			{/snippet}
+		</VirtualRows>
 
-			{#if albumsQuery.hasNextPage}
-				<div class="flex justify-center mt-6">
-					<Button
-						variant="ghost"
-						loading={albumsQuery.isFetchingNextPage}
-						onclick={() => void albumsQuery.fetchNextPage()}
-					>
-						Show more
-					</Button>
-				</div>
-			{/if}
-		{/snippet}
+		{#if albumsQuery.hasNextPage}
+			<div class="flex justify-center mt-6">
+				<Button
+					variant="ghost"
+					loading={albumsQuery.isFetchingNextPage}
+					onclick={() => void albumsQuery.fetchNextPage()}
+				>
+					Show more
+				</Button>
+			</div>
+		{/if}
 	</QueryBoundary>
 </div>
-
-<AddToPlaylistModal bind:this={playlistModal} />
 
 <SourceAlbumModal
 	bind:open={detailOpen}

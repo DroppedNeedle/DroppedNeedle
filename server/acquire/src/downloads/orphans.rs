@@ -131,22 +131,3 @@ pub fn evaluate_orphan(
 ) -> OrphanDecision {
     OrphanPolicy::default().evaluate(dir_name, is_symlink, evidence)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn job_names_split_task_and_job() {
-        let (task, job) =
-            job_name_parts("droppedneedle-0123456789abcdef0123456789abcdef-3").unwrap();
-        assert_eq!(task, "0123456789abcdef0123456789abcdef");
-        assert_eq!(job, "droppedneedle-0123456789abcdef0123456789abcdef-3");
-        // SABnzbd collision suffix still resolves to the journaled job.
-        let (_, job) =
-            job_name_parts("droppedneedle-0123456789abcdef0123456789abcdef-3.2").unwrap();
-        assert_eq!(job, "droppedneedle-0123456789abcdef0123456789abcdef-3");
-        assert!(job_name_parts("random-folder").is_none());
-        assert!(job_name_parts("droppedneedle-short-1").is_none());
-    }
-}

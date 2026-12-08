@@ -14,6 +14,7 @@
 	import EqPanel from '$lib/features/player/components/EqPanel.svelte';
 	import LyricsPanel from '$lib/features/player/components/LyricsPanel.svelte';
 	import AudioQualityBadge from '$lib/features/player/components/AudioQualityBadge.svelte';
+	import { formatDurationSec } from '$lib/utils/formatting';
 	import PlayerTrackMarks from '$lib/features/player/components/PlayerTrackMarks.svelte';
 	import DeckVisualiser from '$lib/features/library/components/local/DeckVisualiser.svelte';
 	import { coverTint } from '$lib/features/library/components/local/coverTint';
@@ -160,10 +161,7 @@
 	const armState = $derived(!np ? 'rest' : isPlaying ? 'play' : 'cue');
 
 	function fmt(seconds: number): string {
-		if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
-		const m = Math.floor(seconds / 60);
-		const s = Math.floor(seconds % 60);
-		return `${m}:${s.toString().padStart(2, '0')}`;
+		return formatDurationSec(seconds, '0:00');
 	}
 
 	function seekRatio(e: Event): number {

@@ -36,21 +36,8 @@ export interface NewReleasesResponse {
 
 export type UnseenCountResponse = components['schemas']['UnseenCountResponse'];
 
-// Approval rows come from the generated v3 contract (the follow rows above
-// stay hand-mirrored for the follows migration). v3 drops the batch `source`
-// tag and always resolves `user_name`.
-export type AutoDownloadApproval = components['schemas']['AutoDownloadApprovalItem'];
-export type AutoDownloadApprovalsResponse =
-	components['schemas']['AutoDownloadApprovalListResponse'];
-export type ApprovalBatch = components['schemas']['ApprovalBatchItem'];
-export type ApprovalBatchListResponse = components['schemas']['ApprovalBatchListResponse'];
-export type ApprovalActionResponse = components['schemas']['ActionResponse'];
-
 // Concert shapes from the generated v3 contract.
-export type ConcertStatus = components['schemas']['ConcertStatus'];
 export type Concert = components['schemas']['Concert'];
-export type ConcertsResponse = components['schemas']['ConcertsResponse'];
 export type EventCity = components['schemas']['EventCity'];
 export type EventCitiesResponse = components['schemas']['EventCitiesResponse'];
 export type CitySearchResult = components['schemas']['CitySearchResult'];
-export type CitySearchResponse = components['schemas']['CitySearchResponse'];

@@ -71,6 +71,9 @@ jobs:
           # Compare a push with the commit before it, not with the default
           # branch, which would report every file on a long-lived branch.
           base: ${{ github.ref }}
+          # Required so `!` exclusions subtract from positive patterns in the
+          # same filter instead of matching every other path in the repo.
+          predicate-quantifier: 'some-with-excludes'
           filters: |
             rust:
               - 'server/**'
@@ -81,16 +84,35 @@ jobs:
               - 'rust-toolchain.toml'
               - '.github/workflows/v3-ci.yml'
             contract:
-              - 'server/**'
-              - 'sdk/**'
-              - 'rust-toolchain.toml'
+              - 'server/openapi/**'
               - 'frontend/package.json'
+              - 'frontend/pnpm-lock.yaml'
               - 'frontend/src/lib/api/v3/openapi.d.ts'
               - '.github/node-version'
               - '.github/workflows/v3-ci.yml'
             image:
               - 'server/**'
+              - '!server/tests/!(fixtures)/**'
+              - '!server/tool/tests/**'
+              - '!server/gates/**'
+              - '!server/deny.toml'
+              - '!server/clock-outside-kernel.txt'
+              - '!server/forget-coverage.txt'
+              - '!server/size-budget.txt'
+              - '!server/table-owners.txt'
+              - '!server/scripts/!(e2e-*|with-sccache.sh|glibc-floor.sh)'
               - 'frontend/**'
+              - '!frontend/src/**/*.spec.ts'
+              - '!frontend/src/**/*.spec.js'
+              - '!frontend/src/**/*.test.ts'
+              - '!frontend/src/**/*.test.js'
+              - '!frontend/eslint.config.js'
+              - '!frontend/knip.json'
+              - '!frontend/.prettierrc'
+              - '!frontend/.prettierignore'
+              - '!frontend/vitest-setup-client.ts'
+              - '!frontend/env.development.example'
+              - '!frontend/scripts/home-budget.mjs'
               - 'sdk/**'
               - 'Dockerfile'
               - '.dockerignore'
@@ -227,7 +249,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: ./server
@@ -247,53 +269,16 @@ jobs:
       - name: Refuse public items nothing references
         run: python3 -I scripts/dead-code-scan.py .
 
-  audit:
-    name: Audit
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: ./server
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        run: rustup toolchain install
-
-      - name: Install cargo-audit
+      - name: Install cargo-deny and cargo-machete
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-audit
+          tool: cargo-deny,cargo-machete
 
-      - name: Run audit
-        run: cargo audit
-
-  licenses:
-    name: Licenses
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: ./server
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        run: rustup toolchain install
-
-      - name: Install cargo-deny
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deny
-
-      - name: Check licenses
+      - name: Check advisories, licenses, bans and sources
         run: cargo deny check
+
+      - name: Check for unused dependencies
+        run: cargo machete --with-metadata
 
   ts-diff:
     name: Contract diff
@@ -425,9 +410,21 @@ jobs:
         working-directory: ./frontend
         run: pnpm install --frozen-lockfile
 
-      - name: Install Playwright chromium
+      - name: Find the Playwright version
+        id: playwright
+        run: echo "version=$(node -p "require('./frontend/package.json').devDependencies['@playwright/test']")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright's Chromium
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+
+      # The journeys run Chromium headless, which is the headless shell alone.
+      # The system libraries it needs are installed every run.
+      - name: Install Playwright's Chromium
         working-directory: ./frontend
-        run: pnpm exec playwright install --with-deps chromium
+        run: pnpm exec playwright install --with-deps --only-shell chromium
 
       - name: Boot, probe, stop, then the browser journeys
         env:

@@ -51,7 +51,9 @@ pub const PREFIX: &str = "/share";
 
 /// Whether `path` is under [`PREFIX`], in any case.
 pub fn is_share_path(path: &str) -> bool {
-    path.to_lowercase().starts_with("/share/")
+    path.as_bytes()
+        .get(..7)
+        .is_some_and(|head| head.eq_ignore_ascii_case(b"/share/"))
 }
 
 /// Keeps share signatures apart from anything else the data key signs.

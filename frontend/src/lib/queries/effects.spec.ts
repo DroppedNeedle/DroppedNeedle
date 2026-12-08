@@ -10,9 +10,17 @@ const every = (feature: string, ...parts: string[]): Sweep => ({
 });
 const key = (...parts: string[]): Sweep => ({ key: parts });
 const U = 'user:u';
-// a Studio card's sources and the shared card reads beneath them
-const CARD_READS = [key(U, 'cards', 'read'), key(U, 'cards', 'visual')];
-const EVERY_CARD_READ = [every('cards', 'read'), every('cards', 'visual')];
+// card-only reads scoped by read id (canonical feature reads refresh with their feature)
+const cardRead = (...feeds: string[]): Sweep[] => feeds.map((f) => key(U, 'cards', 'read', f));
+const everyCardRead = (...feeds: string[]): Sweep[] => feeds.map((f) => every('cards', 'read', f));
+const LIBRARY_LIST_CARD_READS = ['library.albums', 'library.artists', 'library.tracks'];
+const LIBRARY_COUNT_CARD_READS = [
+	...LIBRARY_LIST_CARD_READS,
+	'library.genres',
+	'library.decades',
+	'library.formats'
+];
+const LIBRARY_CARD_READS = [...LIBRARY_COUNT_CARD_READS, 'library.artist_gap'];
 
 // What each fact refreshes. A change here changes what the app reloads after
 // a mutation or a server event.
@@ -27,7 +35,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		every('drop-import'),
 		key(U, 'search'),
 		key(U, 'albums', 'unlinked-copies'),
-		...EVERY_CARD_READ
+		...everyCardRead(...LIBRARY_CARD_READS, 'smart_playlists.tracks', 'admin.downloads')
 	],
 	libraryActivityChanged: [key(U, 'library', 'activity')],
 	libraryOperationsChanged: [
@@ -36,7 +44,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		every('library-management')
 	],
 	localChanged: [every('local')],
-	downloadsChanged: [key(U, 'downloads', 'tasks')],
+	downloadsChanged: [key(U, 'downloads', 'tasks'), ...cardRead('admin.downloads')],
 	requestsChanged: [
 		key(U, 'requests'),
 		key(U, 'discover', 'week'),
@@ -44,18 +52,27 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		key(U, 'discover', 'found'),
 		key(U, 'discover', 'new-releases'),
 		key(U, 'home', 'page'),
-		...CARD_READS
+		...cardRead('following.releases')
+	],
+	downloadRequestsChanged: [
+		key(U, 'requests'),
+		{ key: [U, 'discover', 'week'], mark: true },
+		{ key: [U, 'discover', 'weeks'], mark: true },
+		{ key: [U, 'discover', 'found'], mark: true },
+		{ key: [U, 'discover', 'new-releases'], mark: true },
+		{ key: [U, 'home', 'page'], mark: true },
+		{ key: [U, 'cards', 'read', 'following.releases'], mark: true },
+		{ key: [U, 'cards', 'read', 'admin.downloads'], mark: true }
 	],
 	searchJobChanged: [key(U, 'downloads', 'search', 'job')],
 	searchJobsChanged: [key(U, 'downloads', 'search')],
 	dropImportsChanged: [every('drop-import'), { key: [U, 'downloads', 'tasks', 'anon', 0, 'held'] }],
-	playlistsChanged: [key(U, 'playlists')],
-	newReleasesChanged: [key(U, 'following', 'new-releases-unseen')],
-	concertsChanged: [
-		key(U, 'following', 'concerts-unseen'),
-		key(U, 'following', 'concerts'),
-		...CARD_READS
+	playlistsChanged: [key(U, 'playlists'), ...cardRead('playlists.list')],
+	newReleasesChanged: [
+		key(U, 'following', 'new-releases-unseen'),
+		...cardRead('following.releases')
 	],
+	concertsChanged: [key(U, 'following', 'concerts-unseen'), key(U, 'following', 'concerts')],
 	wantedChanged: [key(U, 'wanted', 'list')],
 	recommendationsChanged: [
 		key(U, 'discover', 'feedback'),
@@ -68,8 +85,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		key(U, 'discover', 'playlist-suggestions'),
 		key(U, 'home', 'page'),
 		key(U, 'albums', 'similar'),
-		key(U, 'artist'),
-		...CARD_READS
+		key(U, 'artist')
 	],
 	tuningsChanged: [
 		key(U, 'discover', 'tunings'),
@@ -81,8 +97,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		key(U, 'discover', 'home'),
 		key(U, 'discover', 'week'),
 		key(U, 'discover', 'weeks'),
-		key(U, 'home', 'page'),
-		...CARD_READS
+		key(U, 'home', 'page')
 	],
 	statedArtistsChanged: [
 		key(U, 'discover', 'stated-artists'),
@@ -156,7 +171,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	libraryCountsChanged: [
 		key(U, 'library', 'catalog', 'stats'),
 		key(U, 'library', 'catalog', 'recently-added'),
-		...CARD_READS
+		...cardRead(...LIBRARY_COUNT_CARD_READS)
 	],
 	downloadReadinessChanged: [
 		key('shared', 'downloads', 'client-status'),
@@ -186,10 +201,15 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		key('admin', 'health', 'problems')
 	],
 	soundAnalysisChanged: [key(U, 'settings', 'sound-analysis-status')],
-	anyDownloadChanged: [every('downloads')],
+	anyDownloadChanged: [every('downloads'), ...everyCardRead('admin.downloads')],
 	anyRequestChanged: [every('requests')],
 	albumStatusChanged: [key(U, 'library', 'album', 'job')],
-	libraryChanged: [every('library'), every('local'), every('home'), ...EVERY_CARD_READ],
+	libraryChanged: [
+		every('library'),
+		every('local'),
+		every('home'),
+		...everyCardRead(...LIBRARY_CARD_READS)
+	],
 	quarantineChanged: [key('admin', 'downloads', 'quarantine')],
 	upgradesChanged: [key('admin', 'downloads', 'cutoff-unmet')],
 	autoDownloadApprovalsChanged: [key(U, 'following', 'admin-approvals')],
@@ -202,7 +222,6 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	albumLocalCopyChanged: [key(U, 'album-match', 'job', 'local')],
 	albumRemovalsChanged: [key(U, 'library', 'catalog', 'album-removals')],
 	anyLibraryActivityChanged: [every('library', 'activity')],
-	identityPreparationsChanged: [key(U, 'library', 'operations', 'identity-preparations')],
 	repairsChanged: [key('admin', 'library', 'operations', 'repairs')],
 	reviewsChanged: [key('admin', 'library', 'reviews')],
 	libraryPoliciesChanged: [key('admin', 'library', 'policy')],
@@ -217,8 +236,8 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	libraryPlacementChanged: [key(U, 'library-management', 'placement')],
 	lidarrSettingsChanged: [key('admin', 'lidarr-import', 'config')],
 	lidarrCandidatesChanged: [key(U, 'lidarr-import', 'candidates')],
-	anyFollowChanged: [every('following')],
-	homeChanged: [every('home'), ...EVERY_CARD_READ],
+	anyFollowChanged: [every('following'), ...everyCardRead('following.releases')],
+	homeChanged: [every('home')],
 	layoutChanged: [key(U, 'layouts', 'job'), key('admin', 'layouts', 'house', 'job')],
 	personalizationChanged: [
 		key('admin', 'layouts', 'personalization'),
@@ -243,16 +262,16 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		every('cards', 'feeds'),
 		every('cards', 'feed-data')
 	],
-	playlistListChanged: [key(U, 'playlists', 'list')],
+	playlistListChanged: [key(U, 'playlists', 'list'), ...cardRead('playlists.list')],
 	playlistFoldersChanged: [key(U, 'playlists', 'folders')],
 	playlistRotationChanged: [key(U, 'playlists', 'rotation'), key(U, 'playlists', 'list')],
 	smartPlaylistChanged: [
 		key(U, 'playlists', 'smart-list'),
 		key(U, 'playlists', 'smart-detail', 'job'),
 		key(U, 'playlists', 'smart-matches', 'job'),
-		...CARD_READS
+		...cardRead('smart_playlists.tracks')
 	],
-	smartPlaylistRemoved: [key(U, 'playlists', 'smart-list'), ...CARD_READS],
+	smartPlaylistRemoved: [key(U, 'playlists', 'smart-list'), ...cardRead('smart_playlists.tracks')],
 	playlistChanged: [key(U, 'playlists', 'detail', 'job'), key(U, 'playlists', 'members', 'job')],
 	pluginsChanged: [every('plugins'), every('cards', 'plugin-routes')],
 	pluginFilesChanged: [key('admin', 'plugins', 'files', 'u')],
@@ -263,11 +282,11 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		key(U, 'playlists', 'smart-detail'),
 		key(U, 'playlists', 'smart-matches'),
 		{ key: [U, 'library', 'catalog'], mark: true },
-		...CARD_READS
+		...cardRead(...LIBRARY_LIST_CARD_READS, 'smart_playlists.tracks')
 	],
 	albumMatchesChanged: [key(U, 'album-match')],
 	remoteSourceChanged: [key(U, 'remotes', 'job')],
-	anyLibraryChanged: [every('library'), ...EVERY_CARD_READ],
+	anyLibraryChanged: [every('library'), ...everyCardRead(...LIBRARY_CARD_READS)],
 	personalMixApprovalsChanged: [
 		key('admin', 'me', 'scrobble-preferences', 'personal-mix-approvals')
 	],
@@ -304,7 +323,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		{ key: [U, 'library', 'album'], mark: true },
 		{ key: [U, 'library', 'catalog', 'stats'], exact: true },
 		{ key: [U, 'library', 'catalog'], favoritesLists: true },
-		...CARD_READS
+		...cardRead(...LIBRARY_LIST_CARD_READS)
 	],
 	downloadTaskListChanged: [{ key: [U, 'downloads', 'tasks', 'anon', 0], exact: true }],
 	downloadActivityChanged: [{ key: [U, 'downloads', 'tasks', 'anon', 0, 'activity'], exact: true }],

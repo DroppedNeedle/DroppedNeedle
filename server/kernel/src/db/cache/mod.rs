@@ -430,7 +430,8 @@ impl CacheDb {
         let key = key.to_owned();
         self.read(move |connection| {
             connection
-                .query_row(sql::GET.text(), [&key], |row| {
+                .prepare_cached(sql::GET.text())?
+                .query_row([&key], |row| {
                     let kind: String = row.get(0)?;
                     Ok((kind, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
                 })
@@ -1016,11 +1017,12 @@ fn put(transaction: &Transaction<'_>, row: &CacheRow, total: &mut i64) -> rusqli
     let value_len = row.value.as_ref().map_or(0, Vec::len);
     let size = i64::try_from(row.key.len() + value_len).unwrap_or(i64::MAX);
     let old: Option<i64> = transaction
-        .query_row(sql::SIZE_OF.text(), [&row.key], |found| found.get(0))
+        .prepare_cached(sql::SIZE_OF.text())?
+        .query_row([&row.key], |found| found.get(0))
         .optional()?;
-    transaction.execute(
-        sql::PUT.text(),
-        params![
+    transaction
+        .prepare_cached(sql::PUT.text())?
+        .execute(params![
             row.key,
             row.source,
             row.kind.as_str(),
@@ -1029,8 +1031,7 @@ fn put(transaction: &Transaction<'_>, row: &CacheRow, total: &mut i64) -> rusqli
             row.fresh_until,
             row.keep_until,
             row.value,
-        ],
-    )?;
+        ])?;
     *total += size - old.unwrap_or(0);
     Ok(())
 }

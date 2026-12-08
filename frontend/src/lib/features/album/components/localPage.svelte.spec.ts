@@ -613,13 +613,15 @@ describe('refreshing album cover from the local album menu', () => {
 			const img = container.querySelector('img');
 			expect(img).not.toBeNull();
 			expect(img?.getAttribute('data-src') ?? img?.getAttribute('src') ?? '').toContain(
-				`/api/v3/covers/release-group/${RG_MBID}?size=500&_r=cafe0123`
+				`/api/v3/covers/album/${album.id}?size=500&_r=cafe0123`
 			);
 		});
-		expect(toastSpy).toHaveBeenCalledWith({
-			message: 'Cover refreshed from Cover Art Archive.',
-			type: 'success'
-		});
+		await vi.waitFor(() =>
+			expect(toastSpy).toHaveBeenCalledWith({
+				message: 'Cover refreshed from Cover Art Archive.',
+				type: 'success'
+			})
+		);
 		toastSpy.mockRestore();
 	});
 

@@ -1931,6 +1931,10 @@ impl Imports {
             return Ok((None, None));
         }
 
+        let prepared_cover = super::management::planner::prepare_embedded_cover_for(
+            &pinned.profile.artwork,
+            extras.cover.as_ref(),
+        );
         let mut planned_updates: Vec<(String, TagUpdates, bool, Vec<(String, Vec<u8>)>)> =
             Vec::with_capacity(placements.len());
 
@@ -1938,24 +1942,28 @@ impl Imports {
             let format = placement.format;
             let format_name = format.as_str().to_owned();
             let writable = super::tags::save::writable(format);
-            let bytes = match read_source_bytes(&placement.source, open_source) {
-                Ok(bytes) => bytes,
+            let check_healing = writable
+                && pinned.profile.metadata.enabled
+                && pinned.profile.metadata.normalize_tags;
+            let opened = match open_source(&placement.source) {
+                Ok(file) => file,
                 Err(_) => return Ok((None, None)),
             };
-            let normalize_file = writable
-                && pinned.profile.metadata.enabled
-                && pinned.profile.metadata.normalize_tags
-                && super::tags::save::raw_header::needs_structural_healing(format, &bytes);
-            let doc = match super::tags::save::read_document_bytes(&placement.source, &bytes) {
+            let inspected =
+                match super::tags::save::inspect_opened(&placement.source, opened, check_healing) {
+                    Ok(inspected) => inspected,
+                    Err(_) => return Ok((None, None)),
+                };
+            let normalize_file = check_healing && inspected.needs_structural_healing();
+            let doc = match inspected.field_document() {
                 Ok(fields) => super::publish::staging::document_from_fields(fields),
                 Err(_) if normalize_file => super::publish::TagDocument::empty(),
                 Err(_) => return Ok((None, None)),
             };
             let id3v23 = if normalize_file {
-                super::tags::save::id3_lands_as_v23_bytes(&placement.source, &bytes)
-                    .unwrap_or(false)
+                inspected.id3_lands_as_v23().unwrap_or(false)
             } else {
-                match super::tags::save::id3_lands_as_v23_bytes(&placement.source, &bytes) {
+                match inspected.id3_lands_as_v23() {
                     Ok(flag) => flag,
                     Err(_) => return Ok((None, None)),
                 }
@@ -1994,23 +2002,34 @@ impl Imports {
             }
             let mut embedded_blobs = Vec::new();
             if writable {
-                let Ok(blobs) =
-                    plan_single_pass_pictures(&pinned, &extras, &doc, &mut tag_plan.updates)
-                else {
+                let Ok(blobs) = plan_single_pass_pictures(
+                    &pinned.profile,
+                    &prepared_cover,
+                    &doc,
+                    &mut tag_plan.updates,
+                ) else {
                     return Ok((None, None));
                 };
                 embedded_blobs = blobs;
             }
             let dest_rel = if names_path {
-                match render_profile_dest(
-                    &pinned,
-                    &effective_release,
-                    root,
-                    &placement.track,
-                    &placement.dest_rel,
-                    placement.format,
-                    &placement.header,
-                    &tag_plan.desired,
+                match super::management::planner::render_profile_path(
+                    &super::management::planner::RenderedPathInput {
+                        pinned: &pinned,
+                        scripts: &scripts,
+                        release: &effective_release,
+                        release_track: &placement.track,
+                        disc: placement.track.disc.max(1),
+                        root_path: &root.path,
+                        fallback_rel: &placement.dest_rel,
+                        extension: placement.format.as_str(),
+                        codec: placement.format.as_str(),
+                        bit_rate: placement.header.bitrate_kbps.map(i64::from),
+                        sample_rate: placement.header.sample_rate.map(i64::from),
+                        bit_depth: placement.header.bit_depth.map(i64::from),
+                        fields: &tag_plan.desired,
+                        use_rendered_parent: organization.move_enabled,
+                    },
                 ) {
                     Ok(rendered) => rendered,
                     Err(_) => return Ok((None, None)),
@@ -2128,7 +2147,7 @@ impl Imports {
         let Some(folder) = shared_folder(placements.iter().map(|p| p.dest_rel.as_str())) else {
             return (None, false);
         };
-        let extension = cover_extension(&rendered.mime);
+        let extension = super::management::planner::cover_extension(&rendered.mime);
         let dest_rel = format!("{folder}/cover.{extension}");
         if root.policy_for(&root.path.join(&dest_rel)) != EffectivePolicy::Automatic {
             return (None, false);
@@ -2150,7 +2169,7 @@ impl Imports {
                 && (file_name.starts_with("cover.")
                     || local_patterns
                         .iter()
-                        .any(|pat| glob_match_ci(pat, &file_name)))
+                        .any(|pat| super::management::planner::glob_ci(pat, &file_name)))
         });
         if sidecar_has_cover {
             return (None, defer_on_existing_cover);
@@ -2164,7 +2183,9 @@ impl Imports {
                 entries.flatten().any(|entry| {
                     let name = entry.file_name().to_string_lossy().to_lowercase();
                     name.starts_with("cover.")
-                        || local_patterns.iter().any(|pat| glob_match_ci(pat, &name))
+                        || local_patterns
+                            .iter()
+                            .any(|pat| super::management::planner::glob_ci(pat, &name))
                 })
             });
         if disk_has_cover {
@@ -2379,18 +2400,6 @@ impl Imports {
     }
 }
 
-/// Read an import source file's bytes through the caller's opener seam.
-fn read_source_bytes(
-    path: &Path,
-    open_source: &dyn Fn(&Path) -> std::io::Result<std::fs::File>,
-) -> std::io::Result<Vec<u8>> {
-    use std::io::Read as _;
-    let mut file = open_source(path)?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
 /// Apply `import_embed_artwork` to standard (non-auto-managed) placements
 /// without altering text tags when `import_write_tags` is false.
 fn apply_standard_embedded_cover(
@@ -2413,11 +2422,10 @@ fn apply_standard_embedded_cover(
         if !super::tags::save::writable(placement.format) {
             continue;
         }
-        let existing_doc = read_source_bytes(&placement.source, open_source)
+        let existing_doc = open_source(&placement.source)
             .ok()
-            .and_then(|bytes| {
-                super::tags::save::read_document_bytes(&placement.source, &bytes).ok()
-            })
+            .and_then(|file| super::tags::save::inspect_opened(&placement.source, file, false).ok())
+            .and_then(|inspected| inspected.field_document().ok())
             .map(super::publish::staging::document_from_fields);
         let Some(doc) = existing_doc else {
             continue;
@@ -2459,89 +2467,23 @@ fn apply_standard_embedded_cover(
     }
 }
 
-/// Plan embedded pictures for a single-pass auto-managed file, matching
-/// `management::planner::plan_pictures`.
+/// Plan embedded pictures for a single-pass auto-managed file, sharing
+/// `management::planner::resolve_pictures`.
 fn plan_single_pass_pictures(
-    pinned: &super::management::models::PinnedProfile,
-    extras: &super::management::enrich::AlbumExtras,
+    profile: &droppedneedle_kernel::runtime_config::sections::LibraryManagementProfile,
+    prepared_cover: &super::management::planner::PreparedCover,
     doc: &super::publish::TagDocument,
     updates: &mut TagUpdates,
 ) -> Result<Vec<(String, Vec<u8>)>, ()> {
-    let art = &pinned.profile.artwork;
-    let metadata = &pinned.profile.metadata;
-    let scrub = metadata.enabled
-        && metadata.scrub_unmanaged_tags
-        && !metadata.preserve_embedded_art_during_scrub;
-    if !art.embedded_enabled && !scrub {
-        return Ok(Vec::new());
-    }
-    let Some(existing) = doc.pictures.clone() else {
+    let Some(planned) = super::management::planner::resolve_pictures(profile, prepared_cover, doc)?
+    else {
         return Ok(Vec::new());
     };
-    let current_front = existing.iter().find(|picture| picture.kind == 3);
-    let mut new_cover: Option<(PictureRef, Vec<u8>)> = None;
-    if art.embedded_enabled
-        && let Some(cover) = &extras.cover
-        && let Some(rendered) = super::management::enrich::render_cover(
-            &cover.bytes,
-            art.embedded_maximum_size,
-            art.embedded_format,
-        )
-    {
-        let new_sha = sha256_hex(&rendered.bytes);
-        let holds_it = current_front.is_some_and(|front| front.sha256 == new_sha);
-        let larger = art.never_replace_with_smaller
-            && current_front
-                .and_then(|front| doc.picture_bytes.get(&front.sha256))
-                .and_then(|bytes| {
-                    let fmt = image::guess_format(bytes).ok()?;
-                    image::ImageReader::with_format(std::io::Cursor::new(bytes), fmt)
-                        .into_dimensions()
-                        .ok()
-                })
-                .is_some_and(|(w, h)| {
-                    u64::from(w) * u64::from(h)
-                        > u64::from(rendered.width) * u64::from(rendered.height)
-                });
-        if !holds_it && !larger {
-            new_cover = Some((
-                PictureRef::new(3, rendered.mime, "", new_sha, None),
-                rendered.bytes,
-            ));
-        }
-    }
-    let mut pictures: Vec<PictureRef> = Vec::new();
-    match &new_cover {
-        Some((picture, _)) => pictures.push(picture.clone()),
-        None if art.embedded_enabled || !scrub => pictures.extend(current_front.cloned()),
-        None => {}
-    }
-    if !scrub {
-        let front_at = existing.iter().position(|picture| picture.kind == 3);
-        pictures.extend(
-            existing
-                .iter()
-                .enumerate()
-                .filter(|(idx, _)| Some(*idx) != front_at)
-                .map(|(_, picture)| picture.clone()),
-        );
-    }
-    let unchanged = pictures.len() == existing.len()
-        && pictures
-            .iter()
-            .zip(&existing)
-            .all(|(planned, held)| planned.same_picture(held));
-    if unchanged {
-        return Ok(Vec::new());
-    }
-    if !existing.iter().chain(&pictures).all(PictureRef::recordable) {
-        return Err(());
-    }
-    let mut blobs = Vec::new();
-    for picture in &pictures {
-        match &new_cover {
-            Some((cover, bytes)) if cover.sha256 == picture.sha256 => {
-                blobs.push((picture.sha256.clone(), bytes.clone()));
+    let mut blobs = Vec::with_capacity(planned.pictures.len());
+    for picture in &planned.pictures {
+        match &planned.new_cover {
+            Some((cover, rendered)) if cover.sha256 == picture.sha256 => {
+                blobs.push((picture.sha256.clone(), rendered.bytes.clone()));
             }
             _ => {
                 let Some(bytes) = doc.picture_bytes.get(&picture.sha256) else {
@@ -2551,138 +2493,8 @@ fn plan_single_pass_pictures(
             }
         }
     }
-    updates.set_pictures(pictures);
+    updates.set_pictures(planned.pictures);
     Ok(blobs)
-}
-
-/// Render a destination relative path from a pinned Management profile's
-/// naming script, multi-disc script, and path rules, matching
-/// `management::planner::destination`.
-#[allow(clippy::too_many_arguments)]
-fn render_profile_dest(
-    pinned: &super::management::models::PinnedProfile,
-    release: &Release,
-    root: &LibraryRoot,
-    track: &super::matching::ReleaseTrack,
-    fallback_dest: &str,
-    format: AudioFormat,
-    header: &HeaderInfo,
-    fields: &BTreeMap<String, Vec<String>>,
-) -> Result<String, ()> {
-    use super::management::{profile, script};
-
-    let organization = &pinned.profile.organization;
-    let naming = match &pinned.multi_disc_naming_script {
-        Some(multi) if release.media.len() > 1 => multi,
-        _ => &pinned.naming_script,
-    };
-    let disc = track.disc.max(1);
-    let medium = release.media.iter().find(|medium| medium.position == disc);
-    let (album_artist_disambiguation, artist_disambiguation) =
-        profile::artist_disambiguations(release, track);
-    let primary_album_artist = match profile::primary_album_artist(
-        release,
-        &profile::main_artist_naming(&pinned.profile, release),
-    ) {
-        Some(name) => name,
-        None if super::management::enrich::naming_scripts_read(
-            pinned,
-            &["primary_album_artist"],
-        ) =>
-        {
-            return Err(());
-        }
-        None => String::new(),
-    };
-    let ext = script::cased_extension(format.as_str(), organization.compatibility.extension_case);
-    let facts = profile::NamingFacts {
-        extension: &ext,
-        codec: format.as_str(),
-        bit_rate: header.bitrate_kbps.map(i64::from),
-        sample_rate: header.sample_rate.map(i64::from),
-        bit_depth: header.bit_depth.map(i64::from),
-        medium_format: medium.and_then(|m| m.format.clone()).unwrap_or_default(),
-        medium_number: i64::from(disc),
-        album_disambiguation: release.disambiguation.clone().unwrap_or_default(),
-        album_artist_disambiguation,
-        artist_disambiguation,
-        primary_album_artist,
-    };
-    let variables = profile::naming_variables(fields, &facts);
-    let mut matched_template: Option<&str> = None;
-    for rule in &organization.path_rules {
-        let expr = script::compile_expression(&rule.condition, 1, 1).map_err(|_| ())?;
-        let truthy = script::evaluate(&expr, &variables, &mut script::Budget::default())
-            .map_err(|_| ())?
-            .truthy();
-        if truthy {
-            matched_template = Some(rule.template.as_str());
-            break;
-        }
-    }
-    let template_source = matched_template.unwrap_or(&naming.source);
-    let rendered = script::render_path(
-        template_source,
-        &variables,
-        &organization.compatibility,
-        &root.path.to_string_lossy(),
-    )
-    .map_err(|_| ())?;
-    let rendered_path = Path::new(&rendered);
-    let fallback_path = Path::new(fallback_dest);
-    let parent = if organization.move_enabled {
-        rendered_path.parent()
-    } else {
-        fallback_path.parent()
-    };
-    let name = if organization.rename_enabled {
-        rendered_path.file_name()
-    } else {
-        fallback_path.file_name()
-    };
-    let Some(name) = name else {
-        return Err(());
-    };
-    let combined = match parent {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.join(name),
-        _ => PathBuf::from(name),
-    };
-    Ok(combined.to_string_lossy().into_owned())
-}
-
-fn cover_extension(mime: &str) -> &'static str {
-    match mime {
-        "image/png" => "png",
-        "image/webp" => "webp",
-        _ => "jpg",
-    }
-}
-
-fn glob_match_ci(pattern: &str, name_lower: &str) -> bool {
-    let p: Vec<char> = pattern.to_lowercase().chars().collect();
-    let s: Vec<char> = name_lower.chars().collect();
-    let (mut pi, mut si) = (0usize, 0usize);
-    let (mut star_pi, mut star_si) = (None, 0usize);
-    while si < s.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == s[si]) {
-            pi += 1;
-            si += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star_pi = Some(pi);
-            star_si = si;
-            pi += 1;
-        } else if let Some(sp) = star_pi {
-            pi = sp + 1;
-            star_si += 1;
-            si = star_si;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
 }
 
 type ImportSourceEntry<'a> = (&'a PathBuf, super::matching::ReleaseTrack, &'a [String]);

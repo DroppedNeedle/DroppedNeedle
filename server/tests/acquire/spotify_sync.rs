@@ -234,6 +234,40 @@ impl Rig {
     fn mark(&self) -> usize {
         self.spotify.snapshot().spotify_paths.len()
     }
+
+    async fn reset_phase(&self) {
+        self.app
+            .until("running spotify jobs settle", || async {
+                let running: i64 = self
+                    .app
+                    .db()
+                    .query_row(
+                        "SELECT COUNT(*) FROM durable_jobs \
+                         WHERE kind IN ('spotify.sync', 'spotify.import') AND state = 'running'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                (running == 0).then_some(())
+            })
+            .await;
+        self.app
+            .seed(
+                "DELETE FROM durable_jobs WHERE kind IN ('spotify.sync', 'spotify.import'); \
+                 DELETE FROM acquire_playlist_syncs; \
+                 DELETE FROM catalog_playlist_source_songs; \
+                 DELETE FROM catalog_playlist_tracks; \
+                 DELETE FROM catalog_playlist_members; \
+                 DELETE FROM catalog_playlists; \
+                 DELETE FROM request_history_requesters; \
+                 DELETE FROM request_history_dismissals; \
+                 DELETE FROM request_history; \
+                 DELETE FROM download_idempotency_keys; \
+                 UPDATE download_tasks SET status = 'cancelled', cleared_at = 1 \
+                   WHERE status NOT IN ('completed', 'partial', 'failed', 'cancelled');",
+            )
+            .await;
+    }
 }
 
 fn titles(app: &TestApp, playlist_id: &str) -> Vec<String> {
@@ -260,15 +294,37 @@ fn song(n: u32) -> Value {
     )
 }
 
+/// Playlist sync lifecycle: backfilling ISRCs on old entries, incremental
+/// updates/deletes/save-failure recovery, seeding pre-source-song playlists,
+/// racing queued imports, Liked Songs top-insertion/scopes, and turning sync
+/// off / refused token recovery.
+#[tokio::test]
+async fn spotify_sync_playlist_lifecycle_and_recovery() {
+    let rig = rig("spotify-sync-lifecycle").await;
+    let ada = rig.app.login_user("ada").await;
+    rig.link(&ada, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+
+    old_entries_take_their_isrcs_and_find_their_albums(&rig, &ada).await;
+    rig.reset_phase().await;
+    a_synced_playlist_takes_new_songs_once_and_keeps_the_rest(&rig, &ada).await;
+    rig.reset_phase().await;
+    a_playlist_imported_before_is_seeded_without_duplicates(&rig, &ada).await;
+    rig.reset_phase().await;
+    an_import_queued_before_sync_leaves_the_playlist_to_it(&rig, &ada).await;
+    rig.reset_phase().await;
+    liked_songs_take_new_likes_at_the_top_from_the_first_page(&rig, &ada).await;
+    rig.reset_phase().await;
+    // Runs last because it configures the mock accounts server to refuse refreshes.
+    sync_off_cancels_and_a_refused_link_reads_not_linked(&rig, &ada).await;
+
+    rig.app.stop().await;
+}
+
 /// Entries imported before playlists kept ISRCs get them from Spotify's
 /// songs: when sync first pairs them with the songs they are, and on a
 /// later read of a playlist paired before. Each song is then looked up by
 /// its ISRC at once, so its album is found.
-#[tokio::test]
-async fn old_entries_take_their_isrcs_and_find_their_albums() {
-    let rig = rig("spotify-sync-old-isrcs").await;
-    let ada = rig.app.login_user("ada").await;
-    rig.link(&ada, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+async fn old_entries_take_their_isrcs_and_find_their_albums(rig: &Rig, ada: &Login) {
     // Imported under other album ids, so nothing proven then is reused.
     let imported = |n: u32| {
         spotify_track(
@@ -281,7 +337,7 @@ async fn old_entries_take_their_isrcs_and_find_their_albums() {
     };
     rig.spotify
         .set_playlist("sp-older", "v1", vec![imported(1), imported(2)]);
-    let playlist_id = rig.import(&ada, "sp-older", 2).await;
+    let playlist_id = rig.import(ada, "sp-older", 2).await;
     rig.spotify
         .set_playlist("sp-older", "v2", vec![song(1), song(2)]);
     // As an import before ISRCs were kept left them: no ISRC, no album.
@@ -317,7 +373,7 @@ async fn old_entries_take_their_isrcs_and_find_their_albums() {
         ]
     };
 
-    let (status, body) = rig.switch(&ada, &playlist_id, true).await;
+    let (status, body) = rig.switch(ada, &playlist_id, true).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     rig.app
         .until("the first pass", || async {
@@ -336,10 +392,8 @@ async fn old_entries_take_their_isrcs_and_find_their_albums() {
         .await;
     rig.spotify
         .set_playlist("sp-older", "v3", vec![song(1), song(2)]);
-    rig.pass(&ada, "sp-older", &playlist_id).await;
+    rig.pass(ada, "sp-older", &playlist_id).await;
     assert_eq!(filed(), found(), "a later read fills them and looks again");
-
-    rig.app.stop().await;
 }
 
 /// Turning sync on reads the playlist once. A pass at the same version
@@ -348,17 +402,13 @@ async fn old_entries_take_their_isrcs_and_find_their_albums() {
 /// one removed on Spotify stays. A save that fails keeps the old version,
 /// so the next pass adds the song once. An editor may read the sync but
 /// not change it.
-#[tokio::test]
-async fn a_synced_playlist_takes_new_songs_once_and_keeps_the_rest() {
-    let rig = rig("spotify-sync-playlist").await;
-    let ada = rig.app.login_user("ada").await;
-    rig.link(&ada, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+async fn a_synced_playlist_takes_new_songs_once_and_keeps_the_rest(rig: &Rig, ada: &Login) {
     rig.spotify
         .set_playlist("sp-sync", "v1", vec![song(1), song(2)]);
-    let playlist_id = rig.import(&ada, "sp-sync", 2).await;
+    let playlist_id = rig.import(ada, "sp-sync", 2).await;
 
     let mark = rig.mark();
-    let (status, body) = rig.switch(&ada, &playlist_id, true).await;
+    let (status, body) = rig.switch(ada, &playlist_id, true).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["enabled"], true, "{body}");
     rig.app
@@ -374,7 +424,7 @@ async fn a_synced_playlist_takes_new_songs_once_and_keeps_the_rest() {
     assert_eq!(titles(&rig.app, &playlist_id), ["Song 1", "Song 2"]);
 
     let mark = rig.mark();
-    rig.pass(&ada, "sp-sync", &playlist_id).await;
+    rig.pass(ada, "sp-sync", &playlist_id).await;
     assert_eq!(
         rig.calls_since(mark),
         ["/playlists/sp-sync"],
@@ -384,7 +434,7 @@ async fn a_synced_playlist_takes_new_songs_once_and_keeps_the_rest() {
     rig.spotify
         .set_playlist("sp-sync", "", vec![song(1), song(2)]);
     let mark = rig.mark();
-    rig.pass(&ada, "sp-sync", &playlist_id).await;
+    rig.pass(ada, "sp-sync", &playlist_id).await;
     assert_eq!(
         rig.calls_since(mark),
         ["/playlists/sp-sync", "/playlists/sp-sync/items"],
@@ -393,7 +443,7 @@ async fn a_synced_playlist_takes_new_songs_once_and_keeps_the_rest() {
 
     rig.spotify
         .set_playlist("sp-sync", "v2", vec![song(1), song(2), song(3)]);
-    rig.pass(&ada, "sp-sync", &playlist_id).await;
+    rig.pass(ada, "sp-sync", &playlist_id).await;
     assert_eq!(
         titles(&rig.app, &playlist_id),
         ["Song 1", "Song 2", "Song 3"]
@@ -411,7 +461,7 @@ async fn a_synced_playlist_takes_new_songs_once_and_keeps_the_rest() {
         .unwrap();
     let (status, body) = rig
         .call(
-            &ada,
+            ada,
             "DELETE",
             &format!("/api/v3/playlists/{playlist_id}/tracks/{entry}"),
             None,
@@ -420,7 +470,7 @@ async fn a_synced_playlist_takes_new_songs_once_and_keeps_the_rest() {
     assert!(status.is_success(), "{status} {body}");
     rig.spotify
         .set_playlist("sp-sync", "v3", vec![song(2), song(3), song(4)]);
-    rig.pass(&ada, "sp-sync", &playlist_id).await;
+    rig.pass(ada, "sp-sync", &playlist_id).await;
     assert_eq!(
         titles(&rig.app, &playlist_id),
         ["Song 1", "Song 3", "Song 4"],
@@ -435,14 +485,14 @@ async fn a_synced_playlist_takes_new_songs_once_and_keeps_the_rest() {
         .await;
     rig.spotify
         .set_playlist("sp-sync", "v4", vec![song(3), song(4), song(5)]);
-    rig.pass(&ada, "sp-sync", &playlist_id).await;
+    rig.pass(ada, "sp-sync", &playlist_id).await;
     assert_eq!(
         rig.failure_and_version(&playlist_id),
         (Some("save_failed".to_owned()), Some("v3".to_owned())),
         "a failed save keeps the version before it"
     );
     rig.app.seed("DROP TRIGGER test_refuse_songs").await;
-    rig.pass(&ada, "sp-sync", &playlist_id).await;
+    rig.pass(ada, "sp-sync", &playlist_id).await;
     assert_eq!(
         titles(&rig.app, &playlist_id),
         ["Song 1", "Song 3", "Song 4", "Song 5"]
@@ -472,21 +522,15 @@ async fn a_synced_playlist_takes_new_songs_once_and_keeps_the_rest() {
     assert_eq!(body["enabled"], true);
     let (status, _) = rig.switch(&bo, &playlist_id, false).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "only the owner switches it");
-
-    rig.app.stop().await;
 }
 
 /// A playlist imported before its songs were kept takes its first pass's
 /// songs once: the rows already there are paired with the songs they are,
 /// and only the new one is added.
-#[tokio::test]
-async fn a_playlist_imported_before_is_seeded_without_duplicates() {
-    let rig = rig("spotify-sync-seed").await;
-    let ada = rig.app.login_user("ada").await;
-    rig.link(&ada, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+async fn a_playlist_imported_before_is_seeded_without_duplicates(rig: &Rig, ada: &Login) {
     rig.spotify
         .set_playlist("sp-old", "v1", vec![song(1), song(2)]);
-    let playlist_id = rig.import(&ada, "sp-old", 2).await;
+    let playlist_id = rig.import(ada, "sp-old", 2).await;
     rig.app
         .seed(format!(
             "DELETE FROM catalog_playlist_source_songs WHERE playlist_id = '{playlist_id}'"
@@ -495,7 +539,7 @@ async fn a_playlist_imported_before_is_seeded_without_duplicates() {
     rig.spotify
         .set_playlist("sp-old", "v2", vec![song(1), song(2), song(3)]);
 
-    let (status, body) = rig.switch(&ada, &playlist_id, true).await;
+    let (status, body) = rig.switch(ada, &playlist_id, true).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     rig.app
         .until("the first pass", || async {
@@ -517,22 +561,16 @@ async fn a_playlist_imported_before_is_seeded_without_duplicates() {
         )
         .unwrap();
     assert_eq!(kept, 3, "each row is kept as the song it is");
-
-    rig.app.stop().await;
 }
 
 /// An import queued before its playlist's sync was turned on never
 /// replaces what the sync keeps: the pass waits for it, and the import,
 /// finding sync on, writes nothing and leaves the playlist to the pass. A
 /// song taken before and since removed on Spotify stays.
-#[tokio::test]
-async fn an_import_queued_before_sync_leaves_the_playlist_to_it() {
-    let rig = rig("spotify-sync-import-race").await;
-    let ada = rig.app.login_user("ada").await;
-    rig.link(&ada, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+async fn an_import_queued_before_sync_leaves_the_playlist_to_it(rig: &Rig, ada: &Login) {
     rig.spotify
         .set_playlist("sp-race", "v1", vec![song(1), song(2)]);
-    let playlist_id = rig.import(&ada, "sp-race", 2).await;
+    let playlist_id = rig.import(ada, "sp-race", 2).await;
     let payload = json!({
         "user_id": ada.user_id,
         "spotify_playlist_id": "sp-race",
@@ -549,7 +587,7 @@ async fn an_import_queued_before_sync_leaves_the_playlist_to_it() {
     rig.spotify
         .set_playlist("sp-race", "v2", vec![song(1), song(2), song(3)]);
 
-    let (status, body) = rig.switch(&ada, &playlist_id, true).await;
+    let (status, body) = rig.switch(ada, &playlist_id, true).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     rig.app
         .until("the first pass", || async {
@@ -566,7 +604,7 @@ async fn an_import_queued_before_sync_leaves_the_playlist_to_it() {
         .await;
     rig.app
         .until("the import", || async {
-            (!rig.import_waiting(&ada, "sp-race") && rig.passes(&playlist_id, "running") == 0)
+            (!rig.import_waiting(ada, "sp-race") && rig.passes(&playlist_id, "running") == 0)
                 .then_some(())
         })
         .await;
@@ -576,7 +614,7 @@ async fn an_import_queued_before_sync_leaves_the_playlist_to_it() {
              WHERE kind = 'spotify.sync' AND state = 'queued'",
         )
         .await;
-    rig.pass(&ada, "sp-race", &playlist_id).await;
+    rig.pass(ada, "sp-race", &playlist_id).await;
 
     assert_eq!(
         titles(&rig.app, &playlist_id),
@@ -593,30 +631,25 @@ async fn an_import_queued_before_sync_leaves_the_playlist_to_it() {
         )
         .unwrap();
     assert_eq!(kept, 3, "every song the playlist took is still kept");
-
-    rig.app.stop().await;
 }
 
 /// Liked Songs is read newest first, only to the first page holding a
 /// song already taken, and its new likes go at the top in Spotify's order.
 /// Its sync needs the scope that reads it.
-#[tokio::test]
-async fn liked_songs_take_new_likes_at_the_top_from_the_first_page() {
-    let rig = rig("spotify-sync-liked").await;
-    let ada = rig.app.login_user("ada").await;
-    rig.link(&ada, "playlist-read-private", SPOTIFY_TOKEN).await;
+async fn liked_songs_take_new_likes_at_the_top_from_the_first_page(rig: &Rig, ada: &Login) {
+    rig.link(ada, "playlist-read-private", SPOTIFY_TOKEN).await;
     let (status, body) = rig
         .call(
-            &ada,
+            ada,
             "POST",
             "/api/v3/acquire/spotify/liked-songs/import",
             None,
         )
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    rig.link(&ada, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
-    let playlist_id = rig.import(&ada, "liked", SPOTIFY_LIKED_DEFAULT).await;
-    let (status, body) = rig.switch(&ada, &playlist_id, true).await;
+    rig.link(ada, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+    let playlist_id = rig.import(ada, "liked", SPOTIFY_LIKED_DEFAULT).await;
+    let (status, body) = rig.switch(ada, &playlist_id, true).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     rig.app
         .until("the first pass", || async {
@@ -637,7 +670,7 @@ async fn liked_songs_take_new_likes_at_the_top_from_the_first_page() {
     }));
     rig.spotify.set_liked(liked);
     let mark = rig.mark();
-    rig.pass(&ada, "liked", &playlist_id).await;
+    rig.pass(ada, "liked", &playlist_id).await;
     assert_eq!(
         rig.calls_since(mark),
         ["/me/tracks"],
@@ -651,44 +684,39 @@ async fn liked_songs_take_new_likes_at_the_top_from_the_first_page() {
         "new likes on top"
     );
 
-    rig.link(&ada, "playlist-read-private", SPOTIFY_TOKEN).await;
-    rig.switch(&ada, &playlist_id, false).await;
-    let (status, body) = rig.switch(&ada, &playlist_id, true).await;
+    rig.link(ada, "playlist-read-private", SPOTIFY_TOKEN).await;
+    rig.switch(ada, &playlist_id, false).await;
+    let (status, body) = rig.switch(ada, &playlist_id, true).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"]["code"], "SPOTIFY_RECONNECT_NEEDED");
-
-    rig.app.stop().await;
 }
 
 /// Turning sync off cancels its queued pass. A link Spotify no longer
 /// honours (the token refused, then the refresh refused) is recorded as
 /// one closed reason, never Spotify's own words.
-#[tokio::test]
-async fn sync_off_cancels_and_a_refused_link_reads_not_linked() {
-    let rig = rig("spotify-sync-refused").await;
-    let ada = rig.app.login_user("ada").await;
-    rig.link(&ada, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+async fn sync_off_cancels_and_a_refused_link_reads_not_linked(rig: &Rig, ada: &Login) {
+    rig.link(ada, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
     rig.spotify.set_playlist("sp-gone", "v1", vec![song(1)]);
-    let playlist_id = rig.import(&ada, "sp-gone", 1).await;
+    let playlist_id = rig.import(ada, "sp-gone", 1).await;
 
-    let (status, body) = rig.switch(&ada, &playlist_id, true).await;
+    let (status, body) = rig.switch(ada, &playlist_id, true).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     rig.app
         .until("the first pass", || async {
             rig.checked_at(&playlist_id).map(|_| ())
         })
         .await;
-    rig.link(&ada, SPOTIFY_SCOPES, "a-token-spotify-refuses")
+    rig.link(ada, SPOTIFY_SCOPES, "a-token-spotify-refuses")
         .await;
     rig.spotify.refuse_refresh(400, "invalid_grant");
-    rig.pass(&ada, "sp-gone", &playlist_id).await;
+    rig.pass(ada, "sp-gone", &playlist_id).await;
     assert_eq!(
         rig.failure_and_version(&playlist_id).0.as_deref(),
         Some("not_linked")
     );
     let (status, body) = rig
         .call(
-            &ada,
+            ada,
             "GET",
             &format!("/api/v3/playlists/{playlist_id}/sync"),
             None,
@@ -714,7 +742,7 @@ async fn sync_off_cancels_and_a_refused_link_reads_not_linked() {
         .enqueue_all(vec![playlist_id.clone()])
         .await
         .expect("the pass queues");
-    let (status, body) = rig.switch(&ada, &playlist_id, false).await;
+    let (status, body) = rig.switch(ada, &playlist_id, false).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["enabled"], false);
     let live: i64 = rig
@@ -728,8 +756,6 @@ async fn sync_off_cancels_and_a_refused_link_reads_not_linked() {
         )
         .unwrap();
     assert_eq!(live, 0, "turning sync off cancels its pass");
-
-    rig.app.stop().await;
 }
 
 /// The keys of the requests `who` filed (`track:` and a recording, or a
@@ -751,6 +777,17 @@ fn requests_of(app: &TestApp, who: &Login) -> (Vec<String>, usize) {
         .filter(|(_, status)| status == "awaiting_approval")
         .count();
     (rows.into_iter().map(|(key, _)| key).collect(), waiting)
+}
+
+/// The album title the request for `key` was filed under.
+fn requested_album(app: &TestApp, key: &str) -> String {
+    app.db()
+        .query_row(
+            "SELECT album_title FROM request_history WHERE musicbrainz_id_lower = ?1",
+            [key],
+            |row| row.get(0),
+        )
+        .unwrap()
 }
 
 /// `songs` as `who`'s Spotify playlist `spotify_id`, imported and synced,
@@ -835,19 +872,44 @@ async fn sync_of(rig: &Rig, who: &Login, playlist_id: &str) -> Value {
     body
 }
 
+/// Grants, roles, request-missing interaction, quotas, refused songs, pass
+/// budgets, and waiting-grant behavior sharing one app boot.
+#[tokio::test]
+async fn spotify_sync_grants_budgets_and_requests() {
+    let rig = rig("spotify-sync-grants").await;
+    let admin = admin(&rig).await;
+
+    // Runs first while the MusicBrainz cache is cold so the import ISRC read
+    // count is exact.
+    a_plain_users_sync_requests_only_under_its_grant(&rig, &admin).await;
+    rig.reset_phase().await;
+    a_trusted_sync_asks_for_each_album_once(&rig, &admin).await;
+    rig.reset_phase().await;
+    request_missing_leaves_the_syncs_songs_to_it(&rig, &admin).await;
+    rig.reset_phase().await;
+    a_full_quota_holds_and_an_ended_request_is_never_asked_again(&rig, &admin).await;
+    rig.reset_phase().await;
+    a_refused_song_waits_for_its_next_look(&rig, &admin).await;
+    rig.reset_phase().await;
+    a_backlog_already_asked_for_keeps_to_the_pass_budget(&rig, &admin).await;
+    rig.reset_phase().await;
+    a_sync_waiting_for_its_grant_still_finds_albums(&rig).await;
+    rig.reset_phase().await;
+    a_waiting_pass_visits_only_songs_without_an_album(&rig).await;
+
+    rig.app.stop().await;
+}
+
 /// A plain user's synced playlist asks an admin once, and requests nothing
 /// and asks MusicBrainz nothing until a yes. After the yes its songs are
 /// requested by themselves, as songs that wait for no approval, 25 a pass
 /// until it has caught up, from the ISRC reads the import made. Once the
 /// yes is taken back new songs are still added and nothing is requested.
-#[tokio::test]
-async fn a_plain_users_sync_requests_only_under_its_grant() {
-    let rig = rig("spotify-sync-grant").await;
-    let admin = admin(&rig).await;
+async fn a_plain_users_sync_requests_only_under_its_grant(rig: &Rig, admin: &Login) {
     let ada = rig.app.login_user("ada").await;
     rig.link(&ada, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
     let before_import = rig.musicbrainz.calls().len();
-    let playlist_id = synced(&rig, &ada, "sp-grant", (1..=30).map(song).collect()).await;
+    let playlist_id = synced(rig, &ada, "sp-grant", (1..=30).map(song).collect()).await;
     let after_import = rig.musicbrainz.calls().len();
     assert_eq!(
         after_import - before_import,
@@ -859,10 +921,10 @@ async fn a_plain_users_sync_requests_only_under_its_grant() {
         0,
         "nothing before a yes"
     );
-    assert_eq!(sync_of(&rig, &ada, &playlist_id).await["grant"], "waiting");
+    assert_eq!(sync_of(rig, &ada, &playlist_id).await["grant"], "waiting");
     let (status, asks) = rig
         .call(
-            &admin,
+            admin,
             "GET",
             "/api/v3/requests/playlist-sync-approvals",
             None,
@@ -872,10 +934,10 @@ async fn a_plain_users_sync_requests_only_under_its_grant() {
     assert_eq!(asks["count"], 1, "{asks}");
     assert_eq!(asks["items"][0]["playlist_id"], playlist_id.as_str());
     assert_eq!(asks["items"][0]["song_count"], 30);
-    assert_eq!(badge(&rig, &admin).await, 1, "the ask counts on the badge");
+    assert_eq!(badge(rig, admin).await, 1, "the ask counts on the badge");
 
-    decide(&rig, &admin, &playlist_id, "approve").await;
-    assert_eq!(badge(&rig, &admin).await, 0, "and leaves it once approved");
+    decide(rig, admin, &playlist_id, "approve").await;
+    assert_eq!(badge(rig, admin).await, 0, "and leaves it once approved");
     let (filed, waiting) = requests_of(&rig.app, &ada);
     assert_eq!(filed.len(), 25, "25 songs a pass: {filed:?}");
     assert_eq!(waiting, 0, "songs under the grant wait for no approval");
@@ -896,11 +958,11 @@ async fn a_plain_users_sync_requests_only_under_its_grant() {
         "the rest next pass"
     );
     assert_eq!(
-        sync_of(&rig, &ada, &playlist_id).await["progress"],
+        sync_of(rig, &ada, &playlist_id).await["progress"],
         "caught_up"
     );
 
-    decide(&rig, &admin, &playlist_id, "revoke").await;
+    decide(rig, admin, &playlist_id, "revoke").await;
     rig.spotify
         .set_playlist("sp-grant", "v2", (1..=31).map(song).collect());
     rig.pass(&ada, "sp-grant", &playlist_id).await;
@@ -914,20 +976,15 @@ async fn a_plain_users_sync_requests_only_under_its_grant() {
         30,
         "nothing is requested"
     );
-    assert_eq!(sync_of(&rig, &ada, &playlist_id).await["grant"], "revoked");
-
-    rig.app.stop().await;
+    assert_eq!(sync_of(rig, &ada, &playlist_id).await["grant"], "revoked");
 }
 
 /// A trusted user's sync needs no grant, and asking for whole albums asks
 /// once for an album two of its songs are on. Demoted to a plain user, the
 /// owner's next pass asks an admin and requests nothing.
-#[tokio::test]
-async fn a_trusted_sync_asks_for_each_album_once() {
-    let rig = rig("spotify-sync-albums").await;
-    let admin = admin(&rig).await;
-    let tess = rig.app.login_user("tess").await;
-    set_role(&rig, &admin, &tess, "trusted").await;
+async fn a_trusted_sync_asks_for_each_album_once(rig: &Rig, admin: &Login) {
+    let tess = rig.app.login_user("tess_albums").await;
+    set_role(rig, admin, &tess, "trusted").await;
     rig.link(&tess, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
     let mut twin = song(901);
     twin["album"] = song(1)["album"].clone();
@@ -956,7 +1013,7 @@ async fn a_trusted_sync_asks_for_each_album_once() {
         "one ask an album"
     );
 
-    set_role(&rig, &admin, &tess, "user").await;
+    set_role(rig, admin, &tess, "user").await;
     rig.spotify
         .set_playlist("sp-albums", "v2", vec![song(1), song(3), song(4)]);
     rig.pass(&tess, "sp-albums", &playlist_id).await;
@@ -979,8 +1036,6 @@ async fn a_trusted_sync_asks_for_each_album_once() {
         (asked, 0),
         "and requests nothing"
     );
-
-    rig.app.stop().await;
 }
 
 /// Songs a sync is about to ask for are not offered by Request missing:
@@ -988,12 +1043,9 @@ async fn a_trusted_sync_asks_for_each_album_once() {
 /// them to the sync. A song the sync tried and could not ask for (its next
 /// look put off) is offered again, and a press on one entry still asks
 /// for it.
-#[tokio::test]
-async fn request_missing_leaves_the_syncs_songs_to_it() {
-    let rig = rig("spotify-sync-banner").await;
-    let admin = admin(&rig).await;
-    let tess = rig.app.login_user("tess").await;
-    set_role(&rig, &admin, &tess, "trusted").await;
+async fn request_missing_leaves_the_syncs_songs_to_it(rig: &Rig, admin: &Login) {
+    let tess = rig.app.login_user("tess_banner").await;
+    set_role(rig, admin, &tess, "trusted").await;
     rig.link(&tess, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
     rig.spotify
         .set_playlist("sp-banner", "v1", (1..=30).map(song).collect());
@@ -1062,20 +1114,15 @@ async fn request_missing_leaves_the_syncs_songs_to_it() {
     let (status, pressed) = press(Some(&queued[0])).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{pressed}");
     assert_eq!(pressed["requested"], 1, "{pressed}");
-
-    rig.app.stop().await;
 }
 
 /// A full quota holds a sync's requests, and the songs are requested once
 /// there is room. A request that ended is never asked again, even once the
 /// request list forgets it.
-#[tokio::test]
-async fn a_full_quota_holds_and_an_ended_request_is_never_asked_again() {
-    let rig = rig("spotify-sync-quota").await;
-    let admin = admin(&rig).await;
+async fn a_full_quota_holds_and_an_ended_request_is_never_asked_again(rig: &Rig, admin: &Login) {
     let quin = rig.app.login_user("quin").await;
     let quota = |count: u32| {
-        let (rig, admin, quin) = (&rig, &admin, &quin);
+        let (rig, admin, quin) = (rig, admin, &quin);
         async move {
             let (status, body) = rig
                 .call(
@@ -1090,14 +1137,14 @@ async fn a_full_quota_holds_and_an_ended_request_is_never_asked_again() {
     };
     quota(1).await;
     rig.link(&quin, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
-    let playlist_id = synced(&rig, &quin, "sp-quota", vec![song(4), song(5)]).await;
-    decide(&rig, &admin, &playlist_id, "approve").await;
+    let playlist_id = synced(rig, &quin, "sp-quota", vec![song(4), song(5)]).await;
+    decide(rig, admin, &playlist_id, "approve").await;
     let song_4 = format!("track:{}", sync_recording(4));
     assert_eq!(
         requests_of(&rig.app, &quin).0,
         std::slice::from_ref(&song_4)
     );
-    assert_eq!(sync_of(&rig, &quin, &playlist_id).await["hold"], "quota");
+    assert_eq!(sync_of(rig, &quin, &playlist_id).await["hold"], "quota");
 
     rig.app
         .seed(format!(
@@ -1112,12 +1159,7 @@ async fn a_full_quota_holds_and_an_ended_request_is_never_asked_again() {
         [format!("track:{}", sync_recording(5))],
         "the held song is asked for, and the one followed up is never asked again"
     );
-    assert_eq!(
-        sync_of(&rig, &quin, &playlist_id).await["hold"],
-        Value::Null
-    );
-
-    rig.app.stop().await;
+    assert_eq!(sync_of(rig, &quin, &playlist_id).await["hold"], Value::Null);
 }
 
 /// When `playlist_id`'s song `song_id` is looked at next, and whether the
@@ -1136,35 +1178,27 @@ fn next_look_of(app: &TestApp, playlist_id: &str, song_id: &str) -> (Option<i64>
 /// A song the requests refuse for a reason the next pass would meet again
 /// (here a title that names nothing) is looked at again later and stops
 /// counting as left, rather than being tried every pass.
-#[tokio::test]
-async fn a_refused_song_waits_for_its_next_look() {
-    let rig = rig("spotify-sync-refused").await;
-    let admin = admin(&rig).await;
-    let tess = rig.app.login_user("tess").await;
-    set_role(&rig, &admin, &tess, "trusted").await;
+async fn a_refused_song_waits_for_its_next_look(rig: &Rig, admin: &Login) {
+    let tess = rig.app.login_user("tess_refused").await;
+    set_role(rig, admin, &tess, "trusted").await;
     rig.link(&tess, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
     let mut nameless = song(7);
     nameless["name"] = json!("Unknown");
-    let playlist_id = synced(&rig, &tess, "sp-refused", vec![nameless]).await;
+    let playlist_id = synced(rig, &tess, "sp-refused", vec![nameless]).await;
 
     assert_eq!(requests_of(&rig.app, &tess).0.len(), 0, "nothing filed");
     let (look, done) = next_look_of(&rig.app, &playlist_id, "sp-song-7");
     assert!(look.is_some() && !done, "looked at again later: {look:?}");
-    let sync = sync_of(&rig, &tess, &playlist_id).await;
+    let sync = sync_of(rig, &tess, &playlist_id).await;
     assert_eq!(sync["songs_left"], 0, "{sync}");
-
-    rig.app.stop().await;
 }
 
 /// A backlog of songs whose albums were asked for before costs a pass no
 /// more MusicBrainz reads than its budget, even once the cached answers
 /// are gone.
-#[tokio::test]
-async fn a_backlog_already_asked_for_keeps_to_the_pass_budget() {
-    let rig = rig("spotify-sync-budget").await;
-    let admin = admin(&rig).await;
-    let tess = rig.app.login_user("tess").await;
-    set_role(&rig, &admin, &tess, "trusted").await;
+async fn a_backlog_already_asked_for_keeps_to_the_pass_budget(rig: &Rig, admin: &Login) {
+    let tess = rig.app.login_user("tess_budget").await;
+    set_role(rig, admin, &tess, "trusted").await;
     rig.link(&tess, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
     rig.spotify
         .set_playlist("sp-budget", "v1", (1..=40).map(song).collect());
@@ -1182,7 +1216,7 @@ async fn a_backlog_already_asked_for_keeps_to_the_pass_budget() {
     rig.app.seed(asked.join("; ")).await;
     let (status, body) = rig
         .call(
-            &admin,
+            admin,
             "POST",
             "/api/v3/admin/cache/clear",
             Some(json!({"scope": "provider_data"})),
@@ -1208,18 +1242,14 @@ async fn a_backlog_already_asked_for_keeps_to_the_pass_budget() {
         0,
         "nothing asked again"
     );
-
-    rig.app.stop().await;
 }
 
 /// Before an admin approves a plain user's sync, its new songs still get
 /// their albums, by proof, and nothing is requested.
-#[tokio::test]
-async fn a_sync_waiting_for_its_grant_still_finds_albums() {
-    let rig = rig("spotify-sync-waiting").await;
-    let ada = rig.app.login_user("ada").await;
+async fn a_sync_waiting_for_its_grant_still_finds_albums(rig: &Rig) {
+    let ada = rig.app.login_user("ada_waiting").await;
     rig.link(&ada, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
-    let playlist_id = synced(&rig, &ada, "sp-waiting", vec![song(1)]).await;
+    let playlist_id = synced(rig, &ada, "sp-waiting", vec![song(1)]).await;
     rig.spotify
         .set_playlist("sp-waiting", "v2", vec![song(1), song(2)]);
     rig.pass(&ada, "sp-waiting", &playlist_id).await;
@@ -1236,18 +1266,14 @@ async fn a_sync_waiting_for_its_grant_still_finds_albums() {
         .unwrap();
     assert_eq!(album, Some(sync_group(2)), "the new song has its album");
     assert_eq!(requests_of(&rig.app, &ada).0.len(), 0, "nothing requested");
-    assert_eq!(sync_of(&rig, &ada, &playlist_id).await["grant"], "waiting");
-
-    rig.app.stop().await;
+    assert_eq!(sync_of(rig, &ada, &playlist_id).await["grant"], "waiting");
 }
 
 /// While its grant waits, a pass reads only the songs that still need an
 /// album: a song that has one is not visited at all, even one that plays
 /// already, so the pass reads no library rows for it.
-#[tokio::test]
-async fn a_waiting_pass_visits_only_songs_without_an_album() {
-    let rig = rig("spotify-sync-waiting-reads").await;
-    let ada = rig.app.login_user("ada").await;
+async fn a_waiting_pass_visits_only_songs_without_an_album(rig: &Rig) {
+    let ada = rig.app.login_user("ada_reads").await;
     rig.link(&ada, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
     rig.spotify
         .set_playlist("sp-waiting-reads", "v1", (1..=60).map(song).collect());
@@ -1266,7 +1292,7 @@ async fn a_waiting_pass_visits_only_songs_without_an_album() {
         })
         .await;
 
-    assert_eq!(sync_of(&rig, &ada, &playlist_id).await["grant"], "waiting");
+    assert_eq!(sync_of(rig, &ada, &playlist_id).await["grant"], "waiting");
     let followed: i64 = rig
         .app
         .db()
@@ -1278,8 +1304,6 @@ async fn a_waiting_pass_visits_only_songs_without_an_album() {
         )
         .unwrap();
     assert_eq!(followed, 0, "the song that plays waits for the grant too");
-
-    rig.app.stop().await;
 }
 
 /// The recordings MusicBrainz finds for _Bohemian Rhapsody_'s ISRC,
@@ -1432,19 +1456,46 @@ fn filing(app: &TestApp, playlist_id: &str) -> (Option<String>, String, Option<S
         .unwrap()
 }
 
+/// Moving compilation songs onto the artist's own album, keeping them on
+/// Spotify's album, unlisted compilations, unproven studio albums, and
+/// request cancellation semantics sharing one app boot.
+#[tokio::test]
+async fn spotify_sync_compilation_move_and_keep() {
+    let rig = rig("spotify-sync-compilation").await;
+    let mut admin = admin(&rig).await;
+    admin.user_id = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT id FROM auth_users WHERE role = 'admin'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+
+    a_moved_song_can_be_kept_on_spotifys_album(&rig, &admin).await;
+    rig.reset_phase().await;
+    a_song_on_a_compilation_musicbrainz_lacks_goes_to_the_artists_album(&rig, &admin).await;
+    rig.reset_phase().await;
+    unproven_non_compilation_songs_make_no_extra_isrc_calls(&rig, &admin).await;
+    rig.reset_phase().await;
+    keeping_spotifys_album_leaves_someone_elses_ask_standing(&rig, &admin).await;
+    rig.reset_phase().await;
+    keeping_spotifys_album_takes_back_what_was_filed(&rig, &admin).await;
+
+    rig.app.stop().await;
+}
+
 /// A song Spotify files on a compilation is asked for on the artist's own
 /// album, and its row says where Spotify lists it. Its owner may keep it
 /// on Spotify's album instead: the entry goes back there, the sync's
 /// waiting request for the moved album is cancelled, the next pass asks
 /// for the song on Spotify's album, and the rule never moves it again.
-#[tokio::test]
-async fn a_moved_song_can_be_kept_on_spotifys_album() {
-    let rig = rig("spotify-sync-kept").await;
-    let admin = admin(&rig).await;
-    let tess = rig.app.login_user("tess").await;
-    set_role(&rig, &admin, &tess, "trusted").await;
+async fn a_moved_song_can_be_kept_on_spotifys_album(rig: &Rig, admin: &Login) {
+    let tess = rig.app.login_user("tess_kept").await;
+    set_role(rig, admin, &tess, "trusted").await;
     rig.link(&tess, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
-    let playlist_id = synced(&rig, &tess, "sp-kept", vec![on_a_compilation()]).await;
+    let playlist_id = synced(rig, &tess, "sp-kept", vec![on_a_compilation()]).await;
     assert_eq!(
         filing(&rig.app, &playlist_id),
         (
@@ -1456,6 +1507,11 @@ async fn a_moved_song_can_be_kept_on_spotifys_album() {
     );
     let song = format!("track:{ON_THE_ALBUM}");
     assert_eq!(requests_of(&rig.app, &tess).0, std::slice::from_ref(&song));
+    assert_eq!(
+        requested_album(&rig.app, &song),
+        "A Night at the Opera",
+        "asked for under its own album's title, in the pass that moved it"
+    );
     let (status, state) = rig
         .call(
             &tess,
@@ -1476,7 +1532,7 @@ async fn a_moved_song_can_be_kept_on_spotifys_album() {
         )
         .unwrap();
 
-    let bo = rig.app.login_user("bobby").await;
+    let bo = rig.app.login_user("bobby_kept").await;
     let keep = format!("/api/v3/playlists/{playlist_id}/tracks/{entry}/spotify-album");
     let (status, _) = rig.call(&bo, "POST", &keep, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "only the owner keeps it");
@@ -1558,8 +1614,6 @@ async fn a_moved_song_can_be_kept_on_spotifys_album() {
     let (status, body) = rig.call(&tess, "POST", &keep, None).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"]["code"], "ALBUM_NOT_MOVED");
-
-    rig.app.stop().await;
 }
 
 /// Every entry's album and name, and its source row's pick, in playlist order.
@@ -1584,12 +1638,12 @@ fn filings(app: &TestApp, playlist_id: &str) -> Vec<(Option<String>, String, Opt
 /// but the rule for compilations does not need it. Another artist's song
 /// on the same unlisted compilation is not placed on that album, and
 /// keeping Spotify's album survives the woken pass.
-#[tokio::test]
-async fn a_song_on_a_compilation_musicbrainz_lacks_goes_to_the_artists_album() {
-    let rig = rig("spotify-sync-unlisted-compilation").await;
-    let admin = admin(&rig).await;
-    let tess = rig.app.login_user("tess").await;
-    set_role(&rig, &admin, &tess, "trusted").await;
+async fn a_song_on_a_compilation_musicbrainz_lacks_goes_to_the_artists_album(
+    rig: &Rig,
+    admin: &Login,
+) {
+    let tess = rig.app.login_user("tess_unlisted").await;
+    set_role(rig, admin, &tess, "trusted").await;
     rig.link(&tess, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
     let mut bohemian = on_a_compilation();
     bohemian["album"]["id"] = json!("sp-road-hits");
@@ -1600,7 +1654,7 @@ async fn a_song_on_a_compilation_musicbrainz_lacks_goes_to_the_artists_album() {
     other["artists"] = json!([{"name": "Boreal Static"}]);
     other["external_ids"] = json!({"isrc": "QZSYN2600901"});
     other["track_number"] = json!(2);
-    let playlist_id = synced(&rig, &tess, "sp-unlisted", vec![bohemian, other]).await;
+    let playlist_id = synced(rig, &tess, "sp-unlisted", vec![bohemian, other]).await;
     assert_eq!(
         filings(&rig.app, &playlist_id),
         vec![
@@ -1616,6 +1670,11 @@ async fn a_song_on_a_compilation_musicbrainz_lacks_goes_to_the_artists_album() {
     assert_eq!(
         requests_of(&rig.app, &tess).0,
         [format!("track:{ON_THE_ALBUM}")]
+    );
+    assert_eq!(
+        requested_album(&rig.app, &format!("track:{ON_THE_ALBUM}")),
+        "A Night at the Opera",
+        "asked for under its own album's title, in the pass that moved it"
     );
 
     let entry: String = rig
@@ -1654,18 +1713,14 @@ async fn a_song_on_a_compilation_musicbrainz_lacks_goes_to_the_artists_album() {
         ],
         "kept on Spotify's album after the woken pass"
     );
-    rig.app.stop().await;
 }
 
 /// An unproven regular studio album (`album_type = "album"`, not Various
 /// Artists) never triggers extra MusicBrainz ISRC reads from the unlisted
 /// compilation check.
-#[tokio::test]
-async fn unproven_non_compilation_songs_make_no_extra_isrc_calls() {
-    let rig = rig("spotify-sync-unproven-studio").await;
-    let admin = admin(&rig).await;
-    let tess = rig.app.login_user("tess").await;
-    set_role(&rig, &admin, &tess, "trusted").await;
+async fn unproven_non_compilation_songs_make_no_extra_isrc_calls(rig: &Rig, admin: &Login) {
+    let tess = rig.app.login_user("tess_studio").await;
+    set_role(rig, admin, &tess, "trusted").await;
     rig.link(&tess, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
     let studio_album = json!({
         "id": "sp-unlisted-studio", "name": "Unlisted Studio", "images": [],
@@ -1699,7 +1754,6 @@ async fn unproven_non_compilation_songs_make_no_extra_isrc_calls() {
         vec![(None, "Unlisted Studio".to_owned(), None); 4]
     );
     assert!(requests_of(&rig.app, &tess).0.is_empty());
-    rig.app.stop().await;
 }
 
 /// `playlist_id`'s one entry, and the path that keeps it on Spotify's album.
@@ -1742,26 +1796,14 @@ fn asked_by(app: &TestApp, key: &str) -> (String, Vec<String>) {
 /// An admin keeping a moved song on Spotify's album takes back the sync's
 /// ask for the moved album only while nobody else asked for it: another
 /// person's ask for it stands.
-#[tokio::test]
-async fn keeping_spotifys_album_leaves_someone_elses_ask_standing() {
-    let rig = rig("spotify-sync-kept-shared").await;
-    let mut admin = admin(&rig).await;
-    admin.user_id = rig
-        .app
-        .db()
-        .query_row(
-            "SELECT id FROM auth_users WHERE role = 'admin'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    rig.link(&admin, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+async fn keeping_spotifys_album_leaves_someone_elses_ask_standing(rig: &Rig, admin: &Login) {
+    rig.link(admin, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
     rig.spotify
         .set_playlist("sp-shared", "v1", vec![on_a_compilation()]);
-    let playlist_id = rig.import(&admin, "sp-shared", 1).await;
+    let playlist_id = rig.import(admin, "sp-shared", 1).await;
     let (status, body) = rig
         .call(
-            &admin,
+            admin,
             "PUT",
             &format!("/api/v3/playlists/{playlist_id}/sync"),
             Some(json!({"enabled": true, "whole_albums": true})),
@@ -1773,7 +1815,7 @@ async fn keeping_spotifys_album_leaves_someone_elses_ask_standing() {
             rig.checked_at(&playlist_id).map(|_| ())
         })
         .await;
-    let bobby = rig.app.login_user("bobby").await;
+    let bobby = rig.app.login_user("bobby_shared").await;
     let (status, body) = rig
         .call(
             &bobby,
@@ -1800,27 +1842,22 @@ async fn keeping_spotifys_album_leaves_someone_elses_ask_standing() {
     );
 
     let (status, body) = rig
-        .call(&admin, "POST", &keep_path(&rig.app, &playlist_id), None)
+        .call(admin, "POST", &keep_path(&rig.app, &playlist_id), None)
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, who) = asked_by(&rig.app, NIGHT_AT_THE_OPERA);
     assert_eq!(status, "queued", "bobby's ask stands");
     assert!(who.contains(&bobby.user_id), "{who:?}");
-
-    rig.app.stop().await;
 }
 
 /// Keeping a moved song takes back what the sync filed for it, even after
 /// the owner turned Whole albums on: the song's own request. Turning Whole
 /// albums on while sync is on starts a pass at once.
-#[tokio::test]
-async fn keeping_spotifys_album_takes_back_what_was_filed() {
-    let rig = rig("spotify-sync-kept-filed").await;
-    let admin = admin(&rig).await;
-    let tess = rig.app.login_user("tess").await;
-    set_role(&rig, &admin, &tess, "trusted").await;
+async fn keeping_spotifys_album_takes_back_what_was_filed(rig: &Rig, admin: &Login) {
+    let tess = rig.app.login_user("tess_filed").await;
+    set_role(rig, admin, &tess, "trusted").await;
     rig.link(&tess, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
-    let playlist_id = synced(&rig, &tess, "sp-filed", vec![on_a_compilation()]).await;
+    let playlist_id = synced(rig, &tess, "sp-filed", vec![on_a_compilation()]).await;
     let song = format!("track:{ON_THE_ALBUM}");
     assert_eq!(requests_of(&rig.app, &tess).0, std::slice::from_ref(&song));
     let passes = rig.passes(&playlist_id, "done");
@@ -1852,6 +1889,4 @@ async fn keeping_spotifys_album_takes_back_what_was_filed() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["cancelled"], true, "{body}");
     assert_eq!(asked_by(&rig.app, &song).0, "cancelled");
-
-    rig.app.stop().await;
 }

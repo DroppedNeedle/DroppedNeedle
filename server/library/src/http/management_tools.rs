@@ -1,8 +1,8 @@
 //! Library Management tools besides profile runs: the tag editor, back to
-//! the originals (restore previews and the purge), settling a duplicate,
-//! the publish journal's writes that need an administrator, and the dry
-//! run that turns automatic management on. Every route is admin-only. Store and
-//! file work runs on a blocking thread.
+//! the originals (restore previews and the purge), the publish journal's
+//! writes that need an administrator, and the dry run that turns automatic
+//! management on. Every route is admin-only. Store and file work runs on a
+//! blocking thread.
 
 use std::collections::BTreeMap;
 
@@ -23,11 +23,7 @@ use crate::management::activation::{
     ActivationConfirm, ActivationPreflightProof, ActivationPreflightRequest,
     ActivationPreflightResponse, ActivationProof, ActivationRequest,
 };
-use crate::management::duplicates::DuplicateRequest;
-use crate::management::models::{
-    CollisionKind, DuplicateAction, DuplicateIntent, OverrideMode, Selection, TagCardinality,
-    TagEditMode, TagScope,
-};
+use crate::management::models::{OverrideMode, Selection, TagCardinality, TagEditMode, TagScope};
 use crate::management::recovery::{AttentionBundle, Diagnostics, Resolved};
 use crate::management::restore::{PurgeImpact, PurgeOutcome, PurgeRequest, RestoreRequest};
 use crate::management::service::Management;
@@ -44,11 +40,9 @@ pub fn routes() -> Routes<LibraryServices> {
     Routes::new()
         .admin(routes!(get_management_tag_editor))
         .admin(routes!(create_management_tag_edit))
-        .admin(routes!(create_management_tag_edit_preview))
         .admin(routes!(create_management_restore_preview))
         .admin(routes!(get_management_purge_impact))
         .admin(routes!(purge_management_baselines))
-        .admin(routes!(create_management_duplicate_preview))
         .admin(routes!(get_management_recovery_diagnostics))
         .admin(routes!(resolve_management_bundle))
         .admin(routes!(list_management_automatic_skipped))
@@ -253,51 +247,6 @@ pub async fn create_management_tag_edit(
     Ok(Json(handle.into()))
 }
 
-/// Preview a tag edit; apply it like any preview.
-#[utoipa::path(
-    post,
-    tag = "library management",
-    path = "/api/v3/library/management/tag-edit-previews",
-    request_body = ManagementTagEditPreviewBody,
-    responses(
-        (status = 200, description = "Preview queued", body = ManagementPreviewCreatedResponse),
-        (status = 400, description = "Invalid edit"),
-        (status = 401, description = "Not authenticated"),
-        (status = 403, description = "Admin role required"),
-        (status = 404, description = "Unknown track"),
-        (status = 409, description = "Settings or library folders changed, or the library is off"),
-    )
-)]
-pub async fn create_management_tag_edit_preview(
-    State(management): State<Management>,
-    caller: Admin,
-    ValidJson(body): ValidJson<ManagementTagEditPreviewBody>,
-) -> Result<Json<ManagementPreviewCreatedResponse>, ApiError> {
-    let apply_immediately = body.apply_immediately;
-    let request = TagEditRequest {
-        local_track_id: body.local_track_id,
-        mode: body.mode,
-        expected_settings_revision: body.expected_settings_revision,
-        expected_policy_revision: body.expected_policy_revision,
-        fields: body
-            .fields
-            .into_iter()
-            .map(|field| (field.field_name, field.value))
-            .collect(),
-        idempotency_key: key(body.idempotency_key),
-    };
-    let handle =
-        blocking(move || management.submit_tag_edit(request, apply_immediately, caller.user_id()))
-            .await?;
-    Ok(Json(ManagementPreviewCreatedResponse {
-        job_id: handle.job_id,
-        preview_token: handle.preview_token,
-        created_at: handle.created_at,
-        expires_at: handle.expires_at,
-        existing: handle.existing,
-    }))
-}
-
 // ---------------------------------------------------------------------------
 // Originals: restore previews and the purge.
 // ---------------------------------------------------------------------------
@@ -441,71 +390,6 @@ pub async fn purge_management_baselines(
     };
     let outcome = blocking(move || management.purge(request, caller.user_id())).await?;
     Ok(Json(outcome.into()))
-}
-
-// ---------------------------------------------------------------------------
-// Duplicates.
-// ---------------------------------------------------------------------------
-
-/// Settle one file a preview could not place.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-pub struct ManagementDuplicateBody {
-    pub source_job_id: String,
-    pub source_plan_item_ordinal: i64,
-    pub expected_source_operation_row_revision: i64,
-    pub collision_kind: CollisionKind,
-    pub existing_root_id: String,
-    pub existing_relative_path: String,
-    pub action: DuplicateAction,
-    pub expected_settings_revision: String,
-    pub expected_policy_revision: String,
-    pub idempotency_key: String,
-    #[serde(default)]
-    pub existing_local_track_id: Option<String>,
-    /// For `keep_incoming_alternate`: where the incoming file goes.
-    #[serde(default)]
-    pub alternate_relative_path: Option<String>,
-}
-
-/// Preview settling one file whose destination is taken.
-#[utoipa::path(
-    post,
-    tag = "library management",
-    path = "/api/v3/library/management/duplicate-resolution-previews",
-    request_body = ManagementDuplicateBody,
-    responses(
-        (status = 200, description = "Preview queued", body = ManagementPreviewCreatedResponse),
-        (status = 400, description = "Invalid request"),
-        (status = 401, description = "Not authenticated"),
-        (status = 403, description = "Admin role required"),
-        (status = 404, description = "Unknown preview or file"),
-        (status = 409, description = "The preview or settings changed, or the library is off"),
-    )
-)]
-pub async fn create_management_duplicate_preview(
-    State(management): State<Management>,
-    caller: Admin,
-    ValidJson(body): ValidJson<ManagementDuplicateBody>,
-) -> Result<Json<ManagementPreviewCreatedResponse>, ApiError> {
-    let request = DuplicateRequest {
-        intent: DuplicateIntent {
-            source_job_id: body.source_job_id,
-            source_plan_item_ordinal: body.source_plan_item_ordinal,
-            collision_kind: body.collision_kind,
-            existing_root_id: body.existing_root_id,
-            existing_relative_path: body.existing_relative_path,
-            existing_local_track_id: body.existing_local_track_id,
-            action: body.action,
-            alternate_relative_path: body.alternate_relative_path,
-        },
-        expected_source_row_revision: body.expected_source_operation_row_revision,
-        expected_settings_revision: body.expected_settings_revision,
-        expected_policy_revision: body.expected_policy_revision,
-        idempotency_key: body.idempotency_key,
-    };
-    let handle =
-        blocking(move || management.create_duplicate_preview(request, caller.user_id())).await?;
-    Ok(Json(handle.into()))
 }
 
 // ---------------------------------------------------------------------------

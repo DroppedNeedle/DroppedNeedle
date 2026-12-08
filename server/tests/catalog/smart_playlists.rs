@@ -7,11 +7,35 @@ use crate::common::TestApp;
 
 const BASE: &str = "/api/v3/smart-playlists";
 
+/// All smart-playlist journeys (API key scopes, 100-rule per-user cap, batched
+/// track counts & distinct cover URLs, and 10k-track cursor paging) share one
+/// boot using distinct users and clean catalog table cleanup before paging.
 #[tokio::test]
-async fn rated_tracks_page_in_stable_order_and_follow_rating_changes() {
+async fn smart_playlists_scopes_cap_metadata_and_paging() {
     let app = TestApp::start("smart-playlists").await;
-    let ada = app.login_user("ada").await;
-    let bob = app.login_user("bob").await;
+
+    phase_api_key_scopes(&app).await;
+    phase_per_user_cap(&app).await;
+    phase_batched_track_counts_and_cover_urls(&app).await;
+    app.seed(
+        "DELETE FROM catalog_user_ratings;
+         DELETE FROM local_album_artwork;
+         DELETE FROM local_album_external_identities;
+         DELETE FROM local_tracks;
+         UPDATE local_albums SET retired_into_album_id = NULL;
+         DELETE FROM local_albums;
+         DELETE FROM local_artists;"
+            .to_owned(),
+    )
+    .await;
+    phase_rated_tracks_paging_and_rating_changes(&app).await;
+
+    app.stop().await;
+}
+
+async fn phase_rated_tracks_paging_and_rating_changes(app: &TestApp) {
+    let ada = app.login_user("page-ada").await;
+    let bob = app.login_user("page-bob").await;
     let auth = [("authorization", ada.authorization.as_str())];
     // Equal titles throughout exercise the file-id tie breaker at every boundary.
     app.seed(
@@ -129,14 +153,11 @@ async fn rated_tracks_page_in_stable_order_and_follow_rating_changes() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(page["total"], 10000);
     assert_eq!(page["items"][0]["id"], "t00001");
-    app.stop().await;
 }
 
-#[tokio::test]
-async fn per_user_cap_rejects_creating_beyond_100_rules() {
-    let app = TestApp::start("smart-playlists-cap").await;
-    let ada = app.login_user("ada").await;
-    let bob = app.login_user("bob").await;
+async fn phase_per_user_cap(app: &TestApp) {
+    let ada = app.login_user("cap-ada").await;
+    let bob = app.login_user("cap-bob").await;
     let ada_auth = [("authorization", ada.authorization.as_str())];
     let bob_auth = [("authorization", bob.authorization.as_str())];
 
@@ -207,13 +228,9 @@ async fn per_user_cap_rejects_creating_beyond_100_rules() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{replacement}");
-
-    app.stop().await;
 }
 
-#[tokio::test]
-async fn api_key_scopes_enforce_read_only_and_deny_stats_health() {
-    let app = TestApp::start("smart-playlists-api-keys").await;
+async fn phase_api_key_scopes(app: &TestApp) {
     let admin = app.login_admin().await;
     let admin_auth = [("authorization", admin.as_str())];
 
@@ -310,15 +327,11 @@ async fn api_key_scopes_enforce_read_only_and_deny_stats_health() {
             "stats_health {method} {path}"
         );
     }
-
-    app.stop().await;
 }
 
-#[tokio::test]
-async fn smart_playlists_return_batched_track_counts_and_distinct_cover_urls() {
-    let app = TestApp::start("smart-playlists-meta").await;
-    let ada = app.login_user("ada").await;
-    let bob = app.login_user("bob").await;
+async fn phase_batched_track_counts_and_cover_urls(app: &TestApp) {
+    let ada = app.login_user("meta-ada").await;
+    let bob = app.login_user("meta-bob").await;
     let auth = [("authorization", ada.authorization.as_str())];
 
     app.seed(
@@ -409,8 +422,8 @@ async fn smart_playlists_return_batched_track_counts_and_distinct_cover_urls() {
     assert_eq!(
         five["cover_urls"],
         json!([
-            "/api/v3/library/albums/alb1/artwork?size=250&v=2",
-            "/api/v3/library/albums/alb2/artwork?size=250&v=5",
+            "/api/v3/covers/album/alb1?size=250&v=2",
+            "/api/v3/covers/album/alb2?size=250&v=5",
         ]),
         "known-missing RG cover is excluded, local artwork preferred and deduped per album: {five}"
     );
@@ -428,9 +441,9 @@ async fn smart_playlists_return_batched_track_counts_and_distinct_cover_urls() {
     assert_eq!(
         four["cover_urls"],
         json!([
-            "/api/v3/library/albums/alb1/artwork?size=250&v=2",
-            "/api/v3/covers/release-group/33333333-3333-3333-3333-333333333333?size=250",
-            "/api/v3/library/albums/alb2/artwork?size=250&v=5",
+            "/api/v3/covers/album/alb1?size=250&v=2",
+            "/api/v3/covers/album/alb3?size=250",
+            "/api/v3/covers/album/alb2?size=250&v=5",
         ]),
         "{four}"
     );
@@ -454,7 +467,7 @@ async fn smart_playlists_return_batched_track_counts_and_distinct_cover_urls() {
     assert!(
         !three_covers
             .iter()
-            .any(|v| v.as_str().unwrap().contains("44444444")),
+            .any(|v| v.as_str().unwrap().contains("/alb-dead-rg?")),
         "known-missing RG cover must not occupy any slot: {three}"
     );
     let unique: HashSet<&str> = three_covers.iter().map(|v| v.as_str().unwrap()).collect();
@@ -499,6 +512,4 @@ async fn smart_playlists_return_batched_track_counts_and_distinct_cover_urls() {
         .await;
     assert_eq!(status, StatusCode::OK, "{matches}");
     assert_eq!(matches["total"], 6, "{matches}");
-
-    app.stop().await;
 }

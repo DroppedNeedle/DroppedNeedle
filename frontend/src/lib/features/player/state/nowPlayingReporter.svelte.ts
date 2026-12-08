@@ -1,3 +1,4 @@
+import { untrack } from 'svelte';
 import { api } from '$lib/api/client';
 import { v3 } from '$lib/api/v3/endpoint';
 import { playerStore } from '$lib/features/player/state/player.svelte';
@@ -8,7 +9,8 @@ import { playerStore } from '$lib/features/player/state/player.svelte';
 const REPORTED_SOURCES = new Set(['local', 'youtube']);
 const HEARTBEAT_MS = 5_000;
 
-function createNowPlayingReporter() {
+export function createNowPlayingReporter() {
+	let stopRoot: (() => void) | null = null;
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let cleared = true;
 
@@ -23,6 +25,13 @@ function createNowPlayingReporter() {
 			state !== 'idle' &&
 			state !== 'error'
 		);
+	}
+
+	function stopTimer(): void {
+		if (timer !== undefined) {
+			clearInterval(timer);
+			timer = undefined;
+		}
 	}
 
 	async function report(): Promise<void> {
@@ -48,35 +57,47 @@ function createNowPlayingReporter() {
 	}
 
 	async function clear(): Promise<void> {
+		if (cleared) return;
+		cleared = true;
 		try {
 			await api.v3.DELETE(v3('/api/v3/now-playing'));
 		} catch {
 			// best-effort
 		}
-		cleared = true;
-	}
-
-	function tick(): void {
-		if (reportable()) {
-			void report();
-		} else if (!cleared) {
-			void clear();
-		}
 	}
 
 	function start(): void {
-		if (timer) return;
+		if (stopRoot) return;
 		cleared = true;
-		tick();
-		timer = setInterval(tick, HEARTBEAT_MS);
+		stopRoot = $effect.root(() => {
+			$effect(() => {
+				if (reportable()) {
+					untrack(() => {
+						void report();
+						if (timer === undefined) {
+							timer = setInterval(() => {
+								if (reportable()) {
+									void report();
+								} else {
+									stopTimer();
+									void clear();
+								}
+							}, HEARTBEAT_MS);
+						}
+					});
+				} else {
+					stopTimer();
+					void clear();
+				}
+			});
+		});
 	}
 
 	function stop(): void {
-		if (timer) {
-			clearInterval(timer);
-			timer = undefined;
-		}
-		void clear();
+		stopRoot?.();
+		stopRoot = null;
+		stopTimer();
+		if (!cleared) void clear();
 	}
 
 	return { start, stop };

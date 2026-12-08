@@ -1,5 +1,5 @@
 import { getApiUrl } from '$lib/api/api-utils';
-import { albumArtworkPath, coverPath } from '$lib/api/covers';
+import { preferredAlbumCoverPath } from '$lib/api/covers';
 import type { QueueItem, SourceType } from '$lib/features/player/playback/types';
 import type { components } from '$lib/api/v3/openapi';
 import type { CrateTrack, TrackView } from '$lib/features/library/queries/types';
@@ -19,16 +19,9 @@ export type SpinAlbum = Pick<
 // through callbacks and drag payloads, so the page adapts at the query
 // edge instead of retyping every component.
 
-// A library album's cover path: its release group's when linked, its own art
-// otherwise, null when the server knows there is none.
-export function libraryCoverPath(
-	albumId: string,
-	releaseGroupMbid: string | null | undefined,
-	artMissing: boolean
-): string | null {
-	if (artMissing) return null;
-	if (releaseGroupMbid) return coverPath('release-group', releaseGroupMbid, 250);
-	return albumArtworkPath(albumId, undefined, 250);
+// Skip requests for covers the server already knows are missing.
+export function libraryCoverPath(albumId: string, artMissing: boolean): string | null {
+	return artMissing ? null : preferredAlbumCoverPath(albumId, 250);
 }
 
 export function crateCoverUrl(track: Pick<CrateTrack, 'cover_url'>): string | null {
@@ -36,7 +29,7 @@ export function crateCoverUrl(track: Pick<CrateTrack, 'cover_url'>): string | nu
 }
 
 export function albumCoverUrl(album: SpinAlbum): string | null {
-	const path = libraryCoverPath(album.id, album.release_group_mbid, album.art_missing);
+	const path = libraryCoverPath(album.id, album.art_missing);
 	return path ? getApiUrl(path) : null;
 }
 
@@ -69,7 +62,6 @@ export function searchTrackToCrateTrack(item: SearchItemV3): CrateTrack | null {
 		album_mbid: albumMbid,
 		cover_url: libraryCoverPath(
 			detail.album_id,
-			albumMbid,
 			item.art_missing || (!albumMbid && !detail.cover_available)
 		),
 		format: detail.format,
@@ -89,7 +81,7 @@ export function suggestionToCrateTrack(suggestion: SuggestionTrackV3): CrateTrac
 		artist_id: suggestion.artist_id ?? null,
 		album_id: suggestion.album_id,
 		album_mbid: albumMbid,
-		cover_url: libraryCoverPath(suggestion.album_id, albumMbid, suggestion.art_missing),
+		cover_url: libraryCoverPath(suggestion.album_id, suggestion.art_missing),
 		format: suggestion.format,
 		year: suggestion.year,
 		duration_seconds: suggestion.duration_seconds,

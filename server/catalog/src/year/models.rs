@@ -165,6 +165,8 @@ pub struct YearReviewSong {
     /// That album's release group, when it is matched: the cover the web
     /// UI falls back to when the album has no art of its own.
     pub release_group_mbid: Option<String>,
+    /// The imported listen's release, for artwork when there is no local track.
+    pub release_mbid: Option<String>,
     /// True when that album has art of its own (a folder or embedded
     /// image), which the library cover route serves.
     pub cover_available: bool,
@@ -174,7 +176,7 @@ pub struct YearReviewSong {
     pub artist_name: String,
     /// Plays that year.
     pub plays: u64,
-    /// True when the library has no cover to show for its album.
+    /// True when there is no album artwork source to display.
     pub art_missing: bool,
 }
 

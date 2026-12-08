@@ -2,8 +2,10 @@ import type { components } from '$lib/api/v3/openapi';
 import { queryClient } from '$lib/queries/QueryClient';
 import {
 	applyEffects,
+	applyEffectsIn,
 	catalogChanged,
 	concertsChanged,
+	downloadRequestsChanged,
 	downloadsChanged,
 	dropImportsChanged,
 	layoutChanged,
@@ -76,7 +78,7 @@ export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
 	'downloads.changed': {
 		effects: (_, { userId }) => [
 			downloadsChanged(userId),
-			requestsChanged(userId),
+			downloadRequestsChanged(userId),
 			playlistRequestStatesChanged()
 		]
 	},
@@ -379,8 +381,11 @@ export function createEventDispatcher(mux: MuxEventStream = muxEventStream) {
 		for (const listener of [...(live.get(name) ?? [])]) listener(data);
 	}
 
-	function reconnected(stale = true): void {
-		if (session && stale) void applyEffects(...reconnectEffects(session));
+	function reconnected(stale = true, connectStartedAt?: number): void {
+		if (!session || !stale) return;
+		const options =
+			connectStartedAt !== undefined ? { updatedBefore: connectStartedAt } : undefined;
+		void applyEffectsIn(undefined, reconnectEffects(session), options);
 	}
 
 	function stop(): void {

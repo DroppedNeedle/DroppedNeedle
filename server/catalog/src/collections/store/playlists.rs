@@ -302,7 +302,7 @@ fn seed_source_songs<'a>(
     now: i64,
 ) -> rusqlite::Result<(Vec<&'a SourceEntry>, usize)> {
     let mut unclaimed: Vec<sql::EntryNamed> = tx
-        .prepare(sql::ENTRY_NAMES.text())?
+        .prepare_cached(sql::ENTRY_NAMES.text())?
         .query_map(params![playlist_id], sql::EntryNamed::read)?
         .collect::<rusqlite::Result<_>>()?;
     let mut new = Vec::new();
@@ -652,7 +652,7 @@ fn library_copy_candidates(
     user_id: &str,
     playlist_id: &str,
 ) -> rusqlite::Result<Vec<sql::LibraryCopyCandidate>> {
-    conn.prepare(sql::LIBRARY_COPY_CANDIDATES.text())?
+    conn.prepare_cached(sql::LIBRARY_COPY_CANDIDATES.text())?
         .query_map(
             params![user_id, playlist_id],
             sql::LibraryCopyCandidate::read,
@@ -667,7 +667,7 @@ fn library_copy_by_recording(
     user_id: &str,
     playlist_id: &str,
 ) -> rusqlite::Result<Vec<(String, String)>> {
-    let mut stmt = conn.prepare(sql::LIBRARY_COPY_BY_RECORDING.text())?;
+    let mut stmt = conn.prepare_cached(sql::LIBRARY_COPY_BY_RECORDING.text())?;
     let mut rows = stmt.query_map(
         params![user_id, playlist_id],
         sql::LibraryCopyByRecording::read,
@@ -700,7 +700,7 @@ fn one_playlist(
         return Ok(None);
     };
     row.cover_urls = conn
-        .prepare(sql::PLAYLIST_COVERS.text())?
+        .prepare_cached(sql::PLAYLIST_COVERS.text())?
         .query_map(params![playlist_id, SUMMARY_COVER_COUNT], |row| {
             row.get::<_, String>(0)
         })?
@@ -718,7 +718,7 @@ fn fill_covers<'a>(
 ) -> Result<(), DbError> {
     let mut by_playlist: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
-    let mut stmt = conn.prepare(sql::LIST_COVERS.text())?;
+    let mut stmt = conn.prepare_cached(sql::LIST_COVERS.text())?;
     let covers = stmt.query_map(params![user_id, SUMMARY_COVER_COUNT], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
@@ -810,7 +810,7 @@ pub(in crate::collections) fn insert_playlist(
 
 /// Entry ids in position order.
 fn entry_order(tx: &Transaction, playlist_id: &str) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = tx.prepare(sql::ENTRY_ORDER.text())?;
+    let mut stmt = tx.prepare_cached(sql::ENTRY_ORDER.text())?;
     let rows = stmt.query_map(params![playlist_id], |row| row.get::<_, String>(0))?;
     rows.collect()
 }
@@ -818,7 +818,7 @@ fn entry_order(tx: &Transaction, playlist_id: &str) -> rusqlite::Result<Vec<Stri
 /// Write `order` as the dense positions 0..n, in two passes so the unique
 /// position index never sees a collision.
 fn write_order(tx: &Transaction, order: &[String]) -> rusqlite::Result<()> {
-    let mut park = tx.prepare(sql::SET_POSITION.text())?;
+    let mut park = tx.prepare_cached(sql::SET_POSITION.text())?;
     for (index, id) in order.iter().enumerate() {
         park.execute(params![-(index as i64) - 1, id])?;
     }
@@ -855,7 +855,7 @@ fn insert_parked(
     now: i64,
 ) -> rusqlite::Result<Vec<String>> {
     let tail = tail as i64;
-    let mut stmt = tx.prepare(sql::INSERT_ENTRY.text())?;
+    let mut stmt = tx.prepare_cached(sql::INSERT_ENTRY.text())?;
     let mut added = Vec::with_capacity(entries.len());
     for (offset, entry) in entries.iter().enumerate() {
         let id = uuid::Uuid::new_v4().to_string();
@@ -972,7 +972,7 @@ fn rewrite_entries(
     now: i64,
 ) -> rusqlite::Result<()> {
     let current = tx
-        .prepare(sql::ENTRY_FILES.text())?
+        .prepare_cached(sql::ENTRY_FILES.text())?
         .query_map(params![playlist_id], sql::EntryFile::read)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let files: Vec<Option<String>> = entries
@@ -989,7 +989,7 @@ fn rewrite_entries(
         .collect();
     let mut added = insert_parked(tx, playlist_id, current.len(), &fresh, now)?.into_iter();
     {
-        let mut stmt = tx.prepare(sql::REMOVE_ENTRY.text())?;
+        let mut stmt = tx.prepare_cached(sql::REMOVE_ENTRY.text())?;
         for id in &deleted {
             stmt.execute(params![playlist_id, id])?;
         }
@@ -1017,7 +1017,7 @@ impl PlaylistStore {
         self.db
             .read("playlists.to_link", |conn| {
                 let rows = conn
-                    .prepare(sql::PLAYLISTS_TO_LINK.text())?
+                    .prepare_cached(sql::PLAYLISTS_TO_LINK.text())?
                     .query_map([], sql::PlaylistToLink::read)?
                     .map(|row| row.map(|row| (row.user_id, row.playlist_id)))
                     .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1049,7 +1049,7 @@ impl PlaylistStore {
         self.db
             .read("playlists.entries_to_identify", move |conn| {
                 let rows = conn
-                    .prepare(sql::ENTRIES_TO_IDENTIFY.text())?
+                    .prepare_cached(sql::ENTRIES_TO_IDENTIFY.text())?
                     .query_map(params![playlist_id], sql::EntryToIdentify::read)?
                     .map(|row| {
                         row.map(|row| KeptEntry {
@@ -1112,7 +1112,7 @@ impl PlaylistStore {
         self.db
             .read("playlists.open_source_songs", move |conn| {
                 let rows = conn
-                    .prepare(sql::OPEN_SOURCE_SONGS.text())?
+                    .prepare_cached(sql::OPEN_SOURCE_SONGS.text())?
                     .query_map(
                         params![playlist_id, now, albumless_only],
                         sql::OpenSourceSongColumns::read,
@@ -1158,7 +1158,7 @@ impl PlaylistStore {
             .read("playlists.placed_albums", move |conn| {
                 let mut placed = std::collections::HashMap::new();
                 for row in conn
-                    .prepare(sql::PLACED_ALBUMS.text())?
+                    .prepare_cached(sql::PLACED_ALBUMS.text())?
                     .query_map(params![playlist_id], sql::PlacedAlbum::read)?
                 {
                     let row = row?;
@@ -1180,7 +1180,7 @@ impl PlaylistStore {
         self.db
             .read("playlists.source_album_songs", move |conn| {
                 let rows = conn
-                    .prepare(sql::SOURCE_ALBUM_SONGS.text())?
+                    .prepare_cached(sql::SOURCE_ALBUM_SONGS.text())?
                     .query_map(
                         params![playlist_id, album_source_id],
                         sql::SourceAlbumSong::read,
@@ -1206,7 +1206,7 @@ impl PlaylistStore {
         let playlist_id = playlist_id.to_owned();
         self.db
             .write("playlists.mark_followed_up", move |tx| {
-                let mut statement = tx.prepare(sql::FOLLOW_UP_SOURCE_SONG.text())?;
+                let mut statement = tx.prepare_cached(sql::FOLLOW_UP_SOURCE_SONG.text())?;
                 for song_id in &song_ids {
                     statement.execute(params![playlist_id, song_id, now])?;
                 }
@@ -1231,7 +1231,7 @@ impl PlaylistStore {
         let (playlist_id, key) = (playlist_id.to_owned(), key.to_ascii_lowercase());
         self.db
             .write("playlists.mark_filed", move |tx| {
-                let mut statement = tx.prepare(sql::FILE_SOURCE_SONG.text())?;
+                let mut statement = tx.prepare_cached(sql::FILE_SOURCE_SONG.text())?;
                 for song_id in &song_ids {
                     statement.execute(params![playlist_id, song_id, now, kind.as_str(), key])?;
                 }
@@ -1272,7 +1272,7 @@ impl PlaylistStore {
         self.db
             .read("playlists.open_source_entries", move |conn| {
                 let rows = conn
-                    .prepare(sql::OPEN_SOURCE_ENTRIES.text())?
+                    .prepare_cached(sql::OPEN_SOURCE_ENTRIES.text())?
                     .query_map(params![playlist_id, now], |row| row.get::<_, String>(0))?
                     .collect::<rusqlite::Result<_>>()?;
                 Ok(rows)
@@ -1404,7 +1404,7 @@ impl PlaylistStore {
         self.db
             .read("playlists.listed_on", move |conn| {
                 let rows = conn
-                    .prepare(sql::LISTED_ON.text())?
+                    .prepare_cached(sql::LISTED_ON.text())?
                     .query_map(params![playlist_id], sql::ListedOn::read)?
                     .map(|row| row.map(|row| (row.entry_id, row.album_title)))
                     .collect::<rusqlite::Result<_>>()?;
@@ -1465,7 +1465,7 @@ impl PlaylistStore {
         self.db
             .read("playlists.source_song_ids", move |conn| {
                 let ids = conn
-                    .prepare(sql::SOURCE_SONG_IDS.text())?
+                    .prepare_cached(sql::SOURCE_SONG_IDS.text())?
                     .query_map(params![playlist_id], |row| row.get::<_, String>(0))?
                     .collect::<rusqlite::Result<_>>()?;
                 Ok(ids)
@@ -1569,7 +1569,7 @@ impl EditablePlaylists<'_> {
                 }
                 let mut removed = 0;
                 {
-                    let mut stmt = tx.prepare(sql::REMOVE_ENTRY.text())?;
+                    let mut stmt = tx.prepare_cached(sql::REMOVE_ENTRY.text())?;
                     for id in &entry_ids {
                         removed += stmt.execute(params![playlist_id, id])?;
                     }
@@ -1704,7 +1704,7 @@ impl VisiblePlaylists<'_> {
         self.store
             .db
             .read("playlists.list", move |conn| {
-                let mut stmt = conn.prepare(sql::LIST_ALL.text())?;
+                let mut stmt = conn.prepare_cached(sql::LIST_ALL.text())?;
                 let mut listed = stmt
                     .query_map(params![user_id, with_private_strays], |row| {
                         if row.get::<_, i64>(20)? != 0 {
@@ -1739,7 +1739,7 @@ impl VisiblePlaylists<'_> {
         self.store
             .db
             .read("playlists.readable", move |conn| {
-                let mut stmt = conn.prepare(sql::LIST_READABLE.text())?;
+                let mut stmt = conn.prepare_cached(sql::LIST_READABLE.text())?;
                 let mut rows = stmt
                     .query_map(params![user_id], playlist_from_row)?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1804,7 +1804,7 @@ impl VisiblePlaylists<'_> {
             .db
             .read("playlists.tracks", move |conn| {
                 Ok(conn
-                    .prepare(sql::TRACKS_READABLE.text())?
+                    .prepare_cached(sql::TRACKS_READABLE.text())?
                     .query_map(params![user_id, playlist_id], track_from_row)?
                     .collect::<rusqlite::Result<_>>()?)
             })
@@ -1822,7 +1822,7 @@ impl VisiblePlaylists<'_> {
             .db
             .read("playlists.export_entries", move |conn| {
                 Ok(conn
-                    .prepare(sql::EXPORT_ENTRIES.text())?
+                    .prepare_cached(sql::EXPORT_ENTRIES.text())?
                     .query_map(params![user_id, playlist_id], PlaylistExportRow::read)?
                     .collect::<rusqlite::Result<_>>()?)
             })
@@ -1870,7 +1870,7 @@ impl VisiblePlaylists<'_> {
             .db
             .read("playlists.holding", move |conn| {
                 Ok(conn
-                    .prepare(sql::MEMBERSHIP.text())?
+                    .prepare_cached(sql::MEMBERSHIP.text())?
                     .query_map(params![user_id, asked], |row| {
                         Ok((count(row.get(0)?), row.get::<_, String>(1)?))
                     })?
@@ -1911,7 +1911,7 @@ impl OwnedPlaylists<'_> {
             .db
             .read("playlists.tracks_owned", move |conn| {
                 Ok(conn
-                    .prepare(sql::TRACKS_OWNED.text())?
+                    .prepare_cached(sql::TRACKS_OWNED.text())?
                     .query_map(params![user_id, playlist_id], track_from_row)?
                     .collect::<rusqlite::Result<_>>()?)
             })
@@ -2105,7 +2105,7 @@ impl OwnedPlaylists<'_> {
             .db
             .read("playlists.members", move |conn| {
                 Ok(conn
-                    .prepare(sql::MEMBERS.text())?
+                    .prepare_cached(sql::MEMBERS.text())?
                     .query_map(params![user_id, playlist_id], |row| {
                         let member = sql::MemberColumns::read(row)?;
                         Ok(PlaylistMember {

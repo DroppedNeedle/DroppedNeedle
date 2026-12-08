@@ -1,5 +1,4 @@
 import type {
-	DuplicateCollisionKind,
 	LibraryManagementPlanItem,
 	LibraryManagementProfile,
 	LibraryManagementPreviewDetailResponse,
@@ -16,65 +15,6 @@ export interface ManagementFieldDiff {
 	representationLoss: string | null;
 }
 
-export interface ManagementCollision {
-	classification: string;
-	requestKind: DuplicateCollisionKind | null;
-	existingRootId: string | null;
-	existingRelativePath: string | null;
-	existingLocalTrackId: string | null;
-}
-
-export interface ManagementRestorationArtwork {
-	imageType: string;
-	mimeType: string | null;
-	description: string;
-	width: number | null;
-	height: number | null;
-	byteSize: number;
-	sha256: string;
-}
-
-export interface ManagementRestoration {
-	scope: string;
-	nativeTags: {
-		changed: boolean;
-		currentPrimaryEntries: number;
-		restoredPrimaryEntries: number;
-		currentAuxiliaryEntries: number;
-		restoredAuxiliaryEntries: number;
-		currentEncodedPrimary: boolean;
-		restoredEncodedPrimary: boolean;
-		currentFingerprint: string | null;
-		restoredFingerprint: string | null;
-		changedRawKeys: string[];
-	};
-	artwork: {
-		changed: boolean;
-		current: ManagementRestorationArtwork[];
-		restored: ManagementRestorationArtwork[];
-	};
-	fileAttributes: {
-		changed: boolean;
-		currentMtimeNs: string | null;
-		restoredMtimeNs: string | null;
-		currentPermissionBits: number | null;
-		restoredPermissionBits: number | null;
-	};
-}
-
-export interface ManagementLyricsProjection {
-	status: 'available' | 'not_found' | 'deferred' | 'mismatch';
-	providerId: number | null;
-	providerRevision: string | null;
-	reason: string | null;
-	plainAvailable: boolean;
-	syncedAvailable: boolean;
-	plainSelected: boolean;
-	syncedSelected: boolean;
-	syncedSupported: boolean;
-	preserveExisting: boolean;
-}
-
 export interface ManagementScrubbedRawTag {
 	key: string;
 	valueKind: string;
@@ -86,13 +26,6 @@ export interface ManagementScrubbedRawTag {
 
 export type ManagementAuditChangeKind = 'tags' | 'artwork' | 'path' | 'sidecars';
 
-const MANAGEMENT_ARTWORK_PREVIEW_MIME_TYPES = new Set([
-	'image/gif',
-	'image/jpeg',
-	'image/png',
-	'image/webp'
-]);
-
 export function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -103,61 +36,6 @@ function stringOrNull(value: unknown): string | null {
 
 function numberOrNull(value: unknown): number | null {
 	return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
-function restorationArtwork(value: unknown): ManagementRestorationArtwork[] {
-	if (!Array.isArray(value)) return [];
-	return value.flatMap((item) => {
-		if (!isRecord(item) || typeof item.sha256 !== 'string') return [];
-		return [
-			{
-				imageType: stringOrNull(item.image_type) ?? 'other',
-				mimeType: stringOrNull(item.mime_type),
-				description: stringOrNull(item.description) ?? '',
-				width: numberOrNull(item.width),
-				height: numberOrNull(item.height),
-				byteSize: numberOrNull(item.byte_size) ?? 0,
-				sha256: item.sha256
-			}
-		];
-	});
-}
-
-export function managementRestoration(
-	item: LibraryManagementPlanItem
-): ManagementRestoration | null {
-	const value = item.diff.restoration;
-	if (!isRecord(value) || typeof value.scope !== 'string') return null;
-	const nativeTags = isRecord(value.native_tags) ? value.native_tags : {};
-	const artwork = isRecord(value.artwork) ? value.artwork : {};
-	const fileAttributes = isRecord(value.file_attributes) ? value.file_attributes : {};
-	return {
-		scope: value.scope,
-		nativeTags: {
-			changed: nativeTags.changed === true,
-			currentPrimaryEntries: numberOrNull(nativeTags.current_primary_entries) ?? 0,
-			restoredPrimaryEntries: numberOrNull(nativeTags.restored_primary_entries) ?? 0,
-			currentAuxiliaryEntries: numberOrNull(nativeTags.current_auxiliary_entries) ?? 0,
-			restoredAuxiliaryEntries: numberOrNull(nativeTags.restored_auxiliary_entries) ?? 0,
-			currentEncodedPrimary: nativeTags.current_encoded_primary === true,
-			restoredEncodedPrimary: nativeTags.restored_encoded_primary === true,
-			currentFingerprint: stringOrNull(nativeTags.current_fingerprint),
-			restoredFingerprint: stringOrNull(nativeTags.restored_fingerprint),
-			changedRawKeys: managementStringList(nativeTags.changed_raw_keys)
-		},
-		artwork: {
-			changed: artwork.changed === true,
-			current: restorationArtwork(artwork.current),
-			restored: restorationArtwork(artwork.restored)
-		},
-		fileAttributes: {
-			changed: fileAttributes.changed === true,
-			currentMtimeNs: stringOrNull(fileAttributes.current_mtime_ns),
-			restoredMtimeNs: stringOrNull(fileAttributes.restored_mtime_ns),
-			currentPermissionBits: numberOrNull(fileAttributes.current_permission_bits),
-			restoredPermissionBits: numberOrNull(fileAttributes.restored_permission_bits)
-		}
-	};
 }
 
 export function managementFieldDiffs(item: LibraryManagementPlanItem): ManagementFieldDiff[] {
@@ -218,30 +96,6 @@ export function managementScrubbedRawTags(
 	});
 }
 
-export function managementLyricsProjection(
-	item: LibraryManagementPlanItem
-): ManagementLyricsProjection | null {
-	const diff = isRecord(item.diff) ? item.diff : {};
-	const value = diff.lyrics_projection;
-	if (!isRecord(value)) return null;
-	const status = stringOrNull(value.status);
-	if (!status || !['available', 'not_found', 'deferred', 'mismatch'].includes(status)) {
-		return null;
-	}
-	return {
-		status: status as ManagementLyricsProjection['status'],
-		providerId: numberOrNull(value.provider_id),
-		providerRevision: stringOrNull(value.provider_revision),
-		reason: stringOrNull(value.reason),
-		plainAvailable: value.plain_available === true,
-		syncedAvailable: value.synced_available === true,
-		plainSelected: value.plain_selected === true,
-		syncedSelected: value.synced_selected === true,
-		syncedSupported: value.synced_supported !== false,
-		preserveExisting: value.preserve_existing === true
-	};
-}
-
 export function managementStringList(value: unknown): string[] {
 	return Array.isArray(value)
 		? value.filter((item): item is string => typeof item === 'string')
@@ -274,20 +128,6 @@ export function managementPlanTitle(item: LibraryManagementPlanItem): string {
 		item.destination_relative_path?.split('/').at(-1) ??
 		item.source_relative_path?.split('/').at(-1) ??
 		`Item ${item.ordinal + 1}`
-	);
-}
-
-export function managementPlanArtist(item: LibraryManagementPlanItem): string | null {
-	return (
-		managementDesiredField(item, 'artist') ?? stringOrNull(item.capability.catalog_artist_name)
-	);
-}
-
-export function managementPlanAlbumArtist(item: LibraryManagementPlanItem): string | null {
-	return (
-		managementDesiredField(item, 'album_artist') ??
-		stringOrNull(item.capability.catalog_album_artist_name) ??
-		managementPlanArtist(item)
 	);
 }
 
@@ -350,35 +190,8 @@ export function managementPlanChanges(
 	return changes;
 }
 
-export function managementPlanIsExceptional(item: LibraryManagementPlanItem): boolean {
-	const capability = isRecord(item.capability) ? item.capability : {};
-	return Boolean(
-		item.eligibility !== 'eligible' ||
-		item.reason_code ||
-		managementStringList(capability.warnings).length ||
-		managementStringList(capability.blockers).length ||
-		managementStringList(capability.representation_losses).length ||
-		(Array.isArray(item.collisions) && item.collisions.length)
-	);
-}
-
-export function managementArtworkPreviewHash(choice: Record<string, unknown>): string | null {
-	const sha256 = stringOrNull(choice.blob_sha256);
-	const mimeType = stringOrNull(choice.mime_type);
-	if (!sha256?.match(/^[0-9a-f]{64}$/)) return null;
-	return mimeType === null || MANAGEMENT_ARTWORK_PREVIEW_MIME_TYPES.has(mimeType) ? sha256 : null;
-}
-
 export function managementAudioFormat(item: LibraryManagementPlanItem): string {
 	return stringOrNull(item.capability.audio_format) ?? 'unknown';
-}
-
-export function managementAlbumArtworkVersion(item: LibraryManagementPlanItem): number | null {
-	return numberOrNull(item.capability.album_artwork_version);
-}
-
-export function managementAdapter(item: LibraryManagementPlanItem): string | null {
-	return stringOrNull(item.capability.adapter);
 }
 
 export function managementSidecars(
@@ -386,47 +199,6 @@ export function managementSidecars(
 ): Array<Record<string, unknown>> {
 	const value = item.diff.sidecars;
 	return Array.isArray(value) ? value.filter(isRecord) : [];
-}
-
-function collisionRequestKind(classification: string): DuplicateCollisionKind | null {
-	const exact: DuplicateCollisionKind[] = [
-		'same_path_same_content',
-		'same_path_different_content',
-		'same_release_position_different_content',
-		'normalized_path_collision',
-		'sidecar_collision',
-		'destination_created_after_preview'
-	];
-	if (exact.includes(classification as DuplicateCollisionKind)) {
-		return classification as DuplicateCollisionKind;
-	}
-	if (classification === 'normalized_catalog_path_collision') return 'normalized_path_collision';
-	if (classification === 'sidecar_path_collision') return 'sidecar_collision';
-	return null;
-}
-
-export function managementCollisions(item: LibraryManagementPlanItem): ManagementCollision[] {
-	return item.collisions.flatMap((value) => {
-		if (!isRecord(value) || typeof value.classification !== 'string') return [];
-		return [
-			{
-				classification: value.classification,
-				requestKind: collisionRequestKind(value.classification),
-				existingRootId:
-					stringOrNull(value.existing_root_id) ??
-					stringOrNull(value.destination_root_id) ??
-					item.destination_root_id ??
-					null,
-				existingRelativePath:
-					stringOrNull(value.existing_relative_path) ??
-					stringOrNull(value.destination_relative_path) ??
-					item.destination_relative_path ??
-					null,
-				existingLocalTrackId:
-					stringOrNull(value.existing_local_track_id) ?? stringOrNull(value.catalog_track_id)
-			}
-		];
-	});
 }
 
 export function formatManagementValue(value: unknown): string {
@@ -530,10 +302,6 @@ export function qualifiedManagementReasonLabel(
 	return deferredSource ? `${base} (${deferredSource})` : base;
 }
 
-export function managementPreviewHeading(mode: string): string {
-	return mode === 'preview' ? 'Organization preview' : `${titleManagementValue(mode)} preview`;
-}
-
 /**
  * Files per list tab, from a preview's summary: the files that are written
  * and change something, the rest, and all of them.
@@ -557,31 +325,45 @@ export function managementQuantity(value: number, singular: string, plural = `${
 	return `${value.toLocaleString()} ${value === 1 ? singular : plural}`;
 }
 
-export function formatManagementBytes(value: number): string {
-	if (value < 1024) return `${value} B`;
-	if (value < 1024 ** 2) return `${(value / 1024).toFixed(1)} KiB`;
-	if (value < 1024 ** 3) return `${(value / 1024 ** 2).toFixed(1)} MiB`;
-	return `${(value / 1024 ** 3).toFixed(1)} GiB`;
+const TAG_FIELD_LABELS: Record<string, string> = {
+	acoustid_fingerprint: 'AcoustID fingerprint',
+	acoustid_id: 'AcoustID',
+	album_artist: 'Album artist',
+	track_number: 'Track number',
+	disc_number: 'Disc number',
+	total_tracks: 'Total tracks',
+	total_discs: 'Total discs',
+	original_date: 'Original date',
+	catalog_number: 'Catalog number'
+};
+
+export function formatTagFieldLabel(field: string): string {
+	const mapped = TAG_FIELD_LABELS[field];
+	if (mapped) return mapped;
+	const cleaned = field.replaceAll('_', ' ').trim();
+	if (!cleaned) return 'Tag';
+	return (cleaned.charAt(0).toUpperCase() + cleaned.slice(1))
+		.replace(/\bMusicbrainz\b/gi, 'MusicBrainz')
+		.replace(/\bAcoustid\b/gi, 'AcoustID')
+		.replace(/\bIsrc\b/gi, 'ISRC')
+		.replace(/\bId\b/g, 'ID');
 }
 
-/** A server time in seconds; no time means the preview never expires. */
-export function formatManagementDate(value: number | null | undefined): string {
-	return value ? new Date(value * 1000).toLocaleString() : 'No expiry';
+export function isOpaqueTagField(field: string, values: string[]): boolean {
+	if (
+		field === 'acoustid_fingerprint' ||
+		field === 'acoustid_id' ||
+		field.startsWith('musicbrainz_')
+	) {
+		return true;
+	}
+	return values.some((value) => value.length > 48 && !value.includes(' '));
 }
 
-export function managementRootLabel(
-	roots: ReadonlyArray<{ id: string; label: string }>,
-	value: string | null | undefined
-): string {
-	return roots.find((root) => root.id === value)?.label ?? (value ? 'Unavailable root' : 'No root');
-}
-
-export function managementDisplayPath(
-	roots: ReadonlyArray<{ id: string; label: string }>,
-	root: string | null,
-	relative: string | null
-): string {
-	return `${managementRootLabel(roots, root)} · ${relative ?? 'No path'}`;
+export function opaqueTagAction(before: string[], after: string[]): string {
+	if (before.length === 0) return 'added';
+	if (after.length === 0) return 'removed';
+	return 'updated';
 }
 
 export function managementStaleBannerDetail(preview: LibraryManagementPreviewDetailResponse) {
@@ -600,32 +382,6 @@ export function managementStaleBannerDetail(preview: LibraryManagementPreviewDet
 		: '';
 	const fileText = managementQuantity(staleInputCount, 'file');
 	return `${labels}. ${fileText} changed since planning${sampleText ? `: ${sampleText}` : ''}. Generate a fresh preview.`;
-}
-
-/**
- * What the preview says about its metadata sources. A dead preview (stale,
- * expired, not ready, finished or empty) claims nothing.
- */
-export function managementProviderStatus(
-	preview: LibraryManagementPreviewDetailResponse | null
-): string {
-	if (
-		!preview ||
-		preview.stale ||
-		preview.expired ||
-		preview.state !== 'ready' ||
-		preview.terminal_code ||
-		preview.summary.item_count === 0
-	)
-		return 'Provider status unavailable';
-	if (preview.summary.reasons.METADATA_UNAVAILABLE) return 'Required metadata unavailable';
-	const deferred = Object.entries(preview.summary.deferred_sources ?? {}).sort(
-		(left, right) => right[1] - left[1]
-	)[0];
-	if (deferred) return `Deferred: ${deferred[0]} ×${deferred[1].toLocaleString()}`;
-	if (preview.summary.reasons.OPTIONAL_ENRICHMENT_DEFERRED)
-		return qualifiedManagementReasonLabel('OPTIONAL_ENRICHMENT_DEFERRED');
-	return 'Required metadata pinned';
 }
 
 /** The kinds of file change a rule set's switches allow, in reading order. */

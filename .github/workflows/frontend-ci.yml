@@ -70,10 +70,13 @@ jobs:
       - name: Run type check
         run: pnpm run check
 
+      - name: Run Knip
+        run: pnpm exec knip
+
       - name: Build
         run: pnpm run build
 
-      - name: Check signed-in Home's size budget
+      - name: Check frontend size budgets
         run: pnpm run budget
 
   test:
@@ -105,8 +108,20 @@ jobs:
       - name: Run tests (server project)
         run: pnpm exec vitest run --project server
 
-      - name: Install Playwright chromium
-        run: pnpm exec playwright install --with-deps chromium
+      - name: Find the Playwright version
+        id: playwright
+        run: echo "version=$(node -p "require('./package.json').devDependencies['@playwright/test']")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright's Chromium
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+
+      # Component tests run Chromium headless, which uses the headless shell
+      # alone. The system libraries it needs are installed every run.
+      - name: Install Playwright's Chromium
+        run: pnpm exec playwright install --with-deps --only-shell chromium
 
       - name: Run component tests (client project)
         run: pnpm exec vitest run --project client

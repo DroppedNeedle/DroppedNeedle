@@ -3132,30 +3132,23 @@ async fn retag_across_two_windows(
 /// before the scan whose warning the brief asserts.
 fn retag_warnings() -> &'static std::sync::Mutex<Vec<String>> {
     static LINES: std::sync::OnceLock<std::sync::Mutex<Vec<String>>> = std::sync::OnceLock::new();
-    struct Capture;
-    impl std::io::Write for Capture {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            let line = String::from_utf8_lossy(buf);
-            if line.contains("retagged album")
-                || line.contains("tracks not continued")
-                || line.contains("not placed on the album's edition")
-                || line.contains("could not be merged")
-            {
-                retag_warnings()
-                    .lock()
-                    .expect("lines")
-                    .push(line.into_owned());
-            }
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
+    fn record(buf: &[u8]) {
+        let line = String::from_utf8_lossy(buf);
+        if line.contains("retagged album")
+            || line.contains("tracks not continued")
+            || line.contains("not placed on the album's edition")
+            || line.contains("could not be merged")
+        {
+            retag_warnings()
+                .lock()
+                .expect("lines")
+                .push(line.into_owned());
         }
     }
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     INSTALLED.call_once(|| {
         let subscriber = tracing_subscriber::fmt()
-            .with_writer(|| Capture)
+            .with_writer(|| crate::common::logs::FnWriter(record))
             .with_ansi(false)
             .with_max_level(tracing::level_filters::LevelFilter::WARN)
             .finish();
@@ -4096,6 +4089,7 @@ async fn a_copy_kept_apart_stays_apart_after_a_merge() {
     // The copy is merged into a new row holding its file and its match.
     rig.run(&format!(
         "CREATE TEMP TABLE renamed AS SELECT * FROM local_albums WHERE id = '{copy}'; \
+         ALTER TABLE renamed DROP COLUMN release_sort_date; \
          UPDATE renamed SET id = 'renamed', grouping_key = 'renamed', created_at = 3; \
          INSERT INTO local_albums SELECT * FROM renamed; \
          DROP TABLE renamed; \
@@ -4131,6 +4125,7 @@ async fn a_copy_join_waits_on_an_album_edit_and_its_undo_returns_aliases() {
          INSERT INTO local_album_aliases (alias, local_album_id, kind, created_at) \
          VALUES ('player-id', '{copy}', 'compat_migration', 1); \
          CREATE TEMP TABLE earlier AS SELECT * FROM local_albums WHERE id = '{copy}'; \
+         ALTER TABLE earlier DROP COLUMN release_sort_date; \
          UPDATE earlier SET id = 'earlier', grouping_key = 'earlier', \
          retired_into_album_id = '{copy}', has_indexed_track = 0; \
          INSERT INTO local_albums SELECT * FROM earlier; \

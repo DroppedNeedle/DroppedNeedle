@@ -1099,13 +1099,13 @@ async fn playlist_entry_covers_only_from_known_addresses() {
     assert_eq!(list["playlists"][0]["cover_urls"], json!(kept));
 }
 
-/// A library entry stored with no cover reads its album's own art, else
-/// that album's release group's cover, else none. A stored cover stays, and
-/// an entry that does not play from the library takes nothing.
+/// A playlist and its mosaic use the current album for linked tracks,
+/// including entries that already have a saved cover, and fall back to the
+/// saved cover when the linked track goes missing or its album is retired.
 #[tokio::test]
-async fn a_library_entry_with_no_cover_reads_its_albums() {
+async fn linked_playlist_entries_and_mosaics_use_preferred_album_cover() {
     let kept = "/api/v3/covers/release-group/0f1e2d3c-1234-4abc-9def-0123456789ab?size=250";
-    let group = "/api/v3/covers/release-group/8a7b6c5d-1234-4abc-9def-0123456789ab?size=250";
+    let linked = "/api/v3/covers/album/alb-a?size=250";
     let rig = Rig::open().await;
     rig.seed_library().await;
     rig.seed_owned_album("8A7B6C5D-1234-4ABC-9DEF-0123456789AB")
@@ -1131,6 +1131,9 @@ async fn a_library_entry_with_no_cover_reads_its_albums() {
         )
         .await;
         let tracks = detail["tracks"].as_array().cloned().unwrap_or_default();
+        assert_eq!(detail["cover_urls"][0], tracks[0]["cover_url"]);
+        let (_, list) = call(&app, Method::GET, "/api/v3/playlists", Some(ADA), None).await;
+        assert_eq!(list["playlists"][0]["cover_urls"], detail["cover_urls"]);
         tracks
             .iter()
             .map(|track| track["cover_url"].clone())
@@ -1144,13 +1147,13 @@ async fn a_library_entry_with_no_cover_reads_its_albums() {
          created_at) VALUES ('e-kept', 'pl-old', 0, 'T', 'A', 'B', 'alb-a', 'trk-a1', \
          '{kept}', 'local', 1), ('e-own', 'pl-old', 1, 'T', 'A', 'B', 'alb-a', 'trk-a2', \
          '', 'local', 1), ('e-none', 'pl-old', 2, 'T', 'A', 'B', 'alb-1', 'trk-9', NULL, \
-         'local', 1), ('e-away', 'pl-old', 3, 'T', 'A', 'B', 'alb-a', NULL, NULL, 'local', 1);"
+         'local', 1), ('e-away', 'pl-old', 3, 'T', 'A', 'B', 'alb-a', NULL, '{kept}', 'local', 1);"
     ))
     .await
     .unwrap();
     assert_eq!(
         covers().await,
-        [json!(kept), json!(group), Value::Null, Value::Null]
+        [json!(linked), json!(linked), Value::Null, json!(kept)]
     );
 
     seed(
@@ -1160,8 +1163,28 @@ async fn a_library_entry_with_no_cover_reads_its_albums() {
     )
     .await
     .unwrap();
-    let own = json!("/api/v3/library/albums/alb-a/artwork?size=250&v=3");
-    assert_eq!(covers().await, [json!(kept), own, Value::Null, Value::Null]);
+    let own = json!("/api/v3/covers/album/alb-a?size=250&v=3");
+    assert_eq!(
+        covers().await,
+        [own.clone(), own.clone(), Value::Null, json!(kept)]
+    );
+
+    // When a linked track goes missing, fall back to its saved cover_url
+    // rather than pointing at the dead local copy.
+    seed("UPDATE local_tracks SET availability = 'missing' WHERE id = 'trk-a1';".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(covers().await, [json!(kept), own, Value::Null, json!(kept)]);
+
+    // When the album itself is retired, fall back to the saved cover_url (or
+    // null when empty) instead of emitting a broken /api/v3/covers/album/... URL.
+    seed("UPDATE local_albums SET retired_into_album_id = 'alb-1' WHERE id = 'alb-a';".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(
+        covers().await,
+        [json!(kept), Value::Null, Value::Null, json!(kept)]
+    );
 }
 
 #[tokio::test]

@@ -58,45 +58,7 @@ const GOOD_RELEASE: &str = "6d0b7a1e-0000-4000-8000-000000000002";
 const BAD_GROUP: &str = "6d0b7a1e-0000-4000-8000-000000000003";
 const BAD_RELEASE: &str = "6d0b7a1e-0000-4000-8000-000000000004";
 
-/// MusicBrainz as a fixed set of releases: every search returns them all.
-pub(crate) struct Releases(pub(crate) Vec<Release>);
-
-impl ReleaseSource for Releases {
-    fn search<'a>(
-        &'a self,
-        _title: &'a str,
-        _artist: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>> {
-        let hits = self
-            .0
-            .iter()
-            .map(|release| ReleaseHit {
-                id: release.id.clone(),
-                release_group_id: release.release_group_id.clone(),
-                score: 100,
-                track_count: Some(release.tracks.len() as u32),
-                title: release.title.clone(),
-            })
-            .collect();
-        Box::pin(async move { Ok(hits) })
-    }
-
-    fn release<'a>(&'a self, mbid: &'a str) -> BoxFuture<'a, Result<Option<Release>, SourceError>> {
-        let found = self
-            .0
-            .iter()
-            .find(|release| release.answers_to(mbid))
-            .cloned();
-        Box::pin(async move { Ok(found) })
-    }
-
-    fn canonical_recording<'a>(
-        &'a self,
-        _mbid: &'a str,
-    ) -> BoxFuture<'a, Result<Option<String>, SourceError>> {
-        Box::pin(async { Ok(None) })
-    }
-}
+pub(crate) use crate::common::library::FixedReleases as Releases;
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

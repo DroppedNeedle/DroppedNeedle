@@ -88,8 +88,8 @@ impl RatingSummary {
         let low = usize::from(def.min_rating.clamp(1, 5));
         let track_count: u64 = self.tier_counts[low..=5].iter().sum();
         let mut candidates: Vec<(&str, &str)> = Vec::new();
-        for tier in low..=5 {
-            for cover in &self.tier_covers[tier] {
+        for covers in &self.tier_covers[low..=5] {
+            for cover in covers {
                 if cover
                     .release_group_mbid
                     .as_deref()

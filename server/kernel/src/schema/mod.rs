@@ -93,6 +93,10 @@ pub static MIGRATIONS: &[Migration<'static>] = &[
     migration!(205, "0205_format_stats_codec.sql"),
     migration!(206, "0206_track_management_artwork.sql"),
     migration!(207, "0207_custom_cards.sql"),
+    migration!(208, "0208_efficiency_indexes_wave.sql"),
+    migration!(209, "0209_trigger_guards_and_perf.sql"),
+    migration!(210, "0210_local_track_isrcs.sql"),
+    migration!(211, "0211_album_original_sort_date.sql"),
 ];
 
 /// The stamp of a database made by the migration chain the baseline

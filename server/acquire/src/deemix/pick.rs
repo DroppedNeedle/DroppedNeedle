@@ -136,12 +136,6 @@ pub struct Score {
 }
 
 impl Score {
-    /// Every pair was made by ISRC.
-    #[must_use]
-    pub fn every_pair_by_isrc(&self) -> bool {
-        self.pairs > 0 && self.isrc_pairs == self.pairs
-    }
-
     /// Order of preference: ISRC pairs, pairs within 1 s, pairs within 3 s,
     /// fewest ISRC mismatches, explicit over clean, then the closer album title.
     #[must_use]

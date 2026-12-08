@@ -465,38 +465,14 @@ fn random_suffix() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A scratch folder removed on drop.
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "dn-playlist-export-{}-{}",
-                std::process::id(),
-                random_suffix()
-            ));
-            std::fs::create_dir_all(&path).expect("scratch");
-            Self(path)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::test_support::ScratchDir;
 
     /// Ours-only removal and relative entries: a stale export of ours goes,
     /// a hand-made playlist stays, and a library file outside the folder is
     /// written as a relative path.
     #[test]
     fn export_writes_relative_entries_and_removes_only_our_stale_files() {
-        let dir = Scratch::new();
+        let dir = ScratchDir::new("playlist-export").expect("scratch");
         let folder = dir.path().join("playlists");
         std::fs::create_dir_all(&folder).expect("folder");
         std::fs::write(folder.join("Mine.m3u8"), "#EXTM3U\nsong.flac\n").expect("hand-made");

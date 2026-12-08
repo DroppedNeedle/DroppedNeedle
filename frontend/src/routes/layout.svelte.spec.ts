@@ -74,7 +74,8 @@ vi.mock('$lib/features/home/queries/home.svelte', () => ({
 }));
 vi.mock('$lib/features/settings/queries/AdvancedSettingsReads.svelte', () => ({
 	loadAdvancedSettings: vi.fn(() => ({ data: undefined })),
-	useDirectRemoteImages: () => ({ current: true })
+	setDirectRemoteImagesEnabled: vi.fn(),
+	directRemoteImages: { current: true }
 }));
 vi.mock('$lib/features/player/state/nowPlayingSessions.svelte', () => ({
 	nowPlayingStore: { sessions: [], start: vi.fn(), stop: vi.fn() }
@@ -100,7 +101,8 @@ const { muxMock } = vi.hoisted(() => ({
 }));
 vi.mock('$lib/queries/events/MuxEventStream', () => ({
 	muxEventStream: muxMock,
-	createMuxEventStream: vi.fn(() => muxMock)
+	createMuxEventStream: vi.fn(() => muxMock),
+	clearStoredMuxCursor: vi.fn()
 }));
 const { syncStatusMock } = vi.hoisted(() => ({
 	syncStatusMock: { connect: vi.fn(), disconnect: vi.fn() }
@@ -130,7 +132,8 @@ vi.mock('$lib/features/player/state/scrobble.svelte', () => ({
 vi.mock('$lib/media/lazyImage', () => ({
 	cancelPendingImages: vi.fn(),
 	lazyImage: vi.fn(() => ({ destroy: vi.fn(), update: vi.fn() })),
-	resetLazyImage: vi.fn()
+	resetLazyImage: vi.fn(),
+	swapEagerImage: vi.fn()
 }));
 vi.mock('$lib/features/downloads/queries/DownloadMutations.svelte', () => ({
 	createRequestBatchMutation: () => ({ mutateAsync: batchRequestMock })
@@ -286,6 +289,7 @@ describe('+layout.svelte sidebar', () => {
 	});
 
 	it('shows the labelled admin section with Library Management to an admin only', async () => {
+		await page.viewport(1280, 800);
 		authStore.setUser(testUser('admin'));
 		const admin = await renderLayout();
 		await expect.element(page.getByText('Admin', { exact: true })).toBeInTheDocument();
@@ -341,6 +345,13 @@ describe('+layout.svelte sidebar', () => {
 			},
 			'GET /api/v3/version/releases': [],
 			'GET /api/v3/download/access': { allowed: false },
+			'GET /api/v3/downloads/activity-summary': {
+				revision: 0,
+				active_count: 0,
+				held_count: 0,
+				failed_count: 0,
+				landed_release_group_mbids: []
+			},
 			'GET /api/v3/library/activity': { items: [], revisions: {}, work_items: [] },
 			'GET /api/v3/library/stats': {
 				check_count: 0,
@@ -408,6 +419,7 @@ describe('+layout.svelte sidebar', () => {
 	});
 
 	it('shows Settings label in the expanded sidebar footer and marks it active on /settings', async () => {
+		await page.viewport(1280, 800);
 		const appearance: components['schemas']['MyAppearance'] = {
 			theme: 'dark',
 			custom_css: { text: '', enabled: true, saved_at: null },
@@ -430,6 +442,13 @@ describe('+layout.svelte sidebar', () => {
 			},
 			'GET /api/v3/version/releases': [],
 			'GET /api/v3/download/access': { allowed: false },
+			'GET /api/v3/downloads/activity-summary': {
+				revision: 0,
+				active_count: 0,
+				held_count: 0,
+				failed_count: 0,
+				landed_release_group_mbids: []
+			},
 			'GET /api/v3/library/activity': { items: [], revisions: {}, work_items: [] },
 			'GET /api/v3/library/stats': {
 				check_count: 0,
@@ -494,6 +513,13 @@ describe('+layout.svelte sidebar', () => {
 			},
 			'GET /api/v3/version/releases': [],
 			'GET /api/v3/download/access': { allowed: false },
+			'GET /api/v3/downloads/activity-summary': {
+				revision: 0,
+				active_count: 0,
+				held_count: 0,
+				failed_count: 0,
+				landed_release_group_mbids: []
+			},
 			'GET /api/v3/library/activity': { items: [], revisions: {}, work_items: [] },
 			'GET /api/v3/library/stats': {
 				check_count: 0,
@@ -527,12 +553,14 @@ describe('+layout.svelte sidebar', () => {
 			await expect
 				.element(page.getByRole('checkbox', { name: 'Collapse sidebar', includeHidden: true }))
 				.not.toBeChecked();
+			expect(document.querySelector('.dn-rail')).toBeNull();
 			expect(getComputedStyle(document.documentElement).overflow).not.toBe('hidden');
 
 			await page.viewport(1280, 800);
 			await expect
 				.element(page.getByRole('checkbox', { name: 'Collapse sidebar', includeHidden: true }))
 				.toBeChecked();
+			expect(document.querySelector('.dn-rail')).not.toBeNull();
 			expect(api.calls('PUT /api/v3/me/appearance')).toEqual([]);
 		} finally {
 			await page.viewport(1280, 800);

@@ -91,8 +91,9 @@ droppedneedle_kernel::sql! {
     pub(super) FILL_EMPTY_LOCAL_CREDENTIAL = "UPDATE auth_providers SET provider_uid = ?1, \
         password_hash = ?2, hash_scheme = ?3 \
         WHERE user_id = ?4 AND provider = 'local' AND password_hash IS NULL";
-    /// Bound provider names of one account.
-    pub(super) USER_PROVIDERS = "SELECT provider FROM auth_providers WHERE user_id = ?1 \
+    /// Bound provider names of one account, each once: one account may hold
+    /// several subjects of the same provider.
+    pub(super) USER_PROVIDERS = "SELECT DISTINCT provider FROM auth_providers WHERE user_id = ?1 \
         ORDER BY provider ASC";
     /// One account's local credential row.
     pub(super) LOCAL_CREDENTIAL = "SELECT id, hash_scheme, password_hash FROM auth_providers \
@@ -281,9 +282,13 @@ droppedneedle_kernel::sql! {
     pub(super) SESSION_OWNER = "SELECT id, user_id, session_kind, expires_at FROM auth_tokens \
         WHERE token_hash = ?1 AND revoked = 0";
     /// Delete a batch of revoked or expired sessions: expiry `?1` in
-    /// milliseconds, batch size `?2`.
-    pub(super) SWEEP_DEAD_TOKENS = "DELETE FROM auth_tokens WHERE id IN (SELECT id \
-        FROM auth_tokens WHERE revoked = 1 OR expires_at <= ?1 LIMIT ?2)";
+    /// milliseconds, batch size `?2`. Each branch uses its own index
+    /// (`idx_auth_tokens_revoked` and `idx_auth_tokens_expires`).
+    pub(super) SWEEP_DEAD_TOKENS = "DELETE FROM auth_tokens WHERE id IN ( \
+        SELECT id FROM auth_tokens WHERE revoked = 1 \
+        UNION ALL \
+        SELECT id FROM auth_tokens WHERE revoked = 0 AND expires_at <= ?1 \
+        LIMIT ?2)";
 
     /// Drop OIDC states that expired by a time, in milliseconds.
     pub(super) DELETE_EXPIRED_OIDC_STATES = "DELETE FROM auth_oidc_states WHERE expires_at <= ?1";

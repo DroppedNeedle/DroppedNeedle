@@ -17,8 +17,7 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, params, params_f
 use super::classify::{IdentityState, TrackState};
 use super::models::{
     ApplyResult, EditionSummary, FindingCode, FindingPage, FindingPayload, FindingRow,
-    FindingState, Guard, NewRepair, Phase, PreparationEstimate, Purpose, RepairEstimate, Scope,
-    Summary, Verdict,
+    FindingState, Guard, NewRepair, Phase, Purpose, RepairEstimate, Scope, Summary, Verdict,
 };
 use super::reasons;
 use crate::edition::decisions::live_automatic_edition_undo;
@@ -34,8 +33,8 @@ use crate::matching::decide::{IdStance, id_stance};
 use crate::reidentify::store::album_revisions;
 use crate::repairs::sql::{
     ConfirmedAlbum, CurrentFindingCount, EditionCandidate, EditionTags, FindingCount,
-    FindingPageRow, HistoryRow, IdentifiedRow, OpenFindingRow, PreparationRow, RepairScope,
-    RepairScopeKind, RootAlbumCount, SnapshotRow, SubjectIdentity, SubjectTrack, WatermarkRow,
+    FindingPageRow, HistoryRow, IdentifiedRow, OpenFindingRow, RepairScope, RepairScopeKind,
+    RootAlbumCount, SnapshotRow, SubjectIdentity, SubjectTrack, WatermarkRow,
 };
 use droppedneedle_kernel::db::statement::ListLen;
 
@@ -729,36 +728,6 @@ pub fn estimate_repair(conn: &Connection, root_ids: &[String]) -> rusqlite::Resu
         identity_count,
         queued_repair_count: active_count(conn, Purpose::ExistingMatches)?,
     })
-}
-
-/// Where each album Library Management may touch stands: ready (every
-/// file placed on its exact release, or a current custom edition), in
-/// need of placements, or without an exact release.
-pub fn estimate_preparation(
-    conn: &Connection,
-    root_ids: &[String],
-) -> rusqlite::Result<PreparationEstimate> {
-    let (_, values) = scope_sql(Purpose::ManagementReadiness, root_ids, &[], None, None);
-    let mut estimate = PreparationEstimate::default();
-    let mut stmt = conn.prepare(&crate::repairs::sql::preparation_estimate(ListLen::new(
-        root_ids.len(),
-    )))?;
-    let mut rows = stmt.query(params_from_iter(values))?;
-    while let Some(row) = rows.next()? {
-        let row = PreparationRow::read(row)?;
-        estimate.album_count += 1;
-        if row.custom_current {
-            estimate.ready_album_count += 1;
-        } else if row.release_group_mbid.is_none() || row.release_mbid.is_none() {
-            estimate.exact_release_required_count += 1;
-        } else if row.mapped == row.tracks {
-            estimate.ready_album_count += 1;
-        } else {
-            estimate.mapping_required_count += 1;
-        }
-    }
-    estimate.queued_preparation_count = active_count(conn, Purpose::ManagementReadiness)?;
-    Ok(estimate)
 }
 
 /// One page of a purpose's jobs with their snapshots, newest first.

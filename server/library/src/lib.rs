@@ -67,6 +67,7 @@ pub mod service;
 pub mod settings;
 pub mod settings_models;
 pub mod sound;
+mod sweep;
 pub mod tags;
 pub mod wiring;
 

@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use droppedneedle_kernel::db::fold::fold_text;
 use droppedneedle_library::scan::naming::{UNKNOWN_ARTIST, VARIOUS_ARTISTS, artist_name_key};
+use droppedneedle_providers::musicbrainz::is_valid_mbid;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -332,6 +333,8 @@ pub struct PlayedSong {
     pub album_id: Option<String>,
     /// That album's title; none when there is no album.
     pub album_name: Option<String>,
+    /// An imported listen's release, for artwork when the library has no track.
+    pub release_mbid: Option<String>,
     /// Its artist.
     pub artist_name: String,
 }
@@ -633,6 +636,8 @@ struct SongTracks {
     /// The first play's names, for a song no track played.
     name: String,
     artist_name: String,
+    /// The earliest identified release among listens for this recording.
+    release_mbid: Option<String>,
     /// Each track that played it, by track id.
     tracks: HashMap<String, TrackTally>,
 }
@@ -644,6 +649,7 @@ impl SongTracks {
             first_at: play.played_at.0,
             name: play.track_name.clone(),
             artist_name: artist_shown(play),
+            release_mbid: None,
             tracks: HashMap::new(),
         }
     }
@@ -667,6 +673,14 @@ impl SongTracks {
                     )
                 })
                 .0 += 1;
+        } else if self.release_mbid.is_none()
+            && play.recording.as_deref().is_some_and(is_valid_mbid)
+        {
+            self.release_mbid = play
+                .release_mbid
+                .as_deref()
+                .filter(|id| is_valid_mbid(id))
+                .map(str::to_owned);
         }
     }
 
@@ -691,6 +705,7 @@ impl SongTracks {
                     track_id: Some(id),
                     album_id,
                     album_name,
+                    release_mbid: None,
                     artist_name,
                 }
             }
@@ -704,6 +719,7 @@ impl SongTracks {
                 track_id: None,
                 album_id: None,
                 album_name: None,
+                release_mbid: self.release_mbid,
                 artist_name: self.artist_name,
             },
         }

@@ -355,12 +355,14 @@ impl ListeningData {
         }
     }
 
-    /// One answer under `key`, fetched through the cache.
-    async fn lookup<T, F, Fut>(
+    /// One answer under `key`, fetched through the cache, metering `reads`
+    /// upstream calls when a background fetch goes out.
+    async fn lookup_counted<T, F, Fut>(
         &self,
         key: CacheKey,
         policy: Policy,
         ask: &Ask,
+        reads: u64,
         fetch: F,
     ) -> ListeningResult<Option<T>>
     where
@@ -384,13 +386,29 @@ impl ListeningData {
                 let _permit = Ask::permit(permits).await;
                 let fetched = fetch(network, priority).await;
                 if let Some(source) = source {
-                    facts.count_read(source, 1).await;
+                    facts.count_read(source, reads).await;
                 }
                 fetched
             })
             .await;
         watch.settle(found.is_ok());
         found
+    }
+
+    /// One answer under `key`, fetched through the cache (one upstream call).
+    async fn lookup<T, F, Fut>(
+        &self,
+        key: CacheKey,
+        policy: Policy,
+        ask: &Ask,
+        fetch: F,
+    ) -> ListeningResult<Option<T>>
+    where
+        T: Serialize + DeserializeOwned + Clone + Send + Sync + 'static,
+        F: FnOnce(Network, RequestPriority) -> Fut + Clone + Send + 'static,
+        Fut: Future<Output = ListeningResult<Fetched<T>>> + Send + 'static,
+    {
+        self.lookup_counted(key, policy, ask, 1, fetch).await
     }
 
     /// A list under `key`, fetched through the cache. A clean empty answer
@@ -438,7 +456,30 @@ impl ListeningData {
         F: Fn(Network, u32, RequestPriority) -> Fut + Clone + Send + 'static,
         Fut: Future<Output = ListeningResult<Vec<T>>> + Send + 'static,
     {
-        let first = offset / PAGE * PAGE;
+        self.paged_by(PAGE, key, policy, ask, count, offset, fetch)
+            .await
+    }
+
+    /// `count` rows from `offset` of a list read in `page_size`-row pages,
+    /// each cached under `key(page offset)`.
+    #[allow(clippy::too_many_arguments)]
+    async fn paged_by<T, K, F, Fut>(
+        &self,
+        page_size: u32,
+        key: K,
+        policy: Policy,
+        ask: &Ask,
+        count: u32,
+        offset: u32,
+        fetch: F,
+    ) -> ListeningResult<Vec<T>>
+    where
+        T: Serialize + DeserializeOwned + Clone + Send + Sync + 'static,
+        K: Fn(u32) -> CacheKey,
+        F: Fn(Network, u32, RequestPriority) -> Fut + Clone + Send + 'static,
+        Fut: Future<Output = ListeningResult<Vec<T>>> + Send + 'static,
+    {
+        let first = offset / page_size * page_size;
         let end = offset.saturating_add(count);
         let mut rows = Vec::new();
         let mut at = first;
@@ -449,12 +490,12 @@ impl ListeningData {
                     fetch(network, at, priority)
                 })
                 .await?;
-            let full = page.len() >= PAGE as usize;
+            let full = page.len() >= page_size as usize;
             rows.extend(page);
             if !full {
                 break;
             }
-            at += PAGE;
+            at += page_size;
         }
         Ok(rows
             .into_iter()
@@ -690,7 +731,7 @@ impl ListeningData {
             health: Arc::clone(&self.health),
         });
         let (found, counted) =
-            similar::neighbours_each(&self.facts, &self.cache, reads, artist_mbids, priority).await;
+            similar::neighbours_each(&self.facts, reads, artist_mbids, priority).await;
         // An order built without every list and count is not kept for long:
         // the build that read it is tried again soon.
         watch.settle(off || (counted && found.iter().all(Result::is_ok)));
@@ -721,12 +762,10 @@ impl ListeningData {
             permits: ask.permits.clone(),
             health: Arc::clone(&self.health),
         });
-        let namespace = self.namespace();
         let found = albums::artist_albums(
             &self.facts,
-            &self.cache,
             reads,
-            (&namespace, artist_mbid),
+            artist_mbid,
             self.listenbrainz_on(),
             ask.priority,
         )
@@ -785,7 +824,7 @@ impl ListeningData {
         }
         let key = CacheKey::new(Source::ListenBrainz, &["weekly", &lower(username)]).personal();
         let (user, name) = (user_id.to_owned(), username.to_owned());
-        self.lookup(key, STATS, ask, move |network, priority| async move {
+        self.lookup_counted(key, STATS, ask, 2, move |network, priority| async move {
             Ok(
                 match network.weekly_playlist(&user, &name, priority).await? {
                     Some(playlist) => Fetched::Found(playlist),
@@ -815,12 +854,16 @@ impl ListeningData {
                 Policy::RECORDING_TO_GROUP,
                 |missing| async move {
                     let _permit = Ask::permit(ask.permits.clone()).await;
+                    let calls = missing
+                        .len()
+                        .div_ceil(droppedneedle_providers::listenbrainz::RECORDING_BATCH)
+                        as u64;
                     let found = self
                         .network
                         .recording_groups(user_id, &missing, ask.priority)
                         .await;
                     if let Some(source) = self.metered(Source::ListenBrainz, ask.priority) {
-                        self.facts.count_read(source, 1).await;
+                        self.facts.count_read(source, calls).await;
                     }
                     found
                 },
@@ -842,22 +885,36 @@ impl ListeningData {
         offset: u32,
         ask: &Ask,
     ) -> ListeningResult<Vec<TagAlbum>> {
-        let key = CacheKey::new(
-            Source::MusicBrainz,
-            &[
-                &self.namespace(),
-                "tag_albums",
-                &lower(tag),
-                &offset.to_string(),
-            ],
-        );
+        let namespace = self.namespace();
+        let lower_tag = lower(tag);
         let tag = tag.to_owned();
-        let rows = self
-            .list(key, TAGS, ask, move |network, priority| async move {
-                network.tag_albums(&tag, TAG_PAGE, offset, priority).await
-            })
-            .await?;
-        Ok(cut(rows, limit as usize))
+        self.paged_by(
+            TAG_PAGE,
+            move |page_offset| {
+                CacheKey::new(
+                    Source::MusicBrainz,
+                    &[
+                        &namespace,
+                        "tag_albums",
+                        &lower_tag,
+                        &page_offset.to_string(),
+                    ],
+                )
+            },
+            TAGS,
+            ask,
+            limit,
+            offset,
+            move |network, page_offset, priority| {
+                let tag = tag.clone();
+                async move {
+                    network
+                        .tag_albums(&tag, TAG_PAGE, page_offset, priority)
+                        .await
+                }
+            },
+        )
+        .await
     }
 
     /// `limit` artists carrying a MusicBrainz tag from `offset`.
@@ -868,22 +925,36 @@ impl ListeningData {
         offset: u32,
         ask: &Ask,
     ) -> ListeningResult<Vec<ArtistRow>> {
-        let key = CacheKey::new(
-            Source::MusicBrainz,
-            &[
-                &self.namespace(),
-                "tag_artists",
-                &lower(tag),
-                &offset.to_string(),
-            ],
-        );
+        let namespace = self.namespace();
+        let lower_tag = lower(tag);
         let tag = tag.to_owned();
-        let rows = self
-            .list(key, TAGS, ask, move |network, priority| async move {
-                network.tag_artists(&tag, TAG_PAGE, offset, priority).await
-            })
-            .await?;
-        Ok(cut(rows, limit as usize))
+        self.paged_by(
+            TAG_PAGE,
+            move |page_offset| {
+                CacheKey::new(
+                    Source::MusicBrainz,
+                    &[
+                        &namespace,
+                        "tag_artists",
+                        &lower_tag,
+                        &page_offset.to_string(),
+                    ],
+                )
+            },
+            TAGS,
+            ask,
+            limit,
+            offset,
+            move |network, page_offset, priority| {
+                let tag = tag.clone();
+                async move {
+                    network
+                        .tag_artists(&tag, TAG_PAGE, page_offset, priority)
+                        .await
+                }
+            },
+        )
+        .await
     }
 
     /// The release group a release belongs to. `None` is a definite miss.
@@ -909,18 +980,6 @@ impl ListeningData {
             },
         )
         .await
-    }
-
-    /// Release-group facts for a card. `None` is a definite miss. Not
-    /// cached here: the card that reads it is.
-    pub async fn release_group(
-        &self,
-        mbid: &str,
-        ask: &Ask,
-    ) -> ListeningResult<Option<ReleaseGroupFacts>> {
-        let source = Some(Source::MusicBrainz);
-        self.call(ask, source, self.network.release_group(mbid, ask.priority))
-            .await
     }
 
     /// Artists from the user's Jellyfin account.

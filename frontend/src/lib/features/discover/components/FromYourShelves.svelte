@@ -93,7 +93,7 @@
 								<div class="dn-own__sleeve">
 									<AlbumImage
 										{mbid}
-										albumId={mbid ? undefined : (row.album.local_id ?? undefined)}
+										albumId={row.album.local_id ?? undefined}
 										source={mbid ? 'provider' : 'local'}
 										alt="Cover of {row.album.title}"
 										size="full"
