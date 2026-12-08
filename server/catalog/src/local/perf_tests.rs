@@ -1504,7 +1504,6 @@ async fn server_play_sort_uses_kept_counts() {
             false,
             false,
         ),
-        sql::album_page(AlbumSort::ServerPlays, true, true),
         sql::track_page_like(TrackSort::ServerPlays, true, true),
         sql::SERVER_PLAY_TOTALS.text().to_owned(),
     ] {
@@ -1522,6 +1521,25 @@ async fn server_play_sort_uses_kept_counts() {
             "never touch the raw plays: {plan:?}"
         );
     }
+
+    let plan = explain_unbound(db, &sql::album_page(AlbumSort::ServerPlays, true, true)).await;
+    assert_eq!(
+        plan.iter()
+            .filter(|line| line.contains("MATERIALIZE server_plays"))
+            .count(),
+        1,
+        "aggregate the album totals once: {plan:?}"
+    );
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("SEARCH p USING PRIMARY KEY (item_kind=?)"))
+            && plan
+                .iter()
+                .any(|line| line
+                    .contains("SEARCH t USING INDEX sqlite_autoindex_local_tracks_1 (id=?)"))
+            && !plan.iter().any(|line| line.contains("play_history")),
+        "walk played rows and reach their albums by track ID: {plan:?}"
+    );
 }
 
 /// Song search reads candidates through the FTS index, or for a query of
