@@ -127,6 +127,10 @@ mod tests {
                 "/api/v3/remotes/jellyfin/images/al-1?tag=abc123".to_owned(),
             ),
             (
+                "/api/v3/covers/album/a1?size=250".to_owned(),
+                "/api/v3/covers/album/a1?size=250".to_owned(),
+            ),
+            (
                 "/api/v3/library/albums/a1/artwork?size=250&v=3".to_owned(),
                 "/api/v3/library/albums/a1/artwork?size=250&v=3".to_owned(),
             ),

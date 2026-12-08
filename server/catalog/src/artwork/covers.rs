@@ -414,14 +414,29 @@ fn lookup_response(lookup: CoverLookup, headers: &HeaderMap) -> Response {
     }
 }
 
+/// Preferred cover URL for a local library album at `size`, carrying
+/// `version` (`v=`) when the album has local art so cache revalidation stays
+/// accurate across local art edits.
+pub(crate) fn preferred_album_cover_url(album_id: &str, size: u32, version: Option<i64>) -> String {
+    let mut url = format!("/api/v3/covers/album/{album_id}?size={size}");
+    if let Some(version) = version {
+        url.push_str(&format!("&v={version}"));
+    }
+    url
+}
+
 /// The cover for a local album, selected using the server's artwork preference.
+///
+/// Pass the album's `cover_version` as `v`: local art gets the short private
+/// cache window unless `v` names an older version (which revalidates), and
+/// remote archive art gets the one-day private cache window.
 #[utoipa::path(
     get,
     tag = "platform",
     path = "/api/v3/covers/album/{album_id}",
     params(
         ("album_id" = String, Path, description = "Local library album id"),
-        ("v" = Option<i64>, Query, description = "Optional local artwork version for image refresh"),
+        ("v" = Option<i64>, Query, description = "Optional local artwork version for cache revalidation"),
         ("size" = Option<String>, Query, description = "Preferred size: 250, 375, 500, 1200, or original for full size"),
     ),
     responses(
@@ -454,7 +469,16 @@ pub async fn preferred_album_cover(
             error => ApiError::internal(error),
         })?;
     Ok(match lookup {
-        CoverLookup::Found(art) => art_response(art, &headers, REVALIDATE_CACHE),
+        CoverLookup::Found(art) => {
+            let cache = match art.origin {
+                CoverOrigin::Local => match (query.v, art.version) {
+                    (Some(asked), Some(current)) if asked != current => REVALIDATE_CACHE,
+                    _ => PRIVATE_SHORT_CACHE,
+                },
+                CoverOrigin::Remote => PRIVATE_DAY_CACHE,
+            };
+            art_response(art, &headers, cache)
+        }
         CoverLookup::Warming => warming_response(),
         CoverLookup::Missing => missing_response(),
     })

@@ -3,6 +3,7 @@
 
 use super::super::listening::LovedTrack;
 use super::library::{HomeAlbum, HomeArtist, Play, PlayedAlbum};
+use crate::artwork::covers::preferred_album_cover_url;
 use crate::discover::listening::{ArtistRow, ListenSource, RankedAlbum};
 use crate::discover::models::{
     AlbumRef, ArtistRef, ChartSection, PromptService, SectionItem, SectionKind, ServicePrompt,
@@ -23,19 +24,17 @@ pub fn library_album(row: &HomeAlbum) -> AlbumRef {
         row.artist_mbid.as_deref(),
         None,
     );
-    item.cover_url = Some(album_cover_url(&row.local_id, 500, row.art_version));
+    let has_cover = row.art_version.is_some()
+        || row
+            .release_group_mbid
+            .as_deref()
+            .is_some_and(|group| !group.trim().is_empty());
+    item.cover_url =
+        has_cover.then(|| preferred_album_cover_url(&row.local_id, 500, row.art_version));
     item.local_id = Some(row.local_id.clone());
     item.release_date = row.year.map(|year| year.to_string());
     item.in_library = true;
     item
-}
-
-fn album_cover_url(id: &str, size: u32, version: Option<i64>) -> String {
-    let mut url = format!("/api/v3/covers/album/{id}?size={size}");
-    if let Some(version) = version {
-        url.push_str(&format!("&v={version}"));
-    }
-    url
 }
 
 /// A library artist row; the count is the artist's albums.
@@ -239,7 +238,21 @@ pub fn recently_played(
             .take(HOME_SHELF_SIZE)
             .map(|play| {
                 let cover_url = match play.local_album_id.as_deref() {
-                    Some(album_id) => Some(album_cover_url(album_id, 250, play.art_version)),
+                    Some(album_id) => {
+                        if play.art_version.is_some() {
+                            Some(preferred_album_cover_url(album_id, 250, play.art_version))
+                        } else {
+                            play.release_group_mbid
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|group| !group.is_empty())
+                                .and_then(|group| {
+                                    let lower = group.to_ascii_lowercase();
+                                    (!missing_covers.contains(&lower))
+                                        .then(|| preferred_album_cover_url(album_id, 250, None))
+                                })
+                        }
+                    }
                     None => play
                         .release_group_mbid
                         .as_deref()

@@ -287,6 +287,15 @@ pub struct CoverPending;
 /// keeping a missing result retryable.
 struct ArchiveUnavailable;
 
+/// Which local art a cover lookup may draw from.
+#[derive(Clone, Copy)]
+enum LocalArtScope<'a> {
+    /// Any local album linked to the queried MBID (`release-group` / `release` routes).
+    ByMbid,
+    /// Strictly the queried local album's own art, never borrowing a sibling copy's.
+    Exact(Option<&'a LocalArt>),
+}
+
 /// What one fetch or resolve learned.
 #[derive(Debug, Clone)]
 enum Fetched {
@@ -1041,7 +1050,7 @@ impl ArtworkService {
         wait: Duration,
         priority: RequestPriority,
     ) -> CoverLookup {
-        self.cover_for_mbid(entity, mbid, size, wait, priority, None)
+        self.cover_for_mbid(entity, mbid, size, wait, priority, LocalArtScope::ByMbid)
             .await
     }
 
@@ -1052,14 +1061,16 @@ impl ArtworkService {
         size: Option<&str>,
         wait: Duration,
         priority: RequestPriority,
-        exact: Option<&LocalArt>,
+        local_scope: LocalArtScope<'_>,
     ) -> CoverLookup {
         let mbid = mbid.trim().to_ascii_lowercase();
         if !is_valid_mbid(&mbid) {
             return CoverLookup::Missing;
         }
         let prefer_local = prefers_local(&self.settings);
-        if prefer_local && let Some(cover) = self.local_cover(entity, &mbid, size, exact).await {
+        if prefer_local
+            && let Some(cover) = self.local_cover(entity, &mbid, size, local_scope).await
+        {
             return CoverLookup::Found(cover);
         }
         let archive_unavailable = match self.remote_cover(entity, &mbid, size, wait, priority).await
@@ -1071,7 +1082,9 @@ impl ArtworkService {
             Ok(cover) => return cover,
             Err(ArchiveUnavailable) => true,
         };
-        if !prefer_local && let Some(cover) = self.local_cover(entity, &mbid, size, exact).await {
+        if !prefer_local
+            && let Some(cover) = self.local_cover(entity, &mbid, size, local_scope).await
+        {
             return CoverLookup::Found(cover);
         }
         if entity == EntityKind::ReleaseGroup
@@ -1097,14 +1110,13 @@ impl ArtworkService {
         entity: EntityKind,
         mbid: &str,
         size: Option<&str>,
-        exact: Option<&LocalArt>,
+        local_scope: LocalArtScope<'_>,
     ) -> Option<CoverBytes> {
-        if let Some(art) = exact
-            && let Some(cover) = self.serve_local(art, size).await
-        {
-            return Some(cover);
+        match local_scope {
+            LocalArtScope::ByMbid => self.local_for(entity, mbid, size).await,
+            LocalArtScope::Exact(Some(art)) => self.serve_local(art, size).await,
+            LocalArtScope::Exact(None) => None,
         }
-        self.local_for(entity, mbid, size).await
     }
 
     async fn album_cover_lookup(
@@ -1131,7 +1143,7 @@ impl ArtworkService {
                     size,
                     wait,
                     RequestPriority::ImageFetch,
-                    context.local.as_ref(),
+                    LocalArtScope::Exact(context.local.as_ref()),
                 )
                 .await);
         }

@@ -1893,7 +1893,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The cover for a local album, selected using the server's artwork preference. */
+        /**
+         * The cover for a local album, selected using the server's artwork preference.
+         * @description Pass the album's `cover_version` as `v`: local art gets the short private
+         *     cache window unless `v` names an older version (which revalidates), and
+         *     remote archive art gets the one-day private cache window.
+         */
         get: operations["preferred_album_cover"];
         put?: never;
         post?: never;
@@ -36800,7 +36805,7 @@ export interface operations {
     preferred_album_cover: {
         parameters: {
             query?: {
-                /** @description Optional local artwork version for image refresh */
+                /** @description Optional local artwork version for cache revalidation */
                 v?: number;
                 /** @description Preferred size: 250, 375, 500, 1200, or original for full size */
                 size?: string;

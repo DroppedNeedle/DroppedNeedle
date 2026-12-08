@@ -1426,6 +1426,64 @@ async fn hot_plans_avoid_scans_and_sorts() {
     assert_hot_plans(fixture.db()).await;
 }
 
+/// Decade counts and per-decade representative covers walk
+/// `idx_local_albums_latest_release` without table scans, artwork/identity
+/// scans, or temp B-tree order-by sorts.
+#[tokio::test]
+async fn decades_plans_walk_latest_release_index() {
+    let fixture = seed_small().await;
+    let db = fixture.db();
+
+    let count_plan = explain_unbound(db, sql::DECADES.text()).await;
+    assert!(
+        count_plan
+            .iter()
+            .any(|line| line.contains("INDEX idx_local_albums_latest_release")),
+        "DECADES must walk idx_local_albums_latest_release: {count_plan:?}"
+    );
+    assert!(
+        !count_plan.iter().any(|line| line.starts_with("SCAN ")),
+        "DECADES must not table-scan local_albums: {count_plan:?}"
+    );
+
+    for (name, query, probe_alias) in [
+        (
+            "DECADE_COVER_LOCAL",
+            sql::DECADE_COVER_LOCAL.text(),
+            "SEARCH w ",
+        ),
+        (
+            "DECADE_COVER_GROUP",
+            sql::DECADE_COVER_GROUP.text(),
+            "SEARCH ae ",
+        ),
+    ] {
+        let plan = explain(db, query, &[ExplainBind::Int(1990), ExplainBind::Int(2000)]).await;
+        assert!(
+            plan.iter().any(|line| {
+                line.contains("SEARCH a USING")
+                    && line.contains("INDEX idx_local_albums_latest_release")
+            }),
+            "{name} must drive from idx_local_albums_latest_release: {plan:?}"
+        );
+        assert!(
+            plan.iter()
+                .any(|line| line.contains(probe_alias) && line.contains("USING ")),
+            "{name} must probe {probe_alias} by index/key: {plan:?}"
+        );
+        assert!(
+            !plan
+                .iter()
+                .any(|line| line.contains("USE TEMP B-TREE FOR ORDER BY")),
+            "{name} must avoid TEMP B-TREE FOR ORDER BY: {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|line| line.contains("SCAN ")),
+            "{name} must not scan any table: {plan:?}"
+        );
+    }
+}
+
 /// Song search reads candidates through the FTS index, or for a query of
 /// short words through the title and artist-order indexes, and never
 /// scans the track table.

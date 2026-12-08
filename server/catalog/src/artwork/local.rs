@@ -108,22 +108,27 @@ impl LocalArtwork {
     /// The album's identity and local art.
     pub async fn album(&self, album_id: &str) -> Result<Option<AlbumArtContext>, DbError> {
         let id = album_id.to_owned();
-        let group = self
+        let found = self
             .db
-            .read("album art identity", move |conn| {
+            .read("album art", move |conn| {
+                // Read identity and artwork on one snapshot so both agree on
+                // the same live album row and avoid a second pool checkout.
                 let group: Option<Option<String>> = conn
-                    .query_row(sql::ALBUM_GROUP.text(), params![id], |row| row.get(0))
+                    .query_row(sql::ALBUM_GROUP.text(), params![&id], |row| row.get(0))
                     .optional()?;
-                Ok::<_, DbError>(group)
+                let Some(release_group_mbid) = group else {
+                    return Ok::<_, DbError>(None);
+                };
+                let rows = conn
+                    .prepare(sql::ART_OF_ALBUM.text())?
+                    .query_map(params![&id], sql::ArtColumns::read)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(Some((release_group_mbid, rows)))
             })
             .await?;
-        let Some(release_group_mbid) = group else {
-            return Ok(None);
-        };
-        let local = self.first("album art", sql::ART_OF_ALBUM, album_id).await?;
-        Ok(Some(AlbumArtContext {
+        Ok(found.map(|(release_group_mbid, rows)| AlbumArtContext {
             release_group_mbid,
-            local,
+            local: servable_arts(rows).into_iter().next(),
         }))
     }
 
@@ -212,24 +217,30 @@ impl LocalArtwork {
                 Ok::<_, DbError>(rows)
             })
             .await?;
-        let mut arts = Vec::new();
-        for row in rows {
-            let (true, Some(path)) = (row.source == "folder" || row.source == "embedded", row.path)
-            else {
-                continue;
-            };
-            let path = PathBuf::from(path);
-            arts.push(LocalArt {
-                album_id: row.album_id,
-                source: row.source,
-                root: library_folder(&path, row.tracks.as_deref()),
-                path,
-                content_hash: row.content_hash,
-                version: row.version,
-            });
-        }
-        Ok(arts)
+        Ok(servable_arts(rows))
     }
+}
+
+/// Filter SQL rows down to servable local art entries (`folder` or `embedded`
+/// with a path) and compute each row's library folder root.
+fn servable_arts(rows: Vec<sql::ArtColumns>) -> Vec<LocalArt> {
+    let mut arts = Vec::new();
+    for row in rows {
+        let (true, Some(path)) = (row.source == "folder" || row.source == "embedded", row.path)
+        else {
+            continue;
+        };
+        let path = PathBuf::from(path);
+        arts.push(LocalArt {
+            album_id: row.album_id,
+            source: row.source,
+            root: library_folder(&path, row.tracks.as_deref()),
+            path,
+            content_hash: row.content_hash,
+            version: row.version,
+        });
+    }
+    arts
 }
 
 /// Open the file behind a local art row beneath its library folder, which

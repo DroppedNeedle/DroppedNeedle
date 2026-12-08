@@ -5968,6 +5968,7 @@
           "platform"
         ],
         "summary": "The cover for a local album, selected using the server's artwork preference.",
+        "description": "Pass the album's `cover_version` as `v`: local art gets the short private\ncache window unless `v` names an older version (which revalidates), and\nremote archive art gets the one-day private cache window.",
         "operationId": "preferred_album_cover",
         "parameters": [
           {
@@ -5982,7 +5983,7 @@
           {
             "name": "v",
             "in": "query",
-            "description": "Optional local artwork version for image refresh",
+            "description": "Optional local artwork version for cache revalidation",
             "required": false,
             "schema": {
               "type": "integer",

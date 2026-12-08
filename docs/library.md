@@ -38,6 +38,8 @@ Album cards say how many tracks you have, and "3/12 tracks" while some of the ed
 
 The Albums, Artists and Tracks lists have a Filter button, and each of its filters works either way round. On Albums and Artists it sets a number of tracks you have, the number each card shows (on Artists, an album artist's tracks on the albums they lead, a contributor's appearances): At least that many, or Fewer than. On Albums and Tracks it shows only the formats you mark, or with Without hides them; an album's format is the one most of its tracks have. Your rating keeps what you gave at least, or at most, so many stars; what you haven't rated is left out. The button shows how many filters are on. The filters stay in the page's address, and each list keeps yours in the browser: coming back to it without a filter in the link brings them back, and signing out forgets them.
 
+The Listening Room's **By Decade** tiles show one representative album from each decade with artwork. The cover stays visible when you close the decade.
+
 Apps can request your listening history with `GET /api/v3/library/tracks?include_play_stats=true`. Each page includes a `play_stats` entry for each track ID. An unplayed track has a play count of zero and a null last-played time. Times are in Unix seconds.
 
 ## Scanning
@@ -203,8 +205,6 @@ Repeat, right of Next in the player bar and beside Shuffle in the Listening Room
 The filter button left of Shuffle skips by rating. "Only play" a number of stars "and up" (2 to 5) makes Next, Previous and the end of a track pass over the queue's tracks rated lower; "Play unrated" (on at first) says whether tracks you haven't rated still play. The button shows the floor, such as 4★+, while it is on, the queue marks the tracks it will pass over "Skips", and "Turn off" plays everything again. A track you pick yourself always plays, and a track with no library copy is never skipped. When nothing left in the queue passes, playback stops at the end of the track and the queue stays, with "No more 4★+ tracks." in the bar. If your ratings can't be read, nothing is skipped and the player says so once. The setting is kept per account in this browser, and phones don't show the button.
 
 The "highest rated" album list in Subsonic apps shows the albums you rated, best first. When albums, artists or tracks are merged, their ratings move to the one that stays; if you rated both, the one that stays keeps its rating. An album rating moves the same way from an album left with no files to the copy of it that has files (see [Albums with no files](#albums-with-no-files)); if you rated both, the copy keeps its rating. Jellyfin apps don't show ratings.
-
-The Listening Room’s **By Decade** tiles show one representative album from each decade with artwork. The cover stays visible when you close the decade.
 
 ## Favorites
 
