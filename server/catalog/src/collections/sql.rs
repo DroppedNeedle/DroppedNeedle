@@ -28,24 +28,22 @@ macro_rules! not_app_kept {
     };
 }
 
-/// An entry linked to a library file uses its album's preferred cover.
-/// Other entries use their saved provider artwork, when present.
-macro_rules! library_entry_cover {
-    ($entry:literal) => {
+/// The preferred cover URL for a joined local album (`$album`), its local
+/// artwork row (`$art`), and its MusicBrainz identity row (`$ext`).
+macro_rules! preferred_album_cover_expr {
+    ($album:literal, $art:literal, $ext:literal) => {
         concat!(
-            "COALESCE((SELECT CASE WHEN w.local_album_id IS NOT NULL OR trim(ae.release_group_mbid) != '' \
-             THEN '/api/v3/covers/album/' || linked.local_album_id || '?size=250' \
-             || COALESCE('&v=' || w.version, '') END FROM local_tracks linked \
-             JOIN local_albums a ON a.id = linked.local_album_id AND a.retired_into_album_id IS NULL \
-             LEFT JOIN local_album_artwork w ON w.local_album_id = linked.local_album_id \
-             AND w.source IN ('folder', 'embedded') \
-             LEFT JOIN local_album_external_identities ae \
-             ON ae.local_album_id = linked.local_album_id AND ae.provider = 'musicbrainz' \
-             WHERE linked.availability = 'indexed' AND linked.id = ",
-            $entry,
-            ".library_file_id), NULLIF(",
-            $entry,
-            ".cover_url, ''))"
+            "CASE WHEN ",
+            $art,
+            ".local_album_id IS NOT NULL THEN '/api/v3/covers/album/' || ",
+            $album,
+            ".id || '?size=250&v=' || ",
+            $art,
+            ".version WHEN trim(COALESCE(",
+            $ext,
+            ".release_group_mbid, '')) != '' THEN '/api/v3/covers/album/' || ",
+            $album,
+            ".id || '?size=250' ELSE NULL END"
         )
     };
 }
@@ -87,12 +85,9 @@ droppedneedle_kernel::sql! {
     pub(crate) SMART_RATING_SUMMARY = "WITH rated AS MATERIALIZED ( \
          SELECT ur.rating AS rating, \
            t.title_folded AS title_folded, \
-           t.id AS track_id, \
-           CASE \
-             WHEN w.local_album_id IS NOT NULL OR trim(ae.release_group_mbid) != '' \
-               THEN '/api/v3/covers/album/' || a.id || '?size=250' || COALESCE('&v=' || w.version, '') \
-             ELSE NULL \
-           END AS cover_url, \
+           t.id AS track_id, "
+        + (preferred_album_cover_expr!("a", "w", "ae"))
+        + " AS cover_url, \
            CASE \
              WHEN w.local_album_id IS NULL AND trim(COALESCE(ae.release_group_mbid, '')) != '' \
                THEN lower(trim(ae.release_group_mbid)) \
@@ -137,8 +132,8 @@ droppedneedle_kernel::sql! {
     /// The caller may read the playlist: it is theirs, it is public, or it
     /// is shared with them.
     fragment READABLE = "(COALESCE(p.user_id = ?1, 0) OR p.is_public != 0 \
-         OR EXISTS (SELECT 1 FROM catalog_playlist_members m \
-         WHERE m.playlist_id = p.id AND m.user_id = ?1))";
+         OR p.id IN (SELECT m.playlist_id FROM catalog_playlist_members m \
+         WHERE m.user_id = ?1))";
     /// The playlist is the caller's.
     fragment OWNED = "p.user_id = ?1";
     /// The caller may change the playlist's songs: it is theirs, or it is
@@ -174,13 +169,35 @@ droppedneedle_kernel::sql! {
          LEFT JOIN catalog_rotation_lists r ON r.playlist_id = p.id";
     /// The list order.
     fragment BY_NAME = " ORDER BY p.name COLLATE NOCASE, p.id";
+    /// Live library artwork and identity joins for a playlist entry `t`.
+    fragment PLAYLIST_ENTRY_ART_JOINS = " LEFT JOIN local_tracks lt \
+         ON lt.id = t.library_file_id AND lt.availability = 'indexed' \
+         LEFT JOIN local_albums la \
+         ON la.id = lt.local_album_id AND la.retired_into_album_id IS NULL \
+         LEFT JOIN local_album_artwork lw \
+         ON lw.local_album_id = la.id AND lw.source IN ('folder', 'embedded') \
+         LEFT JOIN local_album_external_identities lae \
+         ON lae.local_album_id = la.id AND lae.provider = 'musicbrainz'";
+    /// Resolved cover URL for a playlist entry `t` joined with
+    /// `PLAYLIST_ENTRY_ART_JOINS`: the linked album's preferred cover when
+    /// available, else the entry's saved non-empty `cover_url`.
+    fragment PLAYLIST_ENTRY_COVER = "COALESCE("
+        + (preferred_album_cover_expr!("la", "lw", "lae"))
+        + ", NULLIF(t.cover_url, ''))";
+    /// Whether playlist entry `t` joined with `PLAYLIST_ENTRY_ART_JOINS`
+    /// resolves to a non-empty cover URL.
+    fragment PLAYLIST_ENTRY_HAS_COVER = "(lw.local_album_id IS NOT NULL \
+         OR trim(COALESCE(lae.release_group_mbid, '')) != '' \
+         OR NULLIF(t.cover_url, '') IS NOT NULL)";
     /// One entry, in `PlaylistTrack`'s mapper order.
-    fragment TRACK_COLUMNS = "SELECT id, position, track_name, artist_name, album_name, \
-         album_id, artist_id, track_source_id, "
-        + (library_entry_cover!("catalog_playlist_tracks"))
-        + ", source_type, available_sources, \
-         format, track_number, disc_number, duration_ms / 1000.0, created_at / 1000, \
-         plex_rating_key, library_file_id, recording_mbid FROM catalog_playlist_tracks";
+    fragment TRACK_COLUMNS = "SELECT t.id, t.position, t.track_name, t.artist_name, t.album_name, \
+         t.album_id, t.artist_id, t.track_source_id, "
+        + PLAYLIST_ENTRY_COVER
+        + ", t.source_type, t.available_sources, \
+         t.format, t.track_number, t.disc_number, t.duration_ms / 1000.0, t.created_at / 1000, \
+         t.plex_rating_key, t.library_file_id, t.recording_mbid \
+         FROM catalog_playlist_tracks t"
+        + PLAYLIST_ENTRY_ART_JOINS;
 
     /// Every playlist, then whether the caller may read it. A private
     /// playlist with no owner is left out unless `?2`, an admin asking.
@@ -192,12 +209,13 @@ droppedneedle_kernel::sql! {
     /// The playlists the caller may read.
     pub(super) LIST_READABLE = PLAYLIST_COLUMNS + PLAYLIST_FROM + " WHERE " + READABLE + BY_NAME;
     /// The first `?2` entry covers of each playlist the caller may read.
-    pub(super) LIST_COVERS = "SELECT r.playlist_id, r.cover_url FROM (SELECT c.playlist_id, \
-         c.cover_url, ROW_NUMBER() OVER (PARTITION BY c.playlist_id ORDER BY c.position) AS rank \
-         FROM (SELECT t.playlist_id, t.position, " + (library_entry_cover!("t"))
-        + " AS cover_url FROM catalog_playlist_tracks t \
-         WHERE t.playlist_id IN (SELECT p.id FROM catalog_playlists p WHERE " + READABLE + ")) c \
-         WHERE c.cover_url IS NOT NULL) r \
+    pub(super) LIST_COVERS = "SELECT r.playlist_id, r.cover_url FROM (SELECT t.playlist_id, "
+        + PLAYLIST_ENTRY_COVER
+        + " AS cover_url, ROW_NUMBER() OVER (PARTITION BY t.playlist_id ORDER BY t.position) AS rank \
+         FROM catalog_playlist_tracks t"
+        + PLAYLIST_ENTRY_ART_JOINS
+        + " WHERE t.playlist_id IN (SELECT p.id FROM catalog_playlists p WHERE " + READABLE + ") \
+         AND " + PLAYLIST_ENTRY_HAS_COVER + ") r \
          WHERE r.rank <= ?2 ORDER BY r.playlist_id, r.rank";
     /// One playlist `?2` the caller may read.
     pub(super) GET_READABLE = PLAYLIST_COLUMNS + PLAYLIST_FROM
@@ -212,17 +230,19 @@ droppedneedle_kernel::sql! {
     pub(super) READABLE_EDITOR = "SELECT " + EDITABLE + " FROM catalog_playlists p \
          WHERE p.id = ?2 AND " + READABLE;
     /// The first `?2` entry covers of one playlist `?1`.
-    pub(super) PLAYLIST_COVERS = "SELECT c.cover_url FROM (SELECT t.position, "
-        + (library_entry_cover!("t")) + " AS cover_url FROM catalog_playlist_tracks t \
-         WHERE t.playlist_id = ?1) c WHERE c.cover_url IS NOT NULL ORDER BY c.position LIMIT ?2";
+    pub(super) PLAYLIST_COVERS = "SELECT " + PLAYLIST_ENTRY_COVER
+        + " AS cover_url FROM catalog_playlist_tracks t"
+        + PLAYLIST_ENTRY_ART_JOINS
+        + " WHERE t.playlist_id = ?1 AND " + PLAYLIST_ENTRY_HAS_COVER
+        + " ORDER BY t.position LIMIT ?2";
     /// The entries of playlist `?2`, which the caller may read.
     pub(super) TRACKS_READABLE = TRACK_COLUMNS
-        + " WHERE playlist_id = (SELECT p.id FROM catalog_playlists p WHERE p.id = ?2 AND "
-        + READABLE + ") ORDER BY position";
+        + " WHERE t.playlist_id = (SELECT p.id FROM catalog_playlists p WHERE p.id = ?2 AND "
+        + READABLE + ") ORDER BY t.position";
     /// The entries of playlist `?2`, the caller's.
     pub(super) TRACKS_OWNED = TRACK_COLUMNS
-        + " WHERE playlist_id = (SELECT p.id FROM catalog_playlists p WHERE p.id = ?2 AND "
-        + OWNED + ") ORDER BY position";
+        + " WHERE t.playlist_id = (SELECT p.id FROM catalog_playlists p WHERE p.id = ?2 AND "
+        + OWNED + ") ORDER BY t.position";
     /// The uploaded cover of playlist `?2`, which the caller may read.
     pub(super) COVER_READABLE = "SELECT c.content_type, c.image FROM catalog_playlist_covers c \
          JOIN catalog_playlists p ON p.id = c.playlist_id WHERE c.playlist_id = ?2 AND " + READABLE;
@@ -1061,10 +1081,18 @@ mod plan_tests {
         )
         .await
         .unwrap();
-        let (covers_plan, membership_plan, mark_artist_plan) = runtime
+        let (
+            covers_plan,
+            playlist_covers_plan,
+            tracks_readable_plan,
+            membership_plan,
+            mark_artist_plan,
+        ) = runtime
             .db()
             .read("test.plan.collections", |conn| {
                 let covers = explain(conn, LIST_COVERS.text(), &[&"u1", &4_i64]);
+                let playlist_covers = explain(conn, PLAYLIST_COVERS.text(), &[&"pl1", &4_i64]);
+                let tracks_readable = explain(conn, TRACKS_READABLE.text(), &[&"u1", &"pl1"]);
                 let membership = explain(
                     conn,
                     MEMBERSHIP.text(),
@@ -1075,15 +1103,43 @@ mod plan_tests {
                     &mark_play(MarkTracks::AlbumArtist, true),
                     &[&"u1", &1000_i64, &"a1"],
                 );
-                Ok::<_, droppedneedle_kernel::db::DbError>((covers, membership, mark_artist))
+                Ok::<_, droppedneedle_kernel::db::DbError>((
+                    covers,
+                    playlist_covers,
+                    tracks_readable,
+                    membership,
+                    mark_artist,
+                ))
             })
             .await
             .unwrap();
-        assert!(
-            !covers_plan.contains("SCAN t")
-                && !covers_plan.contains("SCAN catalog_playlist_tracks"),
-            "LIST_COVERS must drive catalog_playlist_tracks by readable playlist_id:\n{covers_plan}"
-        );
+        for (name, plan) in [
+            ("LIST_COVERS", &covers_plan),
+            ("PLAYLIST_COVERS", &playlist_covers_plan),
+            ("TRACKS_READABLE", &tracks_readable_plan),
+        ] {
+            assert!(
+                !plan.contains("CORRELATED SCALAR SUBQUERY"),
+                "{name} must not run correlated scalar subqueries:\n{plan}"
+            );
+            for forbidden in [
+                "SCAN catalog_playlist_tracks",
+                "SCAN t",
+                "SCAN local_tracks",
+                "SCAN lt",
+                "SCAN local_albums",
+                "SCAN la",
+                "SCAN local_album_artwork",
+                "SCAN lw",
+                "SCAN local_album_external_identities",
+                "SCAN lae",
+            ] {
+                assert!(
+                    !plan.contains(forbidden),
+                    "{name} must stay index-driven without `{forbidden}`:\n{plan}"
+                );
+            }
+        }
         assert!(
             !membership_plan.contains("SCAN t")
                 && !membership_plan.contains("SCAN catalog_playlist_tracks"),
