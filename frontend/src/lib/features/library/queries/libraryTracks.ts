@@ -10,7 +10,14 @@ import type { LibraryV3TracksParams } from './LibraryQueryKeyFactory';
  */
 type NamedSort = 'title' | 'artist' | 'album';
 export type LibraryTrackSort =
-	'recent' | 'oldest' | NamedSort | `${NamedSort}-desc` | 'random' | 'hearted';
+	| 'recent'
+	| 'oldest'
+	| NamedSort
+	| `${NamedSort}-desc`
+	| 'random'
+	| 'hearted'
+	| 'server-plays'
+	| 'server-plays-desc';
 const orders: Record<
 	Exclude<LibraryTrackSort, 'hearted'>,
 	Pick<LibraryV3TracksParams, 'sort' | 'order'>
@@ -23,13 +30,15 @@ const orders: Record<
 	'artist-desc': { sort: 'artist', order: 'desc' },
 	album: { sort: 'album', order: 'asc' },
 	'album-desc': { sort: 'album', order: 'desc' },
-	random: { sort: 'random', order: 'asc' }
+	random: { sort: 'random', order: 'asc' },
+	'server-plays': { sort: 'server_plays', order: 'asc' },
+	'server-plays-desc': { sort: 'server_plays', order: 'desc' }
 };
 
 /** One page of the track list; `next` reads the page after it. */
 export type LibraryTrackPage = Pick<
 	components['schemas']['TrackListPage'],
-	'items' | 'total' | 'next' | 'play_stats'
+	'items' | 'total' | 'next' | 'play_stats' | 'server_plays'
 >;
 
 /** The track list's format and rating filters. */

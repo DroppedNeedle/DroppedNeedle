@@ -225,6 +225,7 @@ fn album_sort(sort: Option<AlbumListSort>, favorites: bool) -> AlbumSort {
         Some(AlbumListSort::Artist) => AlbumSort::Artist,
         Some(AlbumListSort::Random) => AlbumSort::Random,
         Some(AlbumListSort::Rediscover) => AlbumSort::Rediscover,
+        Some(AlbumListSort::ServerPlays) => AlbumSort::ServerPlays,
     }
 }
 
@@ -248,6 +249,7 @@ fn track_sort(sort: Option<TrackListSort>, favorites: bool) -> TrackSort {
         Some(TrackListSort::Artist) => TrackSort::Artist,
         Some(TrackListSort::Album) => TrackSort::Album,
         Some(TrackListSort::Random) => TrackSort::Random,
+        Some(TrackListSort::ServerPlays) => TrackSort::ServerPlays,
     }
 }
 
@@ -356,6 +358,7 @@ async fn album_page(
     page: KeyedPage<AlbumRecord>,
 ) -> Result<AlbumPage, LibraryFailure> {
     Ok(AlbumPage {
+        server_plays: None,
         items: album_views(deps, user_id, page.items).await?,
         total: page.total,
         next: next_cursor(order, after, page.next),
@@ -681,6 +684,7 @@ pub async fn list_albums(
     user_id: &str,
     paging: &ListPageQuery,
     query: &AlbumQuery,
+    server_plays_admin: Option<&droppedneedle_auth::Admin>,
 ) -> Result<AlbumPage, LibraryFailure> {
     let (limit, _) = page(paging.limit, None, 50, 200)?;
     let mut filter = album_filter(query, user_id)?;
@@ -711,6 +715,10 @@ pub async fn list_albums(
         .list_albums(&filter, sort, descending, limit, &after)
         .await?;
     let mut page = album_page(deps, user_id, order, &after, page).await?;
+    if let Some(admin) = server_plays_admin {
+        let ids = page.items.iter().map(|album| album.id.clone()).collect();
+        page.server_plays = Some(super::play_totals::album_totals(deps, admin, ids).await?);
+    }
     if let Some(missing) = missing {
         for album in &mut page.items {
             album.unowned_count = missing.counts.get(&album.id).copied();
@@ -837,6 +845,7 @@ pub async fn album_copies(
     let mut items = album_views(deps, user_id, records).await?;
     attach_copy_hints(deps, &mut items).await?;
     Ok(AlbumPage {
+        server_plays: None,
         items,
         total,
         next: None,
@@ -1186,6 +1195,7 @@ pub async fn list_tracks(
     user_id: &str,
     paging: &ListPageQuery,
     query: &TrackQuery,
+    server_plays_admin: Option<&droppedneedle_auth::Admin>,
 ) -> Result<TrackListPage, LibraryFailure> {
     let (limit, _) = page(paging.limit, None, 50, 500)?;
     let filter = track_filter(query, user_id)?;
@@ -1206,12 +1216,18 @@ pub async fn list_tracks(
     let ids: Vec<String> = page.items.iter().map(|record| record.id.clone()).collect();
     let favorites = favorites_for(deps, user_id, "track", &ids).await?;
     let missing = track_albums_missing_art(deps, &page.items).await?;
+    let server_plays = if let Some(admin) = server_plays_admin {
+        Some(super::play_totals::track_totals(deps, admin, ids.clone()).await?)
+    } else {
+        None
+    };
     let play_stats = if query.include_play_stats {
         Some(page_play_stats(deps, user_id, "track", ids).await?)
     } else {
         None
     };
     Ok(TrackListPage {
+        server_plays,
         play_stats,
         items: page
             .items
@@ -1272,6 +1288,7 @@ pub async fn recently_added(
     let records = deps.catalog.recently_added(limit).await?;
     let total = records.len() as u64;
     Ok(AlbumPage {
+        server_plays: None,
         items: album_views(deps, user_id, records).await?,
         total,
         next: None,
