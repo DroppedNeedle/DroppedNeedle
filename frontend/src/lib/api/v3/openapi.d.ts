@@ -30603,6 +30603,8 @@ export interface components {
              * @description Track length in seconds.
              */
             duration_seconds?: number | null;
+            /** @description A direct request can also promote a recording already queued. */
+            priority?: components["schemas"]["TrackPriority"];
             /** @description Recording MBID. */
             recording_mbid: string;
             /** @description Containing release-group MBID, when known. */
@@ -30724,6 +30726,11 @@ export interface components {
             /** @description Track title, when found. */
             title?: string | null;
         };
+        /**
+         * @description Scheduling class of an exact-track request.
+         * @enum {string}
+         */
+        TrackPriority: "bulk" | "direct";
         /** @description One track inside a section. */
         TrackRef: {
             /** @description Album title, when known. */

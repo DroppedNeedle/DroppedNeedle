@@ -622,7 +622,41 @@ const SHIPPED: &[(&str, &str)] = &[
         "0212_server_play_counts.sql",
         "3dc640b6237e2d9597a32eef0947dad2103665baf17de706db759fe444f042a1",
     ),
+    (
+        "0213_direct_track_order.sql",
+        "9aee1e679d58f2ea92531a9b98a166b5cc0f159b36969f475fc33b7b9376d57b",
+    ),
 ];
+
+/// A pre-upgrade request keeps ordinary priority and its existing task link.
+#[test]
+fn direct_track_order_upgrade_preserves_the_queue() {
+    let at = MIGRATIONS.iter().position(|m| m.version == 213).unwrap();
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    conn.execute_batch("INSERT INTO request_history(musicbrainz_id_lower,musicbrainz_id,artist_name,album_title,requested_at,status,download_task_id,request_kind)
+        VALUES ('track:example','example','Example','Single',0,'downloading','existing','track')").unwrap();
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT count(*) FROM request_history WHERE direct_order IS NULL AND download_task_id='existing'"
+        ),
+        1
+    );
+    let plan = query_plan_lines(
+        &conn,
+        "SELECT MAX(direct_order) FROM request_history WHERE direct_order IS NOT NULL",
+    );
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("idx_request_history_direct_order")),
+        "{plan:?}"
+    );
+}
 
 /// Release-date indexes can be added to a populated library, normalizing
 /// malformed month/day fragments and replacing `idx_local_albums_latest_release`.

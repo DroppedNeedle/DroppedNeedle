@@ -71,22 +71,24 @@ impl DownloadWorker {
             // Without the live count the cap cannot hold; skip this pass.
             return 0;
         };
+        let mut budget = pass
+            .config
+            .max_concurrent_downloads
+            .saturating_sub(live.len());
+        if budget == 0 {
+            return 0;
+        }
+        let revision = *self.journal.wake.borrow();
         let Some(queued) = self
-            .read_step("downloads.queued", |store| {
-                store.list_active(&[TaskStatus::Queued])
-            })
+            .read_step("downloads.queued", |store| store.queued_for_worker())
             .await
         else {
             return 0;
         };
         self.prune_queue_memory(&queued);
-        let mut budget = pass
-            .config
-            .max_concurrent_downloads
-            .saturating_sub(live.len());
         let mut enqueued = 0;
         for task in queued {
-            if budget == 0 {
+            if budget == 0 || *self.journal.wake.borrow() != revision {
                 break;
             }
             if skip.contains(&task.id) {

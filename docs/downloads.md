@@ -4,6 +4,7 @@ What happens between pressing Request and the album landing in your library, and
 
 ## Contents
 
+- [Request a song ahead of an import](#request-a-song-ahead-of-an-import)
 - [Which edition is fetched](#which-edition-is-fetched)
 - [Single tracks](#single-tracks)
 - [Following artists](#following-artists)
@@ -22,6 +23,18 @@ What happens between pressing Request and the album landing in your library, and
 - [Bringing in an existing library](#bringing-in-an-existing-library)
 - [Import folder](#import-folder)
 - [Indexer limits](#indexer-limits)
+
+## Request a song ahead of an import
+
+A song requested from the web player or search gets the next available download slot. Transfers already in progress finish normally. With no listener waiting, ordinary requests can fill every slot.
+
+Clients can use the existing authenticated `POST /api/v3/requests/tracks` call:
+
+```json
+{"recording_mbid":"00000000-0000-4000-8000-000000000001","artist_name":"Example Artist","track_title":"First Song","priority":"direct"}
+```
+
+Use `"priority":"bulk"` for an import. Omitting the field keeps ordinary queue order. To promote a queued recording, send its request again with `direct`. A dispatched duplicate returns 202 with the same `task_id`, and each listener keeps the request on their list. Repeating a tap keeps its position among direct requests. Approval and library checks still apply.
 
 ## Which edition is fetched
 

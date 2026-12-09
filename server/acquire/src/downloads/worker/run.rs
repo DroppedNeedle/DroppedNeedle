@@ -18,7 +18,7 @@ pub fn spawn_download_worker(
     worker: Arc<DownloadWorker>,
     supervisor: &Supervisor,
 ) -> Result<(), AlreadyRunning> {
-    let mut wake = worker.wake.subscribe();
+    let mut wake = worker.journal.wake.subscribe();
     wake.mark_changed();
     let gate = Arc::new(tokio::sync::Mutex::new(()));
     supervisor.on_wakeup(

@@ -74,6 +74,7 @@ async fn seed_request_with_release(
     release_mbid: Option<&str>,
 ) {
     let record = RequestRecord {
+        direct: false,
         key: key.to_owned(),
         kind: RequestKind::Album,
         status: RequestStatus::parse(status).expect("a known status"),
@@ -1172,6 +1173,7 @@ async fn follow_downloads_wait_and_start_by_themselves() {
         // One ask already in the window uses up the quota.
         let ledger = RequestStore::new(db.clone());
         let record = RequestRecord {
+            direct: false,
             key: "rg-asked".to_owned(),
             kind: RequestKind::Album,
             status: RequestStatus::Imported,
@@ -1275,6 +1277,7 @@ async fn follow_downloads_wait_and_start_by_themselves() {
         db.add_user("user-3", "Asker", "user").await.unwrap();
         let ledger = RequestStore::new(db.clone());
         let asked = RequestRecord {
+            direct: false,
             key: "rg-new".to_owned(),
             kind: RequestKind::Album,
             status: RequestStatus::AwaitingApproval,

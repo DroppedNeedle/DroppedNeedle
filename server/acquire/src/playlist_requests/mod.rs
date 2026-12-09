@@ -479,6 +479,7 @@ impl PlaylistRequests {
             None => self.recording_on(&group, &entry.track_name).await?,
         };
         let intake = TrackIntake {
+            priority: crate::requests::models::TrackPriority::Bulk,
             recording_mbid: recording,
             artist_name: first_artist(&entry.artist_name),
             track_title: entry.track_name.clone(),

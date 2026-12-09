@@ -86300,6 +86300,10 @@
             "format": "int64",
             "description": "Track length in seconds."
           },
+          "priority": {
+            "$ref": "#/components/schemas/TrackPriority",
+            "description": "A direct request can also promote a recording already queued."
+          },
           "recording_mbid": {
             "type": "string",
             "description": "Recording MBID."
@@ -86540,6 +86544,14 @@
             "description": "Track title, when found."
           }
         }
+      },
+      "TrackPriority": {
+        "type": "string",
+        "description": "Scheduling class of an exact-track request.",
+        "enum": [
+          "bulk",
+          "direct"
+        ]
       },
       "TrackRef": {
         "type": "object",

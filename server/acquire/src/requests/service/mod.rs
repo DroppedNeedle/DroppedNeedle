@@ -126,6 +126,7 @@ fn fresh_record(
     now: u64,
 ) -> RequestRecord {
     RequestRecord {
+        direct: false,
         key,
         kind,
         status,
@@ -295,6 +296,23 @@ impl RequestsService {
         }
     }
 
+    async fn link_for_dispatch(
+        &self,
+        kind: RequestKind,
+        key: &str,
+        task_id: &str,
+        generation: u64,
+    ) -> Result<bool, RequestsError> {
+        let linked = self
+            .store
+            .link_with_priority(kind, key, task_id, Some(generation))
+            .await?;
+        if linked == Some(true) {
+            self.dispatch.journal().priority_changed();
+        }
+        Ok(linked.is_some())
+    }
+
     /// Dispatch `request` for the row `key` claimed at `generation`, and
     /// link the task it gets behind the generation check.
     async fn dispatch_and_link(
@@ -309,8 +327,7 @@ impl RequestsService {
             Err(cause) => return Ok(Dispatched::Failed(cause)),
         };
         if !self
-            .store
-            .link_task(kind, key, outcome.task_id(), Some(generation))
+            .link_for_dispatch(kind, key, outcome.task_id(), generation)
             .await?
             && !self.follows_task(kind, key, outcome.task_id()).await?
         {

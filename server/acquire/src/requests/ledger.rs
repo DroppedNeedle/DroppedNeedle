@@ -249,6 +249,8 @@ pub struct Requester {
 /// One stored ask.
 #[derive(Debug, Clone)]
 pub struct RequestRecord {
+    /// A listener requested priority for this generation of the recording.
+    pub direct: bool,
     /// Lowercased album or recording MBID.
     pub key: String,
     /// Album or track.

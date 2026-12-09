@@ -31,13 +31,25 @@ use crate::requests::settle::announce_fulfilled;
 pub struct Journal {
     db: AcquireDb,
     ticks: Arc<dyn TickSink>,
+    /// Queue wakeups carry the last priority revision so a long pass can yield.
+    pub(crate) wake: tokio::sync::watch::Sender<u64>,
 }
 
 impl Journal {
     /// Journal over the application database, announcing fulfilled
     /// requests on `ticks`.
     pub fn new(db: AcquireDb, ticks: Arc<dyn TickSink>) -> Self {
-        Self { db, ticks }
+        Self {
+            db,
+            ticks,
+            wake: tokio::sync::watch::Sender::new(0),
+        }
+    }
+
+    /// Reread the durable queue order on the next scheduling decision.
+    pub(crate) fn priority_changed(&self) {
+        self.wake
+            .send_modify(|revision| *revision = revision.wrapping_add(1));
     }
 
     /// The database, for the stores beside the journal that share it.

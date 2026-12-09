@@ -103,6 +103,7 @@ describe('search song list', () => {
 		await page.getByRole('button', { name: 'Request this track' }).click();
 		await expect.poll(() => api.calls('POST /api/v3/requests/tracks').length).toBe(1);
 		expect(api.calls('POST /api/v3/requests/tracks')[0].body).toMatchObject({
+			priority: 'direct',
 			recording_mbid: RECORDING,
 			artist_name: 'Post Malone & Swae Lee',
 			track_title: 'Sunflower',

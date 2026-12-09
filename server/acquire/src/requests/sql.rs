@@ -76,7 +76,7 @@ droppedneedle_kernel::sql! {
              status = 'downloading', completed_at = NULL, generation = generation + 1 \
          WHERE musicbrainz_id_lower = ?1 AND (?3 IS NULL OR generation = ?3) \
            AND status IN ('pending', 'queued', 'downloading', 'failed', 'incomplete', \
-                          'cancelled')";
+                          'cancelled') RETURNING direct_order IS NOT NULL";
     /// Move the rows that followed task `?1` onto its retry `?2`. A
     /// cancelled row moves only with a retry of a stopped download, which
     /// only a person starts: the automatic retry takes failed and partial
@@ -129,7 +129,7 @@ droppedneedle_kernel::sql! {
          rh.track_title, rh.duration_seconds, rh.track_release_group_mbid, rh.user_id, \
          rh.requested_by_name, rh.requested_at, rh.completed_at, rh.download_task_id, \
          rh.generation, rh.dispatch_authorized, rh.monitor_artist, rh.auto_download_artist, \
-         rh.reviewed_by_name, rh.reviewed_at, rh.origin \
+         rh.reviewed_by_name, rh.reviewed_at, rh.origin, rh.direct_order IS NOT NULL \
          FROM request_history rh";
     /// Per-user filter: with `?1` NULL every row passes; otherwise the
     /// row's owner or a listener is `?1` and that user has not hidden it.
@@ -189,6 +189,10 @@ droppedneedle_kernel::sql! {
          WHERE musicbrainz_id_lower = ?1)";
     /// Drop one row; its listeners and hides go with it.
     pub(crate) DELETE_ROW = "DELETE FROM request_history WHERE musicbrainz_id_lower = ?1";
+    /// Record the first direct ask in writer order. A repeat keeps its place.
+    pub(crate) PROMOTE_TRACK = "UPDATE request_history SET direct_order = \
+         (SELECT COALESCE(MAX(direct_order), 0) + 1 FROM request_history WHERE direct_order IS NOT NULL) \
+         WHERE musicbrainz_id_lower = ?1 AND request_kind = 'track' AND direct_order IS NULL";
     /// Store one new row.
     pub(crate) INSERT_ROW = "INSERT INTO request_history (musicbrainz_id_lower, musicbrainz_id, \
          artist_name, album_title, artist_mbid, year, cover_url, requested_at, completed_at, \

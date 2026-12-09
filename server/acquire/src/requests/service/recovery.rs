@@ -114,8 +114,7 @@ impl RequestsService {
             Revived::Relinked(task_id) | Revived::Redispatched(task_id) => task_id,
         };
         if self
-            .store
-            .link_task(kind, &record.key, task_id, Some(record.generation))
+            .link_for_dispatch(kind, &record.key, task_id, record.generation)
             .await?
             || self.follows_task(kind, &record.key, task_id).await?
         {

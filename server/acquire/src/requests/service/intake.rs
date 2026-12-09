@@ -16,7 +16,7 @@ use crate::requests::ledger::{
 };
 use crate::requests::models::{
     AlbumIntake, BatchIntake, BatchIntakeResponse, BatchIntakeStatus, IntakeResponse, RequestKind,
-    TrackIntake, TrackIntakeResponse, WaitingReason,
+    TrackIntake, TrackIntakeResponse, TrackPriority, WaitingReason,
 };
 use crate::requests::quota::QuotaLedger;
 use crate::requests::sqlite::read;
@@ -573,6 +573,36 @@ impl RequestsService {
         }
     }
 
+    async fn join_track(
+        &self,
+        principal: &Principal,
+        existing: &RequestRecord,
+        direct: bool,
+        now: u64,
+    ) -> Result<TrackIntakeResponse, RequestsError> {
+        let name = Some(principal.username_display().to_owned());
+        if direct {
+            if self
+                .store
+                .join_direct_track(&existing.key, principal.user_id(), name, now)
+                .await?
+            {
+                self.dispatch.journal().priority_changed();
+            }
+        } else {
+            self.store
+                .attach_requester(
+                    RequestKind::Track,
+                    &existing.key,
+                    principal.user_id(),
+                    name,
+                    now,
+                )
+                .await?;
+        }
+        Ok(track_duplicate(existing))
+    }
+
     /// Ask for one exact recording.
     pub async fn request_track(
         &self,
@@ -600,6 +630,7 @@ impl RequestsService {
         granted: bool,
     ) -> Result<TrackIntakeResponse, RequestsError> {
         let role = principal.role();
+        let direct = body.priority == TrackPriority::Direct;
         let mbid = validate_mbid(&body.recording_mbid)?;
         if let Some(rg) = body.release_group_mbid.as_deref() {
             validate_mbid(rg)?;
@@ -624,16 +655,7 @@ impl RequestsService {
         if let Some(existing) = self.store.get(RequestKind::Track, &mbid).await?
             && (existing.status.is_active() || existing.status == RequestStatus::Cancelling)
         {
-            self.store
-                .attach_requester(
-                    RequestKind::Track,
-                    &mbid,
-                    principal.user_id(),
-                    Some(principal.username_display().to_owned()),
-                    now,
-                )
-                .await?;
-            return Ok(track_duplicate(&existing));
+            return self.join_track(principal, &existing, direct, now).await;
         }
         if self.library_holds(&mbid).await? {
             return Err(RequestsError::AlreadyInLibrary);
@@ -650,6 +672,7 @@ impl RequestsService {
             album_title,
             artist_mbid: body.artist_mbid.clone(),
             release_mbid: body.release_mbid.clone(),
+            direct,
             track_title: Some(track_title),
             duration_seconds: body.duration_seconds,
             track_release_group_mbid: body.release_group_mbid.clone(),
@@ -671,16 +694,7 @@ impl RequestsService {
             BeginOutcome::Existing(winner)
                 if winner.status.is_active() || winner.status == RequestStatus::Cancelling =>
             {
-                self.store
-                    .attach_requester(
-                        RequestKind::Track,
-                        &mbid,
-                        principal.user_id(),
-                        Some(principal.username_display().to_owned()),
-                        now,
-                    )
-                    .await?;
-                Ok(track_duplicate(&winner))
+                self.join_track(principal, &winner, direct, now).await
             }
             BeginOutcome::Existing(_) => Ok(TrackIntakeResponse {
                 status: RequestStatus::Queued,

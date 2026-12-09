@@ -67,6 +67,7 @@ fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestRecord> {
     let origin = DispatchOrigin::parse(&origin)
         .ok_or_else(|| unknown_value(22, "request_history.origin", &origin))?;
     Ok(RequestRecord {
+        direct: row.get(23)?,
         origin,
         key: bare_key(&stored),
         kind: row.get(1)?,
@@ -250,6 +251,9 @@ fn begin_tx(
             record.origin.as_str(),
         ],
     )?;
+    if record.direct {
+        tx.execute(sql::PROMOTE_TRACK.text(), params![stored])?;
+    }
     if let Some(owner) = &record.user_id {
         tx.execute(
             sql::INSERT_OWNER.text(),
@@ -719,8 +723,7 @@ impl RequestStore {
         Ok(role.as_deref().map(Role::from_stored))
     }
 
-    /// Attach a listener to a live row. Terminal
-    /// and cancelling rows refuse; the generation is untouched.
+    /// Attach a listener to a live row. Terminal and cancelling rows refuse.
     pub async fn attach_requester(
         &self,
         kind: RequestKind,
@@ -741,6 +744,28 @@ impl RequestStore {
                     now,
                     None,
                 )?)
+            })
+            .await
+            .map_err(|error| lane_error("requests.attach", error))
+    }
+
+    /// Joining a direct track and setting its first promotion are one transaction.
+    pub(crate) async fn join_direct_track(
+        &self,
+        key: &str,
+        user_id: &str,
+        name: Option<String>,
+        now: u64,
+    ) -> Result<bool, RequestsError> {
+        let stored = row_key(RequestKind::Track, key);
+        let user_id = user_id.to_owned();
+        self.db
+            .write("requests.attach", move |tx| {
+                let joined = attach_tx(tx, &stored, &user_id, name.as_deref(), now, None)?;
+                if joined {
+                    return Ok(tx.execute(sql::PROMOTE_TRACK.text(), params![stored])? != 0);
+                }
+                Ok(false)
             })
             .await
             .map_err(|error| lane_error("requests.attach", error))
@@ -873,18 +898,37 @@ impl RequestStore {
         task_id: &str,
         expected_generation: Option<u64>,
     ) -> Result<bool, RequestsError> {
+        Ok(self
+            .link_with_priority(kind, key, task_id, expected_generation)
+            .await?
+            .is_some())
+    }
+
+    /// A successful link reports whether a direct request is now runnable.
+    pub(crate) async fn link_with_priority(
+        &self,
+        kind: RequestKind,
+        key: &str,
+        task_id: &str,
+        expected_generation: Option<u64>,
+    ) -> Result<Option<bool>, RequestsError> {
         let stored = row_key(kind, key);
         let task_id = task_id.to_owned();
         let expected = guard(expected_generation);
         self.db
             .write("requests.link_task", move |tx| {
                 let task_id = settle::retry_head(tx, &task_id)?;
-                let changed =
-                    tx.execute(sql::LINK_ROW.text(), params![stored, task_id, expected])?;
-                if changed > 0 {
+                let direct = tx
+                    .query_row(
+                        sql::LINK_ROW.text(),
+                        params![stored, task_id, expected],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if direct.is_some() {
                     tx.execute(sql::MARK_TASK_REQUEST.text(), params![task_id, stored])?;
                 }
-                Ok(changed > 0)
+                Ok(direct)
             })
             .await
             .map_err(|error| lane_error("requests.link_task", error))

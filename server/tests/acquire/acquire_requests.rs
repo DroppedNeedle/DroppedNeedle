@@ -3397,3 +3397,176 @@ async fn request_item_scopes_error_and_progress_by_status() {
         "Failed request must keep error_message: {failed}"
     );
 }
+
+/// Listener admission uses the same 1,000-song queue, five transfer slots
+/// and mock source on both versions of the worker.
+#[tokio::test]
+async fn a_listener_joins_the_existing_song_and_takes_the_next_slot() {
+    use crate::common::acquire::{FixedAlbums, save_policy, save_slskd, worker_over};
+    use droppedneedle_acquire::target::lookup::{AlbumRelease, AlbumTrack, ReleaseCandidate};
+    use droppedneedle_testkit::slskd::MockSlskd;
+    use std::time::Instant;
+
+    let (state, db, dispatch) = setup().await;
+    let journal = dispatch.dispatch.journal();
+    let mock = MockSlskd::start().await.unwrap();
+    mock.queue_enqueued(true);
+    let recording = |n: usize| format!("00000000-0000-4000-8000-{n:012}");
+    let songs = [
+        (0, "Amber"),
+        (1, "Birch"),
+        (2, "Cedar"),
+        (3, "Dune"),
+        (4, "Elm"),
+        (5, "Fern"),
+        (6, "Grove"),
+        (999, "Harbor"),
+    ];
+    let mut albums = FixedAlbums::default();
+    let mut tracks = Vec::new();
+    let mut files = Vec::new();
+    for (i, (n, title)) in songs.iter().enumerate() {
+        albums.recordings.insert(
+            recording(*n),
+            vec![ReleaseCandidate {
+                id: MBID_A.into(),
+                status: Some("Official".into()),
+                date: Some("2001-01-01".into()),
+                release_group_mbid: MBID_B.into(),
+                primary_type: Some("Album".into()),
+                secondary_types: vec![],
+            }],
+        );
+        tracks.push(AlbumTrack {
+            disc: 1,
+            position: (i + 1) as u32,
+            title: (*title).into(),
+            duration_seconds: Some(180.0),
+            recording_mbid: recording(*n),
+            release_track_mbid: format!("bbbbbbbb-0000-4000-8000-{n:012}"),
+            isrcs: vec![],
+        });
+        files.push(json!({"filename":format!("@@music\\Example Artist\\Example Album\\{:02} {title}.flac",i+1),
+            "size":30_000_000,"extension":"flac","bitDepth":16,"sampleRate":44100,"length":180.0}));
+    }
+    albums.releases.insert(
+        MBID_A.into(),
+        AlbumRelease {
+            id: MBID_A.into(),
+            title: "Example Album".into(),
+            release_group_mbid: MBID_B.into(),
+            artist: "Example Artist".into(),
+            various_artists: false,
+            year: Some(2001),
+            barcode: None,
+            tracks,
+        },
+    );
+    mock.script_responses(vec![json!({"username":"fixture","hasFreeUploadSlot":true,"uploadSpeed":9000000,
+        "queueLength":0,"fileCount":files.len(),"lockedFileCount":0,"files":files,"lockedFiles":[],"token":1})]);
+    let settings = droppedneedle_acquire::test_support::scratch_settings(
+        &db.path().parent().unwrap().join("worker-settings"),
+    )
+    .unwrap();
+    save_slskd(&settings, &mock.base_url());
+    save_policy(&settings, |policy| {
+        policy.max_concurrent_downloads = 5;
+        policy.search_review = "off".into();
+    });
+    let (worker, _) = worker_over(
+        &db,
+        journal.clone(),
+        &settings,
+        db.path().parent().unwrap().join("staging"),
+        Arc::new(albums),
+        None,
+        droppedneedle_kernel::events::EventHub::new(),
+    )
+    .await;
+    db.write("test.bulk_queue", move |tx| {
+        let mut task = tx.prepare("INSERT INTO download_tasks(id,user_id,request_history_mbid,download_type,release_group_mbid,
+            recording_mbid,artist_name,album_title,track_title,status,created_at,updated_at)
+            VALUES (?1,'u-tris',?2,'track','',?3,'Example Artist','Example Album',?4,'queued',?5,?5)")?;
+        let mut request = tx.prepare("INSERT INTO request_history(musicbrainz_id_lower,musicbrainz_id,artist_name,album_title,
+            requested_at,status,user_id,download_task_id,request_kind,track_title,dispatch_authorized)
+            VALUES (?1,?2,'Example Artist','Example Album',?3,'downloading','u-tris',?4,'track',?5,1)")?;
+        for n in 0..999 {
+            let mbid = recording(n);
+            let key = format!("track:{mbid}");
+            let id = format!("bulk-{n:04}");
+            let title = songs.iter().find(|(index,_)| *index==n).map_or("Backfill", |(_,title)| *title);
+            task.execute(rusqlite::params![id,key,mbid,title,n as i64 + 1])?;
+            request.execute(rusqlite::params![key,mbid,n as i64 + 1,id,title])?;
+        }
+        Ok(())
+    }).await.unwrap();
+
+    let path = "/api/v3/requests/tracks";
+    let mut ask = json!({"recording_mbid":recording(999),"artist_name":"Example Artist","track_title":"Harbor","priority":"bulk"});
+    let (status, bulk) = call(&state, Method::POST, path, Some(TRUSTED), Some(ask.clone())).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{bulk}");
+    let shared = bulk["task_id"].as_str().unwrap();
+    worker.run_once(1).await;
+    let active = journal
+        .read_tasks_in(&[TaskStatus::Downloading])
+        .await
+        .unwrap();
+    assert_eq!(active.len(), 5, "ordinary requests can fill every slot");
+    assert!(active.iter().all(|row| row.id.starts_with("bulk-")));
+
+    let tap_unix = db.now_unix_f64();
+    let tap = Instant::now();
+    ask["priority"] = "direct".into();
+    for who in [ADA, BOB, ADA] {
+        let (status, reply) = call(&state, Method::POST, path, Some(who), Some(ask.clone())).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(reply, bulk, "each listener joins the existing task");
+    }
+    ask["priority"] = "bulk".into();
+    call(&state, Method::POST, path, Some(TRUSTED), Some(ask)).await;
+    let ledger = state
+        .store
+        .get(RequestKind::Track, &recording(999))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(ledger.has_requester(ADA.0) && ledger.has_requester(BOB.0));
+    worker.run_once(2).await;
+    assert!(journal.read_attempts(shared).await.unwrap().is_empty());
+    dispatch.settle("bulk-0000", TaskStatus::Completed).await;
+    worker.run_once(3).await;
+    let elapsed = tap.elapsed();
+    let attempted = journal.read_attempts(shared).await.unwrap();
+    let ordinary = journal.read_attempts("bulk-0005").await.unwrap();
+    println!(
+        "admission: backlog=1000 cap=5 observation_ms={} tap_to_attempt_ms={:?} promoted_attempts={} next_bulk_attempts={}",
+        elapsed.as_millis(),
+        attempted
+            .first()
+            .map(|attempt| ((attempt.created_at - tap_unix) * 1000.0).round() as i64),
+        attempted.len(),
+        ordinary.len()
+    );
+    assert_eq!(
+        attempted.len(),
+        1,
+        "first free slot must serve the tapped recording"
+    );
+    assert!(ordinary.is_empty());
+    dispatch.settle(shared, TaskStatus::Completed).await;
+    worker.run_once(4).await;
+    assert_eq!(journal.read_attempts(shared).await.unwrap().len(), 1);
+    assert_eq!(
+        journal.read_attempts("bulk-0005").await.unwrap().len(),
+        1,
+        "bulk resumes"
+    );
+    assert_eq!(
+        journal
+            .read_tasks_in(&[TaskStatus::Downloading])
+            .await
+            .unwrap()
+            .len(),
+        5
+    );
+}
