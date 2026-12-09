@@ -40,7 +40,7 @@ use super::views::{ViewTrack, iso};
 use super::{Ctx, Outcome, Settings};
 use crate::library::CompatError;
 use crate::setup::CompatAudio;
-use crate::shares::{MAX_SHARE_TRACKS, ShareRow};
+use crate::shares::{MAX_SHARE_TRACKS, ShareKind, ShareRow};
 use crate::subsonic::store::SubsonicStore;
 use droppedneedle_auth::session::tokens::secret_eq;
 use droppedneedle_kernel::runtime_config::Crypto;
@@ -182,6 +182,8 @@ pub(crate) struct Shared {
     /// The song's title, the album's or the playlist's name, when one thing
     /// was shared and it has one.
     pub name: Option<String>,
+    /// The one song, album or playlist shared; `None` for several things.
+    pub kind: Option<ShareKind>,
 }
 
 /// The songs `items` name, in order and each once: a song, every song of an
@@ -192,7 +194,12 @@ pub(crate) async fn songs_for(
     user_id: &str,
     items: Vec<(IdKind, String)>,
 ) -> Result<Shared, Unshareable> {
-    let single = items.len() == 1;
+    let kind = match items.as_slice() {
+        [(IdKind::Track, _)] => Some(ShareKind::Track),
+        [(IdKind::Album, _)] => Some(ShareKind::Album),
+        [(IdKind::Playlist, _)] => Some(ShareKind::Playlist),
+        _ => None,
+    };
     let mut name = None;
     let current = |kind: IdKind, id: String| async move {
         Ok::<_, Unshareable>(
@@ -265,20 +272,20 @@ pub(crate) async fn songs_for(
             .map(|track| track.title.clone());
     }
     Ok(Shared {
-        name: name.filter(|name| single && !name.is_empty()),
+        name: name.filter(|name| kind.is_some() && !name.is_empty()),
+        kind,
         songs,
     })
 }
 
 /// The songs `ids` name, as [`songs_for`] reads them. Anything else is 70.
-async fn songs_of(ctx: &Ctx<'_>, ids: &[String]) -> Result<Vec<String>, SubsonicError> {
+async fn songs_of(ctx: &Ctx<'_>, ids: &[String]) -> Result<Shared, SubsonicError> {
     let items = ids
         .iter()
         .map(|sid| decode(sid))
         .collect::<Result<Vec<_>, _>>()?;
     songs_for(ctx.store, ctx.user()?.user_id(), items)
         .await
-        .map(|shared| shared.songs)
         .map_err(|why| match why {
             Unshareable::NotFound(message) => SubsonicError::new(NOT_FOUND, message),
             Unshareable::TooMany => too_many(),
@@ -342,7 +349,7 @@ pub async fn create_share(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
     if ids.is_empty() {
         return Err(SubsonicError::missing("id"));
     }
-    let songs = songs_of(ctx, &ids).await?;
+    let shared = songs_of(ctx, &ids).await?;
     let now = now_ms(ctx);
     let expires = expiry(ctx, now, ctx.pint("expires", None, None, None)?)?;
     let user_id = ctx.user()?.user_id().to_owned();
@@ -352,7 +359,8 @@ pub async fn create_share(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
         .create(
             &user_id,
             &description(ctx)?.unwrap_or_default(),
-            &songs,
+            shared.kind,
+            &shared.songs,
             now,
             expires,
         )
@@ -547,6 +555,124 @@ pub fn sig_of(raw_query: Option<&str>) -> Option<String> {
     }
 }
 
+/// The cover size a share's cover address asks for: 500 px for a link
+/// preview, else the 250 px its page shows.
+pub fn cover_size(raw_query: Option<&str>) -> i64 {
+    let asked = super::params::decode_pairs(raw_query.unwrap_or("").as_bytes())
+        .ok()
+        .and_then(|pairs| pairs.into_iter().find(|(name, _)| name == "size"));
+    if asked.is_some_and(|(_, size)| size == "500") {
+        500
+    } else {
+        250
+    }
+}
+
+/// A length as minutes and seconds, `None` when unknown.
+fn clock(seconds: f64) -> Option<String> {
+    let total = if seconds.is_finite() {
+        seconds.round()
+    } else {
+        0.0
+    } as u64;
+    (total > 0).then(|| format!("{}:{:02}", total / 60, total % 60))
+}
+
+/// Open Graph tags, so a chat app shows what was shared before anyone opens
+/// it: a line saying what it is, and its cover. The cover needs a full
+/// address, so it is left out when the server states no public one.
+fn preview_tags(
+    row: &ShareRow,
+    tracks: &[(usize, &ViewTrack)],
+    title: &str,
+    base: Option<&str>,
+    sig: &str,
+) -> String {
+    let first = tracks.first().map(|(_, track)| *track);
+    let count = match tracks.len() {
+        1 => "1 song".to_owned(),
+        songs => format!("{songs} songs"),
+    };
+    let minutes = (tracks
+        .iter()
+        .map(|(_, track)| track.duration_seconds)
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+        .sum::<f64>()
+        / 60.0)
+        .round() as u64;
+    let length = match minutes {
+        0 => String::new(),
+        1..60 => format!("{minutes} min"),
+        _ => format!("{} h {} min", minutes / 60, minutes % 60),
+    };
+    let (kind, parts) = match row.kind {
+        Some(ShareKind::Track) => (
+            "music.song",
+            vec![
+                "Song".to_owned(),
+                first
+                    .map(|track| track.artist_name.clone())
+                    .unwrap_or_default(),
+                first
+                    .and_then(|track| clock(track.duration_seconds))
+                    .unwrap_or_default(),
+            ],
+        ),
+        Some(ShareKind::Album) => (
+            "music.album",
+            vec![
+                "Album".to_owned(),
+                first
+                    .map(|track| {
+                        track
+                            .album_artist_name
+                            .clone()
+                            .filter(|name| !name.trim().is_empty())
+                            .unwrap_or_else(|| track.artist_name.clone())
+                    })
+                    .unwrap_or_default(),
+                first
+                    .and_then(|track| track.year)
+                    .map(|year| year.to_string())
+                    .unwrap_or_default(),
+            ],
+        ),
+        Some(ShareKind::Playlist) => ("music.playlist", vec!["Playlist".to_owned(), count, length]),
+        None => ("website", vec![count, length]),
+    };
+    let line = parts
+        .into_iter()
+        .filter(|part| !part.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ");
+    let image = base
+        .zip(tracks.iter().find(|(_, track)| track.rg_mbid.is_some()))
+        .map(|(base, (index, _))| {
+            format!(
+                "<meta property=\"og:image\" content=\"{}\">",
+                escape(&format!(
+                    "{base}{PREFIX}/{}/{index}/cover?sig={sig}&size=500",
+                    row.id
+                ))
+            )
+        });
+    format!(
+        "<meta property=\"og:title\" content=\"{title}\">\
+         <meta property=\"og:description\" content=\"{line}\">\
+         <meta property=\"og:type\" content=\"{kind}\">\
+         <meta property=\"og:site_name\" content=\"DroppedNeedle\">{image}\
+         <meta name=\"twitter:card\" content=\"{card}\">",
+        title = escape(title),
+        line = escape(&line),
+        card = if image.is_some() {
+            "summary_large_image"
+        } else {
+            "summary"
+        },
+        image = image.as_deref().unwrap_or_default(),
+    )
+}
+
 /// Whether a share opens at `now_ms`: it has not expired, nor passed the
 /// admin's longest time counted from when it was made (so lowering that
 /// shortens links already out), and its owner may still share.
@@ -631,6 +757,7 @@ pub async fn page(
     id: &str,
     sig: &str,
     head_only: bool,
+    share_base: Option<&str>,
 ) -> Opened {
     let row = match opened(store, settings, id, sig).await {
         Ok(Some(row)) => row,
@@ -689,12 +816,13 @@ pub async fn page(
             .unwrap_or_else(|| "Shared music".to_owned())
     };
     let song_word = if tracks.len() == 1 { "song" } else { "songs" };
+    let preview = preview_tags(&row, &tracks, &title, share_base, sig);
     let mut html = String::new();
     let _ = write!(
         html,
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <meta name=\"robots\" content=\"noindex\"><title>{title}</title>\
+         <meta name=\"robots\" content=\"noindex\"><title>{title}</title>{preview}\
          <style>{STYLE}</style></head><body><main><h1>{title}</h1>\
          <p class=cap>Shared from DroppedNeedle &middot; {count} {song_word}</p><ol>",
         title = escape(&title),
@@ -714,17 +842,12 @@ pub async fn page(
         };
         let title = escape(&track.title);
         let artist = escape(&track.artist_name);
-        let duration = if track.duration_seconds.is_finite() && track.duration_seconds > 0.0 {
-            let total = track.duration_seconds.round() as u64;
-            if total > 0 {
+        let duration = clock(track.duration_seconds)
+            .map(|length| {
                 let sep = if artist.is_empty() { "" } else { " &middot; " };
-                format!("{sep}<span class=d>{}:{:02}</span>", total / 60, total % 60)
-            } else {
-                String::new()
-            }
-        } else {
-            String::new()
-        };
+                format!("{sep}<span class=d>{length}</span>")
+            })
+            .unwrap_or_default();
         let _ = write!(
             html,
             "<li>{cover}<h2>{title}</h2><span>{artist}{duration}</span>\
@@ -831,6 +954,7 @@ pub async fn cover(
     id: &str,
     sig: &str,
     index: usize,
+    size: i64,
 ) -> Opened {
     let track = match song_at(store, settings, id, sig, index).await {
         Ok(Some(track)) => track,
@@ -840,7 +964,7 @@ pub async fn cover(
     let Some(album) = track.rg_mbid else {
         return Opened::Closed;
     };
-    match library_picture(store, PictureKind::Album, &album, cover_bucket(Some(250))).await {
+    match library_picture(store, PictureKind::Album, &album, cover_bucket(Some(size))).await {
         Ok(Some(outcome @ Outcome::Binary { .. })) => match rendered(outcome) {
             Some(picture) if picture.content_type.starts_with("image/") => Opened::Page(picture),
             _ => Opened::Closed,
