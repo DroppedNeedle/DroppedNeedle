@@ -289,7 +289,8 @@ export const getLibraryAlbumLettersQuery = (
 	getEnabled: Getter<boolean> = () => true
 ) =>
 	createQuery(() => {
-		const params = lettersParams(getParams());
+		// The letters route reads no play figures.
+		const { includeServerPlays: _serverPlays, ...params } = lettersParams(getParams());
 		return queryOptions({
 			enabled: getEnabled(),
 			meta: PERSIST,
@@ -331,7 +332,11 @@ export const getLibraryTrackLettersQuery = (
 ) =>
 	createQuery(() => {
 		// The letters route reads no play figures.
-		const { includePlayStats: _plays, ...params } = lettersParams(getParams());
+		const {
+			includePlayStats: _plays,
+			includeServerPlays: _serverPlays,
+			...params
+		} = lettersParams(getParams());
 		return queryOptions({
 			enabled: getEnabled(),
 			meta: PERSIST,

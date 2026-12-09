@@ -235,9 +235,6 @@ pub struct LetterIndex {
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct AlbumQuery {
-    /// Include server-wide plays for this page. Administrators only.
-    #[serde(default)]
-    pub include_server_plays: bool,
     /// Only copies whose accepted edition has tracks no file holds, read
     /// from the release documents on file.
     pub missing_tracks: Option<bool>,
@@ -318,6 +315,15 @@ pub struct PlayStatsQuery {
     pub include_server_plays: bool,
 }
 
+/// Whether a list page carries aggregate server play counts.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ServerPlaysQuery {
+    /// Include this page's server play counts. Administrators only.
+    #[serde(default)]
+    pub include_server_plays: bool,
+}
+
 /// Artist list filters and order.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -351,9 +357,6 @@ pub struct ArtistQuery {
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct TrackQuery {
-    /// Include server-wide plays for this page. Administrators only.
-    #[serde(default)]
-    pub include_server_plays: bool,
     /// Default `title`.
     pub sort: Option<TrackListSort>,
     /// Default `asc`.
@@ -382,7 +385,4 @@ pub struct TrackQuery {
     /// Only the caller's favourites. Without `sort`, the newest favourite
     /// comes first, and `order=asc` puts the oldest first.
     pub favorites: Option<bool>,
-    /// Include the caller's play count and most recent play time for each track on this page.
-    #[serde(default)]
-    pub include_play_stats: bool,
 }

@@ -697,6 +697,11 @@ pub async fn list_albums(
     };
     let favorites = filter.favorites_of.is_some();
     let sort = album_sort(query.sort, favorites);
+    if sort == AlbumSort::ServerPlays && server_plays_admin.is_none() {
+        return Err(LibraryFailure::Forbidden(
+            "Server play totals are restricted to administrators.".to_owned(),
+        ));
+    }
     let descending = descending(query.order, sort == AlbumSort::Favorited);
     let mode = if missing.is_some() {
         "/missing-tracks"
@@ -1195,12 +1200,18 @@ pub async fn list_tracks(
     user_id: &str,
     paging: &ListPageQuery,
     query: &TrackQuery,
+    include_play_stats: bool,
     server_plays_admin: Option<&droppedneedle_auth::Admin>,
 ) -> Result<TrackListPage, LibraryFailure> {
     let (limit, _) = page(paging.limit, None, 50, 500)?;
     let filter = track_filter(query, user_id)?;
     let favorites = filter.favorites_of.is_some();
     let sort = track_sort(query.sort, favorites);
+    if sort == TrackSort::ServerPlays && server_plays_admin.is_none() {
+        return Err(LibraryFailure::Forbidden(
+            "Server play totals are restricted to administrators.".to_owned(),
+        ));
+    }
     let descending = descending(query.order, sort == TrackSort::Favorited);
     let order = list_order(format!("tracks/{sort:?}/{descending}"), favorites);
     let after = start(
@@ -1221,7 +1232,7 @@ pub async fn list_tracks(
     } else {
         None
     };
-    let play_stats = if query.include_play_stats {
+    let play_stats = if include_play_stats {
         Some(page_play_stats(deps, user_id, "track", ids).await?)
     } else {
         None

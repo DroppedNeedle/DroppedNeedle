@@ -93,31 +93,78 @@ beforeEach(async () => {
 });
 
 describe('library tracks page', () => {
-	it('shows and sorts server-wide plays for an administrator', async () => {
+	it('shows and sorts server-wide plays for an administrator with phone labels and canonical order', async () => {
 		await screen(1280, 800);
 		authStore.setUser({ ...authStore.user!, role: 'admin' });
-		testPage.url = new URL('http://localhost/library/tracks?columns=serverPlays');
+		testPage.url = new URL('http://localhost/library/tracks?columns=plays,serverPlays,lastPlayed');
 		const api = fakeApi({
 			'GET /api/v3/library/tracks': {
 				items: [track('t1', 'First Song', 'Aurora')],
 				total: 1,
 				next: null,
+				play_stats: { t1: { play_count: 7, last_played: null } },
 				server_plays: { t1: 123 }
 			},
 			'GET /api/v3/library/tracks/letters': { letters: [] },
 			'GET /api/v3/library/stats': stats
 		});
 		await renderWithQuery(TracksPage, {});
-		await expect.element(page.getByText('123', { exact: true })).toBeVisible();
+		const list = page.getByRole('table', { name: 'All tracks' });
+		await expect.element(list.getByRole('cell', { name: '7', exact: true })).toBeVisible();
+		await expect.element(list.getByRole('cell', { name: '123', exact: true })).toBeVisible();
 		expect(api.calls('GET /api/v3/library/tracks').at(-1)?.query.get('include_server_plays')).toBe(
 			'true'
 		);
-		await page.getByRole('button', { name: 'Server plays' }).click();
+
+		// Dropdown lists Most played on server above Least played on server.
+		const select = page.getByRole('combobox', { name: 'Sort tracks' });
+		const optionLabels = [...select.element().querySelectorAll('option')].map((o) =>
+			o.textContent?.trim()
+		);
+		const mostIdx = optionLabels.indexOf('Most played on server');
+		const leastIdx = optionLabels.indexOf('Least played on server');
+		expect(mostIdx).toBeGreaterThan(-1);
+		expect(leastIdx).toBe(mostIdx + 1);
+
+		// Canonical order in Columns menu matches table header order (My plays, Server plays, Last played).
+		await expect.element(list.getByRole('columnheader').nth(1)).toHaveTextContent('My plays');
+		await expect.element(list.getByRole('columnheader').nth(2)).toHaveTextContent('Server plays');
+		await expect.element(list.getByRole('columnheader').nth(3)).toHaveTextContent('Last played');
+		const beforeQueries = api.calls('GET /api/v3/library/tracks').map((c) => c.query.toString());
+		const beforeLast = beforeQueries.at(-1);
+		await page.getByRole('button', { name: 'Columns' }).click();
+		const checkboxes = page.getByRole('checkbox');
+		await expect.element(checkboxes.nth(6)).toHaveAccessibleName('My plays');
+		await expect.element(checkboxes.nth(7)).toHaveAccessibleName('Server plays');
+		await expect.element(checkboxes.nth(8)).toHaveAccessibleName('Last played');
+		await page.getByRole('checkbox', { name: 'Server plays', exact: true }).click();
+		await expect
+			.element(list.getByRole('columnheader', { name: 'Server plays' }))
+			.not.toBeInTheDocument();
+		await page.getByRole('checkbox', { name: 'Server plays', exact: true }).click();
+		await userEvent.keyboard('{Escape}');
+		await expect.element(list.getByRole('cell', { name: '123', exact: true })).toBeVisible();
+		expect(
+			new Set(
+				api
+					.calls('GET /api/v3/library/tracks')
+					.map((c) => c.query.toString())
+					.slice(beforeQueries.length - 1)
+			)
+		).toEqual(new Set([beforeLast]));
+
+		await list.getByRole('button', { name: 'Server plays' }).click();
 		await expect.poll(() => testPage.url.searchParams.get('sort')).toBe('server-plays-desc');
 		await expect
 			.poll(() => api.calls('GET /api/v3/library/tracks').at(-1)?.query.get('sort'))
 			.toBe('server_plays');
 		expect(api.calls('GET /api/v3/library/tracks').at(-1)?.query.get('order')).toBe('desc');
+
+		// Phone layout labels Server plays explicitly (never a bare number).
+		await screen(390, 844);
+		const play = page.getByRole('button', { name: 'Play First Song' });
+		await expect.element(play).toHaveTextContent('7 plays · Server plays 123 · Never played');
+		expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
 	});
 
 	it('ignores server-wide columns and ordering in a regular listener link', async () => {

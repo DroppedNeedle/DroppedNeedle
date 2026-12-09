@@ -183,7 +183,7 @@ impl<'a> SmartPlaylistsService<'a> {
             rating: Some(playlist.min_rating),
             ..Default::default()
         };
-        let matches = list_tracks(self.deps, user_id, &paging, &query, None).await?;
+        let matches = list_tracks(self.deps, user_id, &paging, &query, false, None).await?;
         let next = matches.next.map(|library_cursor| MatchesCursor {
             playlist_id: playlist.id,
             min_rating: playlist.min_rating,

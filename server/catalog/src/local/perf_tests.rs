@@ -286,12 +286,13 @@ async fn explain_uncorrelated(db: &Db, text: &str) -> Vec<String> {
 }
 
 /// Every track sort.
-const TRACK_SORTS: [TrackSort; 5] = [
+const TRACK_SORTS: [TrackSort; 6] = [
     TrackSort::Title,
     TrackSort::DateAdded,
     TrackSort::Artist,
     TrackSort::Album,
     TrackSort::Random,
+    TrackSort::ServerPlays,
 ];
 
 /// Every artist sort.
@@ -305,8 +306,9 @@ const ARTIST_SORTS: [ArtistSort; 6] = [
 ];
 
 /// The album list's id order for each sort and direction over every album
-/// of the small fixture.
-const ALBUM_ORDERS: [(AlbumSort, bool, [&str; 4]); 10] = [
+/// of the small fixture, with [`seed_server_plays`] ordering `ServerPlays`
+/// (`al3` 3 plays, `al1` 1 play, `al5` and `al2` 0 plays tied by title A-Z).
+const ALBUM_ORDERS: [(AlbumSort, bool, [&str; 4]); 12] = [
     (AlbumSort::Name, false, ["al5", "al1", "al3", "al2"]),
     (AlbumSort::Name, true, ["al2", "al3", "al1", "al5"]),
     (AlbumSort::DateAdded, false, ["al1", "al3", "al5", "al2"]),
@@ -317,7 +319,29 @@ const ALBUM_ORDERS: [(AlbumSort, bool, [&str; 4]); 10] = [
     (AlbumSort::Artist, true, ["al3", "al5", "al2", "al1"]),
     (AlbumSort::Rediscover, false, ["al1", "al3", "al5", "al2"]),
     (AlbumSort::Rediscover, true, ["al2", "al5", "al3", "al1"]),
+    (AlbumSort::ServerPlays, false, ["al5", "al2", "al1", "al3"]),
+    (AlbumSort::ServerPlays, true, ["al3", "al1", "al5", "al2"]),
 ];
+
+/// Plays across two users so `AlbumSort::ServerPlays` and
+/// `TrackSort::ServerPlays` test rolled-up album totals, multi-user track
+/// counts, and 0-play A-Z tie-breaking (`al3`: 3, `al1`: 1; `t6`: 2, `t1`: 1).
+async fn seed_server_plays(fixture: &Fixture) {
+    write_batch(
+        fixture,
+        "server plays",
+        "INSERT INTO auth_users (id, display_name, role, created_at) VALUES \
+         ('u-p1', 'One', 'user', 0), ('u-p2', 'Two', 'user', 0); \
+         INSERT INTO library_play_history \
+         (id, user_id, local_track_id, local_album_id, local_artist_id, track_name, artist_name, played_at) VALUES \
+         ('sp-1', 'u-p1', 't6', 'al3', 'a2', 'Peak', 'Boreal', 1000), \
+         ('sp-2', 'u-p2', 't6', 'al3', 'a2', 'Peak', 'Boreal', 2000), \
+         ('sp-3', 'u-p1', NULL, 'al3', 'a2', 'Lone Peak', 'Boreal', 3000), \
+         ('sp-4', 'u-p2', 't1', 'al1', 'a1', 'Opener', 'Aurora', 4000);"
+            .to_owned(),
+    )
+    .await;
+}
 
 /// The small fixture's albums as the default page reads them.
 const ALBUM_RECORDS: [&str; 4] = [
@@ -389,6 +413,7 @@ async fn walk_albums(
 #[tokio::test]
 async fn album_pages_match_the_fixture() {
     let fixture = seed_small().await;
+    seed_server_plays(&fixture).await;
     let filter =
         |q: Option<&str>, artist: Option<&str>, decade, format: Option<&str>| AlbumFilter {
             missing_album_ids: None,
@@ -1050,7 +1075,7 @@ async fn walk_tracks(
 /// The track list's order for each sort over every indexed track of the
 /// small fixture. By artist, the track with no artist comes first and
 /// tracks keep disc and track order within their album either way.
-const TRACK_ORDERS: [(TrackSort, bool, [&str; 7]); 8] = [
+const TRACK_ORDERS: [(TrackSort, bool, [&str; 7]); 10] = [
     (
         TrackSort::Title,
         false,
@@ -1090,6 +1115,16 @@ const TRACK_ORDERS: [(TrackSort, bool, [&str; 7]); 8] = [
         TrackSort::Album,
         true,
         ["t4", "t6", "t7", "t1", "t2", "t8", "t9"],
+    ),
+    (
+        TrackSort::ServerPlays,
+        false,
+        ["t2", "t9", "t4", "t8", "t7", "t1", "t6"],
+    ),
+    (
+        TrackSort::ServerPlays,
+        true,
+        ["t6", "t1", "t2", "t9", "t4", "t8", "t7"],
     ),
 ];
 
@@ -1142,6 +1177,7 @@ async fn player_short_words_need_a_column_that_holds_them() {
 #[tokio::test]
 async fn track_search_matches_the_fixture() {
     let fixture = seed_small().await;
+    seed_server_plays(&fixture).await;
     assert_eq!(fts_match_phrase("pe"), None);
     assert_eq!(fts_match_phrase("perf"), Some("\"perf\"".to_owned()));
     assert_eq!(fts_match_phrase("a\"b"), Some("\"a\"\"b\"".to_owned()));
@@ -1571,6 +1607,7 @@ async fn assert_hot_plans(db: &Db) {
                 AlbumSort::Artist,
                 AlbumSort::Random,
                 AlbumSort::Rediscover,
+                AlbumSort::ServerPlays,
             ] {
                 lists.push(sql::album_page(sort, descending, after));
             }
@@ -1876,6 +1913,93 @@ async fn assert_hot_plans(db: &Db) {
                             || line.contains("local_artists")
                     }),
                     "server plays sort drives off library_artist_counts with no correlated subquery ({scope:?}, desc={descending}, after={after}): {plan:?}"
+                );
+            }
+        }
+    }
+
+    // Server plays album and track sorts probe media_server_play_counts by
+    // primary key, adding zero correlated subqueries, zero library_play_history
+    // reads, and zero local_tracks access beyond the shared list filters.
+    for descending in [false, true] {
+        for after in [false, true] {
+            for (name, text, baseline) in [
+                (
+                    "album_page",
+                    sql::album_page(AlbumSort::ServerPlays, descending, after),
+                    sql::album_page(AlbumSort::Name, descending, after),
+                ),
+                (
+                    "favorite_album_page",
+                    sql::favorite_album_page(AlbumSort::ServerPlays, descending, after),
+                    sql::favorite_album_page(AlbumSort::Name, descending, after),
+                ),
+            ] {
+                let plan = explain_unbound(db, &text).await;
+                let base_plan = explain_unbound(db, &baseline).await;
+                assert!(
+                    plan.iter().any(|line| line.contains(
+                        "SEARCH server_plays USING PRIMARY KEY (item_kind=? AND item_id=?)"
+                    )),
+                    "{name} ServerPlays seeks media_server_play_counts by PK (desc={descending}, after={after}): {plan:?}"
+                );
+                assert!(
+                    !plan.iter().any(|line| {
+                        line.contains("library_play_history")
+                            || line.contains("MATERIALIZE server_plays")
+                    }),
+                    "{name} ServerPlays avoids history and materialized subqueries (desc={descending}, after={after}): {plan:?}"
+                );
+                assert_eq!(
+                    plan.iter().filter(|l| l.contains("CORRELATED")).count(),
+                    base_plan
+                        .iter()
+                        .filter(|l| l.contains("CORRELATED"))
+                        .count(),
+                    "{name} ServerPlays adds zero correlated subqueries (desc={descending}, after={after}): {plan:?}"
+                );
+                assert_eq!(
+                    plan.iter().filter(|l| l.contains("local_tracks")).count(),
+                    base_plan
+                        .iter()
+                        .filter(|l| l.contains("local_tracks"))
+                        .count(),
+                    "{name} ServerPlays adds zero local_tracks access (desc={descending}, after={after}): {plan:?}"
+                );
+            }
+            for (name, text, baseline) in [
+                (
+                    "track_page_like",
+                    sql::track_page_like(TrackSort::ServerPlays, descending, after),
+                    sql::track_page_like(TrackSort::Title, descending, after),
+                ),
+                (
+                    "favorite_track_page_like",
+                    sql::favorite_track_page_like(TrackSort::ServerPlays, descending, after),
+                    sql::favorite_track_page_like(TrackSort::Title, descending, after),
+                ),
+            ] {
+                let plan = explain_unbound(db, &text).await;
+                let base_plan = explain_unbound(db, &baseline).await;
+                assert!(
+                    plan.iter().any(|line| line.contains(
+                        "SEARCH server_plays USING PRIMARY KEY (item_kind=? AND item_id=?)"
+                    )),
+                    "{name} ServerPlays seeks media_server_play_counts by PK (desc={descending}, after={after}): {plan:?}"
+                );
+                assert!(
+                    !plan
+                        .iter()
+                        .any(|line| line.contains("library_play_history")),
+                    "{name} ServerPlays avoids history (desc={descending}, after={after}): {plan:?}"
+                );
+                assert_eq!(
+                    plan.iter().filter(|l| l.contains("CORRELATED")).count(),
+                    base_plan
+                        .iter()
+                        .filter(|l| l.contains("CORRELATED"))
+                        .count(),
+                    "{name} ServerPlays adds zero correlated subqueries (desc={descending}, after={after}): {plan:?}"
                 );
             }
         }
