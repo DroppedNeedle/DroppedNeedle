@@ -28,7 +28,6 @@
 	import LibraryFormatBadge from './LibraryFormatBadge.svelte';
 	import ColumnHeading from '$lib/ui/ColumnHeading.svelte';
 	import EmptyState from '$lib/ui/EmptyState.svelte';
-	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
 	import Input from '$lib/ui/Input.svelte';
@@ -55,10 +54,10 @@
 	const SEARCH_DEBOUNCE_MS = 300;
 	// `hearted` is the favourites' own order: the newest heart first.
 	const SORTS = {
-		recent: 'Recently Added',
-		added_asc: 'Oldest Added',
-		release_date: 'Release Date (Newest)',
-		release_date_asc: 'Release Date (Oldest)',
+		recent: 'Recently added',
+		added_asc: 'Oldest added',
+		release_date: 'Release date (newest)',
+		release_date_asc: 'Release date (oldest)',
 		title: 'Title A-Z',
 		title_desc: 'Title Z-A',
 		artist: 'Artist A-Z',
@@ -101,6 +100,23 @@
 		year: ['release_date_asc', 'release_date'],
 		added: ['added_asc', 'recent']
 	};
+	const MONO_COLUMNS = new Set<Column>(['year', 'tracks', 'added']);
+
+	// Narrow rows omit unknown values rather than cluttering the sub-line.
+	function compactColumnShown(column: Column, album: AlbumView): boolean {
+		switch (column) {
+			case 'artist':
+				return Boolean(album.artist_name);
+			case 'year':
+				return album.year != null;
+			case 'format':
+				return Boolean(album.format);
+			case 'tracks':
+				return true;
+			case 'added':
+				return album.date_added != null;
+		}
+	}
 
 	// All Albums starts on the sort this browser last chose here, in place before the
 	// first render; the favourites view has its own order and never writes this.
@@ -300,16 +316,18 @@
 	backLabel="Back to library"
 />
 
-{#snippet albumCell(column: Column, album: AlbumView)}
-	{#if column === 'artist'}{album.artist_name}
-	{:else if column === 'year'}{album.year ?? '—'}
-	{:else if column === 'format'}
-		<LibraryFormatBadge format={album.format} bitrate={album.bit_rate} />
-	{:else if column === 'tracks'}
-		{trackCountLabel(album.track_count, album.expected_track_count)}
-		{#if album.unowned_count}<span> · {album.unowned_count} missing</span>{/if}
-	{:else}{album.date_added == null ? '—' : date.format(album.date_added * 1000)}
-	{/if}
+{#snippet albumCell(column: Column, album: AlbumView, compact = false)}
+	{#if column === 'artist'}{album.artist_name}{:else if column === 'year'}{album.year ??
+			'Unknown'}{:else if column === 'format'}<LibraryFormatBadge
+			format={album.format}
+			bitrate={album.bit_rate}
+			size={compact ? 'badge-xs' : 'badge-sm'}
+		/>{:else if column === 'tracks'}{trackCountLabel(
+			album.track_count,
+			album.expected_track_count
+		)}{#if album.unowned_count}<span aria-hidden="true">&nbsp;·&nbsp;</span>{album.unowned_count} missing{/if}{:else if album.date_added == null}Unknown{:else}{compact
+			? `Added ${date.format(album.date_added * 1000)}`
+			: date.format(album.date_added * 1000)}{/if}
 {/snippet}
 
 <div class="px-4 pb-10 sm:px-6 lg:px-8">
@@ -335,78 +353,90 @@
 				/>
 			{/if}
 		</div>
-		{#if !showHeaders}
+		<div class="ml-auto flex min-w-0 items-center gap-2 max-sm:gap-1.5">
 			<select
-				class="select dn-toolbar__select"
+				class="select dn-toolbar__select min-w-0 max-sm:flex-1 max-sm:pe-7 max-sm:text-sm"
 				value={params.sort}
 				onchange={(e) => setSort((e.target as HTMLSelectElement).value)}
 				aria-label="Sort albums"
 			>
-				{#if params.favorites}<option value="hearted">Recently Favourited</option>{/if}
+				{#if params.favorites}<option value="hearted">Recently favourited</option>{/if}
 				{#each VALID_SORTS as sort (sort)}
 					<option value={sort}>{SORTS[sort]}</option>
 				{/each}
 			</select>
-		{:else if params.favorites && params.sort !== 'hearted'}
-			<Button variant="ghost" size="sm" onclick={() => setSort('hearted')}>
-				Recently Favourited
-			</Button>
-		{/if}
-		<IconButton
-			variant="ghost"
-			icon={tableLayout ? LayoutGrid : List}
-			label={tableLayout ? 'Show album grid' : 'Show album list'}
-			onclick={() => setParams({ layout: tableLayout ? null : 'list' })}
-		/>
-		{#if tableLayout}
-			<LibraryColumns
-				title="Album columns"
-				{labels}
-				selected={columns}
-				onchange={(next) => setParams({ columns: next.join(',') || 'none' })}
+			<IconButton
+				variant="ghost"
+				icon={tableLayout ? LayoutGrid : List}
+				label={tableLayout ? 'Show album grid' : 'Show album list'}
+				onclick={() => setParams({ layout: tableLayout ? null : 'list' })}
 			/>
-		{/if}
-		<LibraryFilterMenu
-			minTracks={params.minTracks}
-			tracksMode={params.tracksMode}
-			onMinTracks={(min, tracksMode) =>
-				setParams({
-					min_tracks: min > 1 ? String(min) : null,
-					tracks_mode: tracksMode === 'below' && min > 1 ? 'below' : null
-				})}
-			rating={params.rating}
-			ratingMode={params.ratingMode}
-			onRating={(stars, ratingMode) =>
-				setParams({
-					rating: stars > 0 ? String(stars) : null,
-					rating_mode: ratingMode === 'atMost' && stars > 0 ? 'at_most' : null
-				})}
-			formatCounts={formatsQuery.data ?? []}
-			formats={params.formats}
-			formatMode={params.formatMode}
-			onFormats={(formats, formatMode) =>
-				setParams({
-					format: null,
-					formats: formats.length ? formats.join(',') : null,
-					format_mode: formatMode === 'without' ? 'without' : null
-				})}
-			favoritesOnly={mode === 'all' ? params.favorites : undefined}
-			onFavoritesOnly={mode === 'all'
-				? (value) => setParams({ favorites: value ? '1' : null, sort: null })
-				: undefined}
-			missingTracks={params.missingTracks}
-			onMissingTracks={(value) => setParams({ missing_tracks: value ? '1' : null })}
-			onReset={resetFilters}
-		/>
+			{#if tableLayout}
+				<LibraryColumns
+					title="Album columns"
+					{labels}
+					selected={columns}
+					onchange={(next) => setParams({ columns: next.join(',') || 'none' })}
+				/>
+			{/if}
+			<LibraryFilterMenu
+				minTracks={params.minTracks}
+				tracksMode={params.tracksMode}
+				onMinTracks={(min, tracksMode) =>
+					setParams({
+						min_tracks: min > 1 ? String(min) : null,
+						tracks_mode: tracksMode === 'below' && min > 1 ? 'below' : null
+					})}
+				rating={params.rating}
+				ratingMode={params.ratingMode}
+				onRating={(stars, ratingMode) =>
+					setParams({
+						rating: stars > 0 ? String(stars) : null,
+						rating_mode: ratingMode === 'atMost' && stars > 0 ? 'at_most' : null
+					})}
+				formatCounts={formatsQuery.data ?? []}
+				formats={params.formats}
+				formatMode={params.formatMode}
+				onFormats={(formats, formatMode) =>
+					setParams({
+						format: null,
+						formats: formats.length ? formats.join(',') : null,
+						format_mode: formatMode === 'without' ? 'without' : null
+					})}
+				favoritesOnly={mode === 'all' ? params.favorites : undefined}
+				onFavoritesOnly={mode === 'all'
+					? (value) => setParams({ favorites: value ? '1' : null, sort: null })
+					: undefined}
+				missingTracks={params.missingTracks}
+				onMissingTracks={(value) => setParams({ missing_tracks: value ? '1' : null })}
+				onReset={resetFilters}
+			/>
+		</div>
 	</div>
 
 	<QueryBoundary query={firstBlock} what="your albums" isEmpty={(data) => data.items.length === 0}>
 		{#snippet loading()}
-			<div class="dn-list-grid">
-				{#each Array(14) as _, i (`skeleton-${i}`)}
-					<div class="skeleton aspect-square w-full rounded-lg"></div>
-				{/each}
-			</div>
+			{#if tableLayout}
+				<div
+					class="divide-y divide-line/60 overflow-hidden rounded-xl border border-line bg-base-200"
+				>
+					{#each Array(12) as _, index (`skeleton-${index}`)}
+						<div class="flex h-14 items-center gap-2 px-3 lg:h-12">
+							<span class="skeleton size-8 shrink-0 rounded"></span>
+							<div class="flex min-w-0 flex-1 flex-col gap-1.5">
+								<span class="skeleton h-3.5 w-40 max-w-full"></span>
+								<span class="skeleton h-3 w-56 max-w-full lg:hidden"></span>
+							</div>
+						</div>
+					{/each}
+				</div>
+			{:else}
+				<div class="dn-list-grid">
+					{#each Array(14) as _, index (`skeleton-${index}`)}
+						<MediaTileSkeleton />
+					{/each}
+				</div>
+			{/if}
 		{/snippet}
 		{#snippet empty()}
 			<EmptyState
@@ -424,12 +454,7 @@
 			/>
 		{/snippet}
 		<div class="flex items-start gap-2">
-			<div
-				class="min-w-0 flex-1"
-				class:overflow-x-auto={showHeaders}
-				role={showHeaders ? 'region' : undefined}
-				aria-label={showHeaders ? 'Album columns' : undefined}
-			>
+			<div class="min-w-0 flex-1" class:overflow-x-auto={showHeaders}>
 				{#snippet tableHeader()}
 					<div
 						role="row"
@@ -471,60 +496,96 @@
 					{#snippet item(index)}
 						{@const album = albumAt(index)}
 						{#if album && tableLayout}
-							<div
-								role="presentation"
-								class={showHeaders
-									? 'grid h-12 items-center gap-3 px-3 text-sm'
-									: 'flex h-14 items-center px-3 text-sm'}
-								style:grid-template-columns={showHeaders ? tableColumns : undefined}
-							>
-								<div role="cell" class="min-w-0 flex-1">
-									<a
-										class="flex items-center gap-2 hover:underline"
-										href={album.unowned_count ? localAlbumHref(album.id) : libraryAlbumHref(album)}
-									>
-										<AlbumImage
-											albumId={album.id}
-											mbid={album.release_group_mbid ?? ''}
-											available={album.cover_available}
-											artMissing={album.art_missing}
-											alt=""
-											size="full"
-											requestSize={250}
-											className="size-8 shrink-0 rounded"
-										/>
-										<span class="min-w-0 flex-1">
-											<span class="block truncate">{album.title}</span>
-											{#if !showHeaders && columns.length}
-												<span class="flex items-center gap-2 overflow-hidden text-xs text-muted">
-													{#each columns as column (column)}
-														<span class="shrink-0">{@render albumCell(column, album)}</span>
-													{/each}
-												</span>
-											{/if}
-										</span>
-									</a>
-								</div>
-								{#if showHeaders}
+							{@const href = album.unowned_count
+								? localAlbumHref(album.id)
+								: libraryAlbumHref(album)}
+							{#if showHeaders}
+								<div
+									role="presentation"
+									class="grid h-12 items-center gap-3 px-3 text-sm"
+									style:grid-template-columns={tableColumns}
+								>
+									<div role="cell" class="min-w-0">
+										<a class="flex min-w-0 items-center gap-2 hover:underline" {href}>
+											<AlbumImage
+												albumId={album.id}
+												mbid={album.release_group_mbid ?? ''}
+												available={album.cover_available}
+												artMissing={album.art_missing}
+												alt=""
+												size="full"
+												requestSize={250}
+												className="size-8 shrink-0 rounded"
+											/>
+											<span class="min-w-0 truncate font-semibold">{album.title}</span>
+										</a>
+									</div>
 									{#each columns as column (column)}
-										<div role="cell" class="truncate text-muted">
+										<div
+											role="cell"
+											class={MONO_COLUMNS.has(column)
+												? 'truncate font-mono text-xs tabular-nums text-muted'
+												: 'truncate text-muted'}
+										>
 											{@render albumCell(column, album)}
 										</div>
 									{/each}
-								{/if}
-							</div>
+								</div>
+							{:else}
+								{@const shown = columns.filter((column) => compactColumnShown(column, album))}
+								<div role="presentation" class="relative flex h-14 items-center gap-2.5 px-3">
+									<AlbumImage
+										albumId={album.id}
+										mbid={album.release_group_mbid ?? ''}
+										available={album.cover_available}
+										artMissing={album.art_missing}
+										alt=""
+										size="full"
+										requestSize={250}
+										className="size-8 shrink-0 rounded"
+									/>
+									<div role="presentation" class="min-w-0 flex-1">
+										<div role="cell" class="min-w-0">
+											<a
+												{href}
+												class="block truncate text-sm font-semibold hover:underline after:absolute after:inset-0"
+											>
+												{album.title}
+											</a>
+										</div>
+										{#if shown.length}
+											<div
+												role="presentation"
+												class="truncate font-mono text-xs leading-5 tabular-nums text-muted"
+											>
+												{#each shown as column, at (column)}
+													{#if at > 0}<span aria-hidden="true">&nbsp;·&nbsp;</span>{/if}<span
+														role="cell"
+													>
+														{@render albumCell(column, album, true)}
+													</span>
+												{/each}
+											</div>
+										{/if}
+									</div>
+								</div>
+							{/if}
 						{:else if album}
 							<LibraryAlbumCard {album} />
 						{:else if tableLayout}
 							<div
 								role="cell"
-								class="px-3 py-2 {showHeaders ? 'h-12' : 'h-14'}"
 								data-placeholder
 								tabindex="-1"
 								aria-busy="true"
-								aria-label="Loading"
+								aria-label="Loading album"
+								class="flex items-center gap-2 px-3 {showHeaders ? 'h-12' : 'h-14'}"
 							>
-								<div class="skeleton h-8 w-40"></div>
+								<span class="skeleton size-8 shrink-0 rounded"></span>
+								<div class="flex min-w-0 flex-1 flex-col gap-1.5">
+									<span class="skeleton h-3.5 w-40 max-w-full"></span>
+									{#if !showHeaders}<span class="skeleton h-3 w-56 max-w-full"></span>{/if}
+								</div>
 							</div>
 						{:else}
 							<div data-placeholder tabindex="-1" aria-busy="true" aria-label="Loading">
