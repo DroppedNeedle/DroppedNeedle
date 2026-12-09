@@ -2183,6 +2183,41 @@ async fn replaygain_replace_warning_and_api_view_fields() {
         result_view.journal_states
     );
 
+    // 2b. A preview uses the loudness loop's stored measurement of the file's
+    //     current bytes instead of measuring it again, so the silent file
+    //     plans the stored -23 LUFS: +5.00 dB.
+    let block = 10f64.powf((-23.0 + 0.691) / 10.0);
+    let mut blocks = vec![1u8, 47];
+    blocks.extend_from_slice(&100u32.to_le_bytes());
+    blocks.extend_from_slice(&(100.0 * block).to_le_bytes());
+    managed
+        .db()
+        .execute(
+            "INSERT INTO library_loudness_measurements \
+             (local_track_id, stat_revision, outcome, peak, blocks, measured_at, measure_version) \
+             SELECT id, stat_revision, 'measured', 0.25, ?2, 1000, 2 FROM local_tracks WHERE id = ?1",
+            params![tracks_a[0], blocks],
+        )
+        .expect("store a measurement");
+    let (_, stored_items) = managed
+        .preview_with(SelectionKind::Albums, &[&album_a], "rg-stored-prev", true)
+        .await;
+    let planned = |field: &str| {
+        stored_items[0]
+            .diff
+            .field_mutations
+            .iter()
+            .find(|mutation| mutation.name == field)
+            .map(|mutation| mutation.after.to_string())
+    };
+    assert!(
+        planned("replaygain_track_gain").is_some_and(|gain| gain.contains("5.00 dB"))
+            && planned("replaygain_album_gain").is_some_and(|gain| gain.contains("5.00 dB")),
+        "the stored measurement is planned: {:?} {:?}",
+        stored_items[0].diff.field_mutations,
+        stored_items[0].facts.warnings
+    );
+
     // 3. `collisions` on ManagementPlanItemView (two albums targeting the same path):
     while managed.library.identification.identify_tick().await > 0 {}
     let (col_a, _) = plant_and_confirm_single_track(
