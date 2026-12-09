@@ -2,6 +2,7 @@ import { page, userEvent } from 'vitest/browser';
 import { afterEach, describe, expect, it } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import { createRawSnippet } from 'svelte';
+import '../../app.css';
 
 import VirtualRows from './VirtualRows.svelte';
 
@@ -66,16 +67,40 @@ describe('VirtualRows', () => {
 		await expect.poll(focused, { timeout: 5000, interval: 100 }).toBe('Row 9999');
 	});
 
-	it("counts a header row as the table's first row", async () => {
+	it("counts a header row as the table's first row and re-measures when pitch changes", async () => {
 		const header = createRawSnippet(() => ({
 			render: () => `<div role="row" aria-rowindex="1"><div role="columnheader">Name</div></div>`
 		}));
-		await render(VirtualRows, { count: 3, pitch: 40, label: 'Rows', item: row, header });
+		let rowPitch = $state(80);
+		const dynamicRow = createRawSnippet((index: () => number) => ({
+			render: () => `<div role="cell"><button type="button">Row ${index()}</button></div>`,
+			setup: (node) => {
+				$effect(() => {
+					node.className = rowPitch === 80 ? 'h-20' : 'h-10';
+				});
+			}
+		}));
+		await render(VirtualRows, {
+			count: 10,
+			get pitch() {
+				return rowPitch;
+			},
+			label: 'Rows',
+			item: dynamicRow,
+			header
+		});
 		const table = page.getByRole('table', { name: 'Rows' });
-		await expect.element(table).toHaveAttribute('aria-rowcount', '4');
+		await expect.element(table).toHaveAttribute('aria-rowcount', '11');
 		await expect.element(table.getByRole('columnheader', { name: 'Name' })).toBeVisible();
 		await expect
 			.element(table.getByRole('row').filter({ hasText: 'Row 0' }))
 			.toHaveAttribute('aria-rowindex', '2');
+
+		const box = table.getByRole('rowgroup').element().parentElement as HTMLElement;
+		await expect.poll(() => Math.round(box.getBoundingClientRect().height)).toBe(800);
+		await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+		rowPitch = 40;
+		await expect.poll(() => Math.round(box.getBoundingClientRect().height)).toBe(400);
 	});
 });

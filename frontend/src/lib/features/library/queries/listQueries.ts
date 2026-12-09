@@ -102,7 +102,8 @@ export function tracksQuery(params: LibraryV3TracksParams, after: string | null)
 			? { format_mode: 'without' as const }
 			: {}),
 		...ratingQuery(params),
-		...(params.favorites ? { favorites: true } : {})
+		...(params.favorites ? { favorites: true } : {}),
+		...(params.includePlayStats ? { include_play_stats: true } : {})
 	};
 }
 
