@@ -5,6 +5,8 @@
 //! candidates run out. Real worker, landing, publisher and catalog over
 //! one scratch database; MusicBrainz is a scripted release source.
 
+mod completion;
+
 use crate::common::{Probe, track_file};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -4860,6 +4862,25 @@ async fn land_song(
     recording: Option<&str>,
     origin: &str,
 ) -> Vec<(String, Option<String>)> {
+    let song = stage_song(rig, task_id, e, (release, group), recording, origin).await;
+    let row = rig.task(task_id).await;
+    let landed = Landed {
+        mounts: vec![rig.downloads.clone().into()],
+        files: vec![Reported::path(song)],
+    };
+    rig.acquire.landing.land(&row, None, landed, false).await;
+    decisions(&rig.acquire, task_id)
+}
+
+/// Queue the exact recording and prepare the client file without landing it.
+async fn stage_song(
+    rig: &JoinRig,
+    task_id: &str,
+    e: &Editions,
+    (release, group): (&str, &str),
+    recording: Option<&str>,
+    origin: &str,
+) -> PathBuf {
     let song = rig.landed(task_id, &e.new, 1, FIXTURES[1]);
     let mut tags = vec![
         TagEdit::new(TagField::MusicBrainzReleaseId, vec![release.to_owned()]),
@@ -4902,13 +4923,7 @@ async fn land_song(
         })
         .await
         .expect("task");
-    let row = rig.task(task_id).await;
-    let landed = Landed {
-        mounts: vec![rig.downloads.clone().into()],
-        files: vec![Reported::path(song)],
-    };
-    rig.acquire.landing.land(&row, None, landed, false).await;
-    decisions(&rig.acquire, task_id)
+    song
 }
 
 fn refused_as(code: &str) -> Vec<(String, Option<String>)> {
