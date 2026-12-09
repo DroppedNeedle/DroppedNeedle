@@ -2,6 +2,7 @@ import { page } from 'vitest/browser';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
+import { queryClient } from '$lib/queries/QueryClient';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { playerStore } from '$lib/features/player/state/player.svelte';
 import { jamSession, type JamSong } from '$lib/features/player/state/jamSession.svelte';
@@ -13,6 +14,9 @@ const JOIN = 'POST /api/v3/jams/{jam_id}/join';
 const SONGS = 'POST /api/v3/jams/{jam_id}/songs';
 const APPROVE = 'POST /api/v3/jams/{jam_id}/songs/{item_id}/approve';
 const CLOCK = 'GET /api/v3/jams/clock';
+const GUEST_LINK = 'GET /api/v3/jams/{jam_id}/guest-link';
+const MAKE_LINK = 'POST /api/v3/jams/{jam_id}/guest-link';
+const REMOVE_GUEST = 'DELETE /api/v3/jams/{jam_id}/guest-link/guests/{guest_id}';
 
 type Jam = RouteData<typeof JOIN>;
 
@@ -147,6 +151,46 @@ describe('JamBand.svelte', () => {
 
 		await expect.element(page.getByText('Waiting for your OK')).not.toBeInTheDocument();
 		expect(api.calls(APPROVE).map((call) => call.params.item_id)).toEqual(['2']);
+	});
+
+	it('lets the host make a guest link, see who joined and take a guest off', async () => {
+		signIn('u-ada');
+		const made = {
+			url: 'https://music.example.test/share/7?sig=ab',
+			path: '/share/7?sig=ab',
+			code: '482913',
+			expires_at: Date.now() + 86_400_000,
+			locked: false,
+			guests: [{ id: 3, name: 'Sam' }]
+		};
+		let link: typeof made | null = null;
+		const api = serve({
+			[GUEST_LINK]: () => ({ can_share: true, link }),
+			[MAKE_LINK]: () => {
+				link = made;
+				return made;
+			},
+			[REMOVE_GUEST]: () => {
+				link = { ...made, guests: [] };
+				return undefined;
+			}
+		});
+		jamSession.apply(jam('u-ada', []));
+		// The app's client, where a change's refresh lands.
+		await renderWithQuery(JamBand, {}, { client: queryClient });
+
+		await page.getByRole('button', { name: 'Guest link' }).click();
+		await page.getByRole('button', { name: 'Make a guest link' }).click();
+
+		await expect.element(page.getByText('482913')).toBeVisible();
+		await expect
+			.element(page.getByRole('img', { name: 'QR code that joins this Jam' }))
+			.toBeVisible();
+		await page.getByRole('button', { name: 'Remove Sam' }).click();
+		// Sooner than the sheet's own 10-second read: the change's refresh shows it.
+		await expect.element(page.getByText('No one has joined yet.'), { timeout: 3000 }).toBeVisible();
+		expect(api.calls(MAKE_LINK).map((call) => call.params.jam_id)).toEqual(['j1']);
+		expect(api.calls(REMOVE_GUEST).map((call) => call.params.guest_id)).toEqual(['3']);
 	});
 
 	it("listens along when a member presses play, after lining up with the server's clock", async () => {

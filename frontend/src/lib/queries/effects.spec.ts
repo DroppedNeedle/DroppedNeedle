@@ -127,6 +127,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	],
 	appPasswordsChanged: [key(U, 'connect-apps', 'app-passwords')],
 	jamChanged: [key(U, 'jam', 'mine')],
+	jamGuestLinkChanged: [key(U, 'jam', 'guest-link', 'job'), key(U, 'connect-apps', 'shares')],
 	sharesChanged: [key(U, 'connect-apps', 'shares')],
 	appPasswordRosterChanged: [key('admin', 'connect-apps', 'app-passwords')],
 	connectAppsSettingsChanged: [

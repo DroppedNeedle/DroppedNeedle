@@ -7,7 +7,7 @@
 	along on this device or not, and leaves.
 -->
 <script lang="ts">
-	import { Check, LogOut, Settings, UserPlus, X } from 'lucide-svelte';
+	import { Check, LogOut, QrCode, Settings, UserPlus, X } from 'lucide-svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
@@ -27,6 +27,7 @@
 		getMyJamQuery
 	} from '$lib/features/jam/queries/jam.svelte';
 	import InviteSheet from '$lib/features/jam/components/InviteSheet.svelte';
+	import GuestLinkSheet from '$lib/features/jam/components/GuestLinkSheet.svelte';
 
 	const mine = getMyJamQuery();
 	const join = createJoinJamMutation();
@@ -37,6 +38,7 @@
 	const decide = createDecideJamSongMutation();
 
 	let inviting = $state(false);
+	let guesting = $state(false);
 	let ending = $state(false);
 	let editing = $state(false);
 	let name = $state('');
@@ -84,6 +86,7 @@
 					label="Invite people"
 					onclick={() => (inviting = true)}
 				/>
+				<IconButton size="sm" icon={QrCode} label="Guest link" onclick={() => (guesting = true)} />
 				<IconButton
 					size="sm"
 					icon={Settings}
@@ -245,6 +248,7 @@
 {/if}
 
 <InviteSheet bind:open={inviting} />
+<GuestLinkSheet bind:open={guesting} />
 
 <style>
 	.dn-jam {

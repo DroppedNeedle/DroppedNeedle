@@ -3,12 +3,14 @@ import { api } from '$lib/api/client';
 import { v3 } from '$lib/api/v3/endpoint';
 import type { components } from '$lib/api/v3/openapi';
 import { keepJam } from '$lib/features/player/state/jamSession.svelte';
-import { createAppMutation, jamChanged } from '$lib/queries/effects';
+import { createAppMutation, jamChanged, jamGuestLinkChanged } from '$lib/queries/effects';
 import { JamQueryKeyFactory } from '$lib/queries/featureKeys';
 import { STALE_LIVE } from '$lib/queries/staleTime';
 import { authStore } from '$lib/stores/authStore.svelte';
 
 export type JamApproval = components['schemas']['JamApproval'];
+export type JamGuestLink = components['schemas']['JamGuestLink'];
+export type GuestLink = components['schemas']['GuestLink'];
 
 const changed = () => [jamChanged(authStore.user?.id)];
 
@@ -107,4 +109,51 @@ export const createDecideJamSongMutation = () =>
 		},
 		onSuccess: (jam) => keepJam(jam),
 		effects: changed
+	}));
+
+/**
+ * The guest link of the Jam the caller hosts, and whether they may make one.
+ * Read again every few seconds while `open`, so guests show as they join.
+ */
+export const getJamGuestLinkQuery = (jamId: () => string | null, open: () => boolean) =>
+	createQuery(() => ({
+		enabled: open() && Boolean(jamId()) && Boolean(authStore.user?.id),
+		staleTime: STALE_LIVE,
+		refetchInterval: open() ? 10_000 : false,
+		queryKey: JamQueryKeyFactory.guestLink(authStore.user?.id, jamId() ?? ''),
+		queryFn: async ({ signal }: { signal?: AbortSignal }) =>
+			api.v3.GET(v3('/api/v3/jams/{jam_id}/guest-link', { path: { jam_id: jamId() ?? '' } }), {
+				signal
+			})
+	}));
+
+const guestLinkChanged = (jamId: string) => [jamGuestLinkChanged(authStore.user?.id ?? '', jamId)];
+
+/** Makes the Jam's guest link, with a new code, in place of the one it had. */
+export const createMakeGuestLinkMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: (jamId: string) =>
+			api.v3.POST(v3('/api/v3/jams/{jam_id}/guest-link', { path: { jam_id: jamId } })),
+		effects: (_link: GuestLink, jamId: string) => guestLinkChanged(jamId)
+	}));
+
+/** Turns the Jam's guest link off: its guests are cut off. */
+export const createEndGuestLinkMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: (jamId: string) =>
+			api.v3.DELETE(v3('/api/v3/jams/{jam_id}/guest-link', { path: { jam_id: jamId } })),
+		effects: (_done: unknown, jamId: string) => guestLinkChanged(jamId)
+	}));
+
+/** Takes one guest off the Jam's guest link. */
+export const createRemoveGuestMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: (vars: { jamId: string; guestId: number }) =>
+			api.v3.DELETE(
+				v3('/api/v3/jams/{jam_id}/guest-link/guests/{guest_id}', {
+					path: { jam_id: vars.jamId, guest_id: vars.guestId }
+				})
+			),
+		effects: (_done: unknown, vars: { jamId: string; guestId: number }) =>
+			guestLinkChanged(vars.jamId)
 	}));
