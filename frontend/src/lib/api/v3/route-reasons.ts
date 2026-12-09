@@ -8,6 +8,11 @@ export const ROUTE_REASONS: readonly { method: string; path: string; reason: str
 	{ method: 'GET', path: '/openapi.json', reason: 'the served API document' },
 	{
 		method: 'POST',
+		path: '/api/v3/downloads/client-complete',
+		reason: 'download clients notify the worker when a transfer finishes'
+	},
+	{
+		method: 'POST',
 		path: '/api/v3/auth/device-sessions',
 		reason: 'sign-in for devices and scripts'
 	},

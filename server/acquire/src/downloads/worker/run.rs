@@ -108,7 +108,12 @@ impl DownloadWorker {
 
     async fn prepare_pass(&self) -> Option<Pass> {
         let config = self.settings.config()?;
-        let library = self.check_library().await;
+        let library = {
+            // Both jobs can wake together. A second caller must see the mount
+            // probe's answer before it decides whether a transfer may land.
+            let _poll = self.poll_gate.lock().await;
+            self.check_library().await
+        };
         self.note_library_wait(library.as_ref());
         // Read the revision before resolving sources so a concurrent save cannot
         // stamp a newer revision onto candidates gathered under older sources.
