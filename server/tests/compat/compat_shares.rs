@@ -111,6 +111,14 @@ async fn a_share_link_plays_only_its_songs_until_it_closes() {
     assert_eq!(status, StatusCode::OK);
     let html = String::from_utf8(body).expect("html");
     assert!(html.contains("&lt;b&gt;hi&lt;/b&gt;"), "{html}");
+    // A chat app's link preview says it is one song; with no public address
+    // stated there is no full address for its cover.
+    assert!(
+        html.contains("<meta property=\"og:type\" content=\"music.song\">")
+            && html.contains("<meta property=\"og:description\" content=\"Song \u{b7} ")
+            && !html.contains("og:image"),
+        "{html}"
+    );
     assert!(!html.contains("<b>hi"), "{html}");
     let policy = headers["content-security-policy"].to_str().unwrap();
     assert!(policy.starts_with("default-src 'none'"), "{policy}");
@@ -221,6 +229,39 @@ async fn a_share_link_plays_only_its_songs_until_it_closes() {
             .is_empty(),
         "{album}"
     );
+    // One album shared is an album; a song and an album are picked songs.
+    let picked = call(
+        &rig,
+        "tina",
+        &tina,
+        &format!("createShare?id={song_id}&id={album_id}"),
+    )
+    .await;
+    // With no description, the album's preview is named after it.
+    let album_title = album["shares"]["share"][0]["entry"][0]["album"]
+        .as_str()
+        .expect("album title");
+    for (made, tags) in [
+        (
+            &album,
+            vec![
+                "<meta property=\"og:type\" content=\"music.album\">".to_owned(),
+                format!("<meta property=\"og:title\" content=\"{album_title}\">"),
+            ],
+        ),
+        (
+            &picked,
+            vec!["<meta property=\"og:type\" content=\"website\">".to_owned()],
+        ),
+    ] {
+        let (made_id, made_sig) = parts(made["shares"]["share"][0]["url"].as_str().expect("url"));
+        let (status, _, body) = open(&rig, &format!("/share/{made_id}?sig={made_sig}"), &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        let html = String::from_utf8(body).expect("html");
+        for tag in tags {
+            assert!(html.contains(&tag), "{tag}: {html}");
+        }
+    }
 
     // Expired: closed.
     rig.app
@@ -398,6 +439,48 @@ async fn the_web_app_makes_lists_and_deletes_share_links() {
     assert_eq!(status, StatusCode::CREATED, "{album}");
     assert!(album["song_count"].as_u64().unwrap_or(0) >= 1, "{album}");
     assert_eq!(album["title"], song["album"], "named for its album");
+
+    // With a public address stated, the album's link preview names it, says
+    // what it is and shows its cover at the preview's size.
+    let admin = rig.app.login_admin().await;
+    let (status, saved) = rig
+        .app
+        .call_through_busy(
+            "PUT",
+            "/api/v3/settings/public-address",
+            &[("authorization", admin.as_str())],
+            Some(json!({"origins": ["https://music.example.test"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let album_path = album["path"].as_str().expect("path");
+    let (album_id_part, album_sig) = parts(album_path);
+    let (status, _, body) = open(&rig, album_path, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let html = String::from_utf8(body).expect("html");
+    let cover = format!("/share/{album_id_part}/0/cover?sig={album_sig}");
+    for tag in [
+        format!(
+            "<meta property=\"og:title\" content=\"{}\">",
+            song["album"].as_str().expect("album title")
+        ),
+        "<meta property=\"og:description\" content=\"Album \u{b7} ".to_owned(),
+        format!(
+            "<meta property=\"og:image\" content=\"https://music.example.test{cover}&amp;size=500\">"
+        ),
+        "<meta name=\"twitter:card\" content=\"summary_large_image\">".to_owned(),
+    ] {
+        assert!(html.contains(&tag), "{tag}: {html}");
+    }
+    let (status, headers, _) = open(&rig, &format!("{cover}&size=500"), &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        headers["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("image/"),
+        "{headers:?}"
+    );
     let (status, _) = rig
         .app
         .call_through_busy(

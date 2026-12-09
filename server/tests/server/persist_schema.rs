@@ -626,7 +626,38 @@ const SHIPPED: &[(&str, &str)] = &[
         "0213_direct_track_order.sql",
         "8b6387603ae1ba37d96d6c4def41002498b2624aef46572d48b1c9d9df56cbba",
     ),
+    (
+        "0214_compat_share_kind.sql",
+        "d1ae36a02aafe7cac39271573e68432c37a39610bde3ac9fc3b8cc4b211ad144",
+    ),
 ];
+
+/// 0214 adds the kind of thing a share was made from: a share made before
+/// keeps its row and reads as songs picked in an app.
+#[test]
+fn share_kind_upgrade_keeps_shares_as_picked_songs() {
+    let at = MIGRATIONS.iter().position(|m| m.version == 214).unwrap();
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO auth_users (id, display_name, role, created_at) \
+             VALUES ('u1', 'One', 'trusted', 1); \
+         INSERT INTO compat_shares (user_id, description, created_at, expires_at) \
+             VALUES ('u1', 'Old', 1, 2)",
+    )
+    .unwrap();
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT count(*) FROM compat_shares WHERE kind IS NULL AND description = 'Old'"
+        ),
+        1
+    );
+}
 
 /// 0213 adds one unread column: a request asked before it keeps its task
 /// and its ordinary place in the download queue.
@@ -6617,6 +6648,7 @@ fn state_columns() -> Vec<StateColumn> {
     use droppedneedle_catalog::discover::engine::weekly::{Depth, SetDay, ShortReason};
     use droppedneedle_catalog::discover::scheduler::Feature;
     use droppedneedle_compat::jellyfin::ids::IdKind;
+    use droppedneedle_compat::shares::ShareKind;
     use droppedneedle_kernel::jobs::queue::State as QueueState;
     use droppedneedle_kernel::layouts::PageKey;
     use droppedneedle_kernel::runtime_config::ingest::IngestOutcome;
@@ -6737,6 +6769,7 @@ fn state_columns() -> Vec<StateColumn> {
         state("catalog_weekly_sets", "short_reason", &ShortReason::ALL, ShortReason::as_str),
         // compat
         state("compat_jellyfin_ids", "kind", &IdKind::ALL, IdKind::as_str),
+        state("compat_shares", "kind", &ShareKind::ALL, ShareKind::as_str),
         // kernel
         state("config_ingests", "outcome", &IngestOutcome::ALL, IngestOutcome::as_str),
         state("durable_jobs", "state", &QueueState::ALL, QueueState::as_str),

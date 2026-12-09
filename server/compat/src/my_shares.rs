@@ -21,22 +21,10 @@ use utoipa::ToSchema;
 use crate::library::CompatError;
 use crate::settings::LiveSettings;
 use crate::shared::address::{ListenerConfig, share_address};
-use crate::shares::{MAX_SHARE_TRACKS, ShareRow};
+use crate::shares::{MAX_SHARE_TRACKS, ShareKind, ShareRow};
 use crate::subsonic::ids::IdKind;
 use crate::subsonic::share::{Unshareable, clamp_expiry, role_may_share, songs_for};
 use crate::subsonic::store::SubsonicStore;
-
-/// What a share is made of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ShareKind {
-    /// One library song, by track id.
-    Track,
-    /// Every song of a library album, by album id.
-    Album,
-    /// Every library song of a playlist the caller may see, by playlist id.
-    Playlist,
-}
 
 /// A new share.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -242,7 +230,14 @@ pub async fn create_my_share(
     let shares = links.store.shares();
     let name = shared.name.unwrap_or_default();
     let id = shares
-        .create(caller.user_id(), &name, &shared.songs, now, expires)
+        .create(
+            caller.user_id(),
+            &name,
+            shared.kind,
+            &shared.songs,
+            now,
+            expires,
+        )
         .await
         .map_err(store)?;
     let row = shares
