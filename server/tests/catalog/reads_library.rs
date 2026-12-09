@@ -206,7 +206,10 @@ async fn server_play_totals_are_aggregate_and_admin_only() {
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{caller:?}");
     }
-    for (scope, id, count) in [("albums", "al2", 2), ("tracks", "t1", 2)] {
+    for (scope, top_id, top_count, zero_id) in [
+        ("albums", "al2", 2_u64, "al3"),
+        ("tracks", "t1", 2_u64, "t2"),
+    ] {
         let base = format!("/api/v3/library/{scope}");
         let admin = || {
             app(
@@ -217,21 +220,80 @@ async fn server_play_totals_are_aggregate_and_admin_only() {
         let ranked = format!("{base}?sort=server_plays&order=desc&limit=1");
         let (status, first) = get(admin(), &ranked).await;
         assert_eq!(status, StatusCode::OK, "{first}");
-        assert_eq!(first["items"][0]["id"], id);
-        assert_eq!(first["server_plays"][id], count);
-        let (status, second) = get(admin(), &format!("{ranked}&offset=1")).await;
+        assert_eq!(first["items"][0]["id"], top_id);
+        assert_eq!(first["server_plays"][top_id], top_count);
+        let next = first["next"].as_str().expect("cursor token");
+        let (status, second) = get(
+            admin(),
+            &format!("{base}?sort=server_plays&order=desc&limit=1&after={next}"),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{second}");
-        assert_ne!(second["items"][0]["id"], id);
+        assert_ne!(second["items"][0]["id"], top_id);
+
+        // Ascending order puts 0-play items first (omitted from server_plays) and top-played last.
+        let (status, asc) = get(admin(), &format!("{base}?sort=server_plays&order=asc")).await;
+        assert_eq!(status, StatusCode::OK, "{asc}");
+        let asc_items = asc["items"].as_array().expect("asc items");
+        assert_eq!(asc_items[0]["id"], zero_id);
+        assert!(asc["server_plays"].get(zero_id).is_none());
+        assert_eq!(asc_items.last().unwrap()["id"], top_id);
+        assert_eq!(asc["server_plays"][top_id], top_count);
+
         let (status, normal_order) =
             get(admin(), &format!("{base}?include_server_plays=true")).await;
         assert_eq!(status, StatusCode::OK, "{normal_order}");
-        assert_eq!(normal_order["server_plays"][id], count);
-        for url in [ranked, format!("{base}?include_server_plays=true")] {
-            let (status, _) =
-                get(app(deps(&rig, fixture.runtime.db(), None), Some(ADA)), &url).await;
-            assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(normal_order["server_plays"][top_id], top_count);
+        assert!(normal_order["server_plays"].get(zero_id).is_none());
+
+        // Both plain users and trusted curators are refused across sort and include_server_plays.
+        for caller in [ADA, ("user-curator", Role::Trusted)] {
+            for url in [ranked.clone(), format!("{base}?include_server_plays=true")] {
+                let (status, _) = get(
+                    app(deps(&rig, fixture.runtime.db(), None), Some(caller)),
+                    &url,
+                )
+                .await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{caller:?} {url}");
+            }
         }
     }
+
+    // Defense-in-depth: service layer rejects ServerPlays sort without &Admin.
+    let service_deps = deps(&rig, fixture.runtime.db(), None);
+    let album_err = local::services::list_albums(
+        &service_deps,
+        "user-ada",
+        &local::models::ListPageQuery::default(),
+        &local::models::AlbumQuery {
+            sort: Some(local::models::AlbumListSort::ServerPlays),
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .expect_err("albums ServerPlays without admin must fail");
+    assert!(
+        matches!(album_err, local::services::LibraryFailure::Forbidden(_)),
+        "expected Forbidden, got {album_err:?}"
+    );
+    let track_err = local::services::list_tracks(
+        &service_deps,
+        "user-ada",
+        &local::models::ListPageQuery::default(),
+        &local::models::TrackQuery {
+            sort: Some(local::models::TrackListSort::ServerPlays),
+            ..Default::default()
+        },
+        false,
+        None,
+    )
+    .await
+    .expect_err("tracks ServerPlays without admin must fail");
+    assert!(
+        matches!(track_err, local::services::LibraryFailure::Forbidden(_)),
+        "expected Forbidden, got {track_err:?}"
+    );
 }
 
 /// Router signed in as `caller`, or anonymous when None.

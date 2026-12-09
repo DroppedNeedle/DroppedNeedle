@@ -88,6 +88,9 @@ pub(super) async fn album_totals(
     admin: &Admin,
     albums: Vec<String>,
 ) -> Result<HashMap<String, u64>, LibraryFailure> {
+    if albums.is_empty() {
+        return Ok(HashMap::new());
+    }
     Ok(totals(
         deps,
         admin,
@@ -105,6 +108,9 @@ pub(super) async fn track_totals(
     admin: &Admin,
     tracks: Vec<String>,
 ) -> Result<HashMap<String, u64>, LibraryFailure> {
+    if tracks.is_empty() {
+        return Ok(HashMap::new());
+    }
     Ok(totals(
         deps,
         admin,

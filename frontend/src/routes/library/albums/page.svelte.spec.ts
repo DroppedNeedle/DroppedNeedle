@@ -74,30 +74,117 @@ beforeEach(async () => {
 });
 
 describe('library albums page', () => {
-	it('shows and sorts server-wide plays for an administrator', async () => {
-		await screen(1280, 800);
-		authStore.setUser({ ...authStore.user!, role: 'admin' });
-		testPage.url = new URL('http://localhost/library/albums?layout=list&columns=serverPlays');
-		const api = fakeApi({
+	it('shows and sorts server-wide plays for admins, labels phone rows, and strips admin params for non-admins', async () => {
+		// Non-admin opening a shared admin link (and with an admin sort stored) strips column and sort.
+		localStorage.setItem(
+			'library.filters.user-1.album-sort',
+			JSON.stringify({ sort: 'server_plays' })
+		);
+		testPage.url = new URL(
+			'http://localhost/library/albums?layout=list&columns=artist,serverPlays&sort=server_plays'
+		);
+		const userApi = fakeApi({
 			'GET /api/v3/library/albums': {
 				items: [album('a1', 'First Light', 2024)],
 				total: 1,
-				next: null,
-				server_plays: { a1: 123 }
+				next: null
 			},
 			'GET /api/v3/library/albums/formats': { items: [] }
 		});
-		await renderWithQuery(AlbumsPage, {});
-		await expect.element(page.getByText('123', { exact: true })).toBeVisible();
+		const userView = await renderWithQuery(AlbumsPage, {});
+		const userList = page.getByRole('table', { name: 'All albums' });
+		await expect.element(userList.getByText('First Light')).toBeVisible();
+		await expect
+			.element(userList.getByRole('columnheader', { name: 'Server plays' }))
+			.not.toBeInTheDocument();
+		expect(
+			userApi.calls('GET /api/v3/library/albums').every((c) => !c.query.has('include_server_plays'))
+		).toBe(true);
+		expect(
+			userApi
+				.calls('GET /api/v3/library/albums')
+				.every((c) => c.query.get('sort') !== 'server_plays')
+		).toBe(true);
+		userView.unmount();
+
+		// Admin desktop: no 0 flash when server_plays is absent, canonical order, Most played above Least played, no refetch on toggle.
+		await screen(1280, 800);
+		authStore.setUser({ ...authStore.user!, id: 'admin-1', role: 'admin' });
+		testPage.url = new URL('http://localhost/library/albums?layout=list&columns=added,serverPlays');
+		let withPlays = false;
+		const api = fakeApi({
+			'GET /api/v3/library/albums': () => ({
+				items: [album('a1', 'First Light', 2024)],
+				total: 1,
+				next: null,
+				...(withPlays ? { server_plays: { a1: 123 } } : {})
+			}),
+			'GET /api/v3/library/albums/formats': { items: [] },
+			'GET /api/v3/library/albums/letters': { letters: [] }
+		});
+		const adminView = await renderWithQuery(AlbumsPage, {});
+		const list = page.getByRole('table', { name: 'All albums' });
+		await expect.element(list.getByRole('columnheader', { name: 'Server plays' })).toBeVisible();
+		await expect.element(list.getByText('First Light')).toBeVisible();
+		// When server_plays is not yet present on the page, never render a fabricated 0.
+		expect(list.getByRole('cell', { name: '0', exact: true }).elements()).toHaveLength(0);
+
+		withPlays = true;
+		await adminView.client.invalidateQueries();
+		await expect.element(list.getByRole('cell', { name: '123', exact: true })).toBeVisible();
 		expect(api.calls('GET /api/v3/library/albums').at(-1)?.query.get('include_server_plays')).toBe(
 			'true'
 		);
-		await page.getByRole('button', { name: 'Server plays' }).click();
-		await expect.poll(() => testPage.url.searchParams.get('sort')).toBe('plays');
+
+		// Dropdown lists Most played on server above Least played on server.
+		const select = page.getByRole('combobox', { name: 'Sort albums' });
+		const optionLabels = [...select.element().querySelectorAll('option')].map((o) =>
+			o.textContent?.trim()
+		);
+		const mostIdx = optionLabels.indexOf('Most played on server');
+		const leastIdx = optionLabels.indexOf('Least played on server');
+		expect(mostIdx).toBeGreaterThan(-1);
+		expect(leastIdx).toBe(mostIdx + 1);
+
+		// Canonical order in Columns menu matches table header order (Date added before Server plays).
+		await expect.element(list.getByRole('columnheader').nth(1)).toHaveTextContent('Date added');
+		await expect.element(list.getByRole('columnheader').nth(2)).toHaveTextContent('Server plays');
+		const beforeQueries = api.calls('GET /api/v3/library/albums').map((c) => c.query.toString());
+		const beforeLast = beforeQueries.at(-1);
+		await page.getByRole('button', { name: 'Columns' }).click();
+		const checkboxes = page.getByRole('checkbox');
+		await expect.element(checkboxes.nth(4)).toHaveAccessibleName('Date added');
+		await expect.element(checkboxes.nth(5)).toHaveAccessibleName('Server plays');
+		await page.getByRole('checkbox', { name: 'Server plays', exact: true }).click();
+		await expect
+			.element(list.getByRole('columnheader', { name: 'Server plays' }))
+			.not.toBeInTheDocument();
+		await page.getByRole('checkbox', { name: 'Server plays', exact: true }).click();
+		await userEvent.keyboard('{Escape}');
+		await expect.element(list.getByRole('cell', { name: '123', exact: true })).toBeVisible();
+		expect(
+			new Set(
+				api
+					.calls('GET /api/v3/library/albums')
+					.map((c) => c.query.toString())
+					.slice(beforeQueries.length - 1)
+			)
+		).toEqual(new Set([beforeLast]));
+
+		await list.getByRole('button', { name: 'Server plays' }).click();
+		await expect.poll(() => testPage.url.searchParams.get('sort')).toBe('server_plays');
 		await expect
 			.poll(() => api.calls('GET /api/v3/library/albums').at(-1)?.query.get('sort'))
 			.toBe('server_plays');
 		expect(api.calls('GET /api/v3/library/albums').at(-1)?.query.get('order')).toBe('desc');
+
+		// Switching to phone width shows explicit "Server plays 123" label (never bare number).
+		await screen(390, 844);
+		await expect
+			.element(list.getByRole('cell', { name: 'Server plays 123', exact: true }))
+			.toBeVisible();
+		expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+		adminView.unmount();
 	});
 
 	it('keeps artist and sorting available in the compact album list', async () => {

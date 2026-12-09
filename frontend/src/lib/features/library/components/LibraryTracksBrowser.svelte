@@ -85,8 +85,8 @@
 		'artist-desc': 'Artist Z-A',
 		album: 'Album A-Z',
 		'album-desc': 'Album Z-A',
-		'server-plays': 'Least played on server',
-		'server-plays-desc': 'Most played on server'
+		'server-plays-desc': 'Most played on server',
+		'server-plays': 'Least played on server'
 	} satisfies Record<Exclude<LibraryTrackSort, 'hearted' | 'random'>, string>;
 	const canSeeServerPlays = $derived(authStore.isAdmin);
 	const validSorts = $derived(
@@ -95,7 +95,6 @@
 		)
 	);
 	const columnLabels = {
-		serverPlays: 'Server plays',
 		artist: 'Artist',
 		album: 'Album',
 		format: 'Format',
@@ -103,13 +102,15 @@
 		position: 'Disc / track',
 		rating: 'My rating',
 		plays: 'My plays',
+		serverPlays: 'Server plays',
 		lastPlayed: 'Last played',
 		added: 'Date added'
 	};
 	type Column = keyof typeof columnLabels;
-	const labels = $derived.by(() => {
-		const { serverPlays, ...personal } = columnLabels;
-		return { ...personal, ...(canSeeServerPlays ? { serverPlays } : {}) };
+	const labels = $derived.by((): Partial<Record<Column, string>> => {
+		const out: Partial<Record<Column, string>> = { ...columnLabels };
+		if (!canSeeServerPlays) delete out.serverPlays;
+		return out;
 	});
 	const WIDE_COLUMNS = new Set<Column>(['artist', 'album']);
 	const MONO_COLUMNS = new Set<Column>([
@@ -117,6 +118,7 @@
 		'position',
 		'rating',
 		'plays',
+		'serverPlays',
 		'lastPlayed',
 		'added'
 	]);
@@ -244,7 +246,7 @@
 	const blockParams = $derived({
 		...params,
 		...(wantsPlayStats ? { includePlayStats: true } : {}),
-		...(columns.includes('serverPlays') ? { includeServerPlays: true } : {})
+		...(canSeeServerPlays ? { includeServerPlays: true } : {})
 	});
 	const blocks = getLibraryTrackBlocksQuery(
 		() => blockParams,
@@ -281,6 +283,11 @@
 		return blockAt(index)?.play_stats?.[track.id];
 	}
 
+	function serverPlaysAt(index: number, track: TrackView): number | undefined {
+		const totals = blockAt(index)?.server_plays;
+		return totals ? (totals[track.id] ?? 0) : undefined;
+	}
+
 	function counted(count: number, one: string, many: string): string {
 		return `${count.toLocaleString()} ${count === 1 ? one : many}`;
 	}
@@ -291,7 +298,7 @@
 		column: Exclude<Column, 'format'>,
 		track: TrackView,
 		plays: PlayStatView | undefined,
-		index: number
+		serverPlays: number | undefined
 	): string {
 		const table = wide.current;
 		switch (column) {
@@ -320,7 +327,10 @@
 					? plays.play_count.toLocaleString()
 					: counted(plays.play_count, 'play', 'plays');
 			case 'serverPlays':
-				return (blockAt(index)?.server_plays?.[track.id] ?? 0).toLocaleString();
+				if (serverPlays === undefined) return '';
+				return table
+					? serverPlays.toLocaleString()
+					: `Server plays ${serverPlays.toLocaleString()}`;
 			case 'lastPlayed': {
 				if (!plays) return '';
 				if (plays.last_played == null) return table ? 'Never' : 'Never played';
@@ -338,14 +348,14 @@
 	function compactEntries(
 		track: TrackView,
 		plays: PlayStatView | undefined,
-		index: number
+		serverPlays: number | undefined
 	): { column: Column; text: string }[] {
 		const out: { column: Column; text: string }[] = [];
 		for (const column of compactColumns) {
 			if (column === 'format') {
 				if (track.format?.trim()) out.push({ column, text: '' });
 			} else {
-				const text = cellText(column, track, plays, index);
+				const text = cellText(column, track, plays, serverPlays);
 				if (text) out.push({ column, text });
 			}
 		}
@@ -517,19 +527,20 @@
 	column: Column,
 	track: TrackView,
 	plays: PlayStatView | undefined,
-	index: number
+	serverPlays: number | undefined
 )}
 	{#if column === 'format'}<LibraryFormatBadge
 			format={track.format}
 			bitrate={track.bit_rate}
 			size="badge-xs"
-		/>{:else}{cellText(column, track, plays, index)}{/if}
+		/>{:else}{cellText(column, track, plays, serverPlays)}{/if}
 {/snippet}
 
 {#snippet row(track: TrackView, index: number)}
 	{@const playing = isTrackPlaying(track)}
 	{@const plays = playsAt(index, track)}
-	{@const compactItems = hasCompactDetails ? compactEntries(track, plays, index) : []}
+	{@const serverPlays = serverPlaysAt(index, track)}
+	{@const compactItems = hasCompactDetails ? compactEntries(track, plays, serverPlays) : []}
 	<div
 		role="presentation"
 		class="group grid items-center gap-3 px-3 transition-colors {hasCompactDetails
@@ -618,7 +629,7 @@
 						? 'font-mono tabular-nums'
 						: ''}"
 				>
-					{@render trackCell(column, track, plays, index)}
+					{@render trackCell(column, track, plays, serverPlays)}
 				</div>
 			{/each}
 		{/if}
@@ -663,9 +674,9 @@
 				/>
 			{/if}
 		</div>
-		<div class="ml-auto flex min-w-0 items-center gap-2">
+		<div class="ml-auto flex min-w-0 items-center gap-2 max-sm:gap-1.5">
 			<select
-				class="select dn-toolbar__select min-w-0 max-sm:flex-1"
+				class="select dn-toolbar__select min-w-0 max-sm:flex-1 max-sm:pe-7 max-sm:text-sm"
 				value={browse.sort}
 				onchange={(e) => setSort(e.currentTarget.value as LibraryTrackSort)}
 				aria-label="Sort tracks"
@@ -761,7 +772,7 @@
 						{#each columns as column (column)}
 							{@const sorts = columnSorts[column]}
 							<ColumnHeading
-								label={columnLabels[column]}
+								label={labels[column] ?? columnLabels[column]}
 								order={sorts && columnOrder(sorts)}
 								onsort={sorts
 									? () => sortColumn(sorts, column === 'added' || column === 'serverPlays')

@@ -63,14 +63,14 @@
 		title_desc: 'Title Z-A',
 		artist: 'Artist A-Z',
 		artist_desc: 'Artist Z-A',
-		plays: 'Most played on server',
-		plays_asc: 'Least played on server'
+		server_plays: 'Most played on server',
+		server_plays_asc: 'Least played on server'
 	} as const;
 	type Sort = keyof typeof SORTS | 'hearted';
 	const canSeeServerPlays = $derived(authStore.isAdmin);
 	const validSorts = $derived(
 		(Object.keys(SORTS) as (keyof typeof SORTS)[]).filter(
-			(sort) => canSeeServerPlays || (sort !== 'plays' && sort !== 'plays_asc')
+			(sort) => canSeeServerPlays || (sort !== 'server_plays' && sort !== 'server_plays_asc')
 		)
 	);
 
@@ -83,17 +83,18 @@
 	const wide = new MediaQuery('min-width: 1024px');
 	const showHeaders = $derived(tableLayout && wide.current);
 	const columnLabels = {
-		serverPlays: 'Server plays',
 		artist: 'Artist',
 		year: 'Release year',
 		format: 'Format',
 		tracks: 'Tracks',
-		added: 'Date added'
+		added: 'Date added',
+		serverPlays: 'Server plays'
 	};
 	type Column = keyof typeof columnLabels;
-	const labels = $derived.by(() => {
-		const { serverPlays, ...personal } = columnLabels;
-		return { ...personal, ...(canSeeServerPlays ? { serverPlays } : {}) };
+	const labels = $derived.by((): Partial<Record<Column, string>> => {
+		const out: Partial<Record<Column, string>> = { ...columnLabels };
+		if (!canSeeServerPlays) delete out.serverPlays;
+		return out;
 	});
 	const columns = $derived(
 		readColumns<Column>(page.url.searchParams.get('columns'), columnLabels, [
@@ -112,12 +113,16 @@
 		artist: ['artist', 'artist_desc'],
 		year: ['release_date_asc', 'release_date'],
 		added: ['added_asc', 'recent'],
-		serverPlays: ['plays_asc', 'plays']
+		serverPlays: ['server_plays_asc', 'server_plays']
 	};
-	const MONO_COLUMNS = new Set<Column>(['year', 'tracks', 'added']);
+	const MONO_COLUMNS = new Set<Column>(['year', 'tracks', 'added', 'serverPlays']);
 
 	// Narrow rows omit unknown values rather than cluttering the sub-line.
-	function compactColumnShown(column: Column, album: AlbumView): boolean {
+	function compactColumnShown(
+		column: Column,
+		album: AlbumView,
+		serverPlays: number | undefined
+	): boolean {
 		switch (column) {
 			case 'artist':
 				return Boolean(album.artist_name);
@@ -130,7 +135,7 @@
 			case 'added':
 				return album.date_added != null;
 			case 'serverPlays':
-				return true;
+				return serverPlays !== undefined;
 		}
 	}
 
@@ -174,8 +179,8 @@
 		title_desc: { sort: 'name', order: 'desc' },
 		artist: { sort: 'artist', order: 'asc' },
 		artist_desc: { sort: 'artist', order: 'desc' },
-		plays: { sort: 'server_plays', order: 'desc' },
-		plays_asc: { sort: 'server_plays', order: 'asc' },
+		server_plays: { sort: 'server_plays', order: 'desc' },
+		server_plays_asc: { sort: 'server_plays', order: 'asc' },
 		hearted: {}
 	};
 
@@ -209,11 +214,12 @@
 		}
 		return out;
 	});
+	// Asked for with the table whatever its columns, so ticking Server plays keeps the list in place.
+	const blockParams = $derived(
+		tableLayout && canSeeServerPlays ? { ...albumParams, includeServerPlays: true } : albumParams
+	);
 	const blocks = getLibraryAlbumBlocksQuery(
-		() =>
-			tableLayout && columns.includes('serverPlays')
-				? { ...albumParams, includeServerPlays: true }
-				: albumParams,
+		() => blockParams,
 		() => offsets
 	);
 	const firstBlock = $derived(blocks[0]);
@@ -245,6 +251,11 @@
 
 	function albumAt(index: number): AlbumView | undefined {
 		return blockAt(index)?.items[index % BLOCK];
+	}
+
+	function serverPlaysAt(index: number, album: AlbumView): number | undefined {
+		const totals = blockAt(index)?.server_plays;
+		return totals ? (totals[album.id] ?? 0) : undefined;
 	}
 
 	let list = $state<VirtualRows>();
@@ -341,7 +352,12 @@
 	backLabel="Back to library"
 />
 
-{#snippet albumCell(column: Column, album: AlbumView, index: number, compact = false)}
+{#snippet albumCell(
+	column: Column,
+	album: AlbumView,
+	serverPlays: number | undefined,
+	compact = false
+)}
 	{#if column === 'artist'}{album.artist_name}{:else if column === 'year'}{album.year ??
 			'Unknown'}{:else if column === 'format'}<LibraryFormatBadge
 			format={album.format}
@@ -350,9 +366,9 @@
 		/>{:else if column === 'tracks'}{trackCountLabel(
 			album.track_count,
 			album.expected_track_count
-		)}{#if album.unowned_count}<span aria-hidden="true">&nbsp;·&nbsp;</span>{album.unowned_count} missing{/if}{:else if column === 'serverPlays'}{(
-			blockAt(index)?.server_plays?.[album.id] ?? 0
-		).toLocaleString()}{:else if album.date_added == null}Unknown{:else}{compact
+		)}{#if album.unowned_count}<span aria-hidden="true">&nbsp;·&nbsp;</span>{album.unowned_count} missing{/if}{:else if column === 'serverPlays'}{#if serverPlays !== undefined}{compact
+				? `Server plays ${serverPlays.toLocaleString()}`
+				: serverPlays.toLocaleString()}{/if}{:else if album.date_added == null}Unknown{:else}{compact
 			? `Added ${date.format(album.date_added * 1000)}`
 			: date.format(album.date_added * 1000)}{/if}
 {/snippet}
@@ -380,9 +396,15 @@
 				/>
 			{/if}
 		</div>
-		<div class="ml-auto flex min-w-0 items-center gap-2 max-sm:gap-1.5">
+		<div
+			class="ml-auto flex min-w-0 items-center gap-2 max-sm:gap-1.5 {tableLayout
+				? 'max-sm:flex-wrap'
+				: ''}"
+		>
 			<select
-				class="select dn-toolbar__select min-w-0 max-sm:flex-1 max-sm:pe-7 max-sm:text-sm"
+				class="select dn-toolbar__select min-w-0 max-sm:pe-7 max-sm:text-sm {tableLayout
+					? 'max-sm:basis-full'
+					: 'max-sm:flex-1'}"
 				value={params.sort}
 				onchange={(e) => setSort((e.target as HTMLSelectElement).value)}
 				aria-label="Sort albums"
@@ -497,7 +519,7 @@
 						{#each columns as column (column)}
 							{@const sorts = columnSorts[column]}
 							<ColumnHeading
-								label={columnLabels[column]}
+								label={labels[column] ?? columnLabels[column]}
 								order={sorts && columnOrder(sorts)}
 								onsort={sorts ? () => sortColumn(sorts, column !== 'artist') : undefined}
 							/>
@@ -523,6 +545,7 @@
 					{#snippet item(index)}
 						{@const album = albumAt(index)}
 						{#if album && tableLayout}
+							{@const serverPlays = serverPlaysAt(index, album)}
 							{@const href = album.unowned_count
 								? localAlbumHref(album.id)
 								: libraryAlbumHref(album)}
@@ -554,12 +577,14 @@
 												? 'truncate font-mono text-xs tabular-nums text-muted'
 												: 'truncate text-muted'}
 										>
-											{@render albumCell(column, album, index)}
+											{@render albumCell(column, album, serverPlays)}
 										</div>
 									{/each}
 								</div>
 							{:else}
-								{@const shown = columns.filter((column) => compactColumnShown(column, album))}
+								{@const shown = columns.filter((column) =>
+									compactColumnShown(column, album, serverPlays)
+								)}
 								<div role="presentation" class="relative flex h-14 items-center gap-2.5 px-3">
 									<AlbumImage
 										albumId={album.id}
@@ -589,7 +614,7 @@
 													{#if at > 0}<span aria-hidden="true">&nbsp;·&nbsp;</span>{/if}<span
 														role="cell"
 													>
-														{@render albumCell(column, album, index, true)}
+														{@render albumCell(column, album, serverPlays, true)}
 													</span>
 												{/each}
 											</div>
