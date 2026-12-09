@@ -158,17 +158,14 @@ impl PollMemory {
 /// The blocklist a verdict that fails a copy over files it under. A wait
 /// or a stall in a queue the client keeps for itself, or a transfer that
 /// never materialized, says nothing against the copy, so it files none there.
-fn verdict_quarantine(
-    outcome: WatchdogOutcome,
-    source: &dyn DownloadSource,
-) -> Option<QuarantineReason> {
+fn verdict_quarantine(outcome: WatchdogOutcome, queued_locally: bool) -> Option<QuarantineReason> {
     if outcome == WatchdogOutcome::MaterializeTimeout {
         return None;
     }
     let local_wait = matches!(
         outcome,
         WatchdogOutcome::QueuedTimeout | WatchdogOutcome::Stalled
-    ) && source.queue_is_local();
+    ) && queued_locally;
     (!local_wait).then_some(QuarantineReason::DownloadFailed)
 }
 
@@ -433,6 +430,7 @@ impl DownloadWorker {
     ) {
         let now = pass.now;
         let outcome = pass.watchdog.evaluate_with(&sample, give_way_waited);
+        let queued_locally = source.queue_is_local() || progress.queued_at_client;
         let (reason, text) = match outcome {
             WatchdogOutcome::Continue => {
                 self.record_progress(pass, task, &progress).await;
@@ -484,7 +482,7 @@ impl DownloadWorker {
                 return;
             }
             WatchdogOutcome::QueuedTimeout => {
-                let text = if source.queue_is_local() {
+                let text = if queued_locally {
                     "waited too long in the download client's queue"
                 } else {
                     "stuck in the remote queue"
@@ -504,7 +502,7 @@ impl DownloadWorker {
             source,
             handle,
             TaskOutcome::new(reason, &text),
-            verdict_quarantine(outcome, source.as_ref()),
+            verdict_quarantine(outcome, queued_locally),
         )
         .await;
     }
@@ -754,7 +752,13 @@ mod tests {
     ) -> (WatchdogOutcome, Option<QuarantineReason>) {
         let watchdog = Watchdog::new(WatchdogConfig::default());
         let outcome = watchdog.evaluate(&memory.sample(&progress, now * MINUTE, soulseek));
-        (outcome, verdict_quarantine(outcome, source))
+        (
+            outcome,
+            verdict_quarantine(
+                outcome,
+                source.queue_is_local() || progress.queued_at_client,
+            ),
+        )
     }
 
     fn enqueued() -> PollMemory {
@@ -847,11 +851,18 @@ mod tests {
             (WatchdogOutcome::QueuedTimeout, None)
         );
         assert_eq!(
-            verdict_quarantine(WatchdogOutcome::Deadline, &local),
+            verdict_quarantine(WatchdogOutcome::Deadline, true),
             blocklist
         );
 
         let elsewhere = Queue { local: false };
+        // A client can positively report owning this job even when an absent job
+        // on the same adapter still needs the materialization watchdog.
+        let mut memory = enqueued();
+        assert_eq!(
+            judge(&elsewhere, &mut memory, at_client(), 120.0, false),
+            (WatchdogOutcome::QueuedTimeout, None)
+        );
         let mut memory = PollMemory::reseeded(0.0, 10.0 * MINUTE, 0, &elsewhere);
         assert_eq!(
             judge(&elsewhere, &mut memory, started(), 150.0, false),

@@ -282,6 +282,20 @@ async fn task_row(journal: &Arc<Journal>, task_id: &str) -> Result<TaskRow, Sour
         })
 }
 
+/// A lookup may outlive its task. Check the journal again before adding a client job.
+pub(crate) async fn check_before_enqueue(
+    journal: &Arc<Journal>,
+    task_id: &str,
+) -> Result<(), SourceError> {
+    if task_row(journal, task_id).await?.status.is_terminal() {
+        return Err(SourceError::rejected(
+            Reason::Cancelled,
+            "task cancelled before enqueue",
+        ));
+    }
+    Ok(())
+}
+
 /// The task's search target, or why it cannot be worked out yet.
 pub(super) async fn resolve_target(
     targets: &Targets,
@@ -755,13 +769,7 @@ impl SlskdSource {
                     "slskd's best remaining peer has none of the missing tracks",
                 ));
             };
-            let fresh = task_row(&self.journal, task_id).await?;
-            if fresh.status.is_terminal() {
-                return Err(SourceError::rejected(
-                    Reason::Cancelled,
-                    "task cancelled before slskd enqueue",
-                ));
-            }
+            check_before_enqueue(&self.journal, task_id).await?;
             let manual_pin = task.picked_by_person && attempt_pinned;
             match self.repo.enqueue(&payload).await {
                 Ok(handle) => break (payload, handle, attempt_pinned),
@@ -1610,6 +1618,7 @@ impl UsenetSource {
                     "The Usenet release you picked is no longer listed by your indexers.",
                 ));
             };
+            check_before_enqueue(&self.journal, task_id).await?;
             let handle = self
                 .add_release(adds, &task, &job_name, &pick, category)
                 .await
@@ -1723,6 +1732,7 @@ impl UsenetSource {
                 pacing.note(&indexer_id, Some(wait.as_secs()));
                 continue;
             }
+            check_before_enqueue(&self.journal, &task.id).await?;
             match self.add_release(adds, task, job_name, &hit, category).await {
                 Ok(handle) => {
                     return Ok(Some(SourceHandle {
@@ -1768,7 +1778,7 @@ impl UsenetSource {
             files_total: status.files_total,
             files_completed: status.files_completed,
             files_failed: u32::from(status.status == "failed"),
-            queued_at_client: false,
+            queued_at_client: status.matched_transfers > 0 && status.status == "queued",
         })
     }
 

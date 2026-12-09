@@ -84,7 +84,7 @@ pub async fn no_targets(journal: &Arc<Journal>) -> Arc<Targets> {
 /// The plugin's name; its source key is `plugin:fixed`.
 pub const FIXED: &str = "fixed";
 
-const MANIFEST: &str = "[plugin]\n\
+pub(crate) const MANIFEST: &str = "[plugin]\n\
     name = \"fixed\"\n\
     version = \"1.0.0\"\n\
     api_version = 2\n\

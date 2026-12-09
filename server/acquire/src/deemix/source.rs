@@ -1067,6 +1067,7 @@ impl DeemixSource {
             return Err(unavailable(HELD));
         }
         let queue = self.queue_now().await.map_err(|e| self.failed(&e))?;
+        crate::sources::check_before_enqueue(&self.parts.journal, task_id).await?;
         let (uuid, adopted) = self.place(task_id, item, bitrate, &queue).await?;
         Ok(SourceHandle {
             job_name: job_name(&uuid, task_id, &candidate_index.to_string()),

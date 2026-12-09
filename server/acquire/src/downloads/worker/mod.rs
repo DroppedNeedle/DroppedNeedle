@@ -132,6 +132,7 @@ pub type SourceSet = Arc<Vec<Arc<dyn DownloadSource>>>;
 
 /// Everything one pass works with: settings and sources resolved once at
 /// the start of the pass.
+#[derive(Clone)]
 struct Pass {
     /// Why downloads wait for the library this pass: none starts or lands.
     library: Option<LibraryWait>,

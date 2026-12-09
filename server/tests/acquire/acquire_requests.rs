@@ -256,7 +256,7 @@ fn router(state: &RequestsState) -> Router {
         .merge(follows)
 }
 
-async fn call(
+pub(super) async fn call(
     state: &RequestsState,
     method: Method,
     uri: &str,
