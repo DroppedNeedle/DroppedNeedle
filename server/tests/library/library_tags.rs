@@ -5921,6 +5921,18 @@ fn mixed_v23_duplicates_and_case_colliding_txxx_handling() {
         matches!(save_err, TagsError::SaveRefused { .. }),
         "{save_err:?}"
     );
+    //    A save that writes the date replaces the conflicting copies with its
+    //    own value, as a v2.3 save that edits the field does.
+    let edit_date = [
+        TagEdit::set_title("New Title"),
+        TagEdit::verbatim(TagField::Date, vec!["2022".to_owned()]),
+    ];
+    tags::save::check_file_writable(track_file(&conflict_v23), &edit_date, None)
+        .expect("a date edit covers the conflicting TYER at preflight");
+    tags::save_tags(&conflict_v23, &edit_date).expect("a date edit covers the conflicting TYER");
+    let doc = tags::read_document(track_file(&conflict_v23)).expect("read saved tag");
+    assert_eq!(doc.values[&TagField::Title], vec!["New Title".to_owned()]);
+    assert_eq!(doc.values[&TagField::Date], vec!["2022".to_owned()]);
 
     // 3. Case-colliding `TXXX` descriptions (`BARCODE` vs `barcode`):
     //    - Unedited save (changing Title only) must refuse at preflight and save.
