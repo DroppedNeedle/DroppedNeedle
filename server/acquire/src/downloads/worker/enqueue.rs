@@ -1,8 +1,10 @@
 //! The enqueue pass: queued tasks below the concurrency cap search and
 //! enqueue through the source order, journaling each attempt.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
+
+use futures_util::stream::{FuturesUnordered, StreamExt};
 
 use super::poll::PollMemory;
 use super::{Attempt, DownloadWorker, Pass, failover_exhausted, handled_count, live_attempt};
@@ -13,6 +15,9 @@ use crate::downloads::state::{AttemptDisposition, AttemptState, TaskStatus};
 use crate::downloads::store::{AttemptRow, StoreError, TaskOutcome, TaskRow};
 use crate::reason::Reason;
 use crate::target::reasons::TrackReason;
+
+/// Ordinary searches run one at a time. A new listener may use spare transfer capacity.
+const MAX_TRACK_LOOKUPS: usize = 1;
 
 /// Enqueue backoff after a pass where no source could serve a task.
 const ENQUEUE_BACKOFF_SECONDS: f64 = 15.0 * 60.0;
@@ -62,23 +67,12 @@ impl DownloadWorker {
         if pass.library.is_some() {
             return 0;
         }
-        let Some(live) = self
-            .read_step("downloads.live", |store| {
-                store.list_active(&[TaskStatus::Downloading, TaskStatus::Processing])
-            })
-            .await
-        else {
-            // Without the live count the cap cannot hold; skip this pass.
-            return 0;
-        };
-        let mut budget = pass
-            .config
-            .max_concurrent_downloads
-            .saturating_sub(live.len());
+        let mut wakes = self.journal.wake.subscribe();
+        let mut revision = *wakes.borrow_and_update();
+        let mut budget = self.available_slots(pass).await;
         if budget == 0 {
             return 0;
         }
-        let revision = *self.journal.wake.borrow();
         let Some(queued) = self
             .read_step("downloads.queued", |store| store.queued_for_worker())
             .await
@@ -86,20 +80,78 @@ impl DownloadWorker {
             return 0;
         };
         self.prune_queue_memory(&queued);
+        let mut ordinary = VecDeque::from(queued);
+        let mut promoted = Vec::new().into_iter();
+        let mut seen = skip.clone();
+        let mut pending = FuturesUnordered::new();
         let mut enqueued = 0;
-        for task in queued {
-            if budget == 0 || *self.journal.wake.borrow() != revision {
+
+        loop {
+            let current = *wakes.borrow_and_update();
+            if current != revision {
+                revision = current;
+                // Running lookups may already have submitted a client job. Let them finish.
+                let Some(direct) = self
+                    .read_step("downloads.promoted", |store| store.queued_listener_tracks())
+                    .await
+                else {
+                    // Drain the reservations we already own. The next pass retries the queue read.
+                    ordinary.clear();
+                    promoted = Vec::new().into_iter();
+                    continue;
+                };
+                promoted = direct.into_iter();
+                budget = self.available_slots(pass).await;
+                if *wakes.borrow() != revision {
+                    continue;
+                }
+            }
+            // Each lookup reserves a transfer slot. A promotion can use one extra lookup
+            // beyond the ordinary search limit, but only inside the same transfer budget.
+            while pending.len() < budget && pending.len() <= MAX_TRACK_LOOKUPS {
+                let task = if let Some(task) = promoted.next() {
+                    task
+                } else {
+                    if !pending.is_empty() {
+                        break;
+                    }
+                    let Some(task) = ordinary.pop_front() else {
+                        break;
+                    };
+                    task
+                };
+                if !seen.insert(task.id.clone()) {
+                    continue;
+                }
+                pending.push(async move { self.enqueue_one(pass, &task).await });
+            }
+            if pending.is_empty() {
                 break;
             }
-            if skip.contains(&task.id) {
-                continue;
-            }
-            if self.enqueue_one(pass, &task).await {
-                budget -= 1;
-                enqueued += 1;
+            tokio::select! {
+                _ = wakes.wait_for(|value| *value != revision) => {}
+                Some(started) = pending.next() => {
+                    if started {
+                        budget = budget.saturating_sub(1);
+                        enqueued += 1;
+                    }
+                }
             }
         }
         enqueued
+    }
+
+    /// A failed read grants no new slots. Each pending lookup reserves one of these slots.
+    async fn available_slots(&self, pass: &Pass) -> usize {
+        self.read_step("downloads.live", |store| {
+            store.list_active(&[TaskStatus::Downloading, TaskStatus::Processing])
+        })
+        .await
+        .map_or(0, |live| {
+            pass.config
+                .max_concurrent_downloads
+                .saturating_sub(live.len())
+        })
     }
 
     /// Forget backoff and warning marks for tasks that left the queue.
@@ -121,7 +173,7 @@ impl DownloadWorker {
 
     /// Enqueue one queued task. Answers whether a fetch started.
     async fn enqueue_one(self: &Arc<Self>, pass: &Pass, task: &TaskRow) -> bool {
-        let now = pass.now;
+        let now = self.now_unix_f64();
         if self.landing_in_flight(&task.id) {
             return false;
         }

@@ -681,6 +681,11 @@ impl<'conn> DownloadStore<'conn> {
         self.rows(sql::QUEUED_FOR_WORKER.text(), [], TaskRow::from_row)
     }
 
+    /// Queued listener tracks after a promotion, without walking the ordinary queue.
+    pub(super) fn queued_listener_tracks(&self) -> Result<Vec<TaskRow>, StoreError> {
+        self.rows(sql::QUEUED_LISTENER_TRACKS.text(), [], TaskRow::from_row)
+    }
+
     /// Every task currently in one of the given statuses.
     pub fn list_active(&self, statuses: &[TaskStatus]) -> Result<Vec<TaskRow>, StoreError> {
         if statuses.is_empty() {

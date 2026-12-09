@@ -3402,10 +3402,23 @@ async fn request_item_scopes_error_and_progress_by_status() {
 /// and mock source on both versions of the worker.
 #[tokio::test]
 async fn a_listener_joins_the_existing_song_and_takes_the_next_slot() {
+    listener_queue_with_blocked_lookups(0, 5).await;
+}
+
+#[tokio::test]
+async fn a_listener_can_use_spare_capacity_during_a_bulk_lookup() {
+    listener_queue_with_blocked_lookups(1, 5).await;
+    listener_queue_with_blocked_lookups(1, 1).await;
+}
+
+pub(super) async fn listener_queue_with_blocked_lookups(blocked: u32, cap: u32) {
+    use crate::common::Probe;
+    use crate::common::acquire::RecordingGate;
     use crate::common::acquire::{FixedAlbums, save_policy, save_slskd, worker_over};
     use droppedneedle_acquire::target::lookup::{AlbumRelease, AlbumTrack, ReleaseCandidate};
     use droppedneedle_testkit::slskd::MockSlskd;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
+    use tokio::sync::Semaphore;
 
     let (state, db, dispatch) = setup().await;
     let journal = dispatch.dispatch.journal();
@@ -3422,7 +3435,19 @@ async fn a_listener_joins_the_existing_song_and_takes_the_next_slot() {
         (6, "Grove"),
         (999, "Harbor"),
     ];
-    let mut albums = FixedAlbums::default();
+    let gate = Arc::new(RecordingGate {
+        recordings: songs
+            .iter()
+            .filter(|(n, _)| *n != 999)
+            .map(|(n, _)| recording(*n))
+            .collect(),
+        entered: Semaphore::new(0),
+        release: Semaphore::new(0),
+    });
+    let mut albums = FixedAlbums {
+        recording_gate: (blocked > 0).then(|| gate.clone()),
+        ..Default::default()
+    };
     let mut tracks = Vec::new();
     let mut files = Vec::new();
     for (i, (n, title)) in songs.iter().enumerate() {
@@ -3470,7 +3495,7 @@ async fn a_listener_joins_the_existing_song_and_takes_the_next_slot() {
     .unwrap();
     save_slskd(&settings, &mock.base_url());
     save_policy(&settings, |policy| {
-        policy.max_concurrent_downloads = 5;
+        policy.max_concurrent_downloads = i64::from(cap);
         policy.search_review = "off".into();
     });
     let (worker, _) = worker_over(
@@ -3506,13 +3531,32 @@ async fn a_listener_joins_the_existing_song_and_takes_the_next_slot() {
     let (status, bulk) = call(&state, Method::POST, path, Some(TRUSTED), Some(ask.clone())).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{bulk}");
     let shared = bulk["task_id"].as_str().unwrap();
-    worker.run_once(1).await;
-    let active = journal
-        .read_tasks_in(&[TaskStatus::Downloading])
-        .await
-        .unwrap();
-    assert_eq!(active.len(), 5, "ordinary requests can fill every slot");
-    assert!(active.iter().all(|row| row.id.starts_with("bulk-")));
+    let busy_pass = if blocked > 0 {
+        let worker = worker.clone();
+        let pass = tokio::spawn(async move { worker.run_once(1).await });
+        tokio::time::timeout(Duration::from_secs(8), gate.entered.acquire_many(blocked))
+            .await
+            .expect("ordinary lookups started")
+            .unwrap()
+            .forget();
+        assert!(
+            journal
+                .read_tasks_in(&[TaskStatus::Downloading, TaskStatus::Processing])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        Some(pass)
+    } else {
+        worker.run_once(1).await;
+        let active = journal
+            .read_tasks_in(&[TaskStatus::Downloading])
+            .await
+            .unwrap();
+        assert_eq!(active.len(), 5, "ordinary requests can fill every slot");
+        assert!(active.iter().all(|row| row.id.starts_with("bulk-")));
+        None
+    };
 
     let tap_unix = db.now_unix_f64();
     let tap = Instant::now();
@@ -3531,6 +3575,72 @@ async fn a_listener_joins_the_existing_song_and_takes_the_next_slot() {
         .unwrap()
         .unwrap();
     assert!(ledger.has_requester(ADA.0) && ledger.has_requester(BOB.0));
+    if let Some(pass) = busy_pass {
+        if blocked == cap {
+            // Each old lookup owns a future transfer slot, even before the client returns a handle.
+            gate.release.close();
+            pass.await.unwrap();
+            let live = journal
+                .read_tasks_in(&[TaskStatus::Downloading])
+                .await
+                .unwrap();
+            assert_eq!(live.len(), cap as usize);
+            assert!(journal.read_attempts(shared).await.unwrap().is_empty());
+            dispatch.settle(&live[0].id, TaskStatus::Completed).await;
+            worker.run_once(2).await;
+            assert_eq!(journal.read_attempts(shared).await.unwrap().len(), 1);
+            assert_eq!(
+                journal
+                    .read_tasks_in(&[TaskStatus::Downloading])
+                    .await
+                    .unwrap()
+                    .len(),
+                cap as usize
+            );
+            return;
+        }
+        let attempt = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(attempt) = journal.read_attempts(shared).await.unwrap().pop() {
+                    break attempt;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("listener gets a handle while ordinary lookups are still blocked");
+        let claims: Vec<(f64, i64)> = db.db().rows(
+            "SELECT created_at, count(*) FROM download_idempotency_keys WHERE task_id=?1 AND operation='enqueue' GROUP BY created_at",
+            [shared],
+        );
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].1, 1);
+        println!(
+            "listener-admission occupied_lookups={blocked} cap=5 tap_to_claim_ms={:.1} tap_to_handle_ms={:.1}",
+            (claims[0].0 - tap_unix) * 1000.0,
+            (attempt.created_at - tap_unix) * 1000.0
+        );
+        let live = journal
+            .read_tasks_in(&[TaskStatus::Downloading])
+            .await
+            .unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].id, shared);
+        gate.release.close();
+        pass.await.unwrap();
+        worker.run_once(2).await;
+        assert_eq!(journal.read_attempts(shared).await.unwrap().len(), 1);
+        let live = journal
+            .read_tasks_in(&[TaskStatus::Downloading])
+            .await
+            .unwrap();
+        assert_eq!(
+            live.len(),
+            5,
+            "ordinary work resumes up to the configured cap"
+        );
+        return;
+    }
     worker.run_once(2).await;
     assert!(journal.read_attempts(shared).await.unwrap().is_empty());
     dispatch.settle("bulk-0000", TaskStatus::Completed).await;

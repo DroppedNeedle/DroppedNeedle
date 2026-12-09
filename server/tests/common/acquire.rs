@@ -34,11 +34,20 @@ use droppedneedle_plugins::runtime::{
 };
 use serde_json::{Value, json};
 
+/// Holds selected synthetic recording lookups until the test releases them.
+#[derive(Debug)]
+pub struct RecordingGate {
+    pub recordings: Vec<String>,
+    pub entered: tokio::sync::Semaphore,
+    pub release: tokio::sync::Semaphore,
+}
+
 /// Fixed answers for download targets: recordings, releases and
 /// release-group dates by MBID. A missing entry reads as "MusicBrainz does
 /// not know it", so the default answers nothing.
 #[derive(Debug, Default)]
 pub struct FixedAlbums {
+    pub recording_gate: Option<Arc<RecordingGate>>,
     /// Recording MBID to its releases.
     pub recordings: HashMap<String, Vec<ReleaseCandidate>>,
     /// Release MBID to the release.
@@ -53,7 +62,16 @@ impl AlbumLookup for FixedAlbums {
         recording_mbid: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Vec<ReleaseCandidate>>, LookupError>> + Send + 'a>>
     {
-        Box::pin(async move { Ok(self.recordings.get(recording_mbid).cloned()) })
+        Box::pin(async move {
+            if let Some(gate) = &self.recording_gate
+                && gate.recordings.iter().any(|id| id == recording_mbid)
+            {
+                gate.entered.add_permits(1);
+                // Closing the semaphore releases every held lookup, including later retries.
+                let _permit = gate.release.acquire().await;
+            }
+            Ok(self.recordings.get(recording_mbid).cloned())
+        })
     }
 
     fn release<'a>(

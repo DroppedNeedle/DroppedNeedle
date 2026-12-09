@@ -26,7 +26,7 @@ What happens between pressing Request and the album landing in your library, and
 
 ## Request a song ahead of an import
 
-A song requested from the web player or search gets the next available download slot. Transfers already in progress finish normally. With no listener waiting, ordinary requests can fill every slot.
+A song requested from the web player or search gets the next available download slot. If ordinary searches are still waiting on providers, a newly promoted song can start one additional lookup as soon as the transfer limit has space. Transfers already in progress finish normally. With no listener waiting, ordinary requests can fill every slot.
 
 Clients can use the existing authenticated `POST /api/v3/requests/tracks` call:
 
