@@ -1,0 +1,333 @@
+(() => {
+	const doc = document;
+	const root = doc.documentElement;
+	const $ = (selector, within = doc) => within.querySelector(selector);
+	const $$ = (selector, within = doc) => [...within.querySelectorAll(selector)];
+	const rows = $$('.songs > li');
+	if (!rows.length) return;
+	root.classList.add('js');
+	$$('[data-js]').forEach((part) => (part.hidden = false));
+	$$('.t').forEach((button) => (button.disabled = false));
+	const songs = rows.map((li) => ({
+		li,
+		audio: $('audio', li),
+		title: $('.tt', li).textContent,
+		artist: li.dataset.artist,
+		cover: li.dataset.cover
+	}));
+	songs.forEach((song) => (song.audio.controls = false));
+
+	const REPEAT = { off: 'Repeat: off', all: 'Repeat the queue', one: 'Repeat this song' };
+	const natural = () => songs.map((_, index) => index);
+	// `order` is the list's order or a shuffle of it; `pos` the place in it.
+	// Songs queued from a menu play first, in `upnext`, then `order` goes on.
+	let order = natural();
+	let pos = 0;
+	let current = -1;
+	let upnext = [];
+	let back = [];
+	let shuffle = false;
+	let repeat = 'off';
+	const bar = $('.bar');
+	const seek = $('.seek', bar);
+	const dialog = $('dialog.q');
+	const toast = $('.toast');
+	let toastTimer = 0;
+
+	const clock = (seconds) => {
+		const whole = Math.max(0, Math.floor(seconds || 0));
+		return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
+	};
+	const audio = () => songs[current]?.audio;
+	const mixed = (first) => {
+		const rest = natural().filter((index) => index !== first);
+		for (let i = rest.length - 1; i > 0; i--) {
+			const j = Math.floor(Math.random() * (i + 1));
+			[rest[i], rest[j]] = [rest[j], rest[i]];
+		}
+		return first < 0 ? rest : [first, ...rest];
+	};
+	const say = (text) => {
+		toast.textContent = text;
+		clearTimeout(toastTimer);
+		toastTimer = setTimeout(() => (toast.textContent = ''), 2000);
+	};
+
+	function start(index, fromBack) {
+		const playing = audio();
+		if (playing && current !== index) {
+			playing.pause();
+			playing.currentTime = 0;
+			if (!fromBack) back.push(current);
+		}
+		current = index;
+		audio().play().catch(() => show());
+		show();
+	}
+	function playFrom(index) {
+		pos = Math.max(0, order.indexOf(index));
+		start(index);
+	}
+	function advance(ended) {
+		if (ended && repeat === 'one') {
+			audio().currentTime = 0;
+			audio().play().catch(() => show());
+		} else if (upnext.length) {
+			start(upnext.shift());
+		} else if (pos + 1 < order.length) {
+			start(order[++pos]);
+		} else if (repeat === 'all') {
+			if (shuffle) order = mixed(-1);
+			pos = 0;
+			start(order[0]);
+		} else {
+			show();
+		}
+	}
+	function previous() {
+		const playing = audio();
+		if (playing && playing.currentTime > 3) {
+			playing.currentTime = 0;
+		} else if (back.length) {
+			const index = back.pop();
+			if (order.includes(index)) pos = order.indexOf(index);
+			start(index, true);
+		} else if (playing) {
+			playing.currentTime = 0;
+		}
+	}
+	function setShuffle(on) {
+		shuffle = on;
+		order = on ? mixed(current) : natural();
+		pos = Math.max(0, order.indexOf(current));
+		show();
+	}
+
+	function tick() {
+		const playing = audio() || songs[order[0]].audio;
+		const length = Number.isFinite(playing.duration) ? playing.duration : 0;
+		seek.max = String(length);
+		if (!seek.matches(':active')) seek.value = String(playing.currentTime);
+		$('.bp', bar).textContent = clock(playing.currentTime);
+		$('.bl', bar).textContent = clock(length);
+	}
+	function line(index, ...buttons) {
+		const li = doc.createElement('li');
+		const text = doc.createElement('div');
+		const title = doc.createElement('p');
+		const artist = doc.createElement('p');
+		title.className = 'qt';
+		artist.className = 'qa';
+		title.textContent = songs[index].title;
+		artist.textContent = songs[index].artist;
+		text.append(title, artist);
+		li.append(...buttons.slice(0, 1), text, ...buttons.slice(1));
+		return li;
+	}
+	function button(className, label, act, text) {
+		const made = doc.createElement('button');
+		made.type = 'button';
+		made.className = className;
+		made.setAttribute('aria-label', label);
+		made.dataset.act = act;
+		made.textContent = text;
+		return made;
+	}
+	function fill() {
+		$('.qnow', dialog).replaceChildren(...(current < 0 ? [] : [line(current)]));
+		$('.qup', dialog).hidden = !upnext.length;
+		$('.qlist', dialog).replaceChildren(
+			...upnext.map((index, at) => {
+				const title = songs[index].title;
+				const handle = button('ic h', `Move ${title}: drag, or use the arrow keys`, 'hold', '');
+				const li = line(index, handle, button('ic', `Remove ${title} from the queue`, 'drop', '×'));
+				li.dataset.i = String(index);
+				li.dataset.at = String(at);
+				return li;
+			})
+		);
+		$('.qthen', dialog).replaceChildren(...order.slice(pos + 1, pos + 21).map((index) => line(index)));
+	}
+	function show() {
+		const playing = audio();
+		root.classList.toggle('playing', !!playing && !playing.paused);
+		songs.forEach((song, index) => {
+			song.li.classList.toggle('now', index === current);
+			if (index === current) song.li.setAttribute('aria-current', 'true');
+			else song.li.removeAttribute('aria-current');
+		});
+		const song = songs[current < 0 ? order[0] : current];
+		$('.bn', bar).textContent = song.title;
+		$('.ba', bar).textContent = song.artist;
+		const cover = $('.bc', bar);
+		cover.hidden = !song.cover;
+		if (song.cover && cover.getAttribute('src') !== song.cover) cover.src = song.cover;
+		const label = playing && !playing.paused ? 'Pause' : 'Play';
+		$$('[data-act=toggle]').forEach((each) => each.setAttribute('aria-label', label));
+		$$('[data-act=shuffle]').forEach((each) => each.setAttribute('aria-pressed', String(shuffle)));
+		$$('[data-act=repeat]').forEach((each) => {
+			each.dataset.mode = repeat;
+			each.setAttribute('aria-label', REPEAT[repeat]);
+			each.title = REPEAT[repeat];
+		});
+		$('.qn', bar).textContent = upnext.length ? String(upnext.length) : '';
+		$('[data-act=open-queue]', bar).setAttribute(
+			'aria-label',
+			upnext.length ? `Queue, ${upnext.length} added` : 'Queue'
+		);
+		tick();
+		if (dialog.open) fill();
+	}
+	function moveQueued(from, to) {
+		if (to < 0 || to >= upnext.length) return;
+		const [index] = upnext.splice(from, 1);
+		upnext.splice(to, 0, index);
+		show();
+		$$('.qlist .h', dialog)[to]?.focus();
+	}
+
+	songs.forEach((song, index) => {
+		const own = (handler) => () => index === current && handler();
+		song.audio.addEventListener('timeupdate', own(tick));
+		song.audio.addEventListener('durationchange', own(tick));
+		song.audio.addEventListener('play', own(show));
+		song.audio.addEventListener('pause', own(show));
+		song.audio.addEventListener('ended', own(() => advance(true)));
+		// A song that left the library answers 404: mark it and go on.
+		song.audio.addEventListener(
+			'error',
+			own(() => {
+				song.li.classList.add('gone');
+				advance(false);
+			})
+		);
+	});
+	seek.addEventListener('input', () => {
+		const playing = audio();
+		if (playing) playing.currentTime = Number(seek.value);
+	});
+	doc.addEventListener('click', (event) => {
+		const control = event.target.closest('[data-act]');
+		if (!control) {
+			// A click on the backdrop, outside the sheet, closes the queue.
+			const box = dialog.getBoundingClientRect();
+			const outside =
+				event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom;
+			if (event.target === dialog && outside) dialog.close();
+			return;
+		}
+		const li = control.closest('.songs > li');
+		const index = li ? rows.indexOf(li) : -1;
+		const menu = control.closest('details');
+		if (menu) menu.open = false;
+		switch (control.dataset.act) {
+			case 'play-all':
+				setShuffle(false);
+				playFrom(0);
+				break;
+			case 'shuffle-all':
+				shuffle = true;
+				order = mixed(-1);
+				pos = 0;
+				start(order[0]);
+				break;
+			case 'row':
+				playFrom(index);
+				break;
+			case 'next-up':
+				upnext.unshift(index);
+				say(`Plays next: ${songs[index].title}`);
+				show();
+				break;
+			case 'queue':
+				upnext.push(index);
+				say(`Added to the queue: ${songs[index].title}`);
+				show();
+				break;
+			case 'toggle':
+				if (current < 0) playFrom(order[0]);
+				else if (audio().paused) audio().play().catch(() => show());
+				else audio().pause();
+				break;
+			case 'next':
+				advance(false);
+				break;
+			case 'prev':
+				previous();
+				break;
+			case 'shuffle':
+				setShuffle(!shuffle);
+				break;
+			case 'repeat':
+				repeat = { off: 'all', all: 'one', one: 'off' }[repeat];
+				show();
+				break;
+			case 'open-queue':
+				fill();
+				dialog.showModal();
+				break;
+			case 'close-queue':
+				dialog.close();
+				break;
+			case 'clear':
+				upnext = [];
+				show();
+				$('[data-act=close-queue]', dialog).focus();
+				break;
+			case 'drop':
+				upnext.splice(Number(control.closest('li').dataset.at), 1);
+				show();
+				$('[data-act=close-queue]', dialog).focus();
+				break;
+		}
+	});
+	// A queued song moves with the arrow keys on its handle, or by dragging it.
+	const list = $('.qlist', dialog);
+	list.addEventListener('keydown', (event) => {
+		const handle = event.target.closest('.h');
+		if (!handle || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+		event.preventDefault();
+		const at = Number(handle.closest('li').dataset.at);
+		moveQueued(at, at + (event.key === 'ArrowUp' ? -1 : 1));
+	});
+	list.addEventListener('pointerdown', (event) => {
+		const handle = event.target.closest('.h');
+		if (!handle) return;
+		const li = handle.closest('li');
+		handle.setPointerCapture(event.pointerId);
+		li.classList.add('lift');
+		const move = (moved) => {
+			const over = doc.elementFromPoint(moved.clientX, moved.clientY)?.closest('.qlist li');
+			if (!over || over === li) return;
+			// The other row moves, so the held one keeps its pointer.
+			const middle = over.getBoundingClientRect().top + over.offsetHeight / 2;
+			const below = over.compareDocumentPosition(li) & Node.DOCUMENT_POSITION_PRECEDING;
+			if (below && moved.clientY > middle) list.insertBefore(over, li);
+			else if (!below && moved.clientY < middle) list.insertBefore(over, li.nextSibling);
+		};
+		const drop = () => {
+			handle.removeEventListener('pointermove', move);
+			handle.removeEventListener('pointerup', drop);
+			handle.removeEventListener('pointercancel', drop);
+			upnext = $$('li', list).map((each) => Number(each.dataset.i));
+			show();
+		};
+		handle.addEventListener('pointermove', move);
+		handle.addEventListener('pointerup', drop);
+		handle.addEventListener('pointercancel', drop);
+	});
+	// One song menu is open at a time.
+	doc.addEventListener(
+		'toggle',
+		(event) => {
+			if (event.target.open) $$('details.m[open]').forEach((other) => other !== event.target && (other.open = false));
+		},
+		true
+	);
+	const find = $('.find');
+	find?.addEventListener('input', () => {
+		const words = find.value.trim().toLowerCase();
+		rows.forEach((li) => (li.hidden = !!words && !$('.t', li).textContent.toLowerCase().includes(words)));
+	});
+	show();
+})();

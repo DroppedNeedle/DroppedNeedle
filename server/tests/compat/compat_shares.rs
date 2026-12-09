@@ -120,9 +120,43 @@ async fn a_share_link_plays_only_its_songs_until_it_closes() {
         "{html}"
     );
     assert!(!html.contains("<b>hi"), "{html}");
+    // One inline script runs, allowed by its hash; with nothing for it to
+    // fetch, and with scripts off the song keeps the browser's own player.
     let policy = headers["content-security-policy"].to_str().unwrap();
     assert!(policy.starts_with("default-src 'none'"), "{policy}");
-    assert!(!policy.contains("script"), "{policy}");
+    assert!(!policy.contains("connect-src"), "{policy}");
+    assert_eq!(html.matches("<script").count(), 1, "{html}");
+    let script = html
+        .split_once("<script>")
+        .and_then(|(_, rest)| rest.split_once("</script>"))
+        .expect("the page's script")
+        .0;
+    let script_hash = {
+        use base64::Engine as _;
+        use sha2::{Digest as _, Sha256};
+        base64::engine::general_purpose::STANDARD.encode(Sha256::digest(script.as_bytes()))
+    };
+    assert!(
+        policy.contains(&format!("script-src 'sha256-{script_hash}';")),
+        "{policy}"
+    );
+    assert!(html.contains("<audio controls"), "{html}");
+    // Every font the page names is served under /share/, which is all a
+    // link needs; nothing else is.
+    let fonts: Vec<&str> = html
+        .split("url(fonts/")
+        .skip(1)
+        .filter_map(|rest| rest.split_once(')').map(|(name, _)| name))
+        .collect();
+    assert_eq!(fonts.len(), 3, "{html}");
+    for font in fonts {
+        let (status, headers, body) = open(&rig, &format!("/share/fonts/{font}"), &[]).await;
+        assert_eq!(status, StatusCode::OK, "{font}");
+        assert_eq!(headers["content-type"], "font/woff2", "{font}");
+        assert!(body.starts_with(b"wOF2"), "{font}");
+    }
+    let (status, _, _) = open(&rig, "/share/fonts/other.woff2", &[]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
     // Each song links to a search for it in the streaming services.
     for search in [
         "https://open.spotify.com/search/",
@@ -237,13 +271,27 @@ async fn a_share_link_plays_only_its_songs_until_it_closes() {
         &format!("createShare?id={song_id}&id={album_id}"),
     )
     .await;
-    for (made, kind) in [(&album, "music.album"), (&picked, "website")] {
+    // An album's page is the album, its songs numbered; picked songs are a
+    // list with each song's cover.
+    for (made, kind, page) in [
+        (&album, "music.album", "<body class=k-album>"),
+        (&picked, "website", "<body class=k-songs>"),
+    ] {
         let (made_id, made_sig) = parts(made["shares"]["share"][0]["url"].as_str().expect("url"));
         let (status, _, body) = open(&rig, &format!("/share/{made_id}?sig={made_sig}"), &[]).await;
         assert_eq!(status, StatusCode::OK);
         let html = String::from_utf8(body).expect("html");
         let tag = format!("<meta property=\"og:type\" content=\"{kind}\">");
-        assert!(html.contains(&tag), "{tag}: {html}");
+        assert!(html.contains(&tag) && html.contains(page), "{tag}: {html}");
+        assert_eq!(
+            html.contains("<span class=n>"),
+            kind == "music.album",
+            "{html}"
+        );
+        if kind == "music.album" {
+            let heading = format!("<h1>{}</h1>", song["album"].as_str().expect("album"));
+            assert!(html.contains(&heading), "{heading}: {html}");
+        }
     }
 
     // Expired: closed.

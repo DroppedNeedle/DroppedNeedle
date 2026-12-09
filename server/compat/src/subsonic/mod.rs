@@ -126,6 +126,7 @@ pub mod picture;
 pub mod principal;
 pub mod records;
 pub mod share;
+pub(crate) mod share_page;
 pub mod store;
 pub mod stream;
 pub mod value;

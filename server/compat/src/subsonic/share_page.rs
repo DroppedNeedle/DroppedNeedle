@@ -1,0 +1,558 @@
+//! The page a share link opens, and the three fonts it uses.
+//!
+//! The page shows what was shared: one song in its sleeve, an album with
+//! its track list, or a playlist with its songs. It works without its
+//! script: each song keeps the browser's own player. The script, allowed by
+//! its hash as the stylesheet is, turns the list into one player with a
+//! queue that lives in the page only. It drives the page's own `<audio>`
+//! elements and fetches nothing, so `connect-src` stays `'none'`.
+
+use std::fmt::Write as _;
+
+use base64::Engine as _;
+use sha2::{Digest as _, Sha256};
+
+use super::share::PREFIX;
+use super::value::Rendered;
+use super::views::ViewTrack;
+use crate::shares::{ShareKind, ShareRow};
+
+/// The page's whole stylesheet (mirrors `theme.css`).
+const STYLE: &str = include_str!("share_page.css");
+
+/// The page's whole script.
+const SCRIPT: &str = include_str!("share_page.js");
+
+/// The fonts the page uses, served under `/share/fonts/` so a link works
+/// where only `/share/` is published: the Latin subsets of the web app's
+/// own (SIL OFL 1.1, licences in `frontend/static/fonts`).
+const FONTS: [(&str, &[u8]); 3] = [
+    (
+        "anton.woff2",
+        include_bytes!("../../../../frontend/static/fonts/anton-latin.woff2"),
+    ),
+    (
+        "inter.woff2",
+        include_bytes!("../../../../frontend/static/fonts/inter-latin.woff2"),
+    ),
+    (
+        "plex-mono.woff2",
+        include_bytes!("../../../../frontend/static/fonts/ibmplexmono-600-latin.woff2"),
+    ),
+];
+
+/// The page shows a long playlist's "Find a song" box from this many songs.
+const FIND_FROM: usize = 20;
+
+/// The services a song's "Open in" links search, as (name, address the
+/// query ends): a search for the song's artist and title, for a friend who
+/// listens there.
+const OPEN_IN: [(&str, &str); 4] = [
+    ("Spotify", "https://open.spotify.com/search/"),
+    ("Apple Music", "https://music.apple.com/search?term="),
+    ("YouTube Music", "https://music.youtube.com/search?q="),
+    ("Deezer", "https://www.deezer.com/search/"),
+];
+
+const LOGO: &str = "<svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" aria-hidden=\"true\">\
+<circle cx=\"12\" cy=\"12\" r=\"11\" fill=\"#0b0e0c\" stroke=\"currentColor\" stroke-width=\"1.5\"/>\
+<circle cx=\"12\" cy=\"12\" r=\"4\" fill=\"#b8ef64\"/>\
+<path d=\"M21 3 13.5 10.5\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\"/></svg>";
+const PLAY: &str = "<svg class=i-play width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"currentColor\" aria-hidden=\"true\"><path d=\"M8 4.8v14.4a1 1 0 0 0 1.5.86l11.3-7.2a1 1 0 0 0 0-1.72L9.5 3.94A1 1 0 0 0 8 4.8z\"/></svg>";
+const PAUSE: &str = "<svg class=i-pause width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"currentColor\" aria-hidden=\"true\"><rect x=\"6\" y=\"4.5\" width=\"4\" height=\"15\" rx=\"1\"/><rect x=\"14\" y=\"4.5\" width=\"4\" height=\"15\" rx=\"1\"/></svg>";
+const SHUFFLE: &str = "<svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5\"/></svg>";
+const REPEAT: &str = "<svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m17 2 4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3\"/></svg>";
+const PREVIOUS: &str = "<svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"currentColor\" aria-hidden=\"true\"><path d=\"M7 5h2v14H7zM19 5.5v13a.8.8 0 0 1-1.2.7L9.5 12.7a.8.8 0 0 1 0-1.4l8.3-6.5a.8.8 0 0 1 1.2.7z\"/></svg>";
+const NEXT: &str = "<svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"currentColor\" aria-hidden=\"true\"><path d=\"M15 5h2v14h-2zM5 5.5v13a.8.8 0 0 0 1.2.7l8.3-6.5a.8.8 0 0 0 0-1.4L6.2 4.8A.8.8 0 0 0 5 5.5z\"/></svg>";
+const QUEUE: &str = "<svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" aria-hidden=\"true\"><path d=\"M4 6h16M4 12h10M4 18h10M18 14v6M15 17h6\"/></svg>";
+const MORE: &str = "<svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"currentColor\" aria-hidden=\"true\"><circle cx=\"5\" cy=\"12\" r=\"1.8\"/><circle cx=\"12\" cy=\"12\" r=\"1.8\"/><circle cx=\"19\" cy=\"12\" r=\"1.8\"/></svg>";
+const CLOSE: &str = "<svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" aria-hidden=\"true\"><path d=\"M6 6l12 12M18 6 6 18\"/></svg>";
+
+/// A font the page uses, by its name under `/share/fonts/`.
+pub fn font(name: &str) -> Option<Rendered> {
+    let (_, bytes) = FONTS.iter().find(|(file, _)| *file == name)?;
+    Some(Rendered {
+        status: 200,
+        content_type: "font/woff2".to_owned(),
+        headers: vec![
+            (
+                "Cache-Control".to_owned(),
+                "public, max-age=604800".to_owned(),
+            ),
+            ("X-Content-Type-Options".to_owned(), "nosniff".to_owned()),
+        ],
+        body: bytes.to_vec(),
+        stream: None,
+    })
+}
+
+/// `'sha256-<base64>'` of an inline block, for the page's content-security policy.
+fn hash(block: &str) -> String {
+    format!(
+        "'sha256-{}'",
+        base64::engine::general_purpose::STANDARD.encode(Sha256::digest(block.as_bytes()))
+    )
+}
+
+/// HTML-escape text from the library or the share's owner.
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// `text` percent-encoded for a URL's path segment or query value: every
+/// byte but RFC 3986's unreserved characters is escaped.
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+/// A song's "Open in" links: each service's search for its artist and title.
+/// `/`, `?`, `#` and `\` become spaces first, so "AC/DC" searches as words
+/// rather than putting an escaped slash in a service's search path.
+fn open_in(track: &ViewTrack) -> String {
+    let words =
+        format!("{} {}", track.artist_name, track.title).replace(['/', '?', '#', '\\'], " ");
+    let query = percent_encode(&words);
+    let escaped_title = escape(&track.title);
+    let mut links = String::from("<p class=o>Open in ");
+    for (name, search) in OPEN_IN {
+        let _ = write!(
+            links,
+            "<a href=\"{search}{query}\" rel=\"noopener noreferrer\" target=\"_blank\" \
+             aria-label=\"{name}: search for {escaped_title}\">{name}</a>"
+        );
+    }
+    links.push_str("</p>");
+    links
+}
+
+/// A length as minutes and seconds, `None` when unknown.
+fn clock(seconds: f64) -> Option<String> {
+    let total = if seconds.is_finite() {
+        seconds.round()
+    } else {
+        0.0
+    } as u64;
+    (total > 0).then(|| format!("{}:{:02}", total / 60, total % 60))
+}
+
+/// "24 songs" and "1 h 32 min" (empty when no length is known).
+fn count_and_length(tracks: &[(usize, &ViewTrack)]) -> (String, String) {
+    let count = match tracks.len() {
+        1 => "1 song".to_owned(),
+        songs => format!("{songs} songs"),
+    };
+    let minutes = (tracks
+        .iter()
+        .map(|(_, track)| track.duration_seconds)
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+        .sum::<f64>()
+        / 60.0)
+        .round() as u64;
+    let length = match minutes {
+        0 => String::new(),
+        1..60 => format!("{minutes} min"),
+        _ => format!("{} h {} min", minutes / 60, minutes % 60),
+    };
+    (count, length)
+}
+
+/// The album's artist, else the song's.
+fn album_artist(track: &ViewTrack) -> &str {
+    track
+        .album_artist_name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(&track.artist_name)
+}
+
+/// The non-empty parts joined with a middle dot.
+fn joined(parts: &[&str]) -> String {
+    parts
+        .iter()
+        .filter(|part| !part.trim().is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
+}
+
+/// Open Graph tags, so a chat app shows what was shared before anyone opens
+/// it: a line saying what it is, and its cover. The cover needs a full
+/// address, so it is left out when the server states no public one.
+fn preview_tags(
+    row: &ShareRow,
+    tracks: &[(usize, &ViewTrack)],
+    title: &str,
+    base: Option<&str>,
+    sig: &str,
+) -> String {
+    let first = tracks.first().map(|(_, track)| *track);
+    let (count, length) = count_and_length(tracks);
+    let year = first
+        .and_then(|track| track.year)
+        .map(|year| year.to_string())
+        .unwrap_or_default();
+    let (kind, line) = match row.kind {
+        Some(ShareKind::Track) => (
+            "music.song",
+            joined(&[
+                "Song",
+                first.map_or("", |track| track.artist_name.as_str()),
+                &first
+                    .and_then(|track| clock(track.duration_seconds))
+                    .unwrap_or_default(),
+            ]),
+        ),
+        Some(ShareKind::Album) => (
+            "music.album",
+            joined(&["Album", first.map_or("", album_artist), &year]),
+        ),
+        Some(ShareKind::Playlist) => ("music.playlist", joined(&["Playlist", &count, &length])),
+        None => ("website", joined(&[&count, &length])),
+    };
+    let image = base
+        .zip(tracks.iter().find(|(_, track)| track.rg_mbid.is_some()))
+        .map(|(base, (index, _))| {
+            format!(
+                "<meta property=\"og:image\" content=\"{}\">",
+                escape(&format!(
+                    "{base}{PREFIX}/{}/{index}/cover?sig={sig}&size=500",
+                    row.id
+                ))
+            )
+        });
+    format!(
+        "<meta property=\"og:title\" content=\"{title}\">\
+         <meta property=\"og:description\" content=\"{line}\">\
+         <meta property=\"og:type\" content=\"{kind}\">\
+         <meta property=\"og:site_name\" content=\"DroppedNeedle\">{image}\
+         <meta name=\"twitter:card\" content=\"{card}\">",
+        title = escape(title),
+        line = escape(&line),
+        card = if image.is_some() {
+            "summary_large_image"
+        } else {
+            "summary"
+        },
+        image = image.as_deref().unwrap_or_default(),
+    )
+}
+
+fn headers(policy: String) -> Vec<(String, String)> {
+    vec![
+        ("Content-Security-Policy".to_owned(), policy),
+        ("X-Content-Type-Options".to_owned(), "nosniff".to_owned()),
+        ("Referrer-Policy".to_owned(), "no-referrer".to_owned()),
+        ("Cache-Control".to_owned(), "no-store".to_owned()),
+        ("X-Robots-Tag".to_owned(), "noindex".to_owned()),
+    ]
+}
+
+/// The share's page for its songs still in the library, each at its
+/// position in the share.
+pub(super) fn render(
+    row: &ShareRow,
+    tracks: &[(usize, &ViewTrack)],
+    base: Option<&str>,
+    sig: &str,
+) -> Rendered {
+    let first = tracks.first().map(|(_, track)| *track);
+    let album = first
+        .and_then(|track| track.album_title.as_deref())
+        .filter(|album| !album.trim().is_empty());
+    let title = if !row.description.trim().is_empty() {
+        row.description.clone()
+    } else if let (Some(ShareKind::Album), Some(album)) = (row.kind, album) {
+        album.to_owned()
+    } else {
+        first
+            .filter(|track| !track.title.trim().is_empty())
+            .map(|track| {
+                if track.artist_name.trim().is_empty() {
+                    track.title.clone()
+                } else {
+                    format!("{} - {}", track.artist_name, track.title)
+                }
+            })
+            .unwrap_or_else(|| "Shared music".to_owned())
+    };
+    let preview = preview_tags(row, tracks, &title, base, sig);
+    // A song's page is headed by its title, with its artist below.
+    let heading = match (row.kind, first) {
+        (Some(ShareKind::Track), Some(track))
+            if row.description.trim().is_empty() && !track.title.trim().is_empty() =>
+        {
+            track.title.clone()
+        }
+        _ => title.clone(),
+    };
+    let sig = escape(sig);
+    let cover = |index: usize| format!("{}/{index}/cover?sig={sig}", row.id);
+    let covered: Vec<usize> = tracks
+        .iter()
+        .filter(|(_, track)| track.rg_mbid.is_some())
+        .map(|(index, _)| *index)
+        .collect();
+    let (count, length) = count_and_length(tracks);
+    let year = first
+        .and_then(|track| track.year)
+        .map(|year| year.to_string())
+        .unwrap_or_default();
+    let (class, cap) = match row.kind {
+        Some(ShareKind::Track) => (
+            "song",
+            joined(&[
+                "Song",
+                &first
+                    .and_then(|track| clock(track.duration_seconds))
+                    .unwrap_or_default(),
+            ]),
+        ),
+        Some(ShareKind::Album) => ("album", joined(&["Album", &year, &length])),
+        Some(ShareKind::Playlist) => ("playlist", joined(&["Playlist", &count, &length])),
+        None => ("songs", joined(&[&count, &length])),
+    };
+    let single = matches!(row.kind, Some(ShareKind::Track | ShareKind::Album));
+
+    // A song or an album sits in its sleeve, with the record behind it; a
+    // playlist shows its first four albums' covers, or its first cover.
+    let art = if single {
+        let picture = covered.first().map_or(String::new(), |index| {
+            format!(
+                "<img src=\"{}\" alt=\"Cover of {}\">",
+                cover(*index),
+                escape(album.unwrap_or(&title))
+            )
+        });
+        format!(
+            "<div class=art><span class=rec aria-hidden=true></span><span class=sleeve>{picture}</span></div>"
+        )
+    } else {
+        let mut albums: Vec<(&str, usize)> = Vec::new();
+        for (index, track) in tracks {
+            if let Some(album) = track.rg_mbid.as_deref()
+                && !albums.iter().any(|(seen, _)| *seen == album)
+            {
+                albums.push((album, *index));
+            }
+        }
+        let shown = if albums.len() >= 4 {
+            4
+        } else {
+            albums.len().min(1)
+        };
+        let mut pictures = String::new();
+        for (_, index) in &albums[..shown] {
+            let _ = write!(pictures, "<img src=\"{}\" alt=\"\">", cover(*index));
+        }
+        format!("<div class=\"art grid\" aria-hidden=true>{pictures}</div>")
+    };
+    let by = match row.kind {
+        Some(ShareKind::Track) => first.map(|track| track.artist_name.as_str()),
+        Some(ShareKind::Album) => first.map(album_artist),
+        _ => None,
+    }
+    .filter(|name| !name.trim().is_empty())
+    .map_or(String::new(), |name| {
+        format!("<p class=by>{}</p>", escape(name))
+    });
+    let on = match (row.kind, first) {
+        (Some(ShareKind::Track), Some(track)) => {
+            let line = joined(&[track.album_title.as_deref().unwrap_or_default(), &year]);
+            if line.is_empty() {
+                String::new()
+            } else {
+                format!("<p class=on>{}</p>", escape(&line))
+            }
+        }
+        _ => String::new(),
+    };
+    let shuffle = if tracks.len() > 1 {
+        format!("<button type=button data-act=shuffle-all>{SHUFFLE}Shuffle</button>")
+    } else {
+        String::new()
+    };
+    let find = if tracks.len() >= FIND_FROM {
+        "<input class=find type=search data-js hidden placeholder=\"Find a song\" \
+         aria-label=\"Find a song\">"
+    } else {
+        ""
+    };
+
+    let mut html = String::new();
+    let _ = write!(
+        html,
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <meta name=\"robots\" content=\"noindex\"><title>{title}</title>{preview}\
+         <style>{STYLE}</style></head><body class=k-{class}>\
+         <header class=top><span class=brand>{LOGO}DroppedNeedle</span>\
+         <span class=cap>{count}</span></header>\
+         <main><section class=hero>{art}<div><p class=cap>{cap}</p><h1>{heading}</h1>{by}{on}\
+         <div class=go data-js hidden><button type=button class=play data-act=play-all>\
+         {PLAY}Play</button>{shuffle}</div></div></section>{find}<ol class=songs>",
+        title = escape(&title),
+        heading = escape(&heading),
+        cap = escape(&cap),
+    );
+    for (position, (index, track)) in tracks.iter().enumerate() {
+        let name = escape(&track.title);
+        let artist = escape(&track.artist_name);
+        let lead = if row.kind == Some(ShareKind::Album) {
+            let number = match track.track_number {
+                1.. => track.track_number.to_string(),
+                _ => (position + 1).to_string(),
+            };
+            format!("<span class=n>{number}</span>")
+        } else if track.rg_mbid.is_some() {
+            format!(
+                "<img class=c src=\"{}\" alt=\"\" loading=\"lazy\">",
+                cover(*index)
+            )
+        } else {
+            "<span class=c></span>".to_owned()
+        };
+        // On an album the album's artist is said once, above.
+        let second = if row.kind == Some(ShareKind::Album) {
+            (first.map(album_artist) != Some(track.artist_name.as_str())).then(|| artist.clone())
+        } else {
+            Some(escape(&joined(&[
+                &track.artist_name,
+                track.album_title.as_deref().unwrap_or_default(),
+            ])))
+        }
+        .filter(|line| !line.is_empty())
+        .map_or(String::new(), |line| {
+            format!("<span class=ta>{line}</span>")
+        });
+        let length = clock(track.duration_seconds).unwrap_or_default();
+        let more = if row.kind == Some(ShareKind::Track) {
+            open_in(track)
+        } else {
+            format!(
+                "<details class=m><summary aria-label=\"More for {name}\">{MORE}</summary>\
+                 <div class=menu><button type=button data-act=next-up data-js hidden>Play next</button>\
+                 <button type=button data-act=queue data-js hidden>Add to queue</button>{open}</div></details>",
+                open = open_in(track),
+            )
+        };
+        let cover_of = if track.rg_mbid.is_some() {
+            format!(" data-cover=\"{}\"", cover(*index))
+        } else {
+            String::new()
+        };
+        let _ = write!(
+            html,
+            "<li data-artist=\"{artist}\"{cover_of}>{lead}\
+             <button type=button class=t data-act=row disabled><span class=tt>{name}</span>{second}</button>\
+             <span class=d>{length}</span>{more}\
+             <audio controls preload=\"none\" controlslist=\"nodownload\" \
+             aria-label=\"{name}\" src=\"{id}/{index}?sig={sig}\"></audio></li>",
+            id = row.id,
+        );
+    }
+    let _ = write!(
+        html,
+        "</ol><p class=foot>Shared from DroppedNeedle &middot; the original file, streamed, \
+         with no download</p></main>\
+         <div class=bar data-js hidden role=region aria-label=\"Now playing\">\
+         <input class=seek type=range min=0 max=0 step=any value=0 aria-label=\"Seek\">\
+         <div class=row><img class=bc alt=\"\" hidden><div class=bt><p class=bn></p>\
+         <p class=bm><span class=ba></span> &middot; <span class=bp>0:00</span> / <span class=bl>0:00</span></p></div>\
+         <button type=button class=ic data-act=shuffle aria-pressed=false aria-label=Shuffle>{SHUFFLE}</button>\
+         <button type=button class=ic data-act=prev aria-label=\"Previous song\">{PREVIOUS}</button>\
+         <button type=button class=pp data-act=toggle aria-label=Play>{PLAY}{PAUSE}</button>\
+         <button type=button class=ic data-act=next aria-label=\"Next song\">{NEXT}</button>\
+         <button type=button class=ic data-act=repeat aria-label=\"Repeat: off\">{REPEAT}</button>\
+         <button type=button class=ic data-act=open-queue aria-label=Queue>{QUEUE}<span class=qn></span></button>\
+         </div></div>\
+         <dialog class=q aria-labelledby=qh><div class=qhead><h2 id=qh>Queue</h2>\
+         <button type=button class=ic data-act=shuffle aria-pressed=false aria-label=Shuffle>{SHUFFLE}</button>\
+         <button type=button class=ic data-act=repeat aria-label=\"Repeat: off\">{REPEAT}</button>\
+         <button type=button class=ic data-act=close-queue aria-label=\"Close the queue\">{CLOSE}</button></div>\
+         <p class=cap>Now playing</p><ol class=qnow></ol>\
+         <div class=qup hidden><div class=qrow><p class=cap>Up next</p>\
+         <button type=button class=clear data-act=clear>Clear</button></div><ol class=qlist></ol></div>\
+         <p class=cap>{then}</p><ol class=qthen></ol></dialog>\
+         <p class=toast role=status></p><script>{SCRIPT}</script></body></html>",
+        then = match row.kind {
+            Some(ShareKind::Album) => "Then from the album",
+            Some(ShareKind::Playlist) => "Then from the playlist",
+            _ => "Then",
+        },
+    );
+    let policy = format!(
+        "default-src 'none'; style-src {}; script-src {}; img-src 'self'; media-src 'self'; \
+         font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        hash(STYLE),
+        hash(SCRIPT),
+    );
+    Rendered {
+        status: 200,
+        content_type: "text/html; charset=utf-8".to_owned(),
+        headers: headers(policy),
+        body: html.into_bytes(),
+        stream: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_search_query_is_percent_encoded_so_it_cannot_leave_the_link() {
+        assert_eq!(
+            percent_encode("AC/DC & \"Me\" <ü>"),
+            "AC%2FDC%20%26%20%22Me%22%20%3C%C3%BC%3E"
+        );
+        assert_eq!(percent_encode("a-b_c.d~e"), "a-b_c.d~e");
+    }
+
+    #[test]
+    fn a_search_query_takes_a_slash_as_a_space() {
+        let track = ViewTrack {
+            artist_name: "AC/DC".to_owned(),
+            title: "T.N.T.".to_owned(),
+            ..ViewTrack::default()
+        };
+        let links = open_in(&track);
+        assert!(links.starts_with("<p class=o>"), "{links}");
+        assert!(!links.contains("<nav"), "{links}");
+        assert!(
+            links.contains("href=\"https://open.spotify.com/search/AC%20DC%20T.N.T.\""),
+            "{links}"
+        );
+        assert!(
+            links.contains("aria-label=\"Spotify: search for T.N.T.\""),
+            "{links}"
+        );
+        assert!(!links.contains("%2F"), "{links}");
+    }
+
+    #[test]
+    fn escape_keeps_markup_out_of_the_page() {
+        assert_eq!(
+            escape("<script>\"a\" & 'b'</script>"),
+            "&lt;script&gt;&quot;a&quot; &amp; &#39;b&#39;&lt;/script&gt;"
+        );
+    }
+}
