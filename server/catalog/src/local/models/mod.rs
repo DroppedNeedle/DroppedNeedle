@@ -176,6 +176,9 @@ pub struct AlbumDetailView {
 /// One page of catalog albums.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct AlbumPage {
+    /// Server-wide play totals for this page. Administrators only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_plays: Option<HashMap<String, u64>>,
     /// This page of albums.
     pub items: Vec<AlbumView>,
     /// Albums matching the filter, all pages.
@@ -382,6 +385,9 @@ pub struct TrackPage {
 /// One page of the track list.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct TrackListPage {
+    /// Server-wide play totals for this page. Administrators only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_plays: Option<HashMap<String, u64>>,
     /// This page of tracks.
     pub items: Vec<TrackView>,
     /// Tracks matching the filter, all pages.

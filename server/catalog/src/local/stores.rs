@@ -46,6 +46,8 @@ impl StoreError {
 droppedneedle_kernel::sql_choice! {
     /// Album sort orders the list methods accept.
     pub enum AlbumSort {
+        /// All listeners' plays.
+        ServerPlays,
         /// Title, case folded.
         Name,
         /// Import time.
@@ -85,6 +87,8 @@ droppedneedle_kernel::sql_choice! {
 droppedneedle_kernel::sql_choice! {
     /// Track sort orders the list method accepts.
     pub enum TrackSort {
+        /// All listeners' plays.
+        ServerPlays,
         /// Title, case folded.
         Title,
         /// Import time.

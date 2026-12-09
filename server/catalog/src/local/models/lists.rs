@@ -17,6 +17,8 @@ pub enum ListOrder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AlbumListSort {
+    /// All listeners' plays. Administrators only.
+    ServerPlays,
     /// Title.
     Name,
     /// Import time.
@@ -66,6 +68,8 @@ pub enum ArtistListScope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TrackListSort {
+    /// All listeners' plays. Administrators only.
+    ServerPlays,
     /// Title.
     Title,
     /// Import time.
@@ -231,6 +235,9 @@ pub struct LetterIndex {
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct AlbumQuery {
+    /// Include server-wide plays for this page. Administrators only.
+    #[serde(default)]
+    pub include_server_plays: bool,
     /// Only copies whose accepted edition has tracks no file holds, read
     /// from the release documents on file.
     pub missing_tracks: Option<bool>,
@@ -344,6 +351,9 @@ pub struct ArtistQuery {
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct TrackQuery {
+    /// Include server-wide plays for this page. Administrators only.
+    #[serde(default)]
+    pub include_server_plays: bool,
     /// Default `title`.
     pub sort: Option<TrackListSort>,
     /// Default `asc`.

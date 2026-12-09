@@ -1459,6 +1459,17 @@ droppedneedle_kernel::sql! {
     }
     /// Which of some ids of one kind exist for a player.
     family PLAYER_EXISTING = player_existing;
+    /// A single set of album totals for global sorting. The primary key
+    /// narrows each arm to one kind and the track join follows membership
+    /// by ID. Albums without any plays sort as zero.
+    fragment ALBUM_SERVER_PLAYS_JOIN = " LEFT JOIN ( \
+        SELECT album_id, SUM(plays) AS plays FROM ( \
+            SELECT item_id AS album_id, plays FROM media_server_play_counts WHERE item_kind = 'album' \
+            UNION ALL \
+            SELECT t.local_album_id, p.plays FROM media_server_play_counts p \
+            CROSS JOIN local_tracks t ON t.id = p.item_id WHERE p.item_kind = 'track' \
+        ) GROUP BY album_id \
+    ) server_plays ON server_plays.album_id = a.id";
     /// The match and tag ids of some albums.
     family PLAYER_ALBUM_IDS = player_album_ids;
     /// The track and disc totals the tags of some albums' tracks carry,
@@ -1680,6 +1691,7 @@ pub(crate) fn album_keys(sort: AlbumSort, descending: bool) -> Vec<OrderKey> {
         ],
         AlbumSort::Random => vec![(shuffle_key!("a.rowid"), false), ("a.id", false)],
         AlbumSort::Favorited => vec![("fav.created_at", d), ("a.id", d)],
+        AlbumSort::ServerPlays => vec![("COALESCE(server_plays.plays, 0)", d), ("a.id", d)],
     }
 }
 
@@ -1713,8 +1725,13 @@ fn album_list_page(
     } else {
         ""
     };
+    let plays = if sort == AlbumSort::ServerPlays {
+        ALBUM_SERVER_PLAYS_JOIN
+    } else {
+        ""
+    };
     format!(
-        "SELECT {} FROM {albums}{seed} WHERE {ALBUM_FILTER}{} ORDER BY {} LIMIT ?",
+        "SELECT {} FROM {albums}{seed}{plays} WHERE {ALBUM_FILTER}{} ORDER BY {} LIMIT ?",
         key_columns(&keys),
         after(&keys, after_cursor),
         order_by(&keys)
@@ -1813,6 +1830,7 @@ pub(crate) fn track_keys(sort: TrackSort, descending: bool) -> Vec<OrderKey> {
         ],
         TrackSort::Random => vec![(shuffle_key!("t.search_key"), false), ("t.id", false)],
         TrackSort::Favorited => vec![("fav.created_at", d), ("t.id", d)],
+        TrackSort::ServerPlays => vec![("COALESCE(plays.plays, 0)", d), ("t.id", d)],
     }
 }
 
@@ -1824,10 +1842,20 @@ fn track_from(sort: TrackSort, favorites: bool) -> String {
     } else {
         ""
     };
+    let plays = track_play_sort_join(sort);
     if favorites || sort == TrackSort::Favorited {
-        format!("FROM {FAVORITE_TRACKS} {TRACK_LOOKUPS}{seed}")
+        format!("FROM {FAVORITE_TRACKS} {TRACK_LOOKUPS}{seed}{plays}")
     } else {
-        format!("{TRACK_JOINS}{seed}")
+        format!("{TRACK_JOINS}{seed}{plays}")
+    }
+}
+
+fn track_play_sort_join(sort: TrackSort) -> &'static str {
+    if sort == TrackSort::ServerPlays {
+        " LEFT JOIN media_server_play_counts plays \
+            ON plays.item_kind = 'track' AND plays.item_id = t.id"
+    } else {
+        ""
     }
 }
 
@@ -1861,8 +1889,9 @@ fn track_walk(text: &str, sort: TrackSort, descending: bool, favorites: bool) ->
     } else {
         "local_tracks t"
     };
+    let plays = track_play_sort_join(sort);
     format!(
-        "SELECT {} FROM {tracks}{seed} WHERE {text}{TRACK_SCOPE} ORDER BY {} LIMIT ?",
+        "SELECT {} FROM {tracks}{seed}{plays} WHERE {text}{TRACK_SCOPE} ORDER BY {} LIMIT ?",
         key_columns(&keys),
         order_by(&keys)
     )

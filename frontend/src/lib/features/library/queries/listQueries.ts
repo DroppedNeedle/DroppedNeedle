@@ -53,6 +53,7 @@ function ratingQuery(params: Pick<LibraryV3AlbumsParams, 'rating' | 'ratingMode'
 // The long lists read by cursor: `after` is the `next` of the page before.
 export function albumsQuery(params: LibraryV3AlbumsParams, after: string | null) {
 	return {
+		...(params.includeServerPlays ? { include_server_plays: true } : {}),
 		...(params.missingTracks ? { missing_tracks: true } : {}),
 		limit: params.limit,
 		...(after ? { after } : {}),
@@ -104,7 +105,8 @@ export function tracksQuery(params: LibraryV3TracksParams, after: string | null)
 			: {}),
 		...ratingQuery(params),
 		...(params.favorites ? { favorites: true } : {}),
-		...(params.includePlayStats ? { include_play_stats: true } : {})
+		...(params.includePlayStats ? { include_play_stats: true } : {}),
+		...(params.includeServerPlays ? { include_server_plays: true } : {})
 	};
 }
 
