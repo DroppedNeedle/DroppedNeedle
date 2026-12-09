@@ -10007,6 +10007,27 @@
         ]
       }
     },
+    "/api/v3/downloads/client-complete": {
+      "post": {
+        "tags": [
+          "downloads"
+        ],
+        "summary": "Ask the worker to check active transfers after a download client finishes.\nThe worker checks its own client handles and verifies the files before import.",
+        "operationId": "client_complete_handler",
+        "responses": {
+          "202": {
+            "description": "Completion notification accepted"
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/downloads/cutoff-unmet": {
       "get": {
         "tags": [

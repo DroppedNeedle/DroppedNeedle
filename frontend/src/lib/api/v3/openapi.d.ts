@@ -2881,6 +2881,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/downloads/client-complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask the worker to check active transfers after a download client finishes.
+         *     The worker checks its own client handles and verifies the files before import.
+         */
+        post: operations["client_complete_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/downloads/cutoff-unmet": {
         parameters: {
             query?: never;
@@ -39859,6 +39879,24 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ClearDownloadsResponse"];
                 };
+            };
+        };
+    };
+    client_complete_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Completion notification accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

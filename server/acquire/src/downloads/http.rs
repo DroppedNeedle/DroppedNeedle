@@ -17,6 +17,7 @@ use axum::{
     Json,
     body::Bytes,
     extract::{FromRef, Path, State},
+    http::StatusCode,
     response::IntoResponse,
 };
 use serde::{Deserialize, Serialize};
@@ -659,6 +660,22 @@ pub async fn clear_handler(
     Ok(Json(ClearDownloadsResponse { cleared }))
 }
 
+/// Ask the worker to check active transfers after a download client finishes.
+/// The worker checks its own client handles and verifies the files before import.
+#[utoipa::path(
+    post,
+    tag = "downloads",
+    path = "/api/v3/downloads/client-complete",
+    responses((status = 202, description = "Completion notification accepted"))
+)]
+pub async fn client_complete_handler(
+    State(state): State<DownloadsState>,
+    _admin: Admin,
+) -> StatusCode {
+    state.worker.notify_client_finished();
+    StatusCode::ACCEPTED
+}
+
 /// Stop every scheduled automatic retry.
 /// `POST /api/v3/downloads/stop-all-retries`.
 #[utoipa::path(
@@ -1047,6 +1064,7 @@ pub fn routes() -> Routes<DownloadsRoutes> {
         .user(routes!(next_source_handler))
         .user(routes!(retry_task_handler))
         .admin(routes!(reimport_task_handler))
+        .admin(routes!(client_complete_handler))
         .user(routes!(clear_handler))
         .user(routes!(stop_all_retries_handler))
         .user(routes!(retry_all_failed_handler))

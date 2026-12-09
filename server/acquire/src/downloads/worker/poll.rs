@@ -37,7 +37,7 @@ impl PollBackoff {
     /// The backoff after one more failed poll at `now`: the base doubled
     /// per failure, capped, then spread by up to 20% so sources that went
     /// down together are not retried together.
-    fn after_failure(previous: Option<Self>, now: f64) -> Self {
+    fn after_failure(previous: Option<Self>, now: f64, retry_after: Option<u64>) -> Self {
         let failures = previous
             .map_or(0, |backoff| backoff.failures)
             .saturating_add(1);
@@ -50,7 +50,9 @@ impl PollBackoff {
         };
         Self {
             failures,
-            not_before: now + grown.min(POLL_BACKOFF_CAP_SECONDS) * (1.0 + spread),
+            not_before: now
+                + (grown.min(POLL_BACKOFF_CAP_SECONDS) * (1.0 + spread))
+                    .max(retry_after.unwrap_or(0) as f64),
         }
     }
 }
@@ -60,7 +62,13 @@ enum Polled {
     /// The client answered (or the task needed no poll).
     Answered,
     /// The client did not answer.
-    Unavailable(PollLane),
+    Unavailable(PollLane, Option<u64>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PollCause {
+    Scheduled,
+    ClientFinished,
 }
 
 /// Per-task poll memory: byte progress across passes.
@@ -187,6 +195,15 @@ impl DownloadWorker {
     /// stops answering only holds up its own tasks. Returns the IDs of all
     /// tasks polled in this pass.
     pub(super) async fn poll_pass(self: &Arc<Self>, pass: &Pass) -> HashSet<String> {
+        self.poll_transfers(pass, PollCause::Scheduled).await
+    }
+
+    pub(super) async fn poll_transfers(
+        self: &Arc<Self>,
+        pass: &Pass,
+        cause: PollCause,
+    ) -> HashSet<String> {
+        let _poll = self.poll_gate.lock().await;
         let Some(tasks) = self
             .read_step("downloads.live", |store| {
                 store.list_active(&[TaskStatus::Downloading, TaskStatus::Processing])
@@ -224,7 +241,7 @@ impl DownloadWorker {
         futures_util::future::join_all(
             rounds
                 .into_values()
-                .map(|round| self.poll_round(pass, round)),
+                .map(|round| self.poll_round(pass, round, cause)),
         )
         .await;
         polled
@@ -234,14 +251,28 @@ impl DownloadWorker {
     /// answer backs that client off; its other tasks wait for a later pass,
     /// and their stall clocks keep running. The source's other clients'
     /// tasks are still polled.
-    async fn poll_round(self: &Arc<Self>, pass: &Pass, tasks: Vec<(&TaskRow, Vec<Attempt>)>) {
+    async fn poll_round(
+        self: &Arc<Self>,
+        pass: &Pass,
+        tasks: Vec<(&TaskRow, Vec<Attempt>)>,
+        cause: PollCause,
+    ) {
         for (task, attempts) in tasks {
-            match self.poll_one(pass, task, &attempts).await {
+            // A notification cannot spend a deferred landing retry or requeue work.
+            if cause == PollCause::ClientFinished
+                && (task.status != TaskStatus::Downloading || live_attempt(&attempts).is_none())
+            {
+                continue;
+            }
+            match self.poll_one(pass, task, &attempts, cause).await {
                 Polled::Answered => {}
-                Polled::Unavailable(lane) => {
+                Polled::Unavailable(lane, retry_after) => {
                     if let Ok(mut backoff) = self.poll_backoff.lock() {
-                        let next =
-                            PollBackoff::after_failure(backoff.get(&lane).copied(), pass.now);
+                        let next = PollBackoff::after_failure(
+                            backoff.get(&lane).copied(),
+                            pass.now,
+                            retry_after,
+                        );
                         tracing::warn!(
                             source = %lane.0,
                             client = lane.1,
@@ -271,6 +302,7 @@ impl DownloadWorker {
         pass: &Pass,
         task: &TaskRow,
         attempts: &[Attempt],
+        cause: PollCause,
     ) -> Polled {
         let now = pass.now;
         if self.landing_in_flight(&task.id) {
@@ -322,6 +354,15 @@ impl DownloadWorker {
         }
         let mut memory = self.poll_memory(&task.id, task, &attempt.row, source.as_ref(), now);
         match source.poll(&handle).await {
+            Ok(progress)
+                if cause == PollCause::ClientFinished
+                    && !(progress.all_terminal && progress.all_succeeded) =>
+            {
+                // A file event may be early, repeated, or for another job. Leave
+                // failover, partial batches and the watchdog to the scheduled poll.
+                self.clear_backoff(&lane);
+                Polled::Answered
+            }
             Ok(progress) => {
                 let soulseek = attempt.row.source == SourceTag::Soulseek;
                 let sample = memory.sample(&progress, now, soulseek);
@@ -341,6 +382,10 @@ impl DownloadWorker {
                     give_way_waited,
                 )
                 .await;
+                self.clear_backoff(&lane);
+                Polled::Answered
+            }
+            Err(SourceError::Rejected { .. }) if cause == PollCause::ClientFinished => {
                 self.clear_backoff(&lane);
                 Polled::Answered
             }
@@ -364,14 +409,13 @@ impl DownloadWorker {
                 // not fail a healthy transfer. Only a client that does not
                 // answer backs its source off.
                 tracing::warn!(task_id = %task.id, %error, "download poll failed");
-                let task_id = task.id.clone();
-                self.step("downloads.touch_poll", move |store| {
-                    store.touch_poll(&task_id, now)
-                })
-                .await;
+                if cause == PollCause::Scheduled {
+                    self.touch_poll(&task.id, now).await;
+                }
                 match error {
-                    SourceError::Unavailable(_) | SourceError::Paced { .. } => {
-                        Polled::Unavailable(lane)
+                    SourceError::Unavailable(_) => Polled::Unavailable(lane, None),
+                    SourceError::Paced { retry_after, .. } => {
+                        Polled::Unavailable(lane, retry_after)
                     }
                     _ => Polled::Answered,
                 }

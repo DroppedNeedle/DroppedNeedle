@@ -1,7 +1,9 @@
 //! One pass of every step, and the loop that runs it on the supervisor.
 
 use std::sync::Arc;
+use std::time::Duration;
 
+use super::poll::PollCause;
 use super::{DOWNLOAD_LANDINGS_JOB, DOWNLOAD_WORKER_JOB, DownloadWorker, Pass, WORKER_INTERVAL};
 use crate::downloads::watchdog::Watchdog;
 use droppedneedle_kernel::jobs::{
@@ -10,6 +12,9 @@ use droppedneedle_kernel::jobs::{
 
 /// Orphan sweep runs every Nth pass (hourly at the 30s cadence).
 const ORPHAN_EVERY_NTH_PASS: u64 = 120;
+
+/// A burst of file events adds at most one client status round per five seconds.
+const COMPLETION_POLL_GAP: Duration = Duration::from_secs(5);
 
 /// Run the worker on the supervisor: a pass at once, then one on every
 /// wake and at least every [`WORKER_INTERVAL`]. At shutdown the landings it
@@ -32,7 +37,24 @@ pub fn spawn_download_worker(
         },
     )?;
     supervisor.one_shot(DOWNLOAD_LANDINGS_JOB, move |ctx| async move {
-        ctx.token().cancelled().await;
+        loop {
+            tokio::select! {
+                biased;
+                () = ctx.token().cancelled() => break,
+                () = worker.client_finished.notified() => {}
+            }
+            if let Some(pass) = worker.prepare_pass().await
+                && pass.library.is_none()
+            {
+                worker
+                    .poll_transfers(&pass, PollCause::ClientFinished)
+                    .await;
+            }
+            // Notify retains one signal that arrives during a poll or its cooldown.
+            if !ctx.sleep(COMPLETION_POLL_GAP).await {
+                break;
+            }
+        }
         // A pass still running may start a landing: wait for it first.
         let _pass = gate.lock().await;
         worker.wait_for_landings().await;
@@ -66,23 +88,8 @@ impl DownloadWorker {
     /// Landings the poll pass starts run on their own tasks;
     /// [`Self::wait_for_landings`] awaits them.
     pub async fn run_once(self: &Arc<Self>, pass: u64) {
-        // Settings that do not read stop the whole pass: nothing starts,
-        // lands or fails over until they are saved again.
-        let Some(config) = self.settings.config() else {
+        let Some(mut pass_ctx) = self.prepare_pass().await else {
             return;
-        };
-        let library = self.check_library().await;
-        self.note_library_wait(library.as_ref());
-        // Read policy revision before resolving sources so a concurrent save
-        // cannot stamp a newer revision onto candidates gathered under older sources.
-        let policy_revision = self.policy_revision();
-        let mut pass_ctx = Pass {
-            library,
-            watchdog: Watchdog::new(config.watchdog.clone()),
-            sources: self.settings.sources(),
-            policy_revision,
-            config,
-            now: self.now_unix_f64(),
         };
         let polled = self.poll_pass(&pass_ctx).await;
         let enqueued = self.enqueue_pass(&pass_ctx, &polled).await;
@@ -97,5 +104,22 @@ impl DownloadWorker {
             self.orphan_pass(&pass_ctx).await;
             self.settle_pass(&pass_ctx).await;
         }
+    }
+
+    async fn prepare_pass(&self) -> Option<Pass> {
+        let config = self.settings.config()?;
+        let library = self.check_library().await;
+        self.note_library_wait(library.as_ref());
+        // Read the revision before resolving sources so a concurrent save cannot
+        // stamp a newer revision onto candidates gathered under older sources.
+        let policy_revision = self.policy_revision();
+        Some(Pass {
+            library,
+            watchdog: Watchdog::new(config.watchdog.clone()),
+            sources: self.settings.sources(),
+            policy_revision,
+            config,
+            now: self.now_unix_f64(),
+        })
     }
 }

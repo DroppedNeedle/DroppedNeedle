@@ -69,6 +69,34 @@ Once a download finishes importing, or fails over to another source, DroppedNeed
 
 A download doesn't start while the library folder downloads go to (the first one set to Automatic, else the first one not set to Excluded) is missing (an unmounted share, say), can't be written to or doesn't answer. It stays in the queue as "Waiting: library folder /music isn't there." (or "can't be written to", "isn't answering") and starts by itself once the folder is back. A download that finishes while the folder is gone waits the same way, with its files left where they are, and is imported once the folder is back. Requests are still taken while it waits.
 
+### Let the download client signal completion
+
+To have DroppedNeedle check a finished transfer sooner, configure your client to send an authenticated `POST /api/v3/downloads/client-complete`. An empty body is sufficient. A `202` acknowledges the notification. DroppedNeedle asks its clients about active transfers, waits for the whole job to finish and runs the usual identity, quality and import checks. A notification can arrive while the worker is searching for another release. Bursts trigger at most one extra status round every five seconds. If a notification arrives early or goes missing, regular polling still checks the transfer.
+
+For slskd, add the following to its private configuration. Set the URL to the DroppedNeedle address reachable from slskd. Store a dedicated full-access DroppedNeedle API key in the client configuration and restrict access to it.
+
+```yaml
+integrations:
+  webhooks:
+    droppedneedle:
+      on:
+        - DownloadFileComplete
+      call:
+        url: https://droppedneedle.example/api/v3/downloads/client-complete
+        headers:
+          - name: X-Api-Key
+            value: REPLACE_WITH_API_KEY
+```
+
+For SABnzbd, select a notification script for **Job finished** under **Config > Notifications**. A script can call `curl` using a private config file readable by the SABnzbd user. Set its `url` to the endpoint above and its `header` to `"X-Api-Key: REPLACE_WITH_API_KEY"`.
+
+```sh
+#!/bin/sh
+exec curl --config /run/secrets/droppedneedle-curl --request POST --fail --silent --show-error --max-time 5
+```
+
+Disable the webhook or notification script to return to periodic polling alone.
+
 ## Import naming script
 
 Downloads and drop imports are filed at the path the import naming script gives them (Settings > Library). It is written in the same naming script language as Library Management, and is read from the tags DroppedNeedle writes, so a Library Management profile with the same script and default path settings never moves an imported file. The default files a track as `Artist/Album (Year)/0103 Title.flac`, with the year left out when the release has none:
