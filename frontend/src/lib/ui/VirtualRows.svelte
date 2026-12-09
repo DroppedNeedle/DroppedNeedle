@@ -60,7 +60,9 @@
 
 	let box = $state<HTMLDivElement>();
 	let inner = $state<HTMLDivElement>();
-	let measuredPitch = $state(0);
+	let measured = $state<{ layout: 'rows' | 'grid'; guessPitch: number; pitch: number } | null>(
+		null
+	);
 	let columns = $state(1);
 	let rowGap = $state(0);
 	let startLine = $state(0);
@@ -68,6 +70,11 @@
 	let topLine = $state(0);
 	let focusIndex = $state<number | null>(null);
 
+	const measuredPitch = $derived(
+		measured && measured.layout === layout && measured.guessPitch === guessPitch
+			? measured.pitch
+			: 0
+	);
 	const pitch = $derived(measuredPitch || guessPitch);
 	const perLine = $derived(layout === 'grid' ? columns : 1);
 	const itemHeight = $derived(
@@ -103,24 +110,31 @@
 	function readLayout(): void {
 		if (!inner) return;
 		const style = getComputedStyle(inner);
-		let measured = 0;
+		let nextPitch = 0;
 		if (layout === 'grid') {
 			columns = Math.max(1, style.gridTemplateColumns.split(' ').filter(Boolean).length);
 			rowGap = parseFloat(style.rowGap) || 0;
 			const loaded = inner.querySelector<HTMLElement>(
 				':scope > [data-index] > :not([data-placeholder])'
 			);
-			if (loaded) measured = loaded.getBoundingClientRect().height + rowGap;
+			if (loaded) nextPitch = loaded.getBoundingClientRect().height + rowGap;
 		} else {
 			const items = inner.querySelectorAll<HTMLElement>(':scope > [data-index]');
 			const [first, next] = items;
 			if (first) {
-				measured = next
+				nextPitch = next
 					? next.getBoundingClientRect().top - first.getBoundingClientRect().top
 					: first.getBoundingClientRect().height;
 			}
 		}
-		if (measured > 0) measuredPitch = measured;
+		if (
+			nextPitch > 0 &&
+			(measured?.pitch !== nextPitch ||
+				measured.layout !== layout ||
+				measured.guessPitch !== guessPitch)
+		) {
+			measured = { layout, guessPitch, pitch: nextPitch };
+		}
 	}
 
 	let frame = 0;
@@ -151,8 +165,11 @@
 		return () => observer.disconnect();
 	});
 
-	// The lines drawn give the pitch, once there are two of them.
+	// The lines drawn give the pitch, once there are two of them, and again
+	// when the layout or expected pitch changes.
 	$effect(() => {
+		void layout;
+		void guessPitch;
 		if (indices.length > 0) readLayout();
 	});
 

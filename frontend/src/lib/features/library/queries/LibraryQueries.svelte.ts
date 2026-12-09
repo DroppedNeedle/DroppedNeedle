@@ -324,7 +324,8 @@ export const getLibraryTrackLettersQuery = (
 	getEnabled: Getter<boolean> = () => true
 ) =>
 	createQuery(() => {
-		const params = lettersParams(getParams());
+		// The letters route reads no play figures.
+		const { includePlayStats: _plays, ...params } = lettersParams(getParams());
 		return queryOptions({
 			enabled: getEnabled(),
 			meta: PERSIST,

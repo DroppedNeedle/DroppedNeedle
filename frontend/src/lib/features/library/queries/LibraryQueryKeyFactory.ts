@@ -71,6 +71,8 @@ export interface LibraryV3TracksParams {
 	favorites?: boolean;
 	/** The shuffle `sort: 'random'` reads by position; read only by the block reads. */
 	seed?: number;
+	/** The caller's play figures for each track on a page; the letters route reads none. */
+	includePlayStats?: boolean;
 }
 
 /** A long list's params for its letter index: the filters and order, no page size. */

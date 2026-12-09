@@ -1,7 +1,8 @@
 import { page, userEvent } from 'vitest/browser';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
+import { queryClient } from '$lib/queries/QueryClient';
 
 vi.mock('$app/state', async () => ({ page: (await import('$lib/test/page.svelte')).testPage }));
 vi.mock('$app/navigation', async () => ({
@@ -64,8 +65,18 @@ const stats: RouteData<'GET /api/v3/library/stats'> = {
 	not_found_count: 0
 };
 
+const date = (seconds: number) =>
+	new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(seconds * 1000);
+
+async function screen(width: number, height: number): Promise<void> {
+	const [before, beforeHeight] = [window.innerWidth, window.innerHeight];
+	await page.viewport(width, height);
+	onTestFinished(() => page.viewport(before, beforeHeight));
+}
+
 beforeEach(async () => {
 	await page.viewport(1280, 800);
+	queryClient.clear();
 	localStorage.clear();
 	testPage.url = new URL('http://localhost/library/tracks');
 	authStore.setUser(
@@ -83,13 +94,25 @@ beforeEach(async () => {
 
 describe('library tracks page', () => {
 	it('keeps track context, sorting and actions in a compact list', async () => {
-		await page.viewport(390, 844);
+		await screen(390, 844);
+		testPage.url = new URL(
+			'http://localhost/library/tracks?columns=artist,album,format,duration,position,rating,plays,lastPlayed,added'
+		);
 		fakeApi({
 			'GET /api/v3/library/tracks': {
-				items: [track('t1', 'First Song', 'Aurora')],
+				items: [
+					{
+						...track('t1', 'First Song', 'Aurora'),
+						disc_number: 2,
+						track_number: 3,
+						date_added: 1_700_000_000
+					}
+				],
 				total: 1,
-				next: null
+				next: null,
+				play_stats: { t1: { play_count: 12, last_played: 1_725_000_000 } }
 			},
+			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: { t1: 4 } },
 			'GET /api/v3/library/stats': stats
 		});
 		await renderWithQuery(TracksPage, {});
@@ -97,10 +120,112 @@ describe('library tracks page', () => {
 		await expect.element(page.getByRole('combobox', { name: 'Sort tracks' })).toBeVisible();
 		const play = page.getByRole('button', { name: 'Play First Song' });
 		await expect.element(play).toBeVisible();
+		await expect
+			.element(play)
+			.toHaveTextContent(
+				`FLAC · 3:20 · Disc 2, track 3 · Rated 4/5 · 12 plays · Played ${date(1_725_000_000)} · Added ${date(1_700_000_000)}`
+			);
+		expect(play.element().textContent).not.toContain('—');
 		const cell = play.element().parentElement;
 		expect(cell?.nextElementSibling?.getBoundingClientRect().right).toBeLessThanOrEqual(
 			window.innerWidth
 		);
+		expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+	});
+
+	it('toggles columns, loads play stats and ratings, sorts descending and remembers columns', async () => {
+		await screen(1280, 800);
+		const api = fakeApi({
+			'GET /api/v3/library/tracks': ({ query }): TrackPage => ({
+				items: [
+					{
+						...track('t1', 'First Song', 'Aurora'),
+						disc_number: 2,
+						track_number: 3,
+						date_added: 1_700_000_000
+					},
+					{
+						...track('t2', 'Second Song', 'Boreal'),
+						disc_number: 1,
+						track_number: 2,
+						date_added: null
+					}
+				],
+				total: 2,
+				next: null,
+				...(query.get('include_play_stats') === 'true'
+					? {
+							play_stats: {
+								t1: { play_count: 12, last_played: 1_725_000_000 },
+								t2: { play_count: 0, last_played: null }
+							}
+						}
+					: {})
+			}),
+			'GET /api/v3/library/tracks/letters': { letters: [{ key: 'A', position: 0, count: 2 }] },
+			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: { t1: 4 } },
+			'GET /api/v3/library/stats': stats
+		});
+		await renderWithQuery(TracksPage, {});
+
+		const list = page.getByRole('table', { name: 'All tracks' });
+		const sortMenu = page.getByRole('combobox', { name: 'Sort tracks' });
+		await expect.element(list.getByText('First Song')).toBeVisible();
+		await expect.element(sortMenu).toBeVisible();
+		await expect.element(sortMenu).toHaveValue('recent');
+		expect(api.calls('GET /api/v3/library/tracks').at(-1)?.query.has('include_play_stats')).toBe(
+			false
+		);
+		expect(api.calls('POST /api/v3/ratings/lookup')).toHaveLength(0);
+
+		await page.getByRole('button', { name: 'Columns' }).click();
+		await page.getByRole('checkbox', { name: 'Disc / track', exact: true }).click();
+		await page.getByRole('checkbox', { name: 'My rating', exact: true }).click();
+		await page.getByRole('checkbox', { name: 'My plays', exact: true }).click();
+		await page.getByRole('checkbox', { name: 'Last played', exact: true }).click();
+		await userEvent.keyboard('{Escape}');
+
+		await expect
+			.poll(() => api.calls('GET /api/v3/library/tracks').at(-1)?.query.get('include_play_stats'))
+			.toBe('true');
+		await expect.poll(() => api.calls('POST /api/v3/ratings/lookup').length).toBeGreaterThan(0);
+
+		await expect.element(list.getByRole('cell', { name: '2 / 3', exact: true })).toBeVisible();
+		await expect.element(list.getByRole('cell', { name: '4 / 5', exact: true })).toBeVisible();
+		await expect.element(list.getByRole('cell', { name: 'Unrated', exact: true })).toBeVisible();
+		await expect.element(list.getByRole('cell', { name: '12', exact: true })).toBeVisible();
+		await expect
+			.element(list.getByRole('cell', { name: date(1_725_000_000), exact: true }))
+			.toBeVisible();
+		await expect.element(list.getByRole('cell', { name: 'Never', exact: true })).toBeVisible();
+		await expect.element(list.getByRole('cell', { name: 'Unknown', exact: true })).toBeVisible();
+		expect(list.element().textContent).not.toContain('—');
+
+		// Clicking a heading sorts ascending, and a second click reverses to descending.
+		await list.getByRole('button', { name: 'Artist', exact: true }).click();
+		await expect
+			.element(list.getByRole('columnheader', { name: 'Artist' }))
+			.toHaveAttribute('aria-sort', 'ascending');
+		await expect.element(sortMenu).toHaveValue('artist');
+		await expect
+			.poll(() => api.calls('GET /api/v3/library/tracks/letters').at(-1)?.query.get('sort'))
+			.toBe('artist');
+		expect(
+			api.calls('GET /api/v3/library/tracks/letters').at(-1)?.query.has('include_play_stats')
+		).toBe(false);
+
+		await list.getByRole('button', { name: 'Artist', exact: true }).click();
+		await expect
+			.element(list.getByRole('columnheader', { name: 'Artist' }))
+			.toHaveAttribute('aria-sort', 'descending');
+		await expect.element(sortMenu).toHaveValue('artist-desc');
+		await expect
+			.poll(() => api.calls('GET /api/v3/library/tracks').at(-1)?.query.get('order'))
+			.toBe('desc');
+
+		expect(JSON.parse(localStorage.getItem('library.filters.user-1.tracks') ?? '{}')).toEqual({
+			columns: 'artist,album,format,duration,position,rating,plays,lastPlayed,added'
+		});
 	});
 
 	it('sorts by artist, reading the list from its first position', async () => {

@@ -293,6 +293,9 @@ describe('library favourites routes', () => {
 			.getByRole('link', { name: /Tracks/ });
 		await expect.element(tracksTab).toHaveAttribute('aria-current', 'page');
 		await expect.element(tracksTab).toHaveTextContent('2');
+		await expect
+			.element(page.getByRole('combobox', { name: 'Sort tracks' }))
+			.toHaveValue('hearted');
 		expect(api.calls('GET /api/v3/library/tracks').at(-1)?.query.get('favorites')).toBe('true');
 		expect(api.calls('GET /api/v3/library/tracks').at(-1)?.query.has('sort')).toBe(false);
 

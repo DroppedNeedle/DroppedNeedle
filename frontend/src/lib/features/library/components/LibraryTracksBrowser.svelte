@@ -31,7 +31,10 @@
 	import LibraryFormatBadge from '$lib/features/library/components/LibraryFormatBadge.svelte';
 	import LibraryColumns, { readColumns } from './LibraryColumns.svelte';
 	import ColumnHeading from '$lib/ui/ColumnHeading.svelte';
-	import { getRatingsQuery, ratingOf } from '$lib/features/library/queries/ratings.svelte';
+	import {
+		cachedTrackRatings,
+		warmTrackRatings
+	} from '$lib/features/library/queries/ratings.svelte';
 	import Input from '$lib/ui/Input.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import ScrollRail from '$lib/ui/ScrollRail.svelte';
@@ -48,7 +51,7 @@
 		X
 	} from 'lucide-svelte';
 	import { startRadio } from '$lib/features/player/playback/launchRadio';
-	import type { TrackView } from '$lib/features/library/queries/types';
+	import type { PlayStatView, TrackView } from '$lib/features/library/queries/types';
 	import LibraryFilterMenu, {
 		type FormatMode,
 		type RatingMode
@@ -73,8 +76,8 @@
 	const SEARCH_DEBOUNCE_MS = 300;
 
 	const sortLabels = {
-		recent: 'Recently Added',
-		oldest: 'Oldest Added',
+		recent: 'Recently added',
+		oldest: 'Oldest added',
 		title: 'Title A-Z',
 		'title-desc': 'Title Z-A',
 		artist: 'Artist A-Z',
@@ -95,6 +98,15 @@
 		added: 'Date added'
 	};
 	type Column = keyof typeof labels;
+	const WIDE_COLUMNS = new Set<Column>(['artist', 'album']);
+	const MONO_COLUMNS = new Set<Column>([
+		'duration',
+		'position',
+		'rating',
+		'plays',
+		'lastPlayed',
+		'added'
+	]);
 	const columnSorts: Partial<Record<Column, readonly [LibraryTrackSort, LibraryTrackSort]>> = {
 		artist: ['artist', 'artist-desc'],
 		album: ['album', 'album-desc'],
@@ -115,7 +127,17 @@
 	);
 	const hasCompactDetails = $derived(!wide.current && compactColumns.length > 0);
 	const tableColumns = $derived(
-		`minmax(12rem, 2fr) ${columns.map(() => 'minmax(6rem, 1fr)').join(' ')} 2rem`
+		[
+			'minmax(12rem, 2fr)',
+			...columns.map((column) =>
+				WIDE_COLUMNS.has(column) ? 'minmax(8rem, 1fr)' : 'minmax(5.5rem, 8rem)'
+			),
+			'2rem'
+		].join(' ')
+	);
+	// Below this the table scrolls sideways in its box rather than crush a column.
+	const tableMinimum = $derived(
+		`${16 + columns.reduce((sum, column) => sum + (WIDE_COLUMNS.has(column) ? 8.75 : 6.25), 0)}rem`
 	);
 	const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 
@@ -203,27 +225,26 @@
 		}
 		return out;
 	});
+	const wantsPlayStats = $derived(columns.includes('plays') || columns.includes('lastPlayed'));
+	const blockParams = $derived(wantsPlayStats ? { ...params, includePlayStats: true } : params);
 	const blocks = getLibraryTrackBlocksQuery(
-		() =>
-			columns.includes('plays') || columns.includes('lastPlayed')
-				? { ...params, includePlayStats: true }
-				: params,
+		() => blockParams,
 		() => offsets
 	);
-	const ratings = getRatingsQuery(() =>
+	const ratingTrackIds = $derived(
 		columns.includes('rating')
-			? {
-					trackIds: blocks.flatMap((block, i) =>
-						offsets[i] + BLOCK > range.start
-							? (block.data?.items.map((track) => track.id) ?? [])
-							: []
-					)
-				}
-			: null
+			? blocks.flatMap((block, i) =>
+					offsets[i] + BLOCK > range.start ? (block.data?.items.map((track) => track.id) ?? []) : []
+				)
+			: []
 	);
+	const ratings = $derived(cachedTrackRatings(ratingTrackIds));
+	$effect(() => {
+		if (ratingTrackIds.length > 0) warmTrackRatings(ratingTrackIds);
+	});
 	const firstBlock = $derived(blocks[0]);
 	const lettersQuery = getLibraryTrackLettersQuery(
-		() => params,
+		() => blockParams,
 		() => named
 	);
 	const total = $derived(firstBlock?.data?.total ?? 0);
@@ -235,6 +256,77 @@
 
 	function trackAt(index: number): TrackView | undefined {
 		return blockAt(index)?.items[index % BLOCK];
+	}
+
+	function playsAt(index: number, track: TrackView): PlayStatView | undefined {
+		return blockAt(index)?.play_stats?.[track.id];
+	}
+
+	function counted(count: number, one: string, many: string): string {
+		return `${count.toLocaleString()} ${count === 1 ? one : many}`;
+	}
+
+	// A column's text in the table, or with its own words on a narrow row,
+	// where an unknown or empty value is left out.
+	function cellText(
+		column: Exclude<Column, 'format'>,
+		track: TrackView,
+		plays: PlayStatView | undefined
+	): string {
+		const table = wide.current;
+		switch (column) {
+			case 'artist':
+				return track.artist_name;
+			case 'album':
+				return track.album_title;
+			case 'duration':
+				if (track.duration_seconds == null) return table ? 'Unknown' : '';
+				return formatDurationSec(track.duration_seconds);
+			case 'position':
+				if (track.track_number == null) return '';
+				if (table) return `${track.disc_number ?? 1} / ${track.track_number}`;
+				return track.disc_number != null && track.disc_number > 1
+					? `Disc ${track.disc_number}, track ${track.track_number}`
+					: `Track ${track.track_number}`;
+			case 'rating': {
+				const rating = ratings.get(track.id);
+				if (rating === undefined) return '';
+				if (rating === 0) return table ? 'Unrated' : '';
+				return table ? `${rating} / 5` : `Rated ${rating}/5`;
+			}
+			case 'plays':
+				if (!plays) return '';
+				return table
+					? plays.play_count.toLocaleString()
+					: counted(plays.play_count, 'play', 'plays');
+			case 'lastPlayed': {
+				if (!plays) return '';
+				if (plays.last_played == null) return table ? 'Never' : 'Never played';
+				const played = date.format(plays.last_played * 1000);
+				return table ? played : `Played ${played}`;
+			}
+			case 'added': {
+				if (track.date_added == null) return table ? 'Unknown' : '';
+				const added = date.format(track.date_added * 1000);
+				return table ? added : `Added ${added}`;
+			}
+		}
+	}
+
+	function compactEntries(
+		track: TrackView,
+		plays: PlayStatView | undefined
+	): { column: Column; text: string }[] {
+		const out: { column: Column; text: string }[] = [];
+		for (const column of compactColumns) {
+			if (column === 'format') {
+				if (track.format?.trim()) out.push({ column, text: '' });
+			} else {
+				const text = cellText(column, track, plays);
+				if (text) out.push({ column, text });
+			}
+		}
+		return out;
 	}
 
 	let list = $state<VirtualRows>();
@@ -398,34 +490,18 @@
 	{/if}
 {/snippet}
 
-{#snippet trackCell(column: Column, track: TrackView, index: number)}
-	{@const history = blockAt(index)?.play_stats?.[track.id]}
-	{#if column === 'artist'}{track.artist_name}
-	{:else if column === 'album'}{track.album_title}
-	{:else if column === 'format'}<LibraryFormatBadge
+{#snippet trackCell(column: Column, track: TrackView, plays: PlayStatView | undefined)}
+	{#if column === 'format'}<LibraryFormatBadge
 			format={track.format}
 			bitrate={track.bit_rate}
 			size="badge-xs"
-		/>
-	{:else if column === 'duration'}{track.duration_seconds == null
-			? '—'
-			: formatDurationSec(track.duration_seconds)}
-	{:else if column === 'position'}{track.track_number == null
-			? '—'
-			: `${track.disc_number ?? 1} / ${track.track_number}`}
-	{:else if column === 'rating'}
-		{@const rating = ratingOf(ratings.data, 'track', track.id)}
-		{rating ? `${rating} / 5` : '—'}
-	{:else if column === 'plays'}{history?.play_count?.toLocaleString() ?? '—'}
-	{:else if column === 'lastPlayed'}{history?.last_played == null
-			? '—'
-			: date.format(history.last_played * 1000)}
-	{:else}{track.date_added == null ? '—' : date.format(track.date_added * 1000)}
-	{/if}
+		/>{:else}{cellText(column, track, plays)}{/if}
 {/snippet}
 
 {#snippet row(track: TrackView, index: number)}
 	{@const playing = isTrackPlaying(track)}
+	{@const plays = playsAt(index, track)}
+	{@const compactItems = hasCompactDetails ? compactEntries(track, plays) : []}
 	<div
 		role="presentation"
 		class="group grid items-center gap-3 px-3 transition-colors {hasCompactDetails
@@ -488,12 +564,18 @@
 								.join(' · ')}
 						</span>
 					{/if}
-					{#if hasCompactDetails}
-						<span class="flex items-center gap-2 overflow-hidden text-xs text-muted">
-							{#each compactColumns as column (column)}
-								<span class="shrink-0" title={labels[column]}>
-									{@render trackCell(column, track, index)}
-								</span>
+					{#if compactItems.length > 0}
+						<span class="block truncate font-mono text-xs tabular-nums text-muted">
+							{#each compactItems as entry, at (entry.column)}
+								{#if at > 0}<span aria-hidden="true">
+										&nbsp;·&nbsp;
+									</span>{/if}{#if entry.column === 'format'}<span class="inline-flex align-middle">
+										<LibraryFormatBadge
+											format={track.format}
+											bitrate={track.bit_rate}
+											size="badge-xs"
+										/>
+									</span>{:else}{entry.text}{/if}
 							{/each}
 						</span>
 					{/if}
@@ -502,8 +584,13 @@
 		</div>
 		{#if wide.current}
 			{#each columns as column (column)}
-				<div role="cell" class="truncate text-xs text-muted">
-					{@render trackCell(column, track, index)}
+				<div
+					role="cell"
+					class="truncate text-xs text-muted {MONO_COLUMNS.has(column)
+						? 'font-mono tabular-nums'
+						: ''}"
+				>
+					{@render trackCell(column, track, plays)}
 				</div>
 			{/each}
 		{/if}
@@ -548,59 +635,57 @@
 				/>
 			{/if}
 		</div>
-		{#if !wide.current}
+		<div class="ml-auto flex min-w-0 items-center gap-2">
 			<select
-				class="select dn-toolbar__select"
+				class="select dn-toolbar__select min-w-0 max-sm:flex-1"
 				value={browse.sort}
 				onchange={(e) => setSort(e.currentTarget.value as LibraryTrackSort)}
 				aria-label="Sort tracks"
 			>
-				{#if browse.favorites}<option value="hearted">Recently Favourited</option>{/if}
+				{#if browse.favorites}<option value="hearted">Recently favourited</option>{/if}
 				{#each SORTS as sort (sort)}
 					<option value={sort}>{sortLabels[sort]}</option>
 				{/each}
 			</select>
-		{:else if browse.favorites && browse.sort !== 'hearted'}
-			<Button variant="ghost" size="sm" onclick={() => setSort('hearted')}>
-				Recently Favourited
-			</Button>
-		{/if}
-		<LibraryColumns
-			title="Track columns"
-			{labels}
-			selected={columns}
-			onchange={(next) => setParams({ columns: next.join(',') || 'none' })}
-		/>
-		<LibraryFilterMenu
-			{formatCounts}
-			countLabel="tracks"
-			formats={browse.formats}
-			formatMode={browse.formatMode}
-			onFormats={(next, formatMode) =>
-				setParams({
-					formats: next.length ? next.join(',') : null,
-					format_mode: formatMode === 'without' && next.length ? 'without' : null
-				})}
-			rating={browse.rating}
-			ratingMode={browse.ratingMode}
-			onRating={(stars, ratingMode) =>
-				setParams({
-					rating: stars > 0 ? String(stars) : null,
-					rating_mode: ratingMode === 'atMost' && stars > 0 ? 'at_most' : null
-				})}
-			favoritesOnly={mode === 'all' ? browse.favorites : undefined}
-			onFavoritesOnly={mode === 'all'
-				? (value) => setParams({ favorites: value ? '1' : null, sort: null })
-				: undefined}
-			onReset={resetFilters}
-		/>
+			<LibraryColumns
+				title="Track columns"
+				{labels}
+				selected={columns}
+				onchange={(next) => setParams({ columns: next.join(',') || 'none' })}
+			/>
+			<LibraryFilterMenu
+				{formatCounts}
+				countLabel="tracks"
+				formats={browse.formats}
+				formatMode={browse.formatMode}
+				onFormats={(next, formatMode) =>
+					setParams({
+						formats: next.length ? next.join(',') : null,
+						format_mode: formatMode === 'without' && next.length ? 'without' : null
+					})}
+				rating={browse.rating}
+				ratingMode={browse.ratingMode}
+				onRating={(stars, ratingMode) =>
+					setParams({
+						rating: stars > 0 ? String(stars) : null,
+						rating_mode: ratingMode === 'atMost' && stars > 0 ? 'at_most' : null
+					})}
+				favoritesOnly={mode === 'all' ? browse.favorites : undefined}
+				onFavoritesOnly={mode === 'all'
+					? (value) => setParams({ favorites: value ? '1' : null, sort: null })
+					: undefined}
+				onReset={resetFilters}
+			/>
+		</div>
 	</div>
 
 	<QueryBoundary query={firstBlock} what="your tracks" isEmpty={(data) => data.items.length === 0}>
 		{#snippet loading()}
-			<div class="overflow-hidden rounded-xl border border-line bg-base-200">
+			<div
+				class="divide-y divide-line/60 overflow-hidden rounded-xl border border-line bg-base-200"
+			>
 				{#each Array(12) as _, i (i)}
-					<div class="flex items-center gap-3 px-3 py-2">
+					<div class="flex items-center gap-3 px-3 {hasCompactDetails ? 'h-20' : 'h-16'}">
 						<div class="skeleton h-12 w-12 shrink-0 rounded-md"></div>
 						<div class="flex-1 space-y-2">
 							<div class="skeleton h-3.5 w-48"></div>
@@ -662,7 +747,7 @@
 					pitch={hasCompactDetails ? ROW_PITCH + 16 : ROW_PITCH}
 					label={browse.favorites ? 'Favourite tracks' : 'All tracks'}
 					header={wide.current ? tableHeader : undefined}
-					minWidth={wide.current ? `${16 + columns.length * 6.75}rem` : undefined}
+					minWidth={wide.current ? tableMinimum : undefined}
 					class="divide-y divide-line/60 overflow-hidden border border-line bg-base-200 {wide.current
 						? 'rounded-b-xl'
 						: 'rounded-xl'}"
@@ -678,7 +763,7 @@
 						{:else}
 							<div
 								role="cell"
-								class="flex items-center gap-3 px-3 py-2"
+								class="flex items-center gap-3 px-3 {hasCompactDetails ? 'h-20' : 'h-16'}"
 								data-placeholder
 								tabindex="-1"
 								aria-busy="true"
