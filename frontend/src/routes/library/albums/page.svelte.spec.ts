@@ -1,5 +1,5 @@
 import { page, userEvent } from 'vitest/browser';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 
@@ -15,7 +15,21 @@ import { toAuthUser } from '$lib/features/auth/queries/types';
 
 type AlbumPage = RouteData<'GET /api/v3/library/albums'>;
 
-function album(id: string, title: string, year: number | null): AlbumPage['items'][number] {
+const date = (seconds: number) =>
+	new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(seconds * 1000);
+
+async function screen(width: number, height: number): Promise<void> {
+	const [before, beforeHeight] = [window.innerWidth, window.innerHeight];
+	await page.viewport(width, height);
+	onTestFinished(() => page.viewport(before, beforeHeight));
+}
+
+function album(
+	id: string,
+	title: string,
+	year: number | null,
+	overrides: Partial<AlbumPage['items'][number]> = {}
+): AlbumPage['items'][number] {
 	return {
 		id,
 		title,
@@ -37,12 +51,13 @@ function album(id: string, title: string, year: number | null): AlbumPage['items
 		favorite: false,
 		date_added: 1,
 		contribution_id: null,
-		contribution_state: null
+		contribution_state: null,
+		...overrides
 	};
 }
 
 beforeEach(async () => {
-	await page.viewport(1280, 800);
+	await screen(1280, 800);
 	localStorage.clear();
 	testPage.url = new URL('http://localhost/library/albums');
 	authStore.setUser(
@@ -60,20 +75,41 @@ beforeEach(async () => {
 
 describe('library albums page', () => {
 	it('keeps artist and sorting available in the compact album list', async () => {
-		await page.viewport(390, 844);
+		await screen(390, 844);
 		testPage.url = new URL('http://localhost/library/albums?layout=list');
 		fakeApi({
 			'GET /api/v3/library/albums': {
-				items: [album('a1', 'First Light', 2024)],
-				total: 1,
+				items: [
+					album('a1', 'First Light', 2024, { date_added: 1_700_000_000 }),
+					album('a2', 'Untimed', null, { date_added: null })
+				],
+				total: 2,
 				next: null
 			},
 			'GET /api/v3/library/albums/formats': { items: [] }
 		});
 		await renderWithQuery(AlbumsPage, {});
-		await expect.element(page.getByText('Aurora')).toBeVisible();
+		const list = page.getByRole('table', { name: 'All albums' });
+		await expect
+			.element(list.getByRole('link', { name: 'First Light', exact: true }))
+			.toBeVisible();
+		await expect
+			.element(list.getByRole('cell', { name: 'Aurora', exact: true }).first())
+			.toBeVisible();
+		await expect
+			.element(list.getByRole('cell', { name: `Added ${date(1_700_000_000)}`, exact: true }))
+			.toBeVisible();
+		await expect
+			.element(list.getByRole('row').first())
+			.toHaveTextContent(`Aurora · 2024 · FLAC · 10 tracks · Added ${date(1_700_000_000)}`);
+		await expect
+			.element(list.getByRole('row').nth(1))
+			.toHaveTextContent('Aurora · FLAC · 10 tracks');
+		await expect.element(list.getByRole('row').nth(1)).not.toHaveTextContent('Unknown');
+		await expect.element(list).not.toHaveTextContent('—');
 		await expect.element(page.getByRole('combobox', { name: 'Sort albums' })).toBeVisible();
 		expect(page.getByRole('columnheader', { name: 'Album' }).elements()).toHaveLength(0);
+		expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
 	});
 
 	it('lists the sort options and switches to release date newest and oldest', async () => {
@@ -94,10 +130,10 @@ describe('library albums page', () => {
 			opt.textContent?.trim()
 		);
 		expect(labels).toEqual([
-			'Recently Added',
-			'Oldest Added',
-			'Release Date (Newest)',
-			'Release Date (Oldest)',
+			'Recently added',
+			'Oldest added',
+			'Release date (newest)',
+			'Release date (oldest)',
 			'Title A-Z',
 			'Title Z-A',
 			'Artist A-Z',
@@ -136,7 +172,7 @@ describe('library albums page', () => {
 	it('sorts the album table through its headings and keeps the grid sort in sync', async () => {
 		const api = fakeApi({
 			'GET /api/v3/library/albums': {
-				items: [album('a1', 'First Light', 2024)],
+				items: [album('a1', 'First Light', null, { date_added: 1_700_000_000 })],
 				total: 1,
 				next: null
 			},
@@ -145,21 +181,41 @@ describe('library albums page', () => {
 		});
 		await renderWithQuery(AlbumsPage, {});
 		await userEvent.click(page.getByRole('button', { name: 'Show album list' }));
-		await expect.element(page.getByRole('table', { name: 'All albums' })).toBeVisible();
-		expect(page.getByRole('combobox', { name: 'Sort albums' }).elements()).toHaveLength(0);
+		const list = page.getByRole('table', { name: 'All albums' });
+		const sortMenu = page.getByRole('combobox', { name: 'Sort albums' });
+		await expect.element(list).toBeVisible();
+		await expect.element(sortMenu).toBeVisible();
+		await expect.element(sortMenu).toHaveValue('recent');
+		await expect.element(list).not.toHaveTextContent('—');
+		await expect.element(list.getByRole('cell', { name: 'Unknown', exact: true })).toBeVisible();
+		await expect
+			.element(list.getByRole('cell', { name: date(1_700_000_000), exact: true }))
+			.toBeVisible();
+
 		await userEvent.click(page.getByRole('button', { name: 'Album', exact: true }));
 		await expect
 			.element(page.getByRole('columnheader', { name: 'Album' }))
 			.toHaveAttribute('aria-sort', 'ascending');
+		await expect.element(sortMenu).toHaveValue('title');
 		await userEvent.click(page.getByRole('button', { name: 'Album', exact: true }));
 		await expect
 			.poll(() => api.calls('GET /api/v3/library/albums').at(-1)?.query.get('order'))
 			.toBe('desc');
 		expect(api.calls('GET /api/v3/library/albums').at(-1)?.query.get('sort')).toBe('name');
-		await userEvent.click(page.getByRole('button', { name: 'Show album grid' }));
+		await expect.element(sortMenu).toHaveValue('title_desc');
+
+		await page.getByRole('button', { name: 'Columns' }).click();
+		await page.getByRole('checkbox', { name: 'Release year', exact: true }).click();
 		await expect
-			.element(page.getByRole('combobox', { name: 'Sort albums' }))
-			.toHaveValue('title_desc');
+			.element(list.getByRole('columnheader', { name: 'Release year' }))
+			.not.toBeInTheDocument();
+		expect(testPage.url.searchParams.get('columns')).toBe('artist,format,tracks,added');
+		await page.getByRole('checkbox', { name: 'Release year', exact: true }).click();
+		await expect.element(list.getByRole('columnheader', { name: 'Release year' })).toBeVisible();
+		await userEvent.keyboard('{Escape}');
+
+		await userEvent.click(page.getByRole('button', { name: 'Show album grid' }));
+		await expect.element(sortMenu).toHaveValue('title_desc');
 	});
 
 	it('honours ?sort=release_date from the URL', async () => {

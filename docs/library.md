@@ -24,13 +24,11 @@ How DroppedNeedle scans your music, works out which album and edition each folde
 
 ## Browsing
 
-On narrow screens, the album list shows album details below the title and uses the Sort albums menu.
-
-Use the list button beside the Albums sort menu to show a sortable table. **Columns** shows or hides the artist, release year, format, track count and date added. Select a heading with arrows to sort, and select it again to reverse the order. Switch back to the artwork grid to use the sort menu.
-
 The Albums, Artists and Tracks lists are one long list each, however large the library: the page is as tall as the whole list, so the scroll bar shows where you are, and rows load as they come into view. Albums sort by recently added, release date (newest or oldest), title or artist; the list keeps the order you last chose in this browser, and signing out forgets it. On an order by name (title, artist or album), a letter rail beside the list jumps to the first row under a letter: `#` holds numbers and symbols, `…` other alphabets, and letters with nothing under them are greyed. Accents don't count, so "Élan" is under E. On a phone, a thumb shows at the right edge while you scroll; drag it to move through the list, with a bubble giving the letter and the position. Going back from an album or artist returns to the same place in the list. Tracks sort by date added, title, artist (then album and track number) or album. Pressing a track plays the list on from it, and Shuffle on the Tracks page plays every track once in a random order.
 
 Release Date sorting and decade shelves use the album's original release date, or its indexed year if the original date is unavailable. Album pages use that same date when MusicBrainz is unavailable. Albums with no known date sort last. The edition picker shows the date of the selected edition.
+
+The list button beside the sort menu shows All Albums, and Favourites > Albums, as a sortable table, and **Columns** shows or hides artist, release year, format, tracks and date added. Click a heading with arrows to sort the whole list by it (titles and artists A to Z, dates newest first), and again to reverse the order. On a phone each album is a two-line row: the title over a line of the chosen columns.
 
 Artists sort by name, releases (appearances for contributors), date added, or your own plays ("Most played by me" counts only what you played). The list button beside the sort menu shows the Artists list, and Favourites > Artists, as a table, and **Columns** shows or hides releases, tracks, the date added, your plays and your last play. Click a heading with arrows to sort the whole list by it, counts and dates most or newest first, and again to reverse it. On a phone each artist is a row: the name over a line of the chosen columns.
 
