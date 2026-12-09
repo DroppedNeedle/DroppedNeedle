@@ -141,8 +141,10 @@ pub fn peak_text(peak: f64) -> String {
     format!("{:.6}", peak.max(0.0))
 }
 
-/// The album's integrated loudness over every track's blocks.
-pub fn album_loudness(tracks: &[&TrackLoudness]) -> Option<f64> {
+/// The album's integrated loudness over every track's blocks: the exact
+/// figure the stored summaries are checked against.
+#[cfg(test)]
+fn album_loudness(tracks: &[&TrackLoudness]) -> Option<f64> {
     let blocks: Vec<f64> = tracks
         .iter()
         .flat_map(|track| track.blocks.iter().copied())

@@ -2621,8 +2621,9 @@ fn commit_claimed_bundle(
 const MAX_REPLAYGAIN_TRACKS: usize = 500;
 
 /// Measure the album's ReplayGain when the profile writes it and some file
-/// needs it. Files are decoded one at a time within a time budget; an
-/// album whose analysis cannot finish is left as it is, with a note.
+/// needs it. A file with a stored measurement of its current bytes uses it;
+/// the others are decoded one at a time within a time budget, and an album
+/// whose analysis cannot finish is left as it is, with a note.
 /// Album values come only from the whole album (`whole_album`): a run on
 /// single files measures their track values and leaves album values as
 /// they are.
@@ -2678,108 +2679,75 @@ fn measure_replaygain(
             return;
         }
     }
-    if ctx.enrichment_mode == super::enrich::PlanEnrichmentMode::LocalCacheOnly {
-        // Local-only preview never decodes audio: use stored loudness rows from
-        // SQLite if every track already has one for its current stat revision,
-        // otherwise mark ReplayGain as deferred for apply.
-        let stored: HashMap<String, (f64, loudness::BlockSummary)> = ctx
-            .parts
-            .db
-            .read_blocking("management.stored_loudness", |conn| {
-                let mut stmt =
-                    conn.prepare_cached(crate::management::sql::ALBUM_STORED_LOUDNESS.text())?;
-                let rows = stmt.query_map(
-                    params![album_id],
-                    crate::management::sql::StoredLoudnessRow::read,
-                )?;
-                let mut out = HashMap::new();
-                for row in rows {
-                    let row = row?;
-                    if let Ok(summary) = loudness::BlockSummary::decode(&row.blocks) {
-                        out.insert(row.id, (row.peak, summary));
-                    }
+    // The loudness loop's measurements of the files' current bytes, so a file
+    // it has measured is not decoded again. Gains come from block summaries,
+    // the form those are kept in, so a stored and a fresh measurement of the
+    // same audio plan the same value.
+    let mut known: HashMap<String, (f64, loudness::BlockSummary)> = ctx
+        .parts
+        .db
+        .read_blocking("management.stored_loudness", |conn| {
+            let mut stmt =
+                conn.prepare_cached(crate::management::sql::ALBUM_STORED_LOUDNESS.text())?;
+            let rows = stmt.query_map(
+                params![album_id],
+                crate::management::sql::StoredLoudnessRow::read,
+            )?;
+            let mut out = HashMap::new();
+            for row in rows {
+                let row = row?;
+                if let Ok(summary) = loudness::BlockSummary::decode(&row.blocks) {
+                    out.insert(row.id, (row.peak, summary));
                 }
-                Ok::<_, ManagementError>(out)
-            })
-            .unwrap_or_default();
-        let album_mode = settings.album_aware && whole_album;
-        if album_mode {
-            if tracks.iter().all(|track| stored.contains_key(&track.id)) {
-                let mut merged = loudness::BlockSummary::default();
-                let mut peak = 0.0f64;
-                for track in tracks {
-                    if let Some((track_peak, summary)) = stored.get(&track.id) {
-                        merged.merge(summary);
-                        peak = peak.max(*track_peak);
-                    }
-                }
-                let album = merged
-                    .loudness()
-                    .map(|value| (loudness::gain_text(value), loudness::peak_text(peak)));
-                for track in tracks {
-                    if let Some((peak, summary)) = stored.get(&track.id)
-                        && let Some(value) = summary.loudness()
-                    {
-                        extras.files.entry(track.id.clone()).or_default().replaygain =
-                            Some(super::enrich::ReplayGainValues {
-                                track_gain: loudness::gain_text(value),
-                                track_peak: loudness::peak_text(*peak),
-                                album_gain: album.as_ref().map(|(gain, _)| gain.clone()),
-                                album_peak: album.as_ref().map(|(_, peak)| peak.clone()),
-                            });
-                    }
-                }
-                return;
             }
+            Ok::<_, ManagementError>(out)
+        })
+        .unwrap_or_default();
+    // Local-only preview never decodes audio: a file with no stored
+    // measurement waits for apply, and so does the whole album for album gain.
+    let local_only = ctx.enrichment_mode == super::enrich::PlanEnrichmentMode::LocalCacheOnly;
+    if tracks.iter().any(|track| !known.contains_key(&track.id)) {
+        if local_only && settings.album_aware && whole_album {
             for track in tracks {
                 extras.replaygain_deferred.insert(track.id.clone());
             }
             return;
         }
-        for track in tracks {
-            if let Some((peak, summary)) = stored.get(&track.id)
-                && let Some(value) = summary.loudness()
-            {
-                extras.files.entry(track.id.clone()).or_default().replaygain =
-                    Some(super::enrich::ReplayGainValues {
-                        track_gain: loudness::gain_text(value),
-                        track_peak: loudness::peak_text(*peak),
-                        album_gain: None,
-                        album_peak: None,
-                    });
-            } else {
+        if !local_only && tracks.len() > MAX_REPLAYGAIN_TRACKS {
+            extras.replaygain_note = Some(format!(
+                "The album has more than {MAX_REPLAYGAIN_TRACKS} files, too many to measure."
+            ));
+            return;
+        }
+        if !local_only && std::time::Instant::now() >= ctx.analysis_until {
+            for track in tracks {
                 extras.replaygain_deferred.insert(track.id.clone());
             }
+            extras.replaygain_note = Some(
+                "This run's time for measuring loudness ran out, so the next run measures it."
+                    .to_owned(),
+            );
+            return;
         }
-        return;
     }
-    if tracks.len() > MAX_REPLAYGAIN_TRACKS {
-        extras.replaygain_note = Some(format!(
-            "The album has more than {MAX_REPLAYGAIN_TRACKS} files, too many to measure."
-        ));
-        return;
-    }
-    let now = std::time::Instant::now();
-    if now >= ctx.analysis_until {
-        for track in tracks {
-            extras.replaygain_deferred.insert(track.id.clone());
-        }
-        extras.replaygain_note = Some(
-            "This run's time for measuring loudness ran out, so the next run measures it."
-                .to_owned(),
-        );
-        return;
-    }
-    let deadline = (now + loudness::ALBUM_BUDGET).min(ctx.analysis_until);
+    let deadline = (std::time::Instant::now() + loudness::ALBUM_BUDGET).min(ctx.analysis_until);
     let mut measured = Vec::new();
     let mut whole = true;
     for (track_id, path) in &paths {
+        if let Some(found) = known.remove(*track_id) {
+            measured.push((*track_id, found));
+            continue;
+        }
+        if local_only {
+            extras.replaygain_deferred.insert((*track_id).to_owned());
+            continue;
+        }
         let result = match path {
             Some((root, path)) => loudness::analyse_cached(TrackFile::new(root, path), deadline),
             None => Err(Unanalysed::Undecodable),
         };
         match result {
-            Ok(found) => measured.push((*track_id, found)),
+            Ok(found) => measured.push((*track_id, (found.peak, found.summary()))),
             Err(Unanalysed::OutOfTime | Unanalysed::Stopped) => {
                 for track in tracks {
                     extras.replaygain_deferred.insert(track.id.clone());
@@ -2799,12 +2767,17 @@ fn measure_replaygain(
     }
     let album = (settings.album_aware && whole && whole_album)
         .then(|| {
-            let all: Vec<&loudness::TrackLoudness> =
-                measured.iter().map(|(_, found)| found).collect();
-            loudness::album_loudness(&all).map(|value| {
-                let peak = all.iter().map(|found| found.peak).fold(0.0, f64::max);
-                (loudness::gain_text(value), loudness::peak_text(peak))
-            })
+            let mut merged = loudness::BlockSummary::default();
+            for (_, (_, summary)) in &measured {
+                merged.merge(summary);
+            }
+            let peak = measured
+                .iter()
+                .map(|(_, (peak, _))| *peak)
+                .fold(0.0, f64::max);
+            merged
+                .loudness()
+                .map(|value| (loudness::gain_text(value), loudness::peak_text(peak)))
         })
         .flatten();
     if !whole {
@@ -2814,7 +2787,11 @@ fn measure_replaygain(
                     .to_owned(),
             );
         }
-    } else if measured.iter().all(|(_, found)| found.loudness().is_none()) {
+    } else if !measured.is_empty()
+        && measured
+            .iter()
+            .all(|(_, (_, summary))| summary.loudness().is_none())
+    {
         extras.replaygain_note =
             Some("The album is silent, so there is no loudness to measure.".to_owned());
     } else if settings.album_aware && !whole_album {
@@ -2823,8 +2800,8 @@ fn measure_replaygain(
                 .to_owned(),
         );
     }
-    for (track_id, found) in measured {
-        let Some(value) = found.loudness() else {
+    for (track_id, (peak, summary)) in measured {
+        let Some(value) = summary.loudness() else {
             continue;
         };
         extras
@@ -2833,7 +2810,7 @@ fn measure_replaygain(
             .or_default()
             .replaygain = Some(super::enrich::ReplayGainValues {
             track_gain: loudness::gain_text(value),
-            track_peak: loudness::peak_text(found.peak),
+            track_peak: loudness::peak_text(peak),
             album_gain: album.as_ref().map(|(gain, _)| gain.clone()),
             album_peak: album.as_ref().map(|(_, peak)| peak.clone()),
         });
