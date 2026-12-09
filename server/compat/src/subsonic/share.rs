@@ -16,20 +16,13 @@
 //! longest time), and each holds the songs it was made with, so its page
 //! and stream serve those songs and nothing else on the server.
 //!
-//! The page is plain HTML with no script: the songs, their covers and a
-//! player each. Its head carries Open Graph tags for a chat app's link
-//! preview, whose cover address is built only from the stated `https`
-//! public address, never the request's host, and left out without one. Its
-//! audio is the original file, streamed with ranges and never offered as a
-//! download. Every refusal is the same empty 404, which is not a failed
-//! sign-in.
+//! The page ([`super::share_page`]) shows the songs with their covers and
+//! plays them. Its audio is the original file, streamed with ranges and
+//! never offered as a download. Every refusal is the same empty 404, which
+//! is not a failed sign-in.
 
 use std::collections::HashSet;
-use std::fmt::Write as _;
 use std::sync::Arc;
-
-use base64::Engine as _;
-use sha2::{Digest as _, Sha256};
 
 use super::error::{GENERIC, NOT_AUTHORIZED, NOT_FOUND, SubsonicError};
 use super::ids::{IdKind, decode};
@@ -443,97 +436,6 @@ pub async fn delete_share(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
 
 // --- the public page ---------------------------------------------------------
 
-/// The page's whole stylesheet (mirrors `theme.css`); the page allows only this one, by its hash.
-const STYLE: &str = ":root{color-scheme:light dark}\
-body{margin:0;padding:2rem 1rem;background:#090e0b;color:#f3f5ef;font:16px/1.4 system-ui,sans-serif}\
-main{max-width:40rem;margin:0 auto}\
-h1{font-size:1.75rem;line-height:1.1;margin:0;color:#b8ef64}\
-.cap{font:600 .75rem/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.08em;text-transform:uppercase;color:#bac9b8;margin:.25rem 0 1rem}\
-ol{list-style:none;margin:0;padding:0}\
-li{display:grid;grid-template-columns:4rem minmax(0,1fr);column-gap:1rem;row-gap:.25rem;align-items:start;padding:1rem 0;margin:0;border-top:1px solid #4d604d}\
-img{width:4rem;height:4rem;object-fit:cover;border-radius:.25rem;grid-row:1/span 4;align-self:start;background:#192219}\
-h1,h2,span{overflow-wrap:anywhere}\
-h2{grid-column:2;font-size:1rem;line-height:1.3;margin:.125rem 0 0}\
-span{grid-column:2;color:#bac9b8;font-size:.9rem}\
-.d{font-family:ui-monospace,monospace;font-variant-numeric:tabular-nums}\
-audio{width:100%;grid-column:2;margin-top:.5rem}\
-a:focus-visible,audio:focus-visible{outline:2px solid #d9f69a;outline-offset:2px}\
-.o{grid-column:2;display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin:.5rem 0 0;font-size:.8125rem;color:#bac9b8}\
-.o a{display:inline-flex;align-items:center;min-height:2.25rem;padding:0 .75rem;border:1px solid #4d604d;border-radius:.5rem;color:#f3f5ef;text-decoration:none;white-space:nowrap}\
-.o a:hover{border-color:#b8ef64}\
-@media (pointer:coarse){.o a{min-height:2.75rem}}\
-@media (prefers-color-scheme:light){body{background:#f6f3e8;color:#0e2e1d}h1{color:#07331e}.cap,span,.o{color:#3f5649}img{background:#e6e2d4}li,.o a{border-color:#9fb49c}.o a{color:#0e2e1d}.o a:hover{border-color:#1e6a38}a:focus-visible,audio:focus-visible{outline-color:#1e6a38}}\
-@media (max-width:30rem){audio,.o{grid-column:1/-1}}";
-
-/// The services a song's "Open in" links search, as (name, address the
-/// query ends): a search for the song's artist and title, for a friend who
-/// listens there.
-const OPEN_IN: [(&str, &str); 4] = [
-    ("Spotify", "https://open.spotify.com/search/"),
-    ("Apple Music", "https://music.apple.com/search?term="),
-    ("YouTube Music", "https://music.youtube.com/search?q="),
-    ("Deezer", "https://www.deezer.com/search/"),
-];
-
-/// `text` percent-encoded for a URL's path segment or query value: every
-/// byte but RFC 3986's unreserved characters is escaped.
-fn percent_encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            out.push(char::from(byte));
-        } else {
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
-}
-
-/// A song's "Open in" links: each service's search for its artist and title.
-/// `/`, `?`, `#` and `\` become spaces first, so "AC/DC" searches as words
-/// rather than putting an escaped slash in a service's search path.
-fn open_in(track: &ViewTrack) -> String {
-    let words =
-        format!("{} {}", track.artist_name, track.title).replace(['/', '?', '#', '\\'], " ");
-    let query = percent_encode(&words);
-    let escaped_title = escape(&track.title);
-    let mut links = String::from("<p class=o>Open in ");
-    for (name, search) in OPEN_IN {
-        let _ = write!(
-            links,
-            "<a href=\"{search}{query}\" rel=\"noopener noreferrer\" target=\"_blank\" \
-             aria-label=\"{name}: search for {escaped_title}\">{name}</a>"
-        );
-    }
-    links.push_str("</p>");
-    links
-}
-
-/// `'sha256-<base64>'` of [`STYLE`], for the page's content-security policy.
-fn style_hash() -> String {
-    let digest = Sha256::digest(STYLE.as_bytes());
-    format!(
-        "'sha256-{}'",
-        base64::engine::general_purpose::STANDARD.encode(digest)
-    )
-}
-
-/// HTML-escape text from the library or the share's owner.
-fn escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
 /// What a share address answers.
 pub enum Opened {
     /// A full answer: status, content type, headers and body.
@@ -568,111 +470,6 @@ pub fn cover_size(raw_query: Option<&str>) -> &'static str {
     } else {
         "250"
     }
-}
-
-/// A length as minutes and seconds, `None` when unknown.
-fn clock(seconds: f64) -> Option<String> {
-    let total = if seconds.is_finite() {
-        seconds.round()
-    } else {
-        0.0
-    } as u64;
-    (total > 0).then(|| format!("{}:{:02}", total / 60, total % 60))
-}
-
-/// Open Graph tags, so a chat app shows what was shared before anyone opens
-/// it: a line saying what it is, and its cover. The cover needs a full
-/// address, so it is left out when the server states no public one.
-fn preview_tags(
-    row: &ShareRow,
-    tracks: &[(usize, &ViewTrack)],
-    title: &str,
-    base: Option<&str>,
-    sig: &str,
-) -> String {
-    let first = tracks.first().map(|(_, track)| *track);
-    let count = match tracks.len() {
-        1 => "1 song".to_owned(),
-        songs => format!("{songs} songs"),
-    };
-    let minutes = (tracks
-        .iter()
-        .map(|(_, track)| track.duration_seconds)
-        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
-        .sum::<f64>()
-        / 60.0)
-        .round() as u64;
-    let length = match minutes {
-        0 => String::new(),
-        1..60 => format!("{minutes} min"),
-        _ => format!("{} h {} min", minutes / 60, minutes % 60),
-    };
-    let (kind, parts) = match row.kind {
-        Some(ShareKind::Track) => (
-            "music.song",
-            vec![
-                "Song".to_owned(),
-                first
-                    .map(|track| track.artist_name.clone())
-                    .unwrap_or_default(),
-                first
-                    .and_then(|track| clock(track.duration_seconds))
-                    .unwrap_or_default(),
-            ],
-        ),
-        Some(ShareKind::Album) => (
-            "music.album",
-            vec![
-                "Album".to_owned(),
-                first
-                    .map(|track| {
-                        track
-                            .album_artist_name
-                            .clone()
-                            .filter(|name| !name.trim().is_empty())
-                            .unwrap_or_else(|| track.artist_name.clone())
-                    })
-                    .unwrap_or_default(),
-                first
-                    .and_then(|track| track.year)
-                    .map(|year| year.to_string())
-                    .unwrap_or_default(),
-            ],
-        ),
-        Some(ShareKind::Playlist) => ("music.playlist", vec!["Playlist".to_owned(), count, length]),
-        None => ("website", vec![count, length]),
-    };
-    let line = parts
-        .into_iter()
-        .filter(|part| !part.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join(" \u{b7} ");
-    let image = base
-        .zip(tracks.iter().find(|(_, track)| track.rg_mbid.is_some()))
-        .map(|(base, (index, _))| {
-            format!(
-                "<meta property=\"og:image\" content=\"{}\">",
-                escape(&format!(
-                    "{base}{PREFIX}/{}/{index}/cover?sig={sig}&size=500",
-                    row.id
-                ))
-            )
-        });
-    format!(
-        "<meta property=\"og:title\" content=\"{title}\">\
-         <meta property=\"og:description\" content=\"{line}\">\
-         <meta property=\"og:type\" content=\"{kind}\">\
-         <meta property=\"og:site_name\" content=\"DroppedNeedle\">{image}\
-         <meta name=\"twitter:card\" content=\"{card}\">",
-        title = escape(title),
-        line = escape(&line),
-        card = if image.is_some() {
-            "summary_large_image"
-        } else {
-            "summary"
-        },
-        image = image.as_deref().unwrap_or_default(),
-    )
 }
 
 /// Whether a share opens at `now_ms`: it has not expired, nor passed the
@@ -738,16 +535,6 @@ async fn song_at(
     })
 }
 
-fn headers(policy: String) -> Vec<(String, String)> {
-    vec![
-        ("Content-Security-Policy".to_owned(), policy),
-        ("X-Content-Type-Options".to_owned(), "nosniff".to_owned()),
-        ("Referrer-Policy".to_owned(), "no-referrer".to_owned()),
-        ("Cache-Control".to_owned(), "no-store".to_owned()),
-        ("X-Robots-Tag".to_owned(), "noindex".to_owned()),
-    ]
-}
-
 /// A visit is counted at most once a minute, so a page opened again and
 /// again does not write each time.
 const VISIT_EVERY_MS: i64 = 60_000;
@@ -802,76 +589,7 @@ pub async fn page(
         .enumerate()
         .filter_map(|(index, fid)| found.get(fid).map(|track| (index, track)))
         .collect();
-    let title = if !row.description.trim().is_empty() {
-        row.description.clone()
-    } else {
-        tracks
-            .first()
-            .filter(|(_, track)| !track.title.trim().is_empty())
-            .map(|(_, track)| {
-                if track.artist_name.trim().is_empty() {
-                    track.title.clone()
-                } else {
-                    format!("{} - {}", track.artist_name, track.title)
-                }
-            })
-            .unwrap_or_else(|| "Shared music".to_owned())
-    };
-    let song_word = if tracks.len() == 1 { "song" } else { "songs" };
-    let preview = preview_tags(&row, &tracks, &title, share_base, sig);
-    let mut html = String::new();
-    let _ = write!(
-        html,
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <meta name=\"robots\" content=\"noindex\"><title>{title}</title>{preview}\
-         <style>{STYLE}</style></head><body><main><h1>{title}</h1>\
-         <p class=cap>Shared from DroppedNeedle &middot; {count} {song_word}</p><ol>",
-        title = escape(&title),
-        count = tracks.len(),
-    );
-    let sig = escape(sig);
-    for (index, track) in tracks {
-        // A song with no release group has no cover to serve, so it gets
-        // no picture rather than a broken one.
-        let cover = if track.rg_mbid.is_some() {
-            format!(
-                "<img src=\"{}/{index}/cover?sig={sig}\" alt=\"\" loading=\"lazy\">",
-                row.id
-            )
-        } else {
-            String::new()
-        };
-        let title = escape(&track.title);
-        let artist = escape(&track.artist_name);
-        let duration = clock(track.duration_seconds)
-            .map(|length| {
-                let sep = if artist.is_empty() { "" } else { " &middot; " };
-                format!("{sep}<span class=d>{length}</span>")
-            })
-            .unwrap_or_default();
-        let _ = write!(
-            html,
-            "<li>{cover}<h2>{title}</h2><span>{artist}{duration}</span>\
-             <audio controls preload=\"none\" controlslist=\"nodownload\" \
-             aria-label=\"{title}\" src=\"{id}/{index}?sig={sig}\"></audio>{open}</li>",
-            id = row.id,
-            open = open_in(track),
-        );
-    }
-    html.push_str("</ol></main></body></html>");
-    let policy = format!(
-        "default-src 'none'; style-src {}; img-src 'self'; media-src 'self'; \
-         base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-        style_hash()
-    );
-    Opened::Page(Rendered {
-        status: 200,
-        content_type: "text/html; charset=utf-8".to_owned(),
-        headers: headers(policy),
-        body: html.into_bytes(),
-        stream: None,
-    })
+    Opened::Page(super::share_page::render(&row, &tracks, share_base, sig))
 }
 
 /// One request for a share's song.
@@ -939,12 +657,16 @@ fn rendered(outcome: Outcome) -> Option<Rendered> {
     })
 }
 
+/// The policy of every share answer that is not the page: songs, covers
+/// and fonts run nothing.
+pub(crate) const MEDIA_POLICY: &str = "sandbox; default-src 'none'";
+
 fn media_headers() -> Vec<(String, String)> {
     vec![
         ("X-Content-Type-Options".to_owned(), "nosniff".to_owned()),
         (
             "Content-Security-Policy".to_owned(),
-            "sandbox; default-src 'none'".to_owned(),
+            MEDIA_POLICY.to_owned(),
         ),
     ]
 }
@@ -982,44 +704,6 @@ pub async fn cover(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_search_query_is_percent_encoded_so_it_cannot_leave_the_link() {
-        assert_eq!(
-            percent_encode("AC/DC & \"Me\" <ü>"),
-            "AC%2FDC%20%26%20%22Me%22%20%3C%C3%BC%3E"
-        );
-        assert_eq!(percent_encode("a-b_c.d~e"), "a-b_c.d~e");
-    }
-
-    #[test]
-    fn a_search_query_takes_a_slash_as_a_space() {
-        let track = ViewTrack {
-            artist_name: "AC/DC".to_owned(),
-            title: "T.N.T.".to_owned(),
-            ..ViewTrack::default()
-        };
-        let links = open_in(&track);
-        assert!(links.starts_with("<p class=o>"), "{links}");
-        assert!(!links.contains("<nav"), "{links}");
-        assert!(
-            links.contains("href=\"https://open.spotify.com/search/AC%20DC%20T.N.T.\""),
-            "{links}"
-        );
-        assert!(
-            links.contains("aria-label=\"Spotify: search for T.N.T.\""),
-            "{links}"
-        );
-        assert!(!links.contains("%2F"), "{links}");
-    }
-
-    #[test]
-    fn escape_keeps_markup_out_of_the_page() {
-        assert_eq!(
-            escape("<script>\"a\" & 'b'</script>"),
-            "&lt;script&gt;&quot;a&quot; &amp; &#39;b&#39;&lt;/script&gt;"
-        );
-    }
 
     #[test]
     fn a_link_opens_only_with_its_whole_signature() {

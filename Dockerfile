@@ -112,12 +112,13 @@ RUN --mount=type=cache,id=droppedneedle-sccache,target=/sccache,sharing=locked \
 
 # The licence notices are written beside the compile, from the crates and
 # manifests the dependencies stage cooked from recipe.json. Only the about
-# config, template and model licence are copied here, so Rust source edits
-# keep this stage cached.
+# config, template, model licence and share page font licences are copied
+# here, so Rust source edits keep this stage cached.
 FROM dependencies AS notices
 COPY --from=about /usr/local/cargo/bin/cargo-about /usr/local/cargo/bin/cargo-about
 COPY server/about.toml server/about.hbs ./server/
 COPY server/sound/models/MSD_musicnn-LICENSE ./server/sound/models/MSD_musicnn-LICENSE
+COPY frontend/static/fonts/OFL-anton.txt frontend/static/fonts/OFL-inter.txt frontend/static/fonts/OFL-ibmplexmono.txt ./frontend/static/fonts/
 # The workspace graph holds every crate either binary links: the server's
 # (compat and sound included) and the tool's. about.toml skips build and dev
 # dependencies and our own private crates. A clarification in about.toml that
@@ -134,6 +135,15 @@ RUN printf '\n%s\nMSD_musicnn sound analysis model\n\n' \
         '--------------------------------------------------------------------------------' \
         >> /notices/NOTICES-server.txt \
     && cat server/sound/models/MSD_musicnn-LICENSE >> /notices/NOTICES-server.txt
+# The share page's fonts are built into the server too, so their licences
+# follow the model's.
+RUN printf '\n%s\nFonts served by share pages (SIL Open Font License 1.1)\n' \
+        '--------------------------------------------------------------------------------' \
+        >> /notices/NOTICES-server.txt \
+    && for font in anton inter ibmplexmono; do \
+        printf '\n' >> /notices/NOTICES-server.txt \
+        && cat "frontend/static/fonts/OFL-$font.txt" >> /notices/NOTICES-server.txt || exit 1; \
+    done
 
 # The notices alone, so a build that needs only them (the release files)
 # pulls this small layer from a remote cache, not cargo-about's.
@@ -147,6 +157,8 @@ COPY server/ ./server/
 COPY sdk/ ./sdk/
 # The custom CSS rules, which the server's check shares with the web UI's.
 COPY frontend/src/lib/stores/customCssRules.json ./frontend/src/lib/stores/customCssRules.json
+# The fonts the share pages serve under /share/.
+COPY frontend/static/fonts/anton-latin.woff2 frontend/static/fonts/inter-latin.woff2 frontend/static/fonts/ibmplexmono-600-latin.woff2 ./frontend/static/fonts/
 
 # Only the binaries stay in this layer, which keeps the build cache small. A
 # profile's output folder is target/<profile name>.

@@ -79,6 +79,7 @@ jobs:
               - 'server/**'
               - 'sdk/**'
               - 'frontend/src/lib/stores/customCssRules.json'
+              - 'frontend/static/fonts/**'
               - 'examples/plugins/**'
               - '.cargo/**'
               - 'rust-toolchain.toml'

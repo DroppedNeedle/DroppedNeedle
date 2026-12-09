@@ -93,6 +93,8 @@ fn rate_limit_budgets() {
         "/jellyfin/Items/abc/Images/Primary/0"
     ));
     assert!(!ratelimit::is_artwork_request("/jellyfin/Items/abc"));
+    // So are the share page's fonts, so a visit costs one public token.
+    assert!(ratelimit::skips_buckets("/share/fonts/inter.woff2"));
     assert!(ratelimit::is_mutation_request(
         "POST",
         "/subsonic/rest/star.view"

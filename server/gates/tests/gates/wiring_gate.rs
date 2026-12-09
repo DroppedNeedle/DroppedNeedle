@@ -90,6 +90,10 @@ const RULES: &[Rule] = &[
                 "library/src/tags/picard.rs",
                 "a compiled regular expression",
             ),
+            (
+                "compat/src/subsonic/share_page.rs",
+                "the share page's policy, hashed once from its compiled-in stylesheet and script",
+            ),
         ],
     },
     Rule {
