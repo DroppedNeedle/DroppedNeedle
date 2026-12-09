@@ -120,9 +120,47 @@ async fn a_share_link_plays_only_its_songs_until_it_closes() {
         "{html}"
     );
     assert!(!html.contains("<b>hi"), "{html}");
+    // One inline script runs, allowed by its hash; with nothing for it to
+    // fetch, and with scripts off the song keeps the browser's own player.
     let policy = headers["content-security-policy"].to_str().unwrap();
     assert!(policy.starts_with("default-src 'none'"), "{policy}");
-    assert!(!policy.contains("script"), "{policy}");
+    assert!(!policy.contains("connect-src"), "{policy}");
+    assert!(
+        policy.contains("require-trusted-types-for 'script'"),
+        "{policy}"
+    );
+    assert_eq!(html.matches("<script").count(), 1, "{html}");
+    let script = html
+        .split_once("<script>")
+        .and_then(|(_, rest)| rest.split_once("</script>"))
+        .expect("the page's script")
+        .0;
+    let script_hash = {
+        use base64::Engine as _;
+        use sha2::{Digest as _, Sha256};
+        base64::engine::general_purpose::STANDARD.encode(Sha256::digest(script.as_bytes()))
+    };
+    assert!(
+        policy.contains(&format!("script-src 'sha256-{script_hash}';")),
+        "{policy}"
+    );
+    assert!(html.contains("<audio controls"), "{html}");
+    // Every font the page names is served under /share/, which is all a
+    // link needs; nothing else is.
+    let fonts: Vec<&str> = html
+        .split("url(fonts/")
+        .skip(1)
+        .filter_map(|rest| rest.split_once(')').map(|(name, _)| name))
+        .collect();
+    assert_eq!(fonts.len(), 3, "{html}");
+    for font in fonts {
+        let (status, headers, body) = open(&rig, &format!("/share/fonts/{font}"), &[]).await;
+        assert_eq!(status, StatusCode::OK, "{font}");
+        assert_eq!(headers["content-type"], "font/woff2", "{font}");
+        assert!(body.starts_with(b"wOF2"), "{font}");
+    }
+    let (status, _, _) = open(&rig, "/share/fonts/other.woff2", &[]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
     // Each song links to a search for it in the streaming services.
     for search in [
         "https://open.spotify.com/search/",
@@ -237,7 +275,8 @@ async fn a_share_link_plays_only_its_songs_until_it_closes() {
         &format!("createShare?id={song_id}&id={album_id}"),
     )
     .await;
-    // With no description, the album's preview is named after it.
+    // With no description, the album's preview is named after it; the
+    // page knows what kind of share it shows.
     let album_title = album["shares"]["share"][0]["entry"][0]["album"]
         .as_str()
         .expect("album title");
@@ -247,11 +286,15 @@ async fn a_share_link_plays_only_its_songs_until_it_closes() {
             vec![
                 "<meta property=\"og:type\" content=\"music.album\">".to_owned(),
                 format!("<meta property=\"og:title\" content=\"{album_title}\">"),
+                "<body class=k-album>".to_owned(),
             ],
         ),
         (
             &picked,
-            vec!["<meta property=\"og:type\" content=\"website\">".to_owned()],
+            vec![
+                "<meta property=\"og:type\" content=\"website\">".to_owned(),
+                "<body class=k-songs>".to_owned(),
+            ],
         ),
     ] {
         let (made_id, made_sig) = parts(made["shares"]["share"][0]["url"].as_str().expect("url"));
@@ -329,7 +372,8 @@ async fn a_share_link_plays_only_its_songs_until_it_closes() {
     // Shares turned off: closed, and back when turned on again.
     rig.set_connect_apps(serde_json::json!({"shares_enabled": false}))
         .await;
-    for closed in [&page, &song_at(0)] {
+    // The fonts too, so an instance with shares off shows nothing there.
+    for closed in [page.as_str(), &song_at(0), "/share/fonts/inter.woff2"] {
         let (status, _, body) = open(&rig, closed, &[]).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{closed}");
         assert!(body.is_empty(), "{closed}");

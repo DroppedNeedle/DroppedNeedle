@@ -10,11 +10,11 @@
 //! device sending the same wrong password does not lock its address out,
 //! while every new guess still counts. Those repeats take a bucket of
 //! their own per address (5/s, burst 20) before they are checked again,
-//! so they stay cheap without the lockout. Media, artwork and Subsonic
-//! lyrics skip the buckets (a cover grid is dozens of requests at once, a
-//! library sync one lyrics call per track); every 429 carries
-//! `Retry-After`. Buckets and the bounded TTL maps are the native
-//! limiter's ([`droppedneedle_auth::session::rate_limit`]).
+//! so they stay cheap without the lockout. Media, artwork, Subsonic
+//! lyrics and the share page's fonts skip the buckets (a cover grid is
+//! dozens of requests at once, a library sync one lyrics call per track);
+//! every 429 carries `Retry-After`. Buckets and the bounded TTL maps are
+//! the native limiter's ([`droppedneedle_auth::session::rate_limit`]).
 //!
 //! Clients are keyed as the native limiter keys them ([`client_key`]), so
 //! an IPv6 client hopping addresses inside its /64 gets no fresh bucket
@@ -309,15 +309,18 @@ pub fn is_artwork_request(path: &str) -> bool {
     is_artwork_request_lower(&path.to_lowercase())
 }
 
-/// [`skips_buckets`] over a path already lowercased by the caller.
+/// [`skips_buckets`] over a path already lowercased by the caller. The
+/// share page's fonts are fixed bytes built into the server, cheaper than
+/// a cover, so a page's first visit costs one public token, not five.
 pub(crate) fn skips_buckets_lower(low: &str) -> bool {
     is_media_request_lower(low)
         || is_artwork_request_lower(low)
         || is_lyrics_sync_request_lower(low)
+        || low.starts_with("/share/fonts/")
 }
 
-/// Whether `path` skips the token buckets: media, artwork and the
-/// lyrics an app syncs.
+/// Whether `path` skips the token buckets: media, artwork, the lyrics an
+/// app syncs and the share page's fonts.
 pub fn skips_buckets(path: &str) -> bool {
     skips_buckets_lower(&path.to_lowercase())
 }

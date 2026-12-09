@@ -39,7 +39,7 @@ use crate::subsonic::value::{
 use crate::subsonic::{
     Credentials, Ctx, Settings, classify, endpoint, failure, normalize_endpoint,
 };
-use crate::subsonic::{picture, share};
+use crate::subsonic::{picture, share, share_page};
 use droppedneedle_auth::compat_auth::jellyfin::{MAX_AUTH_VALUE_LENGTH, extract_token};
 use droppedneedle_auth::compat_auth::prod::{CompatPasswords, SecretMatch};
 use droppedneedle_auth::compat_auth::subsonic::decode_subsonic_password;
@@ -540,6 +540,7 @@ pub fn subsonic_routes(state: SubsonicState) -> CompatRoutes {
                 .head(subsonic_dispatch),
         )
         .at(picture::PATH, get(subsonic_picture).head(subsonic_picture))
+        .at("/share/fonts/{file}", get(share_font).head(share_font))
         .at("/share/{token}", get(share_page).head(share_page))
         .at("/share/{token}/{index}", get(share_song).head(share_song))
         .at(
@@ -647,6 +648,33 @@ async fn share_page(
         .await,
         head,
     )
+}
+
+/// A font the share pages use, so they need nothing outside `/share/`.
+/// Like every `/share/` address it is the empty 404 while share links are
+/// off.
+async fn share_font(
+    State(state): State<SubsonicState>,
+    path: Result<Path<String>, axum::extract::rejection::PathRejection>,
+) -> Response {
+    use axum::http::header;
+    let font = path
+        .ok()
+        .filter(|_| state.settings.subsonic().shares_enabled)
+        .and_then(|Path(file)| share_page::font(&file));
+    match font {
+        Some(bytes) => (
+            [
+                (header::CONTENT_TYPE, "font/woff2"),
+                (header::CACHE_CONTROL, "public, max-age=604800"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::CONTENT_SECURITY_POLICY, share::MEDIA_POLICY),
+            ],
+            bytes,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 /// One of a share's songs, with ranges.
