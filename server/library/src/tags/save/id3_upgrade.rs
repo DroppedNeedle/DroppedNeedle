@@ -184,6 +184,7 @@ pub(super) fn as_saved(tag: DeepId3) -> Result<DeepId3, Refusal> {
 /// existing v2.3 tag is mixed or `edits` need ID3v2.4, else as it is.
 pub(super) fn as_saved_for_edits(tag: DeepId3, edits: &[TagEdit]) -> Result<DeepId3, Refusal> {
     if needs_v24(&tag, edits) {
+        let tag = without_edited_conflicts(&tag, edits).unwrap_or(tag);
         Ok(upgrade_to_v24(&tag)?.tag)
     } else {
         Ok(tag)
@@ -201,7 +202,8 @@ pub(super) fn upgrade_notes_for_edits(
     if !needs_v24(tag, edits) {
         return Ok(Vec::new());
     }
-    let upgrade = upgrade_to_v24(tag)?;
+    let edited = without_edited_conflicts(tag, edits);
+    let upgrade = upgrade_to_v24(edited.as_ref().unwrap_or(tag))?;
     let first = if holds_v24_frames(tag) {
         UPGRADE_NOTE
     } else if holds_non_genre_multi_valued_text(tag) {
@@ -214,6 +216,41 @@ pub(super) fn upgrade_notes_for_edits(
     let mut notes = vec![first.to_owned()];
     notes.extend(upgrade.conflicts);
     Ok(notes)
+}
+
+/// The tag without the frames of each field `edits` write that holds
+/// copies which disagree, or `None` when there are none. The save gives such
+/// a field the edit's value, so nothing it keeps is lost, as a v2.3 save
+/// that edits the field allows (`check_edits`).
+fn without_edited_conflicts(tag: &DeepId3, edits: &[TagEdit]) -> Option<DeepId3> {
+    let owns = |field: TagField, key: &str| {
+        [false, true].into_iter().any(|v23| match field.id3(v23) {
+            Id3Target::Text(id) => key == id,
+            Id3Target::User(desc) => key
+                .strip_prefix("TXXX:")
+                .is_some_and(|own| own.eq_ignore_ascii_case(desc)),
+            Id3Target::SplitDate => matches!(key, "TYER" | "TDAT" | "TIME"),
+            _ => false,
+        })
+    };
+    let fields: Vec<TagField> = edits
+        .iter()
+        .map(|edit| edit.field)
+        .filter(|field| {
+            tag.conflicting_text_keys
+                .iter()
+                .any(|key| owns(*field, key))
+        })
+        .collect();
+    if fields.is_empty() {
+        return None;
+    }
+    let mut tag = tag.clone();
+    tag.frames
+        .retain(|frame| !fields.iter().any(|field| owns(*field, &frame_key(frame))));
+    tag.conflicting_text_keys
+        .retain(|key| !fields.iter().any(|field| owns(*field, key)));
+    Some(tag)
 }
 
 /// Frames lofty 0.25.4 keeps only once per tag: a second one replaces
