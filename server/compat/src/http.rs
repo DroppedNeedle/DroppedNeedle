@@ -636,7 +636,15 @@ async fn share_page(
     };
     let settings = state.settings.subsonic();
     share_response(
-        share::page(&state.store, &settings, &id, &sig, head).await,
+        share::page(
+            &state.store,
+            &settings,
+            &id,
+            &sig,
+            head,
+            share_address(&state.settings, &state.listener, None).as_deref(),
+        )
+        .await,
         head,
     )
 }
@@ -683,7 +691,15 @@ async fn share_cover(
     };
     let settings = state.settings.subsonic();
     share_response(
-        share::cover(&state.store, &settings, &id, &sig, index).await,
+        share::cover(
+            &state.store,
+            &settings,
+            &id,
+            &sig,
+            index,
+            share::cover_size(raw_query.as_deref()),
+        )
+        .await,
         head,
     )
 }

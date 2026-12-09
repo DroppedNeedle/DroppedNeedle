@@ -44,19 +44,19 @@ droppedneedle_kernel::sql! {
     /// Delete one bookmark.
     pub(super) DELETE_BOOKMARK = "DELETE FROM compat_bookmarks WHERE user_id = ?1 AND file_id = ?2";
     /// Make a share.
-    pub(super) PUT_SHARE = "INSERT INTO compat_shares (user_id, description, created_at, expires_at) \
-        VALUES (?1, ?2, ?3, ?4)";
+    pub(super) PUT_SHARE = "INSERT INTO compat_shares (user_id, description, created_at, expires_at, \
+        kind) VALUES (?1, ?2, ?3, ?4, ?5)";
     /// Add one song to a share.
     pub(super) PUT_SHARE_TRACK = "INSERT INTO compat_share_tracks (share_id, position, file_id) \
         VALUES (?1, ?2, ?3)";
     /// One share, with its owner's role.
     pub(super) SHARE = "SELECT share.id, share.user_id, share.description, share.created_at, \
-        share.expires_at, share.last_visited_at, share.visit_count, owner.role \
+        share.expires_at, share.last_visited_at, share.visit_count, owner.role, share.kind \
         FROM compat_shares share JOIN auth_users owner ON owner.id = share.user_id \
         WHERE share.id = ?1";
     /// A user's shares, newest first, with their role.
     pub(super) SHARES_OF = "SELECT share.id, share.user_id, share.description, share.created_at, \
-        share.expires_at, share.last_visited_at, share.visit_count, owner.role \
+        share.expires_at, share.last_visited_at, share.visit_count, owner.role, share.kind \
         FROM compat_shares share JOIN auth_users owner ON owner.id = share.user_id \
         WHERE share.user_id = ?1 ORDER BY share.created_at DESC, share.id DESC";
     pub(super) row ShareColumns for [SHARE, SHARES_OF] {
@@ -68,6 +68,7 @@ droppedneedle_kernel::sql! {
         last_visited_at: Option<i64>,
         visit_count: i64,
         role: String,
+        kind: Option<crate::shares::ShareKind>,
     }
     /// The songs of all of a user's shares, by share and in order.
     pub(super) SHARE_TRACKS_OF = "SELECT track.share_id, track.file_id \

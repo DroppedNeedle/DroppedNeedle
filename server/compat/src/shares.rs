@@ -9,12 +9,32 @@
 use std::collections::HashMap;
 
 use rusqlite::{OptionalExtension as _, params};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 use crate::sql;
 use droppedneedle_catalog::collections::db::{CollectionsDb, StoreError};
 
 /// Most songs one share holds.
 pub const MAX_SHARE_TRACKS: usize = 500;
+
+/// What a share is made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareKind {
+    /// One library song, by track id.
+    Track,
+    /// Every song of a library album, by album id.
+    Album,
+    /// Every library song of a playlist the caller may see, by playlist id.
+    Playlist,
+}
+
+droppedneedle_kernel::spelled!(ShareKind {
+    Track => "track",
+    Album => "album",
+    Playlist => "playlist",
+});
 
 /// One share, without its songs. Times are unix milliseconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +48,9 @@ pub struct ShareRow {
     pub visit_count: i64,
     /// The owner's role now.
     pub owner_role: String,
+    /// The one song, album or playlist it was made from; `None` for songs
+    /// picked in an app.
+    pub kind: Option<ShareKind>,
 }
 
 impl From<sql::ShareColumns> for ShareRow {
@@ -41,6 +64,7 @@ impl From<sql::ShareColumns> for ShareRow {
             last_visited_at: row.last_visited_at,
             visit_count: row.visit_count,
             owner_role: row.role,
+            kind: row.kind,
         }
     }
 }
@@ -62,6 +86,7 @@ impl CompatShares {
         &self,
         user_id: &str,
         description: &str,
+        kind: Option<ShareKind>,
         file_ids: &[String],
         now_ms: i64,
         expires_at: i64,
@@ -75,7 +100,7 @@ impl CompatShares {
             .write("compat.share.create", move |tx| {
                 tx.execute(
                     sql::PUT_SHARE.text(),
-                    params![user_id, description, now_ms, expires_at],
+                    params![user_id, description, now_ms, expires_at, kind],
                 )?;
                 let id = tx.last_insert_rowid();
                 let mut add = tx.prepare(sql::PUT_SHARE_TRACK.text())?;
