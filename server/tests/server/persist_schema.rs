@@ -78,7 +78,7 @@ fn fresh_migrate_marks_version_and_seeds() {
             &connection,
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'"
         ),
-        85
+        87
     );
 
     let catalog: (i64, i64) = connection
@@ -619,8 +619,8 @@ const SHIPPED: &[(&str, &str)] = &[
         "3df94bf42f5153cac46947f9d8c6918c05d4ca9543a4ede104e8f94c0fe7edeb",
     ),
     (
-        "0215_server_play_counts.sql",
-        "900cb261e5890fb896e64707700a82cba9d4cbb1a755bd2d6ce4a935780970e3",
+        "0212_server_play_counts.sql",
+        "3dc640b6237e2d9597a32eef0947dad2103665baf17de706db759fe444f042a1",
     ),
 ];
 
@@ -11153,15 +11153,17 @@ fn local_track_isrcs_upgrade_backfills_triggers_and_seeks_covering_index() {
     );
 }
 
-/// The backfill and triggers agree with history through edit, detach and account removal.
+/// The backfill and triggers agree with history through insert, retarget,
+/// track move, detach, single delete, and account removal.
 #[test]
 fn server_play_counts_upgrade_and_keep_in_step_with_history() {
-    let at = MIGRATIONS.iter().position(|m| m.version == 215).unwrap();
+    let at = MIGRATIONS.iter().position(|m| m.version == 212).unwrap();
     let conn = migrate(
         Connection::open_in_memory().unwrap(),
         &Chain::new(&MIGRATIONS[..at], None),
     )
     .unwrap();
+    assert_eq!(scalar(&conn, "PRAGMA user_version"), 211);
     conn.execute_batch(
         "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u','User',1), ('v','Visitor',1);
          INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
@@ -11181,8 +11183,10 @@ fn server_play_counts_upgrade_and_keep_in_step_with_history() {
              VALUES ('p1','u','t','a','ar','Track','Artist',1000),
                     ('p2','v',NULL,'a','ar','Album','Artist',2000),
                     ('p3','v',NULL,NULL,NULL,'Unknown','Unknown',3000);",
-    ).unwrap();
+    )
+    .unwrap();
     let conn = migrate(conn, &CHAIN).unwrap();
+    assert_eq!(scalar(&conn, "PRAGMA user_version"), latest_version());
     let totals = || {
         texts(
             &conn,
@@ -11190,29 +11194,70 @@ fn server_play_counts_upgrade_and_keep_in_step_with_history() {
             [],
         )
     };
-    assert_eq!(totals(), ["album:a:1", "artist:ar:2", "track:t:1"]);
+    // Backfill rolls track plays (p1) + direct album plays (p2) into album:a without double counting.
+    assert_eq!(totals(), ["album:a:2", "artist:ar:2", "track:t:1"]);
+
+    // Unfiled insert is a no-op; filed insert increments all three kinds.
     conn.execute_batch(
         "INSERT INTO library_play_history
              (id,user_id,local_track_id,local_album_id,local_artist_id,track_name,artist_name,played_at)
-             VALUES ('p4','v','t','a','ar','Track','Artist',4000);
-         UPDATE library_play_history SET local_track_id = 't', local_album_id = 'b',
+             VALUES ('p-unfiled','v',NULL,NULL,NULL,'Unfiled','Unfiled',3500),
+                    ('p4','v','t','a','ar','Track','Artist',4000);",
+    )
+    .unwrap();
+    assert_eq!(totals(), ["album:a:3", "artist:ar:3", "track:t:2"]);
+
+    // Single-column artist retarget updates only artist counts (album and track stay unchanged).
+    conn.execute_batch("UPDATE library_play_history SET local_artist_id = 'ar2' WHERE id = 'p1';")
+        .unwrap();
+    assert_eq!(
+        totals(),
+        ["album:a:3", "artist:ar:2", "artist:ar2:1", "track:t:2"]
+    );
+
+    // Retargeting p2 onto track t (which is on album a) keeps album:a at 3 while adding track:t.
+    // Non-key played_at update is ignored.
+    conn.execute_batch(
+        "UPDATE library_play_history SET local_track_id = 't', local_album_id = 'b',
              local_artist_id = 'ar2' WHERE id = 'p2';
          UPDATE library_play_history SET played_at = 9 WHERE id = 'p1';",
-    ).unwrap();
-    assert_eq!(totals(), ["artist:ar:2", "artist:ar2:1", "track:t:3"]);
+    )
+    .unwrap();
+    assert_eq!(
+        totals(),
+        ["album:a:3", "artist:ar:1", "artist:ar2:2", "track:t:3"]
+    );
+
+    // Moving played track t from album a to album b shifts all 3 of t's plays to album b.
+    // Syncing local_album_id on history rows for track t afterwards does not double-move.
     conn.execute_batch(
-        "UPDATE library_play_history SET local_track_id = NULL, local_album_id = 'b'
+        "UPDATE local_tracks SET local_album_id = 'b' WHERE id = 't';
+         UPDATE library_play_history SET local_album_id = 'b' WHERE local_track_id = 't';",
+    )
+    .unwrap();
+    assert_eq!(
+        totals(),
+        ["album:b:3", "artist:ar:1", "artist:ar2:2", "track:t:3"]
+    );
+
+    // Detaching p2 back to direct album a and deleting p4 updates rolled-up album and track counts.
+    conn.execute_batch(
+        "UPDATE library_play_history SET local_track_id = NULL, local_album_id = 'a'
              WHERE id = 'p2';
          DELETE FROM library_play_history WHERE id = 'p4';",
     )
     .unwrap();
     assert_eq!(
         totals(),
-        ["album:b:1", "artist:ar:1", "artist:ar2:1", "track:t:1"]
+        ["album:a:1", "album:b:1", "artist:ar2:2", "track:t:1"]
     );
+
+    // Deleting user v subtracts v's plays (p2) in one grouped pass without double-decrement.
     conn.execute_batch("DELETE FROM auth_users WHERE id = 'v'")
         .unwrap();
-    assert_eq!(totals(), ["artist:ar:1", "track:t:1"]);
+    assert_eq!(totals(), ["album:b:1", "artist:ar2:1", "track:t:1"]);
+
+    // Detaching the last remaining play (p1) empties media_server_play_counts.
     conn.execute_batch(
         "UPDATE library_play_history SET local_track_id = NULL, local_album_id = NULL,
              local_artist_id = NULL WHERE id = 'p1';",

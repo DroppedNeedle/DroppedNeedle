@@ -295,12 +295,13 @@ const TRACK_SORTS: [TrackSort; 5] = [
 ];
 
 /// Every artist sort.
-const ARTIST_SORTS: [ArtistSort; 5] = [
+const ARTIST_SORTS: [ArtistSort; 6] = [
     ArtistSort::Name,
     ArtistSort::DateAdded,
     ArtistSort::AlbumCount,
     ArtistSort::AppearanceCount,
     ArtistSort::MyPlays,
+    ArtistSort::ServerPlays,
 ];
 
 /// The album list's id order for each sort and direction over every album
@@ -719,7 +720,7 @@ async fn filtered_player_totals_count_once_per_revision() {
 /// The artist list's id order for each sort and direction over every
 /// credited artist of the small fixture, `u-load`'s plays
 /// ([`seed_artist_plays`]) ordering by plays.
-const ARTIST_ORDERS: [(ArtistSort, bool, [&str; 3]); 10] = [
+const ARTIST_ORDERS: [(ArtistSort, bool, [&str; 3]); 12] = [
     (ArtistSort::Name, false, ["a1", "a2", "a3"]),
     (ArtistSort::Name, true, ["a3", "a2", "a1"]),
     (ArtistSort::AlbumCount, false, ["a3", "a1", "a2"]),
@@ -730,6 +731,8 @@ const ARTIST_ORDERS: [(ArtistSort, bool, [&str; 3]); 10] = [
     (ArtistSort::AppearanceCount, true, ["a1", "a3", "a2"]),
     (ArtistSort::MyPlays, false, ["a1", "a3", "a2"]),
     (ArtistSort::MyPlays, true, ["a2", "a3", "a1"]),
+    (ArtistSort::ServerPlays, false, ["a3", "a2", "a1"]),
+    (ArtistSort::ServerPlays, true, ["a1", "a2", "a3"]),
 ];
 
 /// Plays filed under the small fixture's artists: `u-load` played Boreal
@@ -1813,6 +1816,67 @@ async fn assert_hot_plans(db: &Db) {
                         "{scope:?} by {sort:?}, descending {descending}, after {after}: {plan:?}"
                     );
                 }
+            }
+        }
+    }
+
+    // Server play totals seek the aggregate table's primary key directly,
+    // without touching local_tracks or library_play_history.
+    let plan = explain(
+        db,
+        sql::SERVER_PLAY_TOTALS.text(),
+        &[ExplainBind::Text(Some(
+            r#"{"artist":["a1"],"album":["al1"],"track":["t1"]}"#,
+        ))],
+    )
+    .await;
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("SEARCH p USING PRIMARY KEY (item_kind=? AND item_id=?)")),
+        "server play totals seek media_server_play_counts by primary key: {plan:?}"
+    );
+    assert!(
+        !plan
+            .iter()
+            .any(|line| line.contains("local_tracks") || line.contains("library_play_history")),
+        "server play totals never read local_tracks or library_play_history: {plan:?}"
+    );
+
+    // Server plays artist sort drives off library_artist_counts with PK seeks
+    // into media_server_play_counts and no correlated scope subqueries.
+    for scope in [
+        ArtistScope::All,
+        ArtistScope::AlbumArtists,
+        ArtistScope::Contributors,
+    ] {
+        for descending in [false, true] {
+            for after in [false, true] {
+                let plan = explain_unbound(
+                    db,
+                    &sql::artist_page(
+                        scope,
+                        ArtistSort::ServerPlays,
+                        descending,
+                        after,
+                        false,
+                        false,
+                    ),
+                )
+                .await;
+                assert!(
+                    plan.iter().any(|line| line.contains(
+                        "SEARCH server_plays USING PRIMARY KEY (item_kind=? AND item_id=?)"
+                    )),
+                    "server plays sort seeks media_server_play_counts by primary key ({scope:?}, desc={descending}, after={after}): {plan:?}"
+                );
+                assert!(
+                    !plan.iter().any(|line| {
+                        line.contains("library_play_history")
+                            || line.contains("CORRELATED")
+                            || line.contains("local_artists")
+                    }),
+                    "server plays sort drives off library_artist_counts with no correlated subquery ({scope:?}, desc={descending}, after={after}): {plan:?}"
+                );
             }
         }
     }

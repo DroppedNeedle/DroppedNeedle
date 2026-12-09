@@ -1447,19 +1447,13 @@ droppedneedle_kernel::sql! {
     family PLAYER_HISTORY_ALBUMS = player_history_albums;
     /// One listener's play count and last play for some items of one kind.
     family PLAYER_PLAY_STATS = player_play_stats;
-    /// Counts only, by the requested local IDs. Album-only plays have no
-    /// track to join through and keep the album originally recorded.
+    /// Counts only, by the requested local IDs. Album counts already roll up
+    /// direct album plays and plays of tracks currently on the album.
     pub(crate) SERVER_PLAY_TOTALS = "WITH requested(kind, id) AS MATERIALIZED ( \
         SELECT DISTINCT groups.key, ids.value FROM json_each(?1) groups \
         CROSS JOIN json_each(groups.value) ids \
-    ), counted AS ( \
-        SELECT q.kind, q.id, p.plays FROM requested q CROSS JOIN media_server_play_counts p \
-        ON p.item_kind = q.kind AND p.item_id = q.id \
-        UNION ALL \
-        SELECT q.kind, q.id, p.plays FROM requested q CROSS JOIN local_tracks t \
-        ON t.local_album_id = q.id CROSS JOIN media_server_play_counts p \
-        ON p.item_kind = 'track' AND p.item_id = t.id WHERE q.kind = 'album' \
-    ) SELECT kind, id, SUM(plays) AS plays FROM counted GROUP BY kind, id";
+    ) SELECT q.kind, q.id, p.plays FROM requested q CROSS JOIN media_server_play_counts p \
+    ON p.item_kind = q.kind AND p.item_id = q.id";
     pub(super) row ServerPlayRow for [SERVER_PLAY_TOTALS] {
         kind: crate::collections::store::ratings::RatedKind, id: String, plays: i64,
     }
@@ -2086,12 +2080,25 @@ fn counts_walk(scope: ArtistScope, sort: ArtistSort) -> bool {
         && !matches!(scope, ArtistScope::WithMusic)
 }
 
+/// True when `ArtistSort::ServerPlays` drives off `library_artist_counts s`
+/// instead of scanning `local_artists` with correlated scope subqueries.
+fn server_plays_counts_drive(scope: ArtistScope, sort: ArtistSort) -> bool {
+    sort == ArtistSort::ServerPlays && !matches!(scope, ArtistScope::WithMusic)
+}
+
 /// The artist list's order for one scope, sort and direction. The count
 /// sorts break ties by name, A to Z, in both directions. Over the kept
 /// counts every key runs one way, so most first reads the negated count;
 /// elsewhere the counts are joined to the artist, zero with no row.
 pub(crate) fn artist_keys(scope: ArtistScope, sort: ArtistSort, descending: bool) -> Vec<OrderKey> {
     let d = descending;
+    if server_plays_counts_drive(scope, sort) {
+        return vec![
+            ("COALESCE(server_plays.plays, 0)", d),
+            ("s.folded_name", false),
+            ("s.local_artist_id", false),
+        ];
+    }
     let walk = counts_walk(scope, sort);
     let count = match (sort, d, walk) {
         (ArtistSort::Name, ..) => return vec![("r.folded_name", d), ("r.id", d)],
@@ -2153,6 +2160,34 @@ pub(crate) fn artist_page(
     rated: bool,
 ) -> String {
     let keys = artist_keys(scope, sort, descending);
+    if server_plays_counts_drive(scope, sort) {
+        let scope_where = match scope {
+            ArtistScope::AlbumArtists => "s.album_count > 0",
+            ArtistScope::Contributors => "(s.album_count = 0 OR s.appearance_count > 0)",
+            ArtistScope::All | ArtistScope::WithMusic => "1",
+        };
+        let page = |lead: &str, limit: &str| {
+            format!(
+                "SELECT {lead}{} FROM library_artist_counts s \
+                 LEFT JOIN media_server_play_counts server_plays \
+                     ON server_plays.item_kind = 'artist' AND server_plays.item_id = s.local_artist_id \
+                 WHERE {scope_where} AND (? IS NULL OR s.folded_name LIKE ? ESCAPE '\\'){} \
+                 ORDER BY {} LIMIT {limit}",
+                key_columns(&keys),
+                after(&keys, after_cursor),
+                order_by(&keys)
+            )
+        };
+        return if min_tracks || rated {
+            with_min_tracks(
+                &keys,
+                &artist_tests(scope, ArtistIdCol::Walk, min_tracks, rated),
+                |lead| page(lead, "-1"),
+            )
+        } else {
+            page("", "?")
+        };
+    }
     if !counts_walk(scope, sort) {
         return artist_list_page(
             scope,

@@ -104,15 +104,19 @@ async fn server_play_totals_are_aggregate_and_admin_only() {
           ('play-a','user-ada','t1','al1','a1','Song','Artist',1000),
           ('play-b','u1','t1','al1','a1','Song','Artist',2000),
           ('play-album','u1',NULL,'al1','a1','Album','Artist',3000);",
-    ).await;
+    )
+    .await;
     let rig = AuthRig::new("server-play-totals").await;
-    let request = || {
+    let post_totals = |body: String| {
         Request::post("/api/v3/library/play-totals")
             .header("content-type", "application/json")
-            .body(Body::from(
-                r#"{"artists":["a1"],"tracks":["t1","t1","t2"],"albums":["al1"]}"#,
-            ))
+            .body(Body::from(body))
             .unwrap()
+    };
+    let request = || {
+        post_totals(
+            r#"{"artists":["a1"],"tracks":["t1","t1","t2"],"albums":["al1","al2"]}"#.to_owned(),
+        )
     };
     let allowed = app(
         deps(&rig, fixture.runtime.db(), None),
@@ -131,11 +135,43 @@ async fn server_play_totals_are_aggregate_and_admin_only() {
             "artists":{"a1":3},"tracks":{"t1":2},"albums":{"al1":3}
         })
     );
-    let refused = app(deps(&rig, fixture.runtime.db(), None), Some(ADA))
-        .oneshot(request())
+
+    // Moving played track t1 to al2 shifts its 2 plays onto al2 while al1 keeps its direct play.
+    seed(
+        &fixture,
+        "UPDATE local_tracks SET local_album_id = 'al2' WHERE id = 't1';",
+    )
+    .await;
+    let after_move = app(
+        deps(&rig, fixture.runtime.db(), None),
+        Some(("user-root", Role::Admin)),
+    )
+    .oneshot(request())
+    .await
+    .unwrap();
+    assert_eq!(after_move.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(after_move.into_body(), 4096)
         .await
         .unwrap();
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        serde_json::json!({
+            "artists":{"a1":3},"tracks":{"t1":2},"albums":{"al1":1,"al2":2}
+        })
+    );
+
+    // Requests exceeding 250 item IDs fail with 400.
+    let too_many_ids: Vec<String> = (0..251).map(|i| format!("a-{i}")).collect();
+    let too_many = app(
+        deps(&rig, fixture.runtime.db(), None),
+        Some(("user-root", Role::Admin)),
+    )
+    .oneshot(post_totals(
+        serde_json::json!({ "artists": too_many_ids }).to_string(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(too_many.status(), StatusCode::BAD_REQUEST);
 
     let ranked = "/api/v3/library/artists?sort=server_plays&order=desc&limit=1";
     let (status, top) = get(
@@ -149,18 +185,27 @@ async fn server_play_totals_are_aggregate_and_admin_only() {
     assert_eq!(status, StatusCode::OK, "{top}");
     assert_eq!(top["items"][0]["id"], "a1");
     assert_eq!(top["server_plays"], serde_json::json!({"a1":3}));
-    let (status, _) = get(
-        app(deps(&rig, fixture.runtime.db(), None), Some(ADA)),
-        ranked,
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _) = get(
-        app(deps(&rig, fixture.runtime.db(), None), Some(ADA)),
-        "/api/v3/library/artists?include_server_plays=true",
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Both plain users and trusted curators are refused across all three admin surfaces.
+    for caller in [ADA, ("user-curator", Role::Trusted)] {
+        let refused = app(deps(&rig, fixture.runtime.db(), None), Some(caller))
+            .oneshot(request())
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{caller:?}");
+        let (status, _) = get(
+            app(deps(&rig, fixture.runtime.db(), None), Some(caller)),
+            ranked,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{caller:?}");
+        let (status, _) = get(
+            app(deps(&rig, fixture.runtime.db(), None), Some(caller)),
+            "/api/v3/library/artists?include_server_plays=true",
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{caller:?}");
+    }
 }
 
 /// Router signed in as `caller`, or anonymous when None.

@@ -909,6 +909,11 @@ pub async fn list_artists(
     let favorites_of = favorites_of(query.favorites, user_id);
     let favorites = favorites_of.is_some();
     let sort = artist_sort(query.sort, favorites);
+    if sort == ArtistSort::ServerPlays && server_plays_admin.is_none() {
+        return Err(LibraryFailure::Forbidden(
+            "Server play totals are restricted to administrators.".to_owned(),
+        ));
+    }
     let descending = descending(query.order, sort == ArtistSort::Favorited);
     // The count sorts' cursors hold the kept counts, the negated count when
     // most come first; the tag turns a cursor from before them into a 400.
@@ -947,8 +952,8 @@ pub async fn list_artists(
     let ids: Vec<String> = page.items.iter().map(|record| record.id.clone()).collect();
     let favorites = favorites_for(deps, user_id, "artist", &ids).await?;
     let missing = artists_missing_art(deps, &page.items).await?;
-    let server_plays = if server_plays_admin.is_some() {
-        Some(super::play_totals::artist_totals(deps, ids.clone()).await?)
+    let server_plays = if let Some(admin) = server_plays_admin {
+        Some(super::play_totals::artist_totals(deps, admin, ids.clone()).await?)
     } else {
         None
     };

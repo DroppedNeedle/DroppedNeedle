@@ -119,13 +119,13 @@
 		} as const;
 	});
 
-	const labels = $derived.by(() => {
-		const { serverPlays, ...personal } = columnLabels;
-		return {
-			...personal,
-			...(browse.scope === 'contributors' ? { tracks: 'Appearances' } : {}),
-			...(canSeeServerPlays ? { serverPlays } : {})
+	const labels = $derived.by((): Partial<Record<Column, string>> => {
+		const out: Partial<Record<Column, string>> = {
+			...columnLabels,
+			...(browse.scope === 'contributors' ? { tracks: 'Appearances' } : {})
 		};
+		if (!canSeeServerPlays) delete out.serverPlays;
+		return out;
 	});
 	// The columns a heading sorts by; the others have no server order.
 	const columnSort = $derived<Partial<Record<Column, ArtistSort>>>({
@@ -146,7 +146,7 @@
 		favorites: browse.favorites,
 		// Asked for with the table whatever its columns, so ticking one keeps the list in place.
 		includePlayStats: tableLayout,
-		includeServerPlays: tableLayout && columns.includes('serverPlays')
+		includeServerPlays: tableLayout && canSeeServerPlays
 	});
 	rememberFilters(initialMode === 'favorites' ? 'favorite-artists' : 'artists', [
 		'min_tracks',
@@ -395,9 +395,9 @@
 					/>
 				{/if}
 			</div>
-			<div class="ml-auto flex min-w-0 items-center gap-2">
+			<div class="ml-auto flex min-w-0 items-center gap-2 max-sm:gap-1.5">
 				<select
-					class="select dn-toolbar__select min-w-0 max-sm:flex-1"
+					class="select dn-toolbar__select min-w-0 max-sm:flex-1 max-sm:pe-7 max-sm:text-sm"
 					value="{browse.sortBy}:{browse.sortOrder}"
 					onchange={handleSortChange}
 					aria-label="Sort artists"

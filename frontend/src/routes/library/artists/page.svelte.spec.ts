@@ -47,8 +47,40 @@ async function screen(width: number, height: number): Promise<void> {
 	onTestFinished(() => page.viewport(before, beforeHeight));
 }
 
-it('shows server plays beside my plays and sends the admin sort to the server', async () => {
+it('shows server plays beside my plays for admins without refetching on toggle and strips it for non-admins', async () => {
 	await screen(1280, 800);
+	const endpoint = 'GET /api/v3/library/artists' as const;
+	// Non-admin opening a shared admin URL strips both column and sort without sending admin params.
+	authStore.setUser(
+		toAuthUser({
+			id: 'artist-user',
+			display_name: 'Listener',
+			role: 'user',
+			email: null,
+			avatar_url: null,
+			username: 'listener',
+			username_display: 'Listener'
+		})
+	);
+	onTestFinished(() => authStore.clear());
+	testPage.url = new URL(
+		'http://localhost/library/artists?layout=list&columns=plays,serverPlays&sort=server_plays'
+	);
+	const userApi = fakeApi({
+		[endpoint]: artists,
+		'GET /api/v3/library/artists/letters': { letters: [{ key: 'F', position: 0, count: 1 }] }
+	});
+	const userView = await renderWithQuery(ArtistsPage, {});
+	const userTable = page.getByRole('table', { name: 'Album artists' });
+	await expect.element(userTable.getByRole('cell', { name: '27', exact: true })).toBeVisible();
+	await expect
+		.element(userTable.getByRole('columnheader', { name: 'Server plays' }))
+		.not.toBeInTheDocument();
+	expect(userApi.calls(endpoint).every((c) => !c.query.has('include_server_plays'))).toBe(true);
+	expect(userApi.calls(endpoint).every((c) => c.query.get('sort') !== 'server_plays')).toBe(true);
+	userView.unmount();
+
+	// Admin sees Server plays in canonical menu/table order, toggles it without refetching, and sorts by it.
 	authStore.setUser(
 		toAuthUser({
 			id: 'artist-admin',
@@ -60,17 +92,48 @@ it('shows server plays beside my plays and sends the admin sort to the server', 
 			username_display: 'Admin'
 		})
 	);
-	onTestFinished(() => authStore.clear());
-	testPage.url = new URL('http://localhost/library/artists?layout=list&columns=plays,serverPlays');
-	const endpoint = 'GET /api/v3/library/artists' as const;
+	testPage.url = new URL(
+		'http://localhost/library/artists?layout=list&columns=plays,serverPlays,lastPlayed'
+	);
 	const api = fakeApi({
 		[endpoint]: { ...artists, server_plays: { 'artist-1': 145 } },
-		'GET /api/v3/library/artists/letters': { letters: [] }
+		'GET /api/v3/library/artists/letters': { letters: [{ key: 'F', position: 0, count: 1 }] }
 	});
 	await renderWithQuery(ArtistsPage, {});
 	const table = page.getByRole('table', { name: 'Album artists' });
 	await expect.element(table.getByRole('cell', { name: '27', exact: true })).toBeVisible();
 	await expect.element(table.getByRole('cell', { name: '145', exact: true })).toBeVisible();
+
+	// Columns menu order matches rendered table column order (Server plays before Last played).
+	await expect.element(table.getByRole('columnheader').nth(1)).toHaveTextContent('My plays');
+	await expect.element(table.getByRole('columnheader').nth(2)).toHaveTextContent('Server plays');
+	await expect.element(table.getByRole('columnheader').nth(3)).toHaveTextContent('Last played');
+
+	const beforeQueries = api.calls(endpoint).map((c) => c.query.toString());
+	const beforeLast = beforeQueries.at(-1);
+	await page.getByRole('button', { name: 'Columns' }).click();
+	const checkboxes = page.getByRole('checkbox');
+	await expect.element(checkboxes.nth(3)).toHaveAccessibleName('My plays');
+	await expect.element(checkboxes.nth(4)).toHaveAccessibleName('Server plays');
+	await expect.element(checkboxes.nth(5)).toHaveAccessibleName('Last played');
+
+	// Toggling Server plays off and back on must not change the query or refetch.
+	await page.getByRole('checkbox', { name: 'Server plays', exact: true }).click();
+	await expect
+		.element(table.getByRole('columnheader', { name: 'Server plays' }))
+		.not.toBeInTheDocument();
+	await page.getByRole('checkbox', { name: 'Server plays', exact: true }).click();
+	await userEvent.keyboard('{Escape}');
+	await expect.element(table.getByRole('cell', { name: '145', exact: true })).toBeVisible();
+	expect(
+		new Set(
+			api
+				.calls(endpoint)
+				.map((c) => c.query.toString())
+				.slice(beforeQueries.length - 1)
+		)
+	).toEqual(new Set([beforeLast]));
+
 	await table.getByRole('button', { name: 'Server plays' }).click();
 	await expect.poll(() => api.calls(endpoint).at(-1)?.query.get('sort')).toBe('server_plays');
 	expect(api.calls(endpoint).at(-1)?.query.get('include_server_plays')).toBe('true');

@@ -51,19 +51,24 @@ pub(super) struct PlayTotals {
 )]
 pub(super) async fn lookup_play_totals(
     State(deps): State<LibraryDeps>,
-    _caller: Admin,
+    caller: Admin,
     ValidJson(body): ValidJson<PlayTotalsRequest>,
 ) -> Result<Json<PlayTotals>, ApiError> {
-    let totals = totals(&deps, body).await?;
+    let totals = totals(&deps, &caller, body).await?;
     Ok(Json(totals))
 }
 
 pub(super) async fn artist_totals(
     deps: &LibraryDeps,
+    admin: &Admin,
     artists: Vec<String>,
 ) -> Result<HashMap<String, u64>, LibraryFailure> {
+    if artists.is_empty() {
+        return Ok(HashMap::new());
+    }
     Ok(totals(
         deps,
+        admin,
         PlayTotalsRequest {
             artists,
             ..Default::default()
@@ -73,8 +78,16 @@ pub(super) async fn artist_totals(
     .artists)
 }
 
-async fn totals(deps: &LibraryDeps, body: PlayTotalsRequest) -> Result<PlayTotals, LibraryFailure> {
-    if body.artists.len() + body.albums.len() + body.tracks.len() > MAX_ITEMS {
+async fn totals(
+    deps: &LibraryDeps,
+    _admin: &Admin,
+    body: PlayTotalsRequest,
+) -> Result<PlayTotals, LibraryFailure> {
+    let total_ids = body.artists.len() + body.albums.len() + body.tracks.len();
+    if total_ids == 0 {
+        return Ok(PlayTotals::default());
+    }
+    if total_ids > MAX_ITEMS {
         return Err(LibraryFailure::InvalidInput(
             "At most 250 item IDs per request.".to_owned(),
         ));
