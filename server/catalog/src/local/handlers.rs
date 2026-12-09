@@ -205,6 +205,7 @@ pub async fn list_album_copies(
         (status = 200, description = "Artist page", body = ArtistPage),
         (status = 400, description = "Bad query string"),
         (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Not an administrator"),
     )
 )]
 pub async fn list_artists(

@@ -98,6 +98,11 @@
 # of every write to local_track_edition_tags and cascades on local_tracks
 # delete.
 #
+# Kept by triggers (trg_media_server_play_*), not by code: no code writes
+# media_server_play_counts. The database updates its counts inside the
+# transaction of every write to library_play_history, track album moves on
+# local_tracks, and account deletions on auth_users.
+#
 # Add a table here in the commit that creates it and remove it in the
 # commit that drops it: the schema tests fail when this list and the
 # migrated schema disagree.
@@ -143,12 +148,12 @@ compat_user_settings
 
 [media]
 library_play_history
-media_server_play_counts
 media_history_imports
 media_imported_listens
 media_navidrome_folder_preferences
 media_playback_events
 media_scrobble_status
+media_server_play_counts
 user_listening_prefs
 
 [tool]

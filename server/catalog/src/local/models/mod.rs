@@ -1,0 +1,403 @@
+//! Wire shapes for the library reads. All snake_case, all generated into
+//! the OpenAPI doc; the frontend consumes the generated client, never copies.
+//!
+//! Counts are streamable-only throughout: tracks whose file is missing or
+//! excluded never inflate album, artist, genre, or library totals. Favorite
+//! flags and counts reflect the caller only.
+
+mod extras;
+mod lists;
+
+pub use extras::*;
+pub use lists::*;
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use super::stores::{AlbumRecord, ArtistRecord, TrackRecord};
+
+/// `linked` when an identity row exists, else `local_only`.
+fn identity_state(linked: bool) -> String {
+    if linked { "linked" } else { "local_only" }.to_owned()
+}
+
+/// One catalog album.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct AlbumView {
+    /// Local album id.
+    pub id: String,
+    /// Album title.
+    pub title: String,
+    /// Album artist display name.
+    pub artist_name: String,
+    /// Local album-artist id.
+    pub artist_id: String,
+    /// Linked MusicBrainz release group, when identified.
+    pub release_group_mbid: Option<String>,
+    /// Linked MusicBrainz release, when an exact release is known.
+    pub release_mbid: Option<String>,
+    /// Linked MusicBrainz artist id, when the artist is identified.
+    pub artist_mbid: Option<String>,
+    /// `local_only` or `linked`.
+    pub identity_state: String,
+    /// True when the match is a guess its files' tags contradict
+    /// (`NAMED_GROUP_DIFFERS`). It owns no group through that guess, so the
+    /// album opens as its own page, not as `release_group_mbid`'s.
+    pub guess_contradicted: bool,
+    /// Streamable tracks on this album.
+    pub track_count: u64,
+    /// Tracks the album's edition has: the matched MusicBrainz release's
+    /// tracklist while the catalog holds it, else the totals its files'
+    /// tags give; a guess the files' tags contradict counts by its tags.
+    /// `None` when neither tells.
+    pub expected_track_count: Option<u64>,
+    /// How many tracks of its edition the copy is missing, as its album
+    /// page's plan counts them; only on the missing-tracks list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unowned_count: Option<usize>,
+    /// Summed streamable-track duration, seconds.
+    pub total_duration_seconds: f64,
+    /// Summed streamable-track size, bytes.
+    pub total_size_bytes: i64,
+    /// Most common track format, when any track exists.
+    pub format: Option<String>,
+    /// Rounded average bitrate, kbps, of indexed tracks in the album's primary
+    /// format, when any track has a positive bitrate.
+    pub bit_rate: Option<i64>,
+    /// Release year, when known.
+    pub year: Option<i64>,
+    /// True for compilations and various-artists sets.
+    pub is_compilation: bool,
+    /// True when the album has art of its own: a folder image or an
+    /// embedded picture.
+    pub cover_available: bool,
+    /// True when the server knows the cover routes the web UI would ask
+    /// answer 404: no art of its own, and no release group, or one whose
+    /// cover is known missing with no other copy's art standing in. False
+    /// means ask.
+    pub art_missing: bool,
+    /// Import time, unix seconds.
+    pub date_added: Option<f64>,
+    /// True when the caller favorited this album.
+    pub favorite: bool,
+    /// The album's open MusicBrainz contribution, if any.
+    pub contribution_id: Option<String>,
+    /// That contribution's state: `draft`, `ready`, `seeded`, `verifying`
+    /// or `needs_review`.
+    pub contribution_state: Option<String>,
+    /// First indexed track title (disc and track order), set on album detail
+    /// and copy listings so copies of the same album can be told apart.
+    pub sample_track_title: Option<String>,
+    /// Short edition summary (year, country, format, disambiguation) read from
+    /// locally cached release metadata when present; set on album detail and
+    /// copy listings only.
+    pub edition_label: Option<String>,
+}
+
+/// A library album with whether the caller favorited it and whether its
+/// cover is known missing.
+impl From<(AlbumRecord, bool, bool)> for AlbumView {
+    fn from((album, favorite, art_missing): (AlbumRecord, bool, bool)) -> Self {
+        Self {
+            id: album.id,
+            title: album.title,
+            artist_name: album.artist_name,
+            artist_id: album.artist_id,
+            release_group_mbid: album.release_group_mbid,
+            release_mbid: album.release_mbid,
+            artist_mbid: album.artist_mbid,
+            identity_state: identity_state(album.linked),
+            guess_contradicted: album.guess_contradicted,
+            track_count: album.track_count,
+            expected_track_count: None,
+            unowned_count: None,
+            total_duration_seconds: album.total_duration_seconds,
+            total_size_bytes: album.total_size_bytes,
+            format: album.format,
+            bit_rate: album.bit_rate,
+            year: album.year,
+            is_compilation: album.is_compilation,
+            cover_available: album.cover_available,
+            art_missing,
+            date_added: album.date_added,
+            favorite,
+            contribution_id: album.contribution_id,
+            contribution_state: album.contribution_state,
+            sample_track_title: None,
+            edition_label: None,
+        }
+    }
+}
+
+/// Why library management leaves an album's files alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ManagementHoldView {
+    /// `your_choice` when a person chose to leave the album unmanaged.
+    /// Otherwise why DroppedNeedle stepped back by itself: `files_changed`
+    /// (its files were changed outside DroppedNeedle), `retag_followed`
+    /// (it was retagged outside DroppedNeedle), `run_undone` (a person
+    /// undid DroppedNeedle's changes to it) or `replaced_hands_off` (its
+    /// files appeared beside a hands-off album in the scan that saw that
+    /// album's files go).
+    pub kind: String,
+    /// Since when, unix milliseconds.
+    pub held_at: i64,
+    /// For `your_choice`: the exclusion's revision, which re-enabling
+    /// management echoes.
+    pub exclusion_revision: Option<i64>,
+    /// True while the album waits for its turn after every album was
+    /// handed back at once.
+    pub handing_back: bool,
+}
+
+/// One catalog album with what its own page shows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct AlbumDetailView {
+    #[serde(flatten)]
+    pub album: AlbumView,
+    /// Set when library management leaves this album's files alone.
+    pub management_hold: Option<ManagementHoldView>,
+    /// The album row's revision, which a change to its grouping and its
+    /// removal echo.
+    pub row_revision: i64,
+    /// Moves when the album is renamed or a track joins or leaves it. A
+    /// removal sends it back beside `row_revision`.
+    pub listing_revision: i64,
+    /// The album's pending identification review, if any.
+    pub pending_review_id: Option<String>,
+    /// True when automatic rescans leave this album's track grouping fixed.
+    pub grouping_locked: bool,
+    /// True when the album has no files and can be forgotten by an admin.
+    pub can_forget: bool,
+}
+
+/// One page of catalog albums.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct AlbumPage {
+    /// This page of albums.
+    pub items: Vec<AlbumView>,
+    /// Albums matching the filter, all pages.
+    pub total: u64,
+    /// Pass as `after` for the next page; absent on the last page.
+    pub next: Option<String>,
+}
+
+/// One catalog artist.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ArtistView {
+    /// Local artist id.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Linked MusicBrainz artist id, when identified.
+    pub artist_mbid: Option<String>,
+    /// `local_only` or `linked`.
+    pub identity_state: String,
+    /// Albums where this artist is the album artist.
+    pub album_count: u64,
+    /// Streamable tracks credited to this artist.
+    pub track_count: u64,
+    /// Streamable tracks on albums this artist leads, whoever is credited
+    /// on them.
+    pub led_track_count: u64,
+    /// Albums where this artist appears without leading.
+    pub appearance_album_count: u64,
+    /// Streamable tracks credited to this artist on albums led by someone
+    /// else.
+    pub appearance_track_count: u64,
+    /// First import time, unix seconds.
+    pub date_added: Option<f64>,
+    /// True when the server knows the picture route the web UI would ask
+    /// answers 404: a linked artist's picture is known missing, or an
+    /// unlinked artist has no album art to draw from. False means ask.
+    pub art_missing: bool,
+    /// True when the caller favorited this artist.
+    pub favorite: bool,
+    /// MusicBrainz's short note on who this is ("US singer"), set only
+    /// when another artist in the library has the same name.
+    pub disambiguation: Option<String>,
+}
+
+/// A library artist with whether the caller favorited it and whether its
+/// picture is known missing.
+impl From<(ArtistRecord, bool, bool)> for ArtistView {
+    fn from((artist, favorite, art_missing): (ArtistRecord, bool, bool)) -> Self {
+        Self {
+            id: artist.id,
+            name: artist.name,
+            artist_mbid: artist.artist_mbid,
+            identity_state: identity_state(artist.linked),
+            album_count: artist.album_count,
+            track_count: artist.track_count,
+            led_track_count: artist.led_track_count,
+            appearance_album_count: artist.appearance_album_count,
+            appearance_track_count: artist.appearance_track_count,
+            date_added: artist.date_added,
+            art_missing,
+            favorite,
+            disambiguation: artist.disambiguation,
+        }
+    }
+}
+
+/// One page of catalog artists, with scope totals.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ArtistPage {
+    /// This page of artists.
+    pub items: Vec<ArtistView>,
+    /// Artists matching the scope and filter, all pages.
+    pub total: u64,
+    /// Album artists in the catalog (ignores paging, honors `q`).
+    pub album_artist_total: u64,
+    /// Contributors in the catalog (ignores paging, honors `q`).
+    pub contributor_total: u64,
+    /// Pass as `after` for the next page; absent on the last page.
+    pub next: Option<String>,
+    /// The caller's plays filed under each artist on this page, keyed by
+    /// artist ID: with `include_play_stats`, or sorted by `my_plays`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_stats: Option<HashMap<String, PlayStatView>>,
+    /// Aggregate server play counts by artist ID, when requested by an admin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_plays: Option<HashMap<String, u64>>,
+}
+
+/// One catalog track. Only streamable tracks are listed; missing or
+/// excluded files read as absent (404 on the detail route).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct TrackView {
+    /// Local track id.
+    pub id: String,
+    /// Track title.
+    pub title: String,
+    /// Owning local album id.
+    pub album_id: String,
+    /// Album title.
+    pub album_title: String,
+    /// Track artist display name.
+    pub artist_name: String,
+    /// Local track-artist id, when credited.
+    pub artist_id: Option<String>,
+    /// Album artist display name.
+    pub album_artist_name: String,
+    /// Local album-artist id of the owning album.
+    pub album_artist_id: Option<String>,
+    /// Linked MusicBrainz recording, when identified.
+    pub recording_mbid: Option<String>,
+    /// Linked release group of the owning album, when identified.
+    pub release_group_mbid: Option<String>,
+    /// Linked MusicBrainz id of the track artist (the album artist when
+    /// the track carries no credit), when identified.
+    pub artist_mbid: Option<String>,
+    /// Linked MusicBrainz id of the album artist, when identified.
+    pub album_artist_mbid: Option<String>,
+    /// Disc number.
+    pub disc_number: i64,
+    /// Track number within the disc.
+    pub track_number: i64,
+    /// Release year, when known.
+    pub year: Option<i64>,
+    /// First genre tag, when tagged.
+    pub genre: Option<String>,
+    /// Duration, seconds.
+    pub duration_seconds: Option<f64>,
+    /// Container or codec label, e.g. `flac`.
+    pub format: String,
+    /// Bit rate in kbit/s, when probed.
+    pub bit_rate: Option<i64>,
+    /// Sample rate, when probed.
+    pub sample_rate: Option<i64>,
+    /// Bit depth, when probed (lossless and PCM files).
+    pub bit_depth: Option<i64>,
+    /// Channel count, when probed.
+    pub channels: Option<i64>,
+    /// File size, bytes.
+    pub file_size_bytes: i64,
+    /// Import time, unix seconds.
+    pub date_added: Option<f64>,
+    /// True when the owning album has art of its own: a folder image or an
+    /// embedded picture.
+    pub cover_available: bool,
+    /// The owning album's `art_missing`: true when the server knows its
+    /// cover routes answer 404. False means ask.
+    pub art_missing: bool,
+    /// True when the caller favorited this track.
+    pub favorite: bool,
+    /// The track row's revision, which its removal echoes.
+    pub row_revision: i64,
+}
+
+/// A library track with whether the caller favorited it and whether its
+/// album's cover is known missing.
+impl From<(TrackRecord, bool, bool)> for TrackView {
+    fn from((track, favorite, art_missing): (TrackRecord, bool, bool)) -> Self {
+        Self {
+            id: track.id,
+            title: track.title,
+            album_id: track.album_id,
+            album_title: track.album_title,
+            artist_name: track.artist_name,
+            artist_id: track.artist_id,
+            album_artist_name: track.album_artist_name,
+            album_artist_id: track.album_artist_id,
+            recording_mbid: track.recording_mbid,
+            release_group_mbid: track.release_group_mbid,
+            artist_mbid: track.artist_mbid,
+            album_artist_mbid: track.album_artist_mbid,
+            disc_number: track.disc_number,
+            track_number: track.track_number,
+            year: track.year,
+            genre: track.genre,
+            duration_seconds: track.duration_seconds,
+            format: track.format,
+            bit_rate: track.bit_rate,
+            sample_rate: track.sample_rate,
+            bit_depth: track.bit_depth,
+            channels: track.channels,
+            file_size_bytes: track.file_size_bytes,
+            date_added: track.date_added,
+            cover_available: track.cover_available,
+            art_missing,
+            favorite,
+            row_revision: track.row_revision,
+        }
+    }
+}
+
+/// One page of catalog tracks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct TrackPage {
+    /// This page of tracks.
+    pub items: Vec<TrackView>,
+    /// Tracks matching the filter, all pages.
+    pub total: u64,
+    /// Echo of the requested offset.
+    pub offset: u64,
+    /// Echo of the requested limit.
+    pub limit: u64,
+}
+
+/// One page of the track list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct TrackListPage {
+    /// This page of tracks.
+    pub items: Vec<TrackView>,
+    /// Tracks matching the filter, all pages.
+    pub total: u64,
+    /// Pass as `after` for the next page; absent on the last page.
+    pub next: Option<String>,
+    /// The caller's listening history, keyed by track ID, when requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_stats: Option<HashMap<String, PlayStatView>>,
+}
+
+/// One listener's recorded plays of a local track or artist.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct PlayStatView {
+    /// Number of plays, including zero for an unplayed item.
+    pub play_count: u64,
+    /// Time of the most recent play in Unix seconds, or null for an unplayed item.
+    pub last_played: Option<f64>,
+}
