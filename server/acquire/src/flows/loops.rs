@@ -370,7 +370,8 @@ async fn check_watch(
                     let linked = deps
                         .ledger
                         .link_task(RequestKind::Album, &watch.key, &task_id, generation)
-                        .await?;
+                        .await?
+                        .is_some();
                     if !linked && outcome.started() && cancelled_meanwhile(deps, watch).await? {
                         // The request was cancelled or rejected after the check above:
                         // the download it never asked for stops too.

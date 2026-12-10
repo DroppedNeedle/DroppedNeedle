@@ -7482,7 +7482,7 @@ async fn a_claimed_album_version_hold_is_left_alone() {
 /// mock, the worker and the landing.
 #[tokio::test]
 async fn a_single_found_only_on_its_album_is_held_then_taken_from_the_album() {
-    use droppedneedle_acquire::requests::models::{HistoryQuery, TrackIntake};
+    use droppedneedle_acquire::requests::models::{HistoryQuery, TrackAsk, TrackIntake};
     use droppedneedle_acquire::requests::service::RequestsService;
     use droppedneedle_acquire::target::Targets;
     use droppedneedle_acquire::target::lookup::{AlbumRelease, AlbumTrack, ReleaseCandidate};
@@ -7634,7 +7634,10 @@ async fn a_single_found_only_on_its_album_is_held_then_taken_from_the_album() {
         "release_group_mbid": SINGLE_GROUP,
     }))
     .expect("intake");
-    let asked = requests.request_track(&ada, &intake).await.expect("asked");
+    let asked = requests
+        .request_track(&ada, &intake, TrackAsk::Listener)
+        .await
+        .expect("asked");
     let first = asked.task_id.expect("dispatched");
 
     // Held after one landing, with the reason, and no other source tried.

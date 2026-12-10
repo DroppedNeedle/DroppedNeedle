@@ -3397,3 +3397,91 @@ async fn request_item_scopes_error_and_progress_by_status() {
         "Failed request must keep error_message: {failed}"
     );
 }
+
+/// A song someone asks for goes ahead of playlist imports: two listeners
+/// tapping a song an import already queued share its download, it takes
+/// the next free transfer slot inside the cap, and the import carries on
+/// after it.
+#[tokio::test]
+async fn a_tapped_song_takes_the_next_slot_ahead_of_imports() {
+    use crate::common::acquire::{FixedAlbums, FixedPlugin, save_policy, worker_over};
+    use droppedneedle_acquire::requests::models::{TrackAsk, TrackIntake};
+    use droppedneedle_kernel::runtime_config::sections::SourcePriority;
+
+    let (state, db, dispatch) = setup().await;
+    let dir = db.path().parent().unwrap().to_path_buf();
+    let platform = crate::common::TestPlatform::on(db.db(), &dir).build().await;
+    let (library, _) = crate::common::library::library_at(&platform);
+    let source = FixedPlugin::install(&platform, library.core.clone());
+    source.serve(&dir.join("plugin"), &[]);
+    source.keep_running();
+    platform
+        .settings
+        .save_blocking(SourcePriority(vec!["plugin:fixed".to_owned()]))
+        .unwrap();
+    save_policy(&platform.settings, |policy| {
+        policy.search_review = "off".to_owned();
+        policy.max_concurrent_downloads = 2;
+    });
+    let (worker, _) = worker_over(
+        &db,
+        dispatch.dispatch.journal().clone(),
+        &platform.settings,
+        dir.join("slskd"),
+        Arc::new(FixedAlbums::default()),
+        Some(source.host.clone()),
+        platform.events.clone(),
+    )
+    .await;
+
+    // A playlist import queues four songs; the first two fill both slots.
+    let song = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let ask = |n: u32| json!({"recording_mbid": song(n), "artist_name": "A", "track_title": "T"});
+    let tris = test_principal(TRUSTED.0, TRUSTED.1, "s-tris", SessionKind::Standard);
+    let mut tasks = Vec::new();
+    for n in 1..=4 {
+        let intake: TrackIntake = serde_json::from_value(ask(n)).unwrap();
+        let asked = RequestsService::new(&state)
+            .request_track(&tris, &intake, TrackAsk::Import)
+            .await
+            .unwrap();
+        tasks.push(asked.task_id.unwrap());
+    }
+    worker.run_once(1).await;
+    // The two lookups run side by side, so either may reach the client first.
+    let mut started = source.adds();
+    started.sort();
+    let mut first_two = tasks[..2].to_vec();
+    first_two.sort();
+    assert_eq!(started, first_two);
+
+    // Two listeners tap the fourth and join its download.
+    for who in [ADA, BOB] {
+        let (status, body) = call(
+            &state,
+            Method::POST,
+            "/api/v3/requests/tracks",
+            Some(who),
+            Some(ask(4)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body["task_id"], tasks[3]);
+    }
+    let row = state
+        .store
+        .get(RequestKind::Track, &song(4))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(row.has_requester(ADA.0) && row.has_requester(BOB.0));
+
+    // The next free slot goes to it, ahead of the older third song; then
+    // the import carries on.
+    dispatch.land(&tasks[0]).await;
+    worker.run_once(2).await;
+    assert_eq!(source.adds()[2..], [tasks[3].clone()]);
+    dispatch.land(&tasks[1]).await;
+    worker.run_once(3).await;
+    assert_eq!(source.adds()[2..], [tasks[3].clone(), tasks[2].clone()]);
+}

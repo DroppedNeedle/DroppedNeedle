@@ -42,7 +42,7 @@ use super::models::SyncHold;
 use crate::imports::spotify_albums::{SpotifyAlbum, filed_as_compilation};
 use crate::requests::error::RequestsError;
 use crate::requests::ledger::RequestStatus;
-use crate::requests::models::{AlbumIntake, RequestKind, TrackIntake};
+use crate::requests::models::{AlbumIntake, RequestKind, TrackAsk, TrackIntake};
 use crate::requests::service::RequestsService;
 
 /// Songs one pass files requests for, at most.
@@ -687,7 +687,6 @@ impl SpotifySync {
             return Ok(Filed::Before);
         }
         let intake = TrackIntake {
-            priority: crate::requests::models::TrackPriority::Bulk,
             recording_mbid: recording.clone(),
             artist_name: first_artist(&song.artist_name),
             track_title: song.track_name.clone(),
@@ -698,7 +697,7 @@ impl SpotifySync {
             release_mbid: None,
         };
         match RequestsService::new(&self.requests)
-            .request_track_granted(owner, &intake)
+            .request_track(owner, &intake, TrackAsk::GrantedImport)
             .await
         {
             Ok(_) => Ok(Filed::Now(FiledKind::Track, recording)),

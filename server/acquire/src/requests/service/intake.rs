@@ -16,7 +16,7 @@ use crate::requests::ledger::{
 };
 use crate::requests::models::{
     AlbumIntake, BatchIntake, BatchIntakeResponse, BatchIntakeStatus, IntakeResponse, RequestKind,
-    TrackIntake, TrackIntakeResponse, TrackPriority, WaitingReason,
+    TrackAsk, TrackIntake, TrackIntakeResponse, WaitingReason,
 };
 use crate::requests::quota::QuotaLedger;
 use crate::requests::sqlite::read;
@@ -220,6 +220,7 @@ impl RequestsService {
                 principal.user_id(),
                 Some(principal.username_display().to_owned()),
                 now,
+                None,
             )
             .await?;
         if !existing.waits_for_quota() || existing.user_id.as_deref() == Some(principal.user_id()) {
@@ -573,6 +574,8 @@ impl RequestsService {
         }
     }
 
+    /// Join `principal` to the live song row `existing`. A person's own ask
+    /// marks it to download first and wakes the worker.
     async fn join_track(
         &self,
         principal: &Principal,
@@ -581,57 +584,30 @@ impl RequestsService {
         now: u64,
     ) -> Result<TrackIntakeResponse, RequestsError> {
         let name = Some(principal.username_display().to_owned());
-        if let Some(at) = direct_at {
-            if self
-                .store
-                .join_direct_track(&existing.key, principal.user_id(), name, now, at)
-                .await?
-            {
-                self.dispatch.journal().wake_worker();
-            }
-        } else {
-            self.store
-                .attach_requester(
-                    RequestKind::Track,
-                    &existing.key,
-                    principal.user_id(),
-                    name,
-                    now,
-                )
-                .await?;
+        let user = principal.user_id();
+        let kind = RequestKind::Track;
+        if self
+            .store
+            .attach_requester(kind, &existing.key, user, name, now, direct_at)
+            .await?
+        {
+            self.dispatch.journal().wake_worker();
         }
         Ok(track_duplicate(existing))
     }
 
-    /// Ask for one exact recording.
+    /// Ask for one exact recording. A synced playlist's ask
+    /// ([`TrackAsk::GrantedImport`]) skips the per-request approval wait;
+    /// quotas and storage still apply.
     pub async fn request_track(
         &self,
         principal: &Principal,
         body: &TrackIntake,
-    ) -> Result<TrackIntakeResponse, RequestsError> {
-        self.intake_track(principal, body, false).await
-    }
-
-    /// Ask for one exact recording under a standing grant (a synced
-    /// playlist's approved requests): no per-request approval wait, quotas
-    /// and storage still apply.
-    pub async fn request_track_granted(
-        &self,
-        principal: &Principal,
-        body: &TrackIntake,
-    ) -> Result<TrackIntakeResponse, RequestsError> {
-        self.intake_track(principal, body, true).await
-    }
-
-    async fn intake_track(
-        &self,
-        principal: &Principal,
-        body: &TrackIntake,
-        granted: bool,
+        ask: TrackAsk,
     ) -> Result<TrackIntakeResponse, RequestsError> {
         let role = principal.role();
-        let direct_at = (body.priority == TrackPriority::Direct)
-            .then(|| self.library.clock().now_ms());
+        let granted = ask == TrackAsk::GrantedImport;
+        let direct_at = (ask == TrackAsk::Listener).then(|| self.library.clock().now_ms());
         let mbid = validate_mbid(&body.recording_mbid)?;
         if let Some(rg) = body.release_group_mbid.as_deref() {
             validate_mbid(rg)?;

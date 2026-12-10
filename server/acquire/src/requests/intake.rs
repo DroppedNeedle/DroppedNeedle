@@ -20,7 +20,8 @@ use super::http::{batch_cancel_reply, decided_reply};
 use super::models::{
     ActionResponse, AlbumIntake, BatchCancelBody, BatchCancelResponse, BatchIntake,
     BatchIntakeResponse, ClearHistoryResponse, EditionAcquireQuery, EditionAcquireResponse,
-    EditionFetchResponse, IntakeResponse, KindQuery, RequestKind, TrackIntake, TrackIntakeResponse,
+    EditionFetchResponse, IntakeResponse, KindQuery, RequestKind, TrackAsk, TrackIntake,
+    TrackIntakeResponse,
 };
 use super::service::RequestsService;
 use super::state::RequestsState;
@@ -75,7 +76,7 @@ pub async fn request_track_handler(
     ValidJson(body): ValidJson<TrackIntake>,
 ) -> Result<impl IntoResponse, ApiError> {
     let response = RequestsService::new(&state)
-        .request_track(&principal, &body)
+        .request_track(&principal, &body, TrackAsk::Listener)
         .await?;
     Ok((StatusCode::ACCEPTED, Json(response)))
 }
