@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use futures_util::future::{Fuse, FusedFuture, FutureExt};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 
 use super::poll::PollMemory;
@@ -97,6 +98,8 @@ impl DownloadWorker {
             }
             let mut tasks = group.iter().filter(|task| !skip.contains(&task.id));
             let mut pending = FuturesUnordered::new();
+            let status_round = Fuse::terminated();
+            tokio::pin!(status_round);
             loop {
                 let free = budget.min(MAX_TRACK_LOOKUPS).saturating_sub(pending.len());
                 pending.extend(
@@ -105,7 +108,7 @@ impl DownloadWorker {
                         .take(free)
                         .map(|task| self.enqueue_one(pass, task)),
                 );
-                if pending.is_empty() {
+                if pending.is_empty() && status_round.is_terminated() {
                     break;
                 }
                 tokio::select! {
@@ -115,10 +118,15 @@ impl DownloadWorker {
                             enqueued += 1;
                         }
                     }
-                    _ = polls.tick() => {
-                        let current = Pass { now: self.now_unix_f64(), ..pass.clone() };
-                        self.poll_pass(&current).await;
-                        // A completed transfer frees a reservation even if another lookup is still pending.
+                    _ = polls.tick(), if status_round.is_terminated() && !pending.is_empty() => {
+                        // A replacement search may need a provider permit held by a pending lookup.
+                        // Poll both so the lookup can release its permit.
+                        status_round.set(async {
+                            let current = Pass { now: self.now_unix_f64(), ..pass.clone() };
+                            self.poll_pass(&current).await;
+                        }.fuse());
+                    }
+                    () = &mut status_round, if !status_round.is_terminated() => {
                         budget = self.available_slots(pass).await;
                     }
                 }

@@ -47,6 +47,7 @@ struct Traffic {
     fast_added: Notify,
     slow_entered: Notify,
     polled: Notify,
+    hold_status: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
 struct Client {
@@ -100,7 +101,11 @@ impl PluginConnection for Client {
                     json!({"filenames":[self.files[id]], "job_name":params["job_name"]})
                 }
                 methods::STATUS => {
+                    let release = self.traffic.hold_status.lock().unwrap().take();
                     self.traffic.polled.notify_one();
+                    if let Some(release) = release {
+                        release.await.unwrap();
+                    }
                     let names = &params["handle"]["filenames"];
                     json!({"status":"completed","files_total":1,"files_completed":1,"bytes_downloaded":1024,"succeeded_filenames":names})
                 }
@@ -438,6 +443,45 @@ async fn a_slow_source_leaves_other_tracks_runnable() {
     assert_eq!(adds.len(), 2, "{adds:?}");
     assert!(!adds.iter().any(|id| id == SONGS[0]));
     assert_eq!(rig.verified(), BTreeSet::from([mbid(3, 1), mbid(3, 2)]));
+}
+
+/// A scheduled status round may wait on the same source an outstanding lookup uses.
+#[tokio::test]
+async fn a_pending_status_round_keeps_an_owned_lookup_runnable() {
+    let lookup = Arc::new(Semaphore::new(0));
+    let rig = Rig::new(2, [Duration::ZERO; 2], Some(lookup.clone())).await;
+    let (release, hold) = tokio::sync::oneshot::channel();
+    *rig.traffic.hold_status.lock().unwrap() = Some(hold);
+    let pass = tokio::spawn({
+        let worker = rig.worker.clone();
+        async move { worker.run_once(1).await }
+    });
+    rig.traffic.slow_entered.notified().await;
+    rig.wait_for_attempt(SONGS[1]).await;
+    tokio::time::pause();
+    tokio::time::advance(droppedneedle_acquire::downloads::worker::WORKER_INTERVAL).await;
+    tokio::time::resume();
+    tokio::time::timeout(Duration::from_secs(8), rig.traffic.polled.notified())
+        .await
+        .expect("the scheduled status round starts");
+
+    lookup.add_permits(1);
+    let recorded =
+        tokio::time::timeout(Duration::from_secs(4), rig.wait_for_attempt(SONGS[0])).await;
+    // Finishing the last lookup must not drop a status round already in progress.
+    release
+        .send(())
+        .expect("the worker still owns the status round");
+    pass.await.unwrap();
+    rig.worker.wait_for_landings().await;
+    recorded.expect("the ready lookup journals its handle while the status round is pending");
+
+    rig.worker.run_once(2).await;
+    rig.worker.wait_for_landings().await;
+    let mut added = rig.traffic.adds.lock().unwrap().clone();
+    added.sort();
+    assert_eq!(added, SONGS);
+    assert_eq!(rig.verified().len(), SONGS.len());
 }
 
 /// Drop the pass while the first lookup is blocked. A fresh worker reuses the
