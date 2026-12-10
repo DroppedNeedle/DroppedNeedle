@@ -318,6 +318,7 @@ describe('arranging Home', () => {
 
 		expect(page.getByRole('button', { name: /^Downloads,/ }).query()).toBeNull();
 		await page.getByRole('button', { name: 'Hide Your Music' }).click();
+		await expect.element(page.getByText('1 change')).toBeVisible();
 		await page.getByRole('button', { name: 'Done' }).click();
 
 		await expect.poll(() => api.calls('PUT /api/v3/me/layouts/{page}').length).toBe(1);
@@ -333,6 +334,7 @@ describe('arranging Home', () => {
 		await openArranging();
 
 		await page.getByRole('button', { name: 'Hide Quick links' }).click();
+		await expect.element(page.getByText('1 change')).toBeVisible();
 		await page.getByRole('button', { name: 'Cancel' }).click();
 		await expect.element(page.getByText('Discard your layout changes?')).toBeVisible();
 		await page.getByRole('button', { name: 'Keep arranging' }).click();
@@ -352,6 +354,7 @@ describe('arranging Home', () => {
 		await openArranging();
 
 		await page.getByRole('button', { name: 'Hide Your Music' }).click();
+		await expect.element(page.getByText('1 change')).toBeVisible();
 		await page.getByRole('button', { name: 'Done' }).click();
 
 		await expect
@@ -496,6 +499,7 @@ describe('cards from the library', () => {
 		await renderWithQuery(Home, {}, { client: queryClient });
 		await openArranging();
 		await page.getByRole('button', { name: 'Hide Your Music' }).click();
+		await expect.element(page.getByText('1 change')).toBeVisible();
 
 		await page.getByRole('button', { name: 'Add widgets' }).click();
 		await page.getByRole('tab', { name: /Custom/ }).click();
