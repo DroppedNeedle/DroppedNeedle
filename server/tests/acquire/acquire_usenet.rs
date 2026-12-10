@@ -1893,6 +1893,24 @@ async fn newznab_fanout() {
     );
     assert_eq!(ds_log.calls().len(), before + 1);
 
+    // Two identical searches at once (two songs of one album) share one call.
+    let indexer = newznab_indexer(vec![entry_for(
+        newznab_client(&ds_base, "ds", "DS"),
+        "ds",
+        "DS",
+        1,
+    )]);
+    indexer
+        .search_album("Drake", "Honestly, Nevermind", None, USER)
+        .await;
+    let before = ds_log.calls().len();
+    let (first, second) = tokio::join!(
+        indexer.search_album("Radiohead", "In Rainbows", None, USER),
+        indexer.search_album("Radiohead", "In Rainbows", None, USER),
+    );
+    assert_eq!((first.len(), second.len()), (3, 3));
+    assert_eq!(ds_log.calls().len(), before + 1);
+
     assert!(indexer.is_configured());
     assert!(!newznab_indexer(vec![]).is_configured());
 }
