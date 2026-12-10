@@ -285,7 +285,7 @@ With **Repair tags** on (opt-in under **Write tags** or **Customize tags**), Dro
 
 ## The tag editor
 
-The tag editor shows a file's tags next to any local override you kept for it, and works on both matched and unmatched albums (operating on unmatched albums from their local tags without inventing fake MusicBrainz IDs). Change a tag and pick how to keep it: **Save as local override** writes it and keeps it so later Library Management runs leave it alone; **Write once** only writes it; **Reset to canonical** drops the kept value and puts the edition's value back. Album tags change every file of the album. Saving writes in one click from the drawer and shows an **Undo** toast; undoing a saved edit also puts the kept override back the way it was.
+The tag editor shows a file's tags next to any local override you kept for it, and works on both matched and unmatched albums (operating on unmatched albums from their local tags without inventing fake MusicBrainz IDs). Admins open it with **Edit tags** in a track's file details on a matched album, or in a track's menu on an album with no match. Change a tag and pick how to keep it: **Save as local override** writes it and keeps it so later Library Management runs leave it alone; **Write once** only writes it; **Reset to canonical** drops the kept value and puts the edition's value back. Album tags change every file of the album. Saving writes in one click from the drawer and shows an **Undo** toast; undoing a saved edit also puts the kept override back the way it was.
 
 ## Activity, Undo and restore
 

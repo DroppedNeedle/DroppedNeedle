@@ -8,6 +8,7 @@
 		FolderTree,
 		Image as ImageIcon,
 		Link,
+		Pencil,
 		Play,
 		Trash2
 	} from 'lucide-svelte';
@@ -26,6 +27,7 @@
 	import AlbumGroupingDialog from '$lib/features/library-management/components/AlbumGroupingDialog.svelte';
 	import SingleAlbumOrganizeModal from '$lib/features/library-management/components/SingleAlbumOrganizeModal.svelte';
 	import LocalAlbumTrackList from '$lib/features/library/components/LocalAlbumTrackList.svelte';
+	import TagEditor from '$lib/features/library/components/TagEditor.svelte';
 	import LocalFilesIcon from '$lib/media/icons/LocalFilesIcon.svelte';
 	import AlbumDownloadButton from './AlbumDownloadButton.svelte';
 	import AlbumHero from './AlbumHero.svelte';
@@ -156,7 +158,15 @@
 	let playlistModal = $state<{ open: (tracks: QueueItem[]) => void } | null>(null);
 	const shareLink = createShareLink();
 
-	// Same 4-item menu as provider rows, via the shared builder: the native
+	let tagEditorTrack = $state<TrackView | null>(null);
+	let tagEditorOpen = $state(false);
+
+	function openTagEditor(track: TrackView): void {
+		tagEditorTrack = track;
+		tagEditorOpen = true;
+	}
+
+	// The shared builder's menu plus the admin-only tag editor: the native
 	// track adapts to the provider shapes (the backend download param is the
 	// file id, which is track.id on this path).
 	function getLocalTrackMenuItems(track: TrackView): MenuItem[] {
@@ -179,7 +189,7 @@
 			sample_rate: track.sample_rate ?? null,
 			channels: track.channels ?? null
 		};
-		return getTrackContextMenuItems(
+		const items = getTrackContextMenuItems(
 			{ position: track.track_number, disc_number: track.disc_number, title: track.title },
 			albumForMenu,
 			resolvedLocal,
@@ -191,6 +201,14 @@
 			undefined,
 			shareLink.can ? () => void shareLink.share('track', track.id) : undefined
 		);
+		if (authStore.isAdmin) {
+			items.push({
+				label: 'Edit tags',
+				icon: Pencil,
+				onclick: () => openTagEditor(track)
+			});
+		}
+		return items;
 	}
 
 	const formatLabel = $derived.by(() => {
@@ -572,6 +590,11 @@
 		{/if}
 		<AddToPlaylistModal bind:this={playlistModal} />
 		<ShareLinkModal link={shareLink} />
+		{#if authStore.isAdmin && tagEditorTrack}
+			{#key tagEditorTrack.id}
+				<TagEditor track={tagEditorTrack} bind:open={tagEditorOpen} />
+			{/key}
+		{/if}
 	{/if}
 </div>
 
