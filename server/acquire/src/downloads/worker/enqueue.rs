@@ -4,6 +4,8 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use futures_util::stream::{FuturesUnordered, StreamExt};
+
 use super::poll::PollMemory;
 use super::{Attempt, DownloadWorker, Pass, failover_exhausted, handled_count, live_attempt};
 use crate::dispatch::DispatchOrigin;
@@ -13,6 +15,11 @@ use crate::downloads::state::{AttemptDisposition, AttemptState, TaskStatus};
 use crate::downloads::store::{AttemptRow, StoreError, TaskOutcome, TaskRow};
 use crate::reason::Reason;
 use crate::target::reasons::TrackReason;
+
+/// Song lookups that run at once, each holding a transfer slot until it
+/// starts a download or fails. Three is the default transfer cap; slskd
+/// searches one at a time under its own permit, so more would only queue.
+const MAX_TRACK_LOOKUPS: usize = 3;
 
 /// Enqueue backoff after a pass where no source could serve a task.
 const ENQUEUE_BACKOFF_SECONDS: f64 = 15.0 * 60.0;
@@ -45,7 +52,7 @@ fn rejection_precedence(reason: Reason) -> u8 {
 impl DownloadWorker {
     /// Enqueue queued tasks while under the concurrency cap, skipping any
     /// task whose ID is in `skip`. With no source on, the queue is held as it
-    /// is. Answers how many tasks were actually journaled as enqueued.
+    /// is. Answers how many tasks now hold a transfer slot.
     pub(super) async fn enqueue_pass(
         self: &Arc<Self>,
         pass: &Pass,
@@ -85,16 +92,31 @@ impl DownloadWorker {
             .max_concurrent_downloads
             .saturating_sub(live.len());
         let mut enqueued = 0;
-        for task in queued {
+        // An in-flight lookup reserves one available transfer slot until it
+        // fails or journals a handle. Albums keep their existing serial order.
+        for group in queued
+            .chunk_by(|left, right| left.download_type == "track" && right.download_type == "track")
+        {
             if budget == 0 {
                 break;
             }
-            if skip.contains(&task.id) {
-                continue;
-            }
-            if self.enqueue_one(pass, &task).await {
-                budget -= 1;
-                enqueued += 1;
+            let mut tasks = group.iter().filter(|task| !skip.contains(&task.id));
+            let mut pending = FuturesUnordered::new();
+            loop {
+                let free = budget.min(MAX_TRACK_LOOKUPS).saturating_sub(pending.len());
+                pending.extend(
+                    tasks
+                        .by_ref()
+                        .take(free)
+                        .map(|task| self.enqueue_one(pass, task)),
+                );
+                let Some(started) = pending.next().await else {
+                    break;
+                };
+                if started {
+                    budget = budget.saturating_sub(1);
+                    enqueued += 1;
+                }
             }
         }
         enqueued
@@ -117,9 +139,10 @@ impl DownloadWorker {
         }
     }
 
-    /// Enqueue one queued task. Answers whether a fetch started.
+    /// Enqueue one queued task. Answers whether the task holds a transfer
+    /// slot.
     async fn enqueue_one(self: &Arc<Self>, pass: &Pass, task: &TaskRow) -> bool {
-        let now = pass.now;
+        let now = self.now_unix_f64();
         if self.landing_in_flight(&task.id) {
             return false;
         }
@@ -167,11 +190,12 @@ impl DownloadWorker {
             // A pollable attempt exists; the poll pass owns this task.
             // Queued rows in that state just missed their transition.
             let task_id = task.id.clone();
+            // Its existing client job occupies a slot even if the state write needs retrying.
             self.step("downloads.resume_live", move |store| {
                 store.transition_task(&task_id, TaskStatus::Downloading, now, None)
             })
             .await;
-            return false;
+            return true;
         }
         let handled = handled_count(&attempts, None);
         if failover_exhausted(handled, pass.config.max_failover_attempts) {
@@ -202,10 +226,10 @@ impl DownloadWorker {
             tracing::info!(task_id = %task.id, attempt = handled, "resuming an interrupted enqueue");
         }
         let mut every_source_refused = true;
-        // The shortest wait a source asked for: a paced or unavailable
-        // source sets it, and the task's next try waits it out instead of
-        // the flat backoff.
-        let mut wait: Option<f64> = None;
+        // The soonest retry a source asked for, timed from its answer: a
+        // paced or unavailable source sets it, and the task's next try waits
+        // it out instead of the flat backoff.
+        let mut retry_at: Option<f64> = None;
         // A track's reason from the album path becomes the task's outcome
         // when nothing can serve it.
         let mut reason: Option<Reason> = None;
@@ -256,7 +280,7 @@ impl DownloadWorker {
                     // blocklisting a healthy release or trying the other
                     // side onto the same broken mount.
                     tracing::warn!(task_id = %task.id, %detail, "enqueue local fault");
-                    self.backoff(&task.id, now);
+                    self.backoff(&task.id, self.now_unix_f64());
                     return false;
                 }
                 Err(error) => {
@@ -278,13 +302,15 @@ impl DownloadWorker {
                             let seconds = retry_after.map_or(ENQUEUE_BACKOFF_SECONDS, |seconds| {
                                 (seconds as f64).clamp(1.0, 86_400.0)
                             });
-                            wait = Some(wait.map_or(seconds, |current| current.min(seconds)));
+                            let deadline = self.now_unix_f64() + seconds;
+                            retry_at =
+                                Some(retry_at.map_or(deadline, |current| current.min(deadline)));
                         }
                         SourceError::Unavailable(_) => {
                             every_source_refused = false;
-                            wait = Some(wait.map_or(ENQUEUE_BACKOFF_SECONDS, |current| {
-                                current.min(ENQUEUE_BACKOFF_SECONDS)
-                            }));
+                            let deadline = self.now_unix_f64() + ENQUEUE_BACKOFF_SECONDS;
+                            retry_at =
+                                Some(retry_at.map_or(deadline, |current| current.min(deadline)));
                         }
                         // Handled above; a local fault never says the
                         // release is gone.
@@ -305,9 +331,9 @@ impl DownloadWorker {
             self.fail_unserved(task, &attempts, now, reason).await;
             return false;
         }
-        match wait {
-            Some(seconds) => self.wait_until(&task.id, now + seconds),
-            None => self.backoff(&task.id, now),
+        match retry_at {
+            Some(at) => self.wait_until(&task.id, at),
+            None => self.backoff(&task.id, self.now_unix_f64()),
         }
         false
     }
