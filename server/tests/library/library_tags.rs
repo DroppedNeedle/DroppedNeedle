@@ -626,6 +626,77 @@ fn fixtures_read_their_tags() {
     );
 }
 
+/// An Ogg stream is read and saved by the codec it carries, not by the
+/// extension it has. Both mismatch directions run beside their correctly
+/// named controls, and the mismatched Vorbis file is retagged to prove the
+/// writer takes the same codec path as the reader.
+#[test]
+fn ogg_codec_is_read_and_saved_by_its_stream() {
+    let renamed_copy = |source: &str, name: &str, test: &str| {
+        let dir = ScratchDir::new(&format!("tags-{test}"));
+        let dest = dir.join(name);
+        std::fs::copy(fixture(source), &dest).unwrap();
+        (dir, dest)
+    };
+
+    for (source, name) in [
+        ("management_full.opus", "opus-in-opus.opus"),
+        ("management_full.ogg", "vorbis-in-ogg.ogg"),
+        ("management_full.opus", "opus-in-ogg.ogg"),
+        ("management_full.ogg", "vorbis-in-opus.opus"),
+    ] {
+        let (_dir, path) = renamed_copy(source, name, "ogg-codec-read");
+        let (tag, info) =
+            tags::read_tags(track_file(&path)).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(tag.title, "Management Track", "{name}");
+        assert!(info.duration_seconds > 0.0, "{name}: duration");
+        let art = tags::read_cover_art(track_file(&path)).unwrap();
+        assert!(art.is_some_and(|art| !art.is_empty()), "{name}: cover");
+    }
+
+    // The mismatched file must also save: the writer reads its pictures
+    // through the same codec sniff, not the Opus arm of its extension.
+    let (_dir, path) = renamed_copy(
+        "management_full.ogg",
+        "vorbis-in-opus.opus",
+        "ogg-codec-save",
+    );
+    let before = tags::read_cover_art(track_file(&path)).unwrap();
+    let document = tags::save::read_document(track_file(&path)).unwrap();
+    assert!(
+        !document.pictures.is_empty(),
+        "the save document reads the cover"
+    );
+    tags::save_tags(&path, &[TagEdit::set_title("Renamed by test")]).unwrap();
+    let (tag, _) = tags::read_tags(track_file(&path)).unwrap();
+    assert_eq!(tag.title, "Renamed by test");
+    assert_eq!(
+        tags::read_cover_art(track_file(&path)).unwrap(),
+        before,
+        "the cover survives the save"
+    );
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(
+        bytes.windows(7).any(|window| window == b"\x01vorbis"),
+        "the stream still carries Vorbis"
+    );
+
+    // A first page naming neither codec is refused by both paths.
+    let (_dir, path) = renamed_copy("management_full.opus", "neither.opus", "ogg-codec-negative");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let magic = bytes
+        .windows(8)
+        .position(|window| window == b"OpusHead")
+        .expect("the fixture carries OpusHead");
+    bytes[magic] = b'X';
+    std::fs::write(&path, bytes).unwrap();
+    assert!(tags::read_tags(track_file(&path)).is_err(), "read refuses");
+    assert!(
+        tags::save_tags(&path, &[TagEdit::set_title("x")]).is_err(),
+        "save refuses"
+    );
+}
+
 /// A track path that is a link is never read through: a library folder's
 /// writer can point one anywhere, or swap in a FIFO that would hang the
 /// read. Every reader a scan, a landing or an analysis uses opens the

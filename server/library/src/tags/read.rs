@@ -214,15 +214,19 @@ pub fn read_scan_metadata(
 }
 
 /// Configure `probe` for `path`: use the extension's container type, except
-/// for `.ogg` / `.oga` (`AudioFormat::Ogg`), where Ogg containers can carry
-/// Opus as well as Vorbis so content sniffing (`guess_file_type`) picks the
-/// true codec. MP3 keeps its explicit `FileType::Mpeg` because MP3s with extra
-/// padding after ID3v2 rely on extension typing.
+/// for `.ogg` / `.oga` / `.opus` (`AudioFormat::Ogg` or `AudioFormat::Opus`),
+/// where Ogg containers can carry either codec so content sniffing
+/// (`guess_file_type`) picks the true one. MP3 keeps its explicit
+/// `FileType::Mpeg` because MP3s with extra padding after ID3v2 rely on
+/// extension typing.
 fn configure_probe<R: std::io::Read + std::io::Seek>(
     probe: Probe<R>,
     path: &Path,
 ) -> std::io::Result<Probe<R>> {
-    if format_for_path(path).ok() == Some(AudioFormat::Ogg) {
+    if matches!(
+        format_for_path(path).ok(),
+        Some(AudioFormat::Ogg | AudioFormat::Opus)
+    ) {
         return probe.guess_file_type();
     }
     match FileType::from_path(path) {
