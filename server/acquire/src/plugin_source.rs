@@ -267,6 +267,7 @@ impl PluginDownloadSource {
         release: &PluginSearchResult,
         index: usize,
     ) -> Result<SourceHandle, SourceError> {
+        super::sources::check_before_enqueue(&self.journal, &task.id).await?;
         let handle = self
             .host
             .enqueue_download(&PluginEnqueue {
