@@ -802,17 +802,63 @@ fn stream(
         sink(&buffer[..read])?;
         size += read as u64;
     }
+    let changed = || {
+        PublishError::Validation(format!("{} changed while it was read", message_name(path)).into())
+    };
+    let sha256 = super::snapshots::hex_digest(&hasher.finalize());
     let after = FileStat::of(&file.metadata().map_err(PublishError::from)?);
-    if after != stat || size != stat.size {
-        return Err(PublishError::Validation(
-            format!("{} changed while it was read", message_name(path)).into(),
-        ));
+    if size != stat.size {
+        return Err(changed());
     }
+    if after == stat {
+        return Ok(Hashed { sha256, size, stat });
+    }
+    // A network filesystem (SMB under FUSE) can swap the times of a file
+    // written a moment ago for the server's, with no write: device, inode
+    // and size stay. Read it once more: the same bytes under times that
+    // now hold still prove the first read whole.
+    if !after.same_but_times(&stat) || !reads_again_as(file, after, &sha256)? {
+        return Err(changed());
+    }
+    tracing::info!(
+        file = message_name(path),
+        "the times of a file moved while it was read, its bytes did not"
+    );
     Ok(Hashed {
-        sha256: super::snapshots::hex_digest(&hasher.finalize()),
+        sha256,
         size,
-        stat,
+        stat: after,
     })
+}
+
+/// Whether `file`, read again from its start, holds `sha256` and keeps the
+/// identity `stat` throughout.
+fn reads_again_as(
+    file: &mut std::fs::File,
+    stat: FileStat,
+    sha256: &str,
+) -> Result<bool, PublishError> {
+    use sha2::Digest as _;
+    use std::io::{Read as _, Seek as _};
+    file.seek(std::io::SeekFrom::Start(0))
+        .map_err(PublishError::from)?;
+    let mut hasher = sha2::Sha256::new();
+    let mut buffer = vec![0_u8; CHUNK];
+    let mut size = 0_u64;
+    loop {
+        let read = match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(PublishError::from(error)),
+        };
+        hasher.update(&buffer[..read]);
+        size += read as u64;
+    }
+    let after = FileStat::of(&file.metadata().map_err(PublishError::from)?);
+    Ok(after == stat
+        && size == stat.size
+        && super::snapshots::hex_digest(&hasher.finalize()) == sha256)
 }
 
 /// Prove a path names a symlink-free regular file and return its byte size
@@ -1073,6 +1119,11 @@ impl FileStat {
                 .saturating_mul(1_000_000_000)
                 .saturating_add(meta.ctime_nsec()),
         }
+    }
+
+    /// Whether `other` is this file with only its times moved.
+    pub fn same_but_times(&self, other: &Self) -> bool {
+        self.dev == other.dev && self.ino == other.ino && self.size == other.size
     }
 
     /// The identity of the regular file at `path`, never through a
@@ -1937,5 +1988,73 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A file of three pieces in a folder of its own.
+    fn file(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("dn-paths-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let path = dir.join("000.mp3");
+        std::fs::write(&path, vec![7_u8; CHUNK * 3]).expect("file");
+        (dir, path)
+    }
+
+    /// Move the times of `path` a second on, as a network filesystem does
+    /// when it takes the server's.
+    fn move_times(path: &Path) {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open");
+        let modified = file
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .expect("mtime");
+        file.set_modified(modified + std::time::Duration::from_secs(1))
+            .expect("date");
+    }
+
+    /// Times that move during the read, bytes that do not: the read stands,
+    /// with the identity the file has now.
+    #[test]
+    fn a_read_stands_when_only_the_times_moved() {
+        let (dir, path) = file("times");
+        let (mut open, stat) = open_regular(&path).expect("open");
+        let mut first = true;
+        let hashed = stream(&path, &mut open, stat, |_| {
+            if std::mem::take(&mut first) {
+                move_times(&path);
+            }
+            Ok(())
+        })
+        .expect("read");
+        assert_eq!(hashed, hash_regular_file(&path).expect("hash"));
+        assert_ne!(hashed.stat, stat);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    /// Bytes written during the read, size kept: the read is refused.
+    #[test]
+    fn a_read_is_refused_when_the_bytes_changed() {
+        use std::io::{Seek as _, Write as _};
+        let (dir, path) = file("bytes");
+        let (mut open, stat) = open_regular(&path).expect("open");
+        let mut first = true;
+        let read = stream(&path, &mut open, stat, |_| {
+            if std::mem::take(&mut first) {
+                let mut file = std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .expect("open");
+                file.seek(std::io::SeekFrom::Start(0)).expect("seek");
+                file.write_all(&[8]).expect("write");
+            }
+            Ok(())
+        });
+        assert!(
+            matches!(&read, Err(PublishError::Validation(detail)) if detail.to_string().contains("changed while it was read")),
+            "{read:?}"
+        );
+        std::fs::remove_dir_all(dir).expect("cleanup");
     }
 }
