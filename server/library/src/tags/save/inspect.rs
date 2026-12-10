@@ -703,15 +703,11 @@ fn inspect_ogg(
 
     file.seek(SeekFrom::Start(0))?;
     let mut reader = BufReader::new(file);
-    let pictures = match format {
-        AudioFormat::Opus => read_pictures_ogg(&mut reader, true),
-        AudioFormat::Ogg => match scan.packet0 {
-            Ok(packet0) => read_pictures_ogg(&mut reader, packet0.starts_with(b"OpusHead")),
-            Err(reason) => Err(Refusal::SaveFailed {
-                reason: format!("pictures unreadable: {reason}"),
-            }),
-        },
-        _ => unreachable!(),
+    let pictures = match scan.packet0 {
+        Ok(packet0) => read_pictures_ogg(&mut reader, packet0.starts_with(b"OpusHead")),
+        Err(reason) => Err(Refusal::SaveFailed {
+            reason: format!("pictures unreadable: {reason}"),
+        }),
     };
 
     Ok(InspectedFile {

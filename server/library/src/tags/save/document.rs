@@ -89,14 +89,13 @@ pub(super) fn read_pictures(
     let mut reader = std::io::Cursor::new(bytes);
     match format {
         AudioFormat::Flac => read_pictures_flac(&mut reader),
-        AudioFormat::Ogg => {
+        AudioFormat::Ogg | AudioFormat::Opus => {
             let is_opus =
                 super::vorbis::ogg_is_opus(bytes).map_err(|reason| Refusal::SaveFailed {
                     reason: format!("pictures unreadable: {reason}"),
                 })?;
             read_pictures_ogg(&mut reader, is_opus)
         }
-        AudioFormat::Opus => read_pictures_ogg(&mut reader, true),
         AudioFormat::Mp3 => {
             let tag_at_start = matches!(parse_id3_deep(bytes), Ok(Some(_)));
             read_pictures_mp3(&mut reader, tag_at_start, bytes)

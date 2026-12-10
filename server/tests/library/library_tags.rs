@@ -5995,33 +5995,37 @@ fn mixed_v23_duplicates_and_case_colliding_txxx_handling() {
     assert_eq!(after.values[&TagField::Barcode], vec!["999".to_owned()]);
 }
 
-/// An Opus stream stored with an `.ogg` extension must sniff its real codec
-/// across tag reads, header/cover-art reads, `tags_kept`, and `save_tags`.
+/// An Ogg stream whose extension names the other codec (Opus in `.ogg`,
+/// Vorbis in `.opus`) must sniff its real codec across tag reads,
+/// header/cover-art reads, `tags_kept`, and `save_tags`, keeping its cover.
 #[test]
-fn opus_in_ogg_sniffs_across_read_cover_kept_and_save_roundtrip() {
-    let dir = ScratchDir::new("opus-in-ogg");
-    let ogg_path = dir.join("track.ogg");
-    std::fs::copy(fixture("management_full.opus"), &ogg_path).expect("copy opus as .ogg");
+fn ogg_codec_mismatch_sniffs_across_read_cover_kept_and_save() {
+    for (source, name) in [
+        ("management_full.opus", "track.ogg"),
+        ("management_full.ogg", "track.opus"),
+    ] {
+        let dir = ScratchDir::new("ogg-codec-mismatch");
+        let path = dir.join(name);
+        std::fs::copy(fixture(source), &path).expect("copy fixture under the other extension");
+        let (tf, format) = (track_file(&path), format_for_path(&path).expect("Ogg"));
+        let (read, header) =
+            tags::read::read_scan_metadata(tf, format).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(!read.title.is_empty(), "{name}: title");
+        assert!(header.sample_rate.is_some(), "{name}: sample rate");
 
-    let tf = track_file(&ogg_path);
-    let (read, header) = tags::read::read_scan_metadata(tf, AudioFormat::Ogg)
-        .expect("read Opus-in-.ogg scan metadata");
-    assert!(!read.title.is_empty(), "expected title from Opus-in-.ogg");
-    assert!(header.sample_rate.is_some());
+        let cover = || tags::read_cover_art_from(&std::fs::File::open(&path).unwrap(), &path);
+        let cover_before = cover().expect("read cover art");
+        assert!(cover_before.is_some(), "{name}: fixture has a cover");
+        let kept = tags::save::tags_kept(tf, PicturesPlan::Written).expect("tags_kept");
+        assert!(kept.refusal.is_none(), "{name}: {:?}", kept.refusal);
 
-    let open = std::fs::File::open(&ogg_path).expect("open");
-    let cover = tags::read_cover_art_from(&open, &ogg_path).expect("read cover art");
-    assert!(cover.is_some(), "fixture carries embedded cover art");
-
-    let kept = tags::save::tags_kept(tf, PicturesPlan::Untouched).expect("tags_kept");
-    assert!(kept.refusal.is_none(), "refusal: {:?}", kept.refusal);
-
-    let edits = [TagEdit::set_title("Sniffed Opus Title")];
-    let saved = tags::save_tags(&ogg_path, &edits).expect("save_tags");
-    assert_eq!(saved.edits_applied, 1);
-
-    let reread = tags::read::read_tag_only(tf, AudioFormat::Ogg).expect("reread");
-    assert_eq!(reread.title, "Sniffed Opus Title");
+        let edits = [TagEdit::set_title("Sniffed Title")];
+        let saved = tags::save_tags(&path, &edits).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(saved.edits_applied, 1);
+        let reread = tags::read::read_tag_only(tf, format).expect("reread");
+        assert_eq!(reread.title, "Sniffed Title", "{name}");
+        assert_eq!(cover().unwrap(), cover_before, "{name}: cover kept");
+    }
 }
 
 /// Described ID3 `COMM` frames are keyed as `id3:COMM:<desc>` so SoundCheck
