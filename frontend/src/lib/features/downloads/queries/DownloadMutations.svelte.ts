@@ -200,6 +200,7 @@ export function createRequestTrackMutation() {
 		effects: trackRequested,
 		mutationFn: (input: TrackRequestInput) =>
 			api.v3.POST(v3('/api/v3/requests/tracks'), {
+				priority: 'direct',
 				recording_mbid: input.recording_mbid,
 				artist_name: input.artist_name,
 				track_title: input.track_title,

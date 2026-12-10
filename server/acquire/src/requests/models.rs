@@ -56,9 +56,23 @@ pub struct AlbumIntake {
     pub made_from: Option<MadeFrom>,
 }
 
+/// Scheduling class of an exact-track request.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackPriority {
+    /// Keep ordinary queue order. This is also the default for older clients.
+    #[default]
+    Bulk,
+    /// Give a listener's recording the next available slot.
+    Direct,
+}
+
 /// Exact-track intake body.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct TrackIntake {
+    /// A direct request can also promote a recording already queued.
+    #[serde(default)]
+    pub priority: TrackPriority,
     /// Recording MBID.
     pub recording_mbid: String,
     /// Artist name.

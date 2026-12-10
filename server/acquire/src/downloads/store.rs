@@ -676,6 +676,11 @@ impl<'conn> DownloadStore<'conn> {
             .optional()?)
     }
 
+    /// The worker's admission order. Other queue views keep their own sort.
+    pub(super) fn queued_for_worker(&self) -> Result<Vec<TaskRow>, StoreError> {
+        self.rows(sql::QUEUED_FOR_WORKER.text(), [], TaskRow::from_row)
+    }
+
     /// Every task currently in one of the given statuses.
     pub fn list_active(&self, statuses: &[TaskStatus]) -> Result<Vec<TaskRow>, StoreError> {
         if statuses.is_empty() {
