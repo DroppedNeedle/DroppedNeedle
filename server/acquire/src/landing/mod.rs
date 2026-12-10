@@ -196,6 +196,9 @@ struct Acted {
     format_set_held: bool,
     /// What a person reads about a clean import.
     note: Option<String>,
+    /// An upgrade that left tracks of the release out (it adds none the
+    /// library lacks): what it brought is no complete copy.
+    partial_upgrade: bool,
 }
 
 impl Acted {
@@ -210,6 +213,7 @@ impl Acted {
             imported_sources: Vec::new(),
             format_set_held: false,
             note: None,
+            partial_upgrade: false,
         }
     }
 
@@ -559,8 +563,10 @@ impl LandingService {
         let mut acted = acted;
         // A complete allowed copy ends the album's held set of files the
         // recipe does not list, and the import says so. A subset of the
-        // album ("get missing tracks") is not a complete copy.
+        // album ("get missing tracks", an upgrade of a copy with gaps) is
+        // not a complete copy.
         if target.album_wanted.is_empty()
+            && !acted.partial_upgrade
             && matches!(&acted.decision.outcome, Outcome::Import(plan) if plan.complete)
             && self.discard_format_holds(task, &target).await > 0
         {
@@ -1048,7 +1054,9 @@ impl LandingService {
                                 .release_tracks
                                 .contains(&track.id.to_ascii_lowercase())
                         } else {
-                            !matched.owns(track)
+                            // An upgrade adds no track, so none it lacks
+                            // is asked of the next source.
+                            !upgrade && !matched.owns(track)
                         }
                 })
                 .map(|(index, _)| index)
@@ -1081,6 +1089,12 @@ impl LandingService {
         } else {
             any_local && missing.is_empty()
         };
+        // The release's tracks an upgrade left out (the library lacks them).
+        let partial_upgrade = upgrade
+            && plan
+                .import
+                .iter()
+                .any(|(file, _)| matches!(placed.outcomes[*file], intake::Outcome::Untouched));
         let anything_landed = !imported_tracks.is_empty() || (!upgrade && !owned_tracks.is_empty());
         decision.outcome = if anything_landed {
             Outcome::Import(FilePlan {
@@ -1112,6 +1126,7 @@ impl LandingService {
             imported_sources,
             format_set_held: false,
             note: None,
+            partial_upgrade,
         }
     }
 
@@ -1221,6 +1236,7 @@ impl LandingService {
             imported_sources,
             format_set_held,
             note,
+            partial_upgrade: _,
         } = acted;
         let result = match &decision.outcome {
             Outcome::Import(plan) => LandingResult::Imported {

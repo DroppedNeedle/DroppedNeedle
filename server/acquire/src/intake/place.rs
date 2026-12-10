@@ -419,6 +419,12 @@ async fn plan(
         }
         import = placed;
     }
+    // An upgrade replaces what the library holds and adds no track it
+    // lacks: those files stay out ("Get missing tracks" is a download of
+    // its own). A version it replaces is the copy's own track.
+    if matches!(batch.origin, Origin::Download { upgrade: true, .. }) && !gate.imports_held() {
+        import.retain(|(_, track)| handled.contains(track));
+    }
     for (file, track) in owned {
         if handled.contains(&track) {
             planned.owned(gate, file, track);
