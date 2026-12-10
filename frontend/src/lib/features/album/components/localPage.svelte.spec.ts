@@ -132,7 +132,7 @@ beforeEach(() => {
 
 describe('local album page track menu', () => {
 	it('hides the button and omits the menu Download item when restricted', async () => {
-		expect.assertions(4);
+		expect.assertions(5);
 		fakeLibrary({ downloadAllowed: false });
 		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
 
@@ -143,6 +143,63 @@ describe('local album page track menu', () => {
 		await (await page.getByLabelText('More actions').all())[0].click();
 		await expect.element(page.getByRole('menuitem', { name: 'Add to Queue' })).toBeVisible();
 		expect(page.getByRole('menuitem', { name: 'Download' }).elements()).toHaveLength(0);
+		expect(page.getByRole('menuitem', { name: 'Edit tags' }).elements()).toHaveLength(0);
+	});
+
+	it('an admin opens the tag editor for the clicked track', async () => {
+		const tagEditorRoute = 'GET /api/v3/library/management/tracks/{track_id}/tag-editor' as const;
+		authStore.setUser(
+			toAuthUser({
+				id: 'admin-1',
+				display_name: 'Admin',
+				role: 'admin',
+				email: null,
+				avatar_url: null,
+				username: 'admin',
+				username_display: 'Admin'
+			})
+		);
+		const api = fakeLibrary({ downloadAllowed: true });
+		api.use({
+			'GET /api/v3/library/albums/{album_id}/removals': { items: [] },
+			'GET /api/v3/library/retag-pairs': { items: [], next_cursor: null, total: 0 },
+			[tagEditorRoute]: {
+				local_track_id: track.id,
+				local_album_id: album.id,
+				root_id: 'root-1',
+				profile_id: 'profile-1',
+				profile_name: 'Picard-style Organizer',
+				settings_revision: 'settings-1',
+				policy_revision: 'policy-1',
+				track_revision: 1,
+				album_revision: 1,
+				accepted_identity: false,
+				local_tags: true,
+				identity_reason: 'IDENTITY_NOT_ACCEPTED',
+				fields: [
+					{
+						field_name: 'title',
+						scope: 'track',
+						cardinality: 'string',
+						current_value: track.title,
+						override_id: null,
+						override_mode: null,
+						override_row_revision: null
+					}
+				]
+			}
+		});
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+
+		await expect.element(page.getByText('Unmatched Song', { exact: true })).toBeVisible();
+		await (await page.getByLabelText('More actions').all())[0].click();
+		await page.getByRole('menuitem', { name: 'Edit tags' }).click();
+		await expect
+			.element(page.getByRole('heading', { name: 'Edit tags for Unmatched Song' }))
+			.toBeVisible();
+		await vi.waitFor(() =>
+			expect(api.calls(tagEditorRoute).map((call) => call.params.track_id)).toEqual([track.id])
+		);
 	});
 });
 
