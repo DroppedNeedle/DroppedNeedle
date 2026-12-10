@@ -3610,13 +3610,17 @@ pub(super) async fn listener_queue_with_blocked_lookups(blocked: u32, cap: u32) 
         .await
         .expect("listener gets a handle while ordinary lookups are still blocked");
         let claims: Vec<(f64, i64)> = db.db().rows(
-            "SELECT created_at, count(*) FROM download_idempotency_keys WHERE task_id=?1 AND operation='enqueue' GROUP BY created_at",
+            "SELECT created_at / 1000.0, count(*) FROM download_idempotency_keys WHERE task_id=?1 AND operation='enqueue' GROUP BY created_at",
             [shared],
         );
         assert_eq!(claims.len(), 1);
         assert_eq!(claims[0].1, 1);
+        assert!(
+            (tap_unix - 0.001..=attempt.created_at + 0.001).contains(&claims[0].0),
+            "the durable claim must be between the tap and the first handle"
+        );
         println!(
-            "listener-admission occupied_lookups={blocked} cap=5 tap_to_claim_ms={:.1} tap_to_handle_ms={:.1}",
+            "listener-admission occupied_lookups={blocked} cap={cap} tap_to_claim_ms={:.1} tap_to_handle_ms={:.1}",
             (claims[0].0 - tap_unix) * 1000.0,
             (attempt.created_at - tap_unix) * 1000.0
         );
