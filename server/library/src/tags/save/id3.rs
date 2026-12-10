@@ -78,12 +78,7 @@ impl TagFormat for Id3 {
         }
         let edited_keys: Vec<String> = edits.iter().map(Id3Edit::key).collect();
         for key in &tag.conflicting_text_keys {
-            let covered = edited_keys.iter().any(|edited| {
-                edited == key
-                    || (key.starts_with("TXXX:")
-                        && edited.starts_with("TXXX:")
-                        && edited[5..].eq_ignore_ascii_case(&key[5..]))
-            });
+            let covered = edited_keys.iter().any(|edited| same_key(edited, key));
             if !covered {
                 return Err(Refusal::NoByteInventory {
                     detail: format!("duplicate conflicting {key} frames cannot be preserved"),
@@ -810,6 +805,15 @@ fn split_ufid(payload: &[u8]) -> (&str, &[u8]) {
 // ---------------------------------------------------------------------------
 // Verify: untouched stays byte-identical, edits land exactly.
 // ---------------------------------------------------------------------------
+
+/// Whether an edit keyed `edited` rewrites the frames keyed `held`: the
+/// same key, with `TXXX` descriptions matched case-insensitively.
+pub(super) fn same_key(edited: &str, held: &str) -> bool {
+    match (edited.strip_prefix("TXXX:"), held.strip_prefix("TXXX:")) {
+        (Some(edited), Some(held)) => edited.eq_ignore_ascii_case(held),
+        _ => edited == held,
+    }
+}
 
 /// A frame's identity for comparison: `TXXX:<description>`,
 /// `UFID:<owner>`, or the frame id.
