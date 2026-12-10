@@ -28,7 +28,7 @@ caseless = "0.2"
 # Builds and reads our cookies. MIT or Apache-2.0; no optional features, so it
 # brings only time and a build-time version_check, both already in the tree.
 cookie = "0.18"
-chacha20poly1305 = "0.10"
+chacha20poly1305 = "0.11"
 deunicode = "1"
 flate2 = "1"
 futures-util = "0.3"
