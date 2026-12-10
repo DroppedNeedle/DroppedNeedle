@@ -5907,6 +5907,7 @@ fn mixed_v23_duplicates_and_case_colliding_txxx_handling() {
         3,
         &[
             ("TIT2", latin1(&["Old Title"])),
+            ("TALB", latin1(&["Kept Album"])),
             ("TYER", latin1(&["2020"])),
             ("TYER", latin1(&["2021"])),
             ("TDRC", latin1(&["2020"])),
@@ -5933,6 +5934,28 @@ fn mixed_v23_duplicates_and_case_colliding_txxx_handling() {
     let doc = tags::read_document(track_file(&conflict_v23)).expect("read saved tag");
     assert_eq!(doc.values[&TagField::Title], vec!["New Title".to_owned()]);
     assert_eq!(doc.values[&TagField::Date], vec!["2022".to_owned()]);
+    assert_eq!(doc.values[&TagField::Album], vec!["Kept Album".to_owned()]);
+    //    A native edit covers no field: conflicting titles in a tag that
+    //    moves to ID3v2.4 still refuse rather than both being dropped.
+    let (_d2b, conflict_title) = raw_id3_mp3(
+        "mixed-v23-conflict-tit2",
+        3,
+        &[
+            ("TIT2", latin1(&["A"])),
+            ("TIT2", latin1(&["B"])),
+            ("TDRC", latin1(&["2020"])),
+        ],
+    );
+    let edit_native = [TagEdit::native("id3:TMED", Vec::new())];
+    let err = tags::save::check_file_writable(track_file(&conflict_title), &edit_native, None)
+        .expect_err("a native edit does not cover conflicting TIT2 at preflight");
+    assert!(matches!(err, TagsError::SaveRefused { .. }), "{err:?}");
+    let save_err = tags::save_tags(&conflict_title, &edit_native)
+        .expect_err("a native edit does not cover conflicting TIT2 on save");
+    assert!(
+        matches!(save_err, TagsError::SaveRefused { .. }),
+        "{save_err:?}"
+    );
 
     // 3. Case-colliding `TXXX` descriptions (`BARCODE` vs `barcode`):
     //    - Unedited save (changing Title only) must refuse at preflight and save.

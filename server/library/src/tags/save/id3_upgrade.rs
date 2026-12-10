@@ -1,10 +1,13 @@
 //! A v2.3 tag holding v2.4 frames, multi-valued text frames, or receiving
 //! multi-valued text/`TXXX` edits, saved whole as ID3v2.4.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use super::document::FieldRead;
-use super::id3::{date_parts, frame_key, id3_read_as, id3_text, key_multiset, raw_map, text_map};
+use super::id3::{
+    date_parts, frame_key, id3_read_as, id3_text, key_multiset, raw_map, same_key, text_map,
+};
 use super::id3_bytes::{
     DeepId3, FrameStatus, Id3FrameTruth, Id3TextTruth, People, decode_people, encode_id3_strings,
     is_key_value_id, people_payload,
@@ -181,10 +184,11 @@ pub(super) fn as_saved(tag: DeepId3) -> Result<DeepId3, Refusal> {
 }
 
 /// The tag as a save applying `edits` writes it: upgraded to ID3v2.4 when the
-/// existing v2.3 tag is mixed or `edits` need ID3v2.4, else as it is.
+/// existing v2.3 tag is mixed or `edits` need ID3v2.4, else as it is. Before
+/// the upgrade, a field the edits rewrite loses its conflicting copies.
 pub(super) fn as_saved_for_edits(tag: DeepId3, edits: &[TagEdit]) -> Result<DeepId3, Refusal> {
     if needs_v24(&tag, edits) {
-        let tag = without_edited_conflicts(&tag, edits).unwrap_or(tag);
+        let tag = without_edited_conflicts(Cow::Owned(tag), edits);
         Ok(upgrade_to_v24(&tag)?.tag)
     } else {
         Ok(tag)
@@ -202,8 +206,7 @@ pub(super) fn upgrade_notes_for_edits(
     if !needs_v24(tag, edits) {
         return Ok(Vec::new());
     }
-    let edited = without_edited_conflicts(tag, edits);
-    let upgrade = upgrade_to_v24(edited.as_ref().unwrap_or(tag))?;
+    let upgrade = upgrade_to_v24(&without_edited_conflicts(Cow::Borrowed(tag), edits))?;
     let first = if holds_v24_frames(tag) {
         UPGRADE_NOTE
     } else if holds_non_genre_multi_valued_text(tag) {
@@ -219,22 +222,22 @@ pub(super) fn upgrade_notes_for_edits(
 }
 
 /// The tag without the frames of each field `edits` write that holds
-/// copies which disagree, or `None` when there are none. The save gives such
-/// a field the edit's value, so nothing it keeps is lost, as a v2.3 save
-/// that edits the field allows (`check_edits`).
-fn without_edited_conflicts(tag: &DeepId3, edits: &[TagEdit]) -> Option<DeepId3> {
+/// copies which disagree; unchanged (and not copied) when there are none.
+/// The save gives such a field the edit's value, so nothing it keeps is
+/// lost, as a v2.3 save that edits the field allows (`check_edits`). Native
+/// and spelling edits name no field, so they cover nothing.
+fn without_edited_conflicts<'a>(tag: Cow<'a, DeepId3>, edits: &[TagEdit]) -> Cow<'a, DeepId3> {
     let owns = |field: TagField, key: &str| {
         [false, true].into_iter().any(|v23| match field.id3(v23) {
-            Id3Target::Text(id) => key == id,
-            Id3Target::User(desc) => key
-                .strip_prefix("TXXX:")
-                .is_some_and(|own| own.eq_ignore_ascii_case(desc)),
+            Id3Target::Text(id) => same_key(id, key),
+            Id3Target::User(desc) => same_key(&format!("TXXX:{desc}"), key),
             Id3Target::SplitDate => matches!(key, "TYER" | "TDAT" | "TIME"),
             _ => false,
         })
     };
     let fields: Vec<TagField> = edits
         .iter()
+        .filter(|edit| edit.native.is_none() && edit.spelling.is_none())
         .map(|edit| edit.field)
         .filter(|field| {
             tag.conflicting_text_keys
@@ -243,14 +246,14 @@ fn without_edited_conflicts(tag: &DeepId3, edits: &[TagEdit]) -> Option<DeepId3>
         })
         .collect();
     if fields.is_empty() {
-        return None;
+        return tag;
     }
-    let mut tag = tag.clone();
+    let mut tag = tag.into_owned();
     tag.frames
         .retain(|frame| !fields.iter().any(|field| owns(*field, &frame_key(frame))));
     tag.conflicting_text_keys
         .retain(|key| !fields.iter().any(|field| owns(*field, key)));
-    Some(tag)
+    Cow::Owned(tag)
 }
 
 /// Frames lofty 0.25.4 keeps only once per tag: a second one replaces
