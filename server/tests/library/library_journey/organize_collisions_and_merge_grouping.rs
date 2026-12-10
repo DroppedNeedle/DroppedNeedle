@@ -2217,6 +2217,33 @@ async fn replaygain_replace_warning_and_api_view_fields() {
         stored_items[0].diff.field_mutations,
         stored_items[0].facts.warnings
     );
+    //     A file changed on disk since the scan is measured again, not given
+    //     the stored measurement of its old bytes: the silent audio plans none.
+    let file = std::fs::File::options()
+        .write(true)
+        .open(managed.path(&tracks_a[0]))
+        .expect("open the track");
+    let modified = file
+        .metadata()
+        .and_then(|meta| meta.modified())
+        .expect("modified time");
+    file.set_modified(modified + std::time::Duration::from_secs(5))
+        .expect("change the modified time");
+    let (_, changed_items) = managed
+        .preview_with(SelectionKind::Albums, &[&album_a], "rg-changed-prev", true)
+        .await;
+    assert!(
+        changed_items[0]
+            .diff
+            .field_mutations
+            .iter()
+            .all(|mutation| !mutation.name.starts_with("replaygain_")),
+        "a changed file does not use the stored measurement: {:?}",
+        changed_items[0].diff.field_mutations
+    );
+    file.set_modified(modified)
+        .expect("put the modified time back");
+    drop(file);
 
     // 3. `collisions` on ManagementPlanItemView (two albums targeting the same path):
     while managed.library.identification.identify_tick().await > 0 {}

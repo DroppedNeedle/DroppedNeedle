@@ -985,8 +985,10 @@ droppedneedle_kernel::sql! {
         WHERE i.job_id = ?1 \
           AND i.bundle_ordinal IN (SELECT value FROM json_each(?2)) \
         ORDER BY i.bundle_ordinal, i.ordinal";
-    /// Stored ReplayGain measurements matching current track stat revisions for album `?1`.
-    pub(super) ALBUM_STORED_LOUDNESS = "SELECT t.id, m.peak, m.blocks \
+    /// Stored ReplayGain measurements matching current track stat revisions for album `?1`,
+    /// with the size and modification time the scan read, to check against the live file.
+    pub(super) ALBUM_STORED_LOUDNESS = "SELECT t.id, t.file_size_bytes, t.file_mtime_ns, \
+        m.peak, m.blocks \
         FROM local_tracks t \
         JOIN library_loudness_measurements m \
           ON m.local_track_id = t.id AND m.stat_revision = t.stat_revision \
@@ -1450,6 +1452,8 @@ droppedneedle_kernel::sql! {
     }
     pub(super) row StoredLoudnessRow for [ALBUM_STORED_LOUDNESS] {
         id: String,
+        file_size_bytes: i64,
+        file_mtime_ns: i64,
         peak: f64,
         blocks: Vec<u8>,
     }

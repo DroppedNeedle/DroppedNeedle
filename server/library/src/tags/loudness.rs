@@ -5,8 +5,9 @@
 //! loudgain writes them (`-6.52 dB`, `0.988525`).
 //!
 //! Files are decoded one packet at a time, so memory stays flat however
-//! long a track is. An album is the gated loudness over every block of
-//! all its tracks, as R128 album gain is defined.
+//! long a track is. An album's loudness comes from its tracks' merged
+//! bucket summaries, within 0.1 LU of R128 album gain (every block of all
+//! its tracks gated together).
 
 use std::time::{Duration, Instant};
 
@@ -139,17 +140,6 @@ pub fn gain_text(loudness: f64) -> String {
 /// Format a peak the way ReplayGain readers expect.
 pub fn peak_text(peak: f64) -> String {
     format!("{:.6}", peak.max(0.0))
-}
-
-/// The album's integrated loudness over every track's blocks: the exact
-/// figure the stored summaries are checked against.
-#[cfg(test)]
-fn album_loudness(tracks: &[&TrackLoudness]) -> Option<f64> {
-    let blocks: Vec<f64> = tracks
-        .iter()
-        .flat_map(|track| track.blocks.iter().copied())
-        .collect();
-    integrated(&blocks)
 }
 
 fn lufs(energy: f64) -> f64 {
@@ -554,6 +544,16 @@ pub const ALBUM_BUDGET: Duration = Duration::from_secs(600);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The album's integrated loudness over every track's blocks: the exact
+    /// figure the stored summaries are checked against.
+    fn album_loudness(tracks: &[&TrackLoudness]) -> Option<f64> {
+        let blocks: Vec<f64> = tracks
+            .iter()
+            .flat_map(|track| track.blocks.iter().copied())
+            .collect();
+        integrated(&blocks)
+    }
 
     fn sine(rate: u32, seconds: f64, amplitude: f32) -> Vec<f32> {
         let frames = (f64::from(rate) * seconds) as usize;

@@ -2683,7 +2683,7 @@ fn measure_replaygain(
     // it has measured is not decoded again. Gains come from block summaries,
     // the form those are kept in, so a stored and a fresh measurement of the
     // same audio plan the same value.
-    let mut known: HashMap<String, (f64, loudness::BlockSummary)> = ctx
+    let mut stored = match ctx
         .parts
         .db
         .read_blocking("management.stored_loudness", |conn| {
@@ -2696,17 +2696,54 @@ fn measure_replaygain(
             let mut out = HashMap::new();
             for row in rows {
                 let row = row?;
-                if let Ok(summary) = loudness::BlockSummary::decode(&row.blocks) {
-                    out.insert(row.id, (row.peak, summary));
-                }
+                out.insert(row.id.clone(), row);
             }
             Ok::<_, ManagementError>(out)
-        })
-        .unwrap_or_default();
+        }) {
+        Ok(stored) => stored,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                album = album_id,
+                "stored loudness read failed; treating the album as unmeasured"
+            );
+            HashMap::new()
+        }
+    };
+    // A row holds while the file on disk is still the one the scan read, by
+    // the same rule the loudness loop used to accept it; a file changed since
+    // is measured again.
+    let mut known: HashMap<&str, (f64, loudness::BlockSummary)> = HashMap::new();
+    for (track_id, path) in &paths {
+        let (Some(row), Some((root, path))) = (stored.remove(*track_id), path) else {
+            continue;
+        };
+        let live = crate::sweep::stat(TrackFile::new(root, path));
+        if !live.is_ok_and(|live| {
+            crate::sweep::as_scanned(row.file_size_bytes, row.file_mtime_ns, live)
+        }) {
+            continue;
+        }
+        match loudness::BlockSummary::decode(&row.blocks) {
+            Ok(summary) => {
+                known.insert(*track_id, (row.peak, summary));
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    track = *track_id,
+                    "stored loudness does not read; treating the file as unmeasured"
+                );
+            }
+        }
+    }
     // Local-only preview never decodes audio: a file with no stored
     // measurement waits for apply, and so does the whole album for album gain.
     let local_only = ctx.enrichment_mode == super::enrich::PlanEnrichmentMode::LocalCacheOnly;
-    if tracks.iter().any(|track| !known.contains_key(&track.id)) {
+    if tracks
+        .iter()
+        .any(|track| !known.contains_key(track.id.as_str()))
+    {
         if local_only && settings.album_aware && whole_album {
             for track in tracks {
                 extras.replaygain_deferred.insert(track.id.clone());
