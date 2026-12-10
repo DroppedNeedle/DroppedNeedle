@@ -51,7 +51,9 @@ use crate::requests::batches::models::{BatchOutcome, BatchSource};
 use crate::requests::batches::store::{BatchHead, BatchItem, BatchStore, NewBatch};
 use crate::requests::error::RequestsError;
 use crate::requests::ledger::{ApprovalState, RequestStatus};
-use crate::requests::models::{RequestKind, RequestTaskState, TrackIntake, TrackIntakeResponse};
+use crate::requests::models::{
+    RequestKind, RequestTaskState, TrackAsk, TrackIntake, TrackIntakeResponse,
+};
 use crate::requests::service::RequestsService;
 use crate::spotify_sync::store::SyncStore;
 
@@ -479,7 +481,6 @@ impl PlaylistRequests {
             None => self.recording_on(&group, &entry.track_name).await?,
         };
         let intake = TrackIntake {
-            priority: crate::requests::models::TrackPriority::Bulk,
             recording_mbid: recording,
             artist_name: first_artist(&entry.artist_name),
             track_title: entry.track_name.clone(),
@@ -490,7 +491,7 @@ impl PlaylistRequests {
             release_mbid: None,
         };
         Ok(RequestsService::new(&self.requests)
-            .request_track(caller, &intake)
+            .request_track(caller, &intake, TrackAsk::Import)
             .await?)
     }
 

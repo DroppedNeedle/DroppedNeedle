@@ -723,8 +723,10 @@ impl RequestStore {
         Ok(role.as_deref().map(Role::from_stored))
     }
 
-    /// Attach a listener to a live row. Terminal
-    /// and cancelling rows refuse; the generation is untouched.
+    /// Attach a listener to a live row, a song row marked asked for by a
+    /// person at `direct_at` (ms) too, in one write. Terminal and
+    /// cancelling rows refuse; the generation is untouched. Answers
+    /// whether this set the mark: a row keeps its first one.
     pub async fn attach_requester(
         &self,
         kind: RequestKind,
@@ -732,46 +734,17 @@ impl RequestStore {
         user_id: &str,
         name: Option<String>,
         now: u64,
+        direct_at: Option<i64>,
     ) -> Result<bool, RequestsError> {
         let stored = row_key(kind, key);
         let user_id = user_id.to_owned();
         self.db
             .write("requests.attach", move |tx| {
-                Ok(attach_tx(
-                    tx,
-                    &stored,
-                    &user_id,
-                    name.as_deref(),
-                    now,
-                    None,
-                )?)
-            })
-            .await
-            .map_err(|error| lane_error("requests.attach", error))
-    }
-
-    /// Attach a person asking for live song row `key` and mark it asked
-    /// for at `direct_at` (ms), in one write. Answers whether this ask set
-    /// the mark: a row already marked keeps its first one.
-    pub(crate) async fn join_direct_track(
-        &self,
-        key: &str,
-        user_id: &str,
-        name: Option<String>,
-        now: u64,
-        direct_at: i64,
-    ) -> Result<bool, RequestsError> {
-        let stored = row_key(RequestKind::Track, key);
-        let user_id = user_id.to_owned();
-        self.db
-            .write("requests.attach", move |tx| {
                 let joined = attach_tx(tx, &stored, &user_id, name.as_deref(), now, None)?;
-                if joined {
-                    let marked =
-                        tx.execute(sql::MARK_DIRECT_TRACK.text(), params![stored, direct_at])?;
-                    return Ok(marked != 0);
-                }
-                Ok(false)
+                let Some(at) = direct_at.filter(|_| joined) else {
+                    return Ok(false);
+                };
+                Ok(tx.execute(sql::MARK_DIRECT_TRACK.text(), params![stored, at])? != 0)
             })
             .await
             .map_err(|error| lane_error("requests.attach", error))
@@ -896,23 +869,9 @@ impl RequestStore {
     /// skips the guard). A task already retried links the row to its
     /// newest retry. The row reads downloading, and the task records
     /// which request it serves. A row waiting for approval, mid-cancel,
-    /// rejected or imported is not linked. Answers whether the row moved.
+    /// rejected or imported is not linked. Answers `None` when the row did
+    /// not move, else whether a person asked for it (it downloads first).
     pub async fn link_task(
-        &self,
-        kind: RequestKind,
-        key: &str,
-        task_id: &str,
-        expected_generation: Option<u64>,
-    ) -> Result<bool, RequestsError> {
-        Ok(self
-            .link_with_priority(kind, key, task_id, expected_generation)
-            .await?
-            .is_some())
-    }
-
-    /// [`Self::link_task`], also answering whether a person asked for the
-    /// row (`None` when it did not move).
-    pub(crate) async fn link_with_priority(
         &self,
         kind: RequestKind,
         key: &str,

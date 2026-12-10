@@ -296,23 +296,6 @@ impl RequestsService {
         }
     }
 
-    async fn link_for_dispatch(
-        &self,
-        kind: RequestKind,
-        key: &str,
-        task_id: &str,
-        generation: u64,
-    ) -> Result<bool, RequestsError> {
-        let linked = self
-            .store
-            .link_with_priority(kind, key, task_id, Some(generation))
-            .await?;
-        if linked == Some(true) {
-            self.dispatch.journal().wake_worker();
-        }
-        Ok(linked.is_some())
-    }
-
     /// Dispatch `request` for the row `key` claimed at `generation`, and
     /// link the task it gets behind the generation check.
     async fn dispatch_and_link(
@@ -326,13 +309,17 @@ impl RequestsService {
             Ok(outcome) => outcome,
             Err(cause) => return Ok(Dispatched::Failed(cause)),
         };
-        if !self
-            .link_for_dispatch(kind, key, outcome.task_id(), generation)
-            .await?
-            && !self.follows_task(kind, key, outcome.task_id()).await?
-        {
+        let linked = self
+            .store
+            .link_task(kind, key, outcome.task_id(), Some(generation))
+            .await?;
+        if linked.is_none() && !self.follows_task(kind, key, outcome.task_id()).await? {
             cancel_started(&self.dispatch, &outcome).await;
             return Ok(Dispatched::Stale);
+        }
+        if linked == Some(true) {
+            // A song a person asked for goes first: start a pass for it now.
+            self.dispatch.journal().wake_worker();
         }
         Ok(Dispatched::Linked(outcome.task_id().to_owned()))
     }
