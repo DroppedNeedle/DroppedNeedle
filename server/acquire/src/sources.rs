@@ -1768,7 +1768,7 @@ impl UsenetSource {
             files_total: status.files_total,
             files_completed: status.files_completed,
             files_failed: u32::from(status.status == "failed"),
-            queued_at_client: false,
+            queued_at_client: status.matched_transfers > 0 && status.status == "queued",
         })
     }
 
