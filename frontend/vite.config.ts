@@ -22,16 +22,26 @@ const STALL_RUNTIME_HTML =
 	'window.parent.postMessage({type:"dn:hello"},"*");' +
 	'</script></body></html>';
 
-// Serves the real built runtime shell with its exact sealed CSP headers during
-// Vitest browser specs so CodeCardFrame tests verify real Chromium sandboxing.
-function cardRuntimeTestMiddleware(): Plugin {
+// Serves what Vitest browser specs load from the server itself: the real built
+// runtime shell with its exact sealed CSP headers, so CodeCardFrame tests verify
+// real Chromium sandboxing, and cover images, which an <img> requests directly.
+function testServerMiddleware(): Plugin {
 	return {
-		name: 'dn-card-runtime-test-middleware',
+		name: 'dn-test-server-middleware',
 		configureServer(server) {
 			if (!process.env.VITEST) return;
 			server.middlewares.use((req, res, next) => {
 				const rawUrl = req.url ?? '';
 				const [urlPath, query = ''] = rawUrl.split('?', 2);
+				// An HTML answer would make every real cover <img> fail at a load-dependent moment.
+				if (urlPath.startsWith('/api/v3/covers/')) {
+					res.statusCode = 200;
+					res.setHeader('Content-Type', 'image/gif');
+					res.end(
+						Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64')
+					);
+					return;
+				}
 				if (urlPath !== '/api/v3/custom-cards/runtime') return next();
 				res.statusCode = 200;
 				res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -326,7 +336,7 @@ function manualChunks(id: string, meta: { getModuleInfo: GetModuleInfo }): strin
 }
 
 export default defineConfig({
-	plugins: [cardRuntimeTestMiddleware(), sveltekit()],
+	plugins: [testServerMiddleware(), sveltekit()],
 	build: {
 		rollupOptions: {
 			output: {
