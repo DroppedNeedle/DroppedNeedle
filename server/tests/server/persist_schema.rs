@@ -656,6 +656,26 @@ fn direct_track_order_upgrade_preserves_the_queue() {
             .any(|line| line.contains("idx_request_history_direct_order")),
         "{plan:?}"
     );
+    let promoted = droppedneedle_acquire::test_support::statement_files()
+        .into_iter()
+        .flat_map(|file| file.declared)
+        .find_map(|declared| match declared {
+            Declared::Statement(one)
+                if one.name()
+                    == "droppedneedle_acquire::downloads::sql::QUEUED_LISTENER_TRACKS" =>
+            {
+                Some(one.text().to_owned())
+            }
+            _ => None,
+        })
+        .expect("promoted track lookup is registered");
+    let plan = query_plan_lines(&conn, &promoted);
+    assert!(
+        plan.first()
+            .is_some_and(|step| step.contains("idx_request_history_direct_order"))
+            && !plan.iter().any(|step| step.contains("TEMP B-TREE")),
+        "a tap must not walk or sort the ordinary backlog: {plan:?}"
+    );
 }
 
 /// Release-date indexes can be added to a populated library, normalizing

@@ -16,9 +16,10 @@ droppedneedle_kernel::sql! {
          LEFT JOIN request_history r ON r.musicbrainz_id_lower = t.request_history_mbid \
          AND r.download_task_id = t.id AND r.direct_order IS NOT NULL \
          WHERE t.status = 'queued' ORDER BY r.direct_order ASC NULLS LAST, t.created_at, t.rowid";
-    /// A priority wake reads only the promoted requests, in their original tap order.
+    /// Start at the sparse promotion index even before SQLite has statistics.
+    /// Each matching request reaches its linked task by primary key.
     pub(super) QUEUED_LISTENER_TRACKS = "SELECT t.* FROM request_history r \
-         JOIN download_tasks t ON t.id = r.download_task_id AND t.request_history_mbid = r.musicbrainz_id_lower \
+         CROSS JOIN download_tasks t ON t.id = r.download_task_id AND t.request_history_mbid = r.musicbrainz_id_lower \
          WHERE r.direct_order IS NOT NULL AND t.status = 'queued' AND t.download_type = 'track' \
          ORDER BY r.direct_order";
     /// A new queued album task.
