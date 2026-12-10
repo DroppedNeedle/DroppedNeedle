@@ -7149,6 +7149,56 @@ async fn asked_tracks_brought_by_two_sources_complete_the_download() {
     }
 }
 
+// An edition with a DVD-Video disc: its video tracks are never downloaded,
+// so a landing that brings every audio track completes the album instead
+// of leaving it short of the video tracks.
+#[tokio::test]
+async fn a_video_disc_never_makes_an_album_partial() {
+    let mut e = editions(90, &fixture_lengths());
+    e.new2.media.push(ReleaseMedium {
+        position: 2,
+        format: Some("DVD-Video".to_owned()),
+        title: None,
+        track_count: 1,
+    });
+    e.new2.tracks.push(ReleaseTrack {
+        id: mb(90, 4, 3 * 16 + 9),
+        recording_id: mb(90, 3, 9),
+        title: "Glory Box (video)".to_owned(),
+        disc: 2,
+        position: 1,
+        absolute_position: 3,
+        length_ms: Some(240_000),
+        ..ReleaseTrack::default()
+    });
+    let rig = join_rig(vec![e.new2.clone()]).await;
+    let task_id = "t-video-disc";
+    rig.ask(
+        task_id,
+        &e.group,
+        &e.new2.title,
+        "user",
+        Some(&e.new2.id),
+        None,
+        &[],
+    )
+    .await;
+    let files: Vec<PathBuf> = (0..2)
+        .map(|index| rig.landed(task_id, &e.new2, index, FIXTURES[index]))
+        .collect();
+    rig.land(files).await;
+
+    let task = rig.task(task_id).await;
+    assert_eq!(
+        task.status,
+        TaskStatus::Completed,
+        "{:?}",
+        task.error_message
+    );
+    let imported: i64 = rig.scalar("SELECT COUNT(*) FROM local_tracks");
+    assert_eq!(imported, 2);
+}
+
 // After the ask the copy moved to another edition, or the app stepped
 // back from it: nothing is recycled and O keeps its file and history.
 #[tokio::test]
