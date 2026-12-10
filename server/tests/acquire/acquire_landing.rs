@@ -6399,6 +6399,54 @@ async fn upgrades_and_second_copies_keep_to_their_album() {
     assert_eq!(b_after, b_before, "copy B is untouched");
 }
 
+// An upgrade replaces what the library holds and adds nothing: the album's
+// track the library lacks is left out of it, and the upgrade is done, not
+// short of that track ("Get missing tracks" is its own download).
+#[tokio::test]
+async fn an_upgrade_adds_no_track_the_library_lacks() {
+    let lengths = fixture_lengths();
+    let e = editions(1, &lengths);
+    let rig = join_rig(vec![e.old.clone(), e.new.clone()]).await;
+    // The library holds NEW's track 1 as an mp3, and not its track 2.
+    let mp3 = copy_rel(1, "0101 Mysterons.mp3");
+    rig.plant_from(&mp3, "mp3_full_01.mp3", 0, &e.old);
+    rig.scan().await;
+    let old = rig.track_at(&mp3);
+    let album = rig.album_of(&old);
+    rig.set_edition(&album, &e.group, &e.new.id, "manual");
+    rig.place(&old, &e.new, 0, "manual");
+    rig.ask(
+        "t-upgrade",
+        &e.group,
+        &e.new.title,
+        "upgrade",
+        None,
+        None,
+        &[],
+    )
+    .await;
+    rig.land(vec![
+        rig.landed("t-upgrade", &e.new, 0, "flac_full_01.flac"),
+        rig.landed("t-upgrade", &e.new, 1, FIXTURES[1]),
+    ])
+    .await;
+    let (flac, on, _, _, _) = rig.row_at(&copy_rel(1, MYSTERONS));
+    assert_ne!(flac, old, "the flac replaced the mp3");
+    assert_eq!(on, album);
+    let on_album: Vec<(String, String)> = rig.acquire.db.db().rows(
+        "SELECT relative_path, availability FROM local_tracks WHERE local_album_id = ?1 \
+         AND availability = 'indexed' ORDER BY relative_path",
+        rusqlite::params![&album],
+    );
+    assert_eq!(
+        on_album,
+        vec![(copy_rel(1, MYSTERONS), "indexed".to_owned())],
+        "the track the library lacked is not added"
+    );
+    assert_eq!(rig.album_count(), 1);
+    assert_eq!(rig.task("t-upgrade").await.status, TaskStatus::Completed);
+}
+
 // A joined import stopped before its catalog commit is finished by
 // recovery exactly as it would have been: joined and placed. Until then
 // the same download landing again is refused and leaves the record that
