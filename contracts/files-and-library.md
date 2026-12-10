@@ -181,8 +181,9 @@ first.
 
 - **Loudness**: `library_loudness_measurements`, written only by
   `library/src/loudness/` (reads via no-follow opener, never writes files,
-  yields to scans). Valid only while `stat_revision` matches the track. Web
-  player reads only `GET /api/v3/library/tracks/{id}/loudness` (measured first,
+  yields to scans). Valid only while `stat_revision` matches the track; a tag
+  write planned from it also needs the live file's size and mtime to match the
+  scan (`sweep::as_scanned`). Web player reads only `GET /api/v3/library/tracks/{id}/loudness` (measured first,
   tags second; album loudness computed on read, never stored).
 - **Sound analysis**: `library/src/sound/` + `sound/src/` (ONNX `MSD_musicnn`
   embedded in binary, SHA-256 checked, never downloaded), admin opt-in (off by
