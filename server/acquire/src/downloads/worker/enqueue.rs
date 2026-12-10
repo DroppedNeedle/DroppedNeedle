@@ -129,7 +129,7 @@ impl DownloadWorker {
                 break;
             }
             tokio::select! {
-                _ = wakes.wait_for(|value| *value != revision) => {}
+                _ = wakes.changed() => {}
                 Some(started) = pending.next() => {
                     if started {
                         budget = budget.saturating_sub(1);
