@@ -687,6 +687,7 @@ impl SpotifySync {
             return Ok(Filed::Before);
         }
         let intake = TrackIntake {
+            priority: crate::requests::models::TrackPriority::Bulk,
             recording_mbid: recording.clone(),
             artist_name: first_artist(&song.artist_name),
             track_title: song.track_name.clone(),

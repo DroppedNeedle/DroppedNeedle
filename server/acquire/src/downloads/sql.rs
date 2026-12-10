@@ -10,6 +10,13 @@ droppedneedle_kernel::sql! {
     pub(super) fragment TASK_ROW = "SELECT * FROM download_tasks";
     /// One task by id (`?1`).
     pub(super) TASK_BY_ID = TASK_ROW + " WHERE id = ?1";
+    /// Queued tasks in the worker's order: songs a person asked for first,
+    /// by when they asked, then everything else oldest first. Only the
+    /// request a task serves counts.
+    pub(super) QUEUED_FOR_WORKER = "SELECT t.* FROM download_tasks t \
+         LEFT JOIN request_history r ON r.musicbrainz_id_lower = t.request_history_mbid \
+              AND r.download_task_id = t.id \
+         WHERE t.status = 'queued' ORDER BY r.direct_at NULLS LAST, t.created_at, t.rowid";
     /// A new queued album task.
     pub(super) INSERT_TASK = "INSERT INTO download_tasks \
              (id, user_id, artist_name, album_title, release_group_mbid, origin, \

@@ -249,6 +249,10 @@ pub struct Requester {
 /// One stored ask.
 #[derive(Debug, Clone)]
 pub struct RequestRecord {
+    /// When a person first asked for this song (ms): its downloads go
+    /// ahead of everything else waiting to start. Kept until the request
+    /// is asked anew.
+    pub direct_at: Option<i64>,
     /// Lowercased album or recording MBID.
     pub key: String,
     /// Album or track.

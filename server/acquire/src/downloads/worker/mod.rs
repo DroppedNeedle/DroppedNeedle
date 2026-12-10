@@ -211,8 +211,6 @@ pub struct DownloadWorker {
     landing_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// Live progress for the web UI (`download_progress`).
     events: droppedneedle_kernel::events::EventHub,
-    /// Wakes the loop early after a queue action (retry, next source).
-    wake: tokio::sync::watch::Sender<u64>,
     /// Album targets for the look before an automatic grab.
     targets: Arc<Targets>,
     /// Looks running off the pass, and tasks already looked at.
@@ -314,7 +312,6 @@ impl DownloadWorker {
             in_flight: Arc::new(Mutex::new(HashSet::new())),
             landing_tasks: Mutex::new(Vec::new()),
             events,
-            wake: tokio::sync::watch::Sender::new(0),
             targets: ports.targets,
             reviews: review::Reviews::default(),
             health,
@@ -430,8 +427,7 @@ impl DownloadWorker {
 
     /// Run the next pass now instead of at the next interval.
     pub fn wake(&self) {
-        self.wake
-            .send_modify(|count| *count = count.wrapping_add(1));
+        self.journal.wake_worker();
     }
 
     /// The landing finished downloads are imported through.

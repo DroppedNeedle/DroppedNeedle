@@ -31,13 +31,31 @@ use crate::requests::settle::announce_fulfilled;
 pub struct Journal {
     db: AcquireDb,
     ticks: Arc<dyn TickSink>,
+    /// Wakes the download worker when its queue changes.
+    wake: tokio::sync::watch::Sender<u64>,
 }
 
 impl Journal {
     /// Journal over the application database, announcing fulfilled
     /// requests on `ticks`.
     pub fn new(db: AcquireDb, ticks: Arc<dyn TickSink>) -> Self {
-        Self { db, ticks }
+        Self {
+            db,
+            ticks,
+            wake: tokio::sync::watch::Sender::new(0),
+        }
+    }
+
+    /// Run the download worker's next pass now. A pass under way reads the
+    /// queue again before its next lookup.
+    pub(crate) fn wake_worker(&self) {
+        self.wake
+            .send_modify(|count| *count = count.wrapping_add(1));
+    }
+
+    /// Follow the worker wakes from now on.
+    pub(crate) fn worker_wakes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.wake.subscribe()
     }
 
     /// The database, for the stores beside the journal that share it.

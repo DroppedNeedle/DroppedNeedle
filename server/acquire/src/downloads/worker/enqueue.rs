@@ -1,7 +1,7 @@
 //! The enqueue pass: queued tasks below the concurrency cap search and
 //! enqueue through the source order, journaling each attempt.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
@@ -50,9 +50,10 @@ fn rejection_precedence(reason: Reason) -> u8 {
 }
 
 impl DownloadWorker {
-    /// Enqueue queued tasks while under the concurrency cap, skipping any
-    /// task whose ID is in `skip`. With no source on, the queue is held as it
-    /// is. Answers how many tasks now hold a transfer slot.
+    /// Enqueue queued tasks while under the concurrency cap, songs someone
+    /// asked for first, skipping any task whose ID is in `skip`. With no
+    /// source on, the queue is held as it is. Answers how many tasks now
+    /// hold a transfer slot.
     pub(super) async fn enqueue_pass(
         self: &Arc<Self>,
         pass: &Pass,
@@ -78,10 +79,11 @@ impl DownloadWorker {
             // Without the live count the cap cannot hold; skip this pass.
             return 0;
         };
+        // A wake from here on means the queue changed (a song someone asked
+        // for, say): it is read again before the next lookup starts.
+        let mut wakes = self.journal.worker_wakes();
         let Some(queued) = self
-            .read_step("downloads.queued", |store| {
-                store.list_active(&[TaskStatus::Queued])
-            })
+            .read_step("downloads.queued", |store| store.queued_for_worker())
             .await
         else {
             return 0;
@@ -91,32 +93,49 @@ impl DownloadWorker {
             .config
             .max_concurrent_downloads
             .saturating_sub(live.len());
+        let mut queue = VecDeque::from(queued);
+        let mut tried = skip.clone();
+        let mut pending = FuturesUnordered::new();
+        // An album runs alone, in its place in the queue.
+        let mut album = false;
         let mut enqueued = 0;
-        // An in-flight lookup reserves one available transfer slot until it
-        // fails or journals a handle. Albums keep their existing serial order.
-        for group in queued
-            .chunk_by(|left, right| left.download_type == "track" && right.download_type == "track")
-        {
-            if budget == 0 {
-                break;
+        loop {
+            // An in-flight lookup reserves one available transfer slot until
+            // it fails or journals a handle.
+            let slots = budget.min(MAX_TRACK_LOOKUPS);
+            if !album && pending.len() < slots && wakes.has_changed().unwrap_or(false) {
+                wakes.mark_unchanged();
+                if let Some(fresh) = self
+                    .read_step("downloads.queued", |store| store.queued_for_worker())
+                    .await
+                {
+                    queue = VecDeque::from(fresh);
+                }
             }
-            let mut tasks = group.iter().filter(|task| !skip.contains(&task.id));
-            let mut pending = FuturesUnordered::new();
-            loop {
-                let free = budget.min(MAX_TRACK_LOOKUPS).saturating_sub(pending.len());
-                pending.extend(
-                    tasks
-                        .by_ref()
-                        .take(free)
-                        .map(|task| self.enqueue_one(pass, task)),
-                );
-                let Some(started) = pending.next().await else {
+            while !album && pending.len() < slots {
+                let Some(task) = queue.pop_front() else {
                     break;
                 };
-                if started {
-                    budget = budget.saturating_sub(1);
-                    enqueued += 1;
+                if tried.contains(&task.id) {
+                    continue;
                 }
+                if task.download_type != "track" {
+                    if !pending.is_empty() {
+                        queue.push_front(task);
+                        break;
+                    }
+                    album = true;
+                }
+                tried.insert(task.id.clone());
+                pending.push(async move { self.enqueue_one(pass, &task).await });
+            }
+            let Some(started) = pending.next().await else {
+                break;
+            };
+            album = false;
+            if started {
+                budget = budget.saturating_sub(1);
+                enqueued += 1;
             }
         }
         enqueued
