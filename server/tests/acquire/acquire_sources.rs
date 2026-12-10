@@ -449,6 +449,22 @@ async fn a_usenet_job_stays_with_the_client_that_took_it() {
         .expect("task inserts");
     let next = source.enqueue("t-next", 0).await.expect("enqueues");
     assert_eq!(next.nzo_id, "nzo-test-1", "SABnzbd took it: {next:?}");
+    rig.sab
+        .queue_job(&next.nzo_id, &next.job_name, "Queued", "10", "10", "0");
+    let parked = source.poll(&next).await.expect("SABnzbd queue reads");
+    assert!(parked.queued_at_client && !parked.has_active_transfer);
+    let absent = SourceHandle {
+        nzo_id: "nzo-absent".into(),
+        job_name: "absent-job".into(),
+        ..next.clone()
+    };
+    assert!(
+        !source
+            .poll(&absent)
+            .await
+            .expect("idle poll")
+            .queued_at_client
+    );
 
     rig.save(None, Some((&rig.sab_base, true)));
     let source = usenet();
