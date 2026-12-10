@@ -654,3 +654,108 @@ describe('refreshing album cover from the local album menu', () => {
 		await expect.element(page.getByLabelText('More album actions')).not.toBeInTheDocument();
 	});
 });
+
+describe('local album page track menu for admins', () => {
+	const tagEditorRoute = 'GET /api/v3/library/management/tracks/{track_id}/tag-editor' as const;
+	const tagEditorContext: RouteData<typeof tagEditorRoute> = {
+		local_track_id: track.id,
+		local_album_id: album.id,
+		root_id: 'root-1',
+		profile_id: 'profile-1',
+		profile_name: 'Picard-style Organizer',
+		settings_revision: 'settings-1',
+		policy_revision: 'policy-1',
+		track_revision: 1,
+		album_revision: 1,
+		accepted_identity: false,
+		local_tags: true,
+		identity_reason: 'TRACK_NOT_MAPPED',
+		fields: [
+			{
+				field_name: 'title',
+				scope: 'track',
+				cardinality: 'string',
+				current_value: 'Unmatched Song',
+				override_id: null,
+				override_mode: null,
+				override_row_revision: null
+			},
+			{
+				field_name: 'artist',
+				scope: 'track',
+				cardinality: 'ordered_strings',
+				current_value: ['Local Artist'],
+				override_id: null,
+				override_mode: null,
+				override_row_revision: null
+			},
+			{
+				field_name: 'album',
+				scope: 'album',
+				cardinality: 'string',
+				current_value: album.title,
+				override_id: null,
+				override_mode: null,
+				override_row_revision: null
+			},
+			{
+				field_name: 'genre',
+				scope: 'track',
+				cardinality: 'ordered_strings',
+				current_value: ['Electronic'],
+				override_id: null,
+				override_mode: null,
+				override_row_revision: null
+			}
+		]
+	};
+
+	it('offers Edit tags on a local-only track', async () => {
+		authStore.setUser(
+			toAuthUser({
+				id: 'admin-1',
+				display_name: 'Admin',
+				role: 'admin',
+				email: null,
+				avatar_url: null,
+				username: 'admin',
+				username_display: 'Admin'
+			})
+		);
+		const api = fakeLibrary({ downloadAllowed: true });
+		api.use({
+			'GET /api/v3/library/albums/{album_id}/removals': { items: [] },
+			'GET /api/v3/library/retag-pairs': { items: [], next_cursor: null, total: 0 },
+			[tagEditorRoute]: tagEditorContext
+		});
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		await expect.element(page.getByText('Unmatched Song', { exact: true })).toBeVisible();
+		await (await page.getByLabelText('More actions').all())[0].click();
+		const editTags = page.getByRole('menuitem', { name: /Edit tags/ });
+		await expect.element(editTags).toBeVisible();
+		await editTags.click();
+		await expect
+			.element(page.getByRole('heading', { name: 'Edit tags for Unmatched Song' }))
+			.toBeVisible();
+		await expect.element(page.getByText(/Editing this file's local tags directly/)).toBeVisible();
+		await expect
+			.element(page.getByRole('textbox', { name: /Title/ }))
+			.toHaveValue('Unmatched Song');
+		await vi.waitFor(() => expect(api.calls(tagEditorRoute)).toHaveLength(1));
+		expect(api.calls(tagEditorRoute)[0].params.track_id).toBe(track.id);
+	});
+
+	it('hides Edit tags on a local-only track for non-admins', async () => {
+		const api = fakeLibrary({ downloadAllowed: true });
+		api.use({
+			'GET /api/v3/library/albums/{album_id}/removals': { items: [] },
+			'GET /api/v3/library/retag-pairs': { items: [], next_cursor: null, total: 0 }
+		});
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		await expect.element(page.getByText('Unmatched Song', { exact: true })).toBeVisible();
+		await (await page.getByLabelText('More actions').all())[0].click();
+		await expect.element(page.getByRole('menuitem', { name: 'Add to Queue' })).toBeVisible();
+		expect(page.getByRole('menuitem', { name: /Edit tags/ }).elements()).toHaveLength(0);
+		expect(api.calls(tagEditorRoute)).toHaveLength(0);
+	});
+});

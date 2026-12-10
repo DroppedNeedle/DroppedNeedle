@@ -100,6 +100,7 @@
 		"components/LocalAlbumTrackList.svelte",
 		"components/LocalIdentityBadge.svelte",
 		"components/NoFilesBadge.svelte",
+		"components/TagEditor.svelte",
 		"components/edition/EditionPlate.svelte",
 		"components/edition/EditionSheet.svelte",
 		"components/edition/editionCopy.ts",
