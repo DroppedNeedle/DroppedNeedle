@@ -75,6 +75,11 @@ const CLOSEST_HITS: usize = 6;
 /// polls this far apart saw it so.
 const STRANDED_MS: i64 = 60_000;
 
+/// How long an item this source placed for a task counts as that task's
+/// until its attempt shows in the journal, which the worker writes only
+/// after the add answers.
+const PLACED_MS: i64 = 60_000;
+
 /// Adds of one item that queued nothing and are tried again; the next one
 /// gives the item up for the task.
 const EMPTY_ADDS_WAITED: u32 = 2;
@@ -120,6 +125,10 @@ pub struct DeemixSource {
     queue: Memo<Queue>,
     tracklists: Mutex<HashMap<u64, (i64, Option<Tracklist>)>>,
     shape_warned: AtomicBool,
+    /// Held while an add is decided and sent, so two songs on one Deezer
+    /// item never both pass the holder check. Keeps the items placed in
+    /// the last [`PLACED_MS`]: task, queue uuid and time.
+    placing: tokio::sync::Mutex<HashMap<QueueTarget, (String, QueueUuid, i64)>>,
 }
 
 /// What the Deezer source remembers between calls, kept once beside the
@@ -445,6 +454,7 @@ impl DeemixSource {
             queue: Memo::default(),
             tracklists: Mutex::new(HashMap::new()),
             shape_warned: AtomicBool::new(false),
+            placing: tokio::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -1063,12 +1073,26 @@ impl DeemixSource {
         let item = queue_target(&target, &album).ok_or_else(|| {
             SourceError::rejected(Reason::NoSource, "The Deezer album lacks the wanted track.")
         })?;
+        let mut placing = self.placing.lock().await;
+        let now = self.now();
+        placing.retain(|_, (_, _, at)| now - *at < PLACED_MS);
+        if let Some((holder, uuid, _)) = placing.get(&item).cloned()
+            && holder != task_id
+        {
+            // Another task's add whose attempt is not journaled yet is
+            // still that task's; once it is, the journal says who holds it.
+            if !self.named_by_task(&holder, &uuid).await? {
+                return Err(unavailable(HELD));
+            }
+            placing.remove(&item);
+        }
         if self.held(task_id, item).await? {
             return Err(unavailable(HELD));
         }
         let queue = self.queue_now().await.map_err(|e| self.failed(&e))?;
         crate::sources::check_before_enqueue(&self.parts.journal, task_id).await?;
         let (uuid, adopted) = self.place(task_id, item, bitrate, &queue).await?;
+        placing.insert(item, (task_id.to_owned(), uuid.clone(), now));
         Ok(SourceHandle {
             job_name: job_name(&uuid, task_id, &candidate_index.to_string()),
             release_identity: identity(item),

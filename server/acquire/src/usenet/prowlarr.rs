@@ -25,6 +25,7 @@ use crate::client_error::{ClientError, Service};
 use crate::downloads::source_tag::SourceTag;
 use crate::http::{decode_json, join_url, send_checked};
 use crate::slskd::query::primary_artist;
+use droppedneedle_providers::Singleflight;
 
 // ---------------------------------------------------------------------------
 // Wire models (devopsarr/prowlarr-py shapes).
@@ -149,6 +150,7 @@ pub struct ProwlarrSystemStatus {
 /// and follows a redirect only on the same host: the key travels in the
 /// `X-Api-Key` header only, which a redirect elsewhere would carry to
 /// another address.
+#[derive(Clone)]
 pub struct ProwlarrClient {
     http: Client,
     base_url: String,
@@ -388,6 +390,8 @@ pub struct ProwlarrIndexer {
     rate_limit_backoff: Duration,
     timeout: Duration,
     search_cache: ProwlarrSearchCache,
+    /// Searches on the wire, by cache key: identical ones share a call.
+    searches: Singleflight<Vec<UsenetRelease>, ClientError>,
     backoff_until: Mutex<Option<Instant>>,
 }
 
@@ -409,6 +413,7 @@ impl ProwlarrIndexer {
             rate_limit_backoff,
             timeout: per_indexer_timeout,
             search_cache: Mutex::new(HashMap::new()),
+            searches: Singleflight::new(),
             backoff_until: Mutex::new(None),
         }
     }
@@ -512,13 +517,20 @@ impl ProwlarrIndexer {
             return (releases.clone(), true);
         }
         let per_call = timeout.min(self.timeout);
-        let Some(client) = &self.client else {
+        let Some(client) = self.client.clone() else {
             return (Vec::new(), false);
         };
-        match client
-            .search(query, &self.categories, &[], 100, per_call)
+        // An identical search already on the wire is joined, not sent again.
+        let (query, categories) = (query.to_owned(), self.categories.clone());
+        let found = self
+            .searches
+            .run(&cache_key.1, move || async move {
+                client.search(&query, &categories, &[], 100, per_call).await
+            })
             .await
-        {
+            .map(|releases| (*releases).clone())
+            .map_err(|error| (*error).clone());
+        match found {
             Ok(releases) => {
                 if let Ok(mut guard) = self.search_cache.lock() {
                     let stored_at = Instant::now();

@@ -12,7 +12,7 @@
 //! download worker's background.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use droppedneedle_library::matching::strings::strip_edition_words;
@@ -22,7 +22,7 @@ use unicode_normalization::UnicodeNormalization;
 use super::indexer::{Indexer, IndexerQuery};
 use crate::downloads::source_tag::SourceTag;
 use crate::slskd::query::{fold_latin_diacritics, primary_artist, stripped_album_title};
-use droppedneedle_providers::{ProviderError, RequestPriority};
+use droppedneedle_providers::{ProviderError, RequestPriority, Singleflight};
 
 pub use droppedneedle_providers::newznab::{
     NewznabApiLimits, NewznabCaps, NewznabCategory, NewznabClient, NewznabError,
@@ -240,8 +240,10 @@ pub struct NewznabIndexer {
     entries: Vec<NewznabIndexerEntry>,
     search_cache_ttl: Duration,
     caps_cache_ttl: Duration,
-    caps_cache: Mutex<HashMap<String, (Instant, NewznabCaps)>>,
+    caps_cache: Arc<Mutex<HashMap<String, (Instant, NewznabCaps)>>>,
     search_cache: SearchCache,
+    /// Searches on the wire, by cache key: identical ones share a call.
+    searches: Singleflight<(Vec<UsenetRelease>, bool), NewznabError>,
 }
 
 impl NewznabIndexer {
@@ -257,8 +259,9 @@ impl NewznabIndexer {
             entries,
             search_cache_ttl,
             caps_cache_ttl,
-            caps_cache: Mutex::new(HashMap::new()),
+            caps_cache: Arc::new(Mutex::new(HashMap::new())),
             search_cache: Mutex::new(HashMap::new()),
+            searches: Singleflight::new(),
         }
     }
 
@@ -513,17 +516,52 @@ impl NewznabIndexer {
                 sent_year: effective_year.is_some(),
             });
         }
-        let outcome = if use_music {
-            let album = album.unwrap_or("");
-            self.music_or_fallback(entry, artist, album, query, year_param, limit, priority)
-                .await
-        } else {
-            entry
-                .client
-                .search(query, &entry.categories, 0, limit, priority)
-                .await
-                .map(|(releases, _)| (releases, false))
-        };
+        // Songs of one album looked up side by side search alike: an
+        // identical search already on the wire is joined, not sent again.
+        let flight = format!(
+            "{}\n{normalized_query}\n{effective_year:?}\n{use_music}",
+            entry.id
+        );
+        let (client, categories) = (entry.client.clone(), entry.categories.clone());
+        let (artist, album) = (artist.to_owned(), album.unwrap_or("").to_owned());
+        let query = query.to_owned();
+        let (caps_cache, caps_ttl) = (Arc::clone(&self.caps_cache), self.caps_cache_ttl);
+        let (indexer_id, indexer_name) = (entry.id.clone(), entry.name.clone());
+        let outcome = self
+            .searches
+            .run(&flight, move || async move {
+                if use_music {
+                    // Caps may advertise audio search while `t=music` still
+                    // answers 202 (a real quirk): note it at once, so later
+                    // searches go straight to `t=search`, and fall back.
+                    match client
+                        .music_search(&artist, &album, &categories, year_param, 0, limit, priority)
+                        .await
+                    {
+                        Ok((releases, _)) => return Ok((releases, true)),
+                        Err(err) if err.code() == Some(UNKNOWN_FUNCTION) => {
+                            tracing::info!(
+                                indexer = indexer_name.as_str(),
+                                "newznab indexer lacks t=music; falling back to t=search"
+                            );
+                            if let Ok(mut guard) = caps_cache.lock() {
+                                let cached = guard.entry(indexer_id).or_insert_with(|| {
+                                    (Instant::now() + caps_ttl, NewznabCaps::default())
+                                });
+                                cached.1.supports_audio_search = false;
+                            }
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+                client
+                    .search(&query, &categories, 0, limit, priority)
+                    .await
+                    .map(|(releases, _)| (releases, false))
+            })
+            .await
+            .map(|found| (*found).clone())
+            .map_err(|error| (*error).clone());
         let (releases, actually_used_music) = match outcome {
             Ok(pair) => pair,
             Err(NewznabError::Provider(ProviderError::RateLimited { retry_after, .. })) => {
@@ -585,56 +623,6 @@ impl NewznabIndexer {
             used_music: actually_used_music,
             sent_year: actual_year.is_some(),
         })
-    }
-
-    /// Structured attempt with the 202 fallback: caps may advertise
-    /// audio-search while `t=music` still 202s (a real quirk), so fall
-    /// back to `t=search` on `UNKNOWN_FUNCTION` only. Returns whether
-    /// `t=music` actually answered (`false` on 202 fallback).
-    #[allow(clippy::too_many_arguments)]
-    async fn music_or_fallback(
-        &self,
-        entry: &NewznabIndexerEntry,
-        artist: &str,
-        album: &str,
-        query: &str,
-        year: Option<i32>,
-        limit: u32,
-        priority: RequestPriority,
-    ) -> Result<(Vec<UsenetRelease>, bool), NewznabError> {
-        match entry
-            .client
-            .music_search(artist, album, &entry.categories, year, 0, limit, priority)
-            .await
-        {
-            Ok((releases, _)) => Ok((releases, true)),
-            Err(err) if err.code() == Some(UNKNOWN_FUNCTION) => {
-                tracing::info!(
-                    indexer = entry.name.as_str(),
-                    "newznab indexer lacks t=music; falling back to t=search"
-                );
-                if let Ok(mut guard) = self.caps_cache.lock() {
-                    if let Some((_, cached)) = guard.get_mut(&entry.id) {
-                        cached.supports_audio_search = false;
-                    } else {
-                        let caps = NewznabCaps {
-                            supports_audio_search: false,
-                            ..NewznabCaps::default()
-                        };
-                        guard.insert(
-                            entry.id.clone(),
-                            (Instant::now() + self.caps_cache_ttl, caps),
-                        );
-                    }
-                }
-                entry
-                    .client
-                    .search(query, &entry.categories, 0, limit, priority)
-                    .await
-                    .map(|(releases, _)| (releases, false))
-            }
-            Err(err) => Err(err),
-        }
     }
 
     /// Cached caps with the permissive default: a fetch failure keeps the
