@@ -1011,6 +1011,120 @@ async fn failing_cleanup_shows_on_service_health_until_it_clears() {
     assert!(health.current(Instant::now()).is_empty());
 }
 
+// Up to three songs are looked up at once, each holding a transfer slot
+// until it starts or fails: a slow search leaves another song free to
+// start, the transfer cap still holds, a song cancelled during its search
+// is never handed to the client, and a worker rebuilt mid-search hands each
+// song over once.
+#[tokio::test]
+async fn song_lookups_overlap_inside_the_transfer_cap() {
+    use crate::common::acquire::{FixedAlbums, FixedPlugin, save_policy, worker_over};
+    use droppedneedle_acquire::downloads::store::TaskDetails;
+
+    let db = AcquireDb::scratch().unwrap();
+    db.add_user("u1", "brief", "user").await.unwrap();
+    let dir = db.path().parent().unwrap().to_path_buf();
+    let platform = crate::common::TestPlatform::on(db.db(), &dir).build().await;
+    let (library, _) = crate::common::library::library_at(&platform);
+    let source = FixedPlugin::install(&platform, library.core.clone());
+    source.serve(&dir.join("downloads"), &[]);
+    source.keep_running();
+    let cap = |slots| {
+        save_policy(&platform.settings, |policy| {
+            policy.search_review = "off".to_owned();
+            policy.max_concurrent_downloads = slots;
+        });
+    };
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+    let songs = ["Amber", "Birch", "Cedar", "Dune", "Elm"];
+    journal
+        .run("test.queue", move |store| {
+            for (n, song) in songs.into_iter().enumerate() {
+                let task = NewTask {
+                    release_group_mbid: format!("rg-{n}"),
+                    ..new_task(song)
+                };
+                store.insert_track_task(&task, &format!("rec-{n}"), n as f64)?;
+                let details = TaskDetails {
+                    track_title: Some(song.to_owned()),
+                    ..Default::default()
+                };
+                store.set_task_details(song, &details, n as f64)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let worker = || {
+        worker_over(
+            &db,
+            journal.clone(),
+            &platform.settings,
+            dir.join("slskd"),
+            Arc::new(FixedAlbums::default()),
+            Some(source.host.clone()),
+            platform.events.clone(),
+        )
+    };
+    let first = worker().await.0;
+    let run = |pass| {
+        let worker = first.clone();
+        tokio::spawn(async move { worker.run_once(pass).await })
+    };
+
+    // Amber's search is slow. Birch starts beside it, and the two fill the
+    // cap of 2, so Cedar waits.
+    cap(2);
+    let gate = source.hold("Amber");
+    let pass = run(1);
+    source.held().await;
+    source.added("Birch").await;
+    gate.close();
+    pass.await.unwrap();
+    assert_eq!(source.adds(), ["Birch", "Amber"]);
+
+    // Cedar is cancelled while its search runs: it never reaches the
+    // client, and Dune takes the slot it held.
+    cap(3);
+    let gate = source.hold("Cedar");
+    let pass = run(2);
+    source.held().await;
+    journal
+        .run("test.cancel", |store| {
+            store.cancel_task("Cedar", 10.0).map(|_| ())
+        })
+        .await
+        .unwrap();
+    gate.close();
+    pass.await.unwrap();
+    assert_eq!(source.adds(), ["Birch", "Amber", "Dune"]);
+
+    // The worker stops while Elm's search runs; the one built next hands
+    // Elm over once.
+    cap(4);
+    let gate = source.hold("Elm");
+    let pass = run(3);
+    source.held().await;
+    pass.abort();
+    assert!(pass.await.unwrap_err().is_cancelled());
+    gate.close();
+    worker().await.0.run_once(4).await;
+    assert_eq!(source.adds(), ["Birch", "Amber", "Dune", "Elm"]);
+    for (song, attempts) in [
+        ("Amber", 1),
+        ("Birch", 1),
+        ("Cedar", 0),
+        ("Dune", 1),
+        ("Elm", 1),
+    ] {
+        assert_eq!(
+            journal.read_attempts(song).await.unwrap().len(),
+            attempts,
+            "{song}"
+        );
+    }
+}
+
 const HELD_GROUP: &str = "6d0b7a1e-0000-4000-8000-0000000000a1";
 const HELD_RELEASE: &str = "6d0b7a1e-0000-4000-8000-0000000000a2";
 

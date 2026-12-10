@@ -103,7 +103,7 @@ const MANIFEST: &str = "[plugin]\n\
 /// A plugin download client and its own indexer. Every search offers one
 /// release no earlier search offered, so a retry or a failover always has
 /// one left; every download is finished at once, with the files
-/// [`FixedPlugin::serve`] last named.
+/// [`FixedPlugin::serve`] last named, unless the test keeps them running.
 pub struct FixedPlugin {
     /// The host the plugin runs on, enabled.
     pub host: Arc<PluginHost>,
@@ -156,6 +156,46 @@ impl FixedPlugin {
     pub fn fail_discards(&self, fail: bool) {
         self.connection.discard_fails.store(fail, Ordering::Relaxed);
     }
+
+    /// Keep every download running instead of finishing it at once.
+    pub fn keep_running(&self) {
+        self.connection.running.store(true, Ordering::Relaxed);
+    }
+
+    /// Hold every later search for the song or album `title` until the
+    /// answered gate closes; [`Self::held`] returns once one is held.
+    pub fn hold(&self, title: &str) -> Arc<tokio::sync::Semaphore> {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *self.connection.hold.lock().expect("hold") = Some((title.to_owned(), gate.clone()));
+        gate
+    }
+
+    /// Wait until a search is held.
+    pub async fn held(&self) {
+        within(self.connection.held.notified()).await;
+    }
+
+    /// Wait until the task `task_id` is handed to the client.
+    pub async fn added(&self, task_id: &str) {
+        within(async {
+            while !self.adds().iter().any(|added| added == task_id) {
+                self.connection.added.notified().await;
+            }
+        })
+        .await;
+    }
+
+    /// The tasks handed to the client, in order.
+    pub fn adds(&self) -> Vec<String> {
+        self.connection.adds.lock().expect("adds").clone()
+    }
+}
+
+/// `wait`, failing the test instead of hanging when it never comes.
+async fn within<T>(wait: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(10), wait)
+        .await
+        .expect("the plugin saw it in time")
 }
 
 /// Save `settings`' download policy as `change` leaves it. The worker reads
@@ -438,6 +478,11 @@ struct FixedConnection {
     files: Mutex<Vec<PathBuf>>,
     searches: AtomicU64,
     discard_fails: AtomicBool,
+    running: AtomicBool,
+    hold: Mutex<Option<(String, Arc<tokio::sync::Semaphore>)>>,
+    held: tokio::sync::Notify,
+    adds: Mutex<Vec<String>>,
+    added: tokio::sync::Notify,
 }
 
 impl FixedConnection {
@@ -461,9 +506,20 @@ impl FixedConnection {
                     "payload": format!("fixed-{n}"),
                 }])
             }
-            methods::ENQUEUE => json!({
-                "filenames": self.names(),
-                "job_name": params["job_name"],
+            methods::ENQUEUE => {
+                let task_id = params["task_id"].as_str().unwrap_or_default().to_owned();
+                self.adds.lock().expect("adds").push(task_id);
+                self.added.notify_one();
+                json!({
+                    "filenames": self.names(),
+                    "job_name": params["job_name"],
+                })
+            }
+            methods::STATUS if self.running.load(Ordering::Relaxed) => json!({
+                "status": "downloading",
+                "files_total": 1,
+                "files_completed": 0,
+                "bytes_downloaded": 1,
             }),
             methods::STATUS => {
                 let names = self.names();
@@ -498,7 +554,21 @@ impl PluginConnection for FixedConnection {
         params: Value,
         _timeout: Duration,
     ) -> BoxFuture<'a, Result<Value, CallError>> {
-        Box::pin(async move { self.answer(method, &params) })
+        Box::pin(async move {
+            let title = params["album_title"]
+                .as_str()
+                .or_else(|| params["track_title"].as_str());
+            let gate = self.hold.lock().expect("hold").clone().filter(|(held, _)| {
+                matches!(method, methods::SEARCH_ALBUM | methods::SEARCH_TRACK)
+                    && title == Some(held.as_str())
+            });
+            if let Some((_, gate)) = gate {
+                self.held.notify_one();
+                // A closed gate lets every held search go.
+                let _ = gate.acquire().await;
+            }
+            self.answer(method, &params)
+        })
     }
 
     fn notify(&self, _method: &str, _params: Value) {}
