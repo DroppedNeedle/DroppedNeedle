@@ -5,7 +5,7 @@
 #![allow(unused_parens, clippy::double_parens)]
 
 use droppedneedle_kernel::db::time::Millis;
-use droppedneedle_library::corrections::continuation::CURRENT_TRACK;
+use droppedneedle_library::corrections::continuation::{CURRENT_TRACK, CURRENT_TRACKS};
 use droppedneedle_library::recording_mbid;
 
 use super::forwarding::Service;
@@ -14,6 +14,32 @@ droppedneedle_kernel::sql! {
     /// Account presets at their last saved revision.
     pub(super) EQ_PRESETS = "SELECT revision, presets FROM media_equalizer_presets WHERE user_id = ?1";
     pub(super) row EqPresetsRow for [EQ_PRESETS] { revision: String, presets: String, }
+    /// Fetch one playback window. Resolve each retired album once even when
+    /// several requested songs are on it. Indexed files outrank stale aliases.
+    pub(super) EQ_TRACKS = "WITH RECURSIVE requested AS (" + CURRENT_TRACKS + "),
+        tracks AS MATERIALIZED (
+            SELECT r.position, r.requested, t.id, t.local_album_id AS album_id, t.genre
+            FROM requested r CROSS JOIN local_tracks t
+            WHERE t.id = r.current_id AND t.availability = 'indexed'
+        ), retired(album_id, alias) AS (
+            SELECT DISTINCT batch.album_id, a.id FROM tracks batch CROSS JOIN local_albums a
+            WHERE a.retired_into_album_id = batch.album_id
+            UNION SELECT r.album_id, a.id FROM retired r CROSS JOIN local_albums a
+            WHERE a.retired_into_album_id = r.alias
+        )
+        SELECT batch.requested, batch.id, batch.album_id, batch.genre,
+            (SELECT json_group_array(name ORDER BY position, name) FROM local_track_genres
+                WHERE local_track_id = batch.id) AS genres,
+            (SELECT json_group_array(alias) FROM local_track_aliases a
+                WHERE a.local_track_id = batch.id AND NOT EXISTS (
+                    SELECT 1 FROM local_tracks WHERE id = a.alias AND availability = 'indexed'
+                )) AS track_aliases,
+            (SELECT json_group_array(alias) FROM retired WHERE album_id = batch.album_id) AS album_aliases
+        FROM tracks batch ORDER BY batch.position";
+    pub(super) row EqTrackRow for [EQ_TRACKS] {
+        requested: String, id: String, album_id: String, genre: Option<String>,
+        genres: String, track_aliases: String, album_aliases: String,
+    }
     /// First save, only if the account still has no list.
     pub(super) ADD_EQ_PRESETS = "INSERT INTO media_equalizer_presets (user_id, presets, revision)
         VALUES (?1, ?2, ?3) ON CONFLICT(user_id) DO NOTHING";

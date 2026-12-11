@@ -7073,6 +7073,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/me/equalizer-presets/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resolve curves for a group of upcoming local tracks in a single read. */
+        post: operations["resolve_equalizer_presets"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/me/layouts/{page}": {
         parameters: {
             query?: never;
@@ -18211,6 +18228,24 @@ export interface components {
          * @enum {string}
          */
         EntryState: "held" | "placing" | "resolved" | "expired";
+        /** @description Genre key and optional position in the listener's priority order. */
+        EqualizerGenre: string | {
+            name: string;
+            /**
+             * Format: int32
+             * @description Smaller values win. An unranked genre comes after ranked genres.
+             */
+            priority: number;
+        };
+        /** @description The winning preset and the library context clients can use when assigning curves. */
+        EqualizerMatch: {
+            album_id: string;
+            genres: string[];
+            matched_target?: null | components["schemas"]["EqualizerTarget"];
+            preset?: null | components["schemas"]["EqualizerPreset"];
+            requested_track_id: string;
+            track_id: string;
+        };
         /** @description One named curve on the fixed ten-band equalizer. */
         EqualizerPreset: {
             /**
@@ -18222,6 +18257,8 @@ export interface components {
             id: string;
             /** @description Display name, from 1 to 64 characters, without surrounding whitespace. */
             name: string;
+            /** @description Omit to retain the rules for this preset. Send an empty list to remove them. */
+            targets?: components["schemas"]["EqualizerTarget"][] | null;
         };
         /**
          * @description The caller's complete preset list. Save the revision read with the list.
@@ -18232,6 +18269,33 @@ export interface components {
             presets: components["schemas"]["EqualizerPreset"][];
             /** @description Opaque revision, or null to create a list for the first time. */
             revision?: string | null;
+        };
+        EqualizerResolveRequest: {
+            /** @description The playlist the player started, when it still owns playback context. */
+            playlist_id?: string | null;
+            /** @description One to 32 local track IDs. */
+            track_ids: string[];
+        };
+        /** @description A portable rule for selecting a preset. */
+        EqualizerTarget: {
+            /** @enum {string} */
+            scope: "default";
+        } | {
+            /** @enum {string} */
+            scope: "track";
+            value: string;
+        } | {
+            /** @enum {string} */
+            scope: "playlist";
+            value: string;
+        } | {
+            /** @enum {string} */
+            scope: "album";
+            value: string;
+        } | {
+            /** @enum {string} */
+            scope: "genre";
+            value: components["schemas"]["EqualizerGenre"];
         };
         /** @description The `error` object inside every error response. */
         ErrorBody: {
@@ -52498,6 +52562,39 @@ export interface operations {
             };
             /** @description The list has changed since it was read */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    resolve_equalizer_presets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EqualizerResolveRequest"];
+            };
+        };
+        responses: {
+            /** @description Matching curves for the indexed tracks */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EqualizerMatch"][];
+                };
+            };
+            /** @description Invalid tracks or playlist identifier */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };

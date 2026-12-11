@@ -258,6 +258,7 @@ where
             super::equalizer::get_equalizer_presets,
             super::equalizer::put_equalizer_presets
         ))
+        .user(routes!(super::equalizer::resolve_equalizer_presets))
         .user(routes!(start_playback))
         .user(routes!(report_progress))
         .user(routes!(stop_playback))

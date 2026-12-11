@@ -2797,6 +2797,21 @@ async fn caller_keyed_state_stays_with_its_caller() {
 
     // Equalizer presets belong to the caller. A stale edit cannot erase a newer curve.
     let eq = "/api/v3/me/equalizer-presets";
+    let matching = format!("{eq}/resolve");
+    let (status, rejection) =
+        call(&app, &ada, "POST", &matching, Some(json!({"track_ids":[]}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(rejection["error"]["code"], "INVALID_INPUT");
+    let (status, empty) = call(
+        &app,
+        &ada,
+        "POST",
+        &matching,
+        Some(json!({"track_ids":["missing-eq-test-track"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(empty, json!([]));
     let curve = json!({"id": "ad3c5dce-8601-4b29-8821-50658c31cfbf", "name": "Quiet room",
         "gains_db": [0,1,2,3,4,5,4,3,2,1]});
     let write = json!({"presets":[curve], "revision": null});
@@ -2815,7 +2830,101 @@ async fn caller_keyed_state_stays_with_its_caller() {
     let (status, read) = call(&app, &ada, "GET", eq, None).await;
     ok(status, &read, "read saved curves");
     assert_eq!(read, saved);
-    let clear = json!({"revision": saved["revision"], "presets":[]});
+    let mut assigned = saved.clone();
+    assigned["presets"][0]["targets"] = json!([{"scope":"default"}]);
+    let (status, assigned) = call(&app, &ada, "PUT", eq, Some(assigned)).await;
+    ok(status, &assigned, "assign default preset");
+    let legacy = json!({"revision": assigned["revision"], "presets": [curve]});
+    let (status, kept) = call(&app, &ada, "PUT", eq, Some(legacy)).await;
+    ok(status, &kept, "older client saves the curve");
+    assert_eq!(kept["presets"][0]["targets"], json!([{"scope":"default"}]));
+    let retained_collision = json!({
+        "revision": kept["revision"],
+        "presets": [curve, {
+            "id": "ad3c5dce-8601-4b29-8821-50658c31cfbe", "name": "Duplicate default",
+            "gains_db": [0,0,0,0,0,0,0,0,0,0], "targets": [{"scope":"default"}]
+        }]
+    });
+    let (status, rejected) = call(&app, &ada, "PUT", eq, Some(retained_collision)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        rejected["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Retained assignments"),
+        "{rejected}"
+    );
+    app.seed(
+        "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+            path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+            album_title, album_title_folded, file_format, ingest_source, imported_at,
+            membership_source, availability)
+        VALUES ('old-eq-track','own-album','root-1','/music/S/old.flac','S/old.flac',
+            'old-eq-hash',4096,0,'s','Old','old','Something','something','flac','scan',0,
+            'automatic','missing');
+        INSERT INTO local_track_aliases(alias, local_track_id, created_at)
+        VALUES ('old-eq-track', 'own-track', 1);",
+    )
+    .await;
+    let mut alias = kept;
+    alias["presets"][0]["targets"] = json!([{"scope":"track", "value":"old-eq-track"}]);
+    let (status, assigned) = call(&app, &ada, "PUT", eq, Some(alias)).await;
+    ok(status, &assigned, "assign preset to the missing file");
+    let tracks = Some(json!({"track_ids":["own-track", "old-eq-track", "not-found"]}));
+    let (status, resolved) = call(&app, &ada, "POST", &matching, tracks.clone()).await;
+    ok(status, &resolved, "resolve both IDs in one request");
+    assert_eq!(resolved.as_array().unwrap().len(), 2);
+    for (result, id) in resolved
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(["own-track", "old-eq-track"])
+    {
+        assert_eq!(result["requested_track_id"], id);
+        assert_eq!(result["track_id"], "own-track");
+        assert_eq!(result["preset"]["name"], "Quiet room");
+    }
+    let (_, other) = call(&app, &bob, "POST", &matching, tracks).await;
+    assert!(other[0]["preset"].is_null());
+    app.seed("UPDATE local_tracks SET availability = 'indexed' WHERE id = 'old-eq-track';")
+        .await;
+    let (_, returned) = call(
+        &app,
+        &ada,
+        "POST",
+        &matching,
+        Some(json!({"track_ids":["own-track", "old-eq-track"]})),
+    )
+    .await;
+    assert!(returned[0]["preset"].is_null());
+    assert_eq!(returned[1]["track_id"], "old-eq-track");
+    assert_eq!(returned[1]["preset"]["name"], "Quiet room");
+    app.seed(
+        "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, album_artist_id,
+           grouping_source, created_at, updated_at, retired_into_album_id)
+         VALUES ('middle-eq-album', 'root-1', 'middle-eq-group', 'Merged album', 'merged album',
+           'own-artist', 'manual', 0, 0, 'own-album'),
+          ('old-eq-album', 'root-1', 'old-eq-group', 'Earlier album', 'earlier album',
+           'own-artist', 'manual', 0, 0, 'middle-eq-album');",
+    )
+    .await;
+    let mut album_rule = assigned;
+    album_rule["presets"][0]["targets"] = json!([{"scope":"album","value":"old-eq-album"}]);
+    let (status, assigned) = call(&app, &ada, "PUT", eq, Some(album_rule)).await;
+    ok(status, &assigned, "assign a preset to the merged album");
+    let own_track = Some(json!({"track_ids":["own-track"]}));
+    let (status, merged) = call(&app, &ada, "POST", &matching, own_track.clone()).await;
+    ok(
+        status,
+        &merged,
+        "the surviving album uses the earlier preset",
+    );
+    assert_eq!(merged[0]["preset"]["name"], "Quiet room");
+    app.seed("UPDATE local_albums SET retired_into_album_id = NULL WHERE id = 'old-eq-album';")
+        .await;
+    let (_, restored) = call(&app, &ada, "POST", &matching, own_track).await;
+    assert!(restored[0]["preset"].is_null());
+    let clear = json!({"revision": assigned["revision"], "presets":[]});
     let (status, cleared) = call(&app, &ada, "PUT", eq, Some(clear)).await;
     ok(status, &cleared, "clear saved curves");
     assert_ne!(cleared["revision"], saved["revision"]);
