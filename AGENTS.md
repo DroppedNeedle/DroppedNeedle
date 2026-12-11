@@ -83,8 +83,9 @@ serves.
 - **House style**: `type(scope): imperative subject` (<= 72 chars; types:
   `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `chore`, `style`, `ci`),
   blank line, 2-6 plain lines on what changed and why. Stage files by name;
-  never `git add -A` or `git add -f`. No trailers, leftovers, debug prints,
-  commented-out code, or private notes.
+  never `git add -A` or `git add -f`. No trailers (except one `Co-authored-by:`
+  for an outside contributor whose PR was mostly rebuilt), leftovers, debug
+  prints, commented-out code, or private notes.
 - **Writing**: commits, comments, docs, UI copy, and errors read like a person
   wrote them - plain, direct, hyphens only (never em-dashes), no sales tone or
   emojis. Comments state what and why briefly. Branding is **DroppedNeedle**.
