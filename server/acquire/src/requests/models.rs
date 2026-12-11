@@ -148,6 +148,20 @@ pub struct ActiveRequestsQuery {
 /// The history status filter for failed requests an admin can reimport.
 pub const REIMPORTABLE_FILTER: &str = "reimportable";
 
+/// An admin's filter by the primary requester.
+#[derive(Debug, Clone, Copy, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryRequester {
+    Mine,
+    Others,
+}
+
+pub(crate) enum HistoryScope<'a> {
+    All,
+    Member(&'a str),
+    Owner(&'a str, HistoryRequester),
+}
+
 /// History paging and filter query.
 #[derive(Debug, Clone, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -161,6 +175,9 @@ pub struct HistoryQuery {
     pub status: Option<String>,
     /// `newest` (default), `oldest`, or `status`.
     pub sort: Option<String>,
+    /// Admin only. Filter by who owns the request. Unset means all requesters.
+    #[param(inline)]
+    pub requester: Option<HistoryRequester>,
     /// `album` or `track`; unset means both.
     #[param(value_type = Option<RequestKind>)]
     pub kind: Option<String>,

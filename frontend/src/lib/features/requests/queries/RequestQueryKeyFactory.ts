@@ -20,7 +20,8 @@ export const RequestQueryKeyFactory = {
 			params.pageSize ?? 20,
 			params.status ?? '',
 			params.sort ?? '',
-			params.kind ?? ''
+			params.kind ?? '',
+			params.requester ?? ''
 		] as const,
 	approvals: (userId: UserId) => [...RequestQueryKeyFactory.all(userId), 'approvals'] as const,
 	approvalBatches: (userId: UserId) =>

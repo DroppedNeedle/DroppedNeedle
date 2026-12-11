@@ -57760,6 +57760,8 @@ export interface operations {
                 status?: string;
                 /** @description `newest` (default), `oldest`, or `status`. */
                 sort?: string;
+                /** @description Admin only. Filter by who owns the request. Unset means all requesters. */
+                requester?: "mine" | "others";
                 /** @description `album` or `track`; unset means both. */
                 kind?: components["schemas"]["RequestKind"];
             };

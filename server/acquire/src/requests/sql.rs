@@ -137,7 +137,8 @@ droppedneedle_kernel::sql! {
          request_history_requesters rr WHERE rr.musicbrainz_id_lower = rh.musicbrainz_id_lower \
          AND rr.user_id = ?1)) AND NOT EXISTS (SELECT 1 FROM request_history_dismissals d \
          WHERE d.musicbrainz_id_lower = rh.musicbrainz_id_lower AND d.user_id = ?1)))";
-    /// History filter: kind `?2` and status `?3` when set, for member `?1`.
+    /// History filter: kind `?2` and status `?3` when set. Match member `?1`,
+    /// or compare the row's owner to that user when owner filter `?4` is set.
     /// Status `reimportable` keeps the failed rows whose task passes the
     /// downloads reimport guard (`REIMPORTABLE` in the downloads SQL).
     fragment HISTORY_FILTER = " WHERE (?2 IS NULL OR rh.request_kind = ?2) \
@@ -146,7 +147,9 @@ droppedneedle_kernel::sql! {
              WHERE t.id = rh.download_task_id AND t.status IN ('failed', 'partial') \
              AND EXISTS (SELECT 1 FROM download_attempts a WHERE a.task_id = t.id \
                AND a.handle_json != '' \
-               AND a.state IN ('preserved', 'cleanup_pending'))))) AND " + MEMBER_FILTER;
+               AND a.state IN ('preserved', 'cleanup_pending'))))) \
+         AND ((?4 IS NULL AND " + MEMBER_FILTER + ") \
+         OR (?4 IS NOT NULL AND (rh.user_id IS ?1) = ?4))";
     /// One row by its key (`?1`).
     pub(crate) RECORD_BY_KEY = RECORD_SELECT + " WHERE rh.musicbrainz_id_lower = ?1";
     /// One row's listeners, the owner included.
@@ -667,8 +670,8 @@ pub(crate) fn request_states(keys: ListLen) -> String {
     )
 }
 
-/// One history page in `order`: member `?1`, kind `?2`, status `?3`,
-/// limit `?4`, offset `?5`.
+/// One history page in `order`: caller `?1`, kind `?2`, status `?3`,
+/// owner filter `?4`, limit `?5`, offset `?6`.
 pub(crate) fn history_page(order: HistoryOrder) -> String {
     let order = match order {
         HistoryOrder::Oldest => "rh.requested_at ASC",
@@ -677,7 +680,7 @@ pub(crate) fn history_page(order: HistoryOrder) -> String {
     };
     format!(
         "{RECORD_SELECT}{HISTORY_FILTER} ORDER BY {order}, rh.musicbrainz_id_lower \
-         LIMIT ?4 OFFSET ?5"
+         LIMIT ?5 OFFSET ?6"
     )
 }
 

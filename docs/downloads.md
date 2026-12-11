@@ -2,6 +2,8 @@
 
 What happens between pressing Request and the album landing in your library, and what you can do when it does not go to plan. Setting up slskd, SABnzbd, NZBGet and Deemix is in [Download clients](download-clients.md).
 
+Admins can filter Active and History by requester. **My requests** shows requests owned by the signed-in admin. **Other users’ requests** shows the other rows. History applies the filter before paging and combines it with the status filter.
+
 ## Contents
 
 - [Which edition is fetched](#which-edition-is-fetched)

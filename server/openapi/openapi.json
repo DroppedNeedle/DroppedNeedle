@@ -36148,6 +36148,20 @@
             }
           },
           {
+            "name": "requester",
+            "in": "query",
+            "description": "Admin only. Filter by who owns the request. Unset means all requesters.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "An admin's filter by the primary requester.",
+              "enum": [
+                "mine",
+                "others"
+              ]
+            }
+          },
+          {
             "name": "kind",
             "in": "query",
             "description": "`album` or `track`; unset means both.",

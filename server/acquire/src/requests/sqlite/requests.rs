@@ -11,7 +11,7 @@ use super::super::ledger::{
     BeginOutcome, CancelDecision, QuotaGate, QuotaRefusal, RequestRecord, RequestStatus, Requester,
     RetryClaim,
 };
-use super::super::models::RequestKind;
+use super::super::models::{HistoryRequester, HistoryScope, RequestKind};
 use super::super::settle::{self, Fulfilled};
 use super::super::sql;
 use super::{lane_error, ms_from_secs, read, secs_from_ms, unknown_value};
@@ -1312,9 +1312,9 @@ impl RequestStore {
 
     /// One page of history rows with the status filter and sort, plus the
     /// total row count.
-    pub async fn history(
+    pub(crate) async fn history(
         &self,
-        user_id: Option<&str>,
+        scope: HistoryScope<'_>,
         kind: Option<RequestKind>,
         status: Option<&str>,
         sort: &str,
@@ -1322,18 +1322,32 @@ impl RequestStore {
         limit: u32,
     ) -> Result<(Vec<RequestRecord>, u32), RequestsError> {
         let page = sql::history_page(HistoryOrder::from_param(sort));
-        let user = user_id.map(str::to_owned);
+        let (user, by_owner) = match scope {
+            HistoryScope::All => (None, None),
+            HistoryScope::Member(id) => (Some(id.to_owned()), None),
+            HistoryScope::Owner(id, requester) => (
+                Some(id.to_owned()),
+                Some(matches!(requester, HistoryRequester::Mine)),
+            ),
+        };
         let status = status.map(str::to_owned);
         let (rows, total) = read(&self.db, "requests.history", move |conn| {
             let total: i64 = conn.query_row(
                 sql::HISTORY_COUNT.text(),
-                params![user, kind, status],
+                params![user, kind, status, by_owner],
                 |row| row.get(0),
             )?;
             let rows = read_records(
                 conn,
                 &page,
-                params![user, kind, status, i64::from(limit), i64::from(offset)],
+                params![
+                    user,
+                    kind,
+                    status,
+                    by_owner,
+                    i64::from(limit),
+                    i64::from(offset)
+                ],
             )?;
             Ok((rows, total))
         })

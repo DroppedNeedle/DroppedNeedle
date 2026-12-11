@@ -1858,6 +1858,47 @@ async fn a_weekly_mix_tops_up_with_the_persons_own_link() {
     assert_eq!(wire.sent().len(), sent.len(), "nothing was sent for Bob");
 }
 
+#[tokio::test]
+async fn admin_history_filters_by_owner_before_counting_and_paging() {
+    let (state, _db, dispatch) = setup().await;
+    ask(&state, ADMIN, MBID_A).await;
+    for mbid in [MBID_B, MBID_C] {
+        ask(&state, TRUSTED, mbid).await;
+    }
+    ask(&state, BOB, MBID_B).await;
+    let tasks = dispatch.take_calls().await;
+    assert_eq!(tasks.len(), 3);
+    for task in &tasks {
+        dispatch.land(&task.id).await;
+    }
+
+    for (requester, total, owner) in [("mine", 1, ADMIN.0), ("others", 2, TRUSTED.0)] {
+        let uri =
+            format!("/api/v3/requests/history?requester={requester}&status=imported&page_size=1");
+        let (status, result) = call(&state, Method::GET, &uri, Some(ADMIN), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(result["total"], total);
+        assert_eq!(result["total_pages"], total);
+        assert_eq!(result["items"].as_array().unwrap().len(), 1);
+        assert_eq!(result["items"][0]["user_id"], owner);
+        assert_eq!(
+            call(&state, Method::GET, &uri, Some(BOB), None).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    let (_, own) = call(
+        &state,
+        Method::GET,
+        "/api/v3/requests/history",
+        Some(BOB),
+        None,
+    )
+    .await;
+    assert_eq!(own["total"], 1);
+    assert_eq!(own["items"][0]["musicbrainz_id"], MBID_B);
+}
+
 // History pages; a user hides a row from their own view while an admin
 // deletes it, a rejected row included, and `status=reimportable` lists
 // only the failed requests whose download kept its files, and only for an
