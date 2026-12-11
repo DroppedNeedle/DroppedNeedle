@@ -128,8 +128,8 @@ export const load: LayoutLoad = async ({ url }) => {
 	}
 
 	if (!setupRequired && !isAuthFree && !authStore.isAuthenticated) {
-		// come back here once signed in (an app asking at /connect needs it)
-		if (browser) rememberSignInReturn(path + url.search);
+		// come back here once signed in, fragment too (a device link's code rides there)
+		if (browser) rememberSignInReturn(path + url.search + window.location.hash);
 		throw redirect(302, withBasePath('/login'));
 	}
 

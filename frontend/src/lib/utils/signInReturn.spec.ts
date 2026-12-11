@@ -41,6 +41,8 @@ describe('sign-in return', () => {
 		rememberSignInReturn('/connect?state=s', 1_000);
 		expect(takeSignInReturn(2_000)).toBe('/connect?state=s');
 		expect(takeSignInReturn(2_000)).toBe('/');
+		rememberSignInReturn('/connect/device#code=ABC-234', 1_000);
+		expect(takeSignInReturn(2_000)).toBe('/connect/device#code=ABC-234');
 	});
 
 	it('forgets a stale or unsafe address', () => {
