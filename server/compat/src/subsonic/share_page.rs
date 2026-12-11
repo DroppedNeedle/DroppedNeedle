@@ -1,4 +1,4 @@
-//! The page a share link opens, and the three fonts it uses.
+//! The page a share link opens, and the fonts it uses.
 //!
 //! The page shows what was shared: one song in its sleeve, an album with
 //! its track list, or a playlist with its songs. It works without its
@@ -22,6 +22,7 @@ use base64::Engine as _;
 use sha2::{Digest as _, Sha256};
 
 use super::share::PREFIX;
+use super::stream::placeholder_pick;
 use super::value::Rendered;
 use super::views::ViewTrack;
 use crate::shares::{ShareKind, ShareRow};
@@ -36,7 +37,7 @@ const SCRIPT: &str = include_str!("share_page.js");
 /// where only `/share/` is published: the Latin subsets of the web app's
 /// own (SIL OFL 1.1). Their licences sit beside them in
 /// `frontend/static/fonts` and join the server's notices (`Dockerfile`).
-const FONTS: [(&str, &[u8]); 3] = [
+const FONTS: [(&str, &[u8]); 4] = [
     (
         "anton.woff2",
         include_bytes!("../../../../frontend/static/fonts/anton-latin.woff2"),
@@ -46,7 +47,11 @@ const FONTS: [(&str, &[u8]); 3] = [
         include_bytes!("../../../../frontend/static/fonts/inter-latin.woff2"),
     ),
     (
-        "plex-mono.woff2",
+        "plex-mono-400.woff2",
+        include_bytes!("../../../../frontend/static/fonts/ibmplexmono-400-latin.woff2"),
+    ),
+    (
+        "plex-mono-600.woff2",
         include_bytes!("../../../../frontend/static/fonts/ibmplexmono-600-latin.woff2"),
     ),
 ];
@@ -71,7 +76,7 @@ const LOGO: &str = "<svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" aria-h
 const PLAY: &str = "<svg class=i-play width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"currentColor\" aria-hidden=\"true\"><path d=\"M8 4.8v14.4a1 1 0 0 0 1.5.86l11.3-7.2a1 1 0 0 0 0-1.72L9.5 3.94A1 1 0 0 0 8 4.8z\"/></svg>";
 const PAUSE: &str = "<svg class=i-pause width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"currentColor\" aria-hidden=\"true\"><rect x=\"6\" y=\"4.5\" width=\"4\" height=\"15\" rx=\"1\"/><rect x=\"14\" y=\"4.5\" width=\"4\" height=\"15\" rx=\"1\"/></svg>";
 const SHUFFLE: &str = "<svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5\"/></svg>";
-const REPEAT: &str = "<svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m17 2 4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3\"/></svg>";
+const REPEAT: &str = "<svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m17 2 4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3\"/><path class=one d=\"M11 10h1v4\"/></svg>";
 const PREVIOUS: &str = "<svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"currentColor\" aria-hidden=\"true\"><path d=\"M7 5h2v14H7zM19 5.5v13a.8.8 0 0 1-1.2.7L9.5 12.7a.8.8 0 0 1 0-1.4l8.3-6.5a.8.8 0 0 1 1.2.7z\"/></svg>";
 const NEXT: &str = "<svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"currentColor\" aria-hidden=\"true\"><path d=\"M15 5h2v14h-2zM5 5.5v13a.8.8 0 0 0 1.2.7l8.3-6.5a.8.8 0 0 0 0-1.4L6.2 4.8A.8.8 0 0 0 5 5.5z\"/></svg>";
 const QUEUE: &str = "<svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" aria-hidden=\"true\"><path d=\"M4 6h16M4 12h10M4 18h10M18 14v6M15 17h6\"/></svg>";
@@ -145,7 +150,7 @@ fn open_in(track: &ViewTrack) -> String {
         format!("{} {}", track.artist_name, track.title).replace(['/', '?', '#', '\\'], " ");
     let query = percent_encode(&words);
     let escaped_title = escape(&track.title);
-    let mut links = String::from("<p class=o>Open in ");
+    let mut links = String::from("<p class=o><span>Open in</span>");
     for (name, search) in OPEN_IN {
         let _ = write!(
             links,
@@ -186,6 +191,22 @@ fn count_and_length(tracks: &[(usize, &ViewTrack)]) -> (String, String) {
         _ => format!("{} h {} min", minutes / 60, minutes % 60),
     };
     (count, length)
+}
+
+/// The tile drawn where a cover is missing: the colour pair the web app's
+/// `CoverPlaceholder` picks for `seed`, as classes, since the page's policy
+/// allows no `style` attribute.
+fn placeholder(seed: &str) -> String {
+    placeholder_pick(seed).map_or_else(
+        || "<span class=ph></span>".to_owned(),
+        |(from, to, angle)| {
+            format!(
+                "<span class=\"ph f{} t{} a{angle}\"></span>",
+                from + 1,
+                to + 1
+            )
+        },
+    )
 }
 
 /// The album's artist, else the song's.
@@ -343,7 +364,7 @@ pub(super) fn render(
                     .unwrap_or_default(),
             ]),
         ),
-        Some(ShareKind::Album) => ("album", joined(&["Album", &year, &length])),
+        Some(ShareKind::Album) => ("album", joined(&["Album", &year, &count, &length])),
         Some(ShareKind::Playlist) => ("playlist", joined(&["Playlist", &count, &length])),
         None => ("songs", joined(&[&count, &length])),
     };
@@ -352,13 +373,17 @@ pub(super) fn render(
     // A song or an album sits in its sleeve, with the record behind it; a
     // playlist shows its first four albums' covers, or its first cover.
     let art = if single {
-        let picture = albums.first().map_or(String::new(), |index| {
-            format!(
-                "<img src=\"{}\" alt=\"Cover of {}\">",
-                cover(*index),
-                escape(album.unwrap_or(&title))
-            )
-        });
+        let named = album.unwrap_or(&title);
+        let picture = albums.first().map_or_else(
+            || placeholder(named),
+            |index| {
+                format!(
+                    "<img src=\"{}\" alt=\"Cover of {}\">",
+                    cover(*index),
+                    escape(named)
+                )
+            },
+        );
         format!(
             "<div class=art><span class=rec aria-hidden=true></span><span class=sleeve>{picture}</span></div>"
         )
@@ -371,6 +396,9 @@ pub(super) fn render(
         let mut pictures = String::new();
         for index in &albums[..shown] {
             let _ = write!(pictures, "<img src=\"{}\" alt=\"\">", cover(*index));
+        }
+        if pictures.is_empty() {
+            pictures = placeholder(&title);
         }
         format!("<div class=\"art grid\" aria-hidden=true>{pictures}</div>")
     };
@@ -394,10 +422,13 @@ pub(super) fn render(
         }
         _ => String::new(),
     };
-    let shuffle = if tracks.len() > 1 {
-        format!("<button type=button data-act=shuffle-all>{SHUFFLE}Shuffle</button>")
-    } else {
-        String::new()
+    // One song has no list with the script on, so its links sit under Play.
+    let beside_play = match (row.kind, first) {
+        (Some(ShareKind::Track), Some(track)) => open_in(track),
+        _ if tracks.len() > 1 => {
+            format!("<button type=button data-act=shuffle-all>{SHUFFLE}Shuffle</button>")
+        }
+        _ => String::new(),
     };
     let find = if tracks.len() >= FIND_FROM {
         "<input class=find type=search data-js hidden placeholder=\"Find a song\" \
@@ -413,27 +444,45 @@ pub(super) fn render(
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <meta name=\"robots\" content=\"noindex\"><title>{title}</title>{preview}\
          <style>{STYLE}</style></head><body class=k-{class}>\
-         <header class=top><span class=brand>{LOGO}DroppedNeedle</span>\
-         <span class=cap>{count}</span></header>\
+         <header class=top><span class=brand>{LOGO}DroppedNeedle</span></header>\
          <main><section class=hero>{art}<div><p class=cap>{cap}</p><h1>{title}</h1>{by}{on}\
          <div class=go data-js hidden><button type=button class=play data-act=play-all>\
-         {PLAY}Play</button>{shuffle}</div></div></section>{find}<ol class=songs>",
+         {PLAY}Play</button>{beside_play}</div></div></section>{find}<ol class=songs>",
         title = escape(&title),
         cap = escape(&cap),
     );
+    // An album on more than one disc is listed disc by disc, as the web app
+    // lists it.
+    let disc_of = |track: &ViewTrack| track.disc_number.max(1);
+    let by_disc = row.kind == Some(ShareKind::Album)
+        && tracks
+            .iter()
+            .any(|(_, track)| Some(disc_of(track)) != first.map(disc_of));
+    let (mut disc, mut disc_start) = (0, 0);
     for (position, (index, track)) in tracks.iter().enumerate() {
+        if by_disc && disc_of(track) != disc {
+            disc = disc_of(track);
+            disc_start = position;
+            let _ = write!(html, "<li class=disc>Disc {disc}</li>");
+        }
         let name = escape(&track.title);
         let artist = escape(&track.artist_name);
         let lead = if row.kind == Some(ShareKind::Album) {
             let number = match track.track_number {
                 1.. => track.track_number.to_string(),
-                _ => (position + 1).to_string(),
+                _ => (position - disc_start + 1).to_string(),
             };
             format!("<span class=n>{number}</span>")
         } else if let Some(src) = cover_of(track) {
             format!("<img class=c src=\"{src}\" alt=\"\" loading=\"lazy\">")
         } else {
-            "<span class=c></span>".to_owned()
+            placeholder(
+                track
+                    .album_title
+                    .as_deref()
+                    .filter(|album| !album.trim().is_empty())
+                    .unwrap_or(&track.title),
+            )
         };
         // On an album the album's artist is said once, above.
         let second = if row.kind == Some(ShareKind::Album) {
@@ -477,9 +526,11 @@ pub(super) fn render(
         "</ol><p class=foot>Shared from DroppedNeedle &middot; the original file, streamed, \
          with no download</p></main>\
          <div class=bar data-js hidden role=region aria-label=\"Now playing\">\
+         <div class=sk><span class=bp>0:00</span>\
          <input class=seek type=range min=0 max=0 step=any value=0 aria-label=\"Seek\">\
+         <span class=bl>0:00</span></div>\
          <div class=row><img class=bc alt=\"\" hidden><div class=bt><p class=bn></p>\
-         <p class=bm><span class=ba></span> &middot; <span class=bp>0:00</span> / <span class=bl>0:00</span></p></div>\
+         <p class=ba></p></div>\
          <button type=button class=ic data-act=shuffle aria-pressed=false aria-label=Shuffle>{SHUFFLE}</button>\
          <button type=button class=ic data-act=prev aria-label=\"Previous song\">{PREVIOUS}</button>\
          <button type=button class=pp data-act=toggle aria-label=Play>{PLAY}{PAUSE}</button>\
