@@ -46,6 +46,26 @@ pub struct LocalArt {
     pub content_hash: Option<String>,
     /// Art version, bumped when the hash changes.
     pub version: i64,
+    /// For a folder image, the indexed track of the album that placed it in
+    /// its library folder (see [`LocalArt::stand_in`]).
+    pub stand_in_track: Option<PathBuf>,
+}
+
+impl LocalArt {
+    /// The embedded picture standing in for a folder image that cannot be
+    /// read, as when it was deleted after the scan recorded it: the
+    /// picture in the tags of [`Self::stand_in_track`]. One track is read,
+    /// not every one, so a stale row costs one file open until the scan
+    /// records the album again.
+    pub fn stand_in(&self) -> Option<LocalArt> {
+        Some(LocalArt {
+            source: "embedded".to_owned(),
+            path: self.stand_in_track.clone()?,
+            content_hash: None,
+            stand_in_track: None,
+            ..self.clone()
+        })
+    }
 }
 
 /// What an album knows about its art and identity.
@@ -75,12 +95,12 @@ pub struct LocalArtwork {
     db: Db,
 }
 
-/// The library folder `path` was scanned under: that of the first track in
-/// `tracks` (from [`art_tracks_column`]) whose folder holds it. A track's
-/// folder is its file less as many components as its relative path has,
-/// as the scan works it out: the two can be spelled in different Unicode
-/// forms, so their lengths say nothing.
-pub(crate) fn library_folder(path: &Path, tracks: Option<&str>) -> Option<PathBuf> {
+/// The library folder `path` was scanned under, with the track that says
+/// so: the first track in `tracks` (from [`art_tracks_column`]) whose
+/// folder holds it. A track's folder is its file less as many components
+/// as its relative path has, as the scan works it out: the two can be
+/// spelled in different Unicode forms, so their lengths say nothing.
+pub(crate) fn library_folder(path: &Path, tracks: Option<&str>) -> Option<(PathBuf, PathBuf)> {
     let tracks: Vec<(Option<String>, Option<String>)> =
         match serde_json::from_str(tracks.unwrap_or("[]")) {
             Ok(tracks) => tracks,
@@ -95,7 +115,8 @@ pub(crate) fn library_folder(path: &Path, tracks: Option<&str>) -> Option<PathBu
         };
         let depth = Path::new(&relative).components().count();
         let folder = Path::new(&file).ancestors().nth(depth)?;
-        (depth > 0 && path.starts_with(folder)).then(|| folder.to_path_buf())
+        (depth > 0 && path.starts_with(folder))
+            .then(|| (folder.to_path_buf(), PathBuf::from(&file)))
     })
 }
 
@@ -231,10 +252,12 @@ fn servable_arts(rows: Vec<sql::ArtColumns>) -> Vec<LocalArt> {
             continue;
         };
         let path = PathBuf::from(path);
+        let (root, track) = library_folder(&path, row.tracks.as_deref()).unzip();
         arts.push(LocalArt {
             album_id: row.album_id,
+            stand_in_track: track.filter(|_| row.source == "folder"),
             source: row.source,
-            root: library_folder(&path, row.tracks.as_deref()),
+            root,
             path,
             content_hash: row.content_hash,
             version: row.version,

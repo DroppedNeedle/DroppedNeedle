@@ -414,7 +414,8 @@ impl HomeLibrary {
             else {
                 continue;
             };
-            let root = library_folder(Path::new(&path), row.tracks.as_deref());
+            let root =
+                library_folder(Path::new(&path), row.tracks.as_deref()).map(|(root, _)| root);
             last.candidates.push(ArtCandidate {
                 album_id,
                 album_title,

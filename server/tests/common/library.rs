@@ -458,8 +458,7 @@ impl EnrichmentPort for NoEnrichment {
 
     fn front_cover<'a>(
         &'a self,
-        _release_mbid: &'a str,
-        _release_group_mbid: &'a str,
+        _release: &'a droppedneedle_library::matching::Release,
         _background: bool,
     ) -> BoxFuture<'a, Result<Option<droppedneedle_library::management::enrich::Cover>, String>>
     {

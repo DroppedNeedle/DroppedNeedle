@@ -14,7 +14,7 @@ use droppedneedle_auth::session::store::SessionKind;
 use droppedneedle_auth::users::roles::Role;
 use droppedneedle_catalog::artwork::covers::{self, CoversState};
 use droppedneedle_catalog::artwork::{
-    ArtworkService, MISS_TTL_SECS, UNUSABLE_TTL_SECS,
+    ArtworkService, CAA_SOURCE, MISS_TTL_SECS, UNUSABLE_TTL_SECS,
     cache::{ArtworkCache, KeyEntry},
     local::LocalArtwork,
 };
@@ -1364,16 +1364,26 @@ fn unix_now() -> u64 {
 /// and never another edition's: a release the archive has no front for
 /// answers none rather than its release group's. The pages, and the
 /// cover Library Management uses without the setting, keep the album's
-/// own art.
+/// own art, and a folder image deleted since the scan gives way to the
+/// tracks' picture, which no page keeps for good. A release whose archive
+/// answer is pending waits rather than taking its release group's cover,
+/// and an original too large to use gives way to the release's 1200
+/// rendition; a release with no front costs no second call.
 #[tokio::test]
 async fn the_edition_cover_is_the_releases_archive_front_only() {
+    use droppedneedle_catalog::artwork::CoverPending;
+    use droppedneedle_library::tags::{TrackFile, read_cover_art};
     use droppedneedle_providers::RequestPriority;
     const RELEASE: &str = "0a1b2c3d-0000-4000-8000-0000000000aa";
     const BARE: &str = "0a1b2c3d-0000-4000-8000-0000000000bb";
+    const PENDING: &str = "0a1b2c3d-0000-4000-8000-0000000000cc";
+    const BIG: &str = "0a1b2c3d-0000-4000-8000-0000000000dd";
     let release_front = |mbid: &str| format!("{COVER_ART_ARCHIVE_BASE}/release/{mbid}/front");
     let files = ScratchDir::new("reads-artwork-edition");
     let track = files.join("01.flac");
     std::fs::copy("tests/fixtures/library/management_full.flac", &track).unwrap();
+    let folder_image = solid_png(RED, 4);
+    std::fs::write(files.join("cover.png"), &folder_image).unwrap();
     let rig = rig(Some(&track)).await;
     rig.runtime
         .db()
@@ -1403,8 +1413,36 @@ async fn the_edition_cover_is_the_releases_archive_front_only() {
         .expect("answered")
         .expect("a cover");
     assert_eq!(
-        usual.source, "embedded",
+        (usual.source.as_str(), usual.bytes),
+        ("folder", folder_image),
         "the usual cover prefers local art"
+    );
+
+    std::fs::remove_file(files.join("cover.png")).unwrap();
+    let embedded = read_cover_art(TrackFile::new(&files, &track))
+        .unwrap()
+        .expect("the fixture carries a picture");
+    let stale = service
+        .front_cover(RELEASE, RG, None, RequestPriority::BackgroundSync)
+        .await
+        .expect("answered")
+        .expect("a cover");
+    assert_eq!(
+        (stale.source.as_str(), stale.bytes, stale.version),
+        ("embedded", embedded.clone(), None),
+        "the tracks' picture stands in for the deleted folder image"
+    );
+    let version = art_version(&rig).expect("the folder image is still recorded");
+    let (status, headers, body) = get(
+        rig.app(true),
+        &format!("/api/v3/library/albums/al1/artwork?v={version}"),
+    )
+    .await;
+    assert_eq!((status, body), (StatusCode::OK, embedded));
+    assert_eq!(
+        header(&headers, "cache-control"),
+        Some("private, no-cache"),
+        "never kept for good under the folder image's version"
     );
     assert!(rig.archive.calls().is_empty());
 
@@ -1421,10 +1459,76 @@ async fn the_edition_cover_is_the_releases_archive_front_only() {
         .await
         .expect("answered");
     assert!(none.is_none(), "no front for the release is no cover");
+
+    // An archive answer still pending for the release: wait, never the
+    // release group's cover (here the album's own art).
+    let cache = ArtworkCache::new(
+        rig.dir.join("covers"),
+        1024 * 1024,
+        std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
+    );
+    cache
+        .put_unreachable(&format!("caa:release:{PENDING}:full"), 30)
+        .await;
+    assert_eq!(
+        service
+            .front_cover(PENDING, RG, None, RequestPriority::BackgroundSync)
+            .await,
+        Err(CoverPending)
+    );
+    assert_eq!(service.peek_front_cover(PENDING, RG).await, None);
+
+    rig.archive.wire.answer(
+        &release_front(BIG),
+        200,
+        &[("content-type", "image/png")],
+        vec![0u8; 20 * 1024 * 1024 + 1],
+    );
+    rig.archive.wire.answer(
+        &format!("{}-1200", release_front(BIG)),
+        307,
+        &[("location", CDN)],
+        "",
+    );
+    rig.archive
+        .wire
+        .answer(CDN, 200, &[("content-type", "image/png")], PNG_BYTES);
+    let big = service
+        .front_cover(BIG, RG, None, RequestPriority::BackgroundSync)
+        .await
+        .expect("answered")
+        .expect("a cover");
+    assert_eq!(
+        (big.source.as_str(), big.bytes.as_slice()),
+        (CAA_SOURCE, PNG_BYTES),
+        "the release's 1200 rendition, not the release group's cover"
+    );
+    let edition = service
+        .edition_front_cover(BIG, RequestPriority::BackgroundSync)
+        .await
+        .expect("answered")
+        .map(|cover| cover.bytes);
+    assert_eq!(edition.as_deref(), Some(PNG_BYTES));
+    for peeked in [
+        service.peek_edition_front_cover(BIG).await,
+        service.peek_front_cover(BIG, RG).await,
+    ] {
+        assert_eq!(
+            peeked.flatten().map(|cover| cover.bytes).as_deref(),
+            Some(PNG_BYTES)
+        );
+    }
+
     let calls = rig.archive.calls();
     assert!(
         calls.iter().all(|url| !url.contains("/release-group/")),
         "never another edition's cover: {calls:?}"
+    );
+    let asked = |mbid: &str| calls.iter().filter(|url| url.contains(mbid)).count();
+    assert_eq!(
+        (asked(BARE), asked(PENDING), asked(BIG)),
+        (1, 0, 2),
+        "{calls:?}"
     );
 }
 
