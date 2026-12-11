@@ -2,12 +2,16 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use droppedneedle_kernel::db::fold::fold_text;
 use droppedneedle_kernel::db::time::Millis;
 use jiff::tz::TimeZone;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use super::review::{self, ArtistKey, Lists, NEW_TOP, PlayedArtist, Worked, order};
-use super::sql::{self, AlbumDetail, FirstPlay, PlayArtist, YearGenre, YearPlay};
+use super::sql::{self, AlbumDetail, FirstPlay, PlayArtist, TitledTrack, YearGenre, YearPlay};
+
+/// The most distinct titles one [`sql::TITLED_TRACKS`] read asks about.
+const TITLES_PER_READ: usize = 500;
 
 /// A span of time, unix milliseconds: from `start` up to `end`.
 #[derive(Debug, Clone, Copy)]
@@ -155,14 +159,118 @@ fn year_plays(conn: &Connection, user_id: &str, span: Span) -> rusqlite::Result<
 }
 
 /// The person's imported listens in `span`, oldest first, matched against
-/// live library tracks and non-retired library artists.
+/// live library tracks and non-retired library artists: by recording, else
+/// by title and artist ([`link_by_title`]).
 fn year_listens(conn: &Connection, user_id: &str, span: Span) -> rusqlite::Result<Vec<YearPlay>> {
-    conn.prepare(sql::YEAR_LISTENS.text())?
+    let mut listens: Vec<YearPlay> = conn
+        .prepare(sql::YEAR_LISTENS.text())?
         .query_map(
             params![user_id, Millis(span.start), Millis(span.end)],
             YearPlay::read,
         )?
-        .collect()
+        .collect::<rusqlite::Result<_>>()?;
+    link_by_title(conn, &mut listens)?;
+    Ok(listens)
+}
+
+/// Make each listen no recording linked a play of a library track with the
+/// same folded title and artist, so a song ListenBrainz mapped to another
+/// recording still counts as the owned track. The artist is the listen's
+/// MusicBrainz id among the track's credits, else its folded name as the
+/// track's while no id says they differ. Tracks are tried in
+/// [`sql::TITLED_TRACKS`] order (an indexed track on an owned album first).
+/// One read per [`TITLES_PER_READ`] distinct titles.
+fn link_by_title(conn: &Connection, listens: &mut [YearPlay]) -> rusqlite::Result<()> {
+    let unlinked: Vec<(usize, String)> = listens
+        .iter()
+        .enumerate()
+        .filter(|(_, listen)| listen.track_id.is_none())
+        .map(|(index, listen)| (index, fold_text(&listen.track_name)))
+        .filter(|(_, title)| !title.is_empty())
+        .collect();
+    if unlinked.is_empty() {
+        return Ok(());
+    }
+    let titles: Vec<&str> = unlinked
+        .iter()
+        .map(|(_, title)| title.as_str())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    // Each title's tracks in link order, each track as its rows, one per credit.
+    let mut titled: HashMap<String, Vec<Vec<TitledTrack>>> = HashMap::new();
+    let mut statement = conn.prepare(sql::TITLED_TRACKS.text())?;
+    for chunk in titles.chunks(TITLES_PER_READ) {
+        let asked = serde_json::Value::from(chunk).to_string();
+        for row in statement.query_map(params![asked], TitledTrack::read)? {
+            let row = row?;
+            let tracks = titled.entry(row.title_folded.clone()).or_default();
+            let same = tracks
+                .last()
+                .and_then(|rows| rows.first())
+                .is_some_and(|first| first.track_id == row.track_id);
+            match tracks.last_mut() {
+                Some(rows) if same => rows.push(row),
+                _ => tracks.push(vec![row]),
+            }
+        }
+    }
+    for (index, title) in unlinked {
+        let (Some(listen), Some(tracks)) = (listens.get_mut(index), titled.get(&title)) else {
+            continue;
+        };
+        let mbid = listen
+            .artist_mbid
+            .as_deref()
+            .map(|id| id.trim().to_ascii_lowercase())
+            .filter(|id| !id.is_empty());
+        let artist = fold_text(&listen.artist_name);
+        let named = |rows: &[TitledTrack]| {
+            !artist.is_empty()
+                && rows.iter().any(|row| {
+                    row.artist_folded.as_deref() == Some(artist.as_str())
+                        || row.artist_folded_name.as_deref() == Some(artist.as_str())
+                })
+        };
+        let found = mbid
+            .as_deref()
+            .and_then(|mbid| {
+                tracks
+                    .iter()
+                    .find(|rows| artist_ids(rows).any(|id| id == mbid))
+            })
+            .or_else(|| {
+                tracks.iter().find(|rows| {
+                    named(rows) && (mbid.is_none() || artist_ids(rows).next().is_none())
+                })
+            });
+        let Some(rows) = found else {
+            continue;
+        };
+        let Some(track) = rows.first() else {
+            continue;
+        };
+        listen.track_id = Some(track.track_id.clone());
+        listen.track_title = Some(track.track_title.clone());
+        listen.album_id.clone_from(&track.album_id);
+        listen.album_title.clone_from(&track.album_title);
+        listen.album_listed = track.album_listed;
+        listen.recording.clone_from(&track.recording);
+        listen.length_ms = track.length_ms;
+        // As a recording link does: a listen no artist id placed counts
+        // under the track's first live artist.
+        if listen.artist_id.is_none()
+            && let Some(credit) = rows.iter().find(|row| row.artist_id.is_some())
+        {
+            listen.artist_id.clone_from(&credit.artist_id);
+            listen.artist_display.clone_from(&credit.artist_display);
+            listen.artist_placeholder = credit.artist_placeholder;
+            if credit.artist_mbid.is_some() {
+                listen.artist_mbid.clone_from(&credit.artist_mbid);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Count genres for deduplicated imported listens: a listen counts once for
@@ -217,6 +325,13 @@ fn append_listen_genres(
         out.push(YearGenre { genre, plays });
     }
     Ok(())
+}
+
+/// The MusicBrainz ids (lowercase) of the artists one track's rows credit.
+fn artist_ids(rows: &[TitledTrack]) -> impl Iterator<Item = &str> {
+    rows.iter()
+        .flat_map(|row| [row.credit_mbid.as_deref(), row.artist_mbid.as_deref()])
+        .flatten()
 }
 
 /// The library artists `lists` played whose first play by `user_id` is in

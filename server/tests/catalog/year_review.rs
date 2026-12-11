@@ -645,8 +645,11 @@ async fn phase_new_to_you(app: &TestApp) {
 /// Imported ListenBrainz listens count only when the person asks: a year
 /// of listens alone has no review without them, and with them it counts
 /// each listen, files one whose recording a track carries under that track
-/// and its album, one whose artist id an artist carries under that artist,
-/// and the rest under their own names, with the track's length as minutes.
+/// and its album, one of another recording with an owned track's title and
+/// artist under that track (one song with the track's plays here), one whose
+/// artist id an artist carries under that artist, and the rest under their
+/// own names (a same-titled track by another artist takes none), with the
+/// track's length as minutes.
 async fn phase_listens_count_only_when_asked(app: &TestApp) {
     const IMPORTED_RELEASE: &str = "12345678-1234-4234-8234-123456789012";
     const RECORDING: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
@@ -658,6 +661,15 @@ async fn phase_listens_count_only_when_asked(app: &TestApp) {
         album("alb-1", "Held Here", "art-1"),
         track("trk-0", "alb-1", "Different Song", 180.0, "indexed"),
         track("trk-1", "alb-1", "Known Song", 200.0, "indexed"),
+        track("trk-2", "alb-1", "Other Take", 150.0, "indexed"),
+        track("trk-3", "alb-1", "Imported Original", 120.0, "indexed"),
+        format!(
+            "INSERT INTO local_track_external_identities (local_track_id, recording_mbid, \
+             decision_source, selected_at) VALUES \
+             ('trk-2', '22222222-2222-4222-8222-222222222222', 'manual', 0); \
+             INSERT INTO local_track_artists (local_track_id, local_artist_id, role, position) \
+             VALUES ('trk-2', 'art-1', 'primary', 0), ('trk-3', 'art-1', 'primary', 0);"
+        ),
         format!(
             "UPDATE local_tracks SET embedded_recording_mbid = '{RECORDING}' \
              WHERE id IN ('trk-0', 'trk-1'); \
@@ -705,6 +717,20 @@ async fn phase_listens_count_only_when_asked(app: &TestApp) {
          recording_mbid = '97654321-1234-4234-8234-123456789012', \
          release_mbid = 'not-a-uuid' WHERE artist_name = 'Elsewhere Two';"
     );
+    // ListenBrainz mapped these to another recording of the owned Other Take.
+    for (n, mbid) in [
+        (200, "NULL".to_owned()),
+        (201, "NULL".to_owned()),
+        (202, format!("'{ARTIST}'")),
+    ] {
+        seed += &format!(
+            "INSERT INTO media_imported_listens (user_id, listened_at, recording_mbid, \
+             artist_mbid, artist_name, track_name, imported_at) VALUES ('{user}', {at}, \
+             '33333333-3333-4333-8333-333333333333', {mbid}, 'Library Band', 'Other Take', 0);",
+            user = ada.user_id,
+            at = at(2025, 6, 1, 12, 0) + n * 60_000,
+        );
+    }
     app.seed(seed).await;
 
     let (status, body) = get(
@@ -714,6 +740,18 @@ async fn phase_listens_count_only_when_asked(app: &TestApp) {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "no plays here: {body}");
+
+    app.seed(play(
+        "p-take",
+        &ada.user_id,
+        Some("trk-2"),
+        Some("alb-1"),
+        Some("art-1"),
+        ("Other Take", "Library Band"),
+        Some(150_000),
+        at(2025, 3, 1, 12, 0),
+    ))
+    .await;
 
     let year = review(
         app,
@@ -725,25 +763,36 @@ async fn phase_listens_count_only_when_asked(app: &TestApp) {
     assert_eq!(year["state"], "complete", "{year}");
     assert_eq!(
         (year["plays"].clone(), year["artists"].clone()),
-        (json!(32), json!(5)),
+        (json!(36), json!(5)),
         "{year}"
     );
-    assert_eq!(year["listened_ms"], 20 * 200_000, "{year}");
+    assert_eq!(year["listened_ms"], 20 * 200_000 + 4 * 150_000, "{year}");
     assert_eq!(year["top_songs"][0]["id"], "trk-1", "{year}");
     assert_eq!(year["top_songs"][0]["plays"], 20, "{year}");
     assert_eq!(year["top_songs"][0]["cover_available"], true, "{year}");
-    let imported = &year["top_songs"][1];
+    let take = &year["top_songs"][1];
+    assert_eq!(
+        (
+            take["id"].clone(),
+            take["album_id"].clone(),
+            take["plays"].clone()
+        ),
+        (json!("trk-2"), json!("alb-1"), json!(4)),
+        "{year}"
+    );
+    let imported = &year["top_songs"][2];
     assert_eq!(imported["name"], "Imported Original", "{year}");
     assert_eq!(imported["release_mbid"], IMPORTED_RELEASE, "{year}");
     assert_eq!(imported["id"], Value::Null, "{year}");
     assert_eq!(imported["album_id"], Value::Null, "{year}");
     assert_eq!(imported["art_missing"], false, "{year}");
-    let invalid_release = &year["top_songs"][2];
+    let invalid_release = &year["top_songs"][3];
     assert_eq!(invalid_release["name"], "Imported Unverified", "{year}");
     assert_eq!(invalid_release["release_mbid"], Value::Null, "{year}");
     assert_eq!(invalid_release["art_missing"], true, "{year}");
     assert_eq!(year["top_albums"][0]["id"], "alb-1", "{year}");
     assert_eq!(year["top_artists"][0]["id"], "art-1", "{year}");
+    assert_eq!(year["top_artists"][0]["plays"], 24, "{year}");
     assert_eq!(year["top_artists"][1]["id"], Value::Null, "{year}");
     assert_eq!(year["top_artists"][1]["name"], "Elsewhere One", "{year}");
 
@@ -763,7 +812,7 @@ async fn phase_listens_count_only_when_asked(app: &TestApp) {
     )
     .await;
     assert_eq!(
-        after_miss["top_songs"][1]["art_missing"], true,
+        after_miss["top_songs"][2]["art_missing"], true,
         "{after_miss}"
     );
     app.state()

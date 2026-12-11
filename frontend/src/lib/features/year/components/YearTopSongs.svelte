@@ -1,6 +1,8 @@
 <!--
 	The top ten songs on the page's one paper panel, with Play all, which
-	queues the songs the library holds a track for, in rank order.
+	queues the songs the library holds a track for, in rank order. A song
+	with no track says "Not in library" under its artist, its title and rank
+	muted, so Play all leaving it out is no surprise.
 -->
 <script lang="ts">
 	import { Play } from 'lucide-svelte';
@@ -12,6 +14,7 @@
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { isValidMbid } from '$lib/utils/formatting';
 	import { count } from './yearFormat';
 
@@ -80,7 +83,9 @@
 						? coverPath('release', song.release_mbid, 250)
 						: null}
 				<li class="yr-songs__row">
-					<span class="yr-songs__rank" aria-hidden="true">{i + 1}</span>
+					<span class={['yr-songs__rank', !song.id && 'text-muted']} aria-hidden="true">
+						{i + 1}
+					</span>
 					<span class="yr-songs__cover">
 						<AlbumImage
 							mbid={song.release_group_mbid ?? ''}
@@ -97,8 +102,11 @@
 						/>
 					</span>
 					<span class="yr-songs__words">
-						<span class="yr-songs__name">{song.name}</span>
+						<span class={['yr-songs__name', !song.id && 'text-muted']}>{song.name}</span>
 						<span class="yr-songs__artist">{song.artist_name}</span>
+						{#if !song.id}
+							<StatusChip tone="neutral" class="mt-1 self-start">Not in library</StatusChip>
+						{/if}
 					</span>
 					<span class="yr-songs__plays">
 						{count(song.plays)}<span class="sr-only"> {song.plays === 1 ? 'play' : 'plays'}</span>
