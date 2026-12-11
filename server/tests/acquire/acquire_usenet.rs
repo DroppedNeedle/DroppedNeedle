@@ -795,7 +795,7 @@ async fn sab_job_output_never_reaches_past_its_folder() {
         let queue = queue_for(&mock, &base, mount.to_path_buf());
 
         let diagnosis = queue.diagnose_downloads_mount().await;
-        assert_eq!(diagnosis.sampled_downloads, 1, "linked job folder");
+        assert_eq!(diagnosis.sampled_downloads, 0, "linked job folder");
         assert_eq!(diagnosis.resolvable_downloads, 0, "linked job folder");
     }
 
@@ -3142,4 +3142,107 @@ async fn newznab_and_prowlarr_use_primary_artist_diacritics_and_stripped_album_f
         .map(|call| call.query.clone())
         .collect();
     assert_eq!(p_track_queries, vec!["Artist Song Name"]);
+}
+
+/// A sampled job folder that is gone was moved after import; it is not a
+/// wrong-mount miss. A file nested inside a job folder is still its output.
+#[tokio::test]
+async fn sab_diagnosis_ignores_moved_jobs_and_reads_subfolders() {
+    let mount = temp_dir("diag-moved-subfolder");
+    write_file(&mount.join("present/track.flac"), b"FLAC");
+    write_file(&mount.join("nested/album/track.flac"), b"FLAC");
+    let mock = SabnzbdMock::new();
+    mock.history_job(
+        "nzo-present",
+        "present",
+        "Completed",
+        "/data/Downloads/complete/present",
+        4,
+        "",
+    );
+    mock.history_job(
+        "nzo-moved",
+        "moved",
+        "Completed",
+        "/data/Downloads/complete/moved",
+        4,
+        "",
+    );
+    mock.history_job(
+        "nzo-nested",
+        "nested",
+        "Completed",
+        "/data/Downloads/complete/nested",
+        4,
+        "",
+    );
+    let (base, _server) = serve_loopback(mock.router()).await.expect("mock serves");
+    let queue = queue_for(&mock, &base, mount.to_path_buf());
+
+    let diagnosis = queue.diagnose_downloads_mount().await;
+    assert_eq!(diagnosis.completed_downloads, 3);
+    assert_eq!(
+        diagnosis.sampled_downloads, 2,
+        "only folders still under the mount"
+    );
+    assert_eq!(
+        diagnosis.resolvable_downloads, 2,
+        "top-level and nested files"
+    );
+
+    std::fs::remove_dir_all(&mount).ok();
+}
+
+/// When every sampled job folder is gone, the diagnosis has nothing to
+/// verify; the settings message must not call that a wrong mount.
+#[tokio::test]
+async fn sab_diagnosis_reports_no_sample_when_every_job_folder_is_gone() {
+    let mount = temp_dir("diag-all-moved");
+    write_file(&mount.join("other/track.flac"), b"FLAC");
+    let mock = SabnzbdMock::new();
+    for (nzo, name) in [("nzo-a", "a"), ("nzo-b", "b"), ("nzo-c", "c")] {
+        mock.history_job(
+            nzo,
+            name,
+            "Completed",
+            &format!("/data/Downloads/complete/{name}"),
+            4,
+            "",
+        );
+    }
+    let (base, _server) = serve_loopback(mock.router()).await.expect("mock serves");
+    let queue = queue_for(&mock, &base, mount.to_path_buf());
+
+    let diagnosis = queue.diagnose_downloads_mount().await;
+    assert_eq!(diagnosis.completed_downloads, 3);
+    assert_eq!(diagnosis.sampled_downloads, 0);
+    assert_eq!(diagnosis.resolvable_downloads, 0);
+
+    std::fs::remove_dir_all(&mount).ok();
+}
+
+/// An existing but empty job folder was read, so it counts as sampled
+/// without counting as resolvable; the settings layer stays silent.
+#[tokio::test]
+async fn sab_diagnosis_counts_an_empty_folder_as_sampled_not_resolvable() {
+    let mount = temp_dir("diag-empty-folder");
+    std::fs::create_dir_all(mount.join("empty/sub")).expect("empty dirs");
+    let mock = SabnzbdMock::new();
+    mock.history_job(
+        "nzo-empty",
+        "empty",
+        "Completed",
+        "/data/Downloads/complete/empty",
+        4,
+        "",
+    );
+    let (base, _server) = serve_loopback(mock.router()).await.expect("mock serves");
+    let queue = queue_for(&mock, &base, mount.to_path_buf());
+
+    let diagnosis = queue.diagnose_downloads_mount().await;
+    assert_eq!(diagnosis.completed_downloads, 1);
+    assert_eq!(diagnosis.sampled_downloads, 1, "the folder was read");
+    assert_eq!(diagnosis.resolvable_downloads, 0, "no file at any depth");
+
+    std::fs::remove_dir_all(&mount).ok();
 }

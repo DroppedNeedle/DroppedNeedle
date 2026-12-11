@@ -695,6 +695,7 @@ impl NzbgetQueue {
             return empty(client_dir);
         }
         let mut resolvable = 0;
+        let mut sampled = 0;
         let sample = &completed[..completed.len().min(DIAGNOSIS_SAMPLE)];
         for item in sample {
             let Some(local) =
@@ -703,11 +704,16 @@ impl NzbgetQueue {
                 continue;
             };
             let mount = self.mount.clone();
-            if tokio::task::spawn_blocking(move || dir_has_file(&mount, &local))
+            match tokio::task::spawn_blocking(move || dir_has_file(&mount, &local))
                 .await
-                .unwrap_or(false)
+                .unwrap_or(None)
             {
-                resolvable += 1;
+                Some(true) => {
+                    sampled += 1;
+                    resolvable += 1;
+                }
+                Some(false) => sampled += 1,
+                None => {}
             }
         }
         let mount = self.mount.clone();
@@ -719,7 +725,7 @@ impl NzbgetQueue {
             completed_downloads: completed.len(),
             mount_has_files: has_files,
             resolvable_downloads: resolvable,
-            sampled_downloads: sample.len(),
+            sampled_downloads: sampled,
             client_downloads_dir: non_empty(client_dir),
         }
     }
