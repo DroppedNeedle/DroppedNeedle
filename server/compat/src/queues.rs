@@ -1,25 +1,52 @@
 //! Saved play queues and bookmarks over `compat_play_queues`,
 //! `compat_play_queue_items` and `compat_bookmarks`.
 //!
-//! Both protocols share these rows per user, so a queue saved from one
-//! client resumes in another, and both survive a restart.
+//! Both protocols and the web player share these rows per user, so a
+//! queue saved from one client resumes in another, and both survive a
+//! restart. Every queue save tells the person's open tabs
+//! (`play_queue_changed`).
 
 use rusqlite::{OptionalExtension as _, params};
 
 use crate::sql;
 use crate::subsonic::records::{BookmarkRecord, QueueState};
 use droppedneedle_catalog::collections::db::{CollectionsDb, StoreError};
+use droppedneedle_kernel::events::{EventHub, PlayQueueChanged, UserNotice};
 
 /// Durable per-user play queues and bookmarks.
 #[derive(Debug, Clone)]
 pub struct CompatQueues {
     db: CollectionsDb,
+    events: EventHub,
+}
+
+/// A queue with the songs `holds` turns down left out, and the current
+/// index and position moved to match: a song the library no longer holds
+/// never fails a whole save, and when the current song is left out the
+/// next one becomes current, from its start. `current` is inside
+/// `file_ids`; every caller checks it first.
+pub(crate) fn kept(
+    file_ids: Vec<String>,
+    current: usize,
+    position: i64,
+    holds: impl Fn(&str) -> bool,
+) -> (Vec<String>, Option<usize>, i64) {
+    debug_assert!(current < file_ids.len(), "current is inside the queue");
+    let before = file_ids[..current].iter().filter(|fid| holds(fid)).count();
+    let position = if holds(&file_ids[current]) {
+        position
+    } else {
+        0
+    };
+    let kept: Vec<String> = file_ids.into_iter().filter(|fid| holds(fid)).collect();
+    let current = (!kept.is_empty()).then(|| before.min(kept.len() - 1));
+    (kept, current, position)
 }
 
 impl CompatQueues {
-    /// Queues over one database.
-    pub fn new(db: CollectionsDb) -> Self {
-        Self { db }
+    /// Queues over one database, telling `events` of each queue save.
+    pub fn new(db: CollectionsDb, events: EventHub) -> Self {
+        Self { db, events }
     }
 
     /// Share links over the same database.
@@ -56,7 +83,8 @@ impl CompatQueues {
             .await
     }
 
-    /// Replace a user's saved queue in one transaction.
+    /// Replace a user's saved queue in one transaction, then tell their
+    /// open tabs.
     pub async fn replace_queue(
         &self,
         user_id: &str,
@@ -66,7 +94,7 @@ impl CompatQueues {
         changed_by_client: &str,
         now_ms: i64,
     ) -> Result<(), StoreError> {
-        let (user_id, file_ids, client) = (
+        let (owner, file_ids, client) = (
             user_id.to_owned(),
             file_ids.to_vec(),
             changed_by_client.to_owned(),
@@ -76,21 +104,29 @@ impl CompatQueues {
                 tx.execute(
                     sql::PUT_QUEUE.text(),
                     params![
-                        user_id,
+                        owner,
                         current_index.map(|index| index as i64),
                         position_ms,
                         now_ms,
                         client
                     ],
                 )?;
-                tx.execute(sql::CLEAR_QUEUE_ITEMS.text(), params![user_id])?;
+                tx.execute(sql::CLEAR_QUEUE_ITEMS.text(), params![owner])?;
                 let mut insert = tx.prepare(sql::ADD_QUEUE_ITEM.text())?;
                 for (index, file_id) in file_ids.iter().enumerate() {
-                    insert.execute(params![user_id, index as i64, file_id])?;
+                    insert.execute(params![owner, index as i64, file_id])?;
                 }
                 Ok(())
             })
-            .await
+            .await?;
+        self.events.notify(
+            user_id,
+            UserNotice::PlayQueueChanged(PlayQueueChanged {
+                changed_at: now_ms,
+                changed_by: changed_by_client.to_owned(),
+            }),
+        );
+        Ok(())
     }
 
     /// Bookmarks for a user, most recently changed first.

@@ -2587,6 +2587,120 @@ async fn mutations_persist() {
     rig.stop().await;
 }
 
+/// The web player and the apps share one saved play queue: each resumes
+/// what the other saved, songs the library no longer holds are left out,
+/// nobody else sees it, and every save reaches the person's open tabs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_web_player_and_apps_share_one_play_queue() {
+    const QUEUE: &str = "/api/v3/me/play-queue";
+    let rig = CompatApp::start("compat-sub-play-queue").await;
+    let client = Client::player(&rig);
+    let ids = Ids::read(&client).await;
+    let (one, airbag) = (ids.song("One"), ids.song("Airbag"));
+    let track = |sid: &str| sid.trim_start_matches("tr-").to_owned();
+    let (status, login) = rig
+        .app
+        .call_through_busy(
+            "POST",
+            "/api/v3/auth/login",
+            &[],
+            Some(json!({
+                "username": PLAYER,
+                "password": format!("{PLAYER}-password-1234"),
+                "transport": "bearer",
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{login}");
+    let bearer = format!("Bearer {}", login["token"].as_str().expect("token"));
+    let alice = [("authorization", bearer.as_str())];
+    let alice_id = login["user"]["id"].as_str().expect("user id");
+    let mut events = rig.app.state().events.subscribe(alice_id);
+
+    // What an app saved is what the web player resumes.
+    client
+        .ok(
+            "savePlayQueue",
+            &[
+                ("id", &one),
+                ("id", &airbag),
+                ("current", &airbag),
+                ("position", "4000"),
+            ],
+        )
+        .await;
+    let (status, queue) = rig.app.call_through_busy("GET", QUEUE, &alice, None).await;
+    assert_eq!(status, StatusCode::OK, "{queue}");
+    assert_eq!(queue["tracks"][0]["title"], "One", "{queue}");
+    assert_eq!(queue["tracks"][1]["id"], track(&airbag), "{queue}");
+    assert_eq!(
+        (
+            &queue["current_index"],
+            &queue["position_ms"],
+            &queue["changed_by"]
+        ),
+        (&json!(1), &json!(4000), &json!("golden")),
+    );
+
+    // What the web player saved is what an app resumes, less a gone song.
+    let (status, saved) = rig
+        .app
+        .call_through_busy(
+            "PUT",
+            QUEUE,
+            &alice,
+            Some(json!({
+                "track_ids": [track(&airbag), "gone", track(&one)],
+                "current_index": 2,
+                "position_ms": 1500,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let text = client.get("getPlayQueue", &[]).await.text();
+    assert!(
+        text.contains(&format!("current=\"{one}\""))
+            && text.contains("position=\"1500\"")
+            && text.contains("changedBy=\"DroppedNeedle web player\"")
+            && text.matches("<entry").count() == 2,
+        "{text}"
+    );
+
+    // Each save reached alice's tabs, saying who saved it and when.
+    let mut heard = Vec::new();
+    while heard.len() < 2 {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), events.next())
+            .await
+            .expect("a frame in time")
+            .expect("the stream is open");
+        if frame.name() == "play_queue_changed" {
+            heard.push(serde_json::from_str::<Value>(frame.data()).expect("json"));
+        }
+    }
+    assert_eq!(heard[0]["changed_by"], "golden");
+    assert_eq!(heard[1]["changed_by"], "DroppedNeedle web player");
+    assert_eq!(heard[1]["changed_at"], saved["changed_at"]);
+
+    // Nobody else sees it, and a save that names nothing playable is refused.
+    let bob = rig.app.login_user("bob").await;
+    let bob = [("authorization", bob.authorization.as_str())];
+    let (status, theirs) = rig.app.call_through_busy("GET", QUEUE, &bob, None).await;
+    assert_eq!(status, StatusCode::OK, "{theirs}");
+    assert_eq!(theirs["tracks"], json!([]), "{theirs}");
+    assert_eq!(theirs["current_index"], Value::Null, "{theirs}");
+    for bad in [
+        json!({"track_ids": [], "current_index": 0, "position_ms": 0}),
+        json!({"track_ids": [track(&one)], "current_index": 1, "position_ms": 0}),
+        json!({"track_ids": ["gone"], "current_index": 0, "position_ms": 0}),
+    ] {
+        let (status, _) = rig
+            .app
+            .call_through_busy("PUT", QUEUE, &alice, Some(bad.clone()))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+}
+
 /// An app that uses `formPost` (Feishin) sends every call as a POST, so the
 /// endpoint decides the budget: a page's burst of reads takes the browse
 /// budget and is answered, while writes still stop after 20 at once.

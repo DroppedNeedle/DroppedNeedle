@@ -167,6 +167,7 @@
 		"state/eq.svelte.ts",
 		"state/nowPlayingMerged.svelte.ts",
 		"state/player.svelte.ts",
+		"state/queueSync.svelte.ts",
 		"state/scrobble.svelte.ts"
 	],
 	"playlists": [

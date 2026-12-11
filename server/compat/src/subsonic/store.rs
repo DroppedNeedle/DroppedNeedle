@@ -1306,7 +1306,7 @@ impl SubsonicStore {
         Ok(self.queues.get_queue(user_id).await?)
     }
 
-    /// Replace the saved play queue.
+    /// Replace the saved play queue; when it was saved, unix milliseconds.
     pub async fn replace_play_queue(
         &self,
         user_id: &str,
@@ -1314,18 +1314,19 @@ impl SubsonicStore {
         current_index: Option<usize>,
         position_ms: i64,
         changed_by_client: &str,
-    ) -> Result<(), CompatError> {
-        Ok(self
-            .queues
+    ) -> Result<i64, CompatError> {
+        let now_ms = self.users.clock.now_ms();
+        self.queues
             .replace_queue(
                 user_id,
                 file_ids,
                 current_index,
                 position_ms,
                 changed_by_client,
-                self.users.clock.now_ms(),
+                now_ms,
             )
-            .await?)
+            .await?;
+        Ok(now_ms)
     }
 
     /// Bookmarks for the user.

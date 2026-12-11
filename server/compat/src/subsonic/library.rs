@@ -690,10 +690,8 @@ pub async fn validated_queue_ids(ctx: &Ctx<'_>) -> Result<Vec<String>, SubsonicE
     current_tracks(ctx, file_ids).await
 }
 
-/// The queued songs the library still holds, with the current index and
-/// position moved to match. As on Navidrome, a song the library no longer
-/// holds never fails the whole save: it is left out, and when it was
-/// current the next song becomes current, from its start.
+/// The queued songs the library still holds ([`crate::queues::kept`]), as
+/// on Navidrome.
 async fn known_queue(
     ctx: &Ctx<'_>,
     file_ids: Vec<String>,
@@ -714,21 +712,9 @@ async fn known_queue(
         .into_iter()
         .map(|(_, fid)| fid)
         .collect();
-    let before = file_ids[..current]
-        .iter()
-        .filter(|fid| !missing.contains(*fid))
-        .count();
-    let position = if missing.contains(&file_ids[current]) {
-        0
-    } else {
-        position
-    };
-    let kept: Vec<String> = file_ids
-        .into_iter()
-        .filter(|fid| !missing.contains(fid))
-        .collect();
-    let current = (!kept.is_empty()).then(|| before.min(kept.len() - 1));
-    Ok((kept, current, position))
+    Ok(crate::queues::kept(file_ids, current, position, |fid| {
+        !missing.contains(fid)
+    }))
 }
 
 /// Queue entries with stale file ids filtered and the current index

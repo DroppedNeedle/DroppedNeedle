@@ -7142,6 +7142,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/me/play-queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Your saved play queue: the one your apps and the web player resume. */
+        get: operations["get_play_queue"];
+        /**
+         * Save your play queue in place of the saved one, as an app's
+         *     `savePlayQueue` does. Songs the library no longer holds are left out,
+         *     and a save of none it holds is refused.
+         */
+        put: operations["save_play_queue"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/me/rotation": {
         parameters: {
             query?: never;
@@ -24348,6 +24370,105 @@ export interface components {
          * @enum {string}
          */
         PlayOrigin: "album" | "artist" | "playlist" | "radio" | "mix" | "search" | "library" | "unknown" | "weekly_set" | "dig_further" | "later_pile";
+        /** @description The saved play queue. */
+        PlayQueue: {
+            /**
+             * Format: int64
+             * @description When it was saved, unix milliseconds; 0 when it never was.
+             */
+            changed_at: number;
+            /** @description The app that saved it, as it names itself. */
+            changed_by: string;
+            /** @description The current song's index in `tracks`; null when there are none. */
+            current_index?: number | null;
+            /**
+             * Format: int64
+             * @description How far into the current song, milliseconds.
+             */
+            position_ms: number;
+            /** @description The songs the library still holds, in play order. */
+            tracks: components["schemas"]["PlayQueueTrack"][];
+        };
+        /**
+         * @description `play_queue_changed`: an app or the web player saved the user's play
+         *     queue, the one every player of theirs resumes from.
+         */
+        PlayQueueChanged: {
+            /**
+             * Format: int64
+             * @description When it was saved, unix milliseconds.
+             */
+            changed_at: number;
+            /** @description The app that saved it, as it names itself. */
+            changed_by: string;
+        };
+        /** @description A queue to save in place of the saved one. */
+        PlayQueueSave: {
+            /** @description The current song's index in `track_ids`. */
+            current_index: number;
+            /**
+             * Format: int64
+             * @description How far into the current song, milliseconds.
+             */
+            position_ms: number;
+            /** @description Library track ids in play order, 1 to 500. */
+            track_ids: string[];
+        };
+        /** @description When a save landed. */
+        PlayQueueSaved: {
+            /**
+             * Format: int64
+             * @description Unix milliseconds, as `play_queue_changed` carries it.
+             */
+            changed_at: number;
+        };
+        /** @description One queued song, as the web player shows and plays it. */
+        PlayQueueTrack: {
+            /** @description Owning library album id. */
+            album_id: string;
+            /** @description Album title. */
+            album_title: string;
+            /** @description Lead track artist id, when credited. */
+            artist_id?: string | null;
+            /** @description Track artist display name. */
+            artist_name: string;
+            /**
+             * Format: int64
+             * @description Bit rate, kbps.
+             */
+            bit_rate?: number | null;
+            /**
+             * Format: int64
+             * @description Channels.
+             */
+            channels?: number | null;
+            /**
+             * Format: int64
+             * @description Disc number.
+             */
+            disc_number: number;
+            /**
+             * Format: double
+             * @description Duration, seconds.
+             */
+            duration_seconds?: number | null;
+            /** @description Container label, lowercased. */
+            format: string;
+            /** @description Library track id, the stream key. */
+            id: string;
+            /**
+             * Format: int64
+             * @description Sample rate, Hz.
+             */
+            sample_rate?: number | null;
+            /** @description Title. */
+            title: string;
+            /**
+             * Format: int64
+             * @description Track number.
+             */
+            track_number: number;
+        };
         /**
          * @description Where a playback's audio came from.
          * @enum {string}
@@ -30025,6 +30146,11 @@ export interface components {
             data: components["schemas"]["RequestsDecided"];
             /** @enum {string} */
             event: "requests_decided";
+        } | {
+            /** @description To one user: an app or the web player saved their play queue. */
+            data: components["schemas"]["PlayQueueChanged"];
+            /** @enum {string} */
+            event: "play_queue_changed";
         };
         /**
          * @description `stream.hello`: sent once immediately when an SSE stream opens so a
@@ -52350,6 +52476,77 @@ export interface operations {
             };
             /** @description The account has no local password */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_play_queue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The saved queue, empty when there is none */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlayQueue"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    save_play_queue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlayQueueSave"];
+            };
+        };
+        responses: {
+            /** @description When the save landed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlayQueueSaved"];
+                };
+            };
+            /** @description No songs, none the library holds, or more than 500; a current index outside them; or a position past a week (INVALID_INPUT) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

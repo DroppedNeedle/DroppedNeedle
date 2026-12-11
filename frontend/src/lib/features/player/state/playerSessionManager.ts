@@ -2,6 +2,7 @@ import type { NowPlaying, QueueItem } from '$lib/features/player/playback/types'
 import { authStore } from '$lib/stores/authStore.svelte';
 import { getStoredSession, storeSessionData } from './playerUtils';
 import type { StoredSession } from './playerUtils';
+import { queueChanged } from './queueSync.svelte';
 
 /** Saves the session under the signed-in user; with nobody signed in nothing is kept. */
 export function persistSession(
@@ -17,7 +18,7 @@ export function persistSession(
 		storeSessionData(null);
 		return;
 	}
-	storeSessionData({
+	const session = {
 		userId,
 		nowPlaying,
 		queue,
@@ -25,7 +26,9 @@ export function persistSession(
 		progress,
 		shuffleEnabled,
 		shuffleOrder
-	});
+	};
+	storeSessionData(session);
+	queueChanged(session);
 }
 
 export function restoreSessionData(): StoredSession | null {
