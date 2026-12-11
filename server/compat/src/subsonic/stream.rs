@@ -82,7 +82,7 @@ const PLACEHOLDER_SIDE: u32 = 128;
 /// `-secondary`, `-accent`, `-info`, `-success`, `-warning` and `-error`:
 /// primary and accent are set in `frontend/src/theme.css`, the rest are
 /// daisyUI 5's stock dark values, converted from oklch to sRGB. Keep them
-/// in step with those tokens.
+/// in step with those tokens and with the copy in `share_page.css`.
 const PLACEHOLDER_PALETTE: [[u8; 3]; 7] = [
     [174, 213, 242],
     [244, 48, 152],
@@ -112,19 +112,28 @@ fn placeholder_hash(text: &str) -> u32 {
     h
 }
 
-/// The two colours and the CSS gradient angle for a seed, picked as the
-/// web UI's `coverPlaceholder` picks them.
-fn placeholder_look(seed: &str) -> ([u8; 3], [u8; 3], u32) {
+/// The two palette places (from 0) and the CSS gradient angle for a seed,
+/// picked as the web UI's `coverPlaceholder` picks them; `None` for an
+/// empty seed, which gets the neutral pair. The share page draws the same
+/// pair from these.
+pub(crate) fn placeholder_pick(seed: &str) -> Option<(usize, usize, u32)> {
     let text = seed.trim().to_lowercase();
     if text.is_empty() {
-        return PLACEHOLDER_NEUTRAL;
+        return None;
     }
     let h = placeholder_hash(&text) as usize;
     let count = PLACEHOLDER_PALETTE.len();
     let from = h % count;
     let to = (from + 1 + (h / count) % (count - 1)) % count;
     let angle = PLACEHOLDER_ANGLES[(h / (count * (count - 1))) % PLACEHOLDER_ANGLES.len()];
-    (PLACEHOLDER_PALETTE[from], PLACEHOLDER_PALETTE[to], angle)
+    Some((from, to, angle))
+}
+
+/// The two colours and the CSS gradient angle for a seed.
+fn placeholder_look(seed: &str) -> ([u8; 3], [u8; 3], u32) {
+    placeholder_pick(seed).map_or(PLACEHOLDER_NEUTRAL, |(from, to, angle)| {
+        (PLACEHOLDER_PALETTE[from], PLACEHOLDER_PALETTE[to], angle)
+    })
 }
 
 /// Placeholder cover for an item with no picture, as WebP (many phone apps

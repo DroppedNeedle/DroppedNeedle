@@ -158,7 +158,7 @@ COPY sdk/ ./sdk/
 # The custom CSS rules, which the server's check shares with the web UI's.
 COPY frontend/src/lib/stores/customCssRules.json ./frontend/src/lib/stores/customCssRules.json
 # The fonts the share pages serve under /share/.
-COPY frontend/static/fonts/anton-latin.woff2 frontend/static/fonts/inter-latin.woff2 frontend/static/fonts/ibmplexmono-600-latin.woff2 ./frontend/static/fonts/
+COPY frontend/static/fonts/anton-latin.woff2 frontend/static/fonts/inter-latin.woff2 frontend/static/fonts/ibmplexmono-400-latin.woff2 frontend/static/fonts/ibmplexmono-600-latin.woff2 ./frontend/static/fonts/
 
 # Only the binaries stay in this layer, which keeps the build cache small. A
 # profile's output folder is target/<profile name>.

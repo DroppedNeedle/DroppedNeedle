@@ -3,7 +3,7 @@
 	const root = doc.documentElement;
 	const $ = (selector, within = doc) => within.querySelector(selector);
 	const $$ = (selector, within = doc) => [...within.querySelectorAll(selector)];
-	const rows = $$('.songs > li');
+	const rows = $$('.songs > li:not(.disc)');
 	if (!rows.length) return;
 	root.classList.add('js');
 	$$('[data-js]').forEach((part) => (part.hidden = false));
@@ -67,6 +67,9 @@
 			const { src, title, artist, album, cover } = songs[index];
 			player.src = src;
 			if (session) session.metadata = new MediaMetadata({ title, artist, album, artwork: cover ? [{ src: cover }] : [] });
+		} else if (player.error) {
+			// Asked again after it failed: try the song afresh.
+			player.load();
 		}
 		play();
 		show();
@@ -101,7 +104,7 @@
 	}
 	function toggle() {
 		if (current < 0) playFrom(order[0]);
-		else if (player.paused) play();
+		else if (player.paused) start(current);
 		else player.pause();
 	}
 	function setShuffle(on) {
@@ -198,19 +201,30 @@
 	player.addEventListener('durationchange', tick);
 	player.addEventListener('play', show);
 	player.addEventListener('pause', show);
-	player.addEventListener('playing', () => (failed = 0));
+	// A song that plays after all (the network came back) is marked no more.
+	player.addEventListener('playing', () => {
+		const { li, length } = songs[current];
+		failed = 0;
+		if (li.classList.contains('gone')) $('.d', li).textContent = length;
+		li.classList.remove('gone');
+	});
 	player.addEventListener('ended', () => advance(true));
 	// A song that left the library answers 404: mark it and go on. A second
 	// failure in a row means the link closed or the network went, so stop.
 	player.addEventListener('error', () => {
-		songs[current].li.classList.add('gone');
+		const { li, title } = songs[current];
+		// A failed load leaves the element unpaused; pause it so the bar says so.
+		player.pause();
+		li.classList.add('gone');
+		$('.d', li).textContent = 'Unavailable';
+		say(`${title} isn't available`);
 		if (++failed < 2) advance(false);
 		else show();
 	});
 	seek.addEventListener('input', () => current >= 0 && (player.currentTime = Number(seek.value)));
 	// A phone's lock screen and headset buttons drive the same player.
 	if (session) {
-		session.setActionHandler('play', () => (current < 0 ? playFrom(order[0]) : play()));
+		session.setActionHandler('play', () => (current < 0 ? playFrom(order[0]) : start(current)));
 		session.setActionHandler('pause', () => player.pause());
 		session.setActionHandler('previoustrack', previous);
 		session.setActionHandler('nexttrack', () => advance(false));
@@ -337,6 +351,7 @@
 	find?.addEventListener('input', () => {
 		const words = find.value.trim().toLowerCase();
 		rows.forEach((li) => (li.hidden = !!words && !$('.t', li).textContent.toLowerCase().includes(words)));
+		$$('.disc').forEach((disc) => (disc.hidden = !!words));
 	});
 	show();
 })();

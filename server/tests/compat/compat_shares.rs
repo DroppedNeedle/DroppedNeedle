@@ -152,7 +152,7 @@ async fn a_share_link_plays_only_its_songs_until_it_closes() {
         .skip(1)
         .filter_map(|rest| rest.split_once(')').map(|(name, _)| name))
         .collect();
-    assert_eq!(fonts.len(), 3, "{html}");
+    assert_eq!(fonts.len(), 4, "{html}");
     for font in fonts {
         let (status, headers, body) = open(&rig, &format!("/share/fonts/{font}"), &[]).await;
         assert_eq!(status, StatusCode::OK, "{font}");
