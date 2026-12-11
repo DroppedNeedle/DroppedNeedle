@@ -27,6 +27,7 @@
 	const currentId = $derived(authStore.user?.id + '/' + params.id);
 	let editingId = $state<string | null>(null);
 	let deleteOpen = $state(false);
+	let deleteTarget = $state<{ id: string; revision: number; userId: string }>();
 
 	const tracks = $derived(matches.data?.pages.flatMap((page) => page.items) ?? []);
 	const total = $derived(matches.data?.pages[0]?.total ?? null);
@@ -52,9 +53,8 @@
 	}
 
 	async function confirmDelete() {
-		const userId = authStore.user?.id;
-		if (!userId) return;
-		await remove.mutateAsync({ id: params.id, userId });
+		if (!deleteTarget) return;
+		await remove.mutateAsync(deleteTarget);
 		await goto(withBasePath('/playlists'));
 	}
 </script>
@@ -73,7 +73,12 @@
 			onplay={() => void queue.play(playlist.id)}
 			onshuffle={() => void queue.shuffle(playlist.id)}
 			onedit={() => (editingId = currentId)}
-			ondelete={() => (deleteOpen = true)}
+			ondelete={() => {
+				const userId = authStore.user?.id;
+				if (!userId) return;
+				deleteTarget = { id: playlist.id, revision: playlist.revision, userId };
+				deleteOpen = true;
+			}}
 		/>
 		<div class="mx-auto w-full max-w-7xl px-4 pb-10 sm:px-6 lg:px-8">
 			<QueryBoundary

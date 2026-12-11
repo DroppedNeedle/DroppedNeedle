@@ -33,9 +33,45 @@ async fn smart_playlists_scopes_cap_metadata_and_paging() {
     app.stop().await;
 }
 
+async fn phase_create_keys_are_account_scoped(app: &TestApp, ada: &str, bob: &str) {
+    let ada_auth = [("authorization", ada)];
+    let bob_auth = [("authorization", bob)];
+    let key = "ad8c9ec9-6089-4bc5-8818-fe701d38e01e";
+    let body = json!({"name":"Five stars","min_rating":5,"idempotency_key":key});
+
+    let (left, right) = tokio::join!(
+        app.call("POST", BASE, &ada_auth, Some(body.clone())),
+        app.call("POST", BASE, &ada_auth, Some(body.clone()))
+    );
+    let statuses = [left.0, right.0];
+    assert!(statuses.contains(&StatusCode::CREATED) && statuses.contains(&StatusCode::OK));
+    assert_eq!(left.1["id"], right.1["id"]);
+    let (status, separate) = app.call("POST", BASE, &bob_auth, Some(body.clone())).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_ne!(left.1["id"], separate["id"]);
+    let separate_id = separate["id"].as_str().unwrap();
+    let (status, _) = app
+        .call("DELETE", &format!("{BASE}/{separate_id}"), &bob_auth, None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let mut changed = body.clone();
+    changed["name"] = json!("Other rule");
+    let (status, _) = app.call("POST", BASE, &ada_auth, Some(changed)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let id = left.1["id"].as_str().unwrap();
+    let (status, _) = app
+        .call("DELETE", &format!("{BASE}/{id}"), &ada_auth, None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = app.call("POST", BASE, &ada_auth, Some(body)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
 async fn phase_rated_tracks_paging_and_rating_changes(app: &TestApp) {
     let ada = app.login_user("page-ada").await;
     let bob = app.login_user("page-bob").await;
+    phase_create_keys_are_account_scoped(app, &ada.authorization, &bob.authorization).await;
     let auth = [("authorization", ada.authorization.as_str())];
     // Equal titles throughout exercise the file-id tie breaker at every boundary.
     app.seed(
@@ -84,6 +120,7 @@ async fn phase_rated_tracks_paging_and_rating_changes(app: &TestApp) {
         .await;
     assert_eq!(status, StatusCode::CREATED, "{def}");
     assert_eq!(def["name"], "Five stars");
+    assert_eq!(def["revision"], 1);
     let (status, others) = app
         .call("GET", BASE, &[("authorization", &bob.authorization)], None)
         .await;
@@ -136,13 +173,40 @@ async fn phase_rated_tracks_paging_and_rating_changes(app: &TestApp) {
     let (status, changed) = app
         .call(
             "PUT",
-            &definition,
+            &format!("{definition}?if_revision=1"),
             &auth,
             Some(json!({"name":"Four and five", "min_rating":4})),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(changed["id"], def["id"]);
+    assert_eq!(changed["revision"], 2);
+    for (method, body) in [
+        ("PUT", Some(json!({"name":"Old client", "min_rating":5}))),
+        ("DELETE", None),
+    ] {
+        let (status, _) = app
+            .call(
+                method,
+                &format!("{definition}?if_revision=1"),
+                &auth,
+                body.clone(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, _) = app
+            .call(
+                method,
+                &format!("{definition}?if_revision=2"),
+                &[("authorization", &bob.authorization)],
+                body,
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    let (status, unchanged) = app.call("GET", &definition, &auth, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(unchanged, changed);
     let (status, _) = app
         .call("GET", &format!("{path}?cursor={first_cursor}"), &auth, None)
         .await;
