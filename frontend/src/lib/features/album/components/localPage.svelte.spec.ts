@@ -201,6 +201,46 @@ describe('local album page track menu', () => {
 			expect(api.calls(tagEditorRoute).map((call) => call.params.track_id)).toEqual([track.id])
 		);
 	});
+
+	it('looks for other copies by the selected library track when asked', async () => {
+		const recording_mbid = 'a0b11111-2222-4333-8444-555555555555';
+		const copiesRoute = 'GET /api/v3/library/tracks/{track_id}/recording-copies' as const;
+		const api = fakeLibrary({ downloadAllowed: false });
+		api.use({
+			'GET /api/v3/library/albums/{id}/tracks': {
+				items: [{ ...track, recording_mbid }],
+				total: 1,
+				offset: 0,
+				limit: 100
+			},
+			'POST /api/v3/albums/track-popularity': { recordings: {} },
+			[copiesRoute]: {
+				next_cursor: null,
+				total: null,
+				items: [
+					{
+						...track,
+						id: 'local-track-2',
+						album_id: 'local-album-2',
+						album_title: 'Second Edition',
+						recording_mbid
+					}
+				]
+			}
+		});
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+
+		await expect.element(page.getByText(track.title)).toBeVisible();
+		expect(api.calls(copiesRoute)).toHaveLength(0);
+		await (await page.getByLabelText('More actions').all())[0].click();
+		await page.getByRole('menuitem', { name: 'Find other copies' }).click();
+
+		const dialog = page.getByRole('dialog', { name: 'Other copies' });
+		await expect
+			.element(dialog.getByRole('link', { name: 'Second Edition' }))
+			.toHaveAttribute('href', '/album/local-album-2');
+		expect(api.calls(copiesRoute).map((call) => call.params.track_id)).toEqual([track.id]);
+	});
 });
 
 describe('a local album with no files left', () => {

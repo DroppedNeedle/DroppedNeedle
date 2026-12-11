@@ -27123,6 +27123,85 @@
         ]
       }
     },
+    "/api/v3/library/tracks/{track_id}/recording-copies": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Find other playable copies of a local track’s verified MusicBrainz recording.",
+        "operationId": "list_recording_tracks",
+        "parameters": [
+          {
+            "name": "track_id",
+            "in": "path",
+            "description": "Local track ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size. Defaults to 25 and is clamped to 1-100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The last page's opaque `next_cursor`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Local tracks that hold this recording",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_TrackView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Cursor does not belong to this track or recording",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/library/unconfirmed": {
       "get": {
         "tags": [

@@ -353,6 +353,16 @@ pub struct ArtistQuery {
     pub favorites: Option<bool>,
 }
 
+/// Paging for the copies of one recording.
+#[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct RecordingTracksQuery {
+    /// Page size. Defaults to 25 and is clamped to 1-100.
+    pub limit: Option<u32>,
+    /// The last page's opaque `next_cursor`.
+    pub cursor: Option<String>,
+}
+
 /// Track list filters and order.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
