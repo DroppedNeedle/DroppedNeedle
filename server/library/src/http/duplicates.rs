@@ -47,13 +47,15 @@ pub struct DuplicateCopyView {
     pub total_size_bytes: u64,
     /// The distinct file formats of its indexed tracks, sorted.
     pub formats: Vec<String>,
-    /// It has cover art of its own; otherwise the group's cover stands in.
+    /// It has cover art of its own; otherwise a release group's cover
+    /// stands in, and a `local:` group has none.
     pub cover_available: bool,
     /// The release its match row names, when the row names this group.
     pub release_mbid: Option<String>,
     /// Who set that match.
     pub decision_source: Option<DecisionSource>,
-    /// How the copy names its group: its match row or its files' tags.
+    /// How the copy names its group: its match row, its files' tags, or
+    /// its title and album artist.
     pub evidence: DuplicateEvidence,
     /// Its match is a guess its files contradict.
     pub doubted: bool,
@@ -80,7 +82,8 @@ impl From<&DuplicateCopy> for DuplicateCopyView {
 /// Albums the library lists more than once.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct DuplicateGroupView {
-    /// The release group the copies share.
+    /// The release group the copies share, or `local:<album id>` for
+    /// same-named albums that own none.
     pub id: String,
     /// The first copy's title, to name the group by.
     pub title: String,

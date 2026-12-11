@@ -56372,7 +56372,7 @@
           },
           "cover_available": {
             "type": "boolean",
-            "description": "It has cover art of its own; otherwise the group's cover stands in."
+            "description": "It has cover art of its own; otherwise a release group's cover\nstands in, and a `local:` group has none."
           },
           "decision_source": {
             "oneOf": [
@@ -56391,7 +56391,7 @@
           },
           "evidence": {
             "$ref": "#/components/schemas/DuplicateEvidence",
-            "description": "How the copy names its group: its match row or its files' tags."
+            "description": "How the copy names its group: its match row, its files' tags, or\nits title and album artist."
           },
           "formats": {
             "type": "array",
@@ -56442,7 +56442,8 @@
         "description": "How one copy names its group.",
         "enum": [
           "stored_match",
-          "file_tags"
+          "file_tags",
+          "same_names"
         ]
       },
       "DuplicateEvidenceKind": {
@@ -56485,7 +56486,7 @@
           },
           "id": {
             "type": "string",
-            "description": "The release group the copies share."
+            "description": "The release group the copies share, or `local:<album id>` for\nsame-named albums that own none."
           },
           "title": {
             "type": "string",
@@ -69635,7 +69636,7 @@
                 },
                 "id": {
                   "type": "string",
-                  "description": "The release group the copies share."
+                  "description": "The release group the copies share, or `local:<album id>` for\nsame-named albums that own none."
                 },
                 "title": {
                   "type": "string",

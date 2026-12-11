@@ -1,8 +1,9 @@
 //! Albums the library holds more than once: every release group two or
 //! more albums own, marked when two copies name one release, when the
 //! copies name different releases, or when a copy has fewer indexed tracks
-//! than another. Read-only: nothing here writes, plans a write or asks a
-//! provider.
+//! than another. An album that owns no group is listed beside albums with
+//! its title and album artist. Read-only: nothing here writes, plans a
+//! write or asks a provider.
 
 use std::collections::BTreeMap;
 
@@ -33,6 +34,9 @@ pub enum DuplicateEvidence {
     StoredMatch,
     /// Its files' tags name the group.
     FileTags,
+    /// It owns no group, and its title and album artist match an album in
+    /// the group.
+    SameNames,
 }
 
 /// One album in a duplicate group.
@@ -61,7 +65,8 @@ pub struct DuplicateCopy {
 /// Albums the library lists more than once, with their copies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DuplicateGroup {
-    /// The release group the copies share.
+    /// The release group the copies share, or `local:<album id>` for
+    /// same-named albums that own none.
     pub id: String,
     /// The first copy's title, to name the group by.
     pub title: String,
@@ -127,7 +132,9 @@ fn fold(rows: Vec<sql::DuplicateAlbumRow>, limit: usize) -> DuplicatePage {
             cover_available: row.cover_available,
             release_mbid: row.release_mbid,
             decision_source: row.decision_source,
-            evidence: if row.stored_match {
+            evidence: if row.by_names {
+                DuplicateEvidence::SameNames
+            } else if row.stored_match {
                 DuplicateEvidence::StoredMatch
             } else {
                 DuplicateEvidence::FileTags
@@ -135,9 +142,9 @@ fn fold(rows: Vec<sql::DuplicateAlbumRow>, limit: usize) -> DuplicatePage {
             doubted: row.doubted,
         };
         match groups.last_mut() {
-            Some(group) if group.id == row.group_mbid => group.copies.push(copy),
+            Some(group) if group.id == row.group_id => group.copies.push(copy),
             _ => groups.push(DuplicateGroup {
-                id: row.group_mbid.clone(),
+                id: row.group_id.clone(),
                 title: copy.title.clone(),
                 artist: copy.artist.clone(),
                 classes: Vec::new(),

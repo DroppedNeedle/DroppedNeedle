@@ -1,8 +1,9 @@
 <!--
 	Albums the library holds more than once: every release group two or more
-	albums own, marked when two copies share a release, the copies name
-	different releases, or one has fewer tracks. Each copy opens its album
-	page. Nothing here deletes or merges.
+	albums own, unmatched albums beside same-named ones, marked when two
+	copies share a release, the copies name different releases, or one has
+	fewer tracks. Each copy opens its album page. Nothing here deletes or
+	merges.
 -->
 <script lang="ts">
 	import { CopyCheck, GitMerge } from 'lucide-svelte';
@@ -64,6 +65,7 @@
 
 	function evidenceLine(copy: DuplicateCopy): string {
 		if (copy.evidence === 'file_tags') return 'Grouped by its tags';
+		if (copy.evidence === 'same_names') return 'Same title and artist';
 		return copy.decision_source ? `Matched, ${sourceLabels[copy.decision_source]}` : 'Matched';
 	}
 
@@ -91,20 +93,15 @@
 			</Card>
 		{/snippet}
 		<ul class="flex flex-col gap-3" aria-label="Duplicate groups">
-			{#each groups as group (group.id)}
+			{#each groups as group, index (group.id)}
 				{@const most = mostTracks(group)}
 				{@const mergeUrl = authStore.isAdmin ? mergeHref(group) : null}
 				<li>
-					<Card
-						variant="bordered"
-						padding="md"
-						as="section"
-						aria-labelledby={`duplicate-${group.id}`}
-					>
+					<Card variant="bordered" padding="md" as="section" aria-labelledby={`duplicate-${index}`}>
 						{#snippet header()}
 							<div class="flex flex-wrap items-start justify-between gap-3">
 								<div class="min-w-0">
-									<CardTitle id={`duplicate-${group.id}`}>{group.title}</CardTitle>
+									<CardTitle id={`duplicate-${index}`}>{group.title}</CardTitle>
 									<p class="truncate text-sm text-muted">
 										{group.artist} · {group.copies.length} copies
 									</p>

@@ -17240,13 +17240,19 @@ export interface components {
             /** @description The local album id; its page opens on it. */
             album_id: string;
             artist: string;
-            /** @description It has cover art of its own; otherwise the group's cover stands in. */
+            /**
+             * @description It has cover art of its own; otherwise a release group's cover
+             *     stands in, and a `local:` group has none.
+             */
             cover_available: boolean;
             /** @description Who set that match. */
             decision_source?: null | components["schemas"]["DecisionSource"];
             /** @description Its match is a guess its files contradict. */
             doubted: boolean;
-            /** @description How the copy names its group: its match row or its files' tags. */
+            /**
+             * @description How the copy names its group: its match row, its files' tags, or
+             *     its title and album artist.
+             */
             evidence: components["schemas"]["DuplicateEvidence"];
             /** @description The distinct file formats of its indexed tracks, sorted. */
             formats: string[];
@@ -17272,7 +17278,7 @@ export interface components {
          * @description How one copy names its group.
          * @enum {string}
          */
-        DuplicateEvidence: "stored_match" | "file_tags";
+        DuplicateEvidence: "stored_match" | "file_tags" | "same_names";
         /**
          * @description Duplicate evidence kinds, ordered weakest-last:
          *     exact_discogs_url < release_group < barcode < similar.
@@ -17289,7 +17295,10 @@ export interface components {
              */
             classes: components["schemas"]["DuplicateClass"][];
             copies: components["schemas"]["DuplicateCopyView"][];
-            /** @description The release group the copies share. */
+            /**
+             * @description The release group the copies share, or `local:<album id>` for
+             *     same-named albums that own none.
+             */
             id: string;
             /** @description The first copy's title, to name the group by. */
             title: string;
@@ -23370,7 +23379,10 @@ export interface components {
                  */
                 classes: components["schemas"]["DuplicateClass"][];
                 copies: components["schemas"]["DuplicateCopyView"][];
-                /** @description The release group the copies share. */
+                /**
+                 * @description The release group the copies share, or `local:<album id>` for
+                 *     same-named albums that own none.
+                 */
                 id: string;
                 /** @description The first copy's title, to name the group by. */
                 title: string;
