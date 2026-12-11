@@ -33,6 +33,7 @@
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Knob from '$lib/ui/Knob.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
+	import SavedEqualizerPresets from './SavedEqualizerPresets.svelte';
 
 	const id = $props.id();
 	const isYouTube = $derived(playerStore.nowPlaying?.sourceType === 'youtube');
@@ -199,6 +200,8 @@
 			onclick={() => eqStore.resetToFlat()}
 		/>
 	</div>
+
+	<SavedEqualizerPresets {locked} />
 
 	<div class="dn-eq-bands" class:dn-eq-locked={locked}>
 		<div class="dn-eq-scale" style:height="{TRACK_HEIGHT}px" aria-hidden="true">

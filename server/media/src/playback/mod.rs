@@ -44,6 +44,7 @@
 //! reports to Last.fm and ListenBrainz are sent by `forwarding`. No SSE
 //! fan-out consumes the registry's generation yet.
 
+mod equalizer;
 pub mod error;
 pub mod events;
 pub mod forwarding;

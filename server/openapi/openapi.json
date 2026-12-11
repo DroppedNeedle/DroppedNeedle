@@ -28037,6 +28037,90 @@
         ]
       }
     },
+    "/api/v3/me/equalizer-presets": {
+      "get": {
+        "tags": [
+          "playback"
+        ],
+        "summary": "Read the equalizer presets saved on your account.",
+        "operationId": "get_equalizer_presets",
+        "responses": {
+          "200": {
+            "description": "Your equalizer presets",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EqualizerPresets"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "playback"
+        ],
+        "summary": "Replace your preset list if it still has the revision you read.",
+        "operationId": "put_equalizer_presets",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EqualizerPresets"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The saved list with its new revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EqualizerPresets"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid preset list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The list has changed since it was read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/me/layouts/{page}": {
       "get": {
         "tags": [
@@ -58565,6 +58649,59 @@
           "resolved",
           "expired"
         ]
+      },
+      "EqualizerPreset": {
+        "type": "object",
+        "description": "One named curve on the fixed ten-band equalizer.",
+        "required": [
+          "id",
+          "name",
+          "gains_db"
+        ],
+        "properties": {
+          "gains_db": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "Gain in dB (-12 through +12) at 31, 62, 125, 250, 500, 1000, 2000,\n4000, 8000 and 16000 Hz, in that order.",
+            "maxItems": 10,
+            "minItems": 10
+          },
+          "id": {
+            "type": "string",
+            "description": "Stable UUID chosen by the client."
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name, from 1 to 64 characters, without surrounding whitespace."
+          }
+        }
+      },
+      "EqualizerPresets": {
+        "type": "object",
+        "description": "The caller's complete preset list. Save the revision read with the list.\nA new account has an empty list and a null revision.",
+        "required": [
+          "presets"
+        ],
+        "properties": {
+          "presets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EqualizerPreset"
+            },
+            "description": "Up to 32 presets, in the listener's chosen order.",
+            "maxItems": 32
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Opaque revision, or null to create a list for the first time."
+          }
+        }
       },
       "ErrorBody": {
         "type": "object",

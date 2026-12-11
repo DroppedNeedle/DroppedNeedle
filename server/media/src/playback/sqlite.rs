@@ -37,6 +37,7 @@ use droppedneedle_kernel::jobs::queue::{JobError, JobQueue};
 use droppedneedle_library::repairs::plays::{Matched, PlayKeys, match_play};
 use rusqlite::OptionalExtension;
 
+use super::equalizer::{EqualizerPresets, PresetError};
 use super::events::PlaybackEvent;
 use super::forwarding::{ScrobblePayload, Service};
 use super::listening::{LastFmSession, ListeningStore, ScrobblePrefs};
@@ -87,6 +88,52 @@ impl PlaybackStore {
             listening,
             jobs,
         }
+    }
+
+    pub(super) async fn equalizer_presets(&self, user: &str) -> Result<EqualizerPresets, DbError> {
+        let user = user.to_owned();
+        self.db
+            .read("equalizer.read", move |conn| {
+                let row = conn
+                    .query_row(sql::EQ_PRESETS.text(), [user], sql::EqPresetsRow::read)
+                    .optional()?;
+                match row {
+                    None => Ok(EqualizerPresets::default()),
+                    Some(row) => Ok(EqualizerPresets {
+                        revision: Some(row.revision),
+                        presets: serde_json::from_str(&row.presets)?,
+                    }),
+                }
+            })
+            .await
+    }
+
+    pub(super) async fn save_equalizer_presets(
+        &self,
+        user: &str,
+        mut list: EqualizerPresets,
+    ) -> Result<EqualizerPresets, PresetError> {
+        list.validate()?;
+        let user = user.to_owned();
+        let next = self.ids.new_id();
+        self.db
+            .write(Lane::Foreground, "equalizer.save", move |tx| {
+                let curves = serde_json::to_string(&list.presets).map_err(DbError::from)?;
+                let count = match &list.revision {
+                    Some(previous) => tx.execute(
+                        sql::SET_EQ_PRESETS.text(),
+                        [&user, &curves, &next, previous],
+                    ),
+                    None => tx.execute(sql::ADD_EQ_PRESETS.text(), [&user, &curves, &next]),
+                }
+                .map_err(DbError::from)?;
+                if count == 0 {
+                    return Err(PresetError::Conflict);
+                }
+                list.revision = Some(next);
+                Ok(list)
+            })
+            .await
     }
 
     /// The listening preferences and links this store reads.
