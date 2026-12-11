@@ -17,6 +17,7 @@
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import TextAreaField from '$lib/ui/TextAreaField.svelte';
 	import TextField from '$lib/ui/TextField.svelte';
+	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import { createSettingsSection } from '$lib/ui/settingsSection.svelte';
 
 	// The server's limit on listed apps.
@@ -39,6 +40,8 @@
 					client_id: client.client_id.trim(),
 					name: client.name.trim(),
 					credential_kind: client.credential_kind ?? 'app_password',
+					device_authorization:
+						client.credential_kind === 'device_session' && (client.device_authorization ?? false),
 					redirect_uris: client.redirect_uris.map((uri) => uri.trim()).filter(Boolean)
 				}))
 			})
@@ -54,7 +57,8 @@
 		</CardTitle>
 	{/snippet}
 	<p class="text-sm text-muted">
-		Apps listed here can sign people in through the browser. Off while the list is empty.
+		Apps listed here can sign people in through the browser or with a code. Off while the list is
+		empty.
 	</p>
 	<QueryBoundary query={section} what="the app sign-in settings">
 		{#snippet children(draft)}
@@ -79,9 +83,21 @@
 								}
 								help={accessHelp[client.credential_kind ?? 'app_password']}
 							/>
+							{#if client.credential_kind === 'device_session'}
+								<ToggleRow
+									label="Sign in with a code"
+									description="Needs an HTTPS public address (Security)."
+									bind:checked={
+										() => client.device_authorization ?? false,
+										(value) => (client.device_authorization = value)
+									}
+								/>
+							{/if}
 							<TextAreaField
 								label="Return addresses"
-								help="One per line, matched exactly."
+								help={client.credential_kind === 'device_session' && client.device_authorization
+									? 'Optional for apps that only sign in by device code.'
+									: 'One per line, matched exactly.'}
 								mono
 								rows={2}
 								value={client.redirect_uris.join('\n')}

@@ -160,3 +160,21 @@ export function createAuthorizeAppConnectMutation() {
 		effects: () => []
 	}));
 }
+
+export function createDeviceLookupMutation() {
+	return createAppMutation(() => ({
+		mutationFn: (user_code: string) =>
+			api.v3.POST(v3('/api/v3/auth/app-connect/device/request'), { user_code }),
+		effects: () => [],
+		gcTime: 0
+	}));
+}
+
+export function createDeviceDecisionMutation() {
+	return createAppMutation(() => ({
+		mutationFn: (decision: Schemas['DeviceConsentDecision']) =>
+			api.v3.POST(v3('/api/v3/auth/app-connect/device/decision'), decision),
+		effects: () => [],
+		gcTime: 0
+	}));
+}

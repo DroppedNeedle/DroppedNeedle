@@ -57,7 +57,7 @@ On a computer you can also install the web UI itself as an app, in its own windo
 
 ## Signing in from the browser
 
-An admin registers the app once under Settings > Connect Apps > Sign-in from apps. In the app, choose browser sign-in, sign in to your DroppedNeedle server as usual, review the access shown and tap Allow. A Subsonic or Jellyfin app gets an app password that you can revoke under Profile > Connect Apps. An app registered for the DroppedNeedle API gets a device session that you can revoke under Profile > Sessions. See [Signing in apps from the browser](app-connect.md).
+An admin registers the app once under Settings > Connect Apps > Sign-in from apps. In the app, choose browser sign-in, sign in to your DroppedNeedle server as usual, review the access shown and tap Allow. A Subsonic or Jellyfin app gets an app password that you can revoke under Profile > Connect Apps. An app registered for the DroppedNeedle API gets a device session that you can revoke under Profile > Sessions. Some of these, on a TV or console, show a short code to approve instead ([Sessions](accounts-and-sign-in.md#sessions)). See [Signing in apps from the browser](app-connect.md).
 
 ## What apps get
 
