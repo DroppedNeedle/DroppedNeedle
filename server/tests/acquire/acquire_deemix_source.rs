@@ -517,6 +517,9 @@ async fn an_album_is_found_by_barcode_else_by_name() {
     assert_eq!(handle.job_name, "album_14880659_1:t1:0");
     assert_eq!(handle.release_identity, "deezer:album:14880659");
     assert!(!handle.adopted);
+    barcode
+        .journal_attempt_in("a-t1", "t1", &handle, AttemptState::Complete)
+        .await;
 
     // A fitting barcode hit still short-circuits name search when MusicBrainz
     // lacks ISRCs, and reuses the in-memory tracklist cache on the same source.
@@ -625,6 +628,8 @@ async fn items_already_in_deemix_are_taken_over() {
     assert!(!rig.source.discard(&handle).await.expect("discard answers"));
     assert!(!rig.source.abort(&handle).await.expect("abort answers"));
     assert_eq!(rig.calls("/api/removeFromQueue"), 0);
+    rig.journal_attempt_in("a-t1", "t1", &handle, AttemptState::Complete)
+        .await;
 
     rig.album_task("t2", plan(in_rainbows(), None)).await;
     rig.queue(queue_of(
@@ -642,6 +647,8 @@ async fn items_already_in_deemix_are_taken_over() {
     assert_eq!(removed.len(), 1);
     assert_eq!(removed[0].query["uuid"], "album_14880659_1");
     assert_eq!(rig.calls("/api/addToQueue"), 1);
+    rig.journal_attempt_in("a-t2", "t2", &handle, AttemptState::Complete)
+        .await;
 
     // An earlier attempt of this task names the item: it is ours.
     rig.album_task("t3", plan(in_rainbows(), None)).await;
@@ -678,6 +685,8 @@ async fn adds_keep_deemixs_uuid_and_give_up_after_three_empty_answers() {
     );
     let handle = rig.enqueue("t1").await.expect("an add");
     assert_eq!(handle.job_name, "album_14880659_3:t1:0");
+    rig.journal_attempt_in("a-t1", "t1", &handle, AttemptState::Complete)
+        .await;
 
     rig.album_task("t2", plan(in_rainbows(), None)).await;
     rig.mock.state().scripted.clear();
