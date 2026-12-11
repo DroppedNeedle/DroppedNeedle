@@ -674,7 +674,8 @@ pub async fn report_playback(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
     Ok(Outcome::ok())
 }
 
-/// Validated queue ids: at most 500, all tracks, all present.
+/// Validated queue ids: at most 500, all tracks, mapped to their current
+/// ids. Unknown ids are stored as sent and left out on read.
 pub async fn validated_queue_ids(ctx: &Ctx<'_>) -> Result<Vec<String>, SubsonicError> {
     let ids = ctx.plist("id")?;
     if ids.len() > MAX_QUEUE_ITEMS {
@@ -687,26 +688,12 @@ pub async fn validated_queue_ids(ctx: &Ctx<'_>) -> Result<Vec<String>, SubsonicE
         .iter()
         .map(|sid| decode_expect(sid, IdKind::Track))
         .collect::<Result<Vec<_>, _>>()?;
-    let file_ids = current_tracks(ctx, file_ids).await?;
-    let unique: Vec<(IdKind, String)> = file_ids
-        .iter()
-        .collect::<std::collections::HashSet<_>>()
-        .into_iter()
-        .map(|fid| (IdKind::Track, (*fid).clone()))
-        .collect();
-    let missing = ctx
-        .store
-        .missing_targets(&unique)
-        .await
-        .map_err(Ctx::store_err)?;
-    if !missing.is_empty() {
-        return Err(SubsonicError::new(NOT_FOUND, "Play queue song not found"));
-    }
-    Ok(file_ids)
+    current_tracks(ctx, file_ids).await
 }
 
-/// Queue entries with stale file ids filtered and the current index
-/// remapped (out-of-range current falls back to 0).
+/// Queue entries the library can play now. When the stored current song is
+/// left out, the next kept song (else the last) becomes current from its
+/// start, so the returned position is 0.
 pub async fn queue_entries(
     ctx: &Ctx<'_>,
 ) -> Result<
@@ -718,7 +705,7 @@ pub async fn queue_entries(
     SubsonicError,
 > {
     let user_id = ctx.user()?.user_id().to_owned();
-    let queue = ctx
+    let mut queue = ctx
         .store
         .get_play_queue(&user_id)
         .await
@@ -736,13 +723,14 @@ pub async fn queue_entries(
             retained.push(index);
         }
     }
-    let mut current_index = None;
-    if !tracks.is_empty() {
-        current_index = queue
-            .current_index
-            .and_then(|current| retained.iter().position(|index| *index == current))
-            .or(Some(0));
-    }
+    let current_index = (!retained.is_empty()).then(|| {
+        let stored = queue.current_index.unwrap_or(0);
+        let next = retained.partition_point(|index| *index < stored);
+        if retained.get(next) != Some(&stored) {
+            queue.position_ms = 0;
+        }
+        next.min(retained.len() - 1)
+    });
     Ok((queue, tracks, current_index))
 }
 

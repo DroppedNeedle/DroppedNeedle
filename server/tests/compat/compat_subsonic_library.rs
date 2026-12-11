@@ -2524,6 +2524,33 @@ async fn mutations_persist() {
         )
         .await;
     assert_ok(&saved, "savePlayQueueByIndex");
+    // A song the library no longer holds never refuses the save: reads leave
+    // it out, and when it was current the next song plays from its start.
+    let saved = client
+        .get(
+            "savePlayQueue",
+            &[
+                ("id", &one),
+                ("id", "tr-nope"),
+                ("id", &airbag),
+                ("current", "tr-nope"),
+                ("position", "5"),
+            ],
+        )
+        .await;
+    assert_ok(&saved, "savePlayQueue with a gone song");
+    let text = client.get("getPlayQueue", &[]).await.text();
+    assert!(
+        text.contains(&format!("current=\"{airbag}\""))
+            && text.contains("position=\"0\"")
+            && text.matches("<entry").count() == 2,
+        "{text}"
+    );
+    let text = client.get("getPlayQueueByIndex", &[]).await.text();
+    assert!(
+        text.contains("currentIndex=\"1\"") && text.contains("position=\"0\""),
+        "{text}"
+    );
 
     // Bookmarks.
     assert_ok(
