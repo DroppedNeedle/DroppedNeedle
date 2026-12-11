@@ -12,6 +12,7 @@
 	import MediaTile from '$lib/media/MediaTile.svelte';
 	import ColumnHeading from '$lib/ui/ColumnHeading.svelte';
 	import LibraryColumns, { readColumns } from './LibraryColumns.svelte';
+	import TrackSmartFiltersDialog from './TrackSmartFiltersDialog.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Input from '$lib/ui/Input.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
@@ -122,6 +123,7 @@
 			scope,
 			favorites,
 			q: page.url.searchParams.get('q') ?? '',
+			rules: page.url.searchParams.get('rules') ?? '',
 			minTracks: Math.max(1, Number(page.url.searchParams.get('min_tracks')) || 1),
 			tracksMode: (page.url.searchParams.get('tracks_mode') === 'below'
 				? 'below'
@@ -154,6 +156,7 @@
 		sortBy: browse.sortBy,
 		sortOrder: browse.sortOrder,
 		q: browse.q,
+		rules: browse.rules,
 		scope: browse.scope,
 		minTracks: browse.minTracks,
 		tracksBelow: browse.tracksMode === 'below',
@@ -172,7 +175,8 @@
 		'layout',
 		'columns'
 	]);
-	const filtered = $derived(browse.minTracks > 1 || browse.rating > 0);
+	const filtered = $derived(browse.minTracks > 1 || browse.rating > 0 || !!browse.rules);
+	let smartFiltersOpen = $state(false);
 
 	const artistParams = $derived(libraryArtistParams(params, BLOCK));
 	const named = $derived(browse.sortBy === 'name');
@@ -365,6 +369,7 @@
 			tracks_mode: null,
 			rating: null,
 			rating_mode: null,
+			rules: null,
 			...(mode === 'all' ? { favorites: null } : {}),
 			...(mode === 'all' && browse.favorites ? { sort: null, order: null } : {})
 		});
@@ -472,10 +477,22 @@
 					onFavoritesOnly={mode === 'all'
 						? (value) => setParams({ favorites: value ? '1' : null, sort: null, order: null })
 						: undefined}
+					smartFiltersActive={!!browse.rules}
+					onSmartFilters={() => (smartFiltersOpen = true)}
 					onReset={resetFilters}
 				/>
 			</div>
 		{/snippet}
+
+		{#if smartFiltersOpen}
+			<TrackSmartFiltersDialog
+				bind:open={smartFiltersOpen}
+				rules={browse.rules}
+				availableFields={['rating', 'favorite']}
+				description="Combine rules to narrow your artist list."
+				onApply={(rules) => setParams({ rules })}
+			/>
+		{/if}
 
 		<p class="mb-4 font-mono text-xs tracking-wider text-muted uppercase">
 			{browse.scope === 'album_artists'

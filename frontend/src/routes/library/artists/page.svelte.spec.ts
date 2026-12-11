@@ -41,6 +41,34 @@ const artists: RouteData<'GET /api/v3/library/artists'> = {
 const date = (seconds: number) =>
 	new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(seconds * 1000);
 
+it('offers artist rules and sends them to the list and jump index', async () => {
+	testPage.url = new URL('http://localhost/library/artists');
+	const api = fakeApi({
+		'GET /api/v3/library/artists': artists,
+		'GET /api/v3/library/artists/letters': { letters: [{ key: 'F', position: 0, count: 1 }] }
+	});
+	await renderWithQuery(ArtistsPage, {});
+	await page.getByRole('button', { name: 'Filter' }).click();
+	await page.getByRole('button', { name: 'Smart filters' }).click();
+	const dialog = page.getByRole('dialog', { name: 'Smart filters' });
+	await dialog.getByRole('button', { name: 'Add rule' }).click();
+	const field = dialog.getByRole('combobox', { name: 'Field' });
+	await expect.element(field.getByRole('option', { name: 'Genre' })).not.toBeInTheDocument();
+	await userEvent.selectOptions(field, 'favorite');
+	await dialog.getByRole('button', { name: 'Apply' }).click();
+
+	const rules = JSON.stringify({
+		match: 'all',
+		rules: [{ field: 'favorite', op: 'is', value: true }]
+	});
+	await expect
+		.poll(() => api.calls('GET /api/v3/library/artists').at(-1)?.query.get('rules'))
+		.toBe(rules);
+	await expect
+		.poll(() => api.calls('GET /api/v3/library/artists/letters').at(-1)?.query.get('rules'))
+		.toBe(rules);
+});
+
 async function screen(width: number, height: number): Promise<void> {
 	const [before, beforeHeight] = [window.innerWidth, window.innerHeight];
 	await page.viewport(width, height);

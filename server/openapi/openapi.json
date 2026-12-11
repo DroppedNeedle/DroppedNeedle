@@ -12815,6 +12815,15 @@
             }
           },
           {
+            "name": "rules",
+            "in": "query",
+            "description": "A JSON-encoded rule group for album ratings, favourites, artists, genres and years.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "include_server_plays",
             "in": "query",
             "description": "Include this page's server play counts. Administrators only.",
@@ -13089,6 +13098,15 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "rules",
+            "in": "query",
+            "description": "A JSON-encoded rule group for album ratings, favourites, artists, genres and years.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -17166,6 +17184,15 @@
             }
           },
           {
+            "name": "rules",
+            "in": "query",
+            "description": "A URL-encoded TrackRuleGroup using artist ratings and favourites.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "include_play_stats",
             "in": "query",
             "description": "Include the caller's play count and most recent play time for each\nitem on this page.",
@@ -17671,6 +17698,15 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "rules",
+            "in": "query",
+            "description": "A URL-encoded TrackRuleGroup using artist ratings and favourites.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -87557,6 +87593,14 @@
           }
         }
       },
+      "TrackNumberOperator": {
+        "type": "string",
+        "enum": [
+          "is",
+          "atLeast",
+          "atMost"
+        ]
+      },
       "TrackPage": {
         "type": "object",
         "description": "One page of catalog tracks.",
@@ -87637,14 +87681,6 @@
             "description": "Track title, when found."
           }
         }
-      },
-      "TrackRatingOperator": {
-        "type": "string",
-        "enum": [
-          "is",
-          "atLeast",
-          "atMost"
-        ]
       },
       "TrackRef": {
         "type": "object",
@@ -87740,12 +87776,38 @@
                 ]
               },
               "op": {
-                "$ref": "#/components/schemas/TrackRatingOperator"
+                "$ref": "#/components/schemas/TrackNumberOperator"
               },
               "value": {
                 "type": "integer",
                 "format": "int32",
                 "maximum": 5,
+                "minimum": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "year"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/TrackNumberOperator"
+              },
+              "value": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Release year of the local edition.",
+                "maximum": 9999,
                 "minimum": 1
               }
             }

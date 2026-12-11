@@ -200,6 +200,16 @@ fn album_filter_values(filter: &AlbumFilter) -> Vec<Value> {
     values
 }
 
+fn album_rule_values(filter: &AlbumFilter) -> Vec<Value> {
+    filter.smart.as_ref().map_or_else(Vec::new, |smart| {
+        vec![
+            Value::Text(smart.rules_json.clone()),
+            Value::Text(smart.user_id.clone()),
+            Value::Integer(i64::from(smart.minimum_matches)),
+        ]
+    })
+}
+
 /// The three binds for a NULL-guarded lossless predicate against
 /// [`super::services::LOSSLESS_FORMATS`].
 fn lossless_values(lossless: Option<bool>) -> [Value; 3] {
@@ -245,6 +255,13 @@ fn artist_bound_values(bounds: &ArtistBounds, scope: ArtistScope) -> Vec<Value> 
             Value::Text(bound.user_id.clone()),
             Value::Integer(i64::from(bound.low)),
             Value::Integer(i64::from(bound.high)),
+        ]);
+    }
+    if let Some(smart) = &bounds.smart {
+        values.extend([
+            Value::Text(smart.rules_json.clone()),
+            Value::Text(smart.user_id.clone()),
+            Value::Integer(i64::from(smart.minimum_matches)),
         ]);
     }
     values
@@ -430,16 +447,18 @@ impl LocalCatalog {
         sort: AlbumSort,
     ) -> Result<Vec<u64>, StoreError> {
         let favorites = filter.favorites_of.is_some();
-        let mut values: Vec<Value> = favorites_value(filter.favorites_of.as_deref(), false)
-            .into_iter()
-            .collect();
+        let mut values = album_rule_values(filter);
+        values.extend(favorites_value(filter.favorites_of.as_deref(), false));
         values.extend(album_filter_values(filter));
         values.push(Value::Integer(-1));
         self.letters(
             format!("album letters {sort:?} {filter:?}"),
-            favorites || filter.rating.is_some() || filter.missing_album_ids.is_some(),
+            favorites
+                || filter.rating.is_some()
+                || filter.missing_album_ids.is_some()
+                || filter.smart.is_some(),
             "library.albums.letters",
-            sql::album_letters(sort, favorites),
+            sql::album_rules_sql(sql::album_letters(sort, favorites), filter.smart.is_some()),
             values,
         )
         .await
@@ -459,7 +478,9 @@ impl LocalCatalog {
         let favorites_of = filter.favorites_of.clone();
         let favorites = favorites_of.is_some();
         let filter_values = album_filter_values(filter);
-        let mut walk = Vec::new();
+        let smart = filter.smart.is_some();
+        let rule_values = album_rule_values(filter);
+        let mut walk = rule_values.clone();
         walk.extend(favorites_value(
             favorites_of.as_deref(),
             sort == AlbumSort::Favorited,
@@ -474,7 +495,7 @@ impl LocalCatalog {
                 after,
                 keys.len(),
                 walk.clone(),
-                || sql::album_key_at(sort, descending, favorites),
+                || sql::album_rules_sql(sql::album_key_at(sort, descending, favorites), smart),
             )
             .await?;
         let (items, next) = match start {
@@ -494,8 +515,14 @@ impl LocalCatalog {
                 // Page the keys first: filtering and ordering touch albums
                 // only, so the track aggregation below runs over the page,
                 // never the catalog.
-                self.album_key_page("library.albums.list", text, values, keys.len(), limit)
-                    .await?
+                self.album_key_page(
+                    "library.albums.list",
+                    sql::album_rules_sql(text, smart),
+                    values,
+                    keys.len(),
+                    limit,
+                )
+                .await?
             }
         };
         let total = self
@@ -503,17 +530,20 @@ impl LocalCatalog {
                 format!("albums {filter:?}"),
                 favorites_of.is_some()
                     || filter.rating.is_some()
-                    || filter.missing_album_ids.is_some(),
+                    || filter.missing_album_ids.is_some()
+                    || smart,
                 "library.albums.count",
                 move |conn| {
-                    let total: i64 = match favorites_of {
-                        Some(user) => {
-                            let mut values = vec![Value::Text(user)];
-                            values.extend(filter_values);
-                            scalar(conn, sql::FAVORITE_ALBUM_COUNT.text(), &values)?
-                        }
-                        None => scalar(conn, sql::ALBUM_COUNT.text(), &filter_values)?,
+                    let mut values = rule_values;
+                    let statement = if let Some(user) = favorites_of {
+                        values.push(Value::Text(user));
+                        sql::FAVORITE_ALBUM_COUNT
+                    } else {
+                        sql::ALBUM_COUNT
                     };
+                    values.extend(filter_values);
+                    let text = sql::album_rules_sql(statement.text().to_owned(), smart);
+                    let total: i64 = scalar(conn, &text, &values)?;
                     Ok(vec![unsigned(total)])
                 },
             )
@@ -751,6 +781,7 @@ impl LocalCatalog {
             favorites: favorites_of.is_some(),
             min_tracks: bounds.min_tracks.is_some(),
             rated: bounds.rating.is_some(),
+            smart: bounds.smart.is_some(),
         };
         let mut walk_values = names.clone();
         walk_values.extend(bound_values.iter().cloned());
@@ -772,6 +803,7 @@ impl LocalCatalog {
                     after_cursor: matches!(start, Start::After(_)),
                     min_tracks: walk.min_tracks,
                     rated: walk.rated,
+                    smart: walk.smart,
                 };
                 let text = if walk.favorites {
                     sql::favorite_artist_page_shapes(scope, sort, descending, shape)
@@ -816,10 +848,11 @@ impl LocalCatalog {
             favorites: favorites_of.is_some(),
             min_tracks: bounds.min_tracks.is_some(),
             rated: bounds.rating.is_some(),
+            smart: bounds.smart.is_some(),
         };
         self.letters(
             format!("artist letters {scope:?} {q:?} {bounds:?}"),
-            walk.favorites || walk.rated,
+            walk.favorites || walk.rated || walk.smart,
             "library.artists.letters",
             sql::artist_letters(scope, walk),
             values,
@@ -844,8 +877,12 @@ impl LocalCatalog {
         names.extend(name_filter(q));
         let favorites = favorites_of.is_some();
         // A rating does not move the catalog revision either.
-        let uncached = favorites || bounds.rating.is_some();
-        let (min_tracks, rated) = (bounds.min_tracks.is_some(), bounds.rating.is_some());
+        let uncached = favorites || bounds.rating.is_some() || bounds.smart.is_some();
+        let (min_tracks, rated, smart) = (
+            bounds.min_tracks.is_some(),
+            bounds.rating.is_some(),
+            bounds.smart.is_some(),
+        );
         let totals = self
             .list_totals(
                 format!("artists {scope:?} {q:?} {bounds:?}"),
@@ -854,9 +891,9 @@ impl LocalCatalog {
                 move |conn| {
                     let count_of = |scope: ArtistScope| {
                         let text = if favorites {
-                            sql::favorite_artist_scope_count(scope, min_tracks, rated)
+                            sql::favorite_artist_scope_count(scope, min_tracks, rated, smart)
                         } else {
-                            sql::artist_scope_count(scope, min_tracks, rated)
+                            sql::artist_scope_count(scope, min_tracks, rated, smart)
                         };
                         let mut values = names.clone();
                         values.extend(artist_bound_values(&bounds, scope));

@@ -2144,6 +2144,123 @@ fn smart_rules_query(mode: &str, rules: Value) -> String {
 }
 
 #[tokio::test]
+async fn artist_smart_rules_apply_to_pages_scopes_and_letters() {
+    let fixture = sqlite_fixture().await;
+    seed(
+        &fixture,
+        "INSERT INTO catalog_user_ratings VALUES ('u1', 'artist', 'a1', 5, 1);",
+    )
+    .await;
+    let rig = AuthRig::new("artist-smart-rules").await;
+    let listener = || {
+        app(
+            deps(&rig, fixture.runtime.db(), None),
+            Some(("u1", Role::User)),
+        )
+    };
+    let rules = smart_rules_query(
+        "any",
+        serde_json::json!([
+            {"field": "rating", "op": "atLeast", "value": 4},
+            {"field": "favorite", "op": "is", "value": true}
+        ]),
+    );
+    for query in ["sort=name", "sort=album_count&scope=album_artists"] {
+        let (status, page) = get(
+            listener(),
+            &format!("/api/v3/library/artists?{query}&{rules}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["total"], 2);
+        assert_eq!(page["items"].as_array().unwrap().len(), 2);
+    }
+    let rated = smart_rules_query(
+        "all",
+        serde_json::json!([{"field": "rating", "op": "atLeast", "value": 4}]),
+    );
+    let (status, page) = get(
+        app(
+            deps(&rig, fixture.runtime.db(), None),
+            Some(("u1", Role::Admin)),
+        ),
+        &format!("/api/v3/library/artists?sort=server_plays&scope=album_artists&{rated}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["items"][0]["id"], "a1");
+    let (status, letters) = get(
+        listener(),
+        &format!("/api/v3/library/artists/letters?{rules}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{letters}");
+    assert_eq!(letters["letters"].as_array().unwrap().len(), 2);
+    let (status, other) = get(
+        app(deps(&rig, fixture.runtime.db(), None), Some(ADA)),
+        &format!("/api/v3/library/artists?{rules}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    assert_eq!(other["total"], 0);
+    let bad = smart_rules_query(
+        "all",
+        serde_json::json!([{"field": "year", "op": "is", "value": 2000}]),
+    );
+    let (status, _) = get(listener(), &format!("/api/v3/library/artists?{bad}")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn album_smart_rules_filter_counts_letters_and_items() {
+    let fixture = sqlite_fixture().await;
+    seed(
+        &fixture,
+        "UPDATE local_albums SET year = 2015, original_release_date = '1990-03-01' WHERE id = 'al1';
+        UPDATE local_albums SET year = 2005 WHERE id = 'al2';",
+    )
+    .await;
+    let rig = AuthRig::new("album-smart-rules").await;
+    let rules = smart_rules_query(
+        "all",
+        serde_json::json!([
+            {"field":"favorite","op":"is","value":true},
+            {"field":"year","op":"atMost","value":2000}
+        ]),
+    );
+    let listener = || {
+        app(
+            deps(&rig, fixture.runtime.db(), None),
+            Some(("u1", Role::User)),
+        )
+    };
+    let (status, page) = get(
+        listener(),
+        &format!("/api/v3/library/albums?sort=name&{rules}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["items"][0]["id"], "al1");
+    let (status, letters) = get(
+        listener(),
+        &format!("/api/v3/library/albums/letters?sort=name&{rules}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{letters}");
+    assert_eq!(letters["letters"][0]["count"], 1);
+    let (status, other) = get(
+        app(deps(&rig, fixture.runtime.db(), None), Some(ADA)),
+        &format!("/api/v3/library/albums?{rules}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    assert_eq!(other["total"], 0);
+}
+
+#[tokio::test]
 async fn track_smart_filters_share_the_count_page_letters_and_shuffle_scope() {
     use serde_json::json;
 
@@ -2155,7 +2272,10 @@ async fn track_smart_filters_share_the_count_page_letters_and_shuffle_scope() {
          ('user-ada', 'track', 't1', 5, 1), ('user-ada', 'track', 't2', 2, 1), ('u1', 'track', 't4', 5, 1); \
          INSERT INTO catalog_user_favorites (user_id, item_kind, item_id, created_at) VALUES \
          ('user-ada', 'track', 't2', 1); \
-         UPDATE local_tracks SET genre='Rock', genre_folded='rock' WHERE id='t2';",
+         UPDATE local_tracks SET genre='Rock', genre_folded='rock' WHERE id='t2';
+         UPDATE local_tracks SET year=NULL;
+         UPDATE local_tracks SET year=1980 WHERE id IN ('t1','t6');
+         UPDATE local_tracks SET year=1999 WHERE id='t2';",
     )
     .await;
     let beside = AuthRig::new("reads-library-track-rules").await;
@@ -2234,6 +2354,16 @@ async fn track_smart_filters_share_the_count_page_letters_and_shuffle_scope() {
             smart_rules_query("all", json!([{"field":"rating","op":"atMost","value":3}])),
             vec!["t2"],
         ),
+        (
+            ADA,
+            smart_rules_query("all", json!([{"field":"year","op":"atMost","value":1990}])),
+            vec!["t1", "t6"],
+        ),
+        (
+            ADA,
+            smart_rules_query("all", json!([{"field":"year","op":"atLeast","value":1990}])),
+            vec!["t2"],
+        ),
     ] {
         let (status, body) = get(as_user(user), &format!("/api/v3/library/tracks?{query}")).await;
         assert_eq!(status, StatusCode::OK, "{query}: {body}");
@@ -2246,6 +2376,7 @@ async fn track_smart_filters_share_the_count_page_letters_and_shuffle_scope() {
         smart_rules_query("all", json!([{"match":"any","rules":[]}])),
         smart_rules_query("any", json!([{"field":"rating","op":"isNot","value":5}])),
         smart_rules_query("all", json!([{"field":"rating","op":"is","value":0}])),
+        smart_rules_query("all", json!([{"field":"year","op":"is","value":10001}])),
         smart_rules_query(
             "all",
             json!([{"field":"favorite","op":"is","value":"true"}]),

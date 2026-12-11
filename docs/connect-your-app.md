@@ -130,6 +130,9 @@ across all pages. The server rejects unsupported definitions and prevents an
 older client from replacing a saved group with a rating rule. Random order
 and admin-only server play totals cannot be saved as playlist sorts.
 
+The `year` rule uses the local track year for Tracks and the original release
+year when available for Albums. An unknown year does not match.
+
 Set `include_rule_groups=true` when listing or reading saved playlists with
 a rule-aware client. Without this opt-in, the list and detail reads expose
 rating-only playlists. The list endpoint returns rule-group definitions with an empty `cover_urls`

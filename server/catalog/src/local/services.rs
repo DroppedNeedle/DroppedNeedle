@@ -216,6 +216,17 @@ fn list_order(order: String, favorites: bool) -> String {
     }
 }
 
+fn smart_rule_order(order: String, rules: Option<&super::track_rules::SmartTrackFilter>) -> String {
+    use sha2::{Digest, Sha256};
+    match rules {
+        Some(rules) => {
+            let scope = hex::encode(Sha256::digest(format!("{rules:?}")));
+            format!("{order}/rules/{scope}")
+        }
+        None => order,
+    }
+}
+
 fn album_sort(sort: Option<AlbumListSort>, favorites: bool) -> AlbumSort {
     match sort {
         None if favorites => AlbumSort::Favorited,
@@ -675,6 +686,13 @@ fn album_filter(query: &AlbumQuery, user_id: &str) -> Result<AlbumFilter, Librar
         tracks_below: query.tracks_mode == Some(TracksMode::Below),
         rating: rating_bound(query.rating, query.rating_mode, user_id)?,
         favorites_of: favorites_of(query.favorites, user_id),
+        smart: query
+            .rules
+            .as_deref()
+            .map(|raw| super::track_rules::SmartTrackFilter::parse(raw, user_id))
+            .transpose()
+            .map_err(|error| LibraryFailure::InvalidInput(error.to_owned()))?
+            .flatten(),
     })
 }
 
@@ -709,6 +727,7 @@ pub async fn list_albums(
         ""
     };
     let order = list_order(format!("albums/{sort:?}/{descending}{mode}"), favorites);
+    let order = smart_rule_order(order, filter.smart.as_ref());
     let after = start(
         paging,
         &order,
@@ -880,6 +899,13 @@ fn artist_bounds(query: &ArtistQuery, user_id: &str) -> Result<ArtistBounds, Lib
         min_tracks: check_min_tracks(query.min_tracks)?,
         below: query.tracks_mode == Some(TracksMode::Below),
         rating: rating_bound(query.rating, query.rating_mode, user_id)?,
+        smart: query
+            .rules
+            .as_deref()
+            .map(|raw| super::track_rules::SmartTrackFilter::parse_for_artists(raw, user_id))
+            .transpose()
+            .map_err(|message| LibraryFailure::InvalidInput(message.to_owned()))?
+            .flatten(),
     })
 }
 
@@ -939,10 +965,12 @@ pub async fn list_artists(
         | ArtistSort::MyPlays
         | ArtistSort::ServerPlays => "",
     };
+    let bounds = artist_bounds(query, user_id)?;
     let order = list_order(
         format!("artists/{scope:?}/{sort:?}/{descending}{kept}"),
         favorites,
     );
+    let order = smart_rule_order(order, bounds.smart.as_ref());
     let keys = if favorites {
         sql::favorite_artist_keys(sort, descending)
     } else {
@@ -959,7 +987,7 @@ pub async fn list_artists(
             descending,
             limit,
             &after,
-            &artist_bounds(query, user_id)?,
+            &bounds,
             user_id,
         )
         .await?;

@@ -156,7 +156,7 @@ pub fn routes() -> Routes<LibraryDeps> {
 async fn capabilities(User(_caller): User) -> Json<Capabilities> {
     Json(Capabilities {
         version: 1,
-        fields: &["rating", "favorite", "artist", "genre"],
+        fields: &["rating", "favorite", "artist", "genre", "year"],
         sorts: &["title", "artist", "album", "date_added"],
         max_nodes: 9,
         max_depth: 1,

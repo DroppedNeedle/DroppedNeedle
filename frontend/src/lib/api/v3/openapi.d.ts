@@ -31034,6 +31034,8 @@ export interface components {
              */
             track_peak?: number | null;
         };
+        /** @enum {string} */
+        TrackNumberOperator: "is" | "atLeast" | "atMost";
         /** @description One page of catalog tracks. */
         TrackPage: {
             /** @description This page of tracks. */
@@ -31073,8 +31075,6 @@ export interface components {
             /** @description Track title, when found. */
             title?: string | null;
         };
-        /** @enum {string} */
-        TrackRatingOperator: "is" | "atLeast" | "atMost";
         /** @description One track inside a section. */
         TrackRef: {
             /** @description Album title, when known. */
@@ -31104,8 +31104,17 @@ export interface components {
         TrackRule: {
             /** @enum {string} */
             field: "rating";
-            op: components["schemas"]["TrackRatingOperator"];
+            op: components["schemas"]["TrackNumberOperator"];
             /** Format: int32 */
+            value: number;
+        } | {
+            /** @enum {string} */
+            field: "year";
+            op: components["schemas"]["TrackNumberOperator"];
+            /**
+             * Format: int32
+             * @description Release year of the local edition.
+             */
             value: number;
         } | {
             /** @enum {string} */
@@ -41990,6 +41999,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description A JSON-encoded rule group for album ratings, favourites, artists, genres and years. */
+                rules?: string;
                 /** @description Include this page's server play counts. Administrators only. */
                 include_server_plays?: boolean;
             };
@@ -42130,6 +42141,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description A JSON-encoded rule group for album ratings, favourites, artists, genres and years. */
+                rules?: string;
             };
             header?: never;
             path?: never;
@@ -45004,6 +45017,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description A URL-encoded TrackRuleGroup using artist ratings and favourites. */
+                rules?: string;
                 /**
                  * @description Include the caller's play count and most recent play time for each
                  *     item on this page.
@@ -45324,6 +45339,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description A URL-encoded TrackRuleGroup using artist ratings and favourites. */
+                rules?: string;
             };
             header?: never;
             path?: never;

@@ -27,9 +27,15 @@ pub enum TrackRuleMode {
 #[serde(tag = "field", rename_all = "camelCase", deny_unknown_fields)]
 pub enum TrackRule {
     Rating {
-        op: TrackRatingOperator,
+        op: TrackNumberOperator,
         #[schema(minimum = 1, maximum = 5)]
         value: u8,
+    },
+    Year {
+        op: TrackNumberOperator,
+        /// Release year of the local edition.
+        #[schema(minimum = 1, maximum = 9999)]
+        value: u16,
     },
     Favorite {
         op: TrackEqualityOperator,
@@ -48,7 +54,7 @@ pub enum TrackRule {
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
-pub enum TrackRatingOperator {
+pub enum TrackNumberOperator {
     Is,
     AtLeast,
     AtMost,
@@ -77,12 +83,30 @@ pub struct SmartTrackFilter {
 
 impl SmartTrackFilter {
     pub(super) fn parse(raw: &str, user_id: &str) -> Result<Option<Self>, &'static str> {
+        Self::read_group(raw)?.checked(user_id)
+    }
+
+    pub(super) fn parse_for_artists(
+        raw: &str,
+        user_id: &str,
+    ) -> Result<Option<Self>, &'static str> {
+        let group = Self::read_group(raw)?;
+        if group
+            .rules
+            .iter()
+            .any(|rule| !matches!(rule, TrackRule::Rating { .. } | TrackRule::Favorite { .. }))
+        {
+            return Err("Artist rules support ratings and favourites.");
+        }
+        group.checked(user_id)
+    }
+
+    fn read_group(raw: &str) -> Result<TrackRuleGroup, &'static str> {
         if raw.len() > MAX_RULE_BYTES {
             return Err("Track rules must fit in 4096 bytes.");
         }
-        let group = serde_json::from_str::<TrackRuleGroup>(raw)
-            .map_err(|_| "Expected a flat track rule group with supported fields and operators.")?;
-        group.checked(user_id)
+        serde_json::from_str(raw)
+            .map_err(|_| "Expected a flat track rule group with supported fields and operators.")
     }
 }
 
@@ -96,6 +120,9 @@ impl TrackRuleGroup {
             match rule {
                 TrackRule::Rating { value, .. } if !(1..=5).contains(value) => {
                     return Err("Track ratings must be between one and five.");
+                }
+                TrackRule::Year { value, .. } if !(1..=9999).contains(value) => {
+                    return Err("Release year must be between 1 and 9999.");
                 }
                 TrackRule::Genre { value, .. } => {
                     let genre = checked_text(value, 160)

@@ -15,6 +15,7 @@
 		open = $bindable(false),
 		title = 'Smart filters',
 		description = 'Combine rules to narrow your track list.',
+		availableFields,
 		rules,
 		onApply,
 		onSave
@@ -22,6 +23,7 @@
 		open: boolean;
 		title?: string;
 		description?: string;
+		availableFields?: readonly Rule['field'][];
 		rules: string;
 		onApply: (rules: string | null, group: Group) => void;
 		onSave?: (rules: Group) => void;
@@ -30,12 +32,15 @@
 	const MAX_RULES = 8;
 	const fields = {
 		rating: 'My rating',
+		year: 'Release year',
 		favorite: 'Favourite',
 		artist: 'Artist',
 		genre: 'Genre'
 	} satisfies Record<Rule['field'], string>;
+	const shownFields = $derived(availableFields ?? (Object.keys(fields) as Rule['field'][]));
 	const seedRules: Record<Rule['field'], Rule> = {
 		rating: { field: 'rating', op: 'atLeast', value: 4 },
+		year: { field: 'year', op: 'is', value: new Date().getFullYear() },
 		favorite: { field: 'favorite', op: 'is', value: true },
 		artist: { field: 'artist', op: 'is', value: '' },
 		genre: { field: 'genre', op: 'is', value: '' }
@@ -47,12 +52,13 @@
 		const { field, op, value } = rule;
 		switch (field) {
 			case 'rating':
+			case 'year':
 				return (
 					(op === 'is' || op === 'atLeast' || op === 'atMost') &&
 					typeof value === 'number' &&
 					Number.isInteger(value) &&
 					value >= 1 &&
-					value <= 5
+					value <= (field === 'rating' ? 5 : 9999)
 				);
 			case 'favorite':
 				return op === 'is' && typeof value === 'boolean';
@@ -72,7 +78,10 @@
 				(group?.match === 'all' || group?.match === 'any') &&
 				Array.isArray(group.rules) &&
 				group.rules.length <= MAX_RULES &&
-				group.rules.every(isRule)
+				group.rules.every(
+					(rule: unknown) =>
+						isRule(rule) && (!availableFields || availableFields.includes(rule.field))
+				)
 			) {
 				return { match: group.match, rules: group.rules };
 			}
@@ -103,7 +112,8 @@
 					? rule.value.trim() &&
 						!/\p{Cc}/u.test(rule.value.trim()) &&
 						rule.value.trim().length <= (rule.field === 'artist' ? 128 : 160)
-					: true
+					: rule.field !== 'year' ||
+						(Number.isInteger(rule.value) && rule.value >= 1 && rule.value <= 9999)
 			)
 	);
 </script>
@@ -136,8 +146,8 @@
 								row.rule = { ...seedRules[field] };
 							}}
 						>
-							{#each Object.entries(fields) as [value, label] (value)}
-								<option {value}>{label}</option>
+							{#each shownFields as value (value)}
+								<option {value}>{fields[value]}</option>
 							{/each}
 						</select>
 					</label>
@@ -149,7 +159,7 @@
 							onchange={(e) => {
 								const op = e.currentTarget.value;
 								if (
-									row.rule.field === 'rating' &&
+									(row.rule.field === 'rating' || row.rule.field === 'year') &&
 									(op === 'is' || op === 'atLeast' || op === 'atMost')
 								)
 									row.rule.op = op;
@@ -157,7 +167,7 @@
 							}}
 						>
 							<option value="is">Is</option>
-							{#if row.rule.field === 'rating'}
+							{#if row.rule.field === 'rating' || row.rule.field === 'year'}
 								<option value="atLeast">At least</option>
 								<option value="atMost">At most</option>
 							{:else if row.rule.field === 'genre'}
@@ -192,6 +202,22 @@
 							size="sm"
 							class="w-full"
 						/>
+					{:else if row.rule.field === 'year'}
+						<label class="grid gap-1 text-sm">
+							Release year
+							<Input
+								label="Release year"
+								size="sm"
+								type="number"
+								min="1"
+								max="9999"
+								step="1"
+								value={row.rule.value}
+								oninput={(event) => {
+									if (row.rule.field === 'year') row.rule.value = event.currentTarget.valueAsNumber;
+								}}
+							/>
+						</label>
 					{:else if row.rule.field === 'rating'}
 						<select
 							class="select select-sm w-full"
@@ -231,7 +257,8 @@
 			size="sm"
 			class="justify-self-start"
 			disabled={rows.length >= MAX_RULES}
-			onclick={() => rows.push({ id: nextId++, rule: { ...seedRules.rating } })}
+			onclick={() =>
+				rows.push({ id: nextId++, rule: { ...seedRules[shownFields[0] ?? 'rating'] } })}
 		>
 			Add rule
 		</Button>

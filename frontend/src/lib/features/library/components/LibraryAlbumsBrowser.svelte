@@ -16,6 +16,7 @@
 		type RatingMode,
 		type TracksMode
 	} from '$lib/features/library/components/LibraryFilterMenu.svelte';
+	import TrackSmartFiltersDialog from './TrackSmartFiltersDialog.svelte';
 	import {
 		keepFilter,
 		keptFilter,
@@ -53,6 +54,7 @@
 	const BLOCK = 60;
 	const LINE_PITCH = 290;
 	const SEARCH_DEBOUNCE_MS = 300;
+	let smartFiltersOpen = $state(false);
 	// `hearted` is the favourites' own order: the newest heart first.
 	const SORTS = {
 		recent: 'Recently added',
@@ -163,6 +165,7 @@
 			formatMode: (sp.get('format_mode') === 'without' ? 'without' : 'with') as FormatMode,
 			minTracks: Math.max(1, Number(sp.get('min_tracks')) || 1),
 			missingTracks: sp.get('missing_tracks') === '1',
+			rules: sp.get('rules') ?? '',
 			tracksMode: (sp.get('tracks_mode') === 'below' ? 'below' : 'atLeast') as TracksMode,
 			rating: Math.min(5, Math.max(0, Number(sp.get('rating')) || 0)),
 			ratingMode: (sp.get('rating_mode') === 'at_most' ? 'atMost' : 'atLeast') as RatingMode,
@@ -201,7 +204,8 @@
 				}
 			: {}),
 		...(params.favorites ? { favorites: true } : {}),
-		...(params.missingTracks ? { missingTracks: true } : {})
+		...(params.missingTracks ? { missingTracks: true } : {}),
+		...(params.rules ? { rules: params.rules } : {})
 	});
 	const named = $derived(albumParams.sort === 'name' || albumParams.sort === 'artist');
 
@@ -239,10 +243,15 @@
 		'rating',
 		'rating_mode',
 		'layout',
-		'columns'
+		'columns',
+		'rules'
 	]);
 	const filtered = $derived(
-		params.formats.length > 0 || params.minTracks > 1 || params.rating > 0 || params.missingTracks
+		params.formats.length > 0 ||
+			params.minTracks > 1 ||
+			params.rating > 0 ||
+			params.missingTracks ||
+			!!params.rules
 	);
 	const total = $derived(firstBlock?.data?.total ?? 0);
 
@@ -339,6 +348,7 @@
 			formats: null,
 			format_mode: null,
 			missing_tracks: null,
+			rules: null,
 			...(mode === 'all' ? { favorites: null } : {}),
 			...(mode === 'all' && params.favorites ? { sort: null } : {})
 		});
@@ -459,10 +469,21 @@
 					: undefined}
 				missingTracks={params.missingTracks}
 				onMissingTracks={(value) => setParams({ missing_tracks: value ? '1' : null })}
+				smartFiltersActive={!!params.rules}
+				onSmartFilters={() => (smartFiltersOpen = true)}
 				onReset={resetFilters}
 			/>
 		</div>
 	</div>
+
+	{#if smartFiltersOpen}
+		<TrackSmartFiltersDialog
+			bind:open={smartFiltersOpen}
+			rules={params.rules}
+			description="Combine rules to narrow your album list."
+			onApply={(rules) => setParams({ rules })}
+		/>
+	{/if}
 
 	<QueryBoundary query={firstBlock} what="your albums" isEmpty={(data) => data.items.length === 0}>
 		{#snippet loading()}
