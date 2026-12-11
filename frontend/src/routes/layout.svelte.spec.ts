@@ -215,6 +215,14 @@ import { batchDownloadStore } from '$lib/features/downloads/state/batchDownloadS
 import { resetPlaylistModal } from '$lib/features/playlists/state/playlistModal.svelte';
 import { fakeApi } from '$lib/test/api';
 
+const NO_SAVED_QUEUE = {
+	tracks: [],
+	current_index: null,
+	position_ms: 0,
+	changed_at: 0,
+	changed_by: ''
+};
+
 type IntegrationState = {
 	download_client: boolean;
 	library: boolean;
@@ -373,7 +381,8 @@ describe('+layout.svelte sidebar', () => {
 			},
 			'GET /api/v3/following/concerts/unseen-count': { count: 0 },
 			'GET /api/v3/following/new-releases/unseen-count': { count: 0 },
-			'GET /api/v3/me/section-prefs': { pages: {} }
+			'GET /api/v3/me/section-prefs': { pages: {} },
+			'GET /api/v3/me/play-queue': NO_SAVED_QUEUE
 		});
 		authStore.setUser({ ...testUser('user'), id: 'user-shell-sidebar' });
 		await renderLayout();
@@ -470,7 +479,8 @@ describe('+layout.svelte sidebar', () => {
 			},
 			'GET /api/v3/following/concerts/unseen-count': { count: 0 },
 			'GET /api/v3/following/new-releases/unseen-count': { count: 0 },
-			'GET /api/v3/me/section-prefs': { pages: {} }
+			'GET /api/v3/me/section-prefs': { pages: {} },
+			'GET /api/v3/me/play-queue': NO_SAVED_QUEUE
 		});
 		const prevPath = window.location.pathname;
 		window.history.replaceState({}, '', '/settings');
@@ -552,7 +562,8 @@ describe('+layout.svelte sidebar', () => {
 			},
 			'GET /api/v3/following/concerts/unseen-count': { count: 0 },
 			'GET /api/v3/following/new-releases/unseen-count': { count: 0 },
-			'GET /api/v3/me/section-prefs': { pages: {} }
+			'GET /api/v3/me/section-prefs': { pages: {} },
+			'GET /api/v3/me/play-queue': NO_SAVED_QUEUE
 		});
 		try {
 			await page.viewport(390, 844);

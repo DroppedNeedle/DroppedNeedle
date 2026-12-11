@@ -311,9 +311,27 @@ export function playlistTrackToQueueItem(track: PlaylistTrack): QueueItem | null
 	};
 }
 
-export function buildDiscoveryQueueFromLocal(tracks: TrackView[]): QueueItem[] {
+/** The library track fields a queue item is built from; `art_missing` where the view knows it. */
+type LocalQueueTrack = Pick<
+	TrackView,
+	| 'id'
+	| 'title'
+	| 'artist_name'
+	| 'artist_id'
+	| 'track_number'
+	| 'disc_number'
+	| 'album_id'
+	| 'album_title'
+	| 'format'
+	| 'bit_rate'
+	| 'sample_rate'
+	| 'channels'
+	| 'duration_seconds'
+> & { art_missing?: boolean };
+
+export function buildDiscoveryQueueFromLocal(tracks: LocalQueueTrack[]): QueueItem[] {
 	return tracks.map((t) => {
-		const coverPath = libraryCoverPath(t.album_id, t.art_missing);
+		const coverPath = libraryCoverPath(t.album_id, t.art_missing ?? false);
 		return {
 			trackSourceId: t.id,
 			trackName: t.title,

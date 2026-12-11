@@ -24,6 +24,7 @@
 		refreshAfterDownloadActivity
 	} from '$lib/features/downloads/queries/downloadActivitySync';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
+	import { startQueueSync } from '$lib/features/player/state/queueSync.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import { scrobbleManager } from '$lib/features/player/state/scrobble.svelte';
 	import { serviceStatusStore } from '$lib/stores/serviceStatus';
@@ -383,6 +384,7 @@
 				downloadActivityFromSse = true;
 			})
 		);
+		const stopQueueSync = untrack(() => startQueueSync(playerStore));
 		untrack(() => {
 			serverEvents.start({ userId: sessionUserId, isAdmin: authStore.isAdmin });
 			// presence is server-driven now (the backend polls upstream servers itself),
@@ -398,6 +400,7 @@
 		});
 		return () => {
 			unsubDownloadsChanged();
+			stopQueueSync();
 			downloadActivityFromSse = false;
 			serverEvents.stop();
 			nowPlayingStore.stop();

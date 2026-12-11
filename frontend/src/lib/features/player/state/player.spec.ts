@@ -543,7 +543,7 @@ describe('playerStore queue methods', () => {
 	});
 
 	describe('session migration with queueOrigin', () => {
-		it('defaults missing queueOrigin to context during resume', () => {
+		it('defaults missing queueOrigin to context during resume, keeping its spot through the load', async () => {
 			authStore.setUser({
 				id: 'user-1',
 				display_name: 'User',
@@ -579,7 +579,7 @@ describe('playerStore queue methods', () => {
 					}
 				],
 				currentIndex: 0,
-				progress: 0,
+				progress: 61,
 				shuffleEnabled: false,
 				shuffleOrder: []
 			};
@@ -588,6 +588,11 @@ describe('playerStore queue methods', () => {
 			playerStore.resumeSession();
 
 			expect(playerStore.queue[0].queueOrigin).toBe('context');
+			// The element starts at 0:00 while it loads; that is not the listener's spot.
+			await vi.waitFor(() => expect(capturedProgressCallbacks).not.toHaveLength(0));
+			capturedProgressCallbacks.forEach((cb) => cb(0, 180));
+			const stored = JSON.parse(storage.get('droppedneedle_player_session_v3') ?? '{}');
+			expect(stored.progress).toBe(61);
 		});
 	});
 

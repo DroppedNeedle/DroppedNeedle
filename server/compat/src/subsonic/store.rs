@@ -896,6 +896,22 @@ impl SubsonicStore {
         }
     }
 
+    /// Track ids as they are now, in order: the old id of a missing track
+    /// that continued into another becomes the one that holds it, and an id
+    /// nothing holds is kept. One read per 500 ids; both queue savers and
+    /// the playlist writes map ids through here.
+    pub async fn current_tracks(&self, file_ids: Vec<String>) -> Result<Vec<String>, CompatError> {
+        let now = self
+            .library
+            .catalog
+            .current_ids(kind_name(IdKind::Track), &file_ids)
+            .await?;
+        Ok(file_ids
+            .into_iter()
+            .map(|id| now.get(&id).cloned().unwrap_or(id))
+            .collect())
+    }
+
     /// Whether an album, artist or track is in the library under exactly
     /// `id`, an alias not counted, in one indexed read. Other kinds never
     /// are.
@@ -1306,7 +1322,7 @@ impl SubsonicStore {
         Ok(self.queues.get_queue(user_id).await?)
     }
 
-    /// Replace the saved play queue.
+    /// Replace the saved play queue; when it was saved, unix milliseconds.
     pub async fn replace_play_queue(
         &self,
         user_id: &str,
@@ -1314,18 +1330,19 @@ impl SubsonicStore {
         current_index: Option<usize>,
         position_ms: i64,
         changed_by_client: &str,
-    ) -> Result<(), CompatError> {
-        Ok(self
-            .queues
+    ) -> Result<i64, CompatError> {
+        let now_ms = self.users.clock.now_ms();
+        self.queues
             .replace_queue(
                 user_id,
                 file_ids,
                 current_index,
                 position_ms,
                 changed_by_client,
-                self.users.clock.now_ms(),
+                now_ms,
             )
-            .await?)
+            .await?;
+        Ok(now_ms)
     }
 
     /// Bookmarks for the user.

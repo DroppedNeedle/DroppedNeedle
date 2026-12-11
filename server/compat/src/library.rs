@@ -31,6 +31,7 @@ use droppedneedle_catalog::local::stores::{
 use droppedneedle_catalog::metadata::Catalog;
 use droppedneedle_catalog::metadata::song_links;
 use droppedneedle_kernel::db::DbError;
+use droppedneedle_kernel::error::{ApiError, Unavailable};
 use droppedneedle_library::tags::lyrics::Lyrics;
 
 use crate::sound::CompatSound;
@@ -74,6 +75,16 @@ impl std::fmt::Display for CompatError {
             | Self::Busy(message)
             | Self::Internal(message) => f.write_str(message),
         }
+    }
+}
+
+/// A compat failure as a `/api/v3` route answers it: busy as 503, a
+/// missing item as 404, anything else as 500.
+pub(crate) fn api_error(error: CompatError) -> ApiError {
+    match error {
+        CompatError::Busy(cause) => ApiError::unavailable(Unavailable::ServerBusy, cause),
+        CompatError::NotFound => ApiError::not_found(),
+        other => ApiError::internal(format!("compat read failed: {other:?}")),
     }
 }
 

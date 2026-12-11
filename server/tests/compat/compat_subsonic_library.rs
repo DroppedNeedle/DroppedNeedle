@@ -2551,6 +2551,106 @@ async fn mutations_persist() {
         text.contains("currentIndex=\"1\"") && text.contains("position=\"0\""),
         "{text}"
     );
+    // The web player shares that queue: it resumes it by the same rule, an
+    // app resumes what it saves, and each save reaches only the saver's tabs.
+    const QUEUE: &str = "/api/v3/me/play-queue";
+    let (status, login) = rig
+        .app
+        .call_through_busy(
+            "POST",
+            "/api/v3/auth/login",
+            &[],
+            Some(json!({
+                "username": PLAYER,
+                "password": format!("{PLAYER}-password-1234"),
+                "transport": "bearer",
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{login}");
+    let bearer = format!("Bearer {}", login["token"].as_str().expect("token"));
+    let alice = [("authorization", bearer.as_str())];
+    let (status, queue) = rig.app.call_through_busy("GET", QUEUE, &alice, None).await;
+    assert_eq!(status, StatusCode::OK, "{queue}");
+    assert_eq!(
+        (
+            &queue["tracks"][0]["title"],
+            &queue["tracks"][1]["title"],
+            &queue["current_index"],
+            &queue["position_ms"],
+            &queue["changed_by"],
+        ),
+        (
+            &json!("One"),
+            &json!("Airbag"),
+            &json!(1),
+            &json!(0),
+            &json!("golden")
+        ),
+        "{queue}"
+    );
+    let mut events = rig
+        .app
+        .state()
+        .events
+        .subscribe(login["user"]["id"].as_str().expect("user id"));
+    let track = |sid: &str| sid.trim_start_matches("tr-").to_owned();
+    let (status, saved) = rig
+        .app
+        .call_through_busy(
+            "PUT",
+            QUEUE,
+            &alice,
+            Some(json!({
+                "track_ids": [track(&airbag), "gone", track(&one)],
+                "current_index": 2,
+                "position_ms": 1500,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let text = client.get("getPlayQueue", &[]).await.text();
+    assert!(
+        text.contains(&format!("current=\"{one}\""))
+            && text.contains("position=\"1500\"")
+            && text.contains("changedBy=\"DroppedNeedle web player\"")
+            && text.matches("<entry").count() == 2,
+        "{text}"
+    );
+    loop {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), events.next())
+            .await
+            .expect("a frame in time")
+            .expect("the stream is open");
+        let heard: Value = match frame.name() {
+            "play_queue_changed" => serde_json::from_str(frame.data()).expect("json"),
+            _ => continue,
+        };
+        if heard["changed_by"] == "DroppedNeedle web player" {
+            assert_eq!(heard["changed_at"], saved["changed_at"], "{heard}");
+            break;
+        }
+    }
+    let bob = rig.app.login_user("bob").await;
+    let bob = [("authorization", bob.authorization.as_str())];
+    let (status, theirs) = rig.app.call_through_busy("GET", QUEUE, &bob, None).await;
+    assert_eq!(status, StatusCode::OK, "{theirs}");
+    assert_eq!(
+        (&theirs["tracks"], &theirs["current_index"]),
+        (&json!([]), &Value::Null),
+        "{theirs}"
+    );
+    // Stale ids alone never replace the queue an app saved.
+    let (status, refused) = rig
+        .app
+        .call_through_busy(
+            "PUT",
+            QUEUE,
+            &alice,
+            Some(json!({"track_ids": ["gone"], "current_index": 0, "position_ms": 0})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
 
     // Bookmarks.
     assert_ok(

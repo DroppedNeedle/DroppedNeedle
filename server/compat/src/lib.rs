@@ -69,6 +69,7 @@ pub mod http;
 pub mod jellyfin;
 pub mod library;
 pub mod my_shares;
+pub mod play_queue;
 pub mod playback;
 pub mod queues;
 pub mod settings;

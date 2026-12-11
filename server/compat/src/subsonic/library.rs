@@ -354,16 +354,16 @@ pub async fn current_id(
         .unwrap_or(internal))
 }
 
-/// Track ids as they are now, one read each, in order.
+/// Track ids as they are now, in order
+/// ([`super::store::SubsonicStore::current_tracks`]).
 pub(crate) async fn current_tracks(
     ctx: &Ctx<'_>,
     file_ids: Vec<String>,
 ) -> Result<Vec<String>, SubsonicError> {
-    let mut current = Vec::with_capacity(file_ids.len());
-    for file_id in file_ids {
-        current.push(current_id(ctx, IdKind::Track, file_id).await?);
-    }
-    Ok(current)
+    ctx.store
+        .current_tracks(file_ids)
+        .await
+        .map_err(Ctx::store_err)
 }
 
 /// (kind, internal id) pairs from `id` (prefix-routed) + `albumId` +
@@ -691,9 +691,8 @@ pub async fn validated_queue_ids(ctx: &Ctx<'_>) -> Result<Vec<String>, SubsonicE
     current_tracks(ctx, file_ids).await
 }
 
-/// Queue entries the library can play now. When the stored current song is
-/// left out, the next kept song (else the last) becomes current from its
-/// start, so the returned position is 0.
+/// Queue entries the library can play now ([`crate::queues::kept`]), the
+/// returned queue carrying the position to resume at.
 pub async fn queue_entries(
     ctx: &Ctx<'_>,
 ) -> Result<
@@ -715,22 +714,9 @@ pub async fn queue_entries(
         .get_tracks_by_file_ids(&queue.file_ids)
         .await
         .map_err(Ctx::store_err)?;
-    let mut tracks = Vec::new();
-    let mut retained = Vec::new();
-    for (index, file_id) in queue.file_ids.iter().enumerate() {
-        if let Some(track) = mapped.get(file_id) {
-            tracks.push(ctx.child(track));
-            retained.push(index);
-        }
-    }
-    let current_index = (!retained.is_empty()).then(|| {
-        let stored = queue.current_index.unwrap_or(0);
-        let next = retained.partition_point(|index| *index < stored);
-        if retained.get(next) != Some(&stored) {
-            queue.position_ms = 0;
-        }
-        next.min(retained.len() - 1)
-    });
+    let (tracks, current_index, position_ms) = crate::queues::kept(&queue, &mapped);
+    let tracks = tracks.into_iter().map(|track| ctx.child(track)).collect();
+    queue.position_ms = position_ms;
     Ok((queue, tracks, current_index))
 }
 
