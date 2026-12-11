@@ -8,14 +8,20 @@
 	root.classList.add('js');
 	$$('[data-js]').forEach((part) => (part.hidden = false));
 	$$('.t').forEach((button) => (button.disabled = false));
+	// Every song plays through this one element; each row's own player stays
+	// for scripts off and is never loaded here.
+	const player = new Audio();
 	const songs = rows.map((li) => ({
 		li,
-		audio: $('audio', li),
+		src: $('audio', li).getAttribute('src'),
 		title: $('.tt', li).textContent,
 		artist: li.dataset.artist,
-		cover: li.dataset.cover
+		album: li.dataset.album,
+		cover: li.dataset.cover,
+		length: $('.d', li).textContent
 	}));
-	songs.forEach((song) => (song.audio.controls = false));
+	const session = navigator.mediaSession;
+	if (navigator.audioSession) navigator.audioSession.type = 'playback';
 
 	const REPEAT = { off: 'Repeat: off', all: 'Repeat the queue', one: 'Repeat this song' };
 	const natural = () => songs.map((_, index) => index);
@@ -39,7 +45,7 @@
 		const whole = Math.max(0, Math.floor(seconds || 0));
 		return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
 	};
-	const audio = () => songs[current]?.audio;
+	const play = () => player.play().catch(() => show());
 	const mixed = (first) => {
 		const rest = natural().filter((index) => index !== first);
 		for (let i = rest.length - 1; i > 0; i--) {
@@ -55,14 +61,14 @@
 	};
 
 	function start(index, fromBack) {
-		const playing = audio();
-		if (playing && current !== index) {
-			playing.pause();
-			playing.currentTime = 0;
-			if (!fromBack) back.push(current);
+		if (current !== index) {
+			if (current >= 0 && !fromBack) back.push(current);
+			current = index;
+			const { src, title, artist, album, cover } = songs[index];
+			player.src = src;
+			if (session) session.metadata = new MediaMetadata({ title, artist, album, artwork: cover ? [{ src: cover }] : [] });
 		}
-		current = index;
-		audio().play().catch(() => show());
+		play();
 		show();
 	}
 	function playFrom(index) {
@@ -71,8 +77,7 @@
 	}
 	function advance(ended) {
 		if (ended && repeat === 'one') {
-			audio().currentTime = 0;
-			audio().play().catch(() => show());
+			play();
 		} else if (upnext.length) {
 			start(upnext.shift());
 		} else if (pos + 1 < order.length) {
@@ -86,16 +91,18 @@
 		}
 	}
 	function previous() {
-		const playing = audio();
-		if (playing && playing.currentTime > 3) {
-			playing.currentTime = 0;
-		} else if (back.length) {
+		if (back.length && player.currentTime <= 3) {
 			const index = back.pop();
 			if (order.includes(index)) pos = order.indexOf(index);
 			start(index, true);
-		} else if (playing) {
-			playing.currentTime = 0;
+		} else if (current >= 0) {
+			player.currentTime = 0;
 		}
+	}
+	function toggle() {
+		if (current < 0) playFrom(order[0]);
+		else if (player.paused) play();
+		else player.pause();
 	}
 	function setShuffle(on) {
 		shuffle = on;
@@ -105,12 +112,13 @@
 	}
 
 	function tick() {
-		const playing = audio() || songs[order[0]].audio;
-		const length = Number.isFinite(playing.duration) ? playing.duration : 0;
+		const length = Number.isFinite(player.duration) ? player.duration : 0;
 		seek.max = String(length);
-		if (!seek.matches(':active')) seek.value = String(playing.currentTime);
-		$('.bp', bar).textContent = clock(playing.currentTime);
-		$('.bl', bar).textContent = clock(length);
+		if (!seek.matches(':active')) seek.value = String(player.currentTime);
+		$('.bp', bar).textContent = clock(player.currentTime);
+		// The length is rounded as the server rounds the row's; until the audio
+		// says, it is the row's.
+		$('.bl', bar).textContent = length ? clock(Math.round(length)) : songs[current < 0 ? order[0] : current].length || '0:00';
 	}
 	function line(index, ...buttons) {
 		const li = doc.createElement('li');
@@ -150,8 +158,7 @@
 		$('.qthen', dialog).replaceChildren(...order.slice(pos + 1, pos + 21).map((index) => line(index)));
 	}
 	function show() {
-		const playing = audio();
-		root.classList.toggle('playing', !!playing && !playing.paused);
+		root.classList.toggle('playing', !player.paused);
 		songs.forEach((song, index) => {
 			song.li.classList.toggle('now', index === current);
 			if (index === current) song.li.setAttribute('aria-current', 'true');
@@ -163,7 +170,7 @@
 		const cover = $('.bc', bar);
 		cover.hidden = !song.cover;
 		if (song.cover && cover.getAttribute('src') !== song.cover) cover.src = song.cover;
-		const label = playing && !playing.paused ? 'Pause' : 'Play';
+		const label = player.paused ? 'Play' : 'Pause';
 		$$('[data-act=toggle]').forEach((each) => each.setAttribute('aria-label', label));
 		$$('[data-act=shuffle]').forEach((each) => each.setAttribute('aria-pressed', String(shuffle)));
 		$$('[data-act=repeat]').forEach((each) => {
@@ -187,29 +194,27 @@
 		$$('.qlist .h', dialog)[to]?.focus();
 	}
 
-	songs.forEach((song, index) => {
-		const own = (handler) => () => index === current && handler();
-		song.audio.addEventListener('timeupdate', own(tick));
-		song.audio.addEventListener('durationchange', own(tick));
-		song.audio.addEventListener('play', own(show));
-		song.audio.addEventListener('playing', own(() => (failed = 0)));
-		song.audio.addEventListener('pause', own(show));
-		song.audio.addEventListener('ended', own(() => advance(true)));
-		// A song that left the library answers 404: mark it and go on. A second
-		// failure in a row means the link closed or the network went, so stop.
-		song.audio.addEventListener(
-			'error',
-			own(() => {
-				song.li.classList.add('gone');
-				if (++failed < 2) advance(false);
-				else show();
-			})
-		);
+	player.addEventListener('timeupdate', tick);
+	player.addEventListener('durationchange', tick);
+	player.addEventListener('play', show);
+	player.addEventListener('pause', show);
+	player.addEventListener('playing', () => (failed = 0));
+	player.addEventListener('ended', () => advance(true));
+	// A song that left the library answers 404: mark it and go on. A second
+	// failure in a row means the link closed or the network went, so stop.
+	player.addEventListener('error', () => {
+		songs[current].li.classList.add('gone');
+		if (++failed < 2) advance(false);
+		else show();
 	});
-	seek.addEventListener('input', () => {
-		const playing = audio();
-		if (playing) playing.currentTime = Number(seek.value);
-	});
+	seek.addEventListener('input', () => current >= 0 && (player.currentTime = Number(seek.value)));
+	// A phone's lock screen and headset buttons drive the same player.
+	if (session) {
+		session.setActionHandler('play', () => (current < 0 ? playFrom(order[0]) : play()));
+		session.setActionHandler('pause', () => player.pause());
+		session.setActionHandler('previoustrack', previous);
+		session.setActionHandler('nexttrack', () => advance(false));
+	}
 	doc.addEventListener('click', (event) => {
 		const control = event.target.closest('[data-act]');
 		if (!control) {
@@ -226,7 +231,9 @@
 		if (menu) menu.open = false;
 		switch (control.dataset.act) {
 			case 'play-all':
+				// Play always starts the list from its first song, at the start.
 				setShuffle(false);
+				if (current === 0) player.currentTime = 0;
 				playFrom(0);
 				break;
 			case 'shuffle-all':
@@ -249,9 +256,7 @@
 				show();
 				break;
 			case 'toggle':
-				if (current < 0) playFrom(order[0]);
-				else if (audio().paused) audio().play().catch(() => show());
-				else audio().pause();
+				toggle();
 				break;
 			case 'next':
 				advance(false);
