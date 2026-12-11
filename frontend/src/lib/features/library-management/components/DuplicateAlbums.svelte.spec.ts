@@ -79,6 +79,47 @@ const duplicatesPage: RouteData<'GET /api/v3/library/duplicates'> = {
 	total: 1
 };
 
+const duplicatesTagPage: RouteData<'GET /api/v3/library/duplicates'> = {
+	items: [
+		{
+			id: 'tag:shared-key',
+			title: 'Face to Face',
+			artist: 'The Angels',
+			classes: [],
+			copies: [
+				{
+					album_id: 'tag-copy-1',
+					title: 'Face to Face',
+					artist: 'The Angels',
+					cover_available: false,
+					decision_source: null,
+					doubted: false,
+					evidence: 'file_tags',
+					formats: ['flac'],
+					release_mbid: null,
+					total_size_bytes: 30_000_000,
+					track_count: 2
+				},
+				{
+					album_id: 'tag-copy-2',
+					title: 'Face to Face',
+					artist: 'The Angels',
+					cover_available: false,
+					decision_source: null,
+					doubted: false,
+					evidence: 'file_tags',
+					formats: ['flac'],
+					release_mbid: null,
+					total_size_bytes: 30_000_000,
+					track_count: 2
+				}
+			]
+		}
+	],
+	next_cursor: null,
+	total: 1
+};
+
 describe('DuplicateAlbums', () => {
 	it('links matched copies with ?copy=<album_id> and gives admins a Merge copies link', async () => {
 		signIn('admin');
@@ -107,6 +148,21 @@ describe('DuplicateAlbums', () => {
 		await renderWithQuery(DuplicateAlbums, {});
 
 		await expect.element(page.getByRole('link', { name: 'Open Stunt' }).first()).toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: 'Merge copies...' }))
+			.not.toBeInTheDocument();
+	});
+
+	it('links tag-grouped copies to their album pages and hides Merge', async () => {
+		signIn('admin');
+		fakeApi({ 'GET /api/v3/library/duplicates': duplicatesTagPage });
+
+		await renderWithQuery(DuplicateAlbums, {});
+
+		const links = page.getByRole('link', { name: 'Open Face to Face' });
+		await expect.element(links.nth(0)).toHaveAttribute('href', '/album/tag-copy-1');
+		await expect.element(links.nth(1)).toHaveAttribute('href', '/album/tag-copy-2');
+		await expect.element(page.getByText('Grouped by its tags').first()).toBeVisible();
 		await expect
 			.element(page.getByRole('link', { name: 'Merge copies...' }))
 			.not.toBeInTheDocument();

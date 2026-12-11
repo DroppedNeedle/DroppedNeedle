@@ -1,7 +1,8 @@
 <!--
 	Albums the library holds more than once: every release group two or more
-	albums own, marked when two copies share a release, the copies name
-	different releases, or one has fewer tracks. Each copy opens its album
+	albums own, or every tag grouping key two or more albums share, marked
+	when two copies share a release, the copies name different releases, or
+	one has fewer tracks. Each copy opens its album
 	page. Nothing here deletes or merges.
 -->
 <script lang="ts">

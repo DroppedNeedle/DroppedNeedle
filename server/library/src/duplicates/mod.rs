@@ -1,6 +1,7 @@
 //! Albums the library holds more than once: every release group two or
-//! more albums own, marked when two copies name one release, when the
-//! copies name different releases, or when a copy has fewer indexed tracks
+//! more albums own, and every tag grouping key two or more albums
+//! share, marked when two copies name one release, when the copies
+//! name different releases, or when a copy has fewer indexed tracks
 //! than another. Read-only: nothing here writes, plans a write or asks a
 //! provider.
 
@@ -61,7 +62,8 @@ pub struct DuplicateCopy {
 /// Albums the library lists more than once, with their copies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DuplicateGroup {
-    /// The release group the copies share.
+    /// The release group the copies share, or `tag:<grouping_key>`
+    /// when the copies share a tag grouping key.
     pub id: String,
     /// The first copy's title, to name the group by.
     pub title: String,
@@ -135,9 +137,9 @@ fn fold(rows: Vec<sql::DuplicateAlbumRow>, limit: usize) -> DuplicatePage {
             doubted: row.doubted,
         };
         match groups.last_mut() {
-            Some(group) if group.id == row.group_mbid => group.copies.push(copy),
+            Some(group) if group.id == row.group_id => group.copies.push(copy),
             _ => groups.push(DuplicateGroup {
-                id: row.group_mbid.clone(),
+                id: row.group_id.clone(),
                 title: copy.title.clone(),
                 artist: copy.artist.clone(),
                 classes: Vec::new(),

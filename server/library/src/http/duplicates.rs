@@ -80,7 +80,8 @@ impl From<&DuplicateCopy> for DuplicateCopyView {
 /// Albums the library lists more than once.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct DuplicateGroupView {
-    /// The release group the copies share.
+    /// The release group the copies share, or `tag:<grouping_key>`
+    /// when the copies share a tag grouping key.
     pub id: String,
     /// The first copy's title, to name the group by.
     pub title: String,

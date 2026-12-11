@@ -17289,7 +17289,10 @@ export interface components {
              */
             classes: components["schemas"]["DuplicateClass"][];
             copies: components["schemas"]["DuplicateCopyView"][];
-            /** @description The release group the copies share. */
+            /**
+             * @description The release group the copies share, or `tag:<grouping_key>`
+             *     when the copies share a tag grouping key.
+             */
             id: string;
             /** @description The first copy's title, to name the group by. */
             title: string;
@@ -23370,7 +23373,10 @@ export interface components {
                  */
                 classes: components["schemas"]["DuplicateClass"][];
                 copies: components["schemas"]["DuplicateCopyView"][];
-                /** @description The release group the copies share. */
+                /**
+                 * @description The release group the copies share, or `tag:<grouping_key>`
+                 *     when the copies share a tag grouping key.
+                 */
                 id: string;
                 /** @description The first copy's title, to name the group by. */
                 title: string;

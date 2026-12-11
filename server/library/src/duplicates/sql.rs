@@ -9,12 +9,31 @@ use crate::identity::DecisionSource;
 droppedneedle_kernel::sql! {
     /// Albums the library holds more than once, one row per copy: every
     /// release group two or more albums own (`all_owners!`, the one
-    /// ownership rule), with those albums. A copy's release counts only
-    /// under the group its row names. Only the asked groups' albums have
-    /// their tracks read. Binds the last group id of the previous page
-    /// (`?1`, none on the first) and the groups to read (`?2`).
+    /// ownership rule), and every tag grouping key two or more live
+    /// albums share, as `tag:<grouping_key>`, unless every album under
+    /// the key names one release group (then `all_owners!` already lists
+    /// it). A copy's release counts only under the group its row names.
+    /// Only the asked groups' albums have their tracks read. Binds the
+    /// last group id of the previous page (`?1`, none on the first) and
+    /// the groups to read (`?2`).
     pub(super) DUPLICATE_ALBUMS = "WITH members(album_id, group_mbid) AS ("
         + (crate::all_owners!())
+        + " UNION ALL \
+           SELECT ka.id AS album_id, 'tag:' || ka.grouping_key AS group_mbid \
+           FROM local_albums ka \
+           WHERE +ka.retired_into_album_id IS NULL AND +ka.has_indexed_track = 1 \
+           AND ka.grouping_key IS NOT NULL AND ka.grouping_key <> '' \
+           AND ka.grouping_key IN (SELECT kb.grouping_key FROM local_albums kb \
+           WHERE +kb.retired_into_album_id IS NULL AND +kb.has_indexed_track = 1 \
+           AND kb.grouping_key IS NOT NULL AND kb.grouping_key <> '' \
+           GROUP BY kb.grouping_key HAVING COUNT(DISTINCT kb.id) > 1) \
+           AND NOT EXISTS (SELECT 1 FROM local_albums kc \
+           LEFT JOIN local_album_external_identities ke \
+           ON ke.local_album_id = kc.id AND ke.provider = 'musicbrainz' \
+           WHERE kc.grouping_key = ka.grouping_key \
+           AND +kc.retired_into_album_id IS NULL AND +kc.has_indexed_track = 1 \
+           GROUP BY kc.grouping_key HAVING COUNT(*) = COUNT(ke.release_group_mbid) \
+           AND COUNT(DISTINCT lower(ke.release_group_mbid)) = 1)"
         + "), listed AS MATERIALIZED ( \
            SELECT DISTINCT m.album_id AS album_id, m.group_mbid AS group_mbid \
            FROM members m \
@@ -41,7 +60,7 @@ droppedneedle_kernel::sql! {
            FROM local_album_external_identities ae \
            WHERE ae.provider = 'musicbrainz' \
            AND ae.local_album_id IN (SELECT album_id FROM copies)) \
-           SELECT c.group_mbid AS group_mbid, \
+           SELECT c.group_mbid AS group_id, \
            a.id AS album_id, a.title AS title, \
            COALESCE(an.display_name, a.album_artist_name, '') AS artist_name, \
            s.track_count AS track_count, s.total_size_bytes AS total_size_bytes, \
@@ -63,7 +82,7 @@ droppedneedle_kernel::sql! {
            ORDER BY c.group_mbid, a.created_at, a.id";
     /// One copy of one duplicate group.
     pub(super) row DuplicateAlbumRow for [DUPLICATE_ALBUMS] {
-        group_mbid: String,
+        group_id: String,
         album_id: String,
         title: String,
         artist_name: String,

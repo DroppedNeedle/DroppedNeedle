@@ -56485,7 +56485,7 @@
           },
           "id": {
             "type": "string",
-            "description": "The release group the copies share."
+            "description": "The release group the copies share, or `tag:<grouping_key>`\nwhen the copies share a tag grouping key."
           },
           "title": {
             "type": "string",
@@ -69635,7 +69635,7 @@
                 },
                 "id": {
                   "type": "string",
-                  "description": "The release group the copies share."
+                  "description": "The release group the copies share, or `tag:<grouping_key>`\nwhen the copies share a tag grouping key."
                 },
                 "title": {
                   "type": "string",
