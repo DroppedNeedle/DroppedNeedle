@@ -80,6 +80,16 @@ it('shows the app, device and account and requires an explicit approval', async 
 });
 
 it('lets a listener retry an unavailable code, then deny its device', async () => {
+	authStore.setUser({
+		id: 'u2',
+		display_name: 'Sam',
+		role: 'trusted',
+		email: null,
+		avatar_url: null,
+		username: 'sam',
+		username_display: null,
+		providers: []
+	});
 	const api = fakeApi({ [LOOKUP]: apiError(404, 'NOT_FOUND'), [DECISION]: undefined });
 
 	await renderWithQuery(DeviceApproval, {});
@@ -91,6 +101,7 @@ it('lets a listener retry an unavailable code, then deny its device', async () =
 	await page.getByRole('textbox', { name: 'Device code' }).fill('abc 234');
 	await page.getByRole('button', { name: 'Review device' }).click();
 	await expect.element(page.getByRole('heading', { name: 'Connect My Player?' })).toHaveFocus();
+	await expect.element(page.getByText(/includes library curation/)).toBeVisible();
 	await page.getByRole('button', { name: 'Deny', exact: true }).click();
 
 	await expect.element(page.getByRole('heading', { name: 'Request denied' })).toBeVisible();
