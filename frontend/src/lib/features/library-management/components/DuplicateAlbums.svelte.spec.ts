@@ -71,6 +71,19 @@ const duplicatesPage: RouteData<'GET /api/v3/library/duplicates'> = {
 					release_mbid: null,
 					total_size_bytes: 12_000_000,
 					track_count: 1
+				},
+				{
+					album_id: 'copy-unmatched',
+					title: 'STUNT',
+					artist: 'Barenaked Ladies',
+					cover_available: false,
+					decision_source: null,
+					doubted: false,
+					evidence: 'same_names',
+					formats: ['flac'],
+					release_mbid: null,
+					total_size_bytes: 30_000_000,
+					track_count: 1
 				}
 			]
 		}
@@ -92,6 +105,10 @@ describe('DuplicateAlbums', () => {
 		await expect
 			.element(page.getByRole('link', { name: 'Open Stunt (Tagged)' }))
 			.toHaveAttribute('href', '/album/copy-doubted');
+		await expect
+			.element(page.getByRole('link', { name: 'Open STUNT', exact: true }))
+			.toHaveAttribute('href', '/album/copy-unmatched');
+		await expect.element(page.getByText('Same title and artist')).toBeVisible();
 
 		const mergeLink = page.getByRole('link', { name: 'Merge copies...' });
 		await expect.element(mergeLink).toBeVisible();

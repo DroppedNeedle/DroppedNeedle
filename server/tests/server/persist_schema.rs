@@ -7400,7 +7400,8 @@ const GUARDED_SCAN_TABLES: &[(&str, &[&str])] = &[
 /// Intentional full scans of `local_albums`: catalog browse/count/letter/year
 /// pages, search LIKE queries, Discover shelves/anniversaries/release marks,
 /// library management and repair scope walks, reconcile/identify backfills,
-/// Jellyfin new/retired/genre reads, and support bundle counts.
+/// Jellyfin new/retired/genre reads, support bundle counts, and the
+/// duplicates list (it finds albums that own no release group).
 const ALBUM_WALKS: &[&str] = &[
     "droppedneedle::admin::sql::BUNDLE_COUNTS",
     "droppedneedle_catalog::discover::engine::sql::SET_SHELVES",
@@ -7424,6 +7425,7 @@ const ALBUM_WALKS: &[&str] = &[
     "droppedneedle_compat::jellyfin::ids::sql::GENRE_NAMES",
     "droppedneedle_compat::jellyfin::ids::sql::NEW_ALBUMS",
     "droppedneedle_compat::jellyfin::ids::sql::RETIRED_ALBUMS",
+    "droppedneedle_library::duplicates::sql::DUPLICATE_ALBUMS",
     "droppedneedle_library::identify::sql::RELOOK_DUE",
     "droppedneedle_library::management::sql::ALBUMS_OF_ARTISTS",
     "droppedneedle_library::management::sql::FILTERED_ALBUMS",
