@@ -351,3 +351,65 @@ async fn nzbget_id_matches_only_with_its_job_name() {
     assert_eq!(state.groups.len(), 1);
     assert_eq!(state.history.len(), 1);
 }
+
+/// A sampled job folder that is gone was moved after import; it is not a
+/// wrong-mount miss. A file nested inside a job folder is still its output.
+#[tokio::test]
+async fn nzbget_diagnosis_ignores_moved_jobs_and_reads_subfolders() {
+    let mount = crate::common::ScratchDir::new("nzbget-diag-moved-subfolder");
+    let write_file = |path: &std::path::Path| {
+        std::fs::create_dir_all(path.parent().expect("parents")).expect("parents");
+        std::fs::write(path, b"FLAC").expect("write");
+    };
+    write_file(&mount.join("present/track.flac"));
+    write_file(&mount.join("nested/album/track.flac"));
+    let mock = NzbgetMock::new();
+    mock.history_job(
+        11,
+        "present",
+        "SUCCESS/ALL",
+        "/downloads/completed/present",
+        4,
+    )
+    .history_job(12, "moved", "SUCCESS/ALL", "/downloads/completed/moved", 4)
+    .history_job(
+        13,
+        "nested",
+        "SUCCESS/ALL",
+        "/downloads/completed/nested",
+        4,
+    );
+    let (base, _server) = serve_loopback(mock.router()).await.expect("mock serves");
+    let queue = queue_for(&base, "", "", mount.to_path_buf());
+
+    let diagnosis = queue.diagnose_downloads_mount().await;
+    assert_eq!(diagnosis.completed_downloads, 3);
+    assert_eq!(
+        diagnosis.sampled_downloads, 2,
+        "only folders still under the mount"
+    );
+    assert_eq!(
+        diagnosis.resolvable_downloads, 2,
+        "top-level and nested files"
+    );
+}
+
+/// When every sampled job folder is gone, the diagnosis has nothing to
+/// verify; the settings message must not call that a wrong mount.
+#[tokio::test]
+async fn nzbget_diagnosis_reports_no_sample_when_every_job_folder_is_gone() {
+    let mount = crate::common::ScratchDir::new("nzbget-diag-all-moved");
+    std::fs::create_dir_all(mount.join("other")).expect("dirs");
+    std::fs::write(mount.join("other/track.flac"), b"FLAC").expect("write");
+    let mock = NzbgetMock::new();
+    mock.history_job(21, "a", "SUCCESS/ALL", "/downloads/completed/a", 4)
+        .history_job(22, "b", "SUCCESS/ALL", "/downloads/completed/b", 4)
+        .history_job(23, "c", "SUCCESS/ALL", "/downloads/completed/c", 4);
+    let (base, _server) = serve_loopback(mock.router()).await.expect("mock serves");
+    let queue = queue_for(&base, "", "", mount.to_path_buf());
+
+    let diagnosis = queue.diagnose_downloads_mount().await;
+    assert_eq!(diagnosis.completed_downloads, 3);
+    assert_eq!(diagnosis.sampled_downloads, 0);
+    assert_eq!(diagnosis.resolvable_downloads, 0);
+}

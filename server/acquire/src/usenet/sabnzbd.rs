@@ -1102,7 +1102,7 @@ pub struct MountDiagnosis {
     pub mount_has_files: bool,
     /// Sampled completions locatable under the mount.
     pub resolvable_downloads: usize,
-    /// Sample size.
+    /// Sampled completions whose folder could be read under the mount.
     pub sampled_downloads: usize,
     /// SABnzbd's own complete dir, in its namespace.
     pub client_downloads_dir: Option<String>,
@@ -1620,17 +1620,23 @@ impl SabnzbdQueue {
             };
         }
         let mut resolvable = 0;
+        let mut sampled = 0;
         let sample: Vec<&&HistorySlot> = completed.iter().take(DIAGNOSIS_SAMPLE).collect();
         for slot in &sample {
             let Some(local) = self.local_storage(&slot.storage).await else {
                 continue;
             };
             let mount = self.mount.clone();
-            if tokio::task::spawn_blocking(move || dir_has_file(&mount, &local))
+            match tokio::task::spawn_blocking(move || dir_has_file(&mount, &local))
                 .await
-                .unwrap_or(false)
+                .unwrap_or(None)
             {
-                resolvable += 1;
+                Some(true) => {
+                    sampled += 1;
+                    resolvable += 1;
+                }
+                Some(false) => sampled += 1,
+                None => {}
             }
         }
         let mount = self.mount.clone();
@@ -1642,7 +1648,7 @@ impl SabnzbdQueue {
             completed_downloads: completed.len(),
             mount_has_files: has_files,
             resolvable_downloads: resolvable,
-            sampled_downloads: sample.len(),
+            sampled_downloads: sampled,
             client_downloads_dir: non_empty(client_dir),
         }
     }
@@ -2095,22 +2101,42 @@ pub(super) fn suffix_walk(mount: &Path, relative: &[String]) -> Option<PathBuf> 
     best
 }
 
-/// Whether the job folder holds a file directly. The folder is placed
-/// against the mount first, so a job folder that is (or sits under) a link
-/// is never read, and a link inside it never counts as a file. Blocking.
-pub(super) fn dir_has_file(mount: &Path, folder: &Path) -> bool {
+/// Whether the job folder holds a file at any depth below it. The folder
+/// is placed against the mount first, so a job folder that is (or sits
+/// under) a link is never read, and a link inside it is neither followed
+/// nor counted as a file. `Some(true)` when a file exists at any depth,
+/// `Some(false)` when the folder exists and was fully read with no file,
+/// and `None` when the folder is missing, outside the mount, unreadable,
+/// not a real folder, or the walk exceeds `MOUNT_PROBE_BUDGET`. Blocking.
+pub(super) fn dir_has_file(mount: &Path, folder: &Path) -> Option<bool> {
     let Place::Inside(real) = place(folder, &[DownloadsFolder::new(mount.to_path_buf())]) else {
-        return false;
+        return None;
     };
-    std::fs::read_dir(real)
-        .map(|mut entries| {
-            entries.any(|entry| {
-                entry
-                    .and_then(|entry| entry.file_type())
-                    .is_ok_and(|kind| kind.is_file())
-            })
-        })
-        .unwrap_or(false)
+    let meta = std::fs::symlink_metadata(&real).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return None;
+    }
+    let mut stack = vec![real];
+    let mut seen = 0usize;
+    while let Some(current) = stack.pop() {
+        let entries = std::fs::read_dir(&current).ok()?;
+        for entry in entries {
+            seen += 1;
+            if seen > MOUNT_PROBE_BUDGET {
+                return None;
+            }
+            let entry = entry.ok()?;
+            // The entry's own type: a link is neither followed nor counted.
+            let kind = entry.file_type().ok()?;
+            if kind.is_file() {
+                return Some(true);
+            }
+            if kind.is_dir() {
+                stack.push(entry.path());
+            }
+        }
+    }
+    Some(false)
 }
 
 pub(super) fn mount_has_any_file(mount: &Path) -> bool {
@@ -2269,5 +2295,50 @@ mod tests {
         assert_eq!(category_dir(&categories, "audio"), Some("/media/exact"));
         assert_eq!(category_dir(&categories, "Audio"), Some("/media/folded"));
         assert_eq!(category_dir(&categories, ""), None);
+    }
+
+    #[test]
+    fn dir_has_file_reads_any_depth_and_refuses_what_it_cannot_read() {
+        let scratch =
+            droppedneedle_kernel::test_support::ScratchDir::new("dir-has-file").expect("scratch");
+        let mount = scratch.path().canonicalize().expect("scratch path");
+        let write = |relative: &str| {
+            let path = mount.join(relative);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+            std::fs::write(path, b"x").expect("write");
+        };
+        write("top/track.flac");
+        write("nested/album/track.flac");
+        std::fs::create_dir_all(mount.join("empty/sub")).expect("empty dirs");
+        write("afile");
+        assert_eq!(dir_has_file(&mount, &mount.join("top")), Some(true));
+        assert_eq!(dir_has_file(&mount, &mount.join("nested")), Some(true));
+        assert_eq!(dir_has_file(&mount, &mount.join("empty")), Some(false));
+        assert_eq!(dir_has_file(&mount, &mount.join("gone")), None);
+        assert_eq!(
+            dir_has_file(&mount, &mount.join("afile")),
+            None,
+            "not a folder"
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(mount.join("top"), mount.join("linked")).expect("link");
+            assert_eq!(
+                dir_has_file(&mount, &mount.join("linked")),
+                None,
+                "a link is not a real folder"
+            );
+            std::fs::create_dir_all(mount.join("linkonly")).expect("dirs");
+            std::os::unix::fs::symlink(
+                mount.join("top/track.flac"),
+                mount.join("linkonly/track.flac"),
+            )
+            .expect("link");
+            assert_eq!(
+                dir_has_file(&mount, &mount.join("linkonly")),
+                Some(false),
+                "a link inside is not a file"
+            );
+        }
     }
 }
