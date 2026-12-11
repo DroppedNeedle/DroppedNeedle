@@ -62,7 +62,15 @@ it('shows server plays beside my plays for admins without refetching on toggle a
 			username_display: 'Listener'
 		})
 	);
-	onTestFinished(() => authStore.clear());
+	onTestFinished(() => {
+		authStore.clear();
+		localStorage.clear();
+	});
+	// Nor does an admin's order kept on a shared browser.
+	localStorage.setItem(
+		'library.filters.artist-user.artist-sort',
+		JSON.stringify({ sort: 'server_plays', order: 'desc' })
+	);
 	testPage.url = new URL(
 		'http://localhost/library/artists?layout=list&columns=plays,serverPlays&sort=server_plays'
 	);
@@ -92,6 +100,11 @@ it('shows server plays beside my plays for admins without refetching on toggle a
 			username_display: 'Admin'
 		})
 	);
+	// The admin's list opens on the order they last chose.
+	localStorage.setItem(
+		'library.filters.artist-admin.artist-sort',
+		JSON.stringify({ sort: 'album_count', order: 'desc' })
+	);
 	testPage.url = new URL(
 		'http://localhost/library/artists?layout=list&columns=plays,serverPlays,lastPlayed'
 	);
@@ -103,6 +116,12 @@ it('shows server plays beside my plays for admins without refetching on toggle a
 	const table = page.getByRole('table', { name: 'Album artists' });
 	await expect.element(table.getByRole('cell', { name: '27', exact: true })).toBeVisible();
 	await expect.element(table.getByRole('cell', { name: '145', exact: true })).toBeVisible();
+	await expect
+		.element(page.getByRole('combobox', { name: 'Sort artists' }))
+		.toHaveValue('album_count:desc');
+	expect(
+		new Set(api.calls(endpoint).map((c) => `${c.query.get('sort')}:${c.query.get('order')}`))
+	).toEqual(new Set(['album_count:desc']));
 
 	// Columns menu order matches rendered table column order (Server plays before Last played).
 	await expect.element(table.getByRole('columnheader').nth(1)).toHaveTextContent('My plays');
@@ -137,6 +156,9 @@ it('shows server plays beside my plays for admins without refetching on toggle a
 	await table.getByRole('button', { name: 'Server plays' }).click();
 	await expect.poll(() => api.calls(endpoint).at(-1)?.query.get('sort')).toBe('server_plays');
 	expect(api.calls(endpoint).at(-1)?.query.get('include_server_plays')).toBe('true');
+	expect(
+		JSON.parse(localStorage.getItem('library.filters.artist-admin.artist-sort') ?? '{}')
+	).toEqual({ sort: 'server_plays', order: 'desc' });
 });
 
 it('sorts the whole list from a heading and shows or hides columns', async () => {

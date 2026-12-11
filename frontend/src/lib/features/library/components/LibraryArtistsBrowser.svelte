@@ -36,7 +36,11 @@
 		type RatingMode,
 		type TracksMode
 	} from '$lib/features/library/components/LibraryFilterMenu.svelte';
-	import { rememberFilters } from '$lib/features/library/state/rememberedFilters.svelte';
+	import {
+		keepFilter,
+		keptFilter,
+		rememberFilters
+	} from '$lib/features/library/state/rememberedFilters.svelte';
 
 	interface Props {
 		mode: 'all' | 'favorites';
@@ -85,12 +89,19 @@
 	const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 
 	const initialMode = untrack(() => mode);
+	// Each list starts on the order this browser last chose on it, read before the
+	// first render so the first load uses it. All Artists with Favourites only on keeps none.
+	const sortList = initialMode === 'favorites' ? 'favorite-artist-sort' : 'artist-sort';
+	let keptSort = $state({
+		sort: keptFilter(sortList, 'sort'),
+		order: keptFilter(sortList, 'order')
+	});
 
 	const browse = $derived.by(() => {
 		const view = page.url.searchParams.get('view') === 'contributors' ? 'contributors' : 'albums';
 		const scope: LibraryArtistScope = view === 'contributors' ? 'contributors' : 'album_artists';
 		const favorites = mode === 'favorites' || page.url.searchParams.get('favorites') === '1';
-		const rawSort = page.url.searchParams.get('sort') as Sort | null;
+		const rawSort = page.url.searchParams.get('sort');
 		const validSorts: Sort[] = [
 			...(favorites ? (['hearted'] as const) : []),
 			'my_plays',
@@ -99,12 +110,17 @@
 				? (['name', 'appearance_count', 'date_added'] as const)
 				: (['name', 'album_count', 'date_added'] as const))
 		];
-		const defaultSort: Sort = favorites ? 'hearted' : 'name';
+		const valid = (sort: string | null): sort is Sort => validSorts.some((each) => each === sort);
+		const kept = mode === 'favorites' || !favorites ? keptSort : null;
+		// A kept order goes with its kept sort, never with a sort the address names.
+		let sortBy: Sort = favorites ? 'hearted' : 'name';
+		let order = page.url.searchParams.get('order');
+		if (valid(rawSort)) sortBy = rawSort;
+		else if (kept && valid(kept.sort)) [sortBy, order] = [kept.sort, kept.order];
 		return {
 			view,
 			scope,
 			favorites,
-			defaultSort,
 			q: page.url.searchParams.get('q') ?? '',
 			minTracks: Math.max(1, Number(page.url.searchParams.get('min_tracks')) || 1),
 			tracksMode: (page.url.searchParams.get('tracks_mode') === 'below'
@@ -114,8 +130,8 @@
 			ratingMode: (page.url.searchParams.get('rating_mode') === 'at_most'
 				? 'atMost'
 				: 'atLeast') as RatingMode,
-			sortBy: rawSort && validSorts.includes(rawSort) ? rawSort : defaultSort,
-			sortOrder: page.url.searchParams.get('order') === 'desc' ? 'desc' : 'asc'
+			sortBy,
+			sortOrder: order === 'desc' ? 'desc' : 'asc'
 		} as const;
 	});
 
@@ -336,10 +352,11 @@
 	}
 
 	function setSort(sort: Sort, order: 'asc' | 'desc'): void {
-		setParams({
-			sort: sort === browse.defaultSort ? null : sort,
-			order: order === 'asc' ? null : order
-		});
+		setParams({ sort, order: order === 'asc' ? null : order });
+		if (mode === 'favorites' || !browse.favorites) {
+			keptSort = { sort, order };
+			keepFilter(sortList, { sort, order });
+		}
 	}
 
 	function resetFilters(): void {

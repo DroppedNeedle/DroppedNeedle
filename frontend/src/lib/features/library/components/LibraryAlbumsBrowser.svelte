@@ -139,19 +139,21 @@
 		}
 	}
 
-	// All Albums starts on the sort this browser last chose here, in place before the
-	// first render; the favourites view has its own order and never writes this.
-	const keptSort = initialMode === 'all' ? keptFilter('album-sort', 'sort') : null;
-	let defaultSort = $state<Sort>(untrack(() => (isSort(keptSort) ? keptSort : 'recent')));
+	// Each list starts on the sort this browser last chose on it, read before the
+	// first render so the first load uses it. All Albums with Favourites only on keeps none.
+	const sortList = initialMode === 'favorites' ? 'favorite-album-sort' : 'album-sort';
+	let keptSort = $state(keptFilter(sortList, 'sort'));
 
 	// browse state lives in the url so it's shareable and back-button stable
 	const params = $derived.by(() => {
 		const sp = page.url.searchParams;
 		const favorites = mode === 'favorites' || sp.get('favorites') === '1';
-		const rawSort = sp.get('sort') as Sort | null;
-		const valid = isSort(rawSort) || (favorites && rawSort === 'hearted');
+		const valid = (sort: string | null): sort is Sort =>
+			isSort(sort) || (favorites && sort === 'hearted');
+		const rawSort = sp.get('sort');
+		const kept = mode === 'favorites' || !favorites ? keptSort : null;
 		return {
-			sort: valid ? rawSort : favorites ? 'hearted' : isSort(defaultSort) ? defaultSort : 'recent',
+			sort: valid(rawSort) ? rawSort : valid(kept) ? kept : favorites ? 'hearted' : 'recent',
 			q: sp.get('q') ?? '',
 			// `format` is the one-format link of before the filter menu.
 			formats: (sp.get('formats') ?? sp.get('format') ?? '')
@@ -307,10 +309,9 @@
 
 	function setSort(value: string) {
 		setParams({ sort: value });
-		// Only the All Albums order is the default; the favourites view has its own.
-		if (!params.favorites && isSort(value)) {
-			defaultSort = value;
-			keepFilter('album-sort', 'sort', value);
+		if (mode === 'favorites' || !params.favorites) {
+			keptSort = value;
+			keepFilter(sortList, { sort: value });
 		}
 	}
 

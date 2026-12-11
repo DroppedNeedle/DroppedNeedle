@@ -57,7 +57,11 @@
 		type FormatMode,
 		type RatingMode
 	} from '$lib/features/library/components/LibraryFilterMenu.svelte';
-	import { rememberFilters } from '$lib/features/library/state/rememberedFilters.svelte';
+	import {
+		keepFilter,
+		keptFilter,
+		rememberFilters
+	} from '$lib/features/library/state/rememberedFilters.svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 
@@ -158,19 +162,23 @@
 	const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 
 	const initialMode = untrack(() => mode);
+	// Each list starts on the sort this browser last chose on it, read before the
+	// first render so the first load uses it. All Tracks with Favourites only on keeps none.
+	const sortList = initialMode === 'favorites' ? 'favorite-track-sort' : 'track-sort';
+	let keptSort = $state(keptFilter(sortList, 'sort'));
 
 	// Browse state lives in the url, as on the album and artist lists, so
 	// it can be shared, survives back and forward, and is remembered.
 	const browse = $derived.by(() => {
 		const sp = page.url.searchParams;
 		const favorites = mode === 'favorites' || sp.get('favorites') === '1';
-		const rawSort = sp.get('sort') as LibraryTrackSort | null;
-		const valid =
-			rawSort &&
-			(validSorts.some((sort) => sort === rawSort) || (favorites && rawSort === 'hearted'));
+		const valid = (sort: string | null): sort is LibraryTrackSort =>
+			validSorts.some((each) => each === sort) || (favorites && sort === 'hearted');
+		const rawSort = sp.get('sort');
+		const kept = mode === 'favorites' || !favorites ? keptSort : null;
 		return {
 			q: sp.get('q') ?? '',
-			sort: (valid ? rawSort : favorites ? 'hearted' : 'recent') as LibraryTrackSort,
+			sort: valid(rawSort) ? rawSort : valid(kept) ? kept : favorites ? 'hearted' : 'recent',
 			favorites,
 			formats: (sp.get('formats') ?? '')
 				.split(',')
@@ -410,7 +418,11 @@
 	}
 
 	function setSort(sort: LibraryTrackSort) {
-		setParams({ sort: sort === (browse.favorites ? 'hearted' : 'recent') ? null : sort });
+		setParams({ sort });
+		if (mode === 'favorites' || !browse.favorites) {
+			keptSort = sort;
+			keepFilter(sortList, { sort });
+		}
 	}
 
 	function sortColumn(

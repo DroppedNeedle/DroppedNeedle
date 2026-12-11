@@ -43,11 +43,11 @@ export function keptFilter(list: string, name: string): string | null {
 	return read(key)[name] ?? null;
 }
 
-/** Keep one value of `list` beside its filters. */
-export function keepFilter(list: string, name: string, value: string): void {
+/** Keep `values` of `list`, beside any others it holds. */
+export function keepFilter(list: string, values: Record<string, string>): void {
 	const key = storageKey(list);
 	if (!key) return;
-	write(key, { ...read(key), [name]: value });
+	write(key, { ...read(key), ...values });
 }
 
 // A shared browser never carries one person's filters to the next.
