@@ -1669,8 +1669,9 @@ fn role_router(covers: Arc<dyn covers::CoverArt>, role: Role) -> Router {
 
 /// `refresh_album_cover` evicts a cached 7-day miss marker, fetches fresh cover
 /// art from Cover Art Archive, warms `ReleaseGroup Size500` when `Release Full`
-/// succeeded, falls back to release group when release has no cover, and maps
-/// `Missing`, `Unavailable`, and `Unlinked` cleanly.
+/// succeeded, takes the release's 1200 file (as Library Management does) when
+/// its original is too large, falls back to release group when release has no
+/// cover, and maps `Missing`, `Unavailable`, and `Unlinked` cleanly.
 #[tokio::test]
 async fn refresh_album_cover_clears_miss_fetches_warms_rg500_and_handles_outcomes() {
     use droppedneedle_catalog::artwork::covers::{CoverRefreshOutcome, RefreshCoverTarget};
@@ -1681,6 +1682,8 @@ async fn refresh_album_cover_clears_miss_fetches_warms_rg500_and_handles_outcome
     const RG_FALLBACK: &str = "0a1b2c3d-0000-4000-8000-0000000000c3";
     const RG_NONE: &str = "0a1b2c3d-0000-4000-8000-0000000000c4";
     const RG_DOWN: &str = "0a1b2c3d-0000-4000-8000-0000000000c5";
+    const REL_BIG: &str = "0a1b2c3d-0000-4000-8000-0000000000c6";
+    const RG_BIG: &str = "0a1b2c3d-0000-4000-8000-0000000000c7";
 
     let rig = rig(None).await;
     rig.runtime
@@ -1761,6 +1764,27 @@ async fn refresh_album_cover_clears_miss_fetches_warms_rg500_and_handles_outcome
         "",
     );
 
+    let rel_1200_png = solid_png(YELLOW, 300);
+    let rg_big_png = solid_png(MAGENTA, 300);
+    rig.archive.wire.answer(
+        &format!("{COVER_ART_ARCHIVE_BASE}/release/{REL_BIG}/front"),
+        200,
+        &[("content-type", "image/png")],
+        vec![0u8; droppedneedle_catalog::artwork::MAX_REMOTE_BYTES + 1],
+    );
+    rig.archive.wire.answer(
+        &format!("{COVER_ART_ARCHIVE_BASE}/release/{REL_BIG}/front-1200"),
+        200,
+        &[("content-type", "image/png")],
+        rel_1200_png.as_slice(),
+    );
+    rig.archive.wire.answer(
+        &format!("{COVER_ART_ARCHIVE_BASE}/release-group/{RG_BIG}/front-500"),
+        200,
+        &[("content-type", "image/png")],
+        rg_big_png.as_slice(),
+    );
+
     let service = rig.service(true);
     // Seed 7-day miss markers before refresh.
     service
@@ -1822,6 +1846,35 @@ async fn refresh_album_cover_clears_miss_fetches_warms_rg500_and_handles_outcome
         "release-group 500 was warmed during refresh"
     );
 
+    // A too-large release original gives way to the release's 1200 file,
+    // never the group's, and the organizer then reads that same cover.
+    let big = service
+        .refresh_album_cover(RefreshCoverTarget {
+            release_mbid: Some(REL_BIG.to_owned()),
+            release_group_mbid: Some(RG_BIG.to_owned()),
+            ..Default::default()
+        })
+        .await
+        .expect("too-large refresh ok");
+    let rel_1200_hash = droppedneedle_catalog::artwork::cache::sha256_hex(&rel_1200_png);
+    assert_eq!(big.outcome, CoverRefreshOutcome::Found);
+    assert_eq!(big.cover_hash.as_deref(), Some(rel_1200_hash.as_str()));
+    let calls_before = rig.archive.calls().len();
+    let edition = service
+        .edition_front_cover(
+            REL_BIG,
+            droppedneedle_providers::RequestPriority::BackgroundSync,
+        )
+        .await
+        .expect("edition cover cached")
+        .expect("edition cover found");
+    assert_eq!(edition.hash, rel_1200_hash);
+    assert_eq!(
+        rig.archive.calls().len(),
+        calls_before,
+        "served from the cache"
+    );
+
     // 2. Release 404 falls back to ReleaseGroup Full and warms RG Size500 locally.
     let fallback = service
         .refresh_album_cover(RefreshCoverTarget {
@@ -1880,8 +1933,9 @@ async fn refresh_album_cover_clears_miss_fetches_warms_rg500_and_handles_outcome
 }
 
 /// An older in-flight `page:` fetch that started before `refresh_album_cover`
-/// cannot overwrite the refreshed cache entry with stale bytes or a stale
-/// 7-day miss marker.
+/// is not joined by it and cannot overwrite the refreshed cache entry with
+/// stale bytes or a stale 7-day miss marker; nor does the refresh wait on
+/// background originals holding every download turn.
 #[tokio::test]
 async fn stale_inflight_page_fetch_cannot_overwrite_refresh_album_cover() {
     use droppedneedle_catalog::artwork::covers::{
@@ -1891,12 +1945,14 @@ async fn stale_inflight_page_fetch_cannot_overwrite_refresh_album_cover() {
     use droppedneedle_providers::coverart::{ArtworkBytes, DownloadSize, EntityKind};
     use droppedneedle_providers::{ProviderError, RequestPriority};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::sync::Notify;
+    use tokio::sync::Semaphore;
 
+    /// Holds the first call for [`RG`] (answering `first_answer`) and every
+    /// background call until released; answers the rest at once.
     struct GatedCovers {
-        first_entered: Arc<Notify>,
-        release_first: Arc<Notify>,
-        calls: AtomicUsize,
+        entered: Arc<Semaphore>,
+        released: Arc<Semaphore>,
+        rg_calls: AtomicUsize,
         first_answer: Option<Vec<u8>>,
         second_answer: Vec<u8>,
     }
@@ -1905,33 +1961,36 @@ async fn stale_inflight_page_fetch_cannot_overwrite_refresh_album_cover() {
         fn front<'a>(
             &'a self,
             _entity: EntityKind,
-            _mbid: &'a str,
+            mbid: &'a str,
             _size: DownloadSize,
-            _priority: RequestPriority,
+            priority: RequestPriority,
         ) -> futures_util::future::BoxFuture<'a, Result<Option<ArtworkBytes>, ProviderError>>
         {
-            let call = self.calls.fetch_add(1, Ordering::SeqCst);
-            let first_entered = Arc::clone(&self.first_entered);
-            let release_first = Arc::clone(&self.release_first);
-            let first_answer = self.first_answer.clone();
-            let second_answer = self.second_answer.clone();
+            let first_rg = mbid == RG && self.rg_calls.fetch_add(1, Ordering::SeqCst) == 0;
+            let held = first_rg || priority == RequestPriority::BackgroundSync;
+            let answer = if first_rg {
+                self.first_answer.clone()
+            } else {
+                Some(self.second_answer.clone())
+            };
             Box::pin(async move {
-                if call == 0 {
-                    first_entered.notify_one();
-                    release_first.notified().await;
-                    Ok(first_answer.map(|bytes| ArtworkBytes {
-                        bytes,
-                        content_type: "image/png".to_owned(),
-                    }))
-                } else {
-                    Ok(Some(ArtworkBytes {
-                        bytes: second_answer,
-                        content_type: "image/png".to_owned(),
-                    }))
+                if held {
+                    self.entered.add_permits(1);
+                    let _ = self.released.acquire().await;
                 }
+                Ok(answer.map(|bytes| ArtworkBytes {
+                    bytes,
+                    content_type: "image/png".to_owned(),
+                }))
             })
         }
     }
+
+    // Background originals for other releases, enough to take every turn.
+    const BUSY: [&str; 2] = [
+        "0a1b2c3d-0000-4000-8000-0000000000d1",
+        "0a1b2c3d-0000-4000-8000-0000000000d2",
+    ];
 
     let stale_png = solid_png(RED, 200);
     let fresh_png = solid_png(BLUE, 200);
@@ -1942,12 +2001,12 @@ async fn stale_inflight_page_fetch_cannot_overwrite_refresh_album_cover() {
         ("stale 404 miss", None),
     ] {
         let rig = rig(None).await;
-        let first_entered = Arc::new(Notify::new());
-        let release_first = Arc::new(Notify::new());
+        let entered = Arc::new(Semaphore::new(0));
+        let released = Arc::new(Semaphore::new(0));
         let remote = Arc::new(GatedCovers {
-            first_entered: Arc::clone(&first_entered),
-            release_first: Arc::clone(&release_first),
-            calls: AtomicUsize::new(0),
+            entered: Arc::clone(&entered),
+            released: Arc::clone(&released),
+            rg_calls: AtomicUsize::new(0),
             first_answer: stale_answer,
             second_answer: fresh_png.clone(),
         });
@@ -1966,11 +2025,26 @@ async fn stale_inflight_page_fetch_cannot_overwrite_refresh_album_cover() {
             Arc::new(NoArtistImages),
         ));
 
-        // Start a `page:` fetch (size=500) that pauses mid-flight.
+        let busy: Vec<_> = BUSY
+            .iter()
+            .map(|release| {
+                let service = Arc::clone(&service);
+                tokio::spawn(async move {
+                    service
+                        .edition_front_cover(release, RequestPriority::BackgroundSync)
+                        .await
+                })
+            })
+            .collect();
+        // Start a `page:` fetch of the original refresh asks for, which
+        // pauses mid-flight.
         let svc_page = Arc::clone(&service);
-        let page_task =
-            tokio::spawn(async move { svc_page.release_group_cover(RG, Some("500")).await });
-        first_entered.notified().await;
+        let page_task = tokio::spawn(async move { svc_page.release_group_cover(RG, None).await });
+        // A page's original never waits for a background turn (held until
+        // the background flights end, past PATIENCE).
+        let _all_held = tokio::time::timeout(crate::common::PATIENCE, entered.acquire_many(3))
+            .await
+            .expect("the page's original does not wait for a background turn");
 
         // Admin clicks Refresh cover while the old `page:` fetch is still in flight.
         let refreshed = service
@@ -1983,14 +2057,25 @@ async fn stale_inflight_page_fetch_cannot_overwrite_refresh_album_cover() {
         assert_eq!(refreshed.outcome, CoverRefreshOutcome::Found, "{label}");
         assert_eq!(refreshed.cover_hash.as_deref(), Some(fresh_hash.as_str()));
 
-        // Now let the old `page:` fetch finish.
-        release_first.notify_one();
+        // Now let the old `page:` fetch and the background ones finish.
+        released.add_permits(8);
         let _ = page_task.await;
+        for task in busy {
+            let _ = task.await;
+        }
         // Give the spawned flight task a tick to settle any attempted cache write.
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
         let key_500 = format!("caa:release-group:{RG}:500");
         let miss_key = format!("caa:release-group:{RG}:miss");
+        assert_eq!(
+            cache.key(&format!("caa:release-group:{RG}:full")).await,
+            Some(KeyEntry::Hit {
+                hash: fresh_hash.clone(),
+                content_type: "image/png".to_owned(),
+            }),
+            "{label}: refreshed original must not be overwritten"
+        );
         assert_eq!(
             cache.key(&key_500).await,
             Some(KeyEntry::Hit {

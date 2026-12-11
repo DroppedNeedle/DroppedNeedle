@@ -35,7 +35,9 @@
 //! joins a background fetch, which queues behind every page at the
 //! archive; it starts its own. A fetch that
 //! outlasts [`WARM_WAIT`] keeps running in the background while the web
-//! route answers 202 ("warming"), which the frontend polls.
+//! route answers 202 ("warming"), which the frontend polls. An original
+//! may take up to [`ORIGINAL_DEADLINE`] to arrive, background originals
+//! at most [`ORIGINAL_PERMITS`] at a time.
 //!
 //! Artist images come from TheAudioDB's artist thumbnail, else the Deezer
 //! picture and then the Commons portrait of the one Wikidata item carrying
@@ -79,7 +81,9 @@ use crate::artwork::covers::{
     RefreshCoverResult, RefreshCoverTarget,
 };
 use crate::local::stores::StoreError;
-use droppedneedle_providers::coverart::{ArtworkBytes, DownloadSize, EntityKind};
+use droppedneedle_providers::coverart::{
+    ArtworkBytes, DownloadSize, EntityKind, ORIGINAL_DEADLINE,
+};
 use droppedneedle_providers::musicbrainz::is_valid_mbid;
 use droppedneedle_providers::wikidata::CommonsImage;
 use droppedneedle_providers::{PayloadKind, ProviderError, RequestPriority, Singleflight};
@@ -116,6 +120,16 @@ pub const UNUSABLE_TTL_SECS: u64 = 900;
 /// Longest one archive fetch runs, waits for its turn included, once no
 /// page waits on it. Past it the fetch ends and counts as unreachable.
 pub const FLIGHT_LIMIT: Duration = Duration::from_secs(30);
+/// [`FLIGHT_LIMIT`] for an original, timed from its download slot (see
+/// [`ORIGINAL_PERMITS`]): the provider's [`ORIGINAL_DEADLINE`] and a
+/// little more, so the call ends (and is counted) there first.
+pub const ORIGINAL_FLIGHT_LIMIT: Duration = Duration::from_secs(ORIGINAL_DEADLINE.as_secs() + 5);
+/// Background originals downloading at once: each may hold up to
+/// [`MAX_REMOTE_BYTES`] for up to [`ORIGINAL_DEADLINE`], so a run over many
+/// albums waits its turn rather than holding hundreds of megabytes. The
+/// wait for a turn is not timed; a person's ask (one per click) and
+/// thumbnails never wait for one.
+pub const ORIGINAL_PERMITS: usize = 2;
 /// [`FLIGHT_LIMIT`] for an artist image resolve, which asks several
 /// providers in turn.
 pub const ARTIST_FLIGHT_LIMIT: Duration = Duration::from_secs(60);
@@ -290,6 +304,7 @@ pub struct ArtworkService {
     resizes: Singleflight<Option<Rendition>>,
     mosaics: Singleflight<MosaicBuild>,
     resize_permits: Arc<tokio::sync::Semaphore>,
+    original_permits: Arc<tokio::sync::Semaphore>,
     images: Arc<dyn RemoteImages>,
     artist_source: Arc<dyn ArtistImageSource>,
     artist_flights: Singleflight<Fetched>,
@@ -376,6 +391,7 @@ impl ArtworkService {
             resizes: Singleflight::new(),
             mosaics: Singleflight::new(),
             resize_permits: Arc::new(tokio::sync::Semaphore::new(RESIZE_PERMITS)),
+            original_permits: Arc::new(tokio::sync::Semaphore::new(ORIGINAL_PERMITS)),
             images,
             artist_source,
             artist_flights: Singleflight::new(),
@@ -473,8 +489,10 @@ impl ArtworkService {
     }
 
     /// Evict only this album's cached Cover Art Archive entries and miss
-    /// markers, then ask Cover Art Archive directly (bypassing `Singleflight`)
-    /// at user priority for fresh front art.
+    /// markers, then ask the archive at user priority for fresh front art,
+    /// choosing the file as Library Management does ([`Self::remote_cover`]),
+    /// so the reported hash is the cover it then uses. No fetch begun before
+    /// the eviction answers (flights are keyed by cache generation).
     pub async fn refresh_album_cover(
         &self,
         target: RefreshCoverTarget,
@@ -581,37 +599,32 @@ impl ArtworkService {
         let deadline = tokio::time::Instant::now() + REFRESH_WAIT;
         if let Some(rel) = release_mbid.as_deref() {
             match self
-                .fetch_refresh_file(EntityKind::Release, rel, DownloadSize::Full, deadline)
+                .refresh_cover(EntityKind::Release, rel, None, deadline)
                 .await
             {
-                Fetched::Found(cover) => {
+                Ok(CoverLookup::Found(cover)) => {
                     if let Some(rg) = release_group_mbid.as_deref()
                         && deadline > tokio::time::Instant::now()
                     {
                         let _ = self
-                            .fetch_refresh_file(
-                                EntityKind::ReleaseGroup,
-                                rg,
-                                DownloadSize::Size500,
-                                deadline,
-                            )
+                            .refresh_cover(EntityKind::ReleaseGroup, rg, Some("500"), deadline)
                             .await;
                     }
                     return result(CoverRefreshOutcome::Found, Some(cover.hash));
                 }
-                Fetched::Unreachable => {
+                Ok(CoverLookup::Missing) => {}
+                Ok(CoverLookup::Warming) | Err(ArchiveUnavailable) => {
                     return result(CoverRefreshOutcome::Unavailable, None);
                 }
-                Fetched::Missing => {}
             }
         }
 
         if let Some(rg) = release_group_mbid.as_deref() {
             match self
-                .fetch_refresh_file(EntityKind::ReleaseGroup, rg, DownloadSize::Full, deadline)
+                .refresh_cover(EntityKind::ReleaseGroup, rg, None, deadline)
                 .await
             {
-                Fetched::Found(cover) => {
+                Ok(CoverLookup::Found(cover)) => {
                     let rg_500_key = caa_key(EntityKind::ReleaseGroup, rg, DownloadSize::Size500);
                     let rg_500_gen = self.cache.key_generation(&rg_500_key);
                     let sized = self.sized(cover.clone(), Some("500")).await;
@@ -626,10 +639,10 @@ impl ArtworkService {
                         .await;
                     return result(CoverRefreshOutcome::Found, Some(cover.hash));
                 }
-                Fetched::Missing => {
+                Ok(CoverLookup::Missing) => {
                     return result(CoverRefreshOutcome::Missing, None);
                 }
-                Fetched::Unreachable => {
+                Ok(CoverLookup::Warming) | Err(ArchiveUnavailable) => {
                     return result(CoverRefreshOutcome::Unavailable, None);
                 }
             }
@@ -638,55 +651,21 @@ impl ArtworkService {
         result(CoverRefreshOutcome::Missing, None)
     }
 
-    /// One direct Cover Art Archive fetch for [`Self::refresh_album_cover`],
-    /// bypassing `Singleflight` and guarded by the post-eviction key
-    /// generation.
-    async fn fetch_refresh_file(
+    /// [`Self::remote_cover`] for [`Self::refresh_album_cover`], at user
+    /// priority until `deadline`. A fetch still running then goes on and
+    /// lands in the cache; the refresh reports the archive unavailable.
+    async fn refresh_cover(
         &self,
         entity: EntityKind,
         mbid: &str,
-        size: DownloadSize,
+        size: Option<&str>,
         deadline: tokio::time::Instant,
-    ) -> Fetched {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            return Fetched::Unreachable;
-        }
-        let key = caa_key(entity, mbid, size);
-        let miss_key = caa_miss_key(entity, mbid);
-        let key_gen = self.cache.key_generation(&key);
-        let miss_gen = self.cache.key_generation(&miss_key);
-        match tokio::time::timeout(
-            remaining,
-            fetch_and_store(
-                self.remote.as_ref(),
-                &self.cache,
-                CoverFetch {
-                    entity,
-                    mbid,
-                    size,
-                    priority: RequestPriority::ImageFetch,
-                },
-                &key,
-                key_gen,
-                miss_gen,
-            ),
-        )
-        .await
-        {
-            Ok(fetched) => fetched,
-            Err(_) => {
-                tracing::debug!(
-                    entity = entity.path(),
-                    mbid,
-                    "cover refresh ran out of time"
-                );
-                self.cache
-                    .put_unreachable_if_generation(&key, key_gen, OUTAGE_TTL_SECS)
-                    .await;
-                Fetched::Unreachable
-            }
-        }
+    ) -> Result<CoverLookup, ArchiveUnavailable> {
+        let wait = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let cover = self.remote_cover(entity, mbid, size, wait, RequestPriority::ImageFetch);
+        tokio::time::timeout(wait, cover)
+            .await
+            .unwrap_or(Ok(CoverLookup::Warming))
     }
 
     /// Fetch and cache a release group's 500 px cover now (the precache
@@ -1407,7 +1386,19 @@ impl ArtworkService {
         } else {
             "background"
         };
-        let flight_key = format!("{class}:{key}");
+        // Generations move only when keys are forgotten or the cache is
+        // cleared, so a fetch begun before that (whose answer the cache
+        // turns away) is never joined after it.
+        let key_gen = cache.key_generation(&key);
+        let miss_gen = cache.key_generation(&shared_miss);
+        let flight_key = format!("{class}:{key}:{key_gen}");
+        let limit = if size == DownloadSize::Full {
+            ORIGINAL_FLIGHT_LIMIT
+        } else {
+            FLIGHT_LIMIT
+        };
+        let turns = (size == DownloadSize::Full && !priority.is_user_facing())
+            .then(|| self.original_permits.clone());
         // A page asking again (a poll) while its fetch runs is answered at
         // once rather than waiting out another `wait`. Only the web routes,
         // which poll a 202; compat callers wait and join the flight.
@@ -1419,8 +1410,16 @@ impl ArtworkService {
         let flight = tokio::spawn(async move {
             flights
                 .run(&flight_key, move || async move {
-                    let key_gen = cache.key_generation(&key);
-                    let miss_gen = cache.key_generation(&shared_miss);
+                    // The semaphore is never closed, so a turn always comes.
+                    let _turn = match &turns {
+                        Some(turns) => turns.acquire().await.ok(),
+                        None => None,
+                    };
+                    // Forgotten or cleared while it waited: the cache would
+                    // turn the answer away, so the archive is not asked.
+                    if cache.key_generation(&key) != key_gen {
+                        return Ok(Fetched::Unreachable);
+                    }
                     let fetch = fetch_and_store(
                         remote.as_ref(),
                         &cache,
@@ -1434,7 +1433,7 @@ impl ArtworkService {
                         key_gen,
                         miss_gen,
                     );
-                    Ok(match tokio::time::timeout(FLIGHT_LIMIT, fetch).await {
+                    Ok(match tokio::time::timeout(limit, fetch).await {
                         Ok(fetched) => fetched,
                         Err(_) => {
                             tracing::debug!(mbid = %mbid, "cover fetch ran out of time");
