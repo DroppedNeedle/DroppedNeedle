@@ -771,7 +771,8 @@ async fn sab_abort_and_discard_ownership() {
 
 /// A job's output is read only from its own folder: a job folder that is
 /// a link (here to the downloads folder itself) is not read by the
-/// diagnosis, so it never counts as resolvable; and a job whose storage is
+/// diagnosis, and a link inside a job folder is not a file, so neither
+/// counts as resolvable; and a job whose storage is
 /// SABnzbd's complete folder itself names no job folder, so nothing in the
 /// downloads folder is read as that job's output, though other jobs' files
 /// sit there.
@@ -782,21 +783,20 @@ async fn sab_job_output_never_reaches_past_its_folder() {
         let mount = temp_dir("diag-link");
         write_file(&mount.join("loose.flac"), b"FLAC");
         std::os::unix::fs::symlink(".", mount.join("evil")).expect("link");
+        std::fs::create_dir(mount.join("linkonly")).expect("dir");
+        std::os::unix::fs::symlink("../loose.flac", mount.join("linkonly/track.flac"))
+            .expect("link");
         let mock = SabnzbdMock::new();
-        mock.history_job(
-            "nzo-evil",
-            "evil",
-            "Completed",
-            "/data/Downloads/complete/evil",
-            4,
-            "",
-        );
+        for job in ["evil", "linkonly"] {
+            let storage = format!("/data/Downloads/complete/{job}");
+            mock.history_job(&format!("nzo-{job}"), job, "Completed", &storage, 4, "");
+        }
         let (base, _server) = serve_loopback(mock.router()).await.expect("mock serves");
         let queue = queue_for(&mock, &base, mount.to_path_buf());
 
         let diagnosis = queue.diagnose_downloads_mount().await;
-        assert_eq!(diagnosis.sampled_downloads, 0, "linked job folder");
-        assert_eq!(diagnosis.resolvable_downloads, 0, "linked job folder");
+        assert_eq!(diagnosis.sampled_downloads, 1, "linked job folder unread");
+        assert_eq!(diagnosis.resolvable_downloads, 0, "a link is not a file");
     }
 
     let mount = temp_dir("complete-root");
@@ -894,10 +894,29 @@ async fn sab_materialization_and_mount() {
     assert_eq!(diagnosis.sampled_downloads, 1);
     assert_eq!(diagnosis.resolvable_downloads, 1);
     assert!(diagnosis.mount_has_files);
+    assert!(diagnosis.mount_readable);
     assert_eq!(
         diagnosis.client_downloads_dir.as_deref(),
         Some("/data/Downloads/complete")
     );
+
+    // Newer jobs: one moved out after import (not sampled), one with its
+    // file in a subfolder, one holding only empty folders.
+    write_file(&mount.join("nested/album/track.flac"), b"FLAC");
+    std::fs::create_dir_all(mount.join("empty/sub")).expect("empty dirs");
+    mock.state().history_slots.clear();
+    for job in ["moved", "nested", "empty"] {
+        let storage = format!("/data/Downloads/complete/{job}");
+        mock.history_job(&format!("nzo-{job}"), job, "Completed", &storage, 4, "");
+    }
+    let diagnosis = queue.diagnose_downloads_mount().await;
+    assert_eq!(diagnosis.completed_downloads, 3);
+    assert_eq!(diagnosis.sampled_downloads, 2, "moved job not sampled");
+    assert_eq!(diagnosis.resolvable_downloads, 1, "file at any depth");
+    // A wrong mount: no job folder there, and the root does not read.
+    let diagnosis = broken.diagnose_downloads_mount().await;
+    assert_eq!(diagnosis.sampled_downloads, 0);
+    assert!(!diagnosis.mount_readable);
 
     let health = queue.health_check().await;
     assert_eq!(health.status, "ok");
@@ -3142,107 +3161,4 @@ async fn newznab_and_prowlarr_use_primary_artist_diacritics_and_stripped_album_f
         .map(|call| call.query.clone())
         .collect();
     assert_eq!(p_track_queries, vec!["Artist Song Name"]);
-}
-
-/// A sampled job folder that is gone was moved after import; it is not a
-/// wrong-mount miss. A file nested inside a job folder is still its output.
-#[tokio::test]
-async fn sab_diagnosis_ignores_moved_jobs_and_reads_subfolders() {
-    let mount = temp_dir("diag-moved-subfolder");
-    write_file(&mount.join("present/track.flac"), b"FLAC");
-    write_file(&mount.join("nested/album/track.flac"), b"FLAC");
-    let mock = SabnzbdMock::new();
-    mock.history_job(
-        "nzo-present",
-        "present",
-        "Completed",
-        "/data/Downloads/complete/present",
-        4,
-        "",
-    );
-    mock.history_job(
-        "nzo-moved",
-        "moved",
-        "Completed",
-        "/data/Downloads/complete/moved",
-        4,
-        "",
-    );
-    mock.history_job(
-        "nzo-nested",
-        "nested",
-        "Completed",
-        "/data/Downloads/complete/nested",
-        4,
-        "",
-    );
-    let (base, _server) = serve_loopback(mock.router()).await.expect("mock serves");
-    let queue = queue_for(&mock, &base, mount.to_path_buf());
-
-    let diagnosis = queue.diagnose_downloads_mount().await;
-    assert_eq!(diagnosis.completed_downloads, 3);
-    assert_eq!(
-        diagnosis.sampled_downloads, 2,
-        "only folders still under the mount"
-    );
-    assert_eq!(
-        diagnosis.resolvable_downloads, 2,
-        "top-level and nested files"
-    );
-
-    std::fs::remove_dir_all(&mount).ok();
-}
-
-/// When every sampled job folder is gone, the diagnosis has nothing to
-/// verify; the settings message must not call that a wrong mount.
-#[tokio::test]
-async fn sab_diagnosis_reports_no_sample_when_every_job_folder_is_gone() {
-    let mount = temp_dir("diag-all-moved");
-    write_file(&mount.join("other/track.flac"), b"FLAC");
-    let mock = SabnzbdMock::new();
-    for (nzo, name) in [("nzo-a", "a"), ("nzo-b", "b"), ("nzo-c", "c")] {
-        mock.history_job(
-            nzo,
-            name,
-            "Completed",
-            &format!("/data/Downloads/complete/{name}"),
-            4,
-            "",
-        );
-    }
-    let (base, _server) = serve_loopback(mock.router()).await.expect("mock serves");
-    let queue = queue_for(&mock, &base, mount.to_path_buf());
-
-    let diagnosis = queue.diagnose_downloads_mount().await;
-    assert_eq!(diagnosis.completed_downloads, 3);
-    assert_eq!(diagnosis.sampled_downloads, 0);
-    assert_eq!(diagnosis.resolvable_downloads, 0);
-
-    std::fs::remove_dir_all(&mount).ok();
-}
-
-/// An existing but empty job folder was read, so it counts as sampled
-/// without counting as resolvable; the settings layer stays silent.
-#[tokio::test]
-async fn sab_diagnosis_counts_an_empty_folder_as_sampled_not_resolvable() {
-    let mount = temp_dir("diag-empty-folder");
-    std::fs::create_dir_all(mount.join("empty/sub")).expect("empty dirs");
-    let mock = SabnzbdMock::new();
-    mock.history_job(
-        "nzo-empty",
-        "empty",
-        "Completed",
-        "/data/Downloads/complete/empty",
-        4,
-        "",
-    );
-    let (base, _server) = serve_loopback(mock.router()).await.expect("mock serves");
-    let queue = queue_for(&mock, &base, mount.to_path_buf());
-
-    let diagnosis = queue.diagnose_downloads_mount().await;
-    assert_eq!(diagnosis.completed_downloads, 1);
-    assert_eq!(diagnosis.sampled_downloads, 1, "the folder was read");
-    assert_eq!(diagnosis.resolvable_downloads, 0, "no file at any depth");
-
-    std::fs::remove_dir_all(&mount).ok();
 }
