@@ -1,16 +1,27 @@
-//! ListenBrainz recommendation playlists: the "Created for you" list and
-//! one playlist's tracks.
+//! ListenBrainz recommendations: the "Created for you" playlist list, one
+//! playlist's tracks, and the recommended recordings those playlists are
+//! made from.
 //!
-//! Both endpoints answer 404 for "nothing here yet" (a user with no
+//! The playlist endpoints answer 404 for "nothing here yet" (a user with no
 //! recommendations, a playlist that was replaced), which reads as an empty
-//! answer, not a failure. Playlists come back as JSPF; the algorithm that
-//! made each one sits in the MusicBrainz playlist extension as
-//! `source_patch` (`weekly-jams`, `weekly-exploration`, ...). The wire shapes
-//! are in [`models`](super::models).
+//! answer, not a failure; so do the recommended recordings' 204 (none for the
+//! user) and 404. Playlists come back as JSPF; the algorithm that made each
+//! one sits in the MusicBrainz playlist extension as `source_patch`
+//! (`weekly-jams`, `weekly-exploration`, ...). The wire shapes are in
+//! [`models`](super::models).
 
-use super::models::{PlaylistAnswer, PlaylistHeader, PlaylistTrack, RecommendationPlaylistsAnswer};
-use super::{ListenBrainzClient, ListenBrainzCredentials};
+use std::collections::HashMap;
+
+use super::models::{
+    PlaylistAnswer, PlaylistHeader, PlaylistTrack, RecommendationPlaylistsAnswer,
+    RecordingMetadata, RecordingMetadataAnswer, RecordingRecommendationsAnswer,
+};
+use super::{ListenBrainzClient, ListenBrainzCredentials, RECORDING_BATCH};
 use crate::{ProviderError, RequestPriority};
+
+/// Recommended recordings asked for: `MAX_ITEMS_PER_GET`, the most one call
+/// gives (ListenBrainz API docs, "Recommendations", read 2026-12-13).
+const MAX_RECOMMENDED: &str = "1000";
 
 /// One recommendation playlist made for a user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,8 +45,8 @@ pub struct PlaylistPage {
     pub tracks: Vec<RecommendationTrack>,
 }
 
-/// One track of a recommendation playlist. Title and creator are required;
-/// a track missing either is skipped.
+/// One recommended track. Title and creator are required; a track missing
+/// either is skipped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecommendationTrack {
     /// Track title.
@@ -52,6 +63,18 @@ pub struct RecommendationTrack {
     pub caa_release_mbid: Option<String>,
     /// Track length in milliseconds, when known.
     pub duration_ms: Option<i64>,
+    /// The release group ListenBrainz places the recording on, when the
+    /// read names it: a recording's lookup does, a playlist does not.
+    pub release_group_mbid: Option<String>,
+}
+
+/// One recording ListenBrainz recommends to a user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecommendedRecording {
+    /// Recording MBID.
+    pub recording_mbid: String,
+    /// When the user last listened to it, unix seconds; `None` for never.
+    pub last_heard: Option<i64>,
 }
 
 impl ListenBrainzClient {
@@ -135,6 +158,114 @@ impl ListenBrainzClient {
                 .collect(),
         })
     }
+
+    /// The recordings ListenBrainz recommends to `username`, best first
+    /// (`GET /1/cf/recommendation/user/{user}/recording`), as many as one
+    /// call gives. One whose listen time does not read is left out: it is
+    /// not known to be new to the person.
+    ///
+    /// # Errors
+    ///
+    /// The typed failure of the call.
+    pub async fn recommended_recordings(
+        &self,
+        username: &str,
+        creds: &ListenBrainzCredentials,
+        priority: RequestPriority,
+    ) -> Result<Vec<RecommendedRecording>, ProviderError> {
+        if username.is_empty() {
+            return Ok(Vec::new());
+        }
+        let request = self.get(
+            &["1", "cf", "recommendation", "user", username, "recording"],
+            &[("count", MAX_RECOMMENDED)],
+            creds,
+        )?;
+        let answer = self
+            .read::<RecordingRecommendationsAnswer>(request, priority)
+            .await;
+        let Some(answer) = absent_on_404(answer)? else {
+            return Ok(Vec::new());
+        };
+        Ok(answer
+            .payload
+            .mbids
+            .into_iter()
+            .filter_map(|row| {
+                let last_heard = match row.latest_listened_at {
+                    Some(at) => Some(super::iso_seconds(&at)?),
+                    None => None,
+                };
+                Some(RecommendedRecording {
+                    recording_mbid: row.recording_mbid,
+                    last_heard,
+                })
+            })
+            .collect())
+    }
+
+    /// Recording MBIDs to their tracks, each on the release group
+    /// ListenBrainz places it on (`POST /1/metadata/recording/` with
+    /// `inc=artist release`). One without a title, a credit or a release is
+    /// left out.
+    ///
+    /// # Errors
+    ///
+    /// The typed failure of the first batch that failed.
+    pub async fn recording_tracks(
+        &self,
+        recording_mbids: &[String],
+        creds: &ListenBrainzCredentials,
+        priority: RequestPriority,
+    ) -> Result<HashMap<String, RecommendationTrack>, ProviderError> {
+        Ok(self
+            .recording_metadata(recording_mbids, "artist release", creds, priority)
+            .await?
+            .into_iter()
+            .filter_map(|(mbid, metadata)| {
+                let track = recording_track(mbid.clone(), metadata)?;
+                Some((mbid, track))
+            })
+            .collect())
+    }
+
+    /// Recording MBIDs to their metadata under `inc` (`POST
+    /// /1/metadata/recording/`). Input dedupes, wire calls batch at
+    /// [`RECORDING_BATCH`], and only MBIDs asked for and answered are kept.
+    ///
+    /// # Errors
+    ///
+    /// The typed failure of the first batch that failed.
+    pub(super) async fn recording_metadata(
+        &self,
+        recording_mbids: &[String],
+        inc: &str,
+        creds: &ListenBrainzCredentials,
+        priority: RequestPriority,
+    ) -> Result<RecordingMetadataAnswer, ProviderError> {
+        let mut unique: Vec<&str> = recording_mbids
+            .iter()
+            .map(String::as_str)
+            .filter(|mbid| !mbid.is_empty())
+            .collect();
+        unique.sort_unstable();
+        unique.dedup();
+        let mut found = RecordingMetadataAnswer::new();
+        for batch in unique.chunks(RECORDING_BATCH) {
+            let body = serde_json::json!({"recording_mbids": batch, "inc": inc});
+            let request = self.post(&["1", "metadata", "recording"], &body, creds)?;
+            // A read sent as POST: sending it twice is safe.
+            let request = request.trailing_slash().idempotent(true);
+            let Some(mut answer) = self
+                .read_unconfirmed::<RecordingMetadataAnswer>(request, priority)
+                .await?
+            else {
+                continue;
+            };
+            found.extend(batch.iter().filter_map(|mbid| answer.remove_entry(*mbid)));
+        }
+        Ok(found)
+    }
 }
 
 /// A 404 here means "nothing here yet", the same as an empty answer.
@@ -194,5 +325,31 @@ fn recommendation_track(track: PlaylistTrack) -> Option<RecommendationTrack> {
             .collect(),
         caa_release_mbid,
         duration_ms: track.duration.filter(|ms| *ms > 0),
+        release_group_mbid: None,
+    })
+}
+
+/// One recording's metadata as a track. No title, credit or release means
+/// skip.
+fn recording_track(
+    recording_mbid: String,
+    metadata: RecordingMetadata,
+) -> Option<RecommendationTrack> {
+    let artist = metadata.artist?;
+    let release = metadata.release?;
+    Some(RecommendationTrack {
+        title: metadata.recording?.name?,
+        creator: artist.name?,
+        album: release.name.unwrap_or_default(),
+        recording_mbid: Some(recording_mbid),
+        artist_mbids: artist
+            .artists
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|artist| artist.artist_mbid)
+            .collect(),
+        caa_release_mbid: None,
+        duration_ms: None,
+        release_group_mbid: Some(release.release_group_mbid),
     })
 }

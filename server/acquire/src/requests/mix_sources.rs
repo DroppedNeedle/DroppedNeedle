@@ -24,7 +24,7 @@ use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::sections::{ListenBrainzSettings, listenbrainz_reads_on};
 use droppedneedle_media::playback::listening::ListeningStore;
 use droppedneedle_providers::listenbrainz::playlists::{
-    RecommendationPlaylist, RecommendationTrack,
+    RecommendationPlaylist, RecommendationTrack, RecommendedRecording,
 };
 use droppedneedle_providers::listenbrainz::{
     ListenBrainzClient, ListenBrainzCredentials, SimilarArtist, TopRecording,
@@ -127,6 +127,42 @@ impl MixSources for LiveMixSources {
             settle(
                 self.client
                     .playlist_tracks(playlist_id, creds, PRIORITY)
+                    .await,
+            )
+        })
+    }
+
+    fn recommended_recordings<'a>(
+        &'a self,
+        creds: &'a ListenBrainzCredentials,
+    ) -> BoxFuture<'a, Result<Vec<RecommendedRecording>, String>> {
+        // Read only when ListenBrainz lists no weekly playlist, once a
+        // build: this GET and the one lookup POST below, two calls about
+        // every six days per linked user, plus two per refresh by hand. A
+        // build that comes out empty is tried again the next day, so it
+        // costs up to two a day. Not cached: the next build wants the list
+        // as it is then. Builds for one user are serialized, so no two ask
+        // at once.
+        Box::pin(async move {
+            let username = creds.username.as_deref().unwrap_or_default();
+            settle(
+                self.client
+                    .recommended_recordings(username, creds, PRIORITY)
+                    .await,
+            )
+        })
+    }
+
+    fn recording_tracks<'a>(
+        &'a self,
+        recording_mbids: &'a [String],
+        creds: &'a ListenBrainzCredentials,
+    ) -> BoxFuture<'a, Result<HashMap<String, RecommendationTrack>, String>> {
+        // Not cached: each build deals other recordings.
+        Box::pin(async move {
+            settle(
+                self.client
+                    .recording_tracks(recording_mbids, creds, PRIORITY)
                     .await,
             )
         })

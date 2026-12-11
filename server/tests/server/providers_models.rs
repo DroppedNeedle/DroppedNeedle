@@ -94,6 +94,8 @@ enum ListenBrainzRead {
     Feedback,
     FreshReleases,
     RecommendationPlaylists,
+    RecommendedRecordings,
+    RecordingTracks,
     GenreActivity,
 }
 
@@ -133,6 +135,14 @@ const FRESH_RELEASES_BODY: &str =
     include_str!("../fixtures/listenbrainz/fresh_releases_sitewide.json");
 /// The recording the recorded ListenBrainz metadata answer is about.
 const LB_KARMA_POLICE_MBID: &str = "9e2ad5bc-c6f9-40d2-a36f-3122ee2072a3";
+/// A user's recommended recordings, the first of them and the lookup of
+/// their tracks.
+const LB_RECOMMENDED_PATH: &str = "/1/cf/recommendation/user/listenbrainz-user/recording";
+const LB_RECOMMENDED_BODY: &str =
+    include_str!("../fixtures/listenbrainz/recording_recommendations_user.json");
+const LB_RECOMMENDED_MBID: &str = "2456f690-add7-467f-9ca7-4669dd923b54";
+const LB_RECOMMENDED_TRACKS_BODY: &str =
+    include_str!("../fixtures/listenbrainz/recording_metadata_artist_post.json");
 const MB_RELEASE_INCLUDES: &[&str] = &[
     "artist-credits",
     "genres",
@@ -844,6 +854,34 @@ const ROWS: &[Row] = &[
         body: include_str!("../fixtures/listenbrainz/recommendation_playlists_account.json"),
         kind: PayloadKind::Decode,
         identity: "/playlists",
+    },
+    Row {
+        name: "listenbrainz /1/cf/recommendation/user/{user}/recording, list",
+        provider: Provider::ListenBrainz(ListenBrainzRead::RecommendedRecordings),
+        body: LB_RECOMMENDED_BODY,
+        kind: PayloadKind::Decode,
+        identity: "/payload/mbids",
+    },
+    Row {
+        name: "listenbrainz /1/cf/recommendation/user/{user}/recording, recording id",
+        provider: Provider::ListenBrainz(ListenBrainzRead::RecommendedRecordings),
+        body: LB_RECOMMENDED_BODY,
+        kind: PayloadKind::Decode,
+        identity: "/payload/mbids/0/recording_mbid",
+    },
+    Row {
+        name: "listenbrainz /1/cf/recommendation/user/{user}/recording, listen time",
+        provider: Provider::ListenBrainz(ListenBrainzRead::RecommendedRecordings),
+        body: LB_RECOMMENDED_BODY,
+        kind: PayloadKind::Decode,
+        identity: "/payload/mbids/0/latest_listened_at",
+    },
+    Row {
+        name: "listenbrainz /1/metadata/recording/ with artists, release group",
+        provider: Provider::ListenBrainz(ListenBrainzRead::RecordingTracks),
+        body: LB_RECOMMENDED_TRACKS_BODY,
+        kind: PayloadKind::Decode,
+        identity: "/2456f690-add7-467f-9ca7-4669dd923b54/release/release_group_mbid",
     },
     Row {
         name: "listenbrainz /1/stats/user/{user}/genre-activity, list",
@@ -1639,6 +1677,20 @@ async fn listenbrainz(read: ListenBrainzRead, body: &str) -> Result<bool, Provid
             .await?;
             true
         }
+        ListenBrainzRead::RecommendedRecordings => {
+            !answer(Method::Get, LB_RECOMMENDED_PATH.to_owned())
+                .listenbrainz
+                .recommended_recordings("listenbrainz-user", &creds, PRIORITY)
+                .await?
+                .is_empty()
+        }
+        ListenBrainzRead::RecordingTracks => {
+            !answer(Method::Post, "/1/metadata/recording/".to_owned())
+                .listenbrainz
+                .recording_tracks(&[LB_RECOMMENDED_MBID.to_owned()], &creds, PRIORITY)
+                .await?
+                .is_empty()
+        }
         ListenBrainzRead::GenreActivity => !answer(
             Method::Get,
             "/1/stats/user/DroppedNeedle/genre-activity".to_owned(),
@@ -1894,6 +1946,47 @@ async fn listenbrainz_recorded_values_read_as_answered() {
     ))
     .expect("the recording decodes");
     assert_eq!(popularity[0].total_user_count, Some(25_280));
+
+    // None for the user (204) or no such user (404) is none.
+    for (status, rows, never_heard) in [(200, 6, 2), (204, 0, 0), (404, 0, 0)] {
+        let recommended = listenbrainz_answer(
+            Method::Get,
+            LB_RECOMMENDED_PATH,
+            status,
+            LB_RECOMMENDED_BODY,
+        )
+        .listenbrainz
+        .recommended_recordings("listenbrainz-user", &creds, PRIORITY)
+        .await
+        .expect("the recording decodes");
+        let never = recommended.iter().filter(|row| row.last_heard.is_none());
+        assert_eq!((recommended.len(), never.count()), (rows, never_heard));
+        if let Some(first) = recommended.first() {
+            assert_eq!(first.recording_mbid, LB_RECOMMENDED_MBID);
+            // 2026-03-01T12:00:00Z.
+            assert_eq!(first.last_heard, Some(1_772_366_400));
+        }
+    }
+    let tracks = listenbrainz_answer(
+        Method::Post,
+        "/1/metadata/recording/",
+        200,
+        LB_RECOMMENDED_TRACKS_BODY,
+    )
+    .listenbrainz
+    .recording_tracks(&[LB_RECOMMENDED_MBID.to_owned()], &creds, PRIORITY)
+    .await
+    .expect("the recording decodes");
+    let track = &tracks[LB_RECOMMENDED_MBID];
+    assert_eq!(
+        (&*track.title, &*track.creator, &*track.album),
+        ("Sarniezz", "Angine de Poitrine", "Vol.II")
+    );
+    assert_eq!(
+        track.release_group_mbid.as_deref(),
+        Some("e94228ce-5394-45f9-b535-7469a6e57d02")
+    );
+    assert_eq!(track.artist_mbids, ["5fd29907-c3c5-4b1d-a799-7cf9bbd288fc"]);
 }
 
 /// The recorded labs lists and artist counts read as answered: the scored
