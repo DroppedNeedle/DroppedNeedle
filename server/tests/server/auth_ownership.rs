@@ -90,6 +90,7 @@ async fn trusted(app: &TestApp, admin: &Who, username: &str) -> Who {
 /// A resource one user owns, as the path-id rows name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Owned {
+    SavedQueue,
     SmartPlaylist,
     Playlist,
     PublicPlaylist,
@@ -127,6 +128,27 @@ const ADMITTED: u16 = 0;
 /// resource, destructive operations come last, since the owner pass runs
 /// them in order on one resource.
 const PATH_ID_ROWS: &[(Owned, &str, &str, u16, u16)] = &[
+    (
+        Owned::SavedQueue,
+        "GET",
+        "/api/v3/playback/queues/{queue_id}",
+        404,
+        404,
+    ),
+    (
+        Owned::SavedQueue,
+        "GET",
+        "/api/v3/playback/queues/{queue_id}/entries",
+        404,
+        404,
+    ),
+    (
+        Owned::SavedQueue,
+        "DELETE",
+        "/api/v3/playback/queues/{queue_id}",
+        404,
+        404,
+    ),
     (
         Owned::SmartPlaylist,
         "GET",
@@ -1142,6 +1164,9 @@ fn fill(template: &str, ids: &Ids) -> String {
         rest = &rest[end + 1..];
     }
     out.push_str(rest);
+    if let Some(revision) = ids.get("queue_revision") {
+        out.push_str(&format!("?expected_revision={revision}"));
+    }
     out
 }
 
@@ -1233,6 +1258,20 @@ fn body(method: &str, template: &str, ids: &Ids) -> Option<Value> {
 async fn seed(app: &TestApp, kind: Owned, owner: &Who, n: u32) -> Ids {
     let mut ids = Ids::new();
     match kind {
+        Owned::SavedQueue => {
+            let id = format!("00000000-0000-4000-8000-{n:012}");
+            let (status, list) = call(app, owner, "GET", "/api/v3/playback/queues", None).await;
+            assert_eq!(status, StatusCode::OK);
+            let revision = list["revision"].as_i64().unwrap();
+            let value = json!({ "expected_revision": revision, "queue": {"id": id, "name": "Evening", "snapshot": {
+                "track_ids": ["local-track"], "cursor": 0, "position_ms": 6500, "repeat": "off"
+            }}});
+            let (status, body) =
+                call(app, owner, "POST", "/api/v3/playback/queues", Some(value)).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+            ids.insert("queue_revision", (revision + 1).to_string());
+            ids.insert("queue_id", id);
+        }
         Owned::SmartPlaylist => {
             let (status, playlist) = call(
                 app,
@@ -1699,6 +1738,7 @@ async fn look(app: &TestApp, kind: Owned, owner: &Who, ids: &Ids) -> Value {
         body
     };
     match kind {
+        Owned::SavedQueue => read(fill("/api/v3/playback/queues/{queue_id}", ids)).await,
         Owned::SmartPlaylist => read(fill("/api/v3/smart-playlists/{playlist_id}", ids)).await,
         Owned::Playlist | Owned::PublicPlaylist => {
             let playlist = read(fill("/api/v3/playlists/{playlist_id}", ids)).await;
@@ -1874,6 +1914,7 @@ async fn another_users_resources_stay_out_of_reach() {
     std::fs::create_dir_all(&music).expect("music folder");
     app.add_library_folder("music", &music).await;
     let families = [
+        Owned::SavedQueue,
         Owned::SmartPlaylist,
         Owned::Playlist,
         Owned::PublicPlaylist,

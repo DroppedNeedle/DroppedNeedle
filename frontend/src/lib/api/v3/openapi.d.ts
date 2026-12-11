@@ -7465,6 +7465,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/playback/queues": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the signed-in listener's saved queue names, sizes and collection revision. */
+        get: operations["list_saved_queues"];
+        put?: never;
+        /** Save a private snapshot of the queue and its position. */
+        post: operations["save_queue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/playback/queues/{queue_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a saved queue's track IDs and position without resolving track metadata. */
+        get: operations["get_saved_queue"];
+        put?: never;
+        post?: never;
+        /** Delete a snapshot at the queue list revision the listener saw. */
+        delete: operations["delete_saved_queue"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/playback/queues/{queue_id}/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a page of occurrences in playback order at its own saved revision. */
+        get: operations["get_saved_queue_entries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/playback/start": {
         parameters: {
             query?: never;
@@ -26207,6 +26260,40 @@ export interface components {
              */
             running: number;
         };
+        QueueEntry: {
+            /** @description Original occurrence index. Pages themselves follow playback order. */
+            index: number;
+            saved_id: string;
+            /** @description Current playable file, or null when the saved file is unavailable. */
+            track?: null | components["schemas"]["SavedQueueTrack"];
+        };
+        QueuePage: {
+            /** @description Original occurrence index of the saved playhead. */
+            cursor: number;
+            entries: components["schemas"]["QueueEntry"][];
+            next?: number | null;
+            offset: number;
+            /** Format: int64 */
+            position_ms: number;
+            repeat: components["schemas"]["QueueRepeat"];
+            /** Format: int64 */
+            revision: number;
+            shuffled: boolean;
+            total: number;
+        };
+        /** @enum {string} */
+        QueueRepeat: "off" | "one" | "all";
+        QueueSnapshot: {
+            /** @description Zero-based occurrence in track_ids, independent of shuffle. */
+            cursor: number;
+            /** Format: int64 */
+            position_ms: number;
+            repeat: components["schemas"]["QueueRepeat"];
+            /** @description In shuffle mode, each occurrence index appears exactly once in playback order. */
+            shuffle_order?: number[] | null;
+            /** @description Local library file IDs, in original order, including repeated occurrences. */
+            track_ids: string[];
+        };
         /** @description Background loops, job queues and the latest checkpoint pass. */
         QueueStatsResponse: {
             /**
@@ -28312,6 +28399,53 @@ export interface components {
              * @description Must match the current stored revision (`0` when creating the first row).
              */
             expected_revision: number;
+        };
+        SaveQueueRequest: {
+            /**
+             * Format: int64
+             * @description Revision read from the list before saving.
+             */
+            expected_revision: number;
+            queue: components["schemas"]["SavedQueue"];
+        };
+        SavedQueue: {
+            /** @description A UUID chosen by the client for this snapshot. Reuse it on a retry. */
+            id: string;
+            name: string;
+            snapshot: components["schemas"]["QueueSnapshot"];
+        };
+        SavedQueueList: {
+            queues: components["schemas"]["SavedQueueSummary"][];
+            /** Format: int64 */
+            revision: number;
+        };
+        SavedQueueSummary: {
+            id: string;
+            name: string;
+            /**
+             * Format: int64
+             * @description Revision of this immutable snapshot, for entry reads.
+             */
+            revision: number;
+            track_count: number;
+        };
+        /** @description Current metadata for a playable saved track. The snapshot carries its sequence. */
+        SavedQueueTrack: {
+            album: string;
+            album_id: string;
+            artist: string;
+            artist_id?: string | null;
+            cover_available: boolean;
+            /** Format: int64 */
+            disc_number: number;
+            /** Format: double */
+            duration_seconds?: number | null;
+            format: string;
+            /** @description Current streamable ID, including when this saved ID has since been linked to another file. */
+            id: string;
+            title: string;
+            /** Format: int64 */
+            track_number: number;
         };
         /** @description A pause, resume or stop request. */
         ScanControlBody: {
@@ -53629,6 +53763,251 @@ export interface operations {
             };
             /** @description Unknown track */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_saved_queues: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Saved queues on your account */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedQueueList"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    save_queue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveQueueRequest"];
+            };
+        };
+        responses: {
+            /** @description Snapshot saved or previously saved unchanged */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid snapshot */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Queue list changed, ID already in use or snapshot limit reached */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_saved_queue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Saved queue ID */
+                queue_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Saved queue and playback position */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedQueue"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Saved queue unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_saved_queue: {
+        parameters: {
+            query: {
+                /** @description Revision read from the queue list */
+                expected_revision: number;
+            };
+            header?: never;
+            path: {
+                /** @description Saved queue ID */
+                queue_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Saved queue deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing or invalid revision */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Saved queue unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Queue list has changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_saved_queue_entries: {
+        parameters: {
+            query: {
+                /** @description The snapshot revision in the list entry for this queue. */
+                expected_revision: number;
+                /** @description Zero-based playback offset. Defaults to the first occurrence. */
+                offset?: number;
+                /** @description Maximum occurrences to return, from 1 through 100. Defaults to 100. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Saved queue ID */
+                queue_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Up to 100 occurrences with current metadata */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueuePage"];
+                };
+            };
+            /** @description Invalid page or metadata exceeds the page limit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Saved queue unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Snapshot revision changed */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

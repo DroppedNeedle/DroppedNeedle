@@ -29697,6 +29697,351 @@
         ]
       }
     },
+    "/api/v3/playback/queues": {
+      "get": {
+        "tags": [
+          "playback"
+        ],
+        "summary": "List the signed-in listener's saved queue names, sizes and collection revision.",
+        "operationId": "list_saved_queues",
+        "responses": {
+          "200": {
+            "description": "Saved queues on your account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedQueueList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "playback"
+        ],
+        "summary": "Save a private snapshot of the queue and its position.",
+        "operationId": "save_queue",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveQueueRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Snapshot saved or previously saved unchanged"
+          },
+          "400": {
+            "description": "Invalid snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Queue list changed, ID already in use or snapshot limit reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/playback/queues/{queue_id}": {
+      "get": {
+        "tags": [
+          "playback"
+        ],
+        "summary": "Read a saved queue's track IDs and position without resolving track metadata.",
+        "operationId": "get_saved_queue",
+        "parameters": [
+          {
+            "name": "queue_id",
+            "in": "path",
+            "description": "Saved queue ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Saved queue and playback position",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedQueue"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Saved queue unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "playback"
+        ],
+        "summary": "Delete a snapshot at the queue list revision the listener saw.",
+        "operationId": "delete_saved_queue",
+        "parameters": [
+          {
+            "name": "queue_id",
+            "in": "path",
+            "description": "Saved queue ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "expected_revision",
+            "in": "query",
+            "description": "Revision read from the queue list",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Saved queue deleted"
+          },
+          "400": {
+            "description": "Missing or invalid revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Saved queue unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Queue list has changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/playback/queues/{queue_id}/entries": {
+      "get": {
+        "tags": [
+          "playback"
+        ],
+        "summary": "Read a page of occurrences in playback order at its own saved revision.",
+        "operationId": "get_saved_queue_entries",
+        "parameters": [
+          {
+            "name": "queue_id",
+            "in": "path",
+            "description": "Saved queue ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "expected_revision",
+            "in": "query",
+            "description": "The snapshot revision in the list entry for this queue.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Zero-based playback offset. Defaults to the first occurrence.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum occurrences to return, from 1 through 100. Defaults to 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Up to 100 occurrences with current metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueuePage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid page or metadata exceeds the page limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Saved queue unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Snapshot revision changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/playback/start": {
       "post": {
         "tags": [
@@ -76093,6 +76438,140 @@
           }
         }
       },
+      "QueueEntry": {
+        "type": "object",
+        "required": [
+          "index",
+          "saved_id"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "description": "Original occurrence index. Pages themselves follow playback order.",
+            "minimum": 0
+          },
+          "saved_id": {
+            "type": "string"
+          },
+          "track": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SavedQueueTrack"
+              }
+            ],
+            "description": "Current playable file, or null when the saved file is unavailable."
+          }
+        }
+      },
+      "QueuePage": {
+        "type": "object",
+        "required": [
+          "revision",
+          "total",
+          "offset",
+          "cursor",
+          "position_ms",
+          "repeat",
+          "shuffled",
+          "entries"
+        ],
+        "properties": {
+          "cursor": {
+            "type": "integer",
+            "description": "Original occurrence index of the saved playhead.",
+            "minimum": 0
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QueueEntry"
+            }
+          },
+          "next": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "repeat": {
+            "$ref": "#/components/schemas/QueueRepeat"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "shuffled": {
+            "type": "boolean"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "QueueRepeat": {
+        "type": "string",
+        "enum": [
+          "off",
+          "one",
+          "all"
+        ]
+      },
+      "QueueSnapshot": {
+        "type": "object",
+        "required": [
+          "track_ids",
+          "cursor",
+          "position_ms",
+          "repeat"
+        ],
+        "properties": {
+          "cursor": {
+            "type": "integer",
+            "description": "Zero-based occurrence in track_ids, independent of shuffle.",
+            "minimum": 0
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "repeat": {
+            "$ref": "#/components/schemas/QueueRepeat"
+          },
+          "shuffle_order": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "In shuffle mode, each occurrence index appears exactly once in playback order."
+          },
+          "track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Local library file IDs, in original order, including repeated occurrences."
+          }
+        }
+      },
       "QueueStatsResponse": {
         "type": "object",
         "description": "Background loops, job queues and the latest checkpoint pass.",
@@ -81073,6 +81552,148 @@
           }
         },
         "additionalProperties": false
+      },
+      "SaveQueueRequest": {
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "queue"
+        ],
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Revision read from the list before saving."
+          },
+          "queue": {
+            "$ref": "#/components/schemas/SavedQueue"
+          }
+        }
+      },
+      "SavedQueue": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "snapshot"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "A UUID chosen by the client for this snapshot. Reuse it on a retry."
+          },
+          "name": {
+            "type": "string"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/QueueSnapshot"
+          }
+        }
+      },
+      "SavedQueueList": {
+        "type": "object",
+        "required": [
+          "revision",
+          "queues"
+        ],
+        "properties": {
+          "queues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SavedQueueSummary"
+            }
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "SavedQueueSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "track_count",
+          "revision"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Revision of this immutable snapshot, for entry reads."
+          },
+          "track_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "SavedQueueTrack": {
+        "type": "object",
+        "description": "Current metadata for a playable saved track. The snapshot carries its sequence.",
+        "required": [
+          "id",
+          "title",
+          "artist",
+          "album",
+          "album_id",
+          "format",
+          "track_number",
+          "disc_number",
+          "cover_available"
+        ],
+        "properties": {
+          "album": {
+            "type": "string"
+          },
+          "album_id": {
+            "type": "string"
+          },
+          "artist": {
+            "type": "string"
+          },
+          "artist_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cover_available": {
+            "type": "boolean"
+          },
+          "disc_number": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "duration_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "format": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "description": "Current streamable ID, including when this saved ID has since been linked to another file."
+          },
+          "title": {
+            "type": "string"
+          },
+          "track_number": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
       },
       "ScanControlBody": {
         "type": "object",

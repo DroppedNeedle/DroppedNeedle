@@ -37,7 +37,7 @@
 //! field overrides described its own recording, so they stay on it; the
 //! rest moves.
 
-pub use crate::corrections::sql::CURRENT_TRACK;
+pub use crate::corrections::sql::{CURRENT_TRACK, CURRENT_TRACKS};
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};

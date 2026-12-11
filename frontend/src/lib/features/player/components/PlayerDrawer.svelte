@@ -6,6 +6,7 @@
 -->
 <script lang="ts">
 	import { X } from 'lucide-svelte';
+	import SavedQueuesDialog from './SavedQueuesDialog.svelte';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import { deckFocus } from '$lib/features/player/state/deckFocus.svelte';
 	import type { PlayerDrawerTab } from '$lib/features/player/state/playerDrawer.svelte';
@@ -13,6 +14,7 @@
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { navidromeFolderScope } from '$lib/features/remote-library/queries/RemoteQueries.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
+	import Button from '$lib/ui/Button.svelte';
 	import SideDrawer from '$lib/ui/SideDrawer.svelte';
 	import Tabs, { type TabItem } from '$lib/ui/Tabs.svelte';
 	import QueueList from '$lib/features/player/components/QueueList.svelte';
@@ -26,6 +28,7 @@
 	}
 
 	let { open = $bindable(), tab = $bindable(), onclose }: Props = $props();
+	let savedOpen = $state(false);
 
 	const lyricsQuery = getLyricsQuery(
 		() => playerStore.nowPlaying,
@@ -86,6 +89,11 @@
 			<IconButton size="sm" icon={X} label="Close {names[shown]}" class="ml-auto" onclick={close} />
 		{/snippet}
 		{#if shown === 'queue'}
+			{#if authStore.user}
+				<Button size="sm" variant="ghost" class="self-start m-2" onclick={() => (savedOpen = true)}>
+					Saved queues
+				</Button>
+			{/if}
 			<QueueList oncleared={close} />
 		{:else if shown === 'lyrics'}
 			<LyricsView
@@ -105,3 +113,7 @@
 		{/if}
 	</Tabs>
 </SideDrawer>
+
+{#if savedOpen && open}
+	<SavedQueuesDialog onclose={() => (savedOpen = false)} />
+{/if}

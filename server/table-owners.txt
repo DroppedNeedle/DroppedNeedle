@@ -234,6 +234,9 @@ catalog_playlists
 catalog_rotation_lists
 catalog_rotation_prefs
 catalog_smart_playlists
+catalog_saved_queue_chunks
+catalog_saved_queue_revisions
+catalog_saved_queues
 catalog_stated_artists
 catalog_taste_artists
 catalog_taste_builds

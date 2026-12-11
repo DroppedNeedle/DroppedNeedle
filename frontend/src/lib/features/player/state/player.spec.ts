@@ -593,6 +593,13 @@ describe('playerStore queue methods', () => {
 			capturedProgressCallbacks.forEach((cb) => cb(0, 180));
 			const stored = JSON.parse(storage.get('droppedneedle_player_session_v3') ?? '{}');
 			expect(stored.progress).toBe(61);
+
+			const previous = playerStore.restoreSession();
+			if (!previous) throw new Error('Expected the original session');
+			playerStore.resumeSession({ session: { ...previous, progress: 17 }, repeat: 'queue' });
+			await vi.waitFor(() => expect(playerStore.restoreSession()?.progress).toBe(17));
+			expect(playerStore.repeatMode).toBe('queue');
+			expect(playerStore.playbackState).toBe('paused');
 		});
 	});
 

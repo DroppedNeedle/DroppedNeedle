@@ -84,6 +84,14 @@ The web player and Subsonic apps that save their play queue share one saved queu
 
 A client signed in to the native v3 API reads and replaces the same queue with `GET` and `PUT /api/v3/me/play-queue`. Every save, from an app or the web player, reaches the person's open tabs as `play_queue_changed` on `/api/v3/events/stream`.
 
+### Named queues
+
+Native v3 clients can save a private snapshot of a local playback queue and resume it later. The snapshot preserves repeated occurrences, shuffle order and the playback position. Read the queue list and its revision at `GET /api/v3/playback/queues`. Save with `POST` using the revision and a new client-generated UUID. Repeat a save with the same UUID after a lost response.
+
+In the web player, open **Queue → Saved queues** to save an all-local queue and restore it from another signed-in browser. Restoring a snapshot opens it paused and updates the active queue. If the saved song is missing, playback starts at the next available song or the last playable song if none follows. The named snapshot stays unchanged.
+
+Read the snapshot at `GET /api/v3/playback/queues/{queue_id}` and streamable track details in bounded pages from its `/entries` endpoint. Keep missing entries in the snapshot so their positions stay stable. Pass the queue’s own revision from its list entry when requesting pages. Its revision remains valid when another queue changes. If this snapshot was removed and saved again, reload the list before restoring.
+
 ### Saved smart playlists
 
 Saved smart playlists are available over the native v3 API only and are not exposed in OpenSubsonic or Jellyfin apps.
