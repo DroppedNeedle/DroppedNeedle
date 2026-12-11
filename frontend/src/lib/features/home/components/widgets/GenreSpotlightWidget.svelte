@@ -9,7 +9,8 @@
 	import { libraryAlbumHref } from '$lib/utils/entityRoutes';
 	import Button from '$lib/ui/Button.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
-	import { getLibraryGenresQuery, getLibraryShelfQuery } from '../../queries/widgetData.svelte';
+	import { getLibraryGenresQuery } from '$lib/features/library/queries/LibraryQueries.svelte';
+	import { getLibraryShelfQuery } from '../../queries/widgetData.svelte';
 	import type { CustomWidgetProps } from './types';
 
 	let { config, look }: CustomWidgetProps<'genre_spotlight'> = $props();

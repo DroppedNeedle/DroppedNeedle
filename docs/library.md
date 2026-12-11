@@ -36,6 +36,8 @@ Artists sort by name, releases (appearances for contributors), date added, or yo
 
 Tracks, and Favourites > Tracks, sort by date added, title, artist (then album and track number) or album from the sort menu or by clicking a column heading with arrows (click a heading again to reverse the order). **Columns** shows or hides artist, album, format, duration, disc and track number, your rating, your plays, your last play and the date added, and remembers your choice in this browser; administrators can also enable **Server plays** under **Columns** and sort by total plays across listeners while **My plays** stays personal. On narrow screens, each track shows the artist and album under its title with the other chosen columns on a line below, keeping playback and the track menu in reach.
 
+Pick a genre from the library to use the tag as it appears on your tracks.
+
 Use **Smart filters** on Albums to combine rules for your album ratings and favourites, album artist, release year, and the genres tagged on its tracks. Choose whether all or any rules must match.
 
 On Artists, the same editor can combine your artist ratings and favourites, alongside the section’s existing track-count filter.

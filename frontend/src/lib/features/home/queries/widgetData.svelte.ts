@@ -122,15 +122,6 @@ export const getLibraryShelfQuery = (
 		};
 	});
 
-/** The library's genres, most tracks first. */
-export const getLibraryGenresQuery = (getEnabled: () => boolean = () => true) =>
-	createQuery(() => ({
-		queryKey: LibraryQueryKeyFactory.catalog.genres(userId()),
-		enabled: getEnabled() && Boolean(userId()),
-		queryFn: ({ signal }) =>
-			api.v3.GET(v3('/api/v3/library/genres'), { signal }).then((answer) => answer.items)
-	}));
-
 /** An artist's albums the library lacks, from the discography already kept. */
 export const getArtistGapQuery = (getArtistId: () => string, getEnabled: () => boolean) =>
 	createQuery(() => ({

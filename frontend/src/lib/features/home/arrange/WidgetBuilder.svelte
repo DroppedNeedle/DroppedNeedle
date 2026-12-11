@@ -33,7 +33,8 @@
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import { coversAcross, perRowFor, resolveLook, spanFor } from '$lib/ui/board/layout';
 	import CustomWidget from '../components/CustomWidget.svelte';
-	import { getArtistChoicesQuery, getLibraryGenresQuery } from '../queries/widgetData.svelte';
+	import { getLibraryGenresQuery } from '$lib/features/library/queries/LibraryQueries.svelte';
+	import { getArtistChoicesQuery } from '../queries/widgetData.svelte';
 	import { SHORTCUT_TARGETS, shortcutFor } from '../state/shortcuts';
 	import { STAT_METRICS } from '../state/stats';
 	import { CUSTOM_RULES } from '../state/widgets';

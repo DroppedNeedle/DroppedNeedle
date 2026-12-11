@@ -7,6 +7,7 @@
 	import Input from '$lib/ui/Input.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
 	import TrackRuleArtistPicker from './TrackRuleArtistPicker.svelte';
+	import TrackRuleGenrePicker from './TrackRuleGenrePicker.svelte';
 
 	type Group = components['schemas']['TrackRuleGroup'];
 	type Rule = Group['rules'][number];
@@ -189,18 +190,11 @@
 							onSelect={(value) => (row.rule = { field: 'artist', op: 'is', value })}
 						/>
 					{:else if row.rule.field === 'genre'}
-						<Input
-							bind:value={
-								() => (row.rule.field === 'genre' ? row.rule.value : ''),
-								(value) => {
-									if (row.rule.field === 'genre') row.rule.value = String(value ?? '');
-								}
-							}
-							label="Genre name"
-							placeholder="Genre name"
-							maxlength={160}
-							size="sm"
-							class="w-full"
+						<TrackRuleGenrePicker
+							value={row.rule.value}
+							onSelect={(value) => {
+								if (row.rule.field === 'genre') row.rule.value = value;
+							}}
 						/>
 					{:else if row.rule.field === 'year'}
 						<label class="grid gap-1 text-sm">
