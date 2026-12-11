@@ -15,9 +15,9 @@
 		AppConnectAccess,
 		ConnectRequest
 	} from '$lib/features/profile/queries/connect-apps.svelte';
-	import { authStore } from '$lib/stores/authStore.svelte';
+	import AppConsent from '$lib/features/auth/components/AppConsent.svelte';
 	import { appAddress, framed, handBack } from '$lib/features/auth/state/appHandBack';
-	import { KeyRound, TriangleAlert } from 'lucide-svelte';
+	import { KeyRound } from 'lucide-svelte';
 	import AuthCard from '$lib/ui/AuthCard.svelte';
 	import AuthFrame from '$lib/ui/AuthFrame.svelte';
 	import Button from '$lib/ui/Button.svelte';
@@ -44,9 +44,6 @@
 	}
 
 	const request = readRequest();
-	const signedInAs = $derived(
-		authStore.user?.username_display ?? authStore.user?.username ?? authStore.user?.display_name
-	);
 
 	// Inside another page nothing is asked: a frame could click Allow.
 	const inFrame = framed();
@@ -136,71 +133,21 @@
 				{/snippet}
 				{#snippet children(view)}
 					{@const deviceSession = view.credential_kind === 'device_session'}
-					<h2 class="connect-title">Connect {view.client_name}?</h2>
-					<p class="connect-line">
-						<strong>{view.client_name}</strong> wants to use DroppedNeedle as
-						<strong>{signedInAs}</strong>.
-					</p>
-					<dl class="connect-facts">
-						{#if view.device_name}
-							<dt>Device</dt>
-							<dd>{view.device_name}</dd>
-						{/if}
-						<dt>{deviceSession ? 'Device session' : 'App-password'}</dt>
-						<dd>{view.password_name}</dd>
-					</dl>
-					<p class="connect-line connect-line--small">
-						{#if deviceSession}
-							This app can use the DroppedNeedle API with your account's permissions.
-							{#if authStore.isAdmin}
-								This includes administrator actions.
-							{:else if authStore.isTrusted}
-								This includes library curation.
-							{/if}
-							Revoke the device session any time under Profile, Sessions.
-							{#if view.replaces_existing}
-								This replaces the session for this app on this device.
-							{/if}
-						{:else}
-							Revoke it any time under Profile, Connect Apps.
-							{#if view.replaces_existing}It replaces your app-password of that name.{/if}
-						{/if}
-					</p>
-					<p class="connect-warn" role="note">
-						<TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-						<span>Only allow this if you just tapped "Sign in" in this app yourself.</span>
-					</p>
-					{#if view.at_limit}
-						<p class="text-sm font-semibold text-error" role="alert">
-							{#if deviceSession}
-								Device session limit reached. Revoke one under Profile, Sessions first.
-							{:else}
-								You have the most app-passwords allowed. Revoke one under Profile, Connect Apps
-								first.
-							{/if}
-						</p>
-					{/if}
-					<div class="flex w-full gap-2">
-						<Button
-							variant="paper"
-							size="display"
-							class="flex-1"
-							onclick={() => cancel(view.cancel_redirect)}
-							disabled={authorize.isPending}
-						>
-							Cancel
-						</Button>
-						<Button
-							variant="primary"
-							size="display"
-							class="flex-1"
-							onclick={() => allow(view.credential_kind)}
-							loading={authorize.isPending}
-							disabled={authorize.isPending || view.at_limit}
-						>
-							Allow
-						</Button>
-					</div>
+					<AppConsent
+						clientName={view.client_name}
+						facts={[
+							...(view.device_name ? [{ term: 'Device', value: view.device_name }] : []),
+							{ term: deviceSession ? 'Device session' : 'App-password', value: view.password_name }
+						]}
+						{deviceSession}
+						replacesExisting={view.replaces_existing}
+						atLimit={view.at_limit}
+						warning="Only allow this if you just tapped &quot;Sign in&quot; in this app yourself."
+						pending={authorize.isPending}
+						cancelLabel="Cancel"
+						onallow={() => allow(view.credential_kind)}
+						oncancel={() => cancel(view.cancel_redirect)}
+					/>
 				{/snippet}
 			</QueryBoundary>
 		{/if}
@@ -208,58 +155,9 @@
 </AuthFrame>
 
 <style>
-	.connect-title {
-		font-family: var(--font-display);
-		font-size: 1.75rem;
-		font-weight: 400;
-		line-height: 1;
-		letter-spacing: 0.02em;
-		text-transform: uppercase;
-		overflow-wrap: anywhere;
-	}
 	.connect-line {
 		font-size: 0.9375rem;
 		line-height: 1.5;
 		color: var(--dn-muted);
-	}
-	.connect-line strong {
-		color: var(--dn-paper-content);
-	}
-	.connect-line--small {
-		font-size: 0.8125rem;
-	}
-	.connect-facts {
-		display: grid;
-		grid-template-columns: auto 1fr;
-		gap: 0.375rem 1rem;
-		width: 100%;
-		padding: 0.875rem 1rem;
-		border: 1.5px solid var(--dn-edge);
-		border-radius: 0.5rem;
-		text-align: left;
-		font-size: 0.875rem;
-	}
-	.connect-facts dt {
-		font-family: var(--font-mono);
-		font-size: 0.6875rem;
-		font-weight: 600;
-		letter-spacing: 0.14em;
-		line-height: 1.6rem;
-		text-transform: uppercase;
-		color: var(--dn-muted);
-	}
-	.connect-facts dd {
-		overflow-wrap: anywhere;
-		font-weight: 600;
-		line-height: 1.6rem;
-	}
-	.connect-warn {
-		display: flex;
-		align-items: flex-start;
-		gap: 0.5rem;
-		text-align: left;
-		font-size: 0.875rem;
-		font-weight: 600;
-		color: var(--color-warning);
 	}
 </style>
