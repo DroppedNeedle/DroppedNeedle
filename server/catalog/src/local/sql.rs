@@ -655,6 +655,10 @@ droppedneedle_kernel::sql! {
     /// Resolve a file alias, then test the current file's recording proof by key.
     pub(crate) RECORDING_SEED = "WITH seed(id) AS MATERIALIZED (SELECT (" + CURRENT_TRACK
         + ")) " + (verified_recordings!(track "= (SELECT id FROM seed)"));
+    /// Other live local IDs for an already verified recording in the same transaction.
+    pub(crate) RECORDING_COPY_IDS = "SELECT hits.track_id FROM ("
+        + (verified_recordings!("= ?1"))
+        + ") hits WHERE hits.track_id <> ?2 ORDER BY hits.track_id";
     /// Live copies of recording `?1`, after track id `?2`, up to `?3` rows, excluding the selected track `?4`.
     /// Start at the recording indexes, then read each matching track by key.
     pub(crate) RECORDING_TRACKS = "SELECT " + TRACK_COLUMNS + " FROM ("

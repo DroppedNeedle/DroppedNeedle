@@ -699,7 +699,7 @@ pub async fn set_rating_handler(
 ) -> HttpResult<Json<RatingStatusResponse>> {
     Ok(Json(
         CollectionsService::new(&state)
-            .rate(caller.user_id(), &kind, &item_id, body.rating)
+            .rate(caller.user_id(), &kind, &item_id, body)
             .await?,
     ))
 }

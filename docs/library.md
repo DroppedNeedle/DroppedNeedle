@@ -170,6 +170,8 @@ Duplicates (in the menu for curators) lists every album your library holds more 
 
 On a local album, open a song’s menu and choose **Find other copies** to see other files that match its exact MusicBrainz recording. DroppedNeedle verifies the selected song and each result. The list can include different editions or formats.
 
+In **Other copies**, choose a rating and select **Apply to all copies** to update your rating for every verified local copy of that recording. The same control can clear those ratings.
+
 ## Albums from the import folder
 
 Albums taken from the [import folder](downloads.md#import-folder) go where downloads go: the first library folder whose policy is Automatic at the path the import naming script gives them, else the first library folder where no file is Excluded. Their covers, cue sheets and logs go beside them. One nothing identifies goes in as a local-only album, its tags left as they came. They count as dropped albums for Library Management, so **Import folder and uploads** under Automatic organizing on its Rules tab covers them too.

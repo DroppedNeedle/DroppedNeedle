@@ -83,6 +83,12 @@ Follow `next_cursor` as the next request's `cursor`. A track without verified
 recording evidence returns an empty page. Start from the first page if the
 track's recording changes while paging.
 
+Apps can offer an explicit choice to apply a rating to all verified local
+copies. Send `include_recording_copies: true` with the rating to
+`PUT /api/v3/ratings/track/{item_id}`. The response lists the other affected
+track IDs as `recording_copy_ids`. The change applies to the signed-in listener.
+Sending 0 clears the listener's rating on those same copies.
+
 ### Your queue on every device
 
 The web player and Subsonic apps that save their play queue share one saved queue. Start an album in an app, open DroppedNeedle in the browser, and the web player picks up from the same song and spot, paused, saying which app the queue came from, with Undo. It works the other way too: the web player saves its queue a moment after it changes, when you pause and when you leave the tab, so an app that loads its saved queue carries on from there.

@@ -26506,6 +26506,8 @@ export interface components {
              * @description The caller's rating now, 0 when cleared.
              */
             rating: number;
+            /** @description Other local track IDs whose ratings were included in this change. */
+            recording_copy_ids?: string[];
         };
         /**
          * @description One reason, stored and sent by its snake_case spelling.
@@ -29482,6 +29484,11 @@ export interface components {
         };
         /** @description Set-rating body. */
         SetRatingBody: {
+            /**
+             * @description Apply this change to the caller's ratings of all verified local copies.
+             *     Valid only for tracks. The default rates the selected copy.
+             */
+            include_recording_copies?: boolean | null;
             /**
              * Format: int32
              * @description 1 to 5 stars, or 0 to clear the rating.

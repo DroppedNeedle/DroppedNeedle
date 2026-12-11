@@ -76754,6 +76754,13 @@
             "format": "int32",
             "description": "The caller's rating now, 0 when cleared.",
             "minimum": 0
+          },
+          "recording_copy_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Other local track IDs whose ratings were included in this change."
           }
         }
       },
@@ -83866,6 +83873,13 @@
           "rating"
         ],
         "properties": {
+          "include_recording_copies": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Apply this change to the caller's ratings of all verified local copies.\nValid only for tracks. The default rates the selected copy."
+          },
           "rating": {
             "type": "integer",
             "format": "int32",
