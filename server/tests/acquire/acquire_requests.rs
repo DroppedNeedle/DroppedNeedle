@@ -1576,6 +1576,7 @@ impl MixSources for FakeMix {
             artist_mbids: artists.iter().map(|id| (*id).to_owned()).collect(),
             caa_release_mbid: None,
             duration_ms: None,
+            release_group_mbid: None,
         };
         Box::pin(async move {
             Ok(vec![
@@ -1583,6 +1584,14 @@ impl MixSources for FakeMix {
                 track("Two", MIX_REC_B, &[MIX_ARTIST]),
             ])
         })
+    }
+    fn recommended_recordings<'a>(
+        &'a self,
+        _creds: &'a ListenBrainzCredentials,
+        _count: usize,
+        _listened_before: i64,
+    ) -> BoxFuture<'a, Result<Vec<RecommendationTrack>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
     fn release_groups<'a>(
         &'a self,
@@ -1856,6 +1865,135 @@ async fn a_weekly_mix_tops_up_with_the_persons_own_link() {
     let unlinked = builder.build_for_user("u-bob", true).await.unwrap();
     assert_eq!(unlinked.skipped, Some(SkipReason::NotLinked));
     assert_eq!(wire.sent().len(), sent.len(), "nothing was sent for Bob");
+}
+
+/// While ListenBrainz makes no weekly playlists, the Weekly Mix is dealt
+/// from the person's raw recommendations the way ListenBrainz deals
+/// weekly-jams: best first, nothing played in the last 60 days, at most two
+/// tracks per artist, each on the album the recording lookup names. A
+/// recently played recording is never looked up.
+#[tokio::test]
+async fn a_weekly_mix_without_weekly_playlists_deals_the_raw_recommendations() {
+    use droppedneedle_providers::executor::{Body, Method as WireMethod};
+    use droppedneedle_providers::listenbrainz::DEFAULT_BASE_URL;
+    use droppedneedle_providers::test_support::{Scripted, ScriptedWire};
+    use time::OffsetDateTime;
+    use time::format_description::well_known::Rfc3339;
+
+    let (state, db, _) = setup().await;
+    let lb = |path: &str| format!("{DEFAULT_BASE_URL}/1/{path}");
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer(
+        &lb("user/ada-lb/playlists/recommendations"),
+        200,
+        &[],
+        include_str!("../fixtures/listenbrainz/recommendation_playlists_account.json"),
+    );
+    // The recorded recommendations, their listen times moved so that the
+    // newest was yesterday: the first two and the sixth are recent.
+    let mut recommended: Value = serde_json::from_str(include_str!(
+        "../fixtures/listenbrainz/recording_recommendations_user.json"
+    ))
+    .unwrap();
+    let rows = recommended["payload"]["mbids"].as_array_mut().unwrap();
+    let listened = |row: &Value| {
+        row["latest_listened_at"]
+            .as_str()
+            .map(|at| OffsetDateTime::parse(at, &Rfc3339).unwrap())
+    };
+    let newest = rows.iter().filter_map(listened).max().unwrap();
+    let now = OffsetDateTime::now_utc();
+    let shift = now - time::Duration::days(1) - newest;
+    let mut recent = Vec::new();
+    for row in rows.iter_mut() {
+        if let Some(at) = listened(row) {
+            let moved = at + shift;
+            if moved > now - time::Duration::days(60) {
+                recent.push(row["recording_mbid"].as_str().unwrap().to_owned());
+            }
+            row["latest_listened_at"] = json!(moved.format(&Rfc3339).unwrap());
+        }
+    }
+    assert_eq!(recent.len(), 3, "the recording's three recent listens");
+    wire.answer(
+        &lb("cf/recommendation/user/ada-lb/recording"),
+        200,
+        &[],
+        recommended.to_string(),
+    );
+    wire.on(
+        WireMethod::Post,
+        &lb("metadata/recording/"),
+        Scripted::Answer {
+            status: 200,
+            headers: Vec::new(),
+            body: include_bytes!("../fixtures/listenbrainz/recording_metadata_artist_post.json")
+                .to_vec(),
+        },
+    );
+    let providers = droppedneedle_providers::Providers::unpaced_at(
+        wire.clone(),
+        droppedneedle_providers::ProviderEndpoints {
+            listenbrainz: DEFAULT_BASE_URL.to_owned(),
+            ..droppedneedle_providers::ProviderEndpoints::closed()
+        },
+    );
+    let listening = ListeningStore::new(
+        db.db().clone(),
+        Arc::new(droppedneedle_kernel::runtime_config::Crypto::from_key_bytes(&[7u8; 32]).unwrap()),
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
+    );
+    listening
+        .save_listenbrainz("u-ada", "ada-lb", "ada-token")
+        .await
+        .expect("link");
+    let dir = db.path().parent().expect("scratch dir").join("lb-settings");
+    let settings = droppedneedle_acquire::test_support::scratch_settings(&dir).expect("settings");
+    let playlists = PlaylistStore::new(CollectionsDb::new(db.db().clone(), db.clock().clone()));
+    let builder = droppedneedle_acquire::requests::mix_sources::live_builder(
+        &state,
+        &providers,
+        listening,
+        playlists.clone(),
+        EventHub::new(),
+        settings.live(),
+    );
+
+    let built = builder.build_for_user("u-ada", true).await.unwrap();
+    assert_eq!(built.skipped, None);
+    let dealt: Vec<(String, Option<String>)> = playlists
+        .owned_by("u-ada")
+        .tracks(&built.playlist_id.expect("mix playlist"))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.track_name, entry.album_id))
+        .collect();
+    let on = |title: &str, album: &str| (title.to_owned(), Some(album.to_owned()));
+    assert_eq!(
+        dealt,
+        [
+            on("Fabienk", "e94228ce-5394-45f9-b535-7469a6e57d02"),
+            on("Sherpa", "19f43783-f613-44bf-a332-fa0487923894"),
+            on("Sapience", "21429cce-b70f-4356-896a-026d7ab75167"),
+        ],
+        "best first, nothing recent, two per artist"
+    );
+    let looked_up: Vec<String> = wire
+        .sent()
+        .iter()
+        .filter(|sent| sent.url.path().ends_with("/metadata/recording/"))
+        .flat_map(|sent| {
+            let Body::Json(body) = &sent.body else {
+                panic!("the lookup sends JSON");
+            };
+            let body: Value = serde_json::from_slice(body).unwrap();
+            assert_eq!(body["inc"], "artist release");
+            serde_json::from_value::<Vec<String>>(body["recording_mbids"].clone()).unwrap()
+        })
+        .collect();
+    assert_eq!(looked_up.len(), 7, "one lookup, for the seven not recent");
+    assert!(recent.iter().all(|mbid| !looked_up.contains(mbid)));
 }
 
 // History pages; a user hides a row from their own view while an admin

@@ -132,6 +132,29 @@ impl MixSources for LiveMixSources {
         })
     }
 
+    fn recommended_recordings<'a>(
+        &'a self,
+        creds: &'a ListenBrainzCredentials,
+        count: usize,
+        listened_before: i64,
+    ) -> BoxFuture<'a, Result<Vec<RecommendationTrack>, String>> {
+        // Read only when the weekly playlists are missing, at most once a
+        // build: one GET plus one metadata POST per 50 recordings, so four
+        // calls for 150, and builds run at most once per six days per
+        // linked user unless the user refreshes by hand. Not cached:
+        // ListenBrainz recomputes the list daily and a build is weekly, so
+        // a kept answer would be stale by the next read, and the names the
+        // lookup brings are needed for this build only.
+        Box::pin(async move {
+            let username = creds.username.as_deref().unwrap_or_default();
+            settle(
+                self.client
+                    .recommended_recordings(username, count, listened_before, creds, PRIORITY)
+                    .await,
+            )
+        })
+    }
+
     fn release_groups<'a>(
         &'a self,
         recording_mbids: &'a [String],

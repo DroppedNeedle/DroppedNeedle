@@ -95,6 +95,10 @@ enum ListenBrainzRead {
     FreshReleases,
     RecommendationPlaylists,
     GenreActivity,
+    /// The raw recommendations, with the recorded lookup of their tracks.
+    Recommendations,
+    /// The lookup of the recorded raw recommendations' tracks.
+    RecommendedTracks,
 }
 
 /// The album the Deezer album search fixture names first, and its track list.
@@ -133,6 +137,12 @@ const FRESH_RELEASES_BODY: &str =
     include_str!("../fixtures/listenbrainz/fresh_releases_sitewide.json");
 /// The recording the recorded ListenBrainz metadata answer is about.
 const LB_KARMA_POLICE_MBID: &str = "9e2ad5bc-c6f9-40d2-a36f-3122ee2072a3";
+/// A public account's raw recommendations and the lookup of their tracks.
+const LB_RECOMMENDED_PATH: &str = "/1/cf/recommendation/user/listenbrainz-user/recording";
+const LB_RECOMMENDED_BODY: &str =
+    include_str!("../fixtures/listenbrainz/recording_recommendations_user.json");
+const LB_RECOMMENDED_TRACKS_BODY: &str =
+    include_str!("../fixtures/listenbrainz/recording_metadata_artist_post.json");
 const MB_RELEASE_INCLUDES: &[&str] = &[
     "artist-credits",
     "genres",
@@ -844,6 +854,27 @@ const ROWS: &[Row] = &[
         body: include_str!("../fixtures/listenbrainz/recommendation_playlists_account.json"),
         kind: PayloadKind::Decode,
         identity: "/playlists",
+    },
+    Row {
+        name: "listenbrainz /1/cf/recommendation/user/{user}/recording, list",
+        provider: Provider::ListenBrainz(ListenBrainzRead::Recommendations),
+        body: LB_RECOMMENDED_BODY,
+        kind: PayloadKind::Decode,
+        identity: "/payload/mbids",
+    },
+    Row {
+        name: "listenbrainz /1/cf/recommendation/user/{user}/recording, recording id",
+        provider: Provider::ListenBrainz(ListenBrainzRead::Recommendations),
+        body: LB_RECOMMENDED_BODY,
+        kind: PayloadKind::Decode,
+        identity: "/payload/mbids/0/recording_mbid",
+    },
+    Row {
+        name: "listenbrainz /1/metadata/recording/ with artists, release group",
+        provider: Provider::ListenBrainz(ListenBrainzRead::RecommendedTracks),
+        body: LB_RECOMMENDED_TRACKS_BODY,
+        kind: PayloadKind::Decode,
+        identity: "/2456f690-add7-467f-9ca7-4669dd923b54/release/release_group_mbid",
     },
     Row {
         name: "listenbrainz /1/stats/user/{user}/genre-activity, list",
@@ -1647,7 +1678,50 @@ async fn listenbrainz(read: ListenBrainzRead, body: &str) -> Result<bool, Provid
         .user_genre_activity("DroppedNeedle", PRIORITY)
         .await?
         .is_empty(),
+        ListenBrainzRead::Recommendations => !recommended(body, LB_RECOMMENDED_TRACKS_BODY)
+            .listenbrainz
+            .recommended_recordings("listenbrainz-user", 10, i64::MAX, &creds, PRIORITY)
+            .await?
+            .is_empty(),
+        ListenBrainzRead::RecommendedTracks => !recommended(LB_RECOMMENDED_BODY, body)
+            .listenbrainz
+            .recommended_recordings("listenbrainz-user", 10, i64::MAX, &creds, PRIORITY)
+            .await?
+            .is_empty(),
     })
+}
+
+/// The providers answering the raw recommendations with `status` and
+/// `recommendations`, and their lookup with `tracks`.
+fn recommended(recommendations: &str, tracks: &str) -> Providers {
+    recommended_at(200, recommendations, tracks)
+}
+
+/// [`recommended`], the recommendations answering `status`.
+fn recommended_at(status: u16, recommendations: &str, tracks: &str) -> Providers {
+    let wire = Arc::new(ScriptedWire::new());
+    let answer = |status: u16, body: &str| Scripted::Answer {
+        status,
+        headers: Vec::new(),
+        body: body.as_bytes().to_vec(),
+    };
+    wire.on(
+        Method::Get,
+        &format!("http://fake/listenbrainz{LB_RECOMMENDED_PATH}"),
+        answer(status, recommendations),
+    );
+    wire.on(
+        Method::Post,
+        "http://fake/listenbrainz/1/metadata/recording/",
+        answer(200, tracks),
+    );
+    Providers::unpaced_at(
+        wire,
+        ProviderEndpoints {
+            listenbrainz: "http://fake/listenbrainz".to_owned(),
+            ..ProviderEndpoints::closed()
+        },
+    )
 }
 
 /// Serves `body` from TheAudioDB's free-key address for `endpoint` and returns
@@ -1894,6 +1968,59 @@ async fn listenbrainz_recorded_values_read_as_answered() {
     ))
     .expect("the recording decodes");
     assert_eq!(popularity[0].total_user_count, Some(25_280));
+
+    // The raw recommendations keep their order, and a recording last
+    // listened to at or after the cut-off is never looked up. The one never
+    // listened to stays. None for the user (204) or no such user (404) is
+    // none.
+    let creds = &creds;
+    let read = |status: u16, listened_before: i64| async move {
+        recommended_at(status, LB_RECOMMENDED_BODY, LB_RECOMMENDED_TRACKS_BODY)
+            .listenbrainz
+            .recommended_recordings("listenbrainz-user", 10, listened_before, creds, PRIORITY)
+            .await
+            .expect("the recording decodes")
+    };
+    let all = read(200, i64::MAX).await;
+    let titles: Vec<&str> = all.iter().map(|track| track.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Sarniezz",
+            "Mata Zyklek",
+            "Fabienk",
+            "Sherpa",
+            "Yor Zarad",
+            "Level 5",
+            "Tohogd",
+            "Angor",
+            "Sapience",
+            "Sahardnieh"
+        ]
+    );
+    assert_eq!(all[0].creator, "Angine de Poitrine");
+    assert_eq!(all[0].album, "Vol.II");
+    assert_eq!(
+        all[0].release_group_mbid.as_deref(),
+        Some("e94228ce-5394-45f9-b535-7469a6e57d02")
+    );
+    assert_eq!(
+        all[0].artist_mbids,
+        ["5fd29907-c3c5-4b1d-a799-7cf9bbd288fc"]
+    );
+    // 2026-07-01: the listens of May and earlier stay, and the one never
+    // listened to.
+    let titles: Vec<String> = read(200, 1_782_864_000)
+        .await
+        .into_iter()
+        .map(|track| track.title)
+        .collect();
+    assert_eq!(
+        titles,
+        ["Fabienk", "Yor Zarad", "Angor", "Sapience", "Sahardnieh"]
+    );
+    assert!(read(204, i64::MAX).await.is_empty());
+    assert!(read(404, i64::MAX).await.is_empty());
 }
 
 /// The recorded labs lists and artist counts read as answered: the scored

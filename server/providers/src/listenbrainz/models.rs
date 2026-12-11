@@ -25,18 +25,36 @@ pub struct MbidMapping {
     pub artist_mbids: Option<Vec<String>>,
 }
 
-/// `POST /1/metadata/recording/` with `inc=release`: recording MBID to its
-/// metadata.
+/// `POST /1/metadata/recording/` with `inc=release` or `inc=artist release`:
+/// recording MBID to its metadata.
 ///
 /// Verified against api.listenbrainz.org/1/metadata/recording/ on 2026-11-02: tests/fixtures/listenbrainz/recording_metadata_post.json.
+/// Verified against api.listenbrainz.org/1/metadata/recording/ on 2026-12-11: tests/fixtures/listenbrainz/recording_metadata_artist_post.json.
 pub type RecordingMetadataAnswer = HashMap<String, RecordingMetadata>;
 
 /// One recording's metadata.
 #[derive(Debug, Clone, Deserialize)]
 pub struct RecordingMetadata {
+    /// The recording's own fields.
+    #[serde(default)]
+    pub recording: Option<RecordingFields>,
+    /// The artist credit, under `inc=artist`.
+    #[serde(default)]
+    pub artist: Option<ArtistCredit>,
     /// The release the recording resolves to, under `inc=release`.
     #[serde(default)]
     pub release: Option<RecordingRelease>,
+}
+
+/// A recording's own fields.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RecordingFields {
+    /// Recording title.
+    #[serde(default, deserialize_with = "loose_text")]
+    pub name: Option<String>,
+    /// Length in milliseconds.
+    #[serde(default, deserialize_with = "loose_count")]
+    pub length: Option<i64>,
 }
 
 /// The release a recording resolves to.
@@ -44,6 +62,43 @@ pub struct RecordingMetadata {
 pub struct RecordingRelease {
     /// Release-group MBID: the identity the lookup exists for.
     pub release_group_mbid: String,
+    /// Release title.
+    #[serde(default, deserialize_with = "loose_text")]
+    pub name: Option<String>,
+    /// The release the cover art comes from.
+    #[serde(default, deserialize_with = "loose_text")]
+    pub caa_release_mbid: Option<String>,
+}
+
+/// `GET /1/cf/recommendation/user/{user}/recording`: the recordings
+/// ListenBrainz's collaborative filtering recommends to a user, highest
+/// score first, each with when the user last listened to it (null for
+/// never). ListenBrainz answers 204 while it has none for the user and 404
+/// for an unknown user (recorded 2026-12-11, no file).
+///
+/// Verified against api.listenbrainz.org/1/cf/recommendation/user/{user}/recording on 2026-12-11: tests/fixtures/listenbrainz/recording_recommendations_user.json.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RecordingRecommendationsAnswer {
+    /// The answer's payload.
+    pub payload: RecordingRecommendationsPayload,
+}
+
+/// The recommendations of one user.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RecordingRecommendationsPayload {
+    /// The recommended recordings, best first. Required: an answer without
+    /// the list is not "none".
+    pub mbids: Vec<RecommendedRecordingRow>,
+}
+
+/// One recommended recording.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RecommendedRecordingRow {
+    /// Recording MBID: required identity.
+    pub recording_mbid: String,
+    /// When the user last listened to it, ISO 8601; null for never.
+    #[serde(default, deserialize_with = "loose_text")]
+    pub latest_listened_at: Option<String>,
 }
 
 /// `GET /1/metadata/release_group/` with `inc=artist tag release`:

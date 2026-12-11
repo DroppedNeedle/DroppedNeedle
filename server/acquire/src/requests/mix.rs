@@ -1,9 +1,12 @@
 //! "Your Weekly Mix": one playlist per ListenBrainz-linked user.
 //!
 //! The mix starts from the user's ListenBrainz recommendation playlists
-//! (weekly-jams, then weekly-exploration) and is topped up to 100 tracks
-//! with the top recording of artists similar to the first eight artists in
-//! it, each on the album ListenBrainz places that recording on. Tracks the
+//! (weekly-jams, then weekly-exploration). When ListenBrainz made neither,
+//! it starts from the raw recommendations they are made from, dealt the way
+//! ListenBrainz deals them: nothing the user played in the last 60 days, at
+//! most two tracks per artist. The mix is then topped up to 100 tracks with
+//! the top recording of artists similar to the first eight artists in it,
+//! each on the album ListenBrainz places that recording on. Tracks the
 //! library holds point at the local file, so they play straight away. When
 //! the user has asked for it and holds the standing grant (admins and
 //! trusted users always do; everyone else needs an admin's approval), up to
@@ -64,6 +67,14 @@ pub const TRACK_CAP: usize = 100;
 /// mostly missing, so an uncapped walk would request most of the mix every
 /// week.
 pub const MAX_AUTO_REQUESTS: usize = 5;
+/// Raw recommendations read when there are no weekly playlists: room for
+/// the cuts below to leave about a mix's worth.
+const RAW_RECOMMENDATIONS: usize = 150;
+/// A raw recommendation played this recently is left out, as ListenBrainz
+/// leaves it out of weekly-jams.
+const RECENTLY_PLAYED_SECS: u64 = 60 * 86_400;
+/// Most raw recommendations by one artist, as in the weekly playlists.
+const PER_ARTIST: usize = 2;
 /// MusicBrainz "Various Artists": never a useful similar artist.
 const VARIOUS_ARTISTS_MBID: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
 
@@ -171,6 +182,15 @@ pub trait MixSources: Send + Sync {
         &'a self,
         playlist_id: &'a str,
         creds: &'a ListenBrainzCredentials,
+    ) -> BoxFuture<'a, Result<Vec<RecommendationTrack>, String>>;
+    /// The recordings ListenBrainz recommends to the user, best first, at
+    /// most `count`, each on its release group, without those last
+    /// listened to at or after `listened_before` (unix seconds).
+    fn recommended_recordings<'a>(
+        &'a self,
+        creds: &'a ListenBrainzCredentials,
+        count: usize,
+        listened_before: i64,
     ) -> BoxFuture<'a, Result<Vec<RecommendationTrack>, String>>;
     /// Recording MBID to release-group MBID, for the ones ListenBrainz knows.
     fn release_groups<'a>(
@@ -463,7 +483,8 @@ impl PersonalMixBuilder {
         })
     }
 
-    /// Weekly-jams then weekly-exploration tracks, resolved to release
+    /// Weekly-jams then weekly-exploration tracks, or the raw
+    /// recommendations when both are missing or empty, resolved to release
     /// groups, one entry per recording.
     async fn recommended_tracks(
         &self,
@@ -477,61 +498,115 @@ impl PersonalMixBuilder {
                 return Vec::new();
             }
         };
-        let mut tracks = Vec::new();
-        let mut seen_recordings: HashSet<String> = HashSet::new();
+        let mut entries = Vec::new();
         for patch in RECOMMENDATION_PATCHES {
             let Some(playlist) = playlists.iter().find(|p| p.source_patch == patch) else {
                 continue;
             };
-            let entries = match self
+            match self
                 .sources
                 .playlist_tracks(&playlist.playlist_id, creds)
                 .await
             {
-                Ok(entries) => entries,
+                Ok(tracks) => entries.extend(tracks),
                 Err(cause) => {
                     tracing::warn!(%cause, patch, "personal mix: playlist unavailable");
-                    continue;
                 }
-            };
-            let recordings: Vec<String> = entries
-                .iter()
-                .filter_map(|track| track.recording_mbid.clone())
-                .collect();
-            let groups = match self.sources.release_groups(&recordings, creds).await {
+            }
+        }
+        if entries.is_empty() {
+            entries = self.raw_recommendations(creds).await;
+        }
+        // Raw recommendations arrive on their album; playlist tracks do not.
+        let unplaced: Vec<String> = entries
+            .iter()
+            .filter(|track| track.release_group_mbid.is_none())
+            .filter_map(|track| track.recording_mbid.clone())
+            .collect();
+        let groups = if unplaced.is_empty() {
+            HashMap::new()
+        } else {
+            match self.sources.release_groups(&unplaced, creds).await {
                 Ok(groups) => groups,
                 Err(cause) => {
-                    tracing::warn!(%cause, patch, "personal mix: album lookup unavailable");
-                    continue;
+                    tracing::warn!(%cause, "personal mix: album lookup unavailable");
+                    return Vec::new();
                 }
-            };
-            for track in entries {
-                let Some(recording) = track.recording_mbid.clone() else {
-                    continue;
-                };
-                let Some(group) = groups.get(&recording) else {
-                    continue;
-                };
-                if !seen_recordings.insert(recording.to_ascii_lowercase()) {
-                    continue;
-                }
-                let group = group.to_ascii_lowercase();
-                tracks.push(MixTrack {
-                    in_library: owned.contains(&group),
-                    track_name: track.title,
-                    artist_name: track.creator,
-                    album_name: track.album,
-                    release_group_mbid: group,
-                    artist_mbid: track.artist_mbids.first().cloned(),
-                    recording_mbid: Some(recording),
-                    library_file_id: None,
-                    track_number: None,
-                    disc_number: 1,
-                });
             }
+        };
+        let mut tracks = Vec::new();
+        let mut seen_recordings: HashSet<String> = HashSet::new();
+        for track in entries {
+            let Some(recording) = track.recording_mbid.clone() else {
+                continue;
+            };
+            let Some(group) = track
+                .release_group_mbid
+                .as_ref()
+                .or_else(|| groups.get(&recording))
+            else {
+                continue;
+            };
+            if !seen_recordings.insert(recording.to_ascii_lowercase()) {
+                continue;
+            }
+            let group = group.to_ascii_lowercase();
+            tracks.push(MixTrack {
+                in_library: owned.contains(&group),
+                track_name: track.title,
+                artist_name: track.creator,
+                album_name: track.album,
+                release_group_mbid: group,
+                artist_mbid: track.artist_mbids.first().cloned(),
+                recording_mbid: Some(recording),
+                library_file_id: None,
+                track_number: None,
+                disc_number: 1,
+            });
         }
         tracks.truncate(TRACK_CAP);
         tracks
+    }
+
+    /// The raw recommendations, dealt as ListenBrainz deals its weekly
+    /// playlists: none played in the last 60 days, at most [`PER_ARTIST`]
+    /// per artist, best first.
+    async fn raw_recommendations(
+        &self,
+        creds: &ListenBrainzCredentials,
+    ) -> Vec<RecommendationTrack> {
+        let listened_before = i64::try_from(self.now_epoch().saturating_sub(RECENTLY_PLAYED_SECS))
+            .unwrap_or(i64::MAX);
+        let recordings = match self
+            .sources
+            .recommended_recordings(creds, RAW_RECOMMENDATIONS, listened_before)
+            .await
+        {
+            Ok(recordings) => recordings,
+            Err(cause) => {
+                tracing::warn!(%cause, "personal mix: raw recommendations unavailable");
+                return Vec::new();
+            }
+        };
+        tracing::info!(
+            recordings = recordings.len(),
+            "personal mix: no weekly playlists; building from the raw recommendations"
+        );
+        let mut per_artist: HashMap<String, usize> = HashMap::new();
+        recordings
+            .into_iter()
+            .filter(|track| {
+                let artist = track
+                    .artist_mbids
+                    .first()
+                    .unwrap_or(&track.creator)
+                    .to_lowercase();
+                let taken = per_artist.entry(artist).or_default();
+                *taken += 1;
+                *taken <= PER_ARTIST
+            })
+            .take(TRACK_CAP)
+            .collect()
     }
 
     /// Top-up: the most played recording of artists similar to the seeds,
