@@ -9,7 +9,7 @@ use crate::downloads::quarantine::{QUARANTINE_TTL_SECONDS, QuarantineReason, fai
 use crate::downloads::source_tag::SourceTag;
 use crate::downloads::sources::{DownloadSource, SourceError, SourceHandle, TransferProgress};
 use crate::downloads::state::{AttemptDisposition, AttemptState, TaskStatus};
-use crate::downloads::store::{AttemptRow, TaskOutcome, TaskRow};
+use crate::downloads::store::{AttemptRow, StoreError, TaskOutcome, TaskRow};
 use crate::downloads::watchdog::{PollSample, WatchdogOutcome};
 use crate::reason::Reason;
 
@@ -578,11 +578,13 @@ impl DownloadWorker {
         }
     }
 
-    /// Fail one attempt over to the next candidate: blocklist the failed
-    /// release under `quarantine` (never for a reason that says nothing
-    /// against the source), hand the attempt to `cleanup_pass` for deferred
-    /// discard, and requeue the task in one write so the next pass enqueues
-    /// the following candidate without stalling `poll_round` on client DELETEs.
+    /// Fail one attempt over to the next candidate: hand the attempt to
+    /// `cleanup_pass` for deferred discard and requeue the task in one
+    /// write, so the next pass enqueues the following candidate without
+    /// stalling `poll_round` on client DELETEs. The write holds only while
+    /// the attempt is unchanged since it was read; only then is the failed
+    /// release blocklisted under `quarantine` (never for a reason that says
+    /// nothing against the source). Answers whether the attempt failed over.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn fail_over(
         &self,
@@ -593,7 +595,42 @@ impl DownloadWorker {
         handle: &SourceHandle,
         outcome: TaskOutcome<'_>,
         quarantine: Option<QuarantineReason>,
-    ) {
+    ) -> bool {
+        let attempt_id = attempt.id.clone();
+        let revision = attempt.row_revision;
+        let task_id = task.id.clone();
+        let (reason, text) = (outcome.reason, outcome.text.to_owned());
+        let error_code = (reason == Reason::NeverStarted).then_some(Reason::NeverStarted.code());
+        let failed_over = self
+            .step("downloads.fail_over", move |store| {
+                store
+                    .transition_attempt(
+                        &attempt_id,
+                        revision,
+                        AttemptState::CleanupPending,
+                        now,
+                        Some(AttemptDisposition::Discard),
+                        error_code,
+                        true,
+                    )?
+                    .ok_or_else(|| {
+                        StoreError::InvalidTransition(format!(
+                            "attempt {attempt_id} changed before it could fail over"
+                        ))
+                    })?;
+                store.reset_task_progress(&task_id, now)?;
+                store.transition_task(
+                    &task_id,
+                    TaskStatus::Queued,
+                    now,
+                    Some(TaskOutcome::new(reason, &text)),
+                )
+            })
+            .await
+            .is_some();
+        if !failed_over {
+            return false;
+        }
         source.note_attempt_failure(handle, outcome.reason);
         if let Some(quarantine) = quarantine
             && outcome.reason.against_source()
@@ -601,36 +638,13 @@ impl DownloadWorker {
             self.quarantine_failed(task, attempt, handle, quarantine, outcome, now)
                 .await;
         }
-        let attempt_id = attempt.id.clone();
-        let revision = attempt.row_revision;
-        let task_id = task.id.clone();
-        let (reason, text) = (outcome.reason, outcome.text.to_owned());
-        let error_code = (reason == Reason::NeverStarted).then_some(Reason::NeverStarted.code());
-        self.step("downloads.fail_over", move |store| {
-            store.transition_attempt(
-                &attempt_id,
-                revision,
-                AttemptState::CleanupPending,
-                now,
-                Some(AttemptDisposition::Discard),
-                error_code,
-                true,
-            )?;
-            store.reset_task_progress(&task_id, now)?;
-            store.transition_task(
-                &task_id,
-                TaskStatus::Queued,
-                now,
-                Some(TaskOutcome::new(reason, &text)),
-            )
-        })
-        .await;
         if let Ok(mut cache) = self.poll_cache.lock() {
             cache.remove(&task.id);
         }
         if let Ok(mut waits) = self.landing_waits.lock() {
             waits.remove(&attempt.id);
         }
+        true
     }
 
     /// Blocklist a failed release by source identity, scoped to the album
