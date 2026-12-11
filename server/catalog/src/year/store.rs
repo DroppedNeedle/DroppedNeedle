@@ -251,6 +251,7 @@ fn link_by_title(conn: &Connection, listens: &mut [YearPlay]) -> rusqlite::Resul
             continue;
         };
         listen.track_id = Some(track.track_id.clone());
+        listen.availability = Some(track.availability);
         listen.track_title = Some(track.track_title.clone());
         listen.album_id.clone_from(&track.album_id);
         listen.album_title.clone_from(&track.album_title);

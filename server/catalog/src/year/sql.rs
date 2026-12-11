@@ -13,6 +13,7 @@
 
 use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_library::recording_mbid;
+use droppedneedle_library::scan::models::Availability;
 
 use crate::local::sql::{musicbrainz, owned_album};
 
@@ -42,9 +43,11 @@ droppedneedle_kernel::sql! {
     /// that album is owned (live with files), the only albums a list may
     /// show. The recording is the track's (its match, else its tags), else
     /// the one the play carries. The length is the play's, else its track's
-    /// current length; NULL when neither is above 0.
+    /// current length; NULL when neither is above 0. The track keeps its
+    /// availability, so only one that is indexed is offered to play.
     pub(super) YEAR_PLAYS = "SELECT h.played_at AS played_at, \
-         h.local_track_id AS track_id, t.title AS track_title, h.track_name AS track_name, \
+         h.local_track_id AS track_id, t.availability AS availability, \
+         t.title AS track_title, h.track_name AS track_name, \
          a.id AS album_id, a.title AS album_title, \
          COALESCE(" + (owned_album!("a")) + ", 0) AS album_listed, \
          h.local_artist_id AS artist_id, r.display_name AS artist_display, \
@@ -80,7 +83,8 @@ droppedneedle_kernel::sql! {
     /// without a track is linked by title and artist in Rust, through
     /// [`TITLED_TRACKS`].
     pub(crate) YEAR_LISTENS = "SELECT l.listened_at AS played_at, \
-         t.id AS track_id, t.title AS track_title, l.track_name AS track_name, \
+         t.id AS track_id, t.availability AS availability, \
+         t.title AS track_title, l.track_name AS track_name, \
          a.id AS album_id, a.title AS album_title, \
          COALESCE(" + (owned_album!("a")) + ", 0) AS album_listed, \
          r.id AS artist_id, r.display_name AS artist_display, \
@@ -139,7 +143,8 @@ droppedneedle_kernel::sql! {
     /// credits (none: once, with no artist), in [`LINK_ORDER`] and then
     /// credit order. The artist columns are a live credited artist's; the
     /// credit's own MusicBrainz id stays when its artist is retired.
-    pub(super) TITLED_TRACKS = "SELECT t2.id AS track_id, t2.title AS track_title, \
+    pub(super) TITLED_TRACKS = "SELECT t2.id AS track_id, t2.availability AS availability, \
+         t2.title AS track_title, \
          t2.title_folded AS title_folded, t2.artist_name_folded AS artist_folded, \
          a2.id AS album_id, a2.title AS album_title, \
          COALESCE(" + (owned_album!("a2")) + ", 0) AS album_listed, \
@@ -162,6 +167,7 @@ droppedneedle_kernel::sql! {
          " + LINK_ORDER + ", ta.position";
     pub(super) row TitledTrack for [TITLED_TRACKS] {
         track_id: String,
+        availability: Availability,
         track_title: String,
         title_folded: String,
         artist_folded: Option<String>,
@@ -180,6 +186,7 @@ droppedneedle_kernel::sql! {
     pub(crate) row YearPlay for [YEAR_PLAYS, YEAR_LISTENS] {
         played_at: Millis,
         track_id: Option<String>,
+        availability: Option<Availability>,
         track_title: Option<String>,
         track_name: String,
         album_id: Option<String>,

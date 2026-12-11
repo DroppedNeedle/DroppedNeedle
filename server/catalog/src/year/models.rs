@@ -19,6 +19,20 @@ pub enum YearReviewState {
     TooFewPlays,
 }
 
+/// Whether a top song has a library copy that plays.
+///
+/// Listed best first: a song shows the best copy it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum YearReviewSongCopy {
+    /// Its track is in the library and plays.
+    Plays,
+    /// Its track's file is missing: no copy plays.
+    Missing,
+    /// No track, or only tracks taken out of the library.
+    NotInLibrary,
+}
+
 /// The years a person can look back on, newest first.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct YearReviewYears {
@@ -156,9 +170,13 @@ pub struct YearReviewArtist {
 /// A song in a list: one recording, however many copies of it were played.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct YearReviewSong {
-    /// The library track played most for it; null when none was.
+    /// The track that plays it, the one played most when several do; null
+    /// when none can play.
     pub id: Option<String>,
-    /// That track's album; null when it has none.
+    /// Whether the library has a copy of it that plays.
+    pub copy: YearReviewSongCopy,
+    /// The album of the track shown for it, which may be one that can't
+    /// play; null when it has none.
     pub album_id: Option<String>,
     /// That album's title; null when `album_id` is.
     pub album_name: Option<String>,

@@ -6,13 +6,14 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
 use droppedneedle_kernel::db::fold::fold_text;
+use droppedneedle_library::scan::models::Availability;
 use droppedneedle_library::scan::naming::{UNKNOWN_ARTIST, VARIOUS_ARTISTS, artist_name_key};
 use droppedneedle_providers::musicbrainz::is_valid_mbid;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
-use super::models::YearReviewState;
+use super::models::{YearReviewSongCopy, YearReviewState};
 use super::sql::{YearGenre, YearPlay};
 use crate::discover::engine::history::SAME_PLAY_MS;
 
@@ -327,8 +328,10 @@ pub struct PlayedArtist {
 pub struct PlayedSong {
     /// Its tally, named by the track that shows it.
     pub tally: Tally<String>,
-    /// That track; none when no play of it had one.
+    /// That track, when it plays.
     pub track_id: Option<String>,
+    /// Whether that track plays.
+    pub copy: YearReviewSongCopy,
     /// That track's album.
     pub album_id: Option<String>,
     /// That album's title; none when there is no album.
@@ -626,8 +629,16 @@ pub fn work_out(plays: &[YearPlay], zone: &TimeZone, current: bool) -> Worked {
     }
 }
 
-/// A track's plays, first play, title, album (id and title) and artist shown.
-type TrackTally = (u64, i64, String, Option<(String, String)>, String);
+/// A track's plays, first play, title, album (id and title), artist shown
+/// and availability.
+type TrackTally = (
+    u64,
+    i64,
+    String,
+    Option<(String, String)>,
+    String,
+    Option<Availability>,
+);
 
 /// One song's plays, per track that played it.
 struct SongTracks {
@@ -670,6 +681,7 @@ impl SongTracks {
                             .clone()
                             .map(|id| (id, play.album_title.clone().unwrap_or_default())),
                         artist_shown(play),
+                        play.availability,
                     )
                 })
                 .0 += 1;
@@ -684,17 +696,26 @@ impl SongTracks {
         }
     }
 
-    /// The song shown by its track with most plays, the earlier first play
-    /// on a tie.
+    /// The song shown by a track that plays, else by one whose file is
+    /// missing, else by one taken out of the library; among those by the
+    /// one with most plays, the earlier first play on a tie.
     fn shown(self, key: String) -> PlayedSong {
+        let copy = |availability: Option<Availability>| match availability {
+            Some(Availability::Indexed) => YearReviewSongCopy::Plays,
+            Some(Availability::Missing) => YearReviewSongCopy::Missing,
+            Some(Availability::Excluded) | None => YearReviewSongCopy::NotInLibrary,
+        };
         let track = self.tracks.into_iter().min_by(|(a_id, a), (b_id, b)| {
-            b.0.cmp(&a.0)
+            copy(a.5)
+                .cmp(&copy(b.5))
+                .then(b.0.cmp(&a.0))
                 .then(a.1.cmp(&b.1))
                 .then_with(|| a_id.cmp(b_id))
         });
         match track {
-            Some((id, (_, _, title, album, artist_name))) => {
+            Some((id, (_, _, title, album, artist_name, availability))) => {
                 let (album_id, album_name) = album.unzip();
+                let copy = copy(availability);
                 PlayedSong {
                     tally: Tally {
                         key,
@@ -702,7 +723,8 @@ impl SongTracks {
                         first_at: self.first_at,
                         name: title,
                     },
-                    track_id: Some(id),
+                    track_id: (copy == YearReviewSongCopy::Plays).then_some(id),
+                    copy,
                     album_id,
                     album_name,
                     release_mbid: None,
@@ -717,6 +739,7 @@ impl SongTracks {
                     name: self.name,
                 },
                 track_id: None,
+                copy: YearReviewSongCopy::NotInLibrary,
                 album_id: None,
                 album_name: None,
                 release_mbid: self.release_mbid,

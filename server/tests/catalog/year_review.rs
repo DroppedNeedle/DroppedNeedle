@@ -47,7 +47,7 @@ fn album(id: &str, title: &str, artist: &str) -> String {
     )
 }
 
-/// A track of `seconds` on `album`, indexed or `missing`.
+/// A track of `seconds` on `album`, `indexed`, `excluded` or `missing`.
 fn track(id: &str, album: &str, title: &str, seconds: f64, availability: &str) -> String {
     format!(
         "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
@@ -155,7 +155,10 @@ async fn year_in_review_counts_genres_zones_new_artists_and_listens() {
 /// playback event, not another person's plays. A play counts for the album
 /// its track is on now, a removed album's plays count in the totals but
 /// it tops no list, a length falls back to the track's, and under 30 plays
-/// the lists are empty.
+/// the lists are empty. A top song shows a copy that plays over a missing
+/// one with more plays; one whose only copy is missing says so and keeps its
+/// album, one whose only copy is excluded is not in the library, and
+/// neither has a track to queue.
 async fn phase_counts_callers_own_plays(app: &TestApp) {
     const GROUP: &str = "1f9e3a5c-7b2d-4c8e-9a6f-0d1e2b3c4a5d";
     const ARTIST: &str = "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a";
@@ -171,8 +174,13 @@ async fn phase_counts_callers_own_plays(app: &TestApp) {
         album("alb-then", "Where It Was", "art-1"),
         album("alb-gone", "Gone Away", "art-1"),
         track("trk-1", "alb-now", "Moved Song", 180.0, "indexed"),
+        track("trk-1-old", "alb-now", "Moved Song", 180.0, "missing"),
         track("trk-then", "alb-then", "Stayed", 180.0, "indexed"),
         track("trk-gone", "alb-gone", "Lost Song", 100.0, "missing"),
+        track("trk-out", "alb-gone", "A Song", 0.0, "excluded"),
+        "UPDATE local_tracks SET embedded_recording_mbid = \
+         '2e3f4a5b-6c7d-4e8f-9a0b-1c2d3e4f5a6b' WHERE id IN ('trk-1', 'trk-1-old');"
+            .to_owned(),
         format!(
             "INSERT INTO local_album_external_identities (local_album_id, \
              release_group_mbid, decision_source, selected_at) \
@@ -182,18 +190,21 @@ async fn phase_counts_callers_own_plays(app: &TestApp) {
         format!(
             "INSERT INTO local_track_genres (local_track_id, position, name, folded_name, \
              source) VALUES ('trk-1', 0, 'Shoegaze', 'shoegaze', 'local'), \
-             ('trk-1', 1, 'Dream Pop', 'dream pop', 'local'); \
+             ('trk-1', 1, 'Dream Pop', 'dream pop', 'local'), \
+             ('trk-1-old', 0, 'Shoegaze', 'shoegaze', 'local'), \
+             ('trk-1-old', 1, 'Dream Pop', 'dream pop', 'local'); \
              INSERT INTO catalog_artist_genres (artist_mbid, genre_folded, genre, learned_at) \
              VALUES ('{ARTIST}', 'indie', 'Indie', 0), ('{ARTIST}', 'shoegaze', 'Shoegaze', 0);"
         ),
     ]
     .concat();
     let march = at(2025, 3, 10, 12, 0);
+    // The missing copy of Moved Song has the most plays.
     for n in 0..20 {
         seed += &play(
             &format!("ada-now-{n}"),
             &ada.user_id,
-            Some("trk-1"),
+            Some(if n < 8 { "trk-1" } else { "trk-1-old" }),
             Some("alb-then"),
             Some("art-1"),
             ("Moved Song", "Ada Lovelace Band"),
@@ -226,7 +237,7 @@ async fn phase_counts_callers_own_plays(app: &TestApp) {
         seed += &play(
             &format!("ada-named-{n}"),
             &ada.user_id,
-            None,
+            (n == 0).then_some("trk-out"),
             None,
             id,
             ("A Song", name),
@@ -298,9 +309,27 @@ async fn phase_counts_callers_own_plays(app: &TestApp) {
     );
     assert_eq!(year["top_artists"][4]["name"], "The Busker", "{year}");
     assert_eq!(
-        ids(&year["top_songs"])[..2],
-        [json!("trk-1"), json!("trk-gone")],
+        ids(&year["top_songs"])[..3],
+        [json!("trk-1"), Value::Null, Value::Null],
+        "only a copy that plays is queued: {year}"
+    );
+    let copies: Vec<Value> = year["top_songs"]
+        .as_array()
+        .map(|songs| songs[..3].iter().map(|song| song["copy"].clone()).collect())
+        .unwrap_or_default();
+    assert_eq!(
+        copies,
+        [json!("plays"), json!("missing"), json!("not_in_library")],
         "{year}"
+    );
+    assert_eq!(
+        (
+            year["top_songs"][0]["plays"].clone(),
+            year["top_songs"][1]["album_id"].clone(),
+            year["top_songs"][2]["name"].clone()
+        ),
+        (json!(20), json!("alb-gone"), json!("A Song")),
+        "a missing song keeps its album: {year}"
     );
     assert_eq!(year["top_songs"][0]["album_id"], "alb-now", "{year}");
     assert_eq!(year["top_songs"][0]["album_name"], "Where It Is", "{year}");

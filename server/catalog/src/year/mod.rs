@@ -360,6 +360,7 @@ impl YearReviews {
             .iter()
             .map(|song| YearReviewSong {
                 id: song.track_id.clone(),
+                copy: song.copy,
                 album_id: song.album_id.clone(),
                 album_name: song.album_name.clone(),
                 release_group_mbid: song.album_id.as_deref().and_then(album_group),

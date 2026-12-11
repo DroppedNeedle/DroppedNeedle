@@ -62,6 +62,7 @@ describe('storyCards', () => {
 			top_songs: [
 				{
 					id: null,
+					copy: 'not_in_library' as const,
 					name: 'Song 1',
 					artist_name: 'A1',
 					album_id: null,
@@ -74,6 +75,7 @@ describe('storyCards', () => {
 				},
 				{
 					id: null,
+					copy: 'not_in_library' as const,
 					name: 'Song 2',
 					artist_name: 'A1',
 					album_id: null,
@@ -86,6 +88,7 @@ describe('storyCards', () => {
 				},
 				{
 					id: 's3',
+					copy: 'plays' as const,
 					name: 'Song 3',
 					artist_name: 'A1',
 					album_id: null,
