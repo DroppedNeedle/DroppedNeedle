@@ -31,9 +31,10 @@ const artists = Array.from({ length: 10 }, (_, i) => ({
 	listened_ms: 0,
 	art_missing: true
 }));
-// The last two songs are not in the library.
+// The sixth song's file is missing and the last two are not in the library.
 const songs = Array.from({ length: 10 }, (_, i) => ({
-	id: i < 8 ? `track-${i + 1}` : null,
+	id: i < 8 && i !== 5 ? `track-${i + 1}` : null,
+	copy: i === 5 ? ('missing' as const) : i < 8 ? ('plays' as const) : ('not_in_library' as const),
 	album_id: i < 8 ? `album-${i + 1}` : null,
 	album_name: i < 8 ? `Album ${i + 1}` : null,
 	release_group_mbid: null,
@@ -181,12 +182,13 @@ describe('a year in review', () => {
 		await expect.element(page.getByRole('cell', { name: '1 JAN 00:14' })).toBeInTheDocument();
 		await expect.element(page.getByRole('link', { name: '2026', exact: true })).toBeVisible();
 
-		// Songs not in the library say so, and Play all queues the rest in rank order.
+		// Songs that can't play say why, and Play all queues the rest in rank order.
 		const topSongs = page.getByRole('region', { name: 'Top songs' });
 		await expect.poll(() => topSongs.getByText('Not in library').elements().length).toBe(2);
+		await expect.element(topSongs.getByText('Missing', { exact: true })).toBeVisible();
 		await topSongs.getByRole('button', { name: 'Play all' }).click();
 		expect(play.mock.calls[0]?.[0].map((item) => item.trackSourceId)).toEqual(
-			Array.from({ length: 8 }, (_, i) => `track-${i + 1}`)
+			[1, 2, 3, 4, 5, 7, 8].map((n) => `track-${n}`)
 		);
 		vi.restoreAllMocks();
 	});

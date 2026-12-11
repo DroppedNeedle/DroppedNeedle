@@ -1,8 +1,10 @@
 <!--
 	The top ten songs on the page's one paper panel, with Play all, which
-	queues the songs the library holds a track for, in rank order. A song
-	with no track says "Not in library" under its artist, its title and rank
-	muted, so Play all leaving it out is no surprise.
+	queues the songs whose library copy plays, in rank order. A song whose
+	file is missing says "Missing" and keeps its cover; one never in the
+	library, or excluded, says "Not in library". Either way the chip sits
+	under the artist and the title and rank are muted, so Play all leaving
+	it out is no surprise.
 -->
 <script lang="ts">
 	import { Play } from 'lucide-svelte';
@@ -58,7 +60,9 @@
 	}
 
 	const queue = $derived(
-		shown.flatMap((song) => (song.id ? [queueItem({ ...song, id: song.id })] : []))
+		shown.flatMap((song) =>
+			song.copy === 'plays' && song.id ? [queueItem({ ...song, id: song.id })] : []
+		)
 	);
 
 	function playAll() {
@@ -83,7 +87,10 @@
 						? coverPath('release', song.release_mbid, 250)
 						: null}
 				<li class="yr-songs__row">
-					<span class={['yr-songs__rank', !song.id && 'text-muted']} aria-hidden="true">
+					<span
+						class={['yr-songs__rank', song.copy !== 'plays' && 'text-muted']}
+						aria-hidden="true"
+					>
 						{i + 1}
 					</span>
 					<span class="yr-songs__cover">
@@ -102,9 +109,13 @@
 						/>
 					</span>
 					<span class="yr-songs__words">
-						<span class={['yr-songs__name', !song.id && 'text-muted']}>{song.name}</span>
+						<span class={['yr-songs__name', song.copy !== 'plays' && 'text-muted']}>
+							{song.name}
+						</span>
 						<span class="yr-songs__artist">{song.artist_name}</span>
-						{#if !song.id}
+						{#if song.copy === 'missing'}
+							<StatusChip tone="warning" class="mt-1 self-start">Missing</StatusChip>
+						{:else if song.copy === 'not_in_library'}
 							<StatusChip tone="neutral" class="mt-1 self-start">Not in library</StatusChip>
 						{/if}
 					</span>

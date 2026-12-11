@@ -90269,6 +90269,7 @@
         "type": "object",
         "description": "A song in a list: one recording, however many copies of it were played.",
         "required": [
+          "copy",
           "cover_available",
           "name",
           "artist_name",
@@ -90281,7 +90282,7 @@
               "string",
               "null"
             ],
-            "description": "That track's album; null when it has none."
+            "description": "The album of the track shown for it, which may be one that can't\nplay; null when it has none."
           },
           "album_name": {
             "type": [
@@ -90298,6 +90299,10 @@
             "type": "string",
             "description": "Its artist."
           },
+          "copy": {
+            "$ref": "#/components/schemas/YearReviewSongCopy",
+            "description": "Whether the library has a copy of it that plays."
+          },
           "cover_available": {
             "type": "boolean",
             "description": "True when that album has art of its own (a folder or embedded\nimage), which the library cover route serves."
@@ -90307,7 +90312,7 @@
               "string",
               "null"
             ],
-            "description": "The library track played most for it; null when none was."
+            "description": "The track that plays it, the one played most when several do; null\nwhen none can play."
           },
           "name": {
             "type": "string",
@@ -90334,6 +90339,15 @@
             "description": "The imported listen's release, for artwork when there is no local track."
           }
         }
+      },
+      "YearReviewSongCopy": {
+        "type": "string",
+        "description": "Whether a top song has a library copy that plays.\n\nListed best first: a song shows the best copy it has.",
+        "enum": [
+          "plays",
+          "missing",
+          "not_in_library"
+        ]
       },
       "YearReviewState": {
         "type": "string",

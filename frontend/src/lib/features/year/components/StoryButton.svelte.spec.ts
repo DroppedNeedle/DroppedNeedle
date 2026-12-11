@@ -21,6 +21,7 @@ function review(state: YearReview['state'] = 'complete'): YearReview {
 	});
 	const song = (n: number) => ({
 		id: `s${n}`,
+		copy: 'plays' as const,
 		name: `Song ${n}`,
 		artist_name: `Artist ${n}`,
 		album_id: null,
