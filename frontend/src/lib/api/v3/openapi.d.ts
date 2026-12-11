@@ -15202,6 +15202,10 @@ export interface components {
             membership: {
                 [key: string]: string[];
             };
+            /** @description Request index to editable playlists holding the same verified recording. */
+            recording_membership?: {
+                [key: string]: string[];
+            };
         };
         /**
          * @description Which checkpoint mode produced an outcome record.
@@ -30832,6 +30836,8 @@ export interface components {
             album_name: string;
             /** @description Artist name. */
             artist_name: string;
+            /** @description Local file ID for an additional exact recording check, when available. */
+            local_track_id?: string | null;
             /** @description Track title. */
             track_name: string;
         };

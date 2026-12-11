@@ -11,7 +11,7 @@ use droppedneedle_kernel::db::time::Millis;
 use super::models::{AlbumPick, FiledKind, SourceAlbumKind};
 
 use droppedneedle_auth::listed_user;
-use droppedneedle_library::{copy_of_group, holds_recording, owns_group};
+use droppedneedle_library::{copy_of_group, holds_recording, owns_group, verified_recordings};
 
 /// The playlist over an alias is not one only the app writes: a list on
 /// rotation (`super::rotation`) or a list Discover keeps for its owner's
@@ -266,6 +266,23 @@ droppedneedle_kernel::sql! {
          JOIN q ON q.track_name = t.track_name \
          AND q.artist_name = t.artist_name AND q.album_name = t.album_name \
          ORDER BY q.idx, t.playlist_id";
+    /// Editable playlists that hold the verified recording of each file in JSON array `?2`.
+    pub(super) RECORDING_MEMBERSHIP = "WITH seeds AS MATERIALIZED ( \
+        SELECT j.key AS idx, COALESCE(live.id, aliases.local_track_id) AS track_id FROM json_each(?2) j \
+        LEFT JOIN local_tracks live ON live.id = j.value AND live.availability = 'indexed' \
+        LEFT JOIN local_track_aliases aliases ON live.id IS NULL AND aliases.alias = j.value \
+        WHERE j.type = 'text' \
+    ), proof AS MATERIALIZED (" + (verified_recordings!(track "IN (SELECT track_id FROM seeds)"))
+        + "), copies AS MATERIALIZED (" + (verified_recordings!("IN (SELECT recording FROM proof)"))
+        + ") SELECT DISTINCT s.idx, p.id AS playlist_id FROM seeds s \
+        JOIN proof ON proof.track_id = s.track_id \
+        JOIN copies ON copies.recording = proof.recording \
+        CROSS JOIN catalog_playlist_tracks t ON t.library_file_id = copies.track_id \
+        CROSS JOIN catalog_playlists p ON p.id = t.playlist_id WHERE " + EDITABLE
+        + " ORDER BY s.idx, p.id";
+    pub(super) row RecordingMembership for [RECORDING_MEMBERSHIP] {
+        idx: u64, playlist_id: String,
+    }
 
     /// Whether playlist `?1` is user `?2`'s to change: theirs and not a
     /// list only the app writes.
