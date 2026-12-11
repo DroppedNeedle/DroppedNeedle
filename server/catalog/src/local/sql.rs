@@ -52,6 +52,8 @@ use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_library::corrections::continuation::CURRENT_TRACK;
 use rusqlite::types::Value;
 
+use crate::collections::sql::personal_track_ratings;
+
 use super::player::{
     AlbumKey, AlbumSequence, AlbumShape, HistoryKey, ItemKind, KeyedBy, PlayedFilter, TextMatch,
     TrackKey, TrackSequence, TrackShape,
@@ -253,6 +255,14 @@ macro_rules! artist_min_appearances {
 /// Whether one user rated an item, its kind and id column given, within a
 /// span of stars. Binds the user, the fewest stars, then the most.
 macro_rules! rated_within {
+    ("track", $item_id:literal) => {
+        concat!(
+            $item_id,
+            " IN (SELECT item_id FROM (",
+            personal_track_ratings!("?"),
+            ") WHERE rating BETWEEN ? AND ?)"
+        )
+    };
     ($kind:literal, $item_id:literal) => {
         concat!(
             "EXISTS (SELECT 1 FROM catalog_user_ratings ur WHERE ur.user_id = ? \
@@ -570,9 +580,9 @@ droppedneedle_kernel::sql! {
                 json_extract(value, '$.op') AS op, json_extract(value, '$.value') AS argument \
             FROM json_each(?) \
         ), account(user_id) AS (SELECT ?), hits(rule_id, track_id) AS ( \
-            SELECT rule_id, r.item_id FROM rules CROSS JOIN catalog_user_ratings r \
-            WHERE field = 'rating' AND r.user_id = (SELECT user_id FROM account) \
-                AND r.item_kind = 'track' AND CASE op WHEN 'is' THEN r.rating = argument \
+            SELECT rule_id, r.item_id FROM rules CROSS JOIN ("
+            + (personal_track_ratings!("(SELECT user_id FROM account WHERE EXISTS (SELECT 1 FROM rules WHERE field = 'rating'))"))
+            + ") r WHERE field = 'rating' AND CASE op WHEN 'is' THEN r.rating = argument \
                     WHEN 'atLeast' THEN r.rating >= argument WHEN 'atMost' THEN r.rating <= argument END \
             UNION ALL \
             SELECT rule_id, f.item_id FROM rules CROSS JOIN catalog_user_favorites f \

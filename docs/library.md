@@ -174,6 +174,12 @@ On a local album, open a song’s menu and choose **Find other copies** to see o
 
 In **Other copies**, choose a rating and select **Apply to all copies** to update your rating for every verified local copy of that recording. The same control can clear those ratings.
 
+In **Profile → Account**, enable **Share my ratings across recording copies**
+to do this automatically. When copies already have different ratings, the
+recording starts at your highest rating. A rating or clear you make while
+sharing is on takes precedence, including on copies added later. Switch the
+setting off to use your original per-file ratings again.
+
 ## Albums from the import folder
 
 Albums taken from the [import folder](downloads.md#import-folder) go where downloads go: the first library folder whose policy is Automatic at the path the import naming script gives them, else the first library folder where no file is Excluded. Their covers, cue sheets and logs go beside them. One nothing identifies goes in as a local-only album, its tags left as they came. They count as dropped albums for Library Management, so **Import folder and uploads** under Automatic organizing on its Rules tab covers them too.

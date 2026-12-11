@@ -28810,6 +28810,70 @@
         ]
       }
     },
+    "/api/v3/me/recording-ratings": {
+      "get": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "Read the signed-in listener's recording rating preference.",
+        "operationId": "get_recording_ratings_preference",
+        "responses": {
+          "200": {
+            "description": "Recording rating preference",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingRatingPreference"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "Change the signed-in listener's recording rating preference.",
+        "operationId": "put_recording_ratings_preference",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordingRatingPreference"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved recording rating preference",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingRatingPreference"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/me/rotation": {
       "get": {
         "tags": [
@@ -77062,6 +77126,20 @@
             "minimum": 0
           }
         }
+      },
+      "RecordingRatingPreference": {
+        "type": "object",
+        "description": "The signed-in listener's recording rating preference.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Treat verified copies as one recording when reading or editing ratings."
+          }
+        },
+        "additionalProperties": false
       },
       "RecoveryCodeResponse": {
         "type": "object",

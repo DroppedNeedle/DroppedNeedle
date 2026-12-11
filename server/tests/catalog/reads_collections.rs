@@ -260,6 +260,116 @@ fn track(name: &str) -> Value {
 }
 
 #[tokio::test]
+async fn automatic_recording_rating_uses_the_highest_copy_until_edited() {
+    let rig = Rig::open().await;
+    rig.seed_library().await;
+    rig.seed_owned_album("rg-a").await;
+    rig.runtime.db().write(
+        droppedneedle_kernel::db::Lane::Foreground,
+        "seed automatic recording ratings",
+        |tx| {
+            tx.execute_batch(
+                "UPDATE local_tracks SET embedded_recording_mbid = 'a0b11111-2222-4333-8444-555555555555'
+                 WHERE id IN ('trk-9', 'trk-a1', 'trk-a2');
+                 UPDATE local_tracks SET embedded_recording_mbid = upper(embedded_recording_mbid)
+                 WHERE id = 'trk-a1';
+                 INSERT INTO local_track_external_identities
+                    (local_track_id, provider, recording_mbid, decision_source, selected_at)
+                 VALUES ('trk-a2', 'musicbrainz', 'a0b11111-2222-4333-8444-555555555555',
+                         'automatic', 1);
+                 INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, rated_at)
+                 VALUES ('u-ada','track','trk-9',3,1), ('u-ada','track','trk-a1',5,2),
+                        ('u-bob','track','trk-a1',2,3), ('u-ada','track','trk-a2',1,4);",
+            )?;
+            Ok::<_, droppedneedle_kernel::db::DbError>(())
+        },
+    ).await.unwrap();
+    let app = rig.app();
+    let preference = "/api/v3/me/recording-ratings";
+    let lookup = "/api/v3/ratings/lookup";
+    let items = json!({"track_ids":["trk-9","trk-a1","trk-a2"]});
+    let (_, state) = call(&app, Method::GET, preference, Some(ADA), None).await;
+    assert_eq!(state, json!({"enabled":false}));
+    let (status, _) = call(
+        &app,
+        Method::PUT,
+        preference,
+        Some(ADA),
+        Some(json!({"enabled":true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, ratings) = call(&app, Method::POST, lookup, Some(ADA), Some(items.clone())).await;
+    assert_eq!(ratings["tracks"], json!({"trk-9":5,"trk-a1":5,"trk-a2":1}));
+    let (_, ratings) = call(
+        &app,
+        Method::POST,
+        lookup,
+        Some(ADA),
+        Some(json!({"track_ids":["trk-9"]})),
+    )
+    .await;
+    assert_eq!(
+        ratings["tracks"],
+        json!({"trk-9":5}),
+        "the highest copy can be outside the lookup batch"
+    );
+    let (_, ratings) = call(&app, Method::POST, lookup, Some(BOB), Some(items.clone())).await;
+    assert_eq!(ratings["tracks"], json!({"trk-a1":2}));
+
+    let item = "/api/v3/ratings/track/trk-9";
+    let (status, _) = call(
+        &app,
+        Method::PUT,
+        item,
+        Some(ADA),
+        Some(json!({"rating":4})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    rig.runtime
+        .db()
+        .write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "verify a newly found recording copy",
+            |tx| {
+                tx.execute(
+                    "UPDATE local_album_external_identities SET release_mbid = 'release-a'
+                     WHERE local_album_id = 'alb-a' AND provider = 'musicbrainz'",
+                    [],
+                )?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+        .await
+        .unwrap();
+    let (_, ratings) = call(&app, Method::POST, lookup, Some(ADA), Some(items.clone())).await;
+    assert_eq!(ratings["tracks"], json!({"trk-9":4,"trk-a1":4,"trk-a2":4}));
+    let (status, _) = call(
+        &app,
+        Method::PUT,
+        item,
+        Some(ADA),
+        Some(json!({"rating":0})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, ratings) = call(&app, Method::POST, lookup, Some(ADA), Some(items.clone())).await;
+    assert_eq!(ratings["tracks"], json!({}));
+    let (status, _) = call(
+        &app,
+        Method::PUT,
+        preference,
+        Some(ADA),
+        Some(json!({"enabled":false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, ratings) = call(&app, Method::POST, lookup, Some(ADA), Some(items)).await;
+    assert_eq!(ratings["tracks"], json!({"trk-9":3,"trk-a1":5,"trk-a2":1}));
+}
+
+#[tokio::test]
 async fn rating_verified_recording_copies_is_explicit_and_account_scoped() {
     let rig = Rig::open().await;
     rig.seed_library().await;

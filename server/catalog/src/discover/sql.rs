@@ -15,6 +15,7 @@ use super::listening::band_links::{BandLinkKind, LinkDirection};
 use super::models::MixTrackKind;
 
 use crate::artwork::local::art_tracks_column;
+use crate::collections::sql::personal_track_ratings;
 use crate::local::sql::{
     ALBUM_RELEASE_KEY, ALBUM_RELEASE_YEAR, OPEN_REQUEST, musicbrainz, owned_album, owned_artist,
     track_codec,
@@ -596,7 +597,7 @@ droppedneedle_kernel::sql! {
            WHERE f.user_id = ?1 AND f.item_kind = 'album' \
          UNION ALL SELECT 'track', ta.local_artist_id FROM catalog_user_favorites f \
            JOIN local_track_artists ta ON ta.local_track_id = f.item_id AND ta.position = 0 \
-           WHERE f.user_id = ?1 AND f.item_kind = 'track') \
+         ) \
          SELECT lower(ai.provider_artist_id) AS mbid, MIN(r.display_name) AS name, \
          SUM(s.kind = 'artist') AS artists, SUM(s.kind = 'album') AS albums, \
          SUM(s.kind = 'track') AS tracks FROM s"
@@ -616,9 +617,9 @@ droppedneedle_kernel::sql! {
          UNION ALL SELECT f.rating, a.album_artist_id FROM catalog_user_ratings f \
            JOIN local_albums a ON a.id = f.item_id \
            WHERE f.user_id = ?1 AND f.item_kind = 'album' \
-         UNION ALL SELECT f.rating, ta.local_artist_id FROM catalog_user_ratings f \
+         UNION ALL SELECT f.rating, ta.local_artist_id FROM (" + (personal_track_ratings!("?1")) + ") f \
            JOIN local_track_artists ta ON ta.local_track_id = f.item_id AND ta.position = 0 \
-           WHERE f.user_id = ?1 AND f.item_kind = 'track') \
+         ) \
          SELECT lower(ai.provider_artist_id) AS mbid, MIN(r.display_name) AS name, \
          SUM(s.rating = 5) AS fives, SUM(s.rating = 4) AS fours, \
          SUM(s.rating <= 2) AS lows FROM s"

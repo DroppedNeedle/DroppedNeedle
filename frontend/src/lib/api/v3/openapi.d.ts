@@ -7237,6 +7237,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/me/recording-ratings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the signed-in listener's recording rating preference. */
+        get: operations["get_recording_ratings_preference"];
+        /** Change the signed-in listener's recording rating preference. */
+        put: operations["put_recording_ratings_preference"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/me/rotation": {
         parameters: {
             query?: never;
@@ -26609,6 +26627,11 @@ export interface components {
              * @description Plays.
              */
             listens: number;
+        };
+        /** @description The signed-in listener's recording rating preference. */
+        RecordingRatingPreference: {
+            /** @description Treat verified copies as one recording when reading or editing ratings. */
+            enabled: boolean;
         };
         /** @description A minted recovery code. The code appears here once, never again. */
         RecoveryCodeResponse: {
@@ -53014,6 +53037,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_recording_ratings_preference: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Recording rating preference */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingRatingPreference"];
+                };
+            };
+        };
+    };
+    put_recording_ratings_preference: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecordingRatingPreference"];
+            };
+        };
+        responses: {
+            /** @description Saved recording rating preference */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingRatingPreference"];
                 };
             };
         };

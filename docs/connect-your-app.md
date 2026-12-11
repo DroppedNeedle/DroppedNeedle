@@ -89,6 +89,13 @@ copies. Send `include_recording_copies: true` with the rating to
 track IDs as `recording_copy_ids`. The change applies to the signed-in listener.
 Sending 0 clears the listener's rating on those same copies.
 
+Clients can read or set the listener's `enabled` preference at
+`/api/v3/me/recording-ratings`. When enabled, ordinary track ratings apply
+to the verified recording. The initial rating is the highest of the
+listener's saved ratings on its copies. After an edit or clear, that
+choice also applies to newly recognized copies. Turning the preference
+off brings back the ratings stored on individual files.
+
 ### Your queue on every device
 
 The web player and Subsonic apps that save their play queue share one saved queue. Start an album in an app, open DroppedNeedle in the browser, and the web player picks up from the same song and spot, paused, saying which app the queue came from, with Undo. It works the other way too: the web player saves its queue a moment after it changes, when you pause and when you leave the tab, so an app that loads its saved queue carries on from there.

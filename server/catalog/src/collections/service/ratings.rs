@@ -34,6 +34,34 @@ fn library_error(error: LibraryStoreError) -> CollectionsError {
 }
 
 impl CollectionsService<'_> {
+    /// Read the listener's own preference.
+    pub async fn recording_rating_preference(
+        &self,
+        user_id: &str,
+    ) -> Result<crate::collections::models::RecordingRatingPreference, CollectionsError> {
+        let enabled = self
+            .state
+            .stores
+            .ratings
+            .recording_ratings_enabled(user_id)
+            .await?;
+        Ok(crate::collections::models::RecordingRatingPreference { enabled })
+    }
+
+    /// Turn recording-based ratings on or off for this listener.
+    pub async fn set_recording_rating_preference(
+        &self,
+        user_id: &str,
+        enabled: bool,
+    ) -> Result<(), CollectionsError> {
+        Ok(self
+            .state
+            .stores
+            .ratings
+            .set_recording_ratings_enabled(user_id, enabled)
+            .await?)
+    }
+
     /// Set the caller's rating of one item, 1 to 5, or clear it with 0.
     pub async fn set_rating(
         &self,
