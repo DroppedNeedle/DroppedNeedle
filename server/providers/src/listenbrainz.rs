@@ -715,8 +715,8 @@ impl ListenBrainzClient {
     }
 
     /// Resolve recording MBIDs to release-group MBIDs (`POST
-    /// /1/metadata/recording/` with `inc=release`). Input dedupes, wire
-    /// calls batch at 50, and MBIDs absent from the answer are left out.
+    /// /1/metadata/recording/` with `inc=release`). MBIDs absent from the
+    /// answer are left out.
     ///
     /// # Errors
     ///
@@ -727,6 +727,28 @@ impl ListenBrainzClient {
         creds: &ListenBrainzCredentials,
         priority: RequestPriority,
     ) -> Result<HashMap<String, String>, ProviderError> {
+        Ok(self
+            .recording_metadata(recording_mbids, "release", creds, priority)
+            .await?
+            .into_iter()
+            .filter_map(|(mbid, metadata)| Some((mbid, metadata.release?.release_group_mbid)))
+            .collect())
+    }
+
+    /// Recording MBIDs to their metadata under `inc` (`POST
+    /// /1/metadata/recording/`). Input dedupes, wire calls batch at 50, and
+    /// only MBIDs asked for and answered are kept.
+    ///
+    /// # Errors
+    ///
+    /// The typed failure of the first batch that failed.
+    async fn recording_metadata(
+        &self,
+        recording_mbids: &[String],
+        inc: &str,
+        creds: &ListenBrainzCredentials,
+        priority: RequestPriority,
+    ) -> Result<RecordingMetadataAnswer, ProviderError> {
         let mut unique: Vec<&str> = Vec::new();
         for mbid in recording_mbids {
             if !mbid.is_empty() && !unique.contains(&mbid.as_str()) {
@@ -734,9 +756,9 @@ impl ListenBrainzClient {
             }
         }
         unique.sort_unstable();
-        let mut resolved: HashMap<String, String> = HashMap::new();
+        let mut resolved = RecordingMetadataAnswer::new();
         for batch in unique.chunks(RECORDING_BATCH) {
-            let body = serde_json::json!({"recording_mbids": batch, "inc": "release"});
+            let body = serde_json::json!({"recording_mbids": batch, "inc": inc});
             let request = self.post(&["1", "metadata", "recording"], &body, creds)?;
             // A read sent as POST: sending it twice is safe.
             let request = request.trailing_slash().idempotent(true);
@@ -747,8 +769,8 @@ impl ListenBrainzClient {
                 continue;
             };
             for mbid in batch {
-                if let Some(release) = answer.remove(*mbid).and_then(|metadata| metadata.release) {
-                    resolved.insert((*mbid).to_owned(), release.release_group_mbid);
+                if let Some(metadata) = answer.remove(*mbid) {
+                    resolved.insert((*mbid).to_owned(), metadata);
                 }
             }
         }

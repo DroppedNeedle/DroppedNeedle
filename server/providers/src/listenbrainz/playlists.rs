@@ -1,14 +1,19 @@
-//! ListenBrainz recommendation playlists: the "Created for you" list and
-//! one playlist's tracks.
+//! ListenBrainz recommendations: the "Created for you" playlist list, one
+//! playlist's tracks, and the raw recording recommendations those
+//! playlists are made from.
 //!
-//! Both endpoints answer 404 for "nothing here yet" (a user with no
+//! The playlist endpoints answer 404 for "nothing here yet" (a user with no
 //! recommendations, a playlist that was replaced), which reads as an empty
-//! answer, not a failure. Playlists come back as JSPF; the algorithm that
-//! made each one sits in the MusicBrainz playlist extension as
-//! `source_patch` (`weekly-jams`, `weekly-exploration`, ...). The wire shapes
-//! are in [`models`](super::models).
+//! answer, not a failure; so do the raw recommendations' 204 (none for the
+//! user) and 404. Playlists come back as JSPF; the algorithm that made each
+//! one sits in the MusicBrainz playlist extension as `source_patch`
+//! (`weekly-jams`, `weekly-exploration`, ...). The wire shapes are in
+//! [`models`](super::models).
 
-use super::models::{PlaylistAnswer, PlaylistHeader, PlaylistTrack, RecommendationPlaylistsAnswer};
+use super::models::{
+    PlaylistAnswer, PlaylistHeader, PlaylistTrack, RecommendationPlaylistsAnswer,
+    RecordingMetadata, RecordingRecommendationsAnswer,
+};
 use super::{ListenBrainzClient, ListenBrainzCredentials};
 use crate::{ProviderError, RequestPriority};
 
@@ -34,8 +39,8 @@ pub struct PlaylistPage {
     pub tracks: Vec<RecommendationTrack>,
 }
 
-/// One track of a recommendation playlist. Title and creator are required;
-/// a track missing either is skipped.
+/// One recommended track. Title and creator are required; a track missing
+/// either is skipped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecommendationTrack {
     /// Track title.
@@ -52,6 +57,9 @@ pub struct RecommendationTrack {
     pub caa_release_mbid: Option<String>,
     /// Track length in milliseconds, when known.
     pub duration_ms: Option<i64>,
+    /// The release group ListenBrainz places the recording on, when the
+    /// read names it: raw recommendations do, playlist tracks do not.
+    pub release_group_mbid: Option<String>,
 }
 
 impl ListenBrainzClient {
@@ -135,6 +143,67 @@ impl ListenBrainzClient {
                 .collect(),
         })
     }
+
+    /// The recordings ListenBrainz recommends to `username`, best first
+    /// (`GET /1/cf/recommendation/user/{user}/recording`, the first
+    /// `count`), each resolved to a track on its release group by
+    /// `POST /1/metadata/recording/` (`inc=artist release`, 50 a call).
+    /// Recordings the user last listened to at or after `listened_before`
+    /// (unix seconds) are left out before any lookup, as is one placed on
+    /// no release. A listen time that does not read counts as no listen.
+    ///
+    /// # Errors
+    ///
+    /// The typed failure of the first call that failed.
+    pub async fn recommended_recordings(
+        &self,
+        username: &str,
+        count: usize,
+        listened_before: i64,
+        creds: &ListenBrainzCredentials,
+        priority: RequestPriority,
+    ) -> Result<Vec<RecommendationTrack>, ProviderError> {
+        if username.is_empty() || count == 0 {
+            return Ok(Vec::new());
+        }
+        let count = count.to_string();
+        let request = self.get(
+            &["1", "cf", "recommendation", "user", username, "recording"],
+            &[("count", &count)],
+            creds,
+        )?;
+        let answer = self
+            .read::<RecordingRecommendationsAnswer>(request, priority)
+            .await;
+        let Some(answer) = absent_on_404(answer)? else {
+            return Ok(Vec::new());
+        };
+        let wanted: Vec<String> = answer
+            .payload
+            .mbids
+            .into_iter()
+            .filter(|row| {
+                row.latest_listened_at
+                    .as_deref()
+                    .and_then(super::iso_seconds)
+                    .is_none_or(|at| at < listened_before)
+            })
+            .map(|row| row.recording_mbid)
+            .collect();
+        if wanted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut found = self
+            .recording_metadata(&wanted, "artist release", creds, priority)
+            .await?;
+        Ok(wanted
+            .into_iter()
+            .filter_map(|mbid| {
+                let metadata = found.remove(&mbid)?;
+                recommended_track(mbid, metadata)
+            })
+            .collect())
+    }
 }
 
 /// A 404 here means "nothing here yet", the same as an empty answer.
@@ -194,5 +263,32 @@ fn recommendation_track(track: PlaylistTrack) -> Option<RecommendationTrack> {
             .collect(),
         caa_release_mbid,
         duration_ms: track.duration.filter(|ms| *ms > 0),
+        release_group_mbid: None,
+    })
+}
+
+/// One recommended recording as a track. No title, credit or release
+/// means skip.
+fn recommended_track(
+    recording_mbid: String,
+    metadata: RecordingMetadata,
+) -> Option<RecommendationTrack> {
+    let recording = metadata.recording?;
+    let artist = metadata.artist?;
+    let release = metadata.release?;
+    Some(RecommendationTrack {
+        title: recording.name?,
+        creator: artist.name?,
+        album: release.name.unwrap_or_default(),
+        recording_mbid: Some(recording_mbid),
+        artist_mbids: artist
+            .artists
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|artist| artist.artist_mbid)
+            .collect(),
+        caa_release_mbid: release.caa_release_mbid,
+        duration_ms: recording.length.filter(|ms| *ms > 0),
+        release_group_mbid: Some(release.release_group_mbid),
     })
 }

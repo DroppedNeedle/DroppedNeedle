@@ -103,6 +103,21 @@ Sitewide fresh releases, 2026-11-25, with the app's User-Agent and no token:
   769,743 bytes and 1,784 rows, from 2026-11-18 to 2026-11-25, in the same
   shape; it is not kept.
 
+Raw recommendations and their recording lookup, 2026-12-11, with the app's
+User-Agent and no token. The throwaway account has none (the read answers
+HTTP 204 with an empty body; an unknown user answers HTTP 404), so a public
+account's are kept:
+
+- `recording_recommendations_user.json`: HTTP 200 to
+  `GET /1/cf/recommendation/user/{user}/recording` with `count=10` for a
+  public account. Re-indented, and `user_name` replaced with
+  `listenbrainz-user`; nothing else changed. Ten rows, highest score first,
+  eight by one artist; `latest_listened_at` is null on the one never
+  listened to.
+- `recording_metadata_artist_post.json`: HTTP 200 to
+  `POST /1/metadata/recording/` with those ten `recording_mbids`, sorted,
+  and `inc=artist release`. Re-indented, nothing else changed.
+
 A hand-made export file, 2026-11-23:
 
 - `history_export.zip`: a ListenBrainz export ZIP in the layout of a real

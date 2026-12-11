@@ -1,0 +1,64 @@
+{
+  "payload": {
+    "count": 10,
+    "entity": "recording",
+    "last_updated": 1796997925,
+    "mbids": [
+      {
+        "latest_listened_at": "2026-10-18T13:32:05.000Z",
+        "recording_mbid": "2456f690-add7-467f-9ca7-4669dd923b54",
+        "score": 0.45708388090133667
+      },
+      {
+        "latest_listened_at": "2026-10-18T15:35:49.000Z",
+        "recording_mbid": "c2a57c10-3fa6-4e13-88cc-0f4e93a9be17",
+        "score": 0.427194744348526
+      },
+      {
+        "latest_listened_at": "2026-06-16T14:19:16.000Z",
+        "recording_mbid": "b3ee5093-273e-4579-9afc-34a81072ea82",
+        "score": 0.421703964471817
+      },
+      {
+        "latest_listened_at": "2026-07-08T18:35:01.000Z",
+        "recording_mbid": "bd953e77-f7df-467b-b1cf-e42d3eec5968",
+        "score": 0.41606295108795166
+      },
+      {
+        "latest_listened_at": "2026-05-04T15:28:34.000Z",
+        "recording_mbid": "729a06c4-cd63-497e-ab6f-80ffc02e8956",
+        "score": 0.4074719548225403
+      },
+      {
+        "latest_listened_at": "2026-10-20T16:05:35.000Z",
+        "recording_mbid": "b2617e22-daef-4126-9d14-aa6a7d4775f2",
+        "score": 0.3907211124897003
+      },
+      {
+        "latest_listened_at": "2026-07-08T18:40:53.000Z",
+        "recording_mbid": "3edaf31f-c7a8-4ceb-a541-efeeb7ad5021",
+        "score": 0.38994908332824707
+      },
+      {
+        "latest_listened_at": "2026-05-04T15:35:04.000Z",
+        "recording_mbid": "c1f8c611-e808-4f57-be01-c74996686822",
+        "score": 0.38611143827438354
+      },
+      {
+        "latest_listened_at": null,
+        "recording_mbid": "d54fa3ef-0541-4587-9e1a-e83a53e12d7c",
+        "score": 0.3852311670780182
+      },
+      {
+        "latest_listened_at": "2026-03-03T22:38:07.000Z",
+        "recording_mbid": "2ae96cf8-a953-4b59-8dbc-b39a2bbf477d",
+        "score": 0.383394718170166
+      }
+    ],
+    "model_id": "listenbrainz-recommendation-model-f6267120-f2b6-4d65-a6d9-30871ce136db",
+    "model_url": "http://michael.metabrainz.org/Model-2026-12-11-11:29-b7c60b79-e1b1-475a-b1cb-4e9783d86c5a.html",
+    "offset": 0,
+    "total_mbid_count": 1000,
+    "user_name": "listenbrainz-user"
+  }
+}

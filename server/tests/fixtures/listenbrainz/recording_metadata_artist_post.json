@@ -1,0 +1,853 @@
+{
+  "2456f690-add7-467f-9ca7-4669dd923b54": {
+    "artist": {
+      "artist_credit_id": 4625806,
+      "artists": [
+        {
+          "area": "Montr\u00e9al",
+          "artist_mbid": "5fd29907-c3c5-4b1d-a799-7cf9bbd288fc",
+          "begin_year": 2023,
+          "join_phrase": "",
+          "name": "Angine de Poitrine",
+          "rels": {
+            "free streaming": "https://www.deezer.com/artist/268295892",
+            "lyrics": "https://genius.com/artists/Angine-de-poitrine",
+            "official homepage": "https://anginedepoitrine.com/",
+            "purchase for download": "https://music.apple.com/ca/artist/1750092191",
+            "social network": "https://www.instagram.com/anginedepoitrine/",
+            "streaming": "https://tidal.com/artist/48213083",
+            "wikidata": "https://www.wikidata.org/wiki/Q138112351",
+            "youtube": "https://www.youtube.com/channel/UCX6REY5w2ZRmSOSbibakqnQ"
+          },
+          "type": "Group"
+        }
+      ],
+      "name": "Angine de Poitrine"
+    },
+    "recording": {
+      "first_release_date": "2026-04-03",
+      "isrcs": [
+        "CAWK82600203"
+      ],
+      "length": 275760,
+      "name": "Sarniezz",
+      "rels": [
+        {
+          "artist_mbid": "0a0e5fa4-f4cb-40bf-8d19-55dc89c3c2b8",
+          "artist_name": "Khn de Poitrine",
+          "instrument": "electric guitar",
+          "type": "instrument"
+        },
+        {
+          "artist_mbid": "3942a603-8d6e-4e83-b9bd-429d856b2443",
+          "artist_name": "Klek de Poitrine",
+          "instrument": "percussion",
+          "type": "instrument"
+        }
+      ]
+    },
+    "release": {
+      "album_artist_name": "Angine de Poitrine",
+      "caa_id": 44536532463,
+      "caa_release_mbid": "aa7845c8-79e3-4149-93ac-3968d7951439",
+      "mbid": "5571a4e0-b910-4796-89f0-41bb1a5f5fdc",
+      "name": "Vol.II",
+      "release_group_mbid": "e94228ce-5394-45f9-b535-7469a6e57d02",
+      "year": 2026
+    }
+  },
+  "2ae96cf8-a953-4b59-8dbc-b39a2bbf477d": {
+    "artist": {
+      "artist_credit_id": 4625806,
+      "artists": [
+        {
+          "area": "Montr\u00e9al",
+          "artist_mbid": "5fd29907-c3c5-4b1d-a799-7cf9bbd288fc",
+          "begin_year": 2023,
+          "join_phrase": "",
+          "name": "Angine de Poitrine",
+          "rels": {
+            "free streaming": "https://www.deezer.com/artist/268295892",
+            "lyrics": "https://genius.com/artists/Angine-de-poitrine",
+            "official homepage": "https://anginedepoitrine.com/",
+            "purchase for download": "https://music.apple.com/ca/artist/1750092191",
+            "social network": "https://www.instagram.com/anginedepoitrine/",
+            "streaming": "https://tidal.com/artist/48213083",
+            "wikidata": "https://www.wikidata.org/wiki/Q138112351",
+            "youtube": "https://www.youtube.com/channel/UCX6REY5w2ZRmSOSbibakqnQ"
+          },
+          "type": "Group"
+        }
+      ],
+      "name": "Angine de Poitrine"
+    },
+    "recording": {
+      "first_release_date": "2024-06-14",
+      "isrcs": [
+        "CBEJ32400005",
+        "QZTBE2640601"
+      ],
+      "length": 253613,
+      "name": "Sahardnieh",
+      "rels": [
+        {
+          "artist_mbid": "3942a603-8d6e-4e83-b9bd-429d856b2443",
+          "artist_name": "Klek de Poitrine",
+          "instrument": "drums (drum set)",
+          "type": "instrument"
+        },
+        {
+          "artist_mbid": "0a0e5fa4-f4cb-40bf-8d19-55dc89c3c2b8",
+          "artist_name": "Khn de Poitrine",
+          "instrument": "electric guitar",
+          "type": "instrument"
+        },
+        {
+          "artist_mbid": "0a0e5fa4-f4cb-40bf-8d19-55dc89c3c2b8",
+          "artist_name": "Khn de Poitrine",
+          "type": "vocal"
+        },
+        {
+          "artist_mbid": "3942a603-8d6e-4e83-b9bd-429d856b2443",
+          "artist_name": "Klek de Poitrine",
+          "type": "vocal"
+        }
+      ],
+      "url_rels": [
+        {
+          "type": "purchase for download",
+          "url": "https://music.apple.com/gb/song/1750092510"
+        },
+        {
+          "type": "streaming",
+          "url": "https://music.apple.com/gb/song/1750092510"
+        },
+        {
+          "type": "free streaming",
+          "url": "https://open.spotify.com/track/0K06JwjnQVFwCFwpKGZnPt"
+        },
+        {
+          "type": "purchase for download",
+          "url": "https://music.apple.com/us/song/1750092510"
+        },
+        {
+          "type": "streaming",
+          "url": "https://music.apple.com/us/song/1750092510"
+        },
+        {
+          "type": "streaming",
+          "url": "https://tidal.com/track/367155063"
+        },
+        {
+          "type": "free streaming",
+          "url": "https://music.youtube.com/watch?v=aZLo6DCLTj0"
+        },
+        {
+          "type": "free streaming",
+          "url": "https://anginedepoitrine.bandcamp.com/track/sahardnieh"
+        },
+        {
+          "type": "purchase for download",
+          "url": "https://anginedepoitrine.bandcamp.com/track/sahardnieh"
+        },
+        {
+          "type": "free streaming",
+          "url": "https://www.deezer.com/track/2831091292"
+        }
+      ]
+    },
+    "release": {
+      "album_artist_name": "Angine de Poitrine",
+      "caa_id": 44293504530,
+      "caa_release_mbid": "de0e1482-d8a6-4afe-9cd1-dc9e1a53941e",
+      "mbid": "0ad10c57-6082-4d48-8594-68bae3c31316",
+      "name": "Vol.1",
+      "release_group_mbid": "19f43783-f613-44bf-a332-fa0487923894",
+      "year": 2026
+    }
+  },
+  "3edaf31f-c7a8-4ceb-a541-efeeb7ad5021": {
+    "artist": {
+      "artist_credit_id": 4625806,
+      "artists": [
+        {
+          "area": "Montr\u00e9al",
+          "artist_mbid": "5fd29907-c3c5-4b1d-a799-7cf9bbd288fc",
+          "begin_year": 2023,
+          "join_phrase": "",
+          "name": "Angine de Poitrine",
+          "rels": {
+            "free streaming": "https://www.deezer.com/artist/268295892",
+            "lyrics": "https://genius.com/artists/Angine-de-poitrine",
+            "official homepage": "https://anginedepoitrine.com/",
+            "purchase for download": "https://music.apple.com/ca/artist/1750092191",
+            "social network": "https://www.instagram.com/anginedepoitrine/",
+            "streaming": "https://tidal.com/artist/48213083",
+            "wikidata": "https://www.wikidata.org/wiki/Q138112351",
+            "youtube": "https://www.youtube.com/channel/UCX6REY5w2ZRmSOSbibakqnQ"
+          },
+          "type": "Group"
+        }
+      ],
+      "name": "Angine de Poitrine"
+    },
+    "recording": {
+      "first_release_date": "2024-06-14",
+      "isrcs": [
+        "CBEJ32400002",
+        "QZTBE2640598"
+      ],
+      "length": 245133,
+      "name": "Tohogd",
+      "rels": [
+        {
+          "artist_mbid": "3942a603-8d6e-4e83-b9bd-429d856b2443",
+          "artist_name": "Klek de Poitrine",
+          "instrument": "drums (drum set)",
+          "type": "instrument"
+        },
+        {
+          "artist_mbid": "3942a603-8d6e-4e83-b9bd-429d856b2443",
+          "artist_name": "Klek de Poitrine",
+          "type": "vocal"
+        },
+        {
+          "artist_mbid": "0a0e5fa4-f4cb-40bf-8d19-55dc89c3c2b8",
+          "artist_name": "Khn de Poitrine",
+          "instrument": "electric guitar",
+          "type": "instrument"
+        },
+        {
+          "artist_mbid": "0a0e5fa4-f4cb-40bf-8d19-55dc89c3c2b8",
+          "artist_name": "Khn de Poitrine",
+          "type": "vocal"
+        }
+      ],
+      "url_rels": [
+        {
+          "type": "free streaming",
+          "url": "https://open.spotify.com/track/664mxd7tkS4Nc1ktjuY6C2"
+        },
+        {
+          "type": "streaming",
+          "url": "https://tidal.com/track/367155060"
+        },
+        {
+          "type": "streaming",
+          "url": "https://music.apple.com/gb/song/1750092194"
+        },
+        {
+          "type": "free streaming",
+          "url": "https://music.youtube.com/watch?v=eoRooHMdZzw"
+        },
+        {
+          "type": "purchase for download",
+          "url": "https://anginedepoitrine.bandcamp.com/track/tohogd"
+        },
+        {
+          "type": "purchase for download",
+          "url": "https://music.apple.com/gb/song/1750092194"
+        },
+        {
+          "type": "streaming",
+          "url": "https://music.apple.com/us/song/1750092194"
+        },
+        {
+          "type": "free streaming",
+          "url": "https://anginedepoitrine.bandcamp.com/track/tohogd"
+        },
+        {
+          "type": "free streaming",
+          "url": "https://www.deezer.com/track/2831091262"
+        },
+        {
+          "type": "purchase for download",
+          "url": "https://music.apple.com/us/song/1750092194"
+        }
+      ]
+    },
+    "release": {
+      "album_artist_name": "Angine de Poitrine",
+      "caa_id": 44293504530,
+      "caa_release_mbid": "de0e1482-d8a6-4afe-9cd1-dc9e1a53941e",
+      "mbid": "0ad10c57-6082-4d48-8594-68bae3c31316",
+      "name": "Vol.1",
+      "release_group_mbid": "19f43783-f613-44bf-a332-fa0487923894",
+      "year": 2026
+    }
+  },
+  "729a06c4-cd63-497e-ab6f-80ffc02e8956": {
+    "artist": {
+      "artist_credit_id": 4625806,
+      "artists": [
+        {
+          "area": "Montr\u00e9al",
+          "artist_mbid": "5fd29907-c3c5-4b1d-a799-7cf9bbd288fc",
+          "begin_year": 2023,
+          "join_phrase": "",
+          "name": "Angine de Poitrine",
+          "rels": {
+            "free streaming": "https://www.deezer.com/artist/268295892",
+            "lyrics": "https://genius.com/artists/Angine-de-poitrine",
+            "official homepage": "https://anginedepoitrine.com/",
+            "purchase for download": "https://music.apple.com/ca/artist/1750092191",
+            "social network": "https://www.instagram.com/anginedepoitrine/",
+            "streaming": "https://tidal.com/artist/48213083",
+            "wikidata": "https://www.wikidata.org/wiki/Q138112351",
+            "youtube": "https://www.youtube.com/channel/UCX6REY5w2ZRmSOSbibakqnQ"
+          },
+          "type": "Group"
+        }
+      ],
+      "name": "Angine de Poitrine"
+    },
+    "recording": {
+      "first_release_date": "2026-04-03",
+      "isrcs": [
+        "CAWK82600205"
+      ],
+      "length": 389720,
+      "name": "Yor Zarad",
+      "rels": [
+        {
+          "artist_mbid": "3942a603-8d6e-4e83-b9bd-429d856b2443",
+          "artist_name": "Klek de Poitrine",
+          "instrument": "percussion",
+          "type": "instrument"
+        },
+        {
+          "artist_mbid": "0a0e5fa4-f4cb-40bf-8d19-55dc89c3c2b8",
+          "artist_name": "Khn de Poitrine",
+          "instrument": "electric guitar",
+          "type": "instrument"
+        }
+      ]
+    },
+    "release": {
+      "album_artist_name": "Angine de Poitrine",
+      "caa_id": 44536532463,
+      "caa_release_mbid": "aa7845c8-79e3-4149-93ac-3968d7951439",
+      "mbid": "5571a4e0-b910-4796-89f0-41bb1a5f5fdc",
+      "name": "Vol.II",
+      "release_group_mbid": "e94228ce-5394-45f9-b535-7469a6e57d02",
+      "year": 2026
+    }
+  },
+  "b2617e22-daef-4126-9d14-aa6a7d4775f2": {
+    "artist": {
+      "artist_credit_id": 3771528,
+      "artists": [
+        {
+          "area": "Australia",
+          "artist_mbid": "f58384a4-2ad2-4f24-89c5-c7b74ae1cce7",
+          "begin_year": 2010,
+          "join_phrase": "",
+          "name": "King Gizzard & the Lizard Wizard",
+          "rels": {
+            "free streaming": "https://www.deezer.com/artist/3973121",
+            "lyrics": "https://genius.com/artists/King-gizzard-and-the-lizard-wizard",
+            "official homepage": "https://kinggizzardandthelizardwizard.com/",
+            "purchase for download": "https://www.qobuz.com/au-en/interpreter/king-gizzard-the-lizard-wizard/724384",
+            "social network": "https://www.instagram.com/kinggizzard/",
+            "streaming": "https://www.qobuz.com/au-en/interpreter/king-gizzard-the-lizard-wizard/724384",
+            "wikidata": "https://www.wikidata.org/wiki/Q19366461",
+            "youtube": "https://www.youtube.com/channel/UCNiyS8zr2RIddszLwtoyUow"
+          },
+          "type": "Group"
+        }
+      ],
+      "name": "King Gizzard & the Lizard Wizard"
+    },
+    "recording": {
+      "first_release_date": "2026-07-08",
+      "isrcs": [
+        "AU2ZC2401745"
+      ],
+      "length": 335773,
+      "name": "Level 5",
+      "rels": [],
+      "url_rels": [
+        {
+          "type": "purchase for download",
+          "url": "https://open.qobuz.com/track/443463086"
+        },
+        {
+          "type": "streaming",
+          "url": "https://tidal.com/track/551912687"
+        },
+        {
+          "type": "streaming",
+          "url": "https://music.apple.com/gb/song/6793645926"
+        },
+        {
+          "type": "streaming",
+          "url": "https://open.qobuz.com/track/443463086"
+        },
+        {
+          "type": "purchase for download",
+          "url": "https://music.apple.com/gb/song/6793645926"
+        },
+        {
+          "type": "free streaming",
+          "url": "https://www.deezer.com/track/4058720461"
+        },
+        {
+          "type": "free streaming",
+          "url": "https://www.deezer.com/track/4220541362"
+        },
+        {
+          "type": "purchase for download",
+          "url": "https://music.apple.com/us/song/6775858070"
+        },
+        {
+          "type": "streaming",
+          "url": "https://music.apple.com/us/song/6775858070"
+        },
+        {
+          "type": "purchase for download",
+          "url": "https://open.qobuz.com/track/433940494"
+        },
+        {
+          "type": "streaming",
+          "url": "https://open.qobuz.com/track/433940494"
+        },
+        {
+          "type": "streaming",
+          "url": "https://tidal.com/track/541332127"
+        }
+      ]
+    },
+    "release": {
+      "album_artist_name": "King Gizzard and the Lizard Wizard",
+      "caa_id": 45915921452,
+      "caa_release_mbid": "287aedbe-404f-42c2-99a4-9b9369479799",
+      "mbid": "4896737a-80b3-43d1-b2fb-8f5b8fd6008a",
+      "name": "Alien Metal",
+      "release_group_mbid": "21429cce-b70f-4356-896a-026d7ab75167",
+      "year": 2026
+    }
+  },
+  "b3ee5093-273e-4579-9afc-34a81072ea82": {
+    "artist": {
+      "artist_credit_id": 4625806,
+      "artists": [
+        {
+          "area": "Montr\u00e9al",
+          "artist_mbid": "5fd29907-c3c5-4b1d-a799-7cf9bbd288fc",
+          "begin_year": 2023,
+          "join_phrase": "",
+          "name": "Angine de Poitrine",
+          "rels": {
+            "free streaming": "https://www.deezer.com/artist/268295892",
+            "lyrics": "https://genius.com/artists/Angine-de-poitrine",
+            "official homepage": "https://anginedepoitrine.com/",
+            "purchase for download": "https://music.apple.com/ca/artist/1750092191",
+            "social network": "https://www.instagram.com/anginedepoitrine/",
+            "streaming": "https://tidal.com/artist/48213083",
+            "wikidata": "https://www.wikidata.org/wiki/Q138112351",
+            "youtube": "https://www.youtube.com/channel/UCX6REY5w2ZRmSOSbibakqnQ"
+          },
+          "type": "Group"
+        }
+      ],
+      "name": "Angine de Poitrine"
+    },
+    "recording": {
+      "first_release_date": "2026-02-05",
+      "isrcs": [
+        "CAWK82600202"
+      ],
+      "length": 391000,
+      "name": "Fabienk",
+      "rels": [
+        {
+          "artist_mbid": "0a0e5fa4-f4cb-40bf-8d19-55dc89c3c2b8",
+          "artist_name": "Khn de Poitrine",
+          "instrument": "electric guitar",
+          "type": "instrument"
+        },
+        {
+          "artist_mbid": "3942a603-8d6e-4e83-b9bd-429d856b2443",
+          "artist_name": "Klek de Poitrine",
+          "instrument": "percussion",
+          "type": "instrument"
+        }
+      ],
+      "url_rels": [
+        {
+          "type": "purchase for download",
+          "url": "https://music.apple.com/gb/song/1869739025"
+        },
+        {
+          "type": "free streaming",
+          "url": "https://open.spotify.com/track/4UXwfhy8RTOcH0QWJF8SMg"
+        },
+        {
+          "type": "streaming",
+          "url": "https://music.apple.com/gb/song/1869739025"
+        },
+        {
+          "type": "streaming",
+          "url": "https://tidal.com/track/490285575"
+        },
+        {
+          "type": "free streaming",
+          "url": "https://www.deezer.com/track/3779208172"
+        }
+      ]
+    },
+    "release": {
+      "album_artist_name": "Angine de Poitrine",
+      "caa_id": 44536532463,
+      "caa_release_mbid": "aa7845c8-79e3-4149-93ac-3968d7951439",
+      "mbid": "5571a4e0-b910-4796-89f0-41bb1a5f5fdc",
+      "name": "Vol.II",
+      "release_group_mbid": "e94228ce-5394-45f9-b535-7469a6e57d02",
+      "year": 2026
+    }
+  },
+  "bd953e77-f7df-467b-b1cf-e42d3eec5968": {
+    "artist": {
+      "artist_credit_id": 4625806,
+      "artists": [
+        {
+          "area": "Montr\u00e9al",
+          "artist_mbid": "5fd29907-c3c5-4b1d-a799-7cf9bbd288fc",
+          "begin_year": 2023,
+          "join_phrase": "",
+          "name": "Angine de Poitrine",
+          "rels": {
+            "free streaming": "https://www.deezer.com/artist/268295892",
+            "lyrics": "https://genius.com/artists/Angine-de-poitrine",
+            "official homepage": "https://anginedepoitrine.com/",
+            "purchase for download": "https://music.apple.com/ca/artist/1750092191",
+            "social network": "https://www.instagram.com/anginedepoitrine/",
+            "streaming": "https://tidal.com/artist/48213083",
+            "wikidata": "https://www.wikidata.org/wiki/Q138112351",
+            "youtube": "https://www.youtube.com/channel/UCX6REY5w2ZRmSOSbibakqnQ"
+          },
+          "type": "Group"
+        }
+      ],
+      "name": "Angine de Poitrine"
+    },
+    "recording": {
+      "first_release_date": "2024-06-01",
+      "isrcs": [
+        "CBEJ32400001",
+        "QZTBE2640597"
+      ],
+      "length": 343346,
+      "name": "Sherpa",
+      "rels": [
+        {
+          "artist_mbid": "0a0e5fa4-f4cb-40bf-8d19-55dc89c3c2b8",
+          "artist_name": "Khn de Poitrine",
+          "instrument": "electric guitar",
+          "type": "instrument"
+        },
+        {
+          "artist_mbid": "0a0e5fa4-f4cb-40bf-8d19-55dc89c3c2b8",
+          "artist_name": "Khn de Poitrine",
+          "type": "vocal"
+        },
+        {
+          "artist_mbid": "3942a603-8d6e-4e83-b9bd-429d856b2443",
+          "artist_name": "Klek de Poitrine",
+          "type": "vocal"
+        },
+        {
+          "artist_mbid": "3942a603-8d6e-4e83-b9bd-429d856b2443",
+          "artist_name": "Klek de Poitrine",
+          "instrument": "drums (drum set)",
+          "type": "instrument"
+        }
+      ],
+      "url_rels": [
+        {
+          "type": "free streaming",
+          "url": "https://open.spotify.com/track/7FkduribrFFFqkgzkhtbur"
+        },
+        {
+          "type": "streaming",
+          "url": "https://tidal.com/track/367155058"
+        },
+        {
+          "type": "streaming",
+          "url": "https://music.apple.com/us/song/1750092192"
+        },
+        {
+          "type": "purchase for download",
+          "url": "https://anginedepoitrine.bandcamp.com/track/sherpa-2"
+        },
+        {
+          "type": "purchase for download",
+          "url": "https://music.apple.com/us/song/1750092192"
+        },
+        {
+          "type": "free streaming",
+          "url": "https://music.youtube.com/watch?v=jYBX-O4sD3I"
+        },
+        {
+          "type": "free streaming",
+          "url": "https://www.deezer.com/track/2831091252"
+        },
+        {
+          "type": "free streaming",
+          "url": "https://open.spotify.com/track/55mW03rqsI9s3xUnuruF7G"
+        },
+        {
+          "type": "purchase for download",
+          "url": "https://anginedepoitrine.bandcamp.com/track/sherpa"
+        },
+        {
+          "type": "free streaming",
+          "url": "https://anginedepoitrine.bandcamp.com/track/sherpa-2"
+        },
+        {
+          "type": "streaming",
+          "url": "https://music.apple.com/gb/song/1750092192"
+        },
+        {
+          "type": "free streaming",
+          "url": "https://anginedepoitrine.bandcamp.com/track/sherpa"
+        },
+        {
+          "type": "purchase for download",
+          "url": "https://music.apple.com/gb/song/1750092192"
+        },
+        {
+          "type": "streaming",
+          "url": "https://tidal.com/track/367155396"
+        },
+        {
+          "type": "streaming",
+          "url": "https://music.apple.com/gb/song/1750937739"
+        },
+        {
+          "type": "purchase for download",
+          "url": "https://music.apple.com/gb/song/1750937739"
+        },
+        {
+          "type": "free streaming",
+          "url": "https://www.deezer.com/track/2831091352"
+        }
+      ]
+    },
+    "release": {
+      "album_artist_name": "Angine de Poitrine",
+      "caa_id": 44293504530,
+      "caa_release_mbid": "de0e1482-d8a6-4afe-9cd1-dc9e1a53941e",
+      "mbid": "0ad10c57-6082-4d48-8594-68bae3c31316",
+      "name": "Vol.1",
+      "release_group_mbid": "19f43783-f613-44bf-a332-fa0487923894",
+      "year": 2026
+    }
+  },
+  "c1f8c611-e808-4f57-be01-c74996686822": {
+    "artist": {
+      "artist_credit_id": 4625806,
+      "artists": [
+        {
+          "area": "Montr\u00e9al",
+          "artist_mbid": "5fd29907-c3c5-4b1d-a799-7cf9bbd288fc",
+          "begin_year": 2023,
+          "join_phrase": "",
+          "name": "Angine de Poitrine",
+          "rels": {
+            "free streaming": "https://www.deezer.com/artist/268295892",
+            "lyrics": "https://genius.com/artists/Angine-de-poitrine",
+            "official homepage": "https://anginedepoitrine.com/",
+            "purchase for download": "https://music.apple.com/ca/artist/1750092191",
+            "social network": "https://www.instagram.com/anginedepoitrine/",
+            "streaming": "https://tidal.com/artist/48213083",
+            "wikidata": "https://www.wikidata.org/wiki/Q138112351",
+            "youtube": "https://www.youtube.com/channel/UCX6REY5w2ZRmSOSbibakqnQ"
+          },
+          "type": "Group"
+        }
+      ],
+      "name": "Angine de Poitrine"
+    },
+    "recording": {
+      "first_release_date": "2026-04-03",
+      "isrcs": [
+        "CAWK82600206"
+      ],
+      "length": 376906,
+      "name": "Angor",
+      "rels": [
+        {
+          "artist_mbid": "0a0e5fa4-f4cb-40bf-8d19-55dc89c3c2b8",
+          "artist_name": "Khn de Poitrine",
+          "instrument": "electric guitar",
+          "type": "instrument"
+        },
+        {
+          "artist_mbid": "3942a603-8d6e-4e83-b9bd-429d856b2443",
+          "artist_name": "Klek de Poitrine",
+          "instrument": "percussion",
+          "type": "instrument"
+        }
+      ]
+    },
+    "release": {
+      "album_artist_name": "Angine de Poitrine",
+      "caa_id": 44536532463,
+      "caa_release_mbid": "aa7845c8-79e3-4149-93ac-3968d7951439",
+      "mbid": "5571a4e0-b910-4796-89f0-41bb1a5f5fdc",
+      "name": "Vol.II",
+      "release_group_mbid": "e94228ce-5394-45f9-b535-7469a6e57d02",
+      "year": 2026
+    }
+  },
+  "c2a57c10-3fa6-4e13-88cc-0f4e93a9be17": {
+    "artist": {
+      "artist_credit_id": 4625806,
+      "artists": [
+        {
+          "area": "Montr\u00e9al",
+          "artist_mbid": "5fd29907-c3c5-4b1d-a799-7cf9bbd288fc",
+          "begin_year": 2023,
+          "join_phrase": "",
+          "name": "Angine de Poitrine",
+          "rels": {
+            "free streaming": "https://www.deezer.com/artist/268295892",
+            "lyrics": "https://genius.com/artists/Angine-de-poitrine",
+            "official homepage": "https://anginedepoitrine.com/",
+            "purchase for download": "https://music.apple.com/ca/artist/1750092191",
+            "social network": "https://www.instagram.com/anginedepoitrine/",
+            "streaming": "https://tidal.com/artist/48213083",
+            "wikidata": "https://www.wikidata.org/wiki/Q138112351",
+            "youtube": "https://www.youtube.com/channel/UCX6REY5w2ZRmSOSbibakqnQ"
+          },
+          "type": "Group"
+        }
+      ],
+      "name": "Angine de Poitrine"
+    },
+    "recording": {
+      "first_release_date": "2025-11-28",
+      "isrcs": [
+        "CAWK82600201"
+      ],
+      "length": 369000,
+      "name": "Mata Zyklek",
+      "rels": [
+        {
+          "artist_mbid": "0a0e5fa4-f4cb-40bf-8d19-55dc89c3c2b8",
+          "artist_name": "Khn de Poitrine",
+          "instrument": "electric guitar",
+          "type": "instrument"
+        },
+        {
+          "artist_mbid": "3942a603-8d6e-4e83-b9bd-429d856b2443",
+          "artist_name": "Klek de Poitrine",
+          "instrument": "percussion",
+          "type": "instrument"
+        }
+      ],
+      "url_rels": [
+        {
+          "type": "free streaming",
+          "url": "https://www.deezer.com/track/3644036572"
+        },
+        {
+          "type": "free streaming",
+          "url": "https://open.spotify.com/track/5vAwtTz0syQ1Q86R1B3faz"
+        },
+        {
+          "type": "streaming",
+          "url": "https://tidal.com/track/472409357"
+        },
+        {
+          "type": "purchase for download",
+          "url": "https://music.apple.com/gb/song/1851482294"
+        },
+        {
+          "type": "streaming",
+          "url": "https://music.apple.com/gb/song/1851482294"
+        }
+      ]
+    },
+    "release": {
+      "album_artist_name": "Angine de Poitrine",
+      "caa_id": 44536532463,
+      "caa_release_mbid": "aa7845c8-79e3-4149-93ac-3968d7951439",
+      "mbid": "5571a4e0-b910-4796-89f0-41bb1a5f5fdc",
+      "name": "Vol.II",
+      "release_group_mbid": "e94228ce-5394-45f9-b535-7469a6e57d02",
+      "year": 2026
+    }
+  },
+  "d54fa3ef-0541-4587-9e1a-e83a53e12d7c": {
+    "artist": {
+      "artist_credit_id": 3771528,
+      "artists": [
+        {
+          "area": "Australia",
+          "artist_mbid": "f58384a4-2ad2-4f24-89c5-c7b74ae1cce7",
+          "begin_year": 2010,
+          "join_phrase": "",
+          "name": "King Gizzard & the Lizard Wizard",
+          "rels": {
+            "free streaming": "https://www.deezer.com/artist/3973121",
+            "lyrics": "https://genius.com/artists/King-gizzard-and-the-lizard-wizard",
+            "official homepage": "https://kinggizzardandthelizardwizard.com/",
+            "purchase for download": "https://www.qobuz.com/au-en/interpreter/king-gizzard-the-lizard-wizard/724384",
+            "social network": "https://www.instagram.com/kinggizzard/",
+            "streaming": "https://www.qobuz.com/au-en/interpreter/king-gizzard-the-lizard-wizard/724384",
+            "wikidata": "https://www.wikidata.org/wiki/Q19366461",
+            "youtube": "https://www.youtube.com/channel/UCNiyS8zr2RIddszLwtoyUow"
+          },
+          "type": "Group"
+        }
+      ],
+      "name": "King Gizzard & the Lizard Wizard"
+    },
+    "recording": {
+      "first_release_date": "2026-08-14",
+      "isrcs": [
+        "AU2ZC2401741"
+      ],
+      "length": 281960,
+      "name": "Sapience",
+      "rels": [],
+      "url_rels": [
+        {
+          "type": "purchase for download",
+          "url": "https://open.qobuz.com/track/443463082"
+        },
+        {
+          "type": "free streaming",
+          "url": "https://www.deezer.com/track/4220541322"
+        },
+        {
+          "type": "streaming",
+          "url": "https://tidal.com/track/551912683"
+        },
+        {
+          "type": "streaming",
+          "url": "https://music.apple.com/gb/song/6793645710"
+        },
+        {
+          "type": "purchase for download",
+          "url": "https://music.apple.com/gb/song/6793645710"
+        },
+        {
+          "type": "streaming",
+          "url": "https://open.qobuz.com/track/443463082"
+        }
+      ]
+    },
+    "release": {
+      "album_artist_name": "King Gizzard and the Lizard Wizard",
+      "caa_id": 45915921452,
+      "caa_release_mbid": "287aedbe-404f-42c2-99a4-9b9369479799",
+      "mbid": "4896737a-80b3-43d1-b2fb-8f5b8fd6008a",
+      "name": "Alien Metal",
+      "release_group_mbid": "21429cce-b70f-4356-896a-026d7ab75167",
+      "year": 2026
+    }
+  }
+}
