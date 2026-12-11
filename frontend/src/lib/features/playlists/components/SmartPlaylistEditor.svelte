@@ -9,6 +9,11 @@
 	import TextField from '$lib/ui/TextField.svelte';
 
 	let { playlist, onclose }: { playlist?: SmartPlaylist; onclose: () => void } = $props();
+	const edit = untrack(() => ({
+		id: playlist?.id,
+		revision: playlist?.revision,
+		userId: authStore.user?.id
+	}));
 	let name = $state(untrack(() => playlist?.name ?? ''));
 	let stars = $state(untrack(() => String(playlist?.min_rating ?? 5)));
 	const ratings = [1, 2, 3, 4, 5].map((n) => ({
@@ -20,10 +25,10 @@
 	function save(event: SubmitEvent) {
 		event.preventDefault();
 		const trimmed = name.trim();
-		const userId = authStore.user?.id;
+		const { id, revision, userId } = edit;
 		if (!userId || !trimmed || mutation.isPending) return;
 		mutation.mutate(
-			{ id: playlist?.id, input: { name: trimmed, min_rating: Number(stars) }, userId },
+			{ id, revision, input: { name: trimmed, min_rating: Number(stars) }, userId },
 			{ onSuccess: onclose }
 		);
 	}
@@ -45,7 +50,7 @@
 		/>
 		{#if mutation.isError}
 			<p class="text-error" role="alert">
-				{mutation.error instanceof ApiError && mutation.error.status === 400
+				{mutation.error instanceof ApiError && [400, 409].includes(mutation.error.status)
 					? mutation.error.message
 					: "Couldn't save the playlist."}
 			</p>

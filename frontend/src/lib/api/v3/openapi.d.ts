@@ -15748,6 +15748,18 @@ export interface components {
             /** @description Import provenance (`<source>:<id>`), when the playlist was imported. */
             source_ref?: string | null;
         };
+        /** @description Create a playlist with an optional key for retrying the same request. */
+        CreateSmartPlaylist: {
+            /** @description A client-generated UUID scoped to this listener. */
+            idempotency_key?: string | null;
+            /**
+             * Format: int32
+             * @description Minimum rating, inclusive. Unrated tracks are excluded.
+             */
+            min_rating: number;
+            /** @description Display name, up to 200 UTF-8 bytes after trimming. */
+            name: string;
+        };
         /** @description One refused part of a sheet. */
         CssProblem: {
             /**
@@ -29762,6 +29774,11 @@ export interface components {
             min_rating: number;
             /** @description Listener-chosen display name. */
             name: string;
+            /**
+             * Format: int64
+             * @description Current definition revision for conditional edits and deletes.
+             */
+            revision: number;
             /**
              * Format: int64
              * @description Current number of streamable library tracks matching this rule.
@@ -62032,10 +62049,19 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SmartPlaylistInput"];
+                "application/json": components["schemas"]["CreateSmartPlaylist"];
             };
         };
         responses: {
+            /** @description Playlist from an equivalent earlier request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SmartPlaylist"];
+                };
+            };
             /** @description Created playlist */
             201: {
                 headers: {
@@ -62056,6 +62082,15 @@ export interface operations {
             };
             /** @description Not authenticated */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Key belongs to another request or a deleted playlist */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -62108,7 +62143,10 @@ export interface operations {
     };
     update_smart_playlist: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Apply the write only if this is still the current revision. */
+                if_revision?: number;
+            };
             header?: never;
             path: {
                 /** @description Playlist id */
@@ -62158,11 +62196,23 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description Definition revision has changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
         };
     };
     delete_smart_playlist: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Apply the write only if this is still the current revision. */
+                if_revision?: number;
+            };
             header?: never;
             path: {
                 /** @description Playlist id */
@@ -62190,6 +62240,15 @@ export interface operations {
             };
             /** @description No such owned playlist */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Definition revision has changed */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -42416,13 +42416,23 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SmartPlaylistInput"
+                "$ref": "#/components/schemas/CreateSmartPlaylist"
               }
             }
           },
           "required": true
         },
         "responses": {
+          "200": {
+            "description": "Playlist from an equivalent earlier request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SmartPlaylist"
+                }
+              }
+            }
+          },
           "201": {
             "description": "Created playlist",
             "content": {
@@ -42445,6 +42455,16 @@
           },
           "401": {
             "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Key belongs to another request or a deleted playlist",
             "content": {
               "application/json": {
                 "schema": {
@@ -42536,6 +42556,17 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "if_revision",
+            "in": "query",
+            "description": "Apply the write only if this is still the current revision.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
           }
         ],
         "requestBody": {
@@ -42588,6 +42619,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Definition revision has changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -42613,6 +42654,17 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "if_revision",
+            "in": "query",
+            "description": "Apply the write only if this is still the current revision.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -42631,6 +42683,16 @@
           },
           "404": {
             "description": "No such owned playlist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Definition revision has changed",
             "content": {
               "application/json": {
                 "schema": {
@@ -53038,6 +53100,35 @@
             "description": "Import provenance (`<source>:<id>`), when the playlist was imported."
           }
         }
+      },
+      "CreateSmartPlaylist": {
+        "type": "object",
+        "description": "Create a playlist with an optional key for retrying the same request.",
+        "required": [
+          "name",
+          "min_rating"
+        ],
+        "properties": {
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A client-generated UUID scoped to this listener."
+          },
+          "min_rating": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Minimum rating, inclusive. Unrated tracks are excluded.",
+            "maximum": 5,
+            "minimum": 1
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name, up to 200 UTF-8 bytes after trimming."
+          }
+        },
+        "additionalProperties": false
       },
       "CssProblem": {
         "type": "object",
@@ -84419,6 +84510,7 @@
         "description": "A saved rule. Track membership is evaluated when a client requests a page.",
         "required": [
           "id",
+          "revision",
           "name",
           "min_rating",
           "track_count",
@@ -84446,6 +84538,12 @@
           "name": {
             "type": "string",
             "description": "Listener-chosen display name."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Current definition revision for conditional edits and deletes.",
+            "minimum": 0
           },
           "track_count": {
             "type": "integer",

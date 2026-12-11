@@ -26,6 +26,8 @@ use crate::local::{LibraryDeps, models::TrackView};
 pub struct SmartPlaylist {
     /// Stable playlist id.
     pub id: String,
+    /// Current definition revision for conditional edits and deletes.
+    pub revision: u64,
     /// Listener-chosen display name.
     pub name: String,
     /// Include tracks this listener rated at least this many stars.
@@ -48,6 +50,26 @@ pub struct SmartPlaylistInput {
     pub min_rating: u8,
 }
 
+/// Create a playlist with an optional key for retrying the same request.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct CreateSmartPlaylist {
+    /// Display name, up to 200 UTF-8 bytes after trimming.
+    name: String,
+    /// Minimum rating, inclusive. Unrated tracks are excluded.
+    #[schema(minimum = 1, maximum = 5)]
+    min_rating: u8,
+    /// A client-generated UUID scoped to this listener.
+    idempotency_key: Option<String>,
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct ChangeQuery {
+    /// Apply the write only if this is still the current revision.
+    if_revision: Option<u64>,
+}
+
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 struct MatchesQuery {
@@ -60,7 +82,7 @@ struct MatchesQuery {
 #[derive(Deserialize, Serialize)]
 pub(super) struct MatchesCursor {
     playlist_id: String,
-    min_rating: u8,
+    revision: u64,
     library_cursor: String,
 }
 
@@ -111,26 +133,29 @@ async fn list_smart_playlists(
     post,
     path = "/api/v3/smart-playlists",
     tag = "collections",
-    request_body = SmartPlaylistInput,
+    request_body = CreateSmartPlaylist,
     responses(
+        (status = 200, description = "Playlist from an equivalent earlier request", body = SmartPlaylist),
         (status = 201, description = "Created playlist", body = SmartPlaylist),
         (status = 400, description = "Invalid definition"),
         (status = 401, description = "Not authenticated"),
+        (status = 409, description = "Key belongs to another request or a deleted playlist"),
     )
 )]
 async fn create_smart_playlist(
     State(deps): State<LibraryDeps>,
     User(caller): User,
-    ValidJson(body): ValidJson<SmartPlaylistInput>,
+    ValidJson(body): ValidJson<CreateSmartPlaylist>,
 ) -> HttpResult<(StatusCode, Json<SmartPlaylist>)> {
-    Ok((
-        StatusCode::CREATED,
-        Json(
-            SmartPlaylistsService::new(&deps)
-                .create(caller.user_id(), body)
-                .await?,
-        ),
-    ))
+    let (playlist, reused) = SmartPlaylistsService::new(&deps)
+        .create(caller.user_id(), body)
+        .await?;
+    let status = if reused {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((status, Json(playlist)))
 }
 
 /// Get one saved rule.
@@ -162,24 +187,26 @@ async fn get_smart_playlist(
     put,
     path = "/api/v3/smart-playlists/{playlist_id}",
     tag = "collections",
-    params(("playlist_id" = String, Path, description = "Playlist id")),
+    params(("playlist_id" = String, Path, description = "Playlist id"), ChangeQuery),
     request_body = SmartPlaylistInput,
     responses(
         (status = 200, description = "Updated smart playlist", body = SmartPlaylist),
         (status = 400, description = "Invalid definition"),
         (status = 401, description = "Not authenticated"),
         (status = 404, description = "No such owned playlist"),
+        (status = 409, description = "Definition revision has changed"),
     )
 )]
 async fn update_smart_playlist(
     State(deps): State<LibraryDeps>,
     User(caller): User,
     Path(id): Path<String>,
+    ValidQuery(query): ValidQuery<ChangeQuery>,
     ValidJson(body): ValidJson<SmartPlaylistInput>,
 ) -> HttpResult<Json<SmartPlaylist>> {
     Ok(Json(
         SmartPlaylistsService::new(&deps)
-            .update(caller.user_id(), id, body)
+            .update(caller.user_id(), id, query.if_revision, body)
             .await?,
     ))
 }
@@ -189,20 +216,22 @@ async fn update_smart_playlist(
     delete,
     path = "/api/v3/smart-playlists/{playlist_id}",
     tag = "collections",
-    params(("playlist_id" = String, Path, description = "Playlist id")),
+    params(("playlist_id" = String, Path, description = "Playlist id"), ChangeQuery),
     responses(
         (status = 204, description = "Deleted"),
         (status = 401, description = "Not authenticated"),
         (status = 404, description = "No such owned playlist"),
+        (status = 409, description = "Definition revision has changed"),
     )
 )]
 async fn delete_smart_playlist(
     State(deps): State<LibraryDeps>,
     User(caller): User,
     Path(id): Path<String>,
+    ValidQuery(query): ValidQuery<ChangeQuery>,
 ) -> HttpResult<StatusCode> {
     SmartPlaylistsService::new(&deps)
-        .delete(caller.user_id(), id)
+        .delete(caller.user_id(), id, query.if_revision)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

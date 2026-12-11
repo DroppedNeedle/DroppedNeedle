@@ -88,16 +88,21 @@ export const createSaveSmartPlaylistMutation = () =>
 			mutationFn: ({
 				id,
 				input,
+				revision,
 				userId
 			}: {
 				id?: string;
+				revision?: number;
 				userId: string;
 				input: SmartPlaylistInput;
 			}) => {
 				sameAccount(userId, 'saved');
 				return id
 					? api.v3.PUT(
-							v3('/api/v3/smart-playlists/{playlist_id}', { path: { playlist_id: id } }),
+							v3('/api/v3/smart-playlists/{playlist_id}', {
+								path: { playlist_id: id },
+								query: { if_revision: revision }
+							}),
 							input
 						)
 					: api.v3.POST(v3('/api/v3/smart-playlists'), input);
@@ -111,10 +116,21 @@ export const createDeleteSmartPlaylistMutation = () => {
 	const client = useQueryClient();
 	return createAppMutation(
 		() => ({
-			mutationFn: async ({ id, userId }: { id: string; userId: string }) => {
+			mutationFn: async ({
+				id,
+				revision,
+				userId
+			}: {
+				id: string;
+				revision: number;
+				userId: string;
+			}) => {
 				sameAccount(userId, 'deleted');
 				await api.v3.DELETE(
-					v3('/api/v3/smart-playlists/{playlist_id}', { path: { playlist_id: id } })
+					v3('/api/v3/smart-playlists/{playlist_id}', {
+						path: { playlist_id: id },
+						query: { if_revision: revision }
+					})
 				);
 			},
 			// Back to its page must not show the deleted playlist from the cache.
