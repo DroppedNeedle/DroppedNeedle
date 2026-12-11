@@ -168,6 +168,11 @@ describe('library tracks page', () => {
 	});
 
 	it('ignores server-wide columns and ordering in a regular listener link', async () => {
+		// An admin's kept order on a shared browser is not the listener's either.
+		localStorage.setItem(
+			'library.filters.user-1.track-sort',
+			JSON.stringify({ sort: 'server-plays-desc' })
+		);
 		testPage.url = new URL(
 			'http://localhost/library/tracks?columns=serverPlays,plays&sort=server-plays-desc'
 		);
@@ -324,6 +329,9 @@ describe('library tracks page', () => {
 		expect(JSON.parse(localStorage.getItem('library.filters.user-1.tracks') ?? '{}')).toEqual({
 			columns: 'artist,album,format,duration,position,rating,plays,lastPlayed,added'
 		});
+		expect(JSON.parse(localStorage.getItem('library.filters.user-1.track-sort') ?? '{}')).toEqual({
+			sort: 'artist-desc'
+		});
 	});
 
 	it('sorts by artist, reading the list from its first position', async () => {
@@ -446,13 +454,15 @@ describe('library tracks page', () => {
 		expect(api.calls('GET /api/v3/library/tracks').at(-1)?.query.get('order')).toBe('asc');
 	});
 
-	it('sends the format and rating filters, and keeps them for the next visit', async () => {
+	it('sends the format and rating filters and the kept sort, and keeps them for the next visit', async () => {
+		localStorage.setItem('library.filters.user-1.track-sort', JSON.stringify({ sort: 'title' }));
 		const api = fakeApi({
 			'GET /api/v3/library/tracks': (): TrackPage => ({
 				items: [track('t1', 'First Song', 'Aurora')],
 				total: 1,
 				next: null
 			}),
+			'GET /api/v3/library/tracks/letters': { letters: [] },
 			'GET /api/v3/library/stats': stats
 		});
 		testPage.url = new URL(
@@ -466,6 +476,8 @@ describe('library tracks page', () => {
 		expect(sent?.get('format_mode')).toBe('without');
 		expect(sent?.get('rating')).toBe('4');
 		expect(sent?.get('rating_mode')).toBe('at_most');
+		expect([sent?.get('sort'), sent?.get('order')]).toEqual(['title', 'asc']);
+		await expect.element(page.getByRole('combobox', { name: 'Sort tracks' })).toHaveValue('title');
 		expect(JSON.parse(localStorage.getItem('library.filters.user-1.tracks') ?? '{}')).toEqual({
 			formats: 'flac',
 			format_mode: 'without',
