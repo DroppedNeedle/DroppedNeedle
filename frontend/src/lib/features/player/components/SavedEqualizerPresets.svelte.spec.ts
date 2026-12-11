@@ -32,6 +32,12 @@ it('applies a saved account curve and saves the current curve at the read revisi
 	const saveRoute = 'PUT /api/v3/me/equalizer-presets' as const;
 	const api = fakeApi({
 		'GET /api/v3/me/equalizer-presets': { revision: 'first', presets: [existing] },
+		'GET /api/v3/library/genres': {
+			items: [
+				{ name: 'Jazz', album_count: 1, track_count: 4 },
+				{ name: 'Rock', album_count: 2, track_count: 7 }
+			]
+		},
 		[saveRoute]: ({ body }) => ({
 			...(body as RouteData<'GET /api/v3/me/equalizer-presets'>),
 			revision: 'second'
@@ -51,6 +57,29 @@ it('applies a saved account curve and saves the current curve at the read revisi
 			revision: 'first',
 			presets: [existing, { id: expect.any(String), name: 'Desk', gains_db: existing.gains_db }]
 		});
+		await picker.selectOptions(existing.id);
+		await page.getByRole('button', { name: 'Adaptive assignments' }).click();
+		await page.getByRole('combobox', { name: 'Apply preset to' }).selectOptions('genre');
+		await page.getByRole('searchbox', { name: 'Search library genres' }).fill('jaz');
+		const genres = page.getByRole('combobox', { name: 'Genre', exact: true });
+		await expect
+			.element(genres.getByRole('option', { name: 'Jazz · 4 tracks' }))
+			.toBeInTheDocument();
+		await expect
+			.element(genres.getByRole('option', { name: 'Rock · 7 tracks' }))
+			.not.toBeInTheDocument();
+		await genres.selectOptions('Jazz');
+		await page.getByRole('spinbutton', { name: 'Genre priority' }).fill('5');
+		await page.getByRole('button', { name: 'Assign', exact: true }).click();
+		await expect
+			.poll(() => api.calls(saveRoute)[1]?.body)
+			.toMatchObject({
+				revision: 'second',
+				presets: [
+					{ ...existing, targets: [{ scope: 'genre', value: { name: 'Jazz', priority: 5 } }] },
+					{ name: 'Desk' }
+				]
+			});
 	} finally {
 		eqStore.resetToFlat();
 		authStore.clear();

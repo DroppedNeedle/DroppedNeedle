@@ -159,6 +159,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		key(U, 'year')
 	],
 	listeningHistoryChanged: [key(U, 'me', 'listening-history'), key(U, 'year')],
+	equalizerAssignmentsChanged: [key(U, 'equalizer-presets', 'resolve')],
 	equalizerPresetsStale: [{ key: [U, 'equalizer-presets'], exact: true }],
 	yearReviewListensChanged: [key(U, 'year'), key(U, 'me', 'scrobble-preferences')],
 	recommendationSourcesChanged: [

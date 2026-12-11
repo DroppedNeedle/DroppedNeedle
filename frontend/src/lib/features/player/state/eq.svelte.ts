@@ -14,6 +14,7 @@ interface StoredEqSettings {
 	enabled: boolean;
 	gains: number[];
 	activePreset: string | null;
+	adaptive?: boolean;
 }
 
 function clampGain(v: number): number {
@@ -39,7 +40,8 @@ function loadFromStorage(): StoredEqSettings | null {
 		return {
 			enabled: parsed.enabled,
 			gains: parsed.gains.map(clampGain),
-			activePreset: typeof parsed.activePreset === 'string' ? parsed.activePreset : null
+			activePreset: typeof parsed.activePreset === 'string' ? parsed.activePreset : null,
+			adaptive: parsed.adaptive === true
 		};
 	} catch {
 		return null;
@@ -52,15 +54,19 @@ function createEqStore() {
 	let enabled = $state(stored?.enabled ?? false);
 	let gains = $state<number[]>(stored?.gains ?? Array.from({ length: EQ_BAND_COUNT }, () => 0));
 	let activePreset = $state<string | null>(stored?.activePreset ?? 'Flat');
+	let adaptive = $state(stored?.adaptive ?? false);
+	let adaptiveGains = $state<readonly number[]>(EQ_PRESETS.Flat);
+	let adaptiveName = $state<string | null>(null);
+	const appliedGains = $derived(adaptive ? adaptiveGains : gains);
 	let persistTimer: ReturnType<typeof setTimeout> | null = null;
 
 	function syncToEngine(): void {
 		const engine = tryGetAudioEngine();
 		if (!engine) return;
 		if (enabled) {
-			engine.setAllGains(gains);
+			engine.setAllGains([...appliedGains]);
 		} else {
-			engine.setEnabled(false, gains);
+			engine.setEnabled(false, [...appliedGains]);
 		}
 	}
 
@@ -69,7 +75,7 @@ function createEqStore() {
 		if (persistTimer) clearTimeout(persistTimer);
 		persistTimer = setTimeout(() => {
 			persistTimer = null;
-			localStorage.setItem(STORAGE_KEY, JSON.stringify({ enabled, gains, activePreset }));
+			localStorage.setItem(STORAGE_KEY, JSON.stringify({ enabled, gains, activePreset, adaptive }));
 		}, PERSIST_DEBOUNCE_MS);
 	}
 
@@ -114,6 +120,18 @@ function createEqStore() {
 		schedulePersist();
 	}
 
+	function setAdaptive(enabled: boolean): void {
+		adaptive = enabled;
+		syncToEngine();
+		schedulePersist();
+	}
+
+	function applyAdaptive(curve: readonly number[] | undefined, name: string | null): void {
+		adaptiveGains = curve ?? EQ_PRESETS.Flat;
+		adaptiveName = name;
+		if (adaptive) syncToEngine();
+	}
+
 	function resetToFlat(): void {
 		applyPreset('Flat');
 	}
@@ -135,6 +153,17 @@ function createEqStore() {
 		get activePreset() {
 			return activePreset;
 		},
+		get adaptive() {
+			return adaptive;
+		},
+		get adaptiveName() {
+			return adaptiveName;
+		},
+		get appliedGains() {
+			return appliedGains;
+		},
+		setAdaptive,
+		applyAdaptive,
 		toggleEq,
 		setBandGain,
 		applyPreset,

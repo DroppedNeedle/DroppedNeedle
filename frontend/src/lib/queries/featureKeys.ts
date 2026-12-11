@@ -241,7 +241,9 @@ export const ProblemsQueryKeyFactory = {
 
 // The caller's year in review, counted in the time zone in its key.
 export const EqualizerQueryKeyFactory = {
-	presets: (userId: string | null | undefined) => key(userScope(userId), 'equalizer-presets')
+	presets: (userId: string | null | undefined) => key(userScope(userId), 'equalizer-presets'),
+	resolve: (userId: string | null | undefined) =>
+		key(userScope(userId), 'equalizer-presets', 'resolve')
 } as const;
 
 export const YearReviewQueryKeyFactory = {

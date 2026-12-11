@@ -395,6 +395,9 @@ export const EFFECTS = {
 	 * The caller toggled counting imported ListenBrainz listens in Your year:
 	 * their year list, every year review, and their scrobble preferences.
 	 */
+	equalizerAssignmentsChanged: (userId: UserId): Sweep[] => [
+		{ key: EqualizerQueryKeyFactory.resolve(userId) }
+	],
 	equalizerPresetsStale: (userId: UserId): Sweep[] => [
 		{ key: EqualizerQueryKeyFactory.presets(userId), exact: true }
 	],
@@ -932,6 +935,7 @@ export const playlistSourcesDropped = fact('playlistSourcesDropped');
 export const discoverRadioChanged = fact('discoverRadioChanged');
 export const yearReviewListensChanged = fact('yearReviewListensChanged');
 export const equalizerPresetsStale = fact('equalizerPresetsStale');
+export const equalizerAssignmentsChanged = fact('equalizerAssignmentsChanged');
 
 const FAVORITE_LIST_SEGMENTS = new Set([
 	'albums',

@@ -85,6 +85,9 @@
 	const sampleRate = $derived(np?.sampleRate ?? null);
 	const audioChannels = $derived(np?.audioChannels ?? null);
 	const isYouTube = $derived(np?.sourceType === 'youtube');
+	const soundLabel = $derived(
+		eqStore.enabled && eqStore.adaptive && !isYouTube ? eqStore.adaptiveName : null
+	);
 	const artistLink = $derived(playedArtistHref(np?.artistId));
 	const albumLink = $derived(playedAlbumHref(np?.albumId, isLocal));
 
@@ -370,11 +373,11 @@
 							disabled={isYouTube}
 							disabledReason="EQ unavailable for YouTube"
 						/>
-						<div class="tooltip tooltip-top dn-deck__eq" data-tip="Sound">
+						<div class="tooltip tooltip-top dn-deck__eq" data-tip={soundLabel ?? 'Sound'}>
 							<IconButton
 								size="sm"
 								icon={SlidersHorizontal}
-								label="Toggle sound"
+								label={soundLabel ? `Toggle sound, ${soundLabel}` : 'Toggle sound'}
 								active={eqStore.enabled && !isYouTube}
 								aria-expanded={eqPanelOpen}
 								onclick={() => (eqPanelOpen = !eqPanelOpen)}

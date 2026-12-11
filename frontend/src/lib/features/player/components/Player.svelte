@@ -13,6 +13,7 @@
 	which asks for its album at once.
 -->
 <script lang="ts">
+	import { useAdaptiveEqualizerPlayback } from '../state/adaptiveEqualizer.svelte';
 	import { formatDurationSec, isValidMbid } from '$lib/utils/formatting';
 	import { part } from '$lib/ui/parts';
 	import {
@@ -85,6 +86,8 @@
 		Ban,
 		Download
 	} from 'lucide-svelte';
+
+	useAdaptiveEqualizerPlayback();
 
 	// the cover and the title open the Listening Room while it has a navigation entry
 	const services = useServiceEntries();

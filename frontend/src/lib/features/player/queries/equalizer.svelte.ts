@@ -2,14 +2,73 @@ import { createQuery, useQueryClient } from '@tanstack/svelte-query';
 import { api } from '$lib/api/client';
 import { v3 } from '$lib/api/v3/endpoint';
 import type { components } from '$lib/api/v3/openapi';
-import { applyEffectsIn, createAppMutation, equalizerPresetsStale } from '$lib/queries/effects';
+import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQueryKeyFactory';
+import {
+	applyEffectsIn,
+	createAppMutation,
+	equalizerPresetsStale,
+	equalizerAssignmentsChanged
+} from '$lib/queries/effects';
 import { setQueryDataWithPersister } from '$lib/queries/QueryClient';
 import { EqualizerQueryKeyFactory } from '$lib/queries/featureKeys';
 import { authStore } from '$lib/stores/authStore.svelte';
 
 export type Preset = components['schemas']['EqualizerPreset'];
+export type EqualizerTarget = components['schemas']['EqualizerTarget'];
+
+export function genreKey(name: string): string {
+	return name
+		.normalize('NFKD')
+		.replace(/\p{M}/gu, '')
+		.toLowerCase()
+		.replace(/ß/g, 'ss')
+		.replace(/ς/g, 'σ')
+		.trim()
+		.replace(/\s+/g, ' ');
+}
+
+export function targetKey(target: EqualizerTarget): string {
+	if (target.scope === 'default') return target.scope;
+	const value = typeof target.value === 'string' ? target.value : target.value.name;
+	return `${target.scope}:${target.scope === 'genre' ? genreKey(value) : value}`;
+}
+
+export function assignPreset(
+	presets: Preset[],
+	target: EqualizerTarget,
+	presetId: string
+): Preset[] {
+	const assigned = targetKey(target);
+	return presets.map((preset) => {
+		const previous = preset.targets ?? [];
+		const targets = previous.filter((rule) => targetKey(rule) !== assigned);
+		if (preset.id === presetId) targets.push(target);
+		return preset.id === presetId || previous.length !== targets.length
+			? { ...preset, targets }
+			: preset;
+	});
+}
 const endpoint = v3('/api/v3/me/equalizer-presets');
 export const equalizerKey = EqualizerQueryKeyFactory.presets;
+
+export const resolveEqualizerKey = (userId: string | null | undefined) =>
+	EqualizerQueryKeyFactory.resolve(userId);
+
+export const resolveEqualizer = (trackIds: string[], playlistId?: string, signal?: AbortSignal) =>
+	api.v3.POST(
+		v3('/api/v3/me/equalizer-presets/resolve'),
+		{ track_ids: trackIds, playlist_id: playlistId },
+		{ signal }
+	);
+
+export function getEqualizerGenresQuery(isEnabled: () => boolean) {
+	return createQuery(() => ({
+		queryKey: LibraryQueryKeyFactory.catalog.genres(authStore.user?.id),
+		enabled: Boolean(authStore.user?.id && isEnabled()),
+		queryFn: ({ signal }) =>
+			api.v3.GET(v3('/api/v3/library/genres'), { signal }).then(({ items }) => items)
+	}));
+}
 
 export function useEqualizerPresets() {
 	const cache = useQueryClient();
@@ -47,9 +106,13 @@ export function useEqualizerPresets() {
 			// An aborted request can still have committed on the server.
 			onError: (_, { userId }) =>
 				authStore.user?.id === userId
-					? applyEffectsIn(cache, [equalizerPresetsStale(userId)])
+					? applyEffectsIn(cache, [
+							equalizerPresetsStale(userId),
+							equalizerAssignmentsChanged(userId)
+						])
 					: undefined,
-			effects: () => []
+			effects: (_, { userId }) =>
+				authStore.user?.id === userId ? [equalizerAssignmentsChanged(userId)] : []
 		}),
 		cache
 	);

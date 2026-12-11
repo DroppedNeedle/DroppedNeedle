@@ -108,7 +108,15 @@ Native v3 clients can save up to 32 named ten-band curves per account. Read the 
 
 Each player applies its own equalizer. Output correction and the current equalizer mode are device preferences.
 
-Adaptive players can save preset assignments for tracks, playlists, albums and genres. Resolve up to 32 local tracks at once with `POST /api/v3/me/equalizer-presets/resolve` and a `track_ids` array. Match each response by `requested_track_id`. Include `playlist_id` only when playback started from that playlist. A matching track assignment wins first, followed by playlist, album, the highest-priority matching genre and the listener's default. Use the returned rule to show which curve is active. Combine the saved output correction with that curve on the player.
+Turn on **Adjust for my music** in **Sound** to switch to adaptive music curves. Choose a saved preset and open **Adaptive assignments** to assign it to the current song, album, playlist, a genre on the song, or your account default. Switching back restores your manual curve.
+
+Adaptive players can save preset assignments for tracks, playlists, albums and genres. Prepare up to 32 local tracks at once with `POST /api/v3/me/equalizer-presets/resolve` and a `track_ids` array. Use the returned `requested_track_id` to associate each result with your queue, even when its file is now indexed under a new ID. Fetch curves ahead of playback and start flat if a result is unavailable. Include `playlist_id` only when playback started from that playlist. A matching track assignment wins first, followed by playlist, album, the highest-priority matching genre and the listener's default. Use the returned rule to show which curve is active. Combine the saved output correction with that curve on the player.
+
+When assigning a genre, search the genres already in the library. A genre
+can have a priority from 1 to 256. The lowest number wins when multiple
+assigned genres match. A genre with no priority follows the ranked genres.
+Use **Assign equalizer preset** in the menu on a local song, album or
+playlist to manage its assignment before it plays.
 
 ## Share links
 

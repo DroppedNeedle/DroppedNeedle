@@ -20,6 +20,8 @@
 	import MoveToFolderModal from '$lib/features/playlists/components/MoveToFolderModal.svelte';
 	import { canFile } from '$lib/features/playlists/components/madeForYou';
 	import { toastStore } from '$lib/stores/toast';
+	import { authStore } from '$lib/stores/authStore.svelte';
+	import EqualizerAssignmentDialog from '$lib/features/player/components/EqualizerAssignmentDialog.svelte';
 	import { formatTotalDurationSec, formatRelativeTime } from '$lib/utils/formatting';
 	import { getSourceColor, getSourceLabel, playlistSourceType } from '$lib/utils/sources';
 	import { changeDay } from './rotationIdeas';
@@ -31,6 +33,7 @@
 		ArrowLeft,
 		Play,
 		Shuffle,
+		SlidersHorizontal,
 		Pencil,
 		PencilLine,
 		Check,
@@ -246,6 +249,7 @@
 	let folderModal = $state<ReturnType<typeof MoveToFolderModal> | null>(null);
 
 	const shareLink = createShareLink();
+	let equalizerAssignmentOpen = $state(false);
 
 	const menuItems = $derived.by(() => {
 		const items: MenuItem[] = [
@@ -255,6 +259,13 @@
 				onclick: () => void startRadio({ seed_type: 'playlist', seed_id: playlist.id })
 			}
 		];
+		if (authStore.user) {
+			items.push({
+				label: 'Assign equalizer preset',
+				icon: SlidersHorizontal,
+				onclick: () => (equalizerAssignmentOpen = true)
+			});
+		}
 		if (shareLink.can) {
 			items.push({
 				label: 'Share link',
@@ -502,6 +513,13 @@
 {/if}
 
 <ShareLinkModal link={shareLink} />
+{#if equalizerAssignmentOpen}
+	<EqualizerAssignmentDialog
+		name={playlist.name}
+		target={{ scope: 'playlist', value: playlist.id }}
+		onclose={() => (equalizerAssignmentOpen = false)}
+	/>
+{/if}
 
 <PlaylistDiscoveryModal
 	bind:open={discoverModalOpen}
