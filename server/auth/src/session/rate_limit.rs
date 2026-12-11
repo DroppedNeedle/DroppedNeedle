@@ -283,6 +283,14 @@ pub const RATE_CLASSES: &[(PathMatch, RateClass)] = &[
         class("api-keys", 2.0, 5),
     ),
     (
+        PathMatch::Exact("/api/v3/auth/app-connect/device"),
+        class("device-authorization-start", 0.2, 4),
+    ),
+    (
+        PathMatch::Prefix("/api/v3/auth/app-connect/device"),
+        class("device-authorization-consent", 1.0 / 12.0, 5),
+    ),
+    (
         PathMatch::Prefix("/api/v3/auth/app-connect"),
         class("app-connect", 2.0, 5),
     ),
@@ -467,18 +475,17 @@ impl RateLimiter {
             }
             return format!("user:{}", principal.user_id());
         }
-        let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
-        self.client_key(peer.map(|info| info.0), request.headers())
+        client_key(request, &self.trusted_proxies)
     }
+}
 
-    /// Key for the client behind `peer`, resolved by [`client_ip`], or
-    /// `ip:unknown` when the server runs without connect info (in-process
-    /// callers all share that one key).
-    fn client_key(&self, peer: Option<SocketAddr>, headers: &HeaderMap) -> String {
-        match peer {
-            Some(peer) => address_key(client_ip(peer, headers, &self.trusted_proxies)),
-            None => "ip:unknown".to_owned(),
-        }
+/// Key for the client behind `request`'s peer, resolved by [`client_ip`], or
+/// `ip:unknown` when the server runs without connect info (in-process
+/// callers all share that one key).
+pub(crate) fn client_key(request: &Request, trusted: &TrustedProxies) -> String {
+    match request.extensions().get::<ConnectInfo<SocketAddr>>() {
+        Some(peer) => address_key(client_ip(peer.0, request.headers(), trusted)),
+        None => "ip:unknown".to_owned(),
     }
 }
 
@@ -729,8 +736,11 @@ mod tests {
         // Hopping addresses inside one /64 buys no fresh bucket.
         let limiter = RateLimiter::new(Arc::new(droppedneedle_kernel::clock::SystemClock));
         let from = |peer: &str| {
-            let peer: SocketAddr = peer.parse().unwrap();
-            limiter.client_key(Some(peer), &HeaderMap::new())
+            let mut request = Request::new(axum::body::Body::empty());
+            request
+                .extensions_mut()
+                .insert(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
+            client_key(&request, &limiter.trusted_proxies)
         };
         for host in 0..5 {
             let key = from(&format!("[2001:db8:1:2::{host:x}]:1"));

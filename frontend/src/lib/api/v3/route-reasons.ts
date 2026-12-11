@@ -34,6 +34,11 @@ export const ROUTE_REASONS: readonly { method: string; path: string; reason: str
 		reason: 'a native app trades its one-time code here'
 	},
 	{
+		method: 'POST',
+		path: '/api/v3/auth/app-connect/device',
+		reason: 'a registered native client starts device authorization here'
+	},
+	{
 		method: 'GET',
 		path: '/api/v3/auth/oidc/callback',
 		reason: 'the identity provider sends the browser back here'

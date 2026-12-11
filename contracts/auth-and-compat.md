@@ -22,8 +22,9 @@ readiness/held-queue change. Read `AGENTS.md` first.
   or temp folders - never parsed from error strings.
 - **Extractors**: `ValidJson` and `ValidQuery` (`kernel/src/extract.rs`);
   `http_gate.rs` enforces one way in (allowlist changes require maintainer
-  approval). Exception: `POST /api/v3/auth/app-connect/token` (OAuth 2.0 RFC
-  6749 form parser + `{"error"}` 400; 5xx still hits the boundary).
+  approval). Exceptions, exactly two: `POST /api/v3/auth/app-connect/token`
+  and `POST /api/v3/auth/app-connect/device` (OAuth 2.0 form bodies, RFC 6749
+  and RFC 8628 section 3.1, + `{"error"}` 400; 5xx still hits the boundary).
 - **Browser callbacks** (OIDC/SSO, Spotify, MusicBrainz): redirect into the web
   UI (never JSON), base path + fixed failure code only (never echoing request
   or upstream values). SSO redirects are `no-store` with `OidcFailure` codes;

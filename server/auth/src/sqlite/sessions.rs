@@ -413,16 +413,16 @@ impl Sessions {
             .await
     }
 
-    /// Replace only the connected device identity bound to the redeemed grant.
+    /// Replace only the connected device identity bound to the traded grant.
     /// Return false when the other active devices have filled the allowance.
     pub(crate) async fn replace_connected_device(
         &self,
-        grant: &crate::app_connect::Redeemed,
+        device: &crate::app_connect::ConnectedDevice,
         token_hash: &str,
     ) -> Result<bool, StoreError> {
         let now = self.db.now_unix();
-        let session = self.companion(grant.user_id(), grant.password_name(), now, expires_at(now));
-        self.store_companion(session, token_hash, Some(grant.device_key()))
+        let session = self.companion(device.user_id(), device.label(), now, expires_at(now));
+        self.store_companion(session, token_hash, Some(device.key().to_owned()))
             .await
     }
 

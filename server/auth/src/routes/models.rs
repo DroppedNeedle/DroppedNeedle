@@ -225,6 +225,10 @@ pub struct AuthProvidersBody {
     pub oidc_auto_redirect: bool,
     /// Minimum length (in characters) for new or changed local passwords.
     pub min_password_length: u32,
+    /// Whether the app named by `client_id` can link a device by short
+    /// code at this HTTPS address; false without a `client_id`.
+    #[serde(default)]
+    pub device_authorization: bool,
 }
 
 /// Settings-completion poll answer: the raw auth token, untouched.

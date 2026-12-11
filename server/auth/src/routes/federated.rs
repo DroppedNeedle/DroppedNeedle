@@ -56,14 +56,29 @@ pub const PLEX_NOT_CONFIGURED: &str = "Plex is not configured by the administrat
 /// needs the code from the server log.
 pub const SETUP_CODE_REQUIRED: &str = "Finish first-admin setup with the code from the server log";
 
+/// Ask which sign-in methods are available for this app registration.
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ProvidersQuery {
+    /// The app's registered client ID, for device authorization discovery.
+    pub client_id: Option<String>,
+}
+
 /// Which sign-in methods are switched on (v2 `GET /auth/providers`).
 #[utoipa::path(
     get,
     tag = "auth",
     path = "/api/v3/auth/providers",
+    params(ProvidersQuery),
     responses((status = 200, description = "Enabled sign-in methods", body = AuthProvidersBody))
 )]
-pub async fn providers_handler(State(settings): State<SignInSettings>) -> Json<AuthProvidersBody> {
+pub async fn providers_handler(
+    State(settings): State<SignInSettings>,
+    State(connect): State<crate::app_connect::AppConnectService>,
+    State(address): State<crate::app_connect::routes::DeviceVerificationAddress>,
+    ValidQuery(query): ValidQuery<ProvidersQuery>,
+    request: axum::extract::Request,
+) -> Json<AuthProvidersBody> {
     let providers = settings.enabled_providers();
     Json(AuthProvidersBody {
         local: providers.local,
@@ -72,6 +87,11 @@ pub async fn providers_handler(State(settings): State<SignInSettings>) -> Json<A
         oidc: providers.oidc,
         oidc_auto_redirect: providers.oidc_auto_redirect,
         min_password_length: providers.min_password_length,
+        device_authorization: query
+            .client_id
+            .as_deref()
+            .is_some_and(|id| connect.device_authorization(id))
+            && address.verification_uri(&request).is_some(),
     })
 }
 
