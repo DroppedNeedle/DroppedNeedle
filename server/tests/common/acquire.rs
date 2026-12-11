@@ -157,9 +157,10 @@ impl FixedPlugin {
         self.connection.discard_fails.store(fail, Ordering::Relaxed);
     }
 
-    /// Keep every download running instead of finishing it at once.
-    pub fn keep_running(&self) {
-        self.connection.running.store(true, Ordering::Relaxed);
+    /// Keep every download running instead of finishing it at once, or
+    /// let them all finish again.
+    pub fn set_running(&self, running: bool) {
+        self.connection.running.store(running, Ordering::Relaxed);
     }
 
     /// Hold every later search for the song or album `title` until the
@@ -562,9 +563,9 @@ impl PluginConnection for FixedConnection {
                 matches!(method, methods::SEARCH_ALBUM | methods::SEARCH_TRACK)
                     && title == Some(held.as_str())
             });
-            if let Some((_, gate)) = gate {
+            // A closed gate lets every held search go, and holds none.
+            if let Some((_, gate)) = gate.filter(|(_, gate)| !gate.is_closed()) {
                 self.held.notify_one();
-                // A closed gate lets every held search go.
                 let _ = gate.acquire().await;
             }
             self.answer(method, &params)

@@ -57,8 +57,6 @@ pub enum WatchdogOutcome {
 /// Watchdog timing. Defaults are the production values.
 #[derive(Debug, Clone)]
 pub struct WatchdogConfig {
-    /// Poll cadence in seconds.
-    pub poll_interval_seconds: f64,
     /// Idle-with-active-transfer limit (default 30 minutes).
     pub stall_timeout_seconds: f64,
     /// Idle-in-remote-queue limit (default 2 hours, more generous than the
@@ -76,7 +74,6 @@ pub struct WatchdogConfig {
 impl Default for WatchdogConfig {
     fn default() -> Self {
         Self {
-            poll_interval_seconds: 2.0,
             stall_timeout_seconds: 30.0 * 60.0,
             queued_timeout_seconds: 120.0 * 60.0,
             preferred_quality_wait_seconds: 15.0 * 60.0,

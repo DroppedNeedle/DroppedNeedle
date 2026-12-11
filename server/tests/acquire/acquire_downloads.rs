@@ -1015,7 +1015,9 @@ async fn failing_cleanup_shows_on_service_health_until_it_clears() {
 // until it starts or fails: a slow search leaves another song free to
 // start, the transfer cap still holds, a song cancelled during its search
 // is never handed to the client, and a worker rebuilt mid-search hands each
-// song over once.
+// song over once. Live downloads are checked beside the lookups, never
+// behind them: a finished one starts importing while a search is held, and
+// nothing is polled while nothing downloads.
 #[tokio::test]
 async fn song_lookups_overlap_inside_the_transfer_cap() {
     use crate::common::acquire::{FixedAlbums, FixedPlugin, save_policy, worker_over};
@@ -1028,7 +1030,7 @@ async fn song_lookups_overlap_inside_the_transfer_cap() {
     let (library, _) = crate::common::library::library_at(&platform);
     let source = FixedPlugin::install(&platform, library.core.clone());
     source.serve(&dir.join("downloads"), &[]);
-    source.keep_running();
+    source.set_running(true);
     let cap = |slots| {
         save_policy(&platform.settings, |policy| {
             policy.search_review = "off".to_owned();
@@ -1036,23 +1038,25 @@ async fn song_lookups_overlap_inside_the_transfer_cap() {
         });
     };
     let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
-    let songs = ["Amber", "Birch", "Cedar", "Dune", "Elm"];
-    journal
-        .run("test.queue", move |store| {
-            for (n, song) in songs.into_iter().enumerate() {
+    let queue = |songs: &'static [&'static str], first: usize| {
+        journal.run("test.queue", move |store| {
+            for (n, song) in songs.iter().enumerate() {
+                let n = first + n;
                 let task = NewTask {
                     release_group_mbid: format!("rg-{n}"),
                     ..new_task(song)
                 };
                 store.insert_track_task(&task, &format!("rec-{n}"), n as f64)?;
                 let details = TaskDetails {
-                    track_title: Some(song.to_owned()),
+                    track_title: Some((*song).to_owned()),
                     ..Default::default()
                 };
                 store.set_task_details(song, &details, n as f64)?;
             }
             Ok(())
         })
+    };
+    queue(&["Amber", "Birch", "Cedar", "Dune", "Elm"], 0)
         .await
         .unwrap();
     let worker = || {
@@ -1067,16 +1071,28 @@ async fn song_lookups_overlap_inside_the_transfer_cap() {
         )
     };
     let first = worker().await.0;
-    let run = |pass| {
-        let worker = first.clone();
-        tokio::spawn(async move { worker.run_once(pass).await })
+    let run = |worker: &Arc<downloads::worker::DownloadWorker>, pass| {
+        let worker = worker.clone();
+        tokio::spawn(async move { worker.work_once(pass).await })
     };
+    // A poll round that runs beside a held lookup, never behind it.
+    let poll = |worker: &Arc<downloads::worker::DownloadWorker>| {
+        let worker = worker.clone();
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(10), worker.poll_once())
+                .await
+                .expect("the poll round ran beside the held lookup")
+        }
+    };
+
+    // Nothing downloads yet: no round asks for another.
+    assert!(!poll(&first).await);
 
     // Amber's search is slow. Birch starts beside it, and the two fill the
     // cap of 2, so Cedar waits.
     cap(2);
     let gate = source.hold("Amber");
-    let pass = run(1);
+    let pass = run(&first, 1);
     source.held().await;
     source.added("Birch").await;
     gate.close();
@@ -1084,11 +1100,13 @@ async fn song_lookups_overlap_inside_the_transfer_cap() {
     assert_eq!(source.adds(), ["Birch", "Amber"]);
 
     // Cedar is cancelled while its search runs: it never reaches the
-    // client, and Dune takes the slot it held.
+    // client, and Dune takes the slot it held. Amber and Birch are polled
+    // meanwhile, and while they download the rounds keep coming.
     cap(3);
     let gate = source.hold("Cedar");
-    let pass = run(2);
+    let pass = run(&first, 2);
     source.held().await;
+    assert!(poll(&first).await);
     journal
         .run("test.cancel", |store| {
             store.cancel_task("Cedar", 10.0).map(|_| ())
@@ -1103,12 +1121,13 @@ async fn song_lookups_overlap_inside_the_transfer_cap() {
     // Elm over once.
     cap(4);
     let gate = source.hold("Elm");
-    let pass = run(3);
+    let pass = run(&first, 3);
     source.held().await;
     pass.abort();
     assert!(pass.await.unwrap_err().is_cancelled());
     gate.close();
-    worker().await.0.run_once(4).await;
+    let next = worker().await.0;
+    next.work_once(4).await;
     assert_eq!(source.adds(), ["Birch", "Amber", "Dune", "Elm"]);
     for (song, attempts) in [
         ("Amber", 1),
@@ -1123,6 +1142,23 @@ async fn song_lookups_overlap_inside_the_transfer_cap() {
             "{song}"
         );
     }
+
+    // The four downloads finish while Fir's search is held: the poll round
+    // starts their imports at once, without waiting for the lookup.
+    queue(&["Fir"], 5).await.unwrap();
+    cap(5);
+    let gate = source.hold("Fir");
+    let pass = run(&next, 5);
+    source.held().await;
+    source.set_running(false);
+    poll(&next).await;
+    for song in ["Amber", "Birch", "Dune", "Elm"] {
+        let task = journal.read_task(song).await.unwrap().unwrap();
+        assert_ne!(task.status, TaskStatus::Downloading, "{song}");
+    }
+    gate.close();
+    pass.await.unwrap();
+    next.wait_for_landings().await;
 }
 
 const HELD_GROUP: &str = "6d0b7a1e-0000-4000-8000-0000000000a1";

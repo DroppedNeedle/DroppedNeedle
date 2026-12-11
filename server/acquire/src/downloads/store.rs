@@ -301,6 +301,11 @@ impl AttemptRow {
             created_at: secs(row.get("created_at")?),
         })
     }
+
+    /// The row and its stored client handle (empty when it has none).
+    fn with_handle(row: &Row<'_>) -> rusqlite::Result<(Self, String)> {
+        Ok((Self::from_row(row)?, row.get("handle_json")?))
+    }
 }
 
 /// Quarantine (blocklist) row.
@@ -1027,6 +1032,40 @@ impl<'conn> DownloadStore<'conn> {
             rusqlite::params![task_id],
             AttemptRow::from_row,
         )
+    }
+
+    /// [`Self::list_attempts`], each with its stored client handle (empty
+    /// when it has none).
+    pub fn attempts_with_handles(
+        &self,
+        task_id: &str,
+    ) -> Result<Vec<(AttemptRow, String)>, StoreError> {
+        self.rows(
+            sql::ATTEMPTS_FOR_TASK.text(),
+            rusqlite::params![task_id],
+            AttemptRow::with_handle,
+        )
+    }
+
+    /// The tasks in any of `statuses` and every attempt of theirs with its
+    /// stored client handle, oldest first within each task. Both reads
+    /// share one snapshot, so every listed task has all its attempts.
+    pub fn live_with_attempts(
+        &self,
+        statuses: &[TaskStatus],
+    ) -> Result<(Vec<TaskRow>, Vec<(AttemptRow, String)>), StoreError> {
+        let tasks = self.list_active(statuses)?;
+        if tasks.is_empty() {
+            return Ok((tasks, Vec::new()));
+        }
+        let text = sql::attempts_of_tasks_in(ListLen::new(statuses.len()));
+        let wires = statuses.iter().map(|status| status.as_str());
+        let attempts = self.rows(
+            &text,
+            rusqlite::params_from_iter(wires),
+            AttemptRow::with_handle,
+        )?;
+        Ok((tasks, attempts))
     }
 
     /// Transition an attempt guarded by its revision (compare-and-swap).

@@ -1156,9 +1156,9 @@ async fn a_deezer_queue_wait_and_stall_fail_over_without_blame() {
             1,
             "{album}: primary hit skips title-only fallback"
         );
+        // A poll round fails it over; the next pass cleans it up.
         clock.advance(6 * 60 * 1000);
-        worker.run_once(2).await;
-        worker.wait_for_landings().await;
+        worker.poll_once().await;
 
         let conn = rusqlite::Connection::open(db.path()).expect("database opens");
         let attempts: Vec<(String, String)> = conn
@@ -1191,6 +1191,7 @@ async fn a_deezer_queue_wait_and_stall_fail_over_without_blame() {
             })
             .expect("quarantine counts");
         assert_eq!(blocklisted, 0, "{album}: nothing is blocklisted");
+        worker.work_once(2).await;
         assert!(
             mock.calls_to("/api/removeFromQueue").iter().any(|call| call
                 .query

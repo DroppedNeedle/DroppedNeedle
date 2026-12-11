@@ -15,7 +15,6 @@ use crate::downloads::sources::TransferProgress;
 use crate::downloads::state::TaskStatus;
 use crate::downloads::store::TaskOutcome;
 use crate::downloads::store::TaskRow;
-use crate::downloads::watchdog::Watchdog;
 use crate::reason::Reason;
 use droppedneedle_kernel::events::{DownloadProgress, UserNotice};
 
@@ -59,12 +58,14 @@ fn percent(progress: &TransferProgress) -> i64 {
 
 impl DownloadWorker {
     /// Store one healthy poll's progress on the task and send it to the
-    /// owner's open tabs as `download_progress`.
+    /// owner's open tabs as `download_progress`, with the task's
+    /// `attempts` so far.
     pub(super) async fn record_progress(
         &self,
         pass: &Pass,
         task: &TaskRow,
         progress: &TransferProgress,
+        attempts: i64,
     ) {
         let now = pass.now;
         let columns = ProgressColumns {
@@ -84,15 +85,15 @@ impl DownloadWorker {
         };
         let task_id = task.id.clone();
         let stored = columns.clone();
-        let attempts = self
+        if self
             .step("downloads.progress", move |store| {
-                store.record_progress(&task_id, &stored, now)?;
-                Ok(store.list_attempts(&task_id)?.len() as i64)
+                store.record_progress(&task_id, &stored, now)
             })
-            .await;
-        let Some(attempts) = attempts else {
+            .await
+            .is_none()
+        {
             return;
-        };
+        }
         let attempt_total = pass.config.max_failover_attempts;
         self.events.notify(
             &task.user_id,
@@ -257,15 +258,7 @@ impl DownloadWorker {
         let config = self.settings.config().ok_or(NextSourceError::Conflict(
             crate::downloads::queue::SETTINGS_UNREADABLE,
         ))?;
-        let policy_revision = self.policy_revision();
-        let pass = Pass {
-            library: self.library_wait(),
-            watchdog: Watchdog::new(config.watchdog.clone()),
-            sources: self.settings.sources(),
-            policy_revision,
-            config,
-            now: self.now_unix_f64(),
-        };
+        let pass = self.pass(config, self.library_wait());
         let attempts = self.attempts(&task.id).await.ok_or_else(|| {
             NextSourceError::Unavailable("download attempts unreadable".to_owned())
         })?;
