@@ -60,7 +60,7 @@ use super::stores::{AlbumSort, ArtistScope, ArtistSort, TrackSort};
 use droppedneedle_library::identity::asked_groups;
 use droppedneedle_library::{
     album_can_forget, all_owners, copy_of_group, match_flag_state, named_group_guess,
-    not_yet_identified, owns_group, recording_mbid,
+    not_yet_identified, owns_group, recording_mbid, verified_recordings,
 };
 
 /// An album that has not been merged into another, over an album alias.
@@ -693,6 +693,19 @@ droppedneedle_kernel::sql! {
     /// One live track by the id it has now.
     pub(crate) TRACK_BY_ID = "SELECT " + TRACK_COLUMNS + " " + TRACK_JOINS
         + " WHERE t.id = (" + CURRENT_TRACK + ") AND " + LIVE_TRACK;
+    /// Resolve a file alias, then test the current file's recording proof by key.
+    pub(crate) RECORDING_SEED = "WITH seed(id) AS MATERIALIZED (SELECT (" + CURRENT_TRACK
+        + ")) " + (verified_recordings!(track "= (SELECT id FROM seed)"));
+    /// Other live local IDs for an already verified recording in the same transaction.
+    pub(crate) RECORDING_COPY_IDS = "SELECT hits.track_id FROM ("
+        + (verified_recordings!("= ?1"))
+        + ") hits WHERE hits.track_id <> ?2 ORDER BY hits.track_id";
+    /// Live copies of recording `?1`, after track id `?2`, up to `?3` rows, excluding the selected track `?4`.
+    /// Start at the recording indexes, then read each matching track by key.
+    pub(crate) RECORDING_TRACKS = "SELECT " + TRACK_COLUMNS + " FROM ("
+        + (verified_recordings!("= ?1"))
+        + ") hits CROSS JOIN local_tracks t ON t.id = hits.track_id " + TRACK_LOOKUPS
+        + " WHERE t.id > ?2 AND t.id <> ?4 ORDER BY t.id LIMIT ?3";
     /// Whether one live track's file carries lyrics.
     pub(crate) TRACK_HAS_LYRICS = "SELECT EXISTS (SELECT 1 FROM local_tracks t \
         JOIN local_track_lyrics l ON l.local_track_id = t.id \

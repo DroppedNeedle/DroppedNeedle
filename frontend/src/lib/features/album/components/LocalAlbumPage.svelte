@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import {
 		Check,
+		Copy,
 		Disc3,
 		FileUp,
 		FolderCog,
@@ -35,6 +36,7 @@
 	import AlbumSourceBar from './AlbumSourceBar.svelte';
 	import DeleteAlbumModal from './DeleteAlbumModal.svelte';
 	import EmptyCopyNote from './EmptyCopyNote.svelte';
+	import RecordingCopiesDialog from './RecordingCopiesDialog.svelte';
 	import ForgetAlbumModal from './ForgetAlbumModal.svelte';
 	import BackButton from '$lib/ui/BackButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
@@ -158,6 +160,7 @@
 	let playlistModal = $state<{ open: (tracks: QueueItem[]) => void } | null>(null);
 	const shareLink = createShareLink();
 
+	let copiesOf = $state<TrackView | null>(null);
 	let tagEditorTrack = $state<TrackView | null>(null);
 	let tagEditorOpen = $state(false);
 
@@ -206,6 +209,13 @@
 				label: 'Edit tags',
 				icon: Pencil,
 				onclick: () => openTagEditor(track)
+			});
+		}
+		if (track.recording_mbid) {
+			items.push({
+				label: 'Find other copies',
+				icon: Copy,
+				onclick: () => (copiesOf = track)
 			});
 		}
 		return items;
@@ -587,6 +597,9 @@
 				onforgotten={handleForgotten}
 				onclose={() => (forgetDialogOpen = false)}
 			/>
+		{/if}
+		{#if copiesOf}
+			<RecordingCopiesDialog track={copiesOf} onclose={() => (copiesOf = null)} />
 		{/if}
 		<AddToPlaylistModal bind:this={playlistModal} />
 		<ShareLinkModal link={shareLink} />
