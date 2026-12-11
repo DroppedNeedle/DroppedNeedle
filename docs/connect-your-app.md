@@ -72,6 +72,18 @@ Discover keeps playlists for you in your apps: "This week's set" (the albums of 
 
 Similar songs (Subsonic `getSimilarSongs`) and instant mixes (Jellyfin's Instant Mix and Similar) come from your library only. Once an admin turns on sound analysis (Settings > Library) and it has analysed nine in ten of your tracks, they are the tracks that sound like the song, album or artist; until then, and for a track it hasn't analysed yet, the album artist's own tracks. While it has, Subsonic apps that support the OpenSubsonic `sonicSimilarity` extension can also ask for tracks that sound alike and for a path of songs from one track to another. An artist's similar artists list the artists in your library that Discover found close to it. A track is transcoded only when the app asks for another format or a lower bitrate. A Jellyfin app gets at most 20,000 items per request, and apps that page through a list get the rest. The details, including sign-in limits, pictures and ids, are in [Music apps](discovery.md#music-apps).
 
+### Your queue on every device
+
+The web player and Subsonic apps that save their play queue share one saved queue. Start an album in an app, open DroppedNeedle in the browser, and the web player picks up from the same song and spot, paused, saying which app the queue came from, with Undo. It works the other way too: the web player saves its queue a moment after it changes, when you pause and when you leave the tab, so an app that loads its saved queue carries on from there.
+
+- While the web player is playing or loading a song, it keeps its own queue, and its next save takes over.
+- While its player is open and paused, the web player follows a save as it happens, or when you come back to the tab. Once you close the player, it saves nothing and waits until you next open DroppedNeedle.
+- Only library songs are shared. YouTube and preview songs stay in that browser.
+- A queue holds up to 500 songs; the web player saves the current one and the songs around it. A song the library no longer holds is left out when the queue is resumed, and if it was the current song, the next one plays from its start.
+- Jellyfin apps don't save a play queue, so they don't share it.
+
+A client signed in to the native v3 API reads and replaces the same queue with `GET` and `PUT /api/v3/me/play-queue`. Every save, from an app or the web player, reaches the person's open tabs as `play_queue_changed` on `/api/v3/events/stream`.
+
 ### Saved smart playlists
 
 Saved smart playlists are available over the native v3 API only and are not exposed in OpenSubsonic or Jellyfin apps.

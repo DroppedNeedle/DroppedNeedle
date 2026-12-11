@@ -88,6 +88,8 @@ pub mod names {
     pub const SEARCH_JOB_UPDATED: &str = "search_job_updated";
     /// An admin decided the user's approval card.
     pub const REQUESTS_DECIDED: &str = "requests_decided";
+    /// An app or the web player saved the user's play queue.
+    pub const PLAY_QUEUE_CHANGED: &str = "play_queue_changed";
     /// The download queue changed (a task was added, moved status,
     /// switched source or was removed, or a held file came or went).
     pub const DOWNLOADS_CHANGED: &str = "downloads.changed";
@@ -99,7 +101,7 @@ pub mod names {
     pub const LAYOUT_SHARED_CHANGED: &str = "layout.shared_changed";
 
     /// Every event name the stream sends.
-    pub const ALL: [&str; 20] = [
+    pub const ALL: [&str; 21] = [
         STREAM_HELLO,
         ACTIVITY_CHANGED,
         NOW_PLAYING,
@@ -116,6 +118,7 @@ pub mod names {
         DOWNLOAD_PROGRESS,
         SEARCH_JOB_UPDATED,
         REQUESTS_DECIDED,
+        PLAY_QUEUE_CHANGED,
         DOWNLOADS_CHANGED,
         CACHE_SYNC,
         LAYOUT_POLICY_CHANGED,
@@ -200,6 +203,9 @@ pub enum StreamEvent {
     /// To one user: an admin decided their approval card.
     #[serde(rename = "requests_decided")]
     RequestsDecided(RequestsDecided),
+    /// To one user: an app or the web player saved their play queue.
+    #[serde(rename = "play_queue_changed")]
+    PlayQueueChanged(PlayQueueChanged),
 }
 
 /// A fresh id the web UI uses to drop an event it has already shown (a
@@ -302,6 +308,16 @@ pub struct RequestsDecided {
     pub approved: u32,
     /// Albums rejected.
     pub rejected: u32,
+}
+
+/// `play_queue_changed`: an app or the web player saved the user's play
+/// queue, the one every player of theirs resumes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct PlayQueueChanged {
+    /// When it was saved, unix milliseconds.
+    pub changed_at: i64,
+    /// The app that saved it, as it names itself.
+    pub changed_by: String,
 }
 
 /// `playlist_imported`: an imported playlist has its tracks.
@@ -513,6 +529,8 @@ pub enum UserNotice {
     SearchJobUpdated(SearchJobUpdated),
     /// `requests_decided`.
     RequestsDecided(RequestsDecided),
+    /// `play_queue_changed`.
+    PlayQueueChanged(PlayQueueChanged),
 }
 
 impl UserNotice {
@@ -532,6 +550,7 @@ impl UserNotice {
             Self::DownloadProgress(_) => names::DOWNLOAD_PROGRESS,
             Self::SearchJobUpdated(_) => names::SEARCH_JOB_UPDATED,
             Self::RequestsDecided(_) => names::REQUESTS_DECIDED,
+            Self::PlayQueueChanged(_) => names::PLAY_QUEUE_CHANGED,
         }
     }
 
@@ -550,6 +569,7 @@ impl UserNotice {
             Self::DownloadProgress(payload) => serde_json::to_string(payload),
             Self::SearchJobUpdated(payload) => serde_json::to_string(payload),
             Self::RequestsDecided(payload) => serde_json::to_string(payload),
+            Self::PlayQueueChanged(payload) => serde_json::to_string(payload),
         }
     }
 }

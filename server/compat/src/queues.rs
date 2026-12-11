@@ -1,25 +1,60 @@
 //! Saved play queues and bookmarks over `compat_play_queues`,
 //! `compat_play_queue_items` and `compat_bookmarks`.
 //!
-//! Both protocols share these rows per user, so a queue saved from one
-//! client resumes in another, and both survive a restart.
+//! Both protocols and the web player share these rows per user, so a
+//! queue saved from one client resumes in another, and both survive a
+//! restart. Every queue save tells the person's open tabs
+//! (`play_queue_changed`).
+
+use std::collections::HashMap;
 
 use rusqlite::{OptionalExtension as _, params};
 
 use crate::sql;
 use crate::subsonic::records::{BookmarkRecord, QueueState};
 use droppedneedle_catalog::collections::db::{CollectionsDb, StoreError};
+use droppedneedle_kernel::events::{EventHub, PlayQueueChanged, UserNotice};
 
 /// Durable per-user play queues and bookmarks.
 #[derive(Debug, Clone)]
 pub struct CompatQueues {
     db: CollectionsDb,
+    events: EventHub,
+}
+
+/// The saved queue as it plays now: the queued songs `found` holds, in
+/// order, the current song's index among them and how far into it. A
+/// save stores ids as sent, so every reader (Subsonic and the web player)
+/// leaves out songs the library can't play through this one rule; when
+/// the stored current song is left out, the next kept song (else the
+/// last) becomes current from its start.
+pub(crate) fn kept<'a, T>(
+    queue: &QueueState,
+    found: &'a HashMap<String, T>,
+) -> (Vec<&'a T>, Option<usize>, i64) {
+    let mut tracks = Vec::new();
+    let mut retained = Vec::new();
+    for (index, file_id) in queue.file_ids.iter().enumerate() {
+        if let Some(track) = found.get(file_id) {
+            tracks.push(track);
+            retained.push(index);
+        }
+    }
+    let stored = queue.current_index.unwrap_or(0);
+    let next = retained.partition_point(|index| *index < stored);
+    let current = (!retained.is_empty()).then(|| next.min(retained.len() - 1));
+    let position = if retained.get(next) == Some(&stored) {
+        queue.position_ms
+    } else {
+        0
+    };
+    (tracks, current, position)
 }
 
 impl CompatQueues {
-    /// Queues over one database.
-    pub fn new(db: CollectionsDb) -> Self {
-        Self { db }
+    /// Queues over one database, telling `events` of each queue save.
+    pub fn new(db: CollectionsDb, events: EventHub) -> Self {
+        Self { db, events }
     }
 
     /// Share links over the same database.
@@ -56,7 +91,8 @@ impl CompatQueues {
             .await
     }
 
-    /// Replace a user's saved queue in one transaction.
+    /// Replace a user's saved queue in one transaction (the items only
+    /// when they changed), then tell their open tabs.
     pub async fn replace_queue(
         &self,
         user_id: &str,
@@ -66,7 +102,7 @@ impl CompatQueues {
         changed_by_client: &str,
         now_ms: i64,
     ) -> Result<(), StoreError> {
-        let (user_id, file_ids, client) = (
+        let (owner, file_ids, client) = (
             user_id.to_owned(),
             file_ids.to_vec(),
             changed_by_client.to_owned(),
@@ -76,21 +112,38 @@ impl CompatQueues {
                 tx.execute(
                     sql::PUT_QUEUE.text(),
                     params![
-                        user_id,
+                        owner,
                         current_index.map(|index| index as i64),
                         position_ms,
                         now_ms,
                         client
                     ],
                 )?;
-                tx.execute(sql::CLEAR_QUEUE_ITEMS.text(), params![user_id])?;
+                // A save that only moves on (pause, a later spot) keeps
+                // the item rows rather than rewriting up to 500 of them.
+                let stored = tx
+                    .prepare(sql::QUEUE_ITEMS.text())?
+                    .query_map([&owner], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()?;
+                if stored == file_ids {
+                    return Ok(());
+                }
+                tx.execute(sql::CLEAR_QUEUE_ITEMS.text(), params![owner])?;
                 let mut insert = tx.prepare(sql::ADD_QUEUE_ITEM.text())?;
                 for (index, file_id) in file_ids.iter().enumerate() {
-                    insert.execute(params![user_id, index as i64, file_id])?;
+                    insert.execute(params![owner, index as i64, file_id])?;
                 }
                 Ok(())
             })
-            .await
+            .await?;
+        self.events.notify(
+            user_id,
+            UserNotice::PlayQueueChanged(PlayQueueChanged {
+                changed_at: now_ms,
+                changed_by: changed_by_client.to_owned(),
+            }),
+        );
+        Ok(())
     }
 
     /// Bookmarks for a user, most recently changed first.

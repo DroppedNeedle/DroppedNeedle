@@ -155,6 +155,8 @@ export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
 	search_job_updated: {
 		effects: (data, { userId }) => [searchJobChanged(userId, data.job_id)]
 	},
+	// The player follows it itself (`player/state/queueSync`).
+	play_queue_changed: {},
 	requests_decided: {
 		effects: (_, { userId }) => [requestsChanged(userId), playlistRequestStatesChanged()],
 		toast: (data) => ({

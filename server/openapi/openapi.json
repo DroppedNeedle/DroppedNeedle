@@ -28619,6 +28619,100 @@
         ]
       }
     },
+    "/api/v3/me/play-queue": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Your saved play queue: the one your apps and the web player resume.",
+        "operationId": "get_play_queue",
+        "responses": {
+          "200": {
+            "description": "The saved queue, empty when there is none",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlayQueue"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Save your play queue in place of the saved one, as an app's\n`savePlayQueue` does: ids are mapped to their current ones and stored\nas sent (reads leave out songs the library can't play), and a save of\nnone it holds is refused.",
+        "operationId": "save_play_queue",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlayQueueSave"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "When the save landed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlayQueueSaved"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No songs, none the library holds, or more than 500; a current index outside them; or a position past a week (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/me/rotation": {
       "get": {
         "tags": [
@@ -72509,6 +72603,197 @@
           "later_pile"
         ]
       },
+      "PlayQueue": {
+        "type": "object",
+        "description": "The saved play queue.",
+        "required": [
+          "tracks",
+          "position_ms",
+          "changed_at",
+          "changed_by"
+        ],
+        "properties": {
+          "changed_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was saved, unix milliseconds; 0 when it never was."
+          },
+          "changed_by": {
+            "type": "string",
+            "description": "The app that saved it, as it names itself."
+          },
+          "current_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The current song's index in `tracks`; null when there are none.",
+            "minimum": 0
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How far into the current song, milliseconds."
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlayQueueTrack"
+            },
+            "description": "The songs the library still holds, in play order."
+          }
+        }
+      },
+      "PlayQueueChanged": {
+        "type": "object",
+        "description": "`play_queue_changed`: an app or the web player saved the user's play\nqueue, the one every player of theirs resumes from.",
+        "required": [
+          "changed_at",
+          "changed_by"
+        ],
+        "properties": {
+          "changed_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was saved, unix milliseconds."
+          },
+          "changed_by": {
+            "type": "string",
+            "description": "The app that saved it, as it names itself."
+          }
+        }
+      },
+      "PlayQueueSave": {
+        "type": "object",
+        "description": "A queue to save in place of the saved one.",
+        "required": [
+          "track_ids",
+          "current_index",
+          "position_ms"
+        ],
+        "properties": {
+          "current_index": {
+            "type": "integer",
+            "description": "The current song's index in `track_ids`.",
+            "minimum": 0
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How far into the current song, milliseconds."
+          },
+          "track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Library track ids in play order, 1 to 500."
+          }
+        }
+      },
+      "PlayQueueSaved": {
+        "type": "object",
+        "description": "When a save landed.",
+        "required": [
+          "changed_at"
+        ],
+        "properties": {
+          "changed_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix milliseconds, as `play_queue_changed` carries it."
+          }
+        }
+      },
+      "PlayQueueTrack": {
+        "type": "object",
+        "description": "One queued song, as the web player shows and plays it.",
+        "required": [
+          "id",
+          "title",
+          "artist_name",
+          "album_id",
+          "album_title",
+          "disc_number",
+          "track_number",
+          "format"
+        ],
+        "properties": {
+          "album_id": {
+            "type": "string",
+            "description": "Owning library album id."
+          },
+          "album_title": {
+            "type": "string",
+            "description": "Album title."
+          },
+          "artist_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Lead track artist id, when credited."
+          },
+          "artist_name": {
+            "type": "string",
+            "description": "Track artist display name."
+          },
+          "bit_rate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bit rate, kbps."
+          },
+          "channels": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Channels."
+          },
+          "disc_number": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Disc number."
+          },
+          "duration_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Duration, seconds."
+          },
+          "format": {
+            "type": "string",
+            "description": "Container label, lowercased."
+          },
+          "id": {
+            "type": "string",
+            "description": "Library track id, the stream key."
+          },
+          "sample_rate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sample rate, Hz."
+          },
+          "title": {
+            "type": "string",
+            "description": "Title."
+          },
+          "track_number": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Track number."
+          }
+        }
+      },
       "PlaySource": {
         "type": "string",
         "description": "Where a playback's audio came from.",
@@ -85400,6 +85685,26 @@
                 "type": "string",
                 "enum": [
                   "requests_decided"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "To one user: an app or the web player saved their play queue.",
+            "required": [
+              "data",
+              "event"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/PlayQueueChanged",
+                "description": "To one user: an app or the web player saved their play queue."
+              },
+              "event": {
+                "type": "string",
+                "enum": [
+                  "play_queue_changed"
                 ]
               }
             }

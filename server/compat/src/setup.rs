@@ -25,6 +25,7 @@ use crate::jellyfin::library::{CatalogIds, JellyfinLibrary};
 use crate::jellyfin::{JellyfinState, routes as jellyfin_routes};
 use crate::library::CompatLibrary;
 use crate::my_shares::ShareLinks;
+use crate::play_queue::PlayQueueRoutes;
 use crate::playback::CompatPlayback;
 use crate::queues::CompatQueues;
 use crate::settings::LiveSettings;
@@ -95,7 +96,10 @@ impl CompatDeps {
             engine,
             scan,
             library: CompatLibrary::from_catalog(catalog_setup, platform, sound),
-            queues: CompatQueues::new(catalog_setup.collections.db.clone()),
+            queues: CompatQueues::new(
+                catalog_setup.collections.db.clone(),
+                platform.events.clone(),
+            ),
             settings,
             listener: ListenerConfig {
                 port: config.port,
@@ -113,6 +117,7 @@ pub struct CompatSetup {
     settings: LiveSettings,
     user_settings: UserSettings,
     share_links: ShareLinks,
+    play_queue: PlayQueueRoutes,
     router: Router,
     templates: Arc<[&'static str]>,
 }
@@ -158,11 +163,13 @@ impl CompatSetup {
         );
         let share_links =
             ShareLinks::new(store.clone(), deps.settings.clone(), deps.listener.clone());
+        let play_queue = PlayQueueRoutes::new(store.clone(), deps.library.clone());
         Self {
             ids,
             settings: deps.settings,
             user_settings,
             share_links,
+            play_queue,
             router,
             templates,
         }
@@ -182,6 +189,11 @@ impl CompatSetup {
     /// The web app's share links, for their routes.
     pub fn share_links(&self) -> ShareLinks {
         self.share_links.clone()
+    }
+
+    /// The web player's side of the saved play queue, for its routes.
+    pub fn play_queue(&self) -> PlayQueueRoutes {
+        self.play_queue.clone()
     }
 
     /// The stored Jellyfin ids, for a caller that waits for the fill.

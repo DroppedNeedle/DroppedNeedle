@@ -554,7 +554,8 @@ function createPlayerStore() {
 		floorStopped = false;
 		listenerPaused = false;
 		session.clear();
-		storeSessionData(null);
+		// Through the session manager, so a closed queue never saves.
+		persist();
 	}
 
 	/** Reads whether the server converts, from the cache while it is fresh unless `fresh`. */
@@ -1004,7 +1005,9 @@ function createPlayerStore() {
 				}
 			}
 			const now = Date.now();
-			if (now - lastPersistTime >= SESSION_PERSIST_INTERVAL_MS) {
+			// Only playing moves the spot: a load's own ticks start at 0:00, before a
+			// resume puts it back where it was.
+			if (playbackState === 'playing' && now - lastPersistTime >= SESSION_PERSIST_INTERVAL_MS) {
 				lastPersistTime = now;
 				persist();
 			}

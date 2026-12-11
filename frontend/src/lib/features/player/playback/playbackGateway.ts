@@ -16,6 +16,8 @@ export type ScrobbleSubmitRequest = components['schemas']['ScrobbleSubmitRequest
 export type ScrobbleResponse = components['schemas']['ScrobbleResponse'];
 export type NowPlayingSnapshot = components['schemas']['NowPlayingSnapshot'];
 export type NowPlayingEntry = components['schemas']['NowPlayingEntry'];
+export type PlayQueue = components['schemas']['PlayQueue'];
+export type PlayQueueSave = components['schemas']['PlayQueueSave'];
 
 export interface StreamHints {
 	format?: string;
@@ -76,4 +78,14 @@ export async function submitScrobble(request: ScrobbleSubmitRequest): Promise<Sc
 
 export async function fetchNowPlayingSnapshot(signal?: AbortSignal): Promise<NowPlayingSnapshot> {
 	return api.v3.GET(v3('/api/v3/now-playing'), { signal });
+}
+
+/** The one saved play queue the web player shares with Subsonic apps. */
+export async function readPlayQueue(signal: AbortSignal, timeoutMs: number): Promise<PlayQueue> {
+	return api.v3.GET(v3('/api/v3/me/play-queue'), { signal, timeoutMs });
+}
+
+/** Kept alive when asked, so a save still goes while the tab closes. */
+export async function writePlayQueue(save: PlayQueueSave, keepalive = false) {
+	return api.v3.PUT(v3('/api/v3/me/play-queue'), save, { keepalive });
 }

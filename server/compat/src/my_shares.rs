@@ -18,7 +18,7 @@ use droppedneedle_kernel::mount::{Routes, routes};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::library::CompatError;
+use crate::library::api_error;
 use crate::settings::LiveSettings;
 use crate::shared::address::{ListenerConfig, share_address};
 use crate::shares::{MAX_SHARE_TRACKS, ShareKind, ShareRow};
@@ -111,7 +111,7 @@ impl ShareLinks {
             .store
             .get_tracks_by_file_ids(&every)
             .await
-            .map_err(compat)?;
+            .map_err(api_error)?;
         let base = share_address(&self.settings, &self.listener, None);
         Ok(shares
             .into_iter()
@@ -146,14 +146,6 @@ fn store(error: StoreError) -> ApiError {
     match error {
         StoreError::Busy(cause) => ApiError::unavailable(Unavailable::ServerBusy, cause),
         StoreError::Internal(cause) => ApiError::internal(cause),
-    }
-}
-
-fn compat(error: CompatError) -> ApiError {
-    match error {
-        CompatError::Busy(cause) => ApiError::unavailable(Unavailable::ServerBusy, cause),
-        CompatError::NotFound => ApiError::not_found(),
-        other => ApiError::internal(format!("share read failed: {other:?}")),
     }
 }
 
@@ -222,7 +214,7 @@ pub async fn create_my_share(
             Unshareable::TooMany => {
                 ApiError::invalid_input(format!("A share holds at most {MAX_SHARE_TRACKS} songs"))
             }
-            Unshareable::Store(error) => compat(error),
+            Unshareable::Store(error) => api_error(error),
         })?;
     let now = links.store.clock().now_ms();
     let expires = clamp_expiry(&links.settings.subsonic(), now, body.expires_at)
