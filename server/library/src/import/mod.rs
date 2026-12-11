@@ -2072,12 +2072,7 @@ impl Imports {
         if release.release_group_id.is_empty() && release.id.is_empty() {
             return None;
         }
-        super::management::enrich::wait(self.enrichment.front_cover(
-            &release.release_group_id,
-            &release.id,
-            true,
-        ))
-        .flatten()
+        super::management::enrich::wait(self.enrichment.front_cover(release, true)).flatten()
     }
 
     /// Plan an external `cover.<ext>` output beside the imported album's

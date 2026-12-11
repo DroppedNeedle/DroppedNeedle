@@ -3655,15 +3655,13 @@ impl droppedneedle_library::management::enrich::EnrichmentPort for FlakyGenres {
 
     fn front_cover<'a>(
         &'a self,
-        release_mbid: &'a str,
-        release_group_mbid: &'a str,
+        release: &'a Release,
         background: bool,
     ) -> futures_util::future::BoxFuture<
         'a,
         Result<Option<droppedneedle_library::management::enrich::Cover>, String>,
     > {
-        self.scripted
-            .front_cover(release_mbid, release_group_mbid, background)
+        self.scripted.front_cover(release, background)
     }
 
     fn edition_cover<'a>(
@@ -4059,8 +4057,7 @@ impl droppedneedle_library::management::enrich::EnrichmentPort for DynamicCoverE
 
     fn front_cover<'a>(
         &'a self,
-        _release_mbid: &'a str,
-        _release_group_mbid: &'a str,
+        _release: &'a Release,
         _background: bool,
     ) -> futures_util::future::BoxFuture<
         'a,
@@ -4072,8 +4069,7 @@ impl droppedneedle_library::management::enrich::EnrichmentPort for DynamicCoverE
 
     fn peek_front_cover<'a>(
         &'a self,
-        _release_mbid: &'a str,
-        _release_group_mbid: &'a str,
+        _release: &'a Release,
     ) -> futures_util::future::BoxFuture<
         'a,
         droppedneedle_library::management::enrich::CachePeek<

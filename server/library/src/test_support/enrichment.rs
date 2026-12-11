@@ -100,8 +100,7 @@ impl EnrichmentPort for ScriptedEnrichment {
 
     fn front_cover<'a>(
         &'a self,
-        _release_mbid: &'a str,
-        _release_group_mbid: &'a str,
+        _release: &'a crate::matching::Release,
         _background: bool,
     ) -> BoxFuture<'a, Result<Option<Cover>, String>> {
         if let Ok(mut calls) = self.live_calls.lock() {
@@ -113,8 +112,7 @@ impl EnrichmentPort for ScriptedEnrichment {
 
     fn peek_front_cover<'a>(
         &'a self,
-        _release_mbid: &'a str,
-        _release_group_mbid: &'a str,
+        _release: &'a crate::matching::Release,
     ) -> BoxFuture<'a, CachePeek<Option<Cover>>> {
         let answer = self.cached_cover.clone().unwrap_or(CachePeek::Uncached);
         Box::pin(async move { answer })

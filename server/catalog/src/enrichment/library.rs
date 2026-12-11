@@ -19,6 +19,7 @@ use droppedneedle_library::management::enrich::{
     LyricsFound, LyricsQuery, normalize_lrc,
 };
 use droppedneedle_library::management::genre::Candidate;
+use droppedneedle_library::matching::Release;
 use droppedneedle_library::matching::model::ReleaseExtras;
 use droppedneedle_providers::RequestPriority;
 use droppedneedle_providers::acoustid::BatchResult;
@@ -253,16 +254,15 @@ impl EnrichmentPort for LiveEnrichment {
 
     fn front_cover<'a>(
         &'a self,
-        release_mbid: &'a str,
-        release_group_mbid: &'a str,
+        release: &'a Release,
         background: bool,
     ) -> BoxFuture<'a, Result<Option<Cover>, String>> {
         Box::pin(async move {
             match self
                 .artwork
                 .front_cover(
-                    release_mbid,
-                    release_group_mbid,
+                    &release.id,
+                    &release.release_group_id,
                     None,
                     if background {
                         RequestPriority::BackgroundSync
@@ -283,13 +283,12 @@ impl EnrichmentPort for LiveEnrichment {
 
     fn peek_front_cover<'a>(
         &'a self,
-        release_mbid: &'a str,
-        release_group_mbid: &'a str,
+        release: &'a Release,
     ) -> BoxFuture<'a, CachePeek<Option<Cover>>> {
         Box::pin(async move {
             match self
                 .artwork
-                .peek_front_cover(release_mbid, release_group_mbid)
+                .peek_front_cover(&release.id, &release.release_group_id)
                 .await
             {
                 Some(found) => CachePeek::Hit(found.map(|cover| Cover {

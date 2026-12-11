@@ -136,6 +136,7 @@ async fn image_identity(candidate: &ArtCandidate) -> Option<String> {
         root: candidate.root.clone(),
         content_hash: None,
         version: candidate.cover_version,
+        stand_in_track: None,
     };
     if let Some(hash) = &candidate.content_hash {
         return local_art_stamp(&art).await.map(|_| hash.clone());

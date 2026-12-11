@@ -104,18 +104,17 @@ pub trait EnrichmentPort: Send + Sync {
     ) -> BoxFuture<'a, CachePeek<Option<LyricsFound>>> {
         Box::pin(async { CachePeek::Uncached })
     }
-    /// `background` asks at background priority (automatic runs).
+    /// The cover of `release`, else of its release group. `background`
+    /// asks at background priority (automatic runs).
     fn front_cover<'a>(
         &'a self,
-        release_mbid: &'a str,
-        release_group_mbid: &'a str,
+        release: &'a Release,
         background: bool,
     ) -> BoxFuture<'a, Result<Option<Cover>, String>>;
     /// Cache-only peek for front cover art (never dials out).
     fn peek_front_cover<'a>(
         &'a self,
-        _release_mbid: &'a str,
-        _release_group_mbid: &'a str,
+        _release: &'a Release,
     ) -> BoxFuture<'a, CachePeek<Option<Cover>>> {
         Box::pin(async { CachePeek::Uncached })
     }
@@ -643,16 +642,10 @@ pub fn gather(
                         extras.edition_cover = true;
                     }
                     // Not asked, or the archive has none: the cover the pages show.
-                    Some(None) => {
-                        match wait(port.front_cover(
-                            release_id,
-                            &release.release_group_id,
-                            automatic,
-                        )) {
-                            Some(cover) => extras.cover = cover,
-                            None => extras.cover_deferred = true,
-                        }
-                    }
+                    Some(None) => match wait(port.front_cover(release, automatic)) {
+                        Some(cover) => extras.cover = cover,
+                        None => extras.cover_deferred = true,
+                    },
                 }
             }
             PlanEnrichmentMode::LocalCacheOnly => {
@@ -668,9 +661,7 @@ pub fn gather(
                         extras.edition_cover = true;
                     }
                     CachePeek::Hit(None) | CachePeek::Off => {
-                        match wait_peek(
-                            port.peek_front_cover(release_id, &release.release_group_id),
-                        ) {
+                        match wait_peek(port.peek_front_cover(release)) {
                             CachePeek::Hit(cover) => extras.cover = cover,
                             CachePeek::Off => {}
                             CachePeek::Uncached => extras.cover_deferred = true,
