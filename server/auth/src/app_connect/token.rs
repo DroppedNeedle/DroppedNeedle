@@ -1,9 +1,12 @@
 //! The token step's wire shapes: the OAuth 2.0 access token request and its
-//! answers (RFC 6749 sections 4.1.3, 5.1 and 5.2, RFC 7636 section 4.5).
+//! answers (RFC 6749 sections 4.1.3, 5.1 and 5.2, RFC 7636 section 4.5,
+//! RFC 8628 section 3.4).
 //!
-//! This is the one native route that speaks a protocol of its own: app
-//! libraries send a form body and read the RFC's error shape, so neither
-//! goes through `ValidJson` or the native error envelope.
+//! The token endpoint and the device authorization endpoint are the two
+//! native routes that speak a protocol of their own: app libraries send a
+//! form body and read the RFC's error shape, so neither goes through
+//! `ValidJson` or the native error envelope. Both read their form with
+//! [`form_params`].
 
 use axum::http::HeaderValue;
 use droppedneedle_kernel::runtime_config::sections::AppConnectCredentialKind;
@@ -12,6 +15,7 @@ use utoipa::ToSchema;
 
 /// The one grant type the token step trades.
 const GRANT_TYPE: &str = "authorization_code";
+const DEVICE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 /// The one body type it reads.
 const FORM: &str = "application/x-www-form-urlencoded";
 
@@ -41,7 +45,36 @@ impl std::fmt::Debug for AppConnectTokenRequest {
     }
 }
 
-/// Why a trade was refused, as RFC 6749 section 5.2 names it.
+/// The device code grant's `grant_type`: its one value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
+pub enum DeviceGrantType {
+    /// `urn:ietf:params:oauth:grant-type:device_code`.
+    #[serde(rename = "urn:ietf:params:oauth:grant-type:device_code")]
+    DeviceCode,
+}
+
+/// A poll for an RFC 8628 device grant.
+#[derive(Deserialize, ToSchema)]
+pub struct DeviceTokenRequest {
+    /// Always the device code grant; it holds no data, it names the wire field.
+    pub grant_type: DeviceGrantType,
+    /// The private device code returned at initiation.
+    pub device_code: String,
+    /// The app's registered client ID.
+    pub client_id: String,
+}
+
+/// The two supported token trades.
+#[derive(Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum TokenRequest {
+    /// Existing authorization-code exchange with PKCE.
+    AuthorizationCode(AppConnectTokenRequest),
+    /// Poll a device authorization.
+    DeviceCode(DeviceTokenRequest),
+}
+
+/// Why a trade was refused, as OAuth names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AppConnectTokenErrorCode {
@@ -52,8 +85,19 @@ pub enum AppConnectTokenErrorCode {
     /// The code is unknown, used or expired, or does not fit the app,
     /// address or verifier. Every such refusal is this one answer.
     InvalidGrant,
-    /// The grant type is not `authorization_code`.
+    /// The grant type is neither `authorization_code` nor the device code grant.
     UnsupportedGrantType,
+    /// The browser has not decided yet.
+    AuthorizationPending,
+    /// Increase the time between device polls by five seconds.
+    SlowDown,
+    /// The listener denied the device.
+    AccessDenied,
+    /// The device code is no longer available.
+    ExpiredToken,
+    /// Too many device sign-ins are waiting; start again shortly. Only the
+    /// device authorization endpoint answers this, never the token endpoint.
+    TemporarilyUnavailable,
 }
 
 /// A refused trade (400).
@@ -96,7 +140,7 @@ impl std::fmt::Debug for AppConnectTokenResponse {
     }
 }
 
-impl AppConnectTokenRequest {
+impl TokenRequest {
     /// Read a trade from its body. Only a form body is read; a parameter
     /// sent twice is refused and one sent empty counts as missing (RFC 6749
     /// section 3.2). Parameters the step does not use are ignored.
@@ -106,42 +150,39 @@ impl AppConnectTokenRequest {
     ) -> Result<Self, AppConnectTokenErrorCode> {
         use AppConnectTokenErrorCode::{InvalidRequest, UnsupportedGrantType};
 
-        let is_form = content_type
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.split(';').next())
-            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case(FORM));
-        if !is_form {
+        if !is_form(content_type) {
             return Err(InvalidRequest);
         }
-        let mut grant_type = None;
-        let mut code = None;
-        let mut redirect_uri = None;
-        let mut client_id = None;
-        let mut code_verifier = None;
-        for (name, value) in url::form_urlencoded::parse(body) {
-            let slot = match name.as_ref() {
-                "grant_type" => &mut grant_type,
-                "code" => &mut code,
-                "redirect_uri" => &mut redirect_uri,
-                "client_id" => &mut client_id,
-                "code_verifier" => &mut code_verifier,
-                _ => continue,
-            };
-            if slot.is_some() {
-                return Err(InvalidRequest);
-            }
-            *slot = Some(value.into_owned());
-        }
-        let given = |value: Option<String>| value.filter(|value| !value.is_empty());
-        let (grant_type, code, redirect_uri, client_id, code_verifier) = (
-            given(grant_type),
-            given(code),
-            given(redirect_uri),
-            given(client_id),
-            given(code_verifier),
-        );
+        let [
+            grant_type,
+            code,
+            device_code,
+            redirect_uri,
+            client_id,
+            code_verifier,
+        ] = form_params(
+            body,
+            [
+                "grant_type",
+                "code",
+                "device_code",
+                "redirect_uri",
+                "client_id",
+                "code_verifier",
+            ],
+        )?;
         match grant_type.as_deref() {
             None => return Err(InvalidRequest),
+            Some(DEVICE_GRANT_TYPE) => {
+                let (Some(device_code), Some(client_id)) = (device_code, client_id) else {
+                    return Err(InvalidRequest);
+                };
+                return Ok(Self::DeviceCode(DeviceTokenRequest {
+                    grant_type: DeviceGrantType::DeviceCode,
+                    device_code,
+                    client_id,
+                }));
+            }
             Some(GRANT_TYPE) => {}
             Some(_) => return Err(UnsupportedGrantType),
         }
@@ -150,12 +191,43 @@ impl AppConnectTokenRequest {
         else {
             return Err(InvalidRequest);
         };
-        Ok(Self {
+        Ok(Self::AuthorizationCode(AppConnectTokenRequest {
             grant_type: GRANT_TYPE.to_owned(),
             code,
             redirect_uri,
             client_id,
             code_verifier,
-        })
+        }))
     }
+}
+
+/// The values of `names` in a form body, in that order. A parameter sent
+/// twice is refused, one sent empty counts as missing (RFC 6749 section
+/// 3.2), and parameters not named are ignored.
+pub(super) fn form_params<const N: usize>(
+    body: &[u8],
+    names: [&str; N],
+) -> Result<[Option<String>; N], AppConnectTokenErrorCode> {
+    let mut values: [Option<String>; N] = std::array::from_fn(|_| None);
+    for (name, value) in url::form_urlencoded::parse(body) {
+        let Some(slot) = names
+            .iter()
+            .position(|known| *known == name)
+            .and_then(|at| values.get_mut(at))
+        else {
+            continue;
+        };
+        if slot.is_some() {
+            return Err(AppConnectTokenErrorCode::InvalidRequest);
+        }
+        *slot = Some(value.into_owned());
+    }
+    Ok(values.map(|value| value.filter(|value| !value.is_empty())))
+}
+
+pub(super) fn is_form(content_type: Option<&HeaderValue>) -> bool {
+    content_type
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case(FORM))
 }

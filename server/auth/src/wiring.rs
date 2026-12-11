@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use super::app_connect::AppConnectService;
+use super::app_connect::{AppConnectService, routes::DeviceVerificationAddress};
 use super::federated::MediaLinks;
 use super::federated::jellyfin_http::JellyfinHttp;
 use super::federated::oidc::OidcLogin;
@@ -55,6 +55,8 @@ pub struct AuthSetup {
     pub plex: PlexRouteState,
     /// Native app sign-in routes.
     pub app_connect: AppConnectService,
+    /// Allowed HTTPS approval links for native app device sign-in.
+    pub device_verification: DeviceVerificationAddress,
     /// The sign-in sections, read by the provider list.
     pub sign_in: SignInSettings,
     /// The security section, read by the response security headers.
@@ -227,6 +229,7 @@ impl AuthSetup {
                 clock.clone(),
                 &checks,
             ),
+            device_verification: DeviceVerificationAddress::new(base_path, &checks),
             limits: checks.limits,
             native,
             oidc,
@@ -267,6 +270,9 @@ pub fn routes() -> Routes<AuthSetup> {
         .user(routes!(app_connect_request_handler))
         .user(routes!(app_connect_authorize_handler))
         .public(routes!(app_connect_token_handler))
+        .public(routes!(app_connect_device_handler))
+        .user(routes!(app_connect_device_request_handler))
+        .user(routes!(app_connect_device_decision_handler))
 }
 
 impl FromRef<AuthSetup> for UsersDeps {
@@ -308,5 +314,11 @@ impl FromRef<AuthSetup> for PlexRouteState {
 impl FromRef<AuthSetup> for AppConnectService {
     fn from_ref(setup: &AuthSetup) -> Self {
         setup.app_connect.clone()
+    }
+}
+
+impl FromRef<AuthSetup> for DeviceVerificationAddress {
+    fn from_ref(setup: &AuthSetup) -> Self {
+        setup.device_verification.clone()
     }
 }

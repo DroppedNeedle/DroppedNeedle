@@ -34,8 +34,41 @@
 //! restart costs at most a sign-in started in the last two minutes. A code
 //! is gone after its first trade, also a failed one. Codes, verifiers and
 //! secrets are never logged.
+//!
+//! # Device flow
+//!
+//! An app an admin opted in (`device_authorization`, device sessions only)
+//! may sign in by short code instead (RFC 8628), for TVs, consoles and
+//! command lines with no browser of their own:
+//!
+//! 1. The app posts its `client_id` (and a device name) as a form to
+//!    `POST /api/v3/auth/app-connect/device` and gets a private
+//!    `device_code`, a six-character `user_code` and the approval link
+//!    `<public address><base>/connect/device` (the code rides in the
+//!    fragment of `verification_uri_complete`, never in a query). The link
+//!    is built only from a saved HTTPS public address.
+//! 2. The person opens the link or types the code on `/connect/device`,
+//!    signed in with a standard session, checks the app, device and code
+//!    and allows or denies it (`device/request`, then `device/decision`).
+//!    Allowing at the device-session limit is refused, as on `/connect`.
+//! 3. The app polls the token endpoint with the device code grant every
+//!    5 s and gets the same revocable device session the code flow mints.
+//!
+//! Grants live 300 s, in memory only (a restart clears them; the app starts
+//! again), and a decided grant trades once. Polling early answers
+//! `slow_down` and adds 5 s. At most 256 grants wait in all, 64 per app and
+//! 8 per client address; a full pool answers `temporarily_unavailable`.
+//! Under pressure the oldest start no approver has opened, at least 60 s
+//! old, makes room. The accepted limit: a caller holding a dozen or so
+//! addresses (IPv4, or IPv6 /64s) can keep one app's pool busy and push out
+//! a real start before anyone types its code. A signed-in user's own lookup
+//! marks a grant reviewed and so keeps it from reclaim, which lets an
+//! account pin its own starts: a slightly cheaper way to the same limit.
+//! That denies device sign-in only; the browser flow and existing sessions
+//! are untouched.
 
 mod codes;
+mod device;
 pub mod request;
 pub mod routes;
 pub mod token;
@@ -46,6 +79,7 @@ use droppedneedle_kernel::runtime_config::sections::{AppConnect, AppConnectCrede
 use droppedneedle_kernel::runtime_config::{Live, Plain};
 
 use crate::session::tokens;
+use crate::users::models::UserRecord;
 use crate::users::services::{self, MAX_ACTIVE_APP_PASSWORDS};
 use crate::users::{Principal, UsersDeps, UsersError};
 use codes::{Grant, PendingCodes};
@@ -58,11 +92,41 @@ use token::{
 pub use codes::CODE_TTL_SECS;
 pub(crate) use codes::Redeemed;
 
+/// A device session to mint: whose it is, its label and its device identity.
+/// The fields are private to app connect, and only a traded code
+/// ([`PendingCodes::redeem`], through [`Redeemed`]) or a traded device grant
+/// builds one, so the session store mints a connected device only for a
+/// grant the user approved.
+pub(crate) struct ConnectedDevice {
+    user_id: String,
+    label: String,
+    key: String,
+}
+
+impl ConnectedDevice {
+    /// The user who approved it.
+    pub(crate) fn user_id(&self) -> &str {
+        &self.user_id
+    }
+
+    /// The session's display label.
+    pub(crate) fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// The app and device identity a new sign-in replaces.
+    pub(crate) fn key(&self) -> &str {
+        &self.key
+    }
+}
+
 /// Why the page's request or its Allow cannot go on.
 #[derive(Debug)]
 pub enum AppConnectError {
     /// No app is listed: app connect is off.
     Off,
+    /// The device code is unavailable.
+    UnknownDevice,
     /// The app or its return address is not listed.
     UnknownClient,
     /// The app is known but the request is malformed; `redirect` hands the
@@ -121,6 +185,7 @@ impl From<UsersError> for TokenStepError {
 pub struct AppConnectService {
     users: UsersDeps,
     codes: Arc<PendingCodes>,
+    devices: Arc<device::PendingDevices>,
     settings: Live<AppConnect>,
 }
 
@@ -130,6 +195,7 @@ impl AppConnectService {
         Self {
             users,
             codes: Arc::default(),
+            devices: Arc::default(),
             settings,
         }
     }
@@ -236,6 +302,25 @@ impl AppConnectService {
         })
     }
 
+    async fn mint_connected_session(
+        &self,
+        device: &ConnectedDevice,
+    ) -> Result<String, TokenStepError> {
+        let token = tokens::mint_token().map_err(|error| UsersError::internal(&error))?;
+        let stored = self
+            .users
+            .sessions
+            .replace_connected_device(device, &tokens::hash_token(&token))
+            .await
+            .map_err(services::store_internal)?;
+        if !stored {
+            return Err(TokenStepError::Refused(
+                AppConnectTokenErrorCode::InvalidGrant,
+            ));
+        }
+        Ok(token)
+    }
+
     /// Trade a code and its verifier for the approved credential of the user who
     /// allowed it. A code the app may hold is taken only once the section
     /// reads and the app is listed; after that it is gone, whatever the
@@ -280,34 +365,39 @@ impl AppConnectService {
             tracing::debug!("app connect trade refused: the user is gone");
             return Err(TokenStepError::Refused(InvalidGrant));
         };
-        let (access_token, expires_in) = match redeemed.credential_kind() {
+        let access_token = match redeemed.credential_kind() {
             AppConnectCredentialKind::AppPassword => {
                 let Some(minted) = services::replace_app_password(&self.users, &redeemed).await?
                 else {
                     return Err(TokenStepError::Refused(InvalidGrant));
                 };
-                (minted.secret, None)
+                minted.secret
             }
             AppConnectCredentialKind::DeviceSession => {
-                let token = tokens::mint_token().map_err(|error| UsersError::internal(&error))?;
-                let stored = self
-                    .users
-                    .sessions
-                    .replace_connected_device(&redeemed, &tokens::hash_token(&token))
-                    .await
-                    .map_err(services::store_internal)?;
-                if !stored {
-                    return Err(TokenStepError::Refused(InvalidGrant));
-                }
-                (token, Some(tokens::SESSION_MAX_AGE_SECS))
+                self.mint_connected_session(&redeemed.connected_device())
+                    .await?
             }
         };
-        Ok(AppConnectTokenResponse {
+        Ok(token_response(
+            user,
             access_token,
-            credential_kind: redeemed.credential_kind(),
-            expires_in,
-            token_type: AppConnectTokenType::Bearer,
-            username: user.username_display.or(user.username).unwrap_or(user.id),
-        })
+            redeemed.credential_kind(),
+        ))
+    }
+}
+
+/// The token endpoint's answer for a freshly minted credential of `kind`.
+fn token_response(
+    user: UserRecord,
+    access_token: String,
+    kind: AppConnectCredentialKind,
+) -> AppConnectTokenResponse {
+    AppConnectTokenResponse {
+        access_token,
+        credential_kind: kind,
+        expires_in: (kind == AppConnectCredentialKind::DeviceSession)
+            .then_some(tokens::SESSION_MAX_AGE_SECS),
+        token_type: AppConnectTokenType::Bearer,
+        username: user.username_display.or(user.username).unwrap_or(user.id),
     }
 }

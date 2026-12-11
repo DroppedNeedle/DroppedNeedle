@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
+use super::ConnectedDevice;
 use super::request::verifier_matches;
 use crate::session::tokens::{TokenError, hash_token, secret_eq};
 use droppedneedle_kernel::runtime_config::sections::AppConnectCredentialKind;
@@ -39,8 +40,9 @@ pub(crate) struct Grant {
 }
 
 /// A code traded for exactly the app, address and verifier it was issued
-/// for. Only [`PendingCodes::redeem`] makes one, and minting a credential
-/// through app connect takes one.
+/// for. Only [`PendingCodes::redeem`] makes one. Minting an app password
+/// through app connect takes one; a device session takes the
+/// [`ConnectedDevice`] it names.
 #[derive(Debug)]
 pub(crate) struct Redeemed(Grant);
 
@@ -55,9 +57,14 @@ impl Redeemed {
         self.0.credential_kind
     }
 
-    /// The same device identity used for the consent page.
-    pub(crate) fn device_key(&self) -> String {
-        super::request::device_key(&self.0.client_id, self.0.device_name.as_deref())
+    /// The device session this code approved, keyed by the same device
+    /// identity the consent page checked.
+    pub(crate) fn connected_device(&self) -> ConnectedDevice {
+        ConnectedDevice {
+            user_id: self.0.user_id.clone(),
+            label: self.0.password_name.clone(),
+            key: super::request::device_key(&self.0.client_id, self.0.device_name.as_deref()),
+        }
     }
 
     /// The credential's display name, checked when the code was issued.

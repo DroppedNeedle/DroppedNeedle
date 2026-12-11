@@ -418,6 +418,9 @@ pub struct AppConnectClient {
     /// Credential shown at consent and issued after the PKCE exchange.
     #[serde(default)]
     pub credential_kind: AppConnectCredentialKind,
+    /// Let this native API client ask for device approval by short code.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub device_authorization: bool,
 }
 
 /// Native app sign-in ("app connect"): the apps that may get a
@@ -443,6 +446,16 @@ impl AppConnect {
                     .redirect_uris
                     .iter()
                     .any(|listed| listed == redirect_uri)
+        })
+    }
+
+    /// The native API registration that opted into device authorization.
+    #[must_use]
+    pub fn device_client(&self, client_id: &str) -> Option<&AppConnectClient> {
+        self.clients.iter().find(|client| {
+            client.client_id == client_id
+                && client.device_authorization
+                && client.credential_kind == AppConnectCredentialKind::DeviceSession
         })
     }
 
@@ -540,7 +553,15 @@ impl Section for AppConnect {
                     ),
                 ));
             }
-            if client.redirect_uris.is_empty()
+            if client.device_authorization
+                && client.credential_kind != AppConnectCredentialKind::DeviceSession
+            {
+                return Err(app_connect_error(
+                    "device_authorization",
+                    format!("{id:?} must use device sessions to enable device authorization"),
+                ));
+            }
+            if (client.redirect_uris.is_empty() && !client.device_authorization)
                 || client.redirect_uris.len() > MAX_APP_CONNECT_REDIRECTS
             {
                 return Err(app_connect_error(
@@ -656,6 +677,7 @@ mod tests {
             client_id: client_id.to_owned(),
             name: name.to_owned(),
             credential_kind: AppConnectCredentialKind::AppPassword,
+            device_authorization: false,
             redirect_uris: redirects.iter().map(|&uri| uri.to_owned()).collect(),
         }
     }

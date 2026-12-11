@@ -878,3 +878,406 @@ async fn app_connect_device_session_limit() {
         StatusCode::OK
     );
 }
+
+const DEVICE: &str = "/api/v3/auth/app-connect/device";
+const DEVICE_REQUEST: &str = "/api/v3/auth/app-connect/device/request";
+const DEVICE_DECISION: &str = "/api/v3/auth/app-connect/device/decision";
+
+fn device_apps() -> AppConnect {
+    let mut apps = native_apps(&[CLIENT, "browser-only", "another-device"]);
+    apps.clients[0].device_authorization = true;
+    apps.clients[0].redirect_uris.clear();
+    apps.clients[2].device_authorization = true;
+    apps
+}
+
+async fn start_device(app: &Router, client: &str) -> (StatusCode, Value) {
+    let (status, result, headers) = send(
+        app.clone(),
+        "POST",
+        &format!("https://{HOST}{DEVICE}"),
+        &[],
+        Payload::Form(form(&[("client_id", client), ("name", "Living Room TV")])),
+    )
+    .await;
+    if status == StatusCode::OK {
+        assert_eq!(headers["cache-control"], "no-store");
+    }
+    (status, result)
+}
+
+async fn poll_device(app: &Router, client: &str, grant: &Value) -> (StatusCode, Value) {
+    let (status, body, headers) = send(
+        app.clone(),
+        "POST",
+        TOKEN,
+        &[],
+        Payload::Form(form(&[
+            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+            ("client_id", client),
+            ("device_code", grant["device_code"].as_str().unwrap()),
+        ])),
+    )
+    .await;
+    assert_eq!(headers["cache-control"], "no-store");
+    (status, body)
+}
+
+async fn device_consent(app: &Router, browser: &[(&str, &str)], grant: &Value) -> Value {
+    let (status, view, headers) = send(
+        app.clone(),
+        "POST",
+        DEVICE_REQUEST,
+        browser,
+        Payload::Json(json!({"user_code":grant["user_code"].as_str().unwrap().replace('-', " ").to_lowercase()})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(headers["cache-control"], "no-store");
+    view
+}
+
+fn device_decision(view: &Value, approved: bool) -> Payload {
+    Payload::Json(json!({
+        "user_code": view["user_code"],
+        "request_id": view["request_id"],
+        "approved": approved,
+    }))
+}
+
+#[tokio::test]
+async fn device_authorization_is_per_client_and_trades_once_after_browser_approval() {
+    let (e2e, clock) = E2e::with_manual_clock("device-authorization").await;
+    e2e.store.save_blocking(device_apps()).unwrap();
+    let public_address = format!("https://{HOST}");
+    e2e.store
+        .save_blocking(
+            droppedneedle_kernel::runtime_config::sections::PublicAddress {
+                origins: vec![public_address.clone()],
+            },
+        )
+        .unwrap();
+    let app = e2e.router();
+    let (_, admin) = setup_admin(app.clone(), "owner", "owner-password-1234", "bearer").await;
+    let admin = format!("Bearer {}", admin.as_str().unwrap());
+    let (status, _, _) = send(
+        app.clone(),
+        "POST",
+        "/api/v3/admin/users",
+        &[("authorization", admin.as_str())],
+        Payload::Json(json!({"username": "ben", "password": "ben-password-1234"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, ben, _) = login(app.clone(), "ben", "ben-password-1234", "bearer").await;
+    let ben = format!("Bearer {}", ben["token"].as_str().unwrap());
+    let (status, _, headers) = login(app.clone(), "owner", "owner-password-1234", "cookie").await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = format!("droppedneedle_sid={}", set_cookie_token(&headers).unwrap());
+    let browser = [
+        ("cookie", cookie.as_str()),
+        ("origin", public_address.as_str()),
+    ];
+
+    for (query, enabled) in [
+        ("?client_id=my-player", true),
+        ("?client_id=browser-only", false),
+        ("?client_id=unknown", false),
+        ("", false),
+    ] {
+        let (_, output, _) = send(
+            app.clone(),
+            "GET",
+            &format!("{public_address}/api/v3/auth/providers{query}"),
+            &[],
+            Payload::None,
+        )
+        .await;
+        assert_eq!(output["device_authorization"], enabled, "{query}");
+    }
+    let (status, _) = start_device(&app, "browser-only").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, grant) = start_device(&app, CLIENT).await;
+    assert_eq!(status, StatusCode::OK, "{grant}");
+    assert_eq!(
+        grant["verification_uri"],
+        format!("{public_address}/connect/device")
+    );
+    assert_eq!(
+        grant["verification_uri_complete"],
+        format!(
+            "{public_address}/connect/device#code={}",
+            grant["user_code"].as_str().unwrap()
+        )
+    );
+    assert!(
+        !grant["verification_uri_complete"]
+            .as_str()
+            .unwrap()
+            .contains(grant["device_code"].as_str().unwrap())
+    );
+
+    assert_eq!(
+        poll_device(&app, CLIENT, &grant).await,
+        refused("slow_down")
+    );
+    clock.advance(10_000);
+    assert_eq!(
+        poll_device(&app, "another-device", &grant).await,
+        refused("invalid_grant")
+    );
+    assert_eq!(
+        poll_device(&app, CLIENT, &grant).await,
+        refused("authorization_pending")
+    );
+    let view = device_consent(&app, &browser, &grant).await;
+    assert_eq!(view["client_name"], "My Player");
+    assert_eq!(view["device_name"], "Living Room TV");
+    // The consent binds to the approver's session: another account holding
+    // the code and the request id cannot decide it.
+    let (status, _, _) = send(
+        app.clone(),
+        "POST",
+        DEVICE_DECISION,
+        &[("authorization", ben.as_str())],
+        device_decision(&view, true),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = send(
+        app.clone(),
+        "POST",
+        DEVICE_DECISION,
+        &[
+            ("cookie", cookie.as_str()),
+            ("origin", "https://elsewhere.invalid"),
+        ],
+        device_decision(&view, true),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, _) = send(
+        app.clone(),
+        "POST",
+        DEVICE_DECISION,
+        &browser,
+        device_decision(&view, true),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, _) = send(
+        app.clone(),
+        "POST",
+        DEVICE_DECISION,
+        &browser,
+        device_decision(&view, true),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    clock.advance(10_000);
+    let (status, token) = poll_device(&app, CLIENT, &grant).await;
+    assert_eq!(status, StatusCode::OK, "{token}");
+    assert_eq!(token["credential_kind"], "device_session");
+    assert_eq!(token["username"], "owner");
+    assert_eq!(
+        poll_device(&app, CLIENT, &grant).await,
+        refused("invalid_grant")
+    );
+
+    let bearer = format!("Bearer {}", token["access_token"].as_str().unwrap());
+    let device = [("authorization", bearer.as_str())];
+    let (status, _, _) = send(app.clone(), "GET", "/api/v3/me", &device, Payload::None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send(
+        app.clone(),
+        "POST",
+        DEVICE_REQUEST,
+        &device,
+        Payload::Json(json!({"user_code":grant["user_code"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_, sessions, _) = send(
+        app.clone(),
+        "GET",
+        "/api/v3/auth/sessions",
+        &browser,
+        Payload::None,
+    )
+    .await;
+    let id = sessions["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["label"] == "My Player · Living Room TV")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let (status, _, _) = send(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v3/auth/sessions/{id}"),
+        &browser,
+        Payload::None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, _) = send(app.clone(), "GET", "/api/v3/me", &device, Payload::None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // With the device allowance full, approving is refused at once, as on
+    // `/connect`, instead of spending the grant on a poll that cannot mint.
+    let fill = e2e.router_with_fresh_buckets();
+    for n in 0..25 {
+        let (verifier, challenge) = pkce();
+        let mut request = connect_request(&challenge);
+        request["client_id"] = json!("browser-only");
+        request["name"] = json!(format!("Phone {n}"));
+        request["confirmed_credential_kind"] = json!("device_session");
+        let (status, allowed, _) = send(
+            fill.clone(),
+            "POST",
+            AUTHORIZE,
+            &browser,
+            Payload::Json(request),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{allowed}");
+        let code = param(allowed["redirect"].as_str().unwrap(), "code").unwrap();
+        let (status, _, _) = send(
+            fill.clone(),
+            "POST",
+            TOKEN,
+            &[],
+            Payload::Form(client_trade_form("browser-only", &code, &verifier)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    clock.advance(60_000);
+    let (status, full) = start_device(&app, CLIENT).await;
+    assert_eq!(status, StatusCode::OK, "{full}");
+    let view = device_consent(&app, &browser, &full).await;
+    assert_eq!(view["at_limit"], true);
+    let (status, refusal, _) = send(
+        app,
+        "POST",
+        DEVICE_DECISION,
+        &browser,
+        device_decision(&view, true),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
+    assert_eq!(refusal["error"]["details"]["at_limit"], true);
+}
+
+#[tokio::test]
+async fn denied_expired_or_changed_device_requests_never_issue_a_session() {
+    let (e2e, clock) = E2e::with_manual_clock("device-denial").await;
+    e2e.store.save_blocking(device_apps()).unwrap();
+    e2e.store
+        .save_blocking(
+            droppedneedle_kernel::runtime_config::sections::PublicAddress {
+                origins: vec![format!("https://{HOST}")],
+            },
+        )
+        .unwrap();
+    let app = e2e.router();
+    let (_, session) = setup_admin(app.clone(), "owner", "owner-password-1234", "bearer").await;
+    let browser = format!("Bearer {}", session.as_str().unwrap());
+    let browser = [("authorization", browser.as_str())];
+
+    let (status, grant) = start_device(&app, CLIENT).await;
+    assert_eq!(status, StatusCode::OK);
+    let view = device_consent(&app, &browser, &grant).await;
+    let (status, _, _) = send(
+        app.clone(),
+        "POST",
+        DEVICE_DECISION,
+        &browser,
+        device_decision(&view, false),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    clock.advance(5_000);
+    assert_eq!(
+        poll_device(&app, CLIENT, &grant).await,
+        refused("access_denied")
+    );
+    let (_, expired) = start_device(&app, CLIENT).await;
+    clock.advance(300_000);
+    assert_eq!(
+        poll_device(&app, CLIENT, &expired).await,
+        refused("expired_token")
+    );
+
+    let (_, changed) = start_device(&app, CLIENT).await;
+    let view = device_consent(&app, &browser, &changed).await;
+    let (status, _, _) = send(
+        app.clone(),
+        "POST",
+        DEVICE_DECISION,
+        &browser,
+        device_decision(&view, true),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let mut updated = device_apps();
+    updated.clients[0].name = "Renamed app".to_owned();
+    e2e.store.save_blocking(updated).unwrap();
+    clock.advance(5_000);
+    assert_eq!(
+        poll_device(&app, CLIENT, &changed).await,
+        refused("invalid_grant")
+    );
+}
+
+#[tokio::test]
+async fn device_approval_requires_a_configured_https_origin_and_limits_code_attempts() {
+    let e2e = E2e::open_held("device-code-attempts").await;
+    e2e.store.save_blocking(device_apps()).unwrap();
+    let app = e2e.router();
+    let (status, _) = start_device(&app, CLIENT).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    e2e.store
+        .save_blocking(
+            droppedneedle_kernel::runtime_config::sections::PublicAddress {
+                origins: vec![format!("https://{HOST}")],
+            },
+        )
+        .unwrap();
+    let (status, _, _) = send(
+        app.clone(),
+        "POST",
+        DEVICE,
+        &[],
+        Payload::Form(form(&[("client_id", CLIENT)])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (_, session) = setup_admin(app.clone(), "owner", "owner-password-1234", "bearer").await;
+    let browser = format!("Bearer {}", session.as_str().unwrap());
+    let browser = [("authorization", browser.as_str())];
+    for _ in 0..5 {
+        let (status, _, _) = send(
+            app.clone(),
+            "POST",
+            DEVICE_REQUEST,
+            &browser,
+            Payload::Json(json!({"user_code":"bad"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    let (status, _, headers) = send(
+        app,
+        "POST",
+        DEVICE_REQUEST,
+        &browser,
+        Payload::Json(json!({"user_code":"bad"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(headers.contains_key("retry-after"));
+}

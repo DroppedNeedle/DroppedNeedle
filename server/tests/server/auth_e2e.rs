@@ -1266,6 +1266,7 @@ const PUBLIC_OPERATIONS: &[(&str, &str)] = &[
     // App connect's code trade: the one-time code and its PKCE verifier
     // are the credential.
     ("POST", "/api/v3/auth/app-connect/token"),
+    ("POST", "/api/v3/auth/app-connect/device"),
     // Token-identified callbacks from MusicBrainz and Spotify.
     ("GET", "/api/v3/library/contributions/musicbrainz/callback"),
     ("GET", "/api/v3/acquire/spotify/auth/callback"),

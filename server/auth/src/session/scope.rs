@@ -151,6 +151,8 @@ mod tests {
             "/api/v3/auth/device-sessions",
             "/api/v3/auth/logout-all",
             "/api/v3/auth/app-connect/authorize",
+            "/api/v3/auth/app-connect/device/request",
+            "/api/v3/auth/app-connect/device/decision",
             "/api/v3/me/password",
             "/api/v3/me/local-password",
             "/api/v3/me/username",

@@ -1409,6 +1409,61 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/auth/app-connect/device": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The RFC 8628 device authorization endpoint: start a device grant for an
+         *     app an admin opted in. Answers the private device code, the short code
+         *     to show and the approval link on this server's HTTPS public address.
+         */
+        post: operations["app_connect_device_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/auth/app-connect/device/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve or deny the displayed device. No credential is sent to the browser. */
+        post: operations["app_connect_device_decision_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/auth/app-connect/device/request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Look up a displayed code in a signed-in approval page. */
+        post: operations["app_connect_device_request_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/auth/app-connect/request": {
         parameters: {
             query?: never;
@@ -12754,6 +12809,8 @@ export interface components {
             client_id: string;
             /** @description Credential shown at consent and issued after the PKCE exchange. */
             credential_kind?: components["schemas"]["AppConnectCredentialKind"];
+            /** @description Let this native API client ask for device approval by short code. */
+            device_authorization?: boolean;
             /**
              * @description The name the confirmation page shows and the credential's label
              *     starts with, such as `My Player`. Never taken from the request.
@@ -12808,10 +12865,10 @@ export interface components {
             error: components["schemas"]["AppConnectTokenErrorCode"];
         };
         /**
-         * @description Why a trade was refused, as RFC 6749 section 5.2 names it.
+         * @description Why a trade was refused, as OAuth names it.
          * @enum {string}
          */
-        AppConnectTokenErrorCode: "invalid_request" | "invalid_client" | "invalid_grant" | "unsupported_grant_type";
+        AppConnectTokenErrorCode: "invalid_request" | "invalid_client" | "invalid_grant" | "unsupported_grant_type" | "authorization_pending" | "slow_down" | "access_denied" | "expired_token" | "temporarily_unavailable";
         /** @description The app's code trade, sent form-encoded. */
         AppConnectTokenRequest: {
             /** @description The app's id, as in the authorization request. */
@@ -13728,6 +13785,11 @@ export interface components {
         AudioFormat: "flac" | "mp3" | "opus";
         /** @description Sign-in methods the login page offers (v2 `AuthProvidersResponse`). */
         AuthProvidersBody: {
+            /**
+             * @description Whether the app named by `client_id` can link a device by short
+             *     code at this HTTPS address; false without a `client_id`.
+             */
+            device_authorization?: boolean;
             /** @description Jellyfin sign-in is switched on and the server is set up. */
             jellyfin: boolean;
             /** @description Username and password; false when `ALLOW_PASSWORD_LOGIN` is off. */
@@ -16141,6 +16203,68 @@ export interface components {
          * @enum {string}
          */
         Depth: "home_ground" | "next_door" | "far_out";
+        /** @description Client registration and optional label at the device authorization endpoint. */
+        DeviceAuthorizationRequest: {
+            /** @description A client registered by the server administrator. */
+            client_id: string;
+            /** @description Optional human-readable device label. */
+            name?: string | null;
+        };
+        /** @description A new authorization. Only `user_code` is displayed to the listener. */
+        DeviceAuthorizationResponse: {
+            /** @description Credential held by the requesting device. */
+            device_code: string;
+            /**
+             * Format: int64
+             * @description Lifetime in seconds.
+             */
+            expires_in: number;
+            /**
+             * Format: int64
+             * @description Minimum seconds between polls.
+             */
+            interval: number;
+            /** @description Six characters, formatted for manual entry. */
+            user_code: string;
+            /** @description Page where the person can type the code. */
+            verification_uri: string;
+            /** @description The same page with the code prefilled, suitable for a QR code. */
+            verification_uri_complete: string;
+        };
+        /** @description Find the device the listener sees on their screen. */
+        DeviceCodeLookup: {
+            /** @description The displayed code, case-insensitive and with optional spacing. */
+            user_code: string;
+        };
+        /** @description A decision made after reviewing the named device. */
+        DeviceConsentDecision: {
+            /** @description Whether the listener explicitly allowed the device. */
+            approved: boolean;
+            /** @description The grant displayed on the approval screen. */
+            request_id: string;
+            /** @description The displayed code. */
+            user_code: string;
+        };
+        /** @description The information shown before the listener can approve or deny. */
+        DeviceConsentView: {
+            /** @description Whether the account must revoke a session before approving. */
+            at_limit: boolean;
+            /** @description Configured registration name. */
+            client_name: string;
+            /** @description The optional label provided by the device. */
+            device_name?: string | null;
+            /** @description Whether this device replaces an existing session. */
+            replaces_existing: boolean;
+            /** @description Binds the decision to this grant even if a display code is reused. */
+            request_id: string;
+            /** @description The code as shown by the app. */
+            user_code: string;
+        };
+        /**
+         * @description The device code grant's `grant_type`: its one value.
+         * @enum {string}
+         */
+        DeviceGrantType: "urn:ietf:params:oauth:grant-type:device_code";
         /** @description Mint a named companion token. */
         DeviceSessionMint: {
             /** @description Device label, 1-80 chars. Reminting a label revokes the prior token. */
@@ -16159,6 +16283,15 @@ export interface components {
             label: string;
             /** @description Raw Bearer token. Shown once. */
             token: string;
+        };
+        /** @description A poll for an RFC 8628 device grant. */
+        DeviceTokenRequest: {
+            /** @description The app's registered client ID. */
+            client_id: string;
+            /** @description The private device code returned at initiation. */
+            device_code: string;
+            /** @description Always the device code grant; it holds no data, it names the wire field. */
+            grant_type: components["schemas"]["DeviceGrantType"];
         };
         /** @description One album past the week's set, from the person's pool. */
         DigFurtherPick: {
@@ -30433,6 +30566,8 @@ export interface components {
          * @enum {string}
          */
         ThemeChoice: "system" | "light" | "dark" | "midnight";
+        /** @description The two supported token trades. */
+        TokenRequest: components["schemas"]["AppConnectTokenRequest"] | components["schemas"]["DeviceTokenRequest"];
         /** @description `GET /artists/{artist_mbid}/top-albums`. */
         TopAlbumsResponse: {
             /** @description Albums, most played first. */
@@ -35997,6 +36132,193 @@ export interface operations {
             };
         };
     };
+    app_connect_device_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/x-www-form-urlencoded": components["schemas"]["DeviceAuthorizationRequest"];
+            };
+        };
+        responses: {
+            /** @description Short code and private polling credential */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceAuthorizationResponse"];
+                };
+            };
+            /** @description Refused as RFC 6749 section 5.2 names it: a malformed request, an app not opted in (`invalid_client`), or every pending slot taken (`temporarily_unavailable`; start again shortly) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppConnectTokenError"];
+                };
+            };
+            /** @description The server has no HTTPS public address for this origin; an admin adds it under Settings, Security */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too many starts from this address; see Retry-After */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    app_connect_device_decision_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceConsentDecision"];
+            };
+        };
+        responses: {
+            /** @description Decision recorded */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Sign in to decide a device request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Only a standard session may decide */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The request is unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The app registration changed, or approving would pass the account's device-session limit */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too many code attempts */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    app_connect_device_request_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceCodeLookup"];
+            };
+        };
+        responses: {
+            /** @description The app and device to approve */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceConsentView"];
+                };
+            };
+            /** @description Sign in to review a device */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Only a standard session may review a device */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The code is unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The app registration changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too many code attempts */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     app_connect_request_handler: {
         parameters: {
             query?: {
@@ -36062,7 +36384,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/x-www-form-urlencoded": components["schemas"]["AppConnectTokenRequest"];
+                "application/x-www-form-urlencoded": components["schemas"]["TokenRequest"];
             };
         };
         responses: {
@@ -36704,7 +37026,10 @@ export interface operations {
     };
     providers_handler: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The app's registered client ID, for device authorization discovery. */
+                client_id?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;

@@ -156,16 +156,7 @@ pub fn check(apps: &AppConnect, request: &ConnectRequest) -> Result<Checked, Rej
         .name
         .as_deref()
         .and_then(|name| device_name(name, limit));
-    let password_name = match &device_name {
-        Some(device) => {
-            let label: String = format!("{}{NAME_SEPARATOR}{device}", client.name)
-                .chars()
-                .take(limit)
-                .collect();
-            label.trim_end().to_owned()
-        }
-        None => client.name.clone(),
-    };
+    let password_name = credential_label(&client.name, device_name.as_deref(), limit);
     Ok(Checked {
         client: client.clone(),
         redirect_uri: request.redirect_uri.clone(),
@@ -174,6 +165,18 @@ pub fn check(apps: &AppConnect, request: &ConnectRequest) -> Result<Checked, Rej
         device_name,
         password_name,
     })
+}
+
+pub(super) fn credential_label(app: &str, device: Option<&str>, limit: usize) -> String {
+    match device {
+        Some(device) => format!("{app}{NAME_SEPARATOR}{device}")
+            .chars()
+            .take(limit)
+            .collect::<String>()
+            .trim_end()
+            .to_owned(),
+        None => app.to_owned(),
+    }
 }
 
 /// 43 characters of the base64url alphabet: what a SHA-256 encodes to.
