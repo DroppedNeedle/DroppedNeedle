@@ -24,6 +24,8 @@ How DroppedNeedle scans your music, works out which album and edition each folde
 
 ## Browsing
 
+In the Tracks filter menu, open **Smart filters** to combine up to eight rules for your rating, favourites, credited artists and genres. Match **All rules** or **Any rule**, then select **Apply**. The result also follows your search and other filters. Play All and Shuffle use the filtered list. Remove every rule and apply to clear just the smart filters.
+
 The Albums, Artists and Tracks lists are one long list each, however large the library: the page is as tall as the whole list, so the scroll bar shows where you are, and rows load as they come into view. Albums sort by recently added, release date (newest or oldest), title or artist. Each list keeps the order you last chose on it in this browser, unless a link names one, and signing out forgets it. On an order by name (title, artist or album), a letter rail beside the list jumps to the first row under a letter: `#` holds numbers and symbols, `…` other alphabets, and letters with nothing under them are greyed. Accents don't count, so "Élan" is under E. On a phone, a thumb shows at the right edge while you scroll; drag it to move through the list, with a bubble giving the letter and the position. Going back from an album or artist returns to the same place in the list. Pressing a track plays the list on from it, and Shuffle on the Tracks page plays every track once in a random order.
 
 Release Date sorting and decade shelves use the album's original release date, or its indexed year if the original date is unavailable. Album pages use that same date when MusicBrainz is unavailable. Albums with no known date sort last. The edition picker shows the date of the selected edition.

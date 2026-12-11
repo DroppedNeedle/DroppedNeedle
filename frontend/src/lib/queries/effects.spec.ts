@@ -282,6 +282,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		key(U, 'playlists', 'smart-detail'),
 		key(U, 'playlists', 'smart-matches'),
 		{ key: [U, 'library', 'catalog'], mark: true },
+		{ key: [U, 'library', 'catalog'], trackRule: 'rating' },
 		...cardRead(...LIBRARY_LIST_CARD_READS, 'smart_playlists.tracks')
 	],
 	albumMatchesChanged: [key(U, 'album-match')],
@@ -322,7 +323,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		{ key: [U, 'library', 'catalog'], mark: true },
 		{ key: [U, 'library', 'album'], mark: true },
 		{ key: [U, 'library', 'catalog', 'stats'], exact: true },
-		{ key: [U, 'library', 'catalog'], favoritesLists: true },
+		{ key: [U, 'library', 'catalog'], favoritesLists: true, trackRule: 'favorite' },
 		...cardRead(...LIBRARY_LIST_CARD_READS)
 	],
 	downloadTaskListChanged: [{ key: [U, 'downloads', 'tasks', 'anon', 0], exact: true }],
@@ -364,7 +365,7 @@ describe('effects', () => {
 		expect(Object.keys(EFFECTS).sort()).toEqual(Object.keys(EXPECTED).sort());
 	});
 
-	it('favoritesChanged actively refetches stats and mounted favourites list queries only', async () => {
+	it('favoritesChanged actively refetches stats and lists filtered by favourites', async () => {
 		const mockInvalidate = vi.mocked(invalidateQueriesWithPersister);
 		mockInvalidate.mockClear();
 
@@ -393,5 +394,9 @@ describe('effects', () => {
 		expect(check([U, 'library', 'catalog', 'album-block', { favorites: false }, 0])).toBe(false);
 		expect(check([U, 'library', 'catalog', 'track-block', { limit: 100 }, 0])).toBe(false);
 		expect(check([U, 'library', 'catalog', 'album-detail', 'a1'])).toBe(false);
+		const favorite = '{"match":"all","rules":[{"field":"favorite","op":"is","value":false}]}';
+		const rating = '{"match":"all","rules":[{"field":"rating","op":"is","value":5}]}';
+		expect(check([U, 'library', 'catalog', 'track-letters', { rules: favorite }])).toBe(true);
+		expect(check([U, 'library', 'catalog', 'track-block', { rules: rating }, 0])).toBe(false);
 	});
 });

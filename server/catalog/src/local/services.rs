@@ -1162,6 +1162,13 @@ pub async fn artist_gap(
 
 /// The track list's filter, checked.
 fn track_filter(query: &TrackQuery, user_id: &str) -> Result<TrackFilter, LibraryFailure> {
+    let smart = query
+        .rules
+        .as_deref()
+        .map(|raw| super::track_rules::SmartTrackFilter::parse(raw, user_id))
+        .transpose()
+        .map_err(|message| LibraryFailure::InvalidInput(message.to_owned()))?
+        .flatten();
     Ok(TrackFilter {
         q: clean_q(query.q.as_deref()),
         album_id: query.album_id.clone(),
@@ -1172,6 +1179,7 @@ fn track_filter(query: &TrackQuery, user_id: &str) -> Result<TrackFilter, Librar
         lossless: query.lossless,
         rating: rating_bound(query.rating, query.rating_mode, user_id)?,
         favorites_of: favorites_of(query.favorites, user_id),
+        smart,
     })
 }
 
@@ -1214,6 +1222,13 @@ pub async fn list_tracks(
     }
     let descending = descending(query.order, sort == TrackSort::Favorited);
     let order = list_order(format!("tracks/{sort:?}/{descending}"), favorites);
+    let order = if filter.smart.is_some() {
+        use sha2::{Digest, Sha256};
+        let scope = hex::encode(Sha256::digest(format!("{filter:?}")));
+        format!("{order}/rules/{scope}")
+    } else {
+        order
+    };
     let after = start(
         paging,
         &order,

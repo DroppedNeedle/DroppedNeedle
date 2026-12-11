@@ -7362,7 +7362,9 @@ fn every_registered_statement_prepares() {
 /// downloads it.
 /// The library management overview's per-root counts, which scan every
 /// indexed track across configured roots when an admin opens the overview.
+/// Smart filters can enumerate the library for explicitly requested exclusions.
 const TRACK_WALKS: &[&str] = &[
+    "droppedneedle_catalog::local::sql::TRACK_RULE_MATCHES",
     "droppedneedle_catalog::collections::rotation::sql::ADDED_RECENTLY",
     "droppedneedle_catalog::collections::rotation::sql::NEVER_PLAYED",
     "droppedneedle_catalog::collections::rotation::sql::LOSSLESS",

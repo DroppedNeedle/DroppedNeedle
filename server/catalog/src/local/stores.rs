@@ -211,6 +211,8 @@ pub struct TrackFilter {
     pub rating: Option<RatingBound>,
     /// Restrict to this user's favourites.
     pub favorites_of: Option<String>,
+    /// A checked group of rules evaluated for the signed-in account.
+    pub smart: Option<super::track_rules::SmartTrackFilter>,
 }
 
 /// One library album with its streamable-only aggregates: what the album

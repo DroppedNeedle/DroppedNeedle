@@ -562,6 +562,47 @@ droppedneedle_kernel::sql! {
             AND tai.provider = 'musicbrainz' \
         LEFT JOIN local_artist_external_identities tbi \
             ON tbi.local_artist_id = tal.album_artist_id AND tbi.provider = 'musicbrainz'";
+    // Each rule contributes at most one hit per track, even if a genre
+    // matches both the tags and the legacy column. Positive rules seek
+    // their catalog indexes; the two exclusion rules check for absence.
+    TRACK_RULE_MATCHES = "WITH rules AS MATERIALIZED ( \
+            SELECT key AS rule_id, json_extract(value, '$.field') AS field, \
+                json_extract(value, '$.op') AS op, json_extract(value, '$.value') AS argument \
+            FROM json_each(?) \
+        ), account(user_id) AS (SELECT ?), hits(rule_id, track_id) AS ( \
+            SELECT rule_id, r.item_id FROM rules CROSS JOIN catalog_user_ratings r \
+            WHERE field = 'rating' AND r.user_id = (SELECT user_id FROM account) \
+                AND r.item_kind = 'track' AND CASE op WHEN 'is' THEN r.rating = argument \
+                    WHEN 'atLeast' THEN r.rating >= argument WHEN 'atMost' THEN r.rating <= argument END \
+            UNION ALL \
+            SELECT rule_id, f.item_id FROM rules CROSS JOIN catalog_user_favorites f \
+            WHERE field = 'favorite' AND argument = 1 AND f.item_kind = 'track' \
+                AND f.user_id = (SELECT user_id FROM account) \
+            UNION ALL \
+            SELECT rule_id, x.id FROM rules CROSS JOIN local_tracks x \
+            WHERE field = 'favorite' AND argument = 0 AND x.availability = 'indexed' AND NOT EXISTS ( \
+                SELECT 1 FROM catalog_user_favorites f WHERE f.user_id = (SELECT user_id FROM account) \
+                    AND f.item_kind = 'track' AND f.item_id = x.id \
+            ) \
+            UNION ALL \
+            SELECT rule_id, a.local_track_id FROM rules CROSS JOIN local_track_artists a \
+            WHERE field = 'artist' AND a.local_artist_id = argument \
+            UNION ALL \
+            SELECT rule_id, g.local_track_id FROM rules CROSS JOIN local_track_genres g \
+            WHERE field = 'genre' AND op = 'is' AND g.folded_name = argument \
+            UNION ALL \
+            SELECT rule_id, x.id FROM rules CROSS JOIN local_tracks x \
+            WHERE field = 'genre' AND op = 'is' AND x.genre_folded = argument \
+            UNION ALL \
+            SELECT rule_id, x.id FROM rules CROSS JOIN local_tracks x \
+            WHERE field = 'genre' AND op = 'isNot' AND x.availability = 'indexed' AND x.genre_folded IS NOT argument \
+                AND (x.genre_folded IS NOT NULL OR EXISTS ( \
+                    SELECT 1 FROM local_track_genres g WHERE g.local_track_id = x.id \
+                )) AND NOT EXISTS ( \
+                    SELECT 1 FROM local_track_genres g \
+                    WHERE g.local_track_id = x.id AND g.folded_name = argument \
+                ) \
+        ) SELECT track_id FROM hits GROUP BY track_id HAVING COUNT(DISTINCT rule_id) >= ?";
     /// The album, artist, genre, format, rating and lossless filters of the
     /// track list, after its text filter: the album twice, the artist twice,
     /// the genre three times, the formats (`,flac,alac,`, as [`track_codec!`]
@@ -578,7 +619,7 @@ droppedneedle_kernel::sql! {
         OR t.genre_folded = ?) \
         AND (? IS NULL OR (instr(?, ',' || LOWER(" + (track_codec!("t")) + ") || ',') > 0) = ?) \
         AND (? IS NULL OR " + (rated_within!("track", "t.id")) + ") \
-        AND (? IS NULL OR (instr(?, ',' || LOWER(" + (track_codec!("t")) + ") || ',') > 0) = ?)";
+        AND (? IS NULL OR (instr(?, ',' || LOWER(" + (track_codec!("t")) + ") || ',') > 0) = ?) /* track rules */";
     /// A live track `t`: indexed, on a live album.
     pub(crate) fragment LIVE_TRACK = (live_track!("t"));
     /// [`LIVE_TRACK`] for a walk over many tracks' keys. An album is emptied
@@ -2020,6 +2061,20 @@ pub(crate) fn track_count_words(short: ListLen) -> String {
         "SELECT COUNT(*) FROM local_tracks t WHERE {}{TRACK_SCOPE}",
         track_words(short)
     )
+}
+
+/// Fill the rule slot only for a smart-filtered track query, so the normal
+/// track list keeps its existing query plans and bind order.
+pub(crate) fn track_rules_sql(text: String, active: bool) -> String {
+    if active {
+        debug_assert!(text.contains("/* track rules */"));
+        text.replace(
+            "/* track rules */",
+            &format!(" AND t.id IN ({})", TRACK_RULE_MATCHES.text()),
+        )
+    } else {
+        text
+    }
 }
 
 /// [`track_count_words`] over one user's favourites, the user bound first.

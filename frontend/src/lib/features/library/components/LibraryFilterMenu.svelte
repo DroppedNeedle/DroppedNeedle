@@ -47,6 +47,8 @@
 		/** Narrow the album list to copies missing tracks of their edition. */
 		missingTracks?: boolean;
 		onMissingTracks?: (enabled: boolean) => void;
+		smartFiltersActive?: boolean;
+		onSmartFilters?: () => void;
 		/** Reset all filters together when the list stores them in the URL. */
 		onReset?: () => void;
 	}
@@ -68,6 +70,8 @@
 		onFavoritesOnly = undefined,
 		missingTracks = false,
 		onMissingTracks = undefined,
+		smartFiltersActive = false,
+		onSmartFilters = undefined,
 		onReset = undefined
 	}: Props = $props();
 
@@ -80,7 +84,8 @@
 			(onFormats && formats.length > 0 ? 1 : 0) +
 			(onRating && rating > 0 ? 1 : 0) +
 			(onFavoritesOnly && favoritesOnly ? 1 : 0) +
-			(onMissingTracks && missingTracks ? 1 : 0)
+			(onMissingTracks && missingTracks ? 1 : 0) +
+			(onSmartFilters && smartFiltersActive ? 1 : 0)
 	);
 	const label = (min: number) =>
 		tracksMode === 'below' ? `< ${min}` : min <= 1 ? 'Any' : `${min}+`;
@@ -138,6 +143,21 @@
 	class={formatCounts && onFormats ? 'sm:w-58' : ''}
 >
 	{#snippet children(close)}
+		{#if onSmartFilters}
+			<Button
+				variant="ghost"
+				icon={smartFiltersActive ? Check : ListFilter}
+				class="w-full justify-start"
+				aria-haspopup="dialog"
+				onclick={() => {
+					close();
+					onSmartFilters();
+				}}
+			>
+				Smart filters
+			</Button>
+			<div class="divider my-0"></div>
+		{/if}
 		<!-- First, so a phone reaches it without scrolling the tall panel. -->
 		{#if onMissingTracks}
 			<ToggleRow

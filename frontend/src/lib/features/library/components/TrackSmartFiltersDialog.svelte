@@ -1,0 +1,249 @@
+<script lang="ts">
+	import { untrack } from 'svelte';
+	import { Plus, Trash2 } from 'lucide-svelte';
+	import type { components } from '$lib/api/v3/openapi';
+	import Button from '$lib/ui/Button.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
+	import Input from '$lib/ui/Input.svelte';
+	import Modal from '$lib/ui/Modal.svelte';
+	import TrackRuleArtistPicker from './TrackRuleArtistPicker.svelte';
+
+	type Group = components['schemas']['TrackRuleGroup'];
+	type Rule = Group['rules'][number];
+
+	let {
+		open = $bindable(false),
+		rules,
+		onApply
+	}: { open: boolean; rules: string; onApply: (rules: string | null) => void } = $props();
+
+	const MAX_RULES = 8;
+	const fields = {
+		rating: 'My rating',
+		favorite: 'Favourite',
+		artist: 'Artist',
+		genre: 'Genre'
+	} satisfies Record<Rule['field'], string>;
+	const seedRules: Record<Rule['field'], Rule> = {
+		rating: { field: 'rating', op: 'atLeast', value: 4 },
+		favorite: { field: 'favorite', op: 'is', value: true },
+		artist: { field: 'artist', op: 'is', value: '' },
+		genre: { field: 'genre', op: 'is', value: '' }
+	};
+
+	function isRule(rule: unknown): rule is Rule {
+		if (!rule || typeof rule !== 'object' || !('field' in rule && 'op' in rule && 'value' in rule))
+			return false;
+		const { field, op, value } = rule;
+		switch (field) {
+			case 'rating':
+				return (
+					(op === 'is' || op === 'atLeast' || op === 'atMost') &&
+					typeof value === 'number' &&
+					Number.isInteger(value) &&
+					value >= 1 &&
+					value <= 5
+				);
+			case 'favorite':
+				return op === 'is' && typeof value === 'boolean';
+			case 'artist':
+				return op === 'is' && typeof value === 'string';
+			case 'genre':
+				return (op === 'is' || op === 'isNot') && typeof value === 'string';
+			default:
+				return false;
+		}
+	}
+
+	function readGroup(raw: string): Group | null {
+		try {
+			const group = JSON.parse(raw || '{"match":"all","rules":[]}');
+			if (
+				(group?.match === 'all' || group?.match === 'any') &&
+				Array.isArray(group.rules) &&
+				group.rules.length <= MAX_RULES &&
+				group.rules.every(isRule)
+			) {
+				return { match: group.match, rules: group.rules };
+			}
+		} catch {
+			// The dialog can replace an invalid link with a new rule group.
+		}
+		return null;
+	}
+
+	const group = readGroup(untrack(() => rules));
+	let mode = $state<Group['match']>(group?.match ?? 'all');
+	let nextId = 0;
+	let rows = $state((group?.rules ?? []).map((rule) => ({ id: nextId++, rule })));
+	const serialized = $derived(
+		JSON.stringify({
+			match: mode,
+			rules: rows.map(({ rule }) => ({
+				field: rule.field,
+				op: rule.op,
+				value: typeof rule.value === 'string' ? rule.value.trim() : rule.value
+			}))
+		})
+	);
+	const tooLong = $derived(new TextEncoder().encode(serialized).length > 4096);
+	const ready = $derived(
+		!tooLong &&
+			rows.every(({ rule }) =>
+				typeof rule.value === 'string'
+					? rule.value.trim() &&
+						!/\p{Cc}/u.test(rule.value.trim()) &&
+						rule.value.trim().length <= (rule.field === 'artist' ? 128 : 160)
+					: true
+			)
+	);
+</script>
+
+<Modal
+	bind:open
+	title="Smart filters"
+	description="Combine rules to narrow your track list."
+	size="lg"
+	bottomSheet
+>
+	<div class="grid gap-4 p-4">
+		{#if !group}
+			<p class="text-sm text-warning" role="status">
+				The current rules could not be opened. Apply to replace them.
+			</p>
+		{/if}
+		<label class="grid gap-1 text-sm font-semibold">
+			Match
+			<select class="select w-full sm:w-48" bind:value={mode}>
+				<option value="all">All rules</option>
+				<option value="any">Any rule</option>
+			</select>
+		</label>
+		{#each rows as row, index (row.id)}
+			<fieldset class="min-w-0 rounded-lg border border-line p-3">
+				<legend class="sr-only">Rule {index + 1}</legend>
+				<div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-2">
+					<label class="grid gap-1 text-sm">
+						Field
+						<select
+							class="select select-sm w-full"
+							value={row.rule.field}
+							onchange={(e) => {
+								const field = e.currentTarget.value as Rule['field'];
+								row.rule = { ...seedRules[field] };
+							}}
+						>
+							{#each Object.entries(fields) as [value, label] (value)}
+								<option {value}>{label}</option>
+							{/each}
+						</select>
+					</label>
+					<label class="grid gap-1 text-sm">
+						Condition
+						<select
+							class="select select-sm w-full"
+							value={row.rule.op}
+							onchange={(e) => {
+								const op = e.currentTarget.value;
+								if (
+									row.rule.field === 'rating' &&
+									(op === 'is' || op === 'atLeast' || op === 'atMost')
+								)
+									row.rule.op = op;
+								if (row.rule.field === 'genre' && (op === 'is' || op === 'isNot')) row.rule.op = op;
+							}}
+						>
+							<option value="is">Is</option>
+							{#if row.rule.field === 'rating'}
+								<option value="atLeast">At least</option>
+								<option value="atMost">At most</option>
+							{:else if row.rule.field === 'genre'}
+								<option value="isNot">Is not</option>
+							{/if}
+						</select>
+					</label>
+					<IconButton
+						label="Remove rule {index + 1}"
+						icon={Trash2}
+						size="sm"
+						onclick={() => (rows = rows.filter(({ id }) => id !== row.id))}
+					/>
+				</div>
+				<div class="mt-2">
+					{#if row.rule.field === 'artist'}
+						<TrackRuleArtistPicker
+							value={row.rule.value}
+							onSelect={(value) => (row.rule = { field: 'artist', op: 'is', value })}
+						/>
+					{:else if row.rule.field === 'genre'}
+						<Input
+							bind:value={
+								() => (row.rule.field === 'genre' ? row.rule.value : ''),
+								(value) => {
+									if (row.rule.field === 'genre') row.rule.value = String(value ?? '');
+								}
+							}
+							label="Genre name"
+							placeholder="Genre name"
+							maxlength={160}
+							size="sm"
+							class="w-full"
+						/>
+					{:else if row.rule.field === 'rating'}
+						<select
+							class="select select-sm w-full"
+							aria-label="Stars"
+							value={row.rule.value}
+							onchange={(e) => {
+								if (row.rule.field === 'rating') row.rule.value = Number(e.currentTarget.value);
+							}}
+						>
+							{#each [1, 2, 3, 4, 5] as stars (stars)}
+								<option value={stars}>{stars} {stars === 1 ? 'star' : 'stars'}</option>
+							{/each}
+						</select>
+					{:else}
+						<select
+							class="select select-sm w-full"
+							aria-label="Favourite value"
+							value={String(row.rule.value)}
+							onchange={(e) => {
+								if (row.rule.field === 'favorite')
+									row.rule.value = e.currentTarget.value === 'true';
+							}}
+						>
+							<option value="true">Yes</option>
+							<option value="false">No</option>
+						</select>
+					{/if}
+				</div>
+			</fieldset>
+		{/each}
+		{#if tooLong}<p class="text-sm text-error" role="status">
+				Shorten the rule values to apply these filters.
+			</p>{/if}
+		<Button
+			variant="outline"
+			icon={Plus}
+			size="sm"
+			class="justify-self-start"
+			disabled={rows.length >= MAX_RULES}
+			onclick={() => rows.push({ id: nextId++, rule: { ...seedRules.rating } })}
+		>
+			Add rule
+		</Button>
+	</div>
+	{#snippet actions()}
+		<Button variant="ghost" onclick={() => (open = false)}>Cancel</Button>
+		<Button
+			variant="primary"
+			disabled={!ready}
+			onclick={() => {
+				onApply(rows.length ? serialized : null);
+				open = false;
+			}}
+		>
+			Apply
+		</Button>
+	{/snippet}
+</Modal>

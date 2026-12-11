@@ -30794,6 +30794,8 @@ export interface components {
             /** Format: double */
             pair_distance?: number | null;
         };
+        /** @enum {string} */
+        TrackEqualityOperator: "is";
         /** @description How one file fits a candidate release. */
         TrackEvidenceView: {
             classification: components["schemas"]["EvidenceClass"];
@@ -30809,6 +30811,8 @@ export interface components {
             /** @description The file's title as the library shows it. */
             title: string;
         };
+        /** @enum {string} */
+        TrackGenreOperator: "is" | "isNot";
         /** @description Track identity for membership checks. */
         TrackIdentifier: {
             /** @description Album name. */
@@ -31006,6 +31010,8 @@ export interface components {
             /** @description Track title, when found. */
             title?: string | null;
         };
+        /** @enum {string} */
+        TrackRatingOperator: "is" | "atLeast" | "atMost";
         /** @description One track inside a section. */
         TrackRef: {
             /** @description Album title, when known. */
@@ -31032,6 +31038,35 @@ export interface components {
             /** @description Track title. */
             title: string;
         };
+        TrackRule: {
+            /** @enum {string} */
+            field: "rating";
+            op: components["schemas"]["TrackRatingOperator"];
+            /** Format: int32 */
+            value: number;
+        } | {
+            /** @enum {string} */
+            field: "favorite";
+            op: components["schemas"]["TrackEqualityOperator"];
+            value: boolean;
+        } | {
+            /** @enum {string} */
+            field: "artist";
+            op: components["schemas"]["TrackEqualityOperator"];
+            /** @description A local library artist ID. */
+            value: string;
+        } | {
+            /** @enum {string} */
+            field: "genre";
+            op: components["schemas"]["TrackGenreOperator"];
+            value: string;
+        };
+        TrackRuleGroup: {
+            match: components["schemas"]["TrackRuleMode"];
+            rules: components["schemas"]["TrackRule"][];
+        };
+        /** @enum {string} */
+        TrackRuleMode: "all" | "any";
         /** @description One track's stored sound. */
         TrackSoundView: {
             /** @description The 200 values the model gave the track, as stored. */
@@ -51224,6 +51259,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description A JSON-encoded `TrackRuleGroup`, combined with the other track filters. */
+                rules?: string;
                 /**
                  * @description Include the caller's play count and most recent play time for each
                  *     item on this page.
@@ -51315,6 +51352,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description A JSON-encoded `TrackRuleGroup`, combined with the other track filters. */
+                rules?: string;
             };
             header?: never;
             path?: never;

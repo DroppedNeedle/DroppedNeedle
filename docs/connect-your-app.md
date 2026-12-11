@@ -84,6 +84,33 @@ The web player and Subsonic apps that save their play queue share one saved queu
 
 A client signed in to the native v3 API reads and replaces the same queue with `GET` and `PUT /api/v3/me/play-queue`. Every save, from an app or the web player, reaches the person's open tabs as `play_queue_changed` on `/api/v3/events/stream`.
 
+### Track smart filters
+
+Send a URL-encoded JSON `TrackRuleGroup` in the `rules` query parameter on
+`GET /api/v3/library/tracks` or `GET /api/v3/library/tracks/letters` to filter
+the library for the signed-in listener. For example, this group matches
+favourites and tracks rated four stars or higher.
+
+```json
+{
+  "match": "any",
+  "rules": [
+    { "field": "favorite", "op": "is", "value": true },
+    { "field": "rating", "op": "atLeast", "value": 4 }
+  ]
+}
+```
+
+Use `all` to require every rule. An empty group adds no filter. The server
+accepts up to eight rules in a single group. Ratings support `is`, `atLeast`
+and `atMost` for one to five stars, and exclude unrated tracks. Favourites
+use a boolean with `is`. Artist rules use `is` with a local library artist ID
+and match any track credit. Genre rules use `is` or `isNot` with a genre tag
+name. A track needs a genre tag to match `isNot`.
+
+Search and other track filters also apply. Use the same rules and filters on
+each page. Start from the first page when changing the group.
+
 ### Saved smart playlists
 
 Saved smart playlists are available over the native v3 API only and are not exposed in OpenSubsonic or Jellyfin apps.

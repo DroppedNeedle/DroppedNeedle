@@ -62,6 +62,8 @@ export interface LibraryV3TracksParams {
 	albumId?: string;
 	artistId?: string;
 	genre?: string;
+	/** JSON-encoded track smart rule group. */
+	rules?: string;
 	/** Track formats to keep, or with `formatMode: 'without'` to hide. */
 	formats?: string[];
 	formatMode?: Schemas['FormatMode'];
