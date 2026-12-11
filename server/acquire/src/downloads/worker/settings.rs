@@ -168,7 +168,6 @@ fn worker_config(
         max_failover_attempts: policy.max_failover_attempts.max(0),
         retry: RetryPolicy::from_policy(policy),
         watchdog: WatchdogConfig {
-            poll_interval_seconds: 2.0,
             stall_timeout_seconds: (clamp_u64(policy.download_stall_timeout_minutes).max(1) * 60)
                 as f64,
             queued_timeout_seconds: (clamp_u64(policy.download_queued_timeout_minutes).max(1) * 60)

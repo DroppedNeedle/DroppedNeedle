@@ -1,5 +1,7 @@
-//! The poll pass: live attempts report progress through the watchdog,
-//! whose verdicts complete, fail over or requeue their tasks.
+//! Poll rounds: live attempts report progress through the watchdog,
+//! whose verdicts start landings, fail over or requeue their tasks. A copy
+//! due to give way is only noted here; the worker pass moves it on, so a
+//! poll round never adds a client job.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -59,13 +61,16 @@ impl PollBackoff {
 enum Polled {
     /// The client answered (or the task needed no poll).
     Answered,
-    /// The client did not answer.
-    Unavailable(PollLane),
+    /// The poll failed short of a refusal: the client did not answer, or
+    /// our side could not ask it.
+    Failed(PollLane),
 }
 
-/// Per-task poll memory: byte progress across passes.
+/// Per-attempt poll memory: byte progress across rounds.
 #[derive(Debug, Clone)]
 pub(super) struct PollMemory {
+    /// The task the attempt fetches for.
+    pub(super) task_id: String,
     pub(super) enqueued_at: f64,
     pub(super) last_bytes: u64,
     pub(super) last_move_at: f64,
@@ -80,15 +85,33 @@ pub(super) struct PollMemory {
     /// empty/zero-byte poll (e.g. slskd `Removed=1`) never trips
     /// `MaterializeTimeout`.
     pub(super) ever_materialized: bool,
+    /// The last poll found the copy past the preferred-quality wait with
+    /// another left to try: the worker pass moves it on.
+    pub(super) give_way_due: bool,
 }
 
 impl PollMemory {
+    /// Memory for an attempt enqueued for `task_id` at `now`.
+    pub(super) fn enqueued(task_id: &str, now: f64, source: &dyn DownloadSource) -> Self {
+        Self {
+            task_id: task_id.to_owned(),
+            enqueued_at: now,
+            last_bytes: 0,
+            last_move_at: now,
+            give_way_from: now,
+            waited_at_client: false,
+            ever_materialized: source.queue_is_local(),
+            give_way_due: false,
+        }
+    }
+
     /// Memory for a live attempt first seen in this run, measured from its
     /// own enqueue and its task's last poll (`now` when it has none). A
     /// batch in a queue the client keeps for itself may have waited there
     /// all the while the worker was away, so it counts as waiting until it
     /// turns active.
     fn reseeded(
+        task_id: &str,
         enqueued_at: f64,
         last_polled_at: f64,
         downloaded_bytes: u64,
@@ -97,12 +120,14 @@ impl PollMemory {
         // The preferred-quality wait starts again from the last poll: when
         // it began is not stored.
         Self {
+            task_id: task_id.to_owned(),
             enqueued_at,
             last_bytes: downloaded_bytes,
             last_move_at: last_polled_at,
             give_way_from: last_polled_at,
             waited_at_client: source.queue_is_local(),
             ever_materialized: downloaded_bytes > 0 || source.queue_is_local(),
+            give_way_due: false,
         }
     }
 
@@ -189,22 +214,24 @@ fn picked_by_hand(task: &TaskRow, handle: &SourceHandle) -> bool {
 }
 
 impl DownloadWorker {
-    /// Poll every live task through the watchdog. Each source's tasks are
-    /// polled in their own round, the rounds side by side, so a client that
-    /// stops answering only holds up its own tasks. Returns the IDs of all
-    /// tasks polled in this pass.
-    pub(super) async fn poll_pass(self: &Arc<Self>, pass: &Pass) -> HashSet<String> {
-        let Some(tasks) = self
-            .read_step("downloads.live", |store| {
-                store.list_active(&[TaskStatus::Downloading, TaskStatus::Processing])
-            })
-            .await
-        else {
-            return HashSet::new();
-        };
-        let polled: HashSet<String> = tasks.iter().map(|task| task.id.clone()).collect();
+    /// Poll every listed `downloading` task through the watchdog, with the
+    /// attempts the same read found. Each source's tasks are polled in
+    /// their own round, the rounds side by side, so a client that stops
+    /// answering only holds up its own tasks. Memory of attempts no longer
+    /// live is dropped.
+    pub(super) async fn poll_pass(
+        self: &Arc<Self>,
+        pass: &Pass,
+        tasks: &[TaskRow],
+        mut attempts: HashMap<String, Vec<Attempt>>,
+    ) {
         if let Ok(mut cache) = self.poll_cache.lock() {
-            cache.retain(|task_id, _| polled.contains(task_id.as_str()));
+            let live: HashSet<&str> = attempts
+                .values()
+                .flatten()
+                .map(|attempt| attempt.row.id.as_str())
+                .collect();
+            cache.retain(|attempt_id, _| live.contains(attempt_id.as_str()));
         }
         if let Ok(mut backoff) = self.poll_backoff.lock() {
             backoff.retain(|(tag, _), _| pass.sources.iter().any(|source| source.tag() == *tag));
@@ -212,21 +239,10 @@ impl DownloadWorker {
         // Grouped by the source of each task's live attempt, the client its
         // poll asks.
         let mut rounds: HashMap<Option<SourceTag>, Vec<(&TaskRow, Vec<Attempt>)>> = HashMap::new();
-        let mut live_attempt_ids: HashSet<String> = HashSet::new();
-        let mut all_attempts_read = true;
-        for task in &tasks {
-            let Some(attempts) = self.attempts(&task.id).await else {
-                all_attempts_read = false;
-                continue;
-            };
-            for attempt in &attempts {
-                live_attempt_ids.insert(attempt.row.id.clone());
-            }
+        for task in tasks {
+            let attempts = attempts.remove(&task.id).unwrap_or_default();
             let tag = live_attempt(&attempts).map(|attempt| attempt.row.source.clone());
             rounds.entry(tag).or_default().push((task, attempts));
-        }
-        if all_attempts_read && let Ok(mut waits) = self.landing_waits.lock() {
-            waits.retain(|attempt_id, _| live_attempt_ids.contains(attempt_id));
         }
         futures_util::future::join_all(
             rounds
@@ -234,18 +250,17 @@ impl DownloadWorker {
                 .map(|round| self.poll_round(pass, round)),
         )
         .await;
-        polled
     }
 
-    /// Poll one source's tasks in turn. The first poll a client does not
-    /// answer backs that client off; its other tasks wait for a later pass,
-    /// and their stall clocks keep running. The source's other clients'
-    /// tasks are still polled.
+    /// Poll one source's tasks in turn. The first poll that fails short of
+    /// a refusal backs that client off; its other tasks wait for a later
+    /// round, and their stall clocks keep running. The source's other
+    /// clients' tasks are still polled.
     async fn poll_round(self: &Arc<Self>, pass: &Pass, tasks: Vec<(&TaskRow, Vec<Attempt>)>) {
         for (task, attempts) in tasks {
             match self.poll_one(pass, task, &attempts).await {
                 Polled::Answered => {}
-                Polled::Unavailable(lane) => {
+                Polled::Failed(lane) => {
                     if let Ok(mut backoff) = self.poll_backoff.lock() {
                         let next =
                             PollBackoff::after_failure(backoff.get(&lane).copied(), pass.now);
@@ -254,7 +269,7 @@ impl DownloadWorker {
                             client = lane.1,
                             failures = next.failures,
                             retry_in_seconds = (next.not_before - pass.now).round(),
-                            "download client not answering; polls back off"
+                            "download client polls failing; polls back off"
                         );
                         backoff.insert(lane, next);
                     }
@@ -283,10 +298,15 @@ impl DownloadWorker {
         if self.landing_in_flight(&task.id) {
             return Polled::Answered;
         }
-        // The pass listed its tasks before any of them were polled; a
-        // landing that settled since then must not be seen as live again.
+        // The round listed its tasks before any of them were polled; a task
+        // that changed since (a landing settled, a copy moved on) waits for
+        // the next round, so its verdict never rests on a stale attempt list.
         let task = match self.journal.read_task(&task.id).await {
-            Ok(Some(fresh)) if fresh.status == task.status => fresh,
+            Ok(Some(fresh))
+                if fresh.status == task.status && fresh.updated_at == task.updated_at =>
+            {
+                fresh
+            }
             Ok(_) => return Polled::Answered,
             Err(error) => {
                 tracing::warn!(task_id = %task.id, %error, "task re-read failed; poll skipped");
@@ -294,18 +314,6 @@ impl DownloadWorker {
             }
         };
         let task = &task;
-        if task.status == TaskStatus::Processing {
-            if !self.resume_landing(pass, task, attempts).await {
-                // No handle-bearing attempt exists at all: back to queued for a
-                // fresh enqueue.
-                let task_id = task.id.clone();
-                self.step("downloads.requeue", move |store| {
-                    store.transition_task(&task_id, TaskStatus::Queued, now, None)
-                })
-                .await;
-            }
-            return Polled::Answered;
-        }
         let Some(attempt) = live_attempt(attempts).cloned() else {
             // No pollable attempt: back to queued for a fresh enqueue.
             let task_id = task.id.clone();
@@ -327,7 +335,7 @@ impl DownloadWorker {
         if self.backing_off(&lane, now) {
             return Polled::Answered;
         }
-        let mut memory = self.poll_memory(&task.id, task, &attempt.row, source.as_ref(), now);
+        let mut memory = self.poll_memory(task, &attempt.row, source.as_ref(), now);
         match source.poll(&handle).await {
             Ok(progress) => {
                 let soulseek = attempt.row.source == SourceTag::Soulseek;
@@ -336,7 +344,9 @@ impl DownloadWorker {
                     && !picked_by_hand(task, &handle)
                     && handled_count(attempts, None) < pass.config.max_failover_attempts)
                     .then_some(now - memory.give_way_from);
-                self.store_poll_memory(&task.id, &memory);
+                let outcome = pass.watchdog.evaluate_with(&sample, give_way_waited);
+                memory.give_way_due = outcome == WatchdogOutcome::GiveWay;
+                self.store_poll_memory(&attempt.row.id, memory);
                 self.apply_verdict(
                     pass,
                     task,
@@ -344,8 +354,8 @@ impl DownloadWorker {
                     source,
                     &handle,
                     progress,
-                    sample,
-                    give_way_waited,
+                    outcome,
+                    attempts.len() as i64,
                 )
                 .await;
                 self.clear_backoff(&lane);
@@ -366,22 +376,13 @@ impl DownloadWorker {
                 Polled::Answered
             }
             Err(error) => {
-                // Unavailable or local fault: stamp the poll and let the
-                // stall math age the task out; a momentary outage must
-                // not fail a healthy transfer. Only a client that does not
-                // answer backs its source off.
+                // Unavailable, paced or a local fault: stamp the poll and
+                // let the stall math age the task out; a momentary outage
+                // must not fail a healthy transfer. The client's polls back
+                // off, so a lasting fault is not asked again every round.
                 tracing::warn!(task_id = %task.id, %error, "download poll failed");
-                let task_id = task.id.clone();
-                self.step("downloads.touch_poll", move |store| {
-                    store.touch_poll(&task_id, now)
-                })
-                .await;
-                match error {
-                    SourceError::Unavailable(_) | SourceError::Paced { .. } => {
-                        Polled::Unavailable(lane)
-                    }
-                    _ => Polled::Answered,
-                }
+                self.touch_poll(&task.id, now).await;
+                Polled::Failed(lane)
             }
         }
     }
@@ -393,17 +394,17 @@ impl DownloadWorker {
         }
     }
 
-    /// Cached poll memory, seeded from the live attempt on first sight.
+    /// Cached poll memory of the live attempt, seeded from it on first
+    /// sight.
     fn poll_memory(
         &self,
-        task_id: &str,
         task: &TaskRow,
         attempt: &AttemptRow,
         source: &dyn DownloadSource,
         now: f64,
     ) -> PollMemory {
         if let Ok(cache) = self.poll_cache.lock()
-            && let Some(memory) = cache.get(task_id)
+            && let Some(memory) = cache.get(&attempt.id)
         {
             return memory.clone();
         }
@@ -411,6 +412,7 @@ impl DownloadWorker {
         // measures it, because the task can be hours older (approval,
         // earlier copies).
         PollMemory::reseeded(
+            &task.id,
             attempt.created_at,
             task.last_polled_at.unwrap_or(now),
             task.downloaded_bytes.max(0) as u64,
@@ -418,10 +420,18 @@ impl DownloadWorker {
         )
     }
 
-    /// Store refreshed poll memory.
-    fn store_poll_memory(&self, task_id: &str, memory: &PollMemory) {
+    /// Store refreshed poll memory. A worker pass that looked for another
+    /// copy while this poll ran restarted the preferred-quality wait; that
+    /// look stands over this poll's older clock.
+    fn store_poll_memory(&self, attempt_id: &str, mut memory: PollMemory) {
         if let Ok(mut cache) = self.poll_cache.lock() {
-            cache.insert(task_id.to_owned(), memory.clone());
+            if let Some(kept) = cache.get(attempt_id)
+                && kept.give_way_from > memory.give_way_from
+            {
+                memory.give_way_from = kept.give_way_from;
+                memory.give_way_due = false;
+            }
+            cache.insert(attempt_id.to_owned(), memory);
         }
     }
 
@@ -435,14 +445,16 @@ impl DownloadWorker {
         source: &Arc<dyn DownloadSource>,
         handle: &SourceHandle,
         progress: TransferProgress,
-        sample: PollSample,
-        give_way_waited: Option<f64>,
+        outcome: WatchdogOutcome,
+        attempt_number: i64,
     ) {
         let now = pass.now;
-        let outcome = pass.watchdog.evaluate_with(&sample, give_way_waited);
         let (reason, text) = match outcome {
-            WatchdogOutcome::Continue => {
-                self.record_progress(pass, task, &progress).await;
+            // A copy due to give way keeps its place until the worker pass
+            // finds the next one.
+            WatchdogOutcome::Continue | WatchdogOutcome::GiveWay => {
+                self.record_progress(pass, task, &progress, attempt_number)
+                    .await;
                 return;
             }
             WatchdogOutcome::Completed if pass.library.is_some() => {
@@ -452,7 +464,8 @@ impl DownloadWorker {
                 return;
             }
             WatchdogOutcome::Completed => {
-                self.record_progress(pass, task, &progress).await;
+                self.record_progress(pass, task, &progress, attempt_number)
+                    .await;
                 self.start_landing(task, attempt, source, handle, now).await;
                 return;
             }
@@ -464,7 +477,8 @@ impl DownloadWorker {
                 if pass.library.is_some() {
                     self.touch_poll(&task.id, now).await;
                 } else {
-                    self.record_progress(pass, task, &progress).await;
+                    self.record_progress(pass, task, &progress, attempt_number)
+                        .await;
                     self.start_landing(task, attempt, source, handle, now).await;
                 }
                 return;
@@ -477,19 +491,6 @@ impl DownloadWorker {
                 ),
             ),
             WatchdogOutcome::Stalled => (Reason::Stalled, "transfer stalled".to_owned()),
-            WatchdogOutcome::GiveWay => {
-                if !self.give_way(pass, task, attempt, source, handle).await {
-                    // No other copy now: this one keeps its place in the
-                    // queue, and the next look waits another full wait.
-                    if let Ok(mut cache) = self.poll_cache.lock()
-                        && let Some(memory) = cache.get_mut(&task.id)
-                    {
-                        memory.give_way_from = now;
-                    }
-                    self.record_progress(pass, task, &progress).await;
-                }
-                return;
-            }
             WatchdogOutcome::QueuedTimeout => {
                 let text = if queued_locally(source.as_ref(), &progress) {
                     "waited too long in the download client's queue"
@@ -516,63 +517,107 @@ impl DownloadWorker {
         .await;
     }
 
+    /// Move on every copy the last polls found due to give way (worker
+    /// pass). One that finds no other copy keeps its place in the queue,
+    /// and the next look waits another full wait.
+    pub(super) async fn give_way_pass(&self, pass: &Pass) {
+        let due: Vec<(String, String)> = self
+            .poll_cache
+            .lock()
+            .map(|cache| {
+                cache
+                    .iter()
+                    .filter(|(_, memory)| memory.give_way_due)
+                    .map(|(attempt_id, memory)| (attempt_id.clone(), memory.task_id.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (attempt_id, task_id) in due {
+            let moved = self.give_way(pass, &attempt_id, &task_id).await;
+            let looked_at = self.now_unix_f64();
+            if let Ok(mut cache) = self.poll_cache.lock() {
+                if moved {
+                    cache.remove(&attempt_id);
+                } else if let Some(memory) = cache.get_mut(&attempt_id) {
+                    memory.give_way_from = looked_at;
+                    memory.give_way_due = false;
+                }
+            }
+        }
+    }
+
     /// Move a copy that sat in a peer's queue past the preferred-quality
-    /// wait on to the source's next copy. The next copy is enqueued first,
-    /// and only once it is journaled is the waiting one handed to cleanup,
-    /// so a peer that is the only one sharing the album keeps its place.
-    /// The slow peer is not blocklisted: the next search skips it because
-    /// this task already tried it. Answers whether the copy moved.
-    async fn give_way(
-        &self,
-        pass: &Pass,
-        task: &TaskRow,
-        attempt: &AttemptRow,
-        source: &Arc<dyn DownloadSource>,
-        handle: &SourceHandle,
-    ) -> bool {
+    /// wait on to the source's next copy, while `attempt_id` is still its
+    /// task's live attempt. The next copy is enqueued first, and only once
+    /// it is journaled is the waiting one handed to cleanup, so a peer that
+    /// is the only one sharing the album keeps its place. The slow peer is
+    /// not blocklisted: the next search skips it because this task already
+    /// tried it. Answers whether the copy moved.
+    async fn give_way(&self, pass: &Pass, attempt_id: &str, task_id: &str) -> bool {
         // No new copy while the library folder cannot take files, as for
         // any enqueue.
-        if pass.library.is_some() {
+        if pass.library.is_some() || self.landing_in_flight(task_id) {
             return false;
         }
-        let Some(attempts) = self.attempts(&task.id).await else {
+        // A copy the peer started sending since the last poll keeps its place.
+        let task = match self.journal.read_task(task_id).await {
+            Ok(Some(task))
+                if task.status == TaskStatus::Downloading && task.downloaded_bytes == 0 =>
+            {
+                task
+            }
+            Ok(_) => return false,
+            Err(error) => {
+                tracing::warn!(task_id, %error, "task re-read failed; give way skipped");
+                return false;
+            }
+        };
+        let Some(attempts) = self.attempts(task_id).await else {
+            return false;
+        };
+        let Some(attempt) = live_attempt(&attempts).filter(|live| live.row.id == attempt_id) else {
+            return false;
+        };
+        let (Some(handle), Some(source)) = (
+            attempt.handle.as_ref(),
+            pass.source_for(&attempt.row.source),
+        ) else {
             return false;
         };
         let handled = handled_count(&attempts, None);
         let source_index = handled_count(&attempts, Some(&source.tag()));
-        let key = format!("enqueue:{}:{handled}", task.id);
-        let task_id = task.id.clone();
+        let key = format!("enqueue:{task_id}:{handled}");
+        let claimed_for = task_id.to_owned();
         let now = pass.now;
         if self
             .step("downloads.enqueue_key", move |store| {
-                store.claim_key(&key, &task_id, "enqueue", now)
+                store.claim_key(&key, &claimed_for, "enqueue", now)
             })
             .await
             .is_none()
         {
             return false;
         }
-        match source.enqueue(&task.id, source_index).await {
+        match source.enqueue(task_id, source_index).await {
             Ok(next) => {
                 let moved = self
                     .journal_enqueued(
-                        pass,
-                        task,
+                        &task,
                         source,
                         handled,
                         source_index,
                         &next,
-                        Some(attempt),
+                        Some(&attempt.row),
                     )
                     .await;
                 if moved {
                     source.note_attempt_failure(handle, Reason::QueueGaveWay);
-                    tracing::info!(task_id = %task.id, "queued copy gave way to the next one");
+                    tracing::info!(task_id, "queued copy gave way to the next one");
                 }
                 moved
             }
             Err(error) => {
-                tracing::info!(task_id = %task.id, %error, "no other copy to give way to; still waiting");
+                tracing::info!(task_id, %error, "no other copy to give way to; still waiting");
                 false
             }
         }
@@ -639,7 +684,7 @@ impl DownloadWorker {
                 .await;
         }
         if let Ok(mut cache) = self.poll_cache.lock() {
-            cache.remove(&task.id);
+            cache.remove(&attempt.id);
         }
         if let Ok(mut waits) = self.landing_waits.lock() {
             waits.remove(&attempt.id);
@@ -779,14 +824,7 @@ mod tests {
     }
 
     fn enqueued() -> PollMemory {
-        PollMemory {
-            enqueued_at: 0.0,
-            last_bytes: 0,
-            last_move_at: 0.0,
-            give_way_from: 0.0,
-            waited_at_client: false,
-            ever_materialized: false,
-        }
+        PollMemory::enqueued("t", 0.0, &Queue { local: false })
     }
 
     /// Waiting in the client's own queue, as a source that keeps one says.
@@ -855,7 +893,7 @@ mod tests {
 
         // After the worker was away, a batch there may have waited in its
         // queue all along: turning active starts its stall clock.
-        let mut memory = PollMemory::reseeded(0.0, 10.0 * MINUTE, 0, &local);
+        let mut memory = PollMemory::reseeded("t", 0.0, 10.0 * MINUTE, 0, &local);
         assert_eq!(judge(&local, &mut memory, started(), 150.0, false).0, go_on);
 
         let mut memory = enqueued();
@@ -880,7 +918,7 @@ mod tests {
             judge(&elsewhere, &mut memory, at_client(), 120.0, false),
             (WatchdogOutcome::QueuedTimeout, None)
         );
-        let mut memory = PollMemory::reseeded(0.0, 10.0 * MINUTE, 0, &elsewhere);
+        let mut memory = PollMemory::reseeded("t", 0.0, 10.0 * MINUTE, 0, &elsewhere);
         assert_eq!(
             judge(&elsewhere, &mut memory, started(), 150.0, false),
             (WatchdogOutcome::Stalled, blocklist)

@@ -3414,7 +3414,7 @@ async fn a_tapped_song_takes_the_next_slot_ahead_of_imports() {
     let (library, _) = crate::common::library::library_at(&platform);
     let source = FixedPlugin::install(&platform, library.core.clone());
     source.serve(&dir.join("plugin"), &[]);
-    source.keep_running();
+    source.set_running(true);
     platform
         .settings
         .save_blocking(SourcePriority(vec!["plugin:fixed".to_owned()]))

@@ -240,6 +240,8 @@ server carries on as if the plugin had said nothing.
 | `indexer` | `search_album(...)`, `search_track(...)` | 35 s | no results from it |
 | `download_client` | `enqueue`, `get_status`, `inspect_materialization`, `discard_client_artifacts`, `abort` | 120 s enqueue, 30 s others | the download fails over |
 
+While a transfer runs, `get_status` may be called every few seconds.
+
 Every plugin may also have `is_configured()` and `health_check()`. The server
 asks for them once the plugin is running, after a save that changes its
 settings, and again when Settings or a source list is opened and the last

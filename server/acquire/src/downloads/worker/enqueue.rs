@@ -51,14 +51,9 @@ fn rejection_precedence(reason: Reason) -> u8 {
 
 impl DownloadWorker {
     /// Enqueue queued tasks while under the concurrency cap, songs someone
-    /// asked for first, skipping any task whose ID is in `skip`. With no
-    /// source on, the queue is held as it is. Answers how many tasks now
-    /// hold a transfer slot.
-    pub(super) async fn enqueue_pass(
-        self: &Arc<Self>,
-        pass: &Pass,
-        skip: &HashSet<String>,
-    ) -> usize {
+    /// asked for first. With no source on, the queue is held as it is.
+    /// Answers how many tasks now hold a transfer slot.
+    pub(super) async fn enqueue_pass(self: &Arc<Self>, pass: &Pass) -> usize {
         if pass.sources.is_empty() {
             // No source is on: queued tasks wait untouched, with no look,
             // no enqueue key and no backoff spent, so the first pass after
@@ -94,7 +89,7 @@ impl DownloadWorker {
             .max_concurrent_downloads
             .saturating_sub(live.len());
         let mut queue = VecDeque::from(queued);
-        let mut tried = skip.clone();
+        let mut tried = HashSet::new();
         let mut pending = FuturesUnordered::new();
         // An album runs alone, in its place in the queue.
         let mut album = false;
@@ -216,6 +211,15 @@ impl DownloadWorker {
             .await;
             return true;
         }
+        if attempts.iter().any(|attempt| {
+            attempt.row.state == AttemptState::CleanupPending && attempt.row.cleanup_failures == 0
+        }) {
+            // A copy that failed over is cleaned up before its successor is
+            // added, so the client never holds both under one name. The
+            // next pass's cleanup runs first; a cleanup that failed lets
+            // the successor go ahead.
+            return false;
+        }
         let handled = handled_count(&attempts, None);
         if failover_exhausted(handled, pass.config.max_failover_attempts) {
             self.fail_unserved(task, &attempts, now, None).await;
@@ -285,7 +289,7 @@ impl DownloadWorker {
             match source.enqueue(&task.id, source_index).await {
                 Ok(handle) => {
                     return self
-                        .journal_enqueued(pass, task, source, handled, source_index, &handle, None)
+                        .journal_enqueued(task, source, handled, source_index, &handle, None)
                         .await;
                 }
                 Err(SourceError::Rejected {
@@ -514,11 +518,10 @@ impl DownloadWorker {
     /// cleanup for discarding, and the task's outcome says why, in the same
     /// write. If the attempt id is already taken (another writer journaled
     /// this slot), the new client job is aborted so it never runs
-    /// untracked. Answers whether the attempt was journaled.
-    #[allow(clippy::too_many_arguments)]
+    /// untracked. A journaled attempt wakes the poll job. Answers whether
+    /// the attempt was journaled.
     pub(super) async fn journal_enqueued(
         &self,
-        _pass: &Pass,
         task: &TaskRow,
         source: &Arc<dyn DownloadSource>,
         attempt_number: i64,
@@ -535,6 +538,7 @@ impl DownloadWorker {
             }
         };
         let attempt_id = format!("{}-a{attempt_number}", task.id);
+        let journaled_id = attempt_id.clone();
         let task_id = task.id.clone();
         let journal_source = source.tag().to_string();
         let peer = (source.tag() == SourceTag::Soulseek && !handle.username.is_empty())
@@ -574,7 +578,7 @@ impl DownloadWorker {
                     None => None,
                 };
                 store.insert_attempt(
-                    &attempt_id,
+                    &journaled_id,
                     &task_id,
                     &journal_source,
                     source_index,
@@ -617,17 +621,11 @@ impl DownloadWorker {
         );
         if let Ok(mut cache) = self.poll_cache.lock() {
             cache.insert(
-                task.id.clone(),
-                PollMemory {
-                    enqueued_at: now,
-                    last_bytes: 0,
-                    last_move_at: now,
-                    give_way_from: now,
-                    waited_at_client: false,
-                    ever_materialized: source.queue_is_local(),
-                },
+                attempt_id,
+                PollMemory::enqueued(&task.id, now, source.as_ref()),
             );
         }
+        self.wake_poll();
         true
     }
 

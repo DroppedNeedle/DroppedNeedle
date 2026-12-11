@@ -1568,7 +1568,8 @@ async fn plugins_conform() {
     )
     .await;
 
-    worker.run_once(1).await;
+    // One poll round fails each over.
+    worker.poll_once().await;
 
     let mut blocked: Vec<String> = journal
         .read("test.quarantine", |store| store.list_quarantine())

@@ -105,6 +105,8 @@ droppedneedle_kernel::sql! {
              WHERE id = ?3";
     /// Tasks in any of the given statuses.
     family TASKS_IN = tasks_in;
+    /// Every attempt of the tasks in any of the given statuses.
+    family ATTEMPTS_OF_TASKS_IN = attempts_of_tasks_in;
     /// Move a live task to a status. Terminal rows never move: the guard is
     /// in the WHERE clause so a concurrent settle cannot slip in between.
     /// Moving to `downloading` or `completed` with no explicit outcome clears
@@ -603,6 +605,17 @@ fn marks(len: ListLen) -> String {
 /// Tasks in any of `statuses` statuses.
 pub(super) fn tasks_in(statuses: ListLen) -> String {
     format!("{TASK_ROW} WHERE status IN ({})", marks(statuses))
+}
+
+/// Every attempt of the tasks in any of `statuses` statuses, oldest first
+/// within each task (`idx_download_tasks_status`, then
+/// `idx_download_attempts_task`).
+pub(super) fn attempts_of_tasks_in(statuses: ListLen) -> String {
+    format!(
+        "SELECT a.* FROM download_tasks t JOIN download_attempts a ON a.task_id = t.id \
+         WHERE t.status IN ({}) ORDER BY a.task_id, a.candidate_index, a.created_at",
+        marks(statuses)
+    )
 }
 
 /// Per task: attempts that reached a client, and the cleanup summary.
