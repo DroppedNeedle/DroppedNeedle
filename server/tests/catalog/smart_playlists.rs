@@ -217,6 +217,116 @@ async fn phase_rated_tracks_paging_and_rating_changes(app: &TestApp) {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(page["total"], 10000);
     assert_eq!(page["items"][0]["id"], "t00001");
+    // A portable rule uses the same library evaluator, account and sort as a
+    // Tracks filter. The saved result limit is independent of the page size.
+    let (status, capabilities) = app
+        .call("GET", &format!("{BASE}/capabilities"), &auth, None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(capabilities["version"], 1);
+    let definition = json!({"version":1,"rules":{"match":"any","rules":[
+        {"field":"rating","op":"is","value":5},
+        {"field":"genre","op":"is","value":"Jazz"}
+    ]},"sort":"title","order":"asc","limit":2});
+    // A portable playlist cannot depend on an administrator's server totals.
+    let mut restricted = definition.clone();
+    restricted["sort"] = json!("server_plays");
+    let (status, _) = app
+        .call(
+            "POST",
+            BASE,
+            &auth,
+            Some(json!({"name":"Restricted", "definition":restricted})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, saved) = app
+        .call(
+            "POST",
+            BASE,
+            &auth,
+            Some(json!({
+                "name":"Portable", "definition": definition
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    assert_eq!(saved["definition"], definition);
+    assert!(saved.get("min_rating").is_none());
+    assert_eq!(saved["track_count"], 2);
+    let item = format!("{BASE}/{}", saved["id"].as_str().unwrap());
+    let (status, legacy) = app.call("GET", BASE, &auth, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(legacy.as_array().unwrap().len(), 1);
+    assert_eq!(legacy[0]["id"], def["id"]);
+    assert_eq!(legacy[0]["min_rating"], 4);
+    assert_eq!(legacy[0]["track_count"], 10000);
+    let (status, _) = app.call("GET", &item, &auth, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let rule_list = format!("{BASE}?include_rule_groups=true");
+    let (status, listed) = app.call("GET", &rule_list, &auth, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let summary = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == saved["id"])
+        .unwrap();
+    assert_eq!(summary["definition"], definition);
+    assert!(summary.get("track_count").is_none());
+    let (status, detail) = app
+        .call(
+            "GET",
+            &format!("{item}?include_rule_groups=true"),
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["track_count"], 2);
+    let (status, first) = app
+        .call("GET", &format!("{item}/tracks?limit=1"), &auth, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["total"], 2);
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let (status, second) = app
+        .call(
+            "GET",
+            &format!("{item}/tracks?limit=500&cursor={cursor}"),
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["items"].as_array().unwrap().len(), 1);
+    assert_ne!(first["items"][0]["id"], second["items"][0]["id"]);
+    assert!(second["next_cursor"].is_null());
+    let (status, _) = app
+        .call(
+            "PUT",
+            &item,
+            &auth,
+            Some(json!({"name":"Old client","min_rating":5})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let bob_auth = [("authorization", bob.authorization.as_str())];
+    let (status, _) = app
+        .call("GET", &format!("{item}/tracks"), &bob_auth, None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    app.seed_with(
+        "UPDATE catalog_smart_playlists SET definition = '{}' WHERE id = ?1",
+        [saved["id"].as_str().unwrap()],
+    )
+    .await;
+    let (status, listed) = app.call("GET", &rule_list, &auth, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        listed, legacy,
+        "an unreadable rule does not hide other playlists"
+    );
 }
 
 async fn phase_per_user_cap(app: &TestApp) {

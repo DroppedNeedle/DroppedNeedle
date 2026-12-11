@@ -13,9 +13,19 @@
 
 	let {
 		open = $bindable(false),
+		title = 'Smart filters',
+		description = 'Combine rules to narrow your track list.',
 		rules,
-		onApply
-	}: { open: boolean; rules: string; onApply: (rules: string | null) => void } = $props();
+		onApply,
+		onSave
+	}: {
+		open: boolean;
+		title?: string;
+		description?: string;
+		rules: string;
+		onApply: (rules: string | null, group: Group) => void;
+		onSave?: (rules: Group) => void;
+	} = $props();
 
 	const MAX_RULES = 8;
 	const fields = {
@@ -76,16 +86,15 @@
 	let mode = $state<Group['match']>(group?.match ?? 'all');
 	let nextId = 0;
 	let rows = $state((group?.rules ?? []).map((rule) => ({ id: nextId++, rule })));
-	const serialized = $derived(
-		JSON.stringify({
-			match: mode,
-			rules: rows.map(({ rule }) => ({
-				field: rule.field,
-				op: rule.op,
-				value: typeof rule.value === 'string' ? rule.value.trim() : rule.value
-			}))
-		})
-	);
+	const draft = $derived<Group>({
+		match: mode,
+		rules: rows.map(({ rule }) =>
+			rule.field === 'artist' || rule.field === 'genre'
+				? { ...rule, value: rule.value.trim() }
+				: { ...rule }
+		)
+	});
+	const serialized = $derived(JSON.stringify(draft));
 	const tooLong = $derived(new TextEncoder().encode(serialized).length > 4096);
 	const ready = $derived(
 		!tooLong &&
@@ -99,13 +108,7 @@
 	);
 </script>
 
-<Modal
-	bind:open
-	title="Smart filters"
-	description="Combine rules to narrow your track list."
-	size="lg"
-	bottomSheet
->
+<Modal bind:open {title} {description} size="lg" bottomSheet>
 	<div class="grid gap-4 p-4">
 		{#if !group}
 			<p class="text-sm text-warning" role="status">
@@ -235,11 +238,23 @@
 	</div>
 	{#snippet actions()}
 		<Button variant="ghost" onclick={() => (open = false)}>Cancel</Button>
+		{#if onSave}
+			<Button
+				variant="outline"
+				disabled={!ready || rows.length === 0}
+				onclick={() => {
+					open = false;
+					onSave?.(draft);
+				}}
+			>
+				Save rules as playlist
+			</Button>
+		{/if}
 		<Button
 			variant="primary"
 			disabled={!ready}
 			onclick={() => {
-				onApply(rows.length ? serialized : null);
+				onApply(rows.length ? serialized : null, draft);
 				open = false;
 			}}
 		>

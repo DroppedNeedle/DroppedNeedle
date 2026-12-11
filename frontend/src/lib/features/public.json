@@ -101,6 +101,7 @@
 		"components/LocalIdentityBadge.svelte",
 		"components/NoFilesBadge.svelte",
 		"components/TagEditor.svelte",
+		"components/TrackSmartFiltersDialog.svelte",
 		"components/edition/EditionPlate.svelte",
 		"components/edition/EditionSheet.svelte",
 		"components/edition/editionCopy.ts",
@@ -173,6 +174,7 @@
 	],
 	"playlists": [
 		"components/AddToPlaylistModal.svelte",
+		"components/SmartPlaylistEditor.svelte",
 		"components/PlaylistPlayButtons.svelte",
 		"queries/PlaylistQueryKeyFactory.ts",
 		"queries/PlaylistV3Queries.svelte.ts",

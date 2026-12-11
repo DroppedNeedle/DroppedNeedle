@@ -750,7 +750,9 @@ export const EFFECTS = {
 			favoritesLists: true,
 			trackRule: 'favorite'
 		},
-		...cardReads(userId, LIBRARY_LIST_CARD_READS)
+		{ key: PlaylistQueryKeyFactory.smartDetails(userId) },
+		{ key: PlaylistQueryKeyFactory.smartMatches(userId) },
+		...cardReads(userId, [...LIBRARY_LIST_CARD_READS, 'smart_playlists.tracks'])
 	],
 	/** The caller's task list itself, not the lists nested under it. */
 	downloadTaskListChanged: (userId: UserId): Sweep[] => [

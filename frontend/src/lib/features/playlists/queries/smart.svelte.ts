@@ -13,6 +13,7 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { PlaylistQueryKeyFactory as keys } from './PlaylistQueryKeyFactory';
 
 export type SmartPlaylist = components['schemas']['SmartPlaylist'];
+export type SmartPlaylistDefinition = components['schemas']['SmartPlaylistDefinition'];
 export type SmartTracksPage = components['schemas']['Page_TrackView'];
 type SmartPlaylistInput = components['schemas']['SmartPlaylistInput'];
 const userId = () => authStore.user?.id;
@@ -21,8 +22,11 @@ const userId = () => authStore.user?.id;
 const SHOWN_PAGE = 100;
 
 /** "5 stars" for the top rule, else "4+ stars". */
-export const ruleLabel = (minRating: number) =>
-	minRating >= 5 ? '5 stars' : `${minRating}+ stars`;
+export const ruleLabel = (playlist: SmartPlaylist) => {
+	if (playlist.definition) return 'Custom rules';
+	const minRating = playlist.min_rating ?? 5;
+	return minRating >= 5 ? 'Rated 5 stars' : `Rated ${minRating}+ stars`;
+};
 
 /** One page of a smart playlist's matching songs, in title order. */
 export const fetchSmartTracks = (
@@ -51,7 +55,10 @@ export const getSmartPlaylistsQuery = (getEnabled: () => boolean = () => true) =
 		queryKey: keys.smartList(userId()),
 		enabled: Boolean(userId()) && getEnabled(),
 		staleTime: STALE_LIVE,
-		queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/smart-playlists'), { signal })
+		queryFn: ({ signal }) =>
+			api.v3.GET(v3('/api/v3/smart-playlists', { query: { include_rule_groups: true } }), {
+				signal
+			})
 	}));
 
 export const getSmartPlaylistQuery = (getId: Getter<string>) =>
@@ -62,9 +69,15 @@ export const getSmartPlaylistQuery = (getId: Getter<string>) =>
 			enabled: Boolean(userId()),
 			staleTime: STALE_LIVE,
 			queryFn: ({ signal }) =>
-				api.v3.GET(v3('/api/v3/smart-playlists/{playlist_id}', { path: { playlist_id: id } }), {
-					signal
-				})
+				api.v3.GET(
+					v3('/api/v3/smart-playlists/{playlist_id}', {
+						path: { playlist_id: id },
+						query: { include_rule_groups: true }
+					}),
+					{
+						signal
+					}
+				)
 		};
 	});
 

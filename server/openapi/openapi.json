@@ -42373,6 +42373,16 @@
         ],
         "summary": "List the caller's private rules, ordered by name.",
         "operationId": "list_smart_playlists",
+        "parameters": [
+          {
+            "name": "include_rule_groups",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Owned smart playlists",
@@ -42483,6 +42493,34 @@
         ]
       }
     },
+    "/api/v3/smart-playlists/capabilities": {
+      "get": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "Advertise the supported rule subset to playlist clients.",
+        "operationId": "capabilities",
+        "responses": {
+          "200": {
+            "description": "Supported portable rules",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Capabilities"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/smart-playlists/{playlist_id}": {
       "get": {
         "tags": [
@@ -42498,6 +42536,14 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "include_rule_groups",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -50953,6 +50999,51 @@
           }
         }
       },
+      "Capabilities": {
+        "type": "object",
+        "required": [
+          "version",
+          "fields",
+          "sorts",
+          "max_nodes",
+          "max_depth",
+          "max_limit"
+        ],
+        "properties": {
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "max_depth": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "max_limit": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "max_nodes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "sorts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "CardAction": {
         "type": "string",
         "description": "Click-gated action a code card may request from the host bridge.",
@@ -53105,10 +53196,19 @@
         "type": "object",
         "description": "Create a playlist with an optional key for retrying the same request.",
         "required": [
-          "name",
-          "min_rating"
+          "name"
         ],
         "properties": {
+          "definition": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SmartPlaylistDefinition"
+              }
+            ]
+          },
           "idempotency_key": {
             "type": [
               "string",
@@ -53117,7 +53217,10 @@
             "description": "A client-generated UUID scoped to this listener."
           },
           "min_rating": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "description": "Minimum rating, inclusive. Unrated tracks are excluded.",
             "maximum": 5,
@@ -84512,8 +84615,6 @@
           "id",
           "revision",
           "name",
-          "min_rating",
-          "track_count",
           "cover_urls"
         ],
         "properties": {
@@ -84524,12 +84625,26 @@
             },
             "description": "Up to 4 distinct cover URLs from matching tracks' albums."
           },
+          "definition": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SmartPlaylistDefinition"
+              }
+            ],
+            "description": "Present for rule groups. When present, this definition governs membership."
+          },
           "id": {
             "type": "string",
             "description": "Stable playlist id."
           },
           "min_rating": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "description": "Include tracks this listener rated at least this many stars.",
             "maximum": 5,
@@ -84546,23 +84661,73 @@
             "minimum": 0
           },
           "track_count": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
-            "description": "Current number of streamable library tracks matching this rule.",
+            "description": "Current number of matching tracks. Rule groups omit this in list responses.",
             "minimum": 0
           }
         }
+      },
+      "SmartPlaylistDefinition": {
+        "type": "object",
+        "description": "A portable definition using the same rules as the Tracks library.",
+        "required": [
+          "version",
+          "rules",
+          "sort",
+          "order",
+          "limit"
+        ],
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 10000,
+            "minimum": 1
+          },
+          "order": {
+            "$ref": "#/components/schemas/ListOrder"
+          },
+          "rules": {
+            "$ref": "#/components/schemas/TrackRuleGroup"
+          },
+          "sort": {
+            "$ref": "#/components/schemas/TrackListSort"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Rule format version. Currently 1.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "SmartPlaylistInput": {
         "type": "object",
         "description": "Create or replace a private rule.",
         "required": [
-          "name",
-          "min_rating"
+          "name"
         ],
         "properties": {
+          "definition": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SmartPlaylistDefinition"
+              }
+            ]
+          },
           "min_rating": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "description": "Minimum rating, inclusive. Unrated tracks are excluded.",
             "maximum": 5,

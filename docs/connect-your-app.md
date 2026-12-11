@@ -115,12 +115,26 @@ each page. Start from the first page when changing the group.
 
 Saved smart playlists are available over the native v3 API only and are not exposed in OpenSubsonic or Jellyfin apps.
 
-A client signed in to the native v3 API can save a private playlist of library tracks rated by that listener (up to 100 per account).
+A client signed in to the native v3 API can save up to 100 private playlists per account.
 Send `{"name":"Five stars","min_rating":5}` to `POST /api/v3/smart-playlists`.
 A minimum of 1 through 5 stars is supported. The response includes the new playlist's
 `id`. List the listener's definitions with `GET /api/v3/smart-playlists`, or use
 `GET`, `PUT` and `DELETE` on `/api/v3/smart-playlists/{id}` to read, replace or
 remove a definition.
+
+For portable rules, check `GET /api/v3/smart-playlists/capabilities` before
+syncing. Send `name` and `definition` instead of `min_rating`. A version 1
+definition includes `version`, `rules`, `sort`, `order` and `limit`. The `rules`
+field uses the same rule object as the Tracks filter. The result limit applies
+across all pages. The server rejects unsupported definitions and prevents an
+older client from replacing a saved group with a rating rule. Random order
+and admin-only server play totals cannot be saved as playlist sorts.
+
+Set `include_rule_groups=true` when listing or reading saved playlists with
+a rule-aware client. Without this opt-in, the list and detail reads expose
+rating-only playlists. The list endpoint returns rule-group definitions with an empty `cover_urls`
+array and without `track_count`. Read the individual playlist for its current
+count and covers. Existing rating playlists include both in the list response.
 
 Each definition has a `revision` starting at 1. Send the revision you read as
 `if_revision` on a `PUT` or `DELETE` to guard against edits from another

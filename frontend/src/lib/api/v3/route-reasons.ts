@@ -75,6 +75,11 @@ export const ROUTE_REASONS: readonly { method: string; path: string; reason: str
 	},
 	{
 		method: 'GET',
+		path: '/api/v3/smart-playlists/capabilities',
+		reason: 'native clients check which rule groups they can sync'
+	},
+	{
+		method: 'GET',
 		path: '/api/v3/admin/discover/health',
 		reason: 'admin read with no screen yet'
 	},

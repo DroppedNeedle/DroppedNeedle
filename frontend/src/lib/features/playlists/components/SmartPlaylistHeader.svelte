@@ -71,7 +71,7 @@
 
 				<div class="sp-hero__facts">
 					<StatusChip tone="neutral" icon={ListFilter}>
-						Rated {ruleLabel(playlist.min_rating)}
+						{ruleLabel(playlist)}
 					</StatusChip>
 					{#if total !== null}
 						<span class="sp-hero__fact">

@@ -638,6 +638,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0216_smart_playlist_create_keys.sql",
         "e3aafb41f7b39abb90d2d5b554aeb78e1ddcac41a39e3aaf04fb1b5479a921af",
     ),
+    (
+        "0217_smart_playlist_definitions.sql",
+        "94ab5f35e19d6ae75071c68fdda851eb9c70e8333b1219d965354437cc5304d9",
+    ),
 ];
 
 /// 0214 adds the kind of thing a share was made from: a share made before

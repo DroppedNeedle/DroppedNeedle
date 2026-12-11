@@ -63,6 +63,8 @@
 		rememberFilters
 	} from '$lib/features/library/state/rememberedFilters.svelte';
 	import TrackSmartFiltersDialog from './TrackSmartFiltersDialog.svelte';
+	import SmartPlaylistEditor from '$lib/features/playlists/components/SmartPlaylistEditor.svelte';
+	import type { SmartPlaylistDefinition } from '$lib/features/playlists/queries/smart.svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 
@@ -203,6 +205,7 @@
 	});
 	const filtered = $derived(browse.formats.length > 0 || browse.rating > 0 || !!browse.rules);
 	let smartFiltersOpen = $state(false);
+	let savedRuleDraft = $state<SmartPlaylistDefinition>();
 
 	// Local edits win over the url term until back or forward re-syncs it.
 	let searchQuery = $derived(browse.q);
@@ -743,6 +746,23 @@
 			bind:open={smartFiltersOpen}
 			rules={browse.rules}
 			onApply={(rules) => setParams({ rules })}
+			onSave={(rules) => {
+				const sort = params.sort;
+				const portableSort = sort === 'random' || sort === 'server_plays' ? undefined : sort;
+				savedRuleDraft = {
+					version: 1,
+					rules,
+					sort: portableSort ?? 'title',
+					order: portableSort ? (params.order ?? 'asc') : 'asc',
+					limit: 10000
+				};
+			}}
+		/>
+	{/if}
+	{#if savedRuleDraft}
+		<SmartPlaylistEditor
+			initialDefinition={savedRuleDraft}
+			onclose={() => (savedRuleDraft = undefined)}
 		/>
 	{/if}
 

@@ -509,6 +509,13 @@ describe('library tracks page', () => {
 				contributor_total: 0
 			},
 			'GET /api/v3/library/artists/{id}': artist,
+			'POST /api/v3/smart-playlists': {
+				id: 'keepers',
+				name: 'Keepers',
+				revision: 1,
+				track_count: 1,
+				cover_urls: []
+			},
 			'GET /api/v3/library/stats': stats
 		});
 		testPage.url.searchParams.set('sort', 'title');
@@ -552,5 +559,22 @@ describe('library tracks page', () => {
 					?.query.get('rules')
 			)
 			.toBe(rules);
+		await page.getByRole('button', { name: /All formats/ }).click();
+		await page.getByRole('button', { name: 'Smart filters' }).click();
+		await dialog.getByRole('button', { name: 'Save rules as playlist' }).click();
+		await page.getByRole('textbox', { name: 'Playlist name' }).fill('Keepers');
+		await page.getByRole('button', { name: 'Save', exact: true }).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/smart-playlists')[0]?.body)
+			.toEqual({
+				name: 'Keepers',
+				definition: {
+					version: 1,
+					rules: JSON.parse(rules),
+					sort: 'title',
+					order: 'asc',
+					limit: 10000
+				}
+			});
 	});
 });

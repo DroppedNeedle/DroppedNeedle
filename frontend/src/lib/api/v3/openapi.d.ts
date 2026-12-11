@@ -11302,6 +11302,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/smart-playlists/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Advertise the supported rule subset to playlist clients. */
+        get: operations["capabilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/smart-playlists/{playlist_id}": {
         parameters: {
             query?: never;
@@ -14805,6 +14822,18 @@ export interface components {
             /** @description How each of the album's files fits this release. */
             track_evidence: components["schemas"]["TrackEvidenceView"][];
         };
+        Capabilities: {
+            fields: string[];
+            /** Format: int32 */
+            max_depth: number;
+            /** Format: int32 */
+            max_limit: number;
+            /** Format: int32 */
+            max_nodes: number;
+            sorts: string[];
+            /** Format: int32 */
+            version: number;
+        };
         /**
          * @description Click-gated action a code card may request from the host bridge.
          * @enum {string}
@@ -15750,13 +15779,14 @@ export interface components {
         };
         /** @description Create a playlist with an optional key for retrying the same request. */
         CreateSmartPlaylist: {
+            definition?: null | components["schemas"]["SmartPlaylistDefinition"];
             /** @description A client-generated UUID scoped to this listener. */
             idempotency_key?: string | null;
             /**
              * Format: int32
              * @description Minimum rating, inclusive. Unrated tracks are excluded.
              */
-            min_rating: number;
+            min_rating?: number | null;
             /** @description Display name, up to 200 UTF-8 bytes after trimming. */
             name: string;
         };
@@ -29765,13 +29795,15 @@ export interface components {
         SmartPlaylist: {
             /** @description Up to 4 distinct cover URLs from matching tracks' albums. */
             cover_urls: string[];
+            /** @description Present for rule groups. When present, this definition governs membership. */
+            definition?: null | components["schemas"]["SmartPlaylistDefinition"];
             /** @description Stable playlist id. */
             id: string;
             /**
              * Format: int32
              * @description Include tracks this listener rated at least this many stars.
              */
-            min_rating: number;
+            min_rating?: number | null;
             /** @description Listener-chosen display name. */
             name: string;
             /**
@@ -29781,17 +29813,31 @@ export interface components {
             revision: number;
             /**
              * Format: int64
-             * @description Current number of streamable library tracks matching this rule.
+             * @description Current number of matching tracks. Rule groups omit this in list responses.
              */
-            track_count: number;
+            track_count?: number | null;
+        };
+        /** @description A portable definition using the same rules as the Tracks library. */
+        SmartPlaylistDefinition: {
+            /** Format: int32 */
+            limit: number;
+            order: components["schemas"]["ListOrder"];
+            rules: components["schemas"]["TrackRuleGroup"];
+            sort: components["schemas"]["TrackListSort"];
+            /**
+             * Format: int32
+             * @description Rule format version. Currently 1.
+             */
+            version: number;
         };
         /** @description Create or replace a private rule. */
         SmartPlaylistInput: {
+            definition?: null | components["schemas"]["SmartPlaylistDefinition"];
             /**
              * Format: int32
              * @description Minimum rating, inclusive. Unrated tracks are excluded.
              */
-            min_rating: number;
+            min_rating?: number | null;
             /** @description Display name, up to 200 UTF-8 bytes after trimming. */
             name: string;
         };
@@ -62013,7 +62059,9 @@ export interface operations {
     };
     list_smart_playlists: {
         parameters: {
-            query?: never;
+            query?: {
+                include_rule_groups?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -62100,9 +62148,31 @@ export interface operations {
             };
         };
     };
-    get_smart_playlist: {
+    capabilities: {
         parameters: {
             query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Supported portable rules */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Capabilities"];
+                };
+            };
+        };
+    };
+    get_smart_playlist: {
+        parameters: {
+            query?: {
+                include_rule_groups?: boolean;
+            };
             header?: never;
             path: {
                 /** @description Playlist id */

@@ -1,15 +1,18 @@
-//! Validation and store orchestration for private rating-based smart playlists.
+//! Validation and store orchestration for private smart playlists.
 
 use std::collections::HashSet;
 
 use droppedneedle_kernel::page::{Page, PageRequest};
 
-use super::store::{self, CreateOutcome, MAX_SMART_PLAYLISTS, RatingSummary};
-use super::{CreateSmartPlaylist, MatchesCursor, SmartPlaylist, SmartPlaylistInput};
+use super::store::{self, CreateOutcome, MAX_SMART_PLAYLISTS, RatingSummary, SmartPlaylistDef};
+use super::{
+    CreateSmartPlaylist, MAX_RULE_TRACKS, MatchesCursor, SmartPlaylist, SmartPlaylistDefinition,
+    SmartPlaylistInput,
+};
 use crate::collections::error::CollectionsError;
 use crate::local::{
     LibraryDeps,
-    models::{ListPageQuery, TrackQuery, TrackView},
+    models::{ListPageQuery, TrackListSort, TrackQuery, TrackView},
     services::{LibraryFailure, albums_without_art, list_tracks},
 };
 
@@ -41,7 +44,7 @@ fn map_library_failure(error: LibraryFailure) -> CollectionsError {
     }
 }
 
-/// Service layer for private rating-based smart playlists.
+/// Service layer for private smart playlists.
 pub(super) struct SmartPlaylistsService<'a> {
     deps: &'a LibraryDeps,
 }
@@ -58,14 +61,36 @@ impl<'a> SmartPlaylistsService<'a> {
         }
     }
 
-    fn validate(input: SmartPlaylistInput) -> Result<(String, u8), CollectionsError> {
+    fn validate(
+        input: SmartPlaylistInput,
+        user_id: &str,
+    ) -> Result<(String, u8, Option<String>), CollectionsError> {
         let name = crate::collections::service::clean_name(&input.name)?;
-        if !(1..=5).contains(&input.min_rating) {
-            return Err(CollectionsError::invalid(
-                "Minimum rating must be between 1 and 5",
-            ));
+        match (input.min_rating, input.definition) {
+            (Some(rating @ 1..=5), None) => Ok((name, rating, None)),
+            (None, Some(definition)) => {
+                if definition.version != 1
+                    || !(1..=MAX_RULE_TRACKS).contains(&definition.limit)
+                    || matches!(
+                        definition.sort,
+                        TrackListSort::Random | TrackListSort::ServerPlays
+                    )
+                {
+                    return Err(CollectionsError::invalid(
+                        "Unsupported smart playlist definition",
+                    ));
+                }
+                definition
+                    .rules
+                    .clone()
+                    .checked(user_id)
+                    .map_err(CollectionsError::invalid)?;
+                Ok((name, 1, Some(encode(&definition)?)))
+            }
+            _ => Err(CollectionsError::invalid(
+                "Supply either a rule definition or a minimum rating between 1 and 5.",
+            )),
         }
-        Ok((name, input.min_rating))
     }
 
     async fn missing_cover_groups(
@@ -82,26 +107,108 @@ impl<'a> SmartPlaylistsService<'a> {
         .map_err(map_library_failure)
     }
 
-    pub async fn list(&self, user_id: &str) -> Result<Vec<SmartPlaylist>, CollectionsError> {
-        let (defs, summary) = self.owned(user_id).list().await?;
-        let Some(summary) = summary else {
-            return Ok(Vec::new());
+    pub async fn list(
+        &self,
+        user_id: &str,
+        include_rule_groups: bool,
+    ) -> Result<Vec<SmartPlaylist>, CollectionsError> {
+        let (defs, summary) = self.owned(user_id).list(include_rule_groups).await?;
+        let missing = match &summary {
+            Some(summary) => self.missing_cover_groups(summary).await?,
+            None => HashSet::new(),
         };
-        let missing = self.missing_cover_groups(&summary).await?;
-        Ok(defs
-            .into_iter()
-            .map(|def| summary.apply(def, &missing))
+        Ok(defs.into_iter()
+            .filter_map(|def| {
+                if let Some(summary) = summary.as_ref().filter(|_| def.definition.is_none()) {
+                    return Some(summary.apply(def, &missing));
+                }
+                let Ok(Some(definition)) = definition(&def) else {
+                    tracing::warn!(playlist_id = %def.id, "unreadable smart playlist definition omitted from list");
+                    return None;
+                };
+                Some(SmartPlaylist {
+                    id: def.id,
+                    revision: def.revision,
+                    name: def.name,
+                    min_rating: None,
+                    definition: Some(definition),
+                    track_count: None,
+                    cover_urls: Vec::new(),
+                })
+            })
             .collect())
     }
 
-    pub async fn get(&self, user_id: &str, id: String) -> Result<SmartPlaylist, CollectionsError> {
+    pub async fn get(
+        &self,
+        user_id: &str,
+        id: String,
+        include_rule_groups: bool,
+    ) -> Result<SmartPlaylist, CollectionsError> {
         let (def, summary) = self
             .owned(user_id)
-            .get(id)
+            .get(id, include_rule_groups)
             .await?
             .ok_or(CollectionsError::NotFound)?;
         let missing = self.missing_cover_groups(&summary).await?;
-        Ok(summary.apply(def, &missing))
+        self.summarize(user_id, def, &summary, &missing).await
+    }
+
+    async fn summarize(
+        &self,
+        user_id: &str,
+        def: SmartPlaylistDef,
+        ratings: &RatingSummary,
+        missing: &HashSet<String>,
+    ) -> Result<SmartPlaylist, CollectionsError> {
+        let Some(definition) = definition(&def)? else {
+            return Ok(ratings.apply(def, missing));
+        };
+        let page = ListPageQuery {
+            limit: Some(i64::from(definition.limit.min(12))),
+            ..Default::default()
+        };
+        let tracks = list_tracks(
+            self.deps,
+            user_id,
+            &page,
+            &track_query(&def, Some(&definition))?,
+            false,
+            None,
+        )
+        .await
+        .map_err(map_library_failure)?;
+        let mut seen_albums = HashSet::new();
+        let cover_urls = tracks
+            .items
+            .into_iter()
+            .filter_map(|track| {
+                if track.art_missing || !seen_albums.insert(track.album_id.clone()) {
+                    return None;
+                }
+                if track.cover_available {
+                    Some(format!(
+                        "/api/v3/library/albums/{}/artwork?size=250",
+                        track.album_id
+                    ))
+                } else {
+                    track
+                        .release_group_mbid
+                        .map(|group| format!("/api/v3/covers/release-group/{group}?size=250"))
+                }
+            })
+            .take(4)
+            .collect();
+        let track_count = tracks.total.min(u64::from(definition.limit));
+        Ok(SmartPlaylist {
+            id: def.id,
+            revision: def.revision,
+            name: def.name,
+            min_rating: None,
+            definition: Some(definition),
+            track_count: Some(track_count),
+            cover_urls,
+        })
     }
 
     pub async fn create(
@@ -117,11 +224,19 @@ impl<'a> SmartPlaylistsService<'a> {
                     .map_err(|_| CollectionsError::invalid("The idempotency key must be a UUID."))
             })
             .transpose()?;
-        let (name, min_rating) = Self::validate(SmartPlaylistInput {
-            name: input.name,
-            min_rating: input.min_rating,
-        })?;
-        let (def, reused) = match self.owned(user_id).create(name, min_rating, key).await? {
+        let (name, min_rating, definition) = Self::validate(
+            SmartPlaylistInput {
+                name: input.name,
+                min_rating: input.min_rating,
+                definition: input.definition,
+            },
+            user_id,
+        )?;
+        let (def, reused) = match self
+            .owned(user_id)
+            .create(name, min_rating, definition, key)
+            .await?
+        {
             CreateOutcome::Created(def) => (def, false),
             CreateOutcome::Reused(def) => (def, true),
             CreateOutcome::KeyConflict => {
@@ -138,7 +253,10 @@ impl<'a> SmartPlaylistsService<'a> {
         };
         let summary = self.owned(user_id).rating_summary().await?;
         let missing = self.missing_cover_groups(&summary).await?;
-        Ok((summary.apply(def, &missing), reused))
+        Ok((
+            self.summarize(user_id, def, &summary, &missing).await?,
+            reused,
+        ))
     }
 
     pub async fn update(
@@ -148,14 +266,14 @@ impl<'a> SmartPlaylistsService<'a> {
         if_revision: Option<u64>,
         input: SmartPlaylistInput,
     ) -> Result<SmartPlaylist, CollectionsError> {
-        let (name, min_rating) = Self::validate(input)?;
+        let (name, min_rating, definition) = Self::validate(input, user_id)?;
         let def = self
             .owned(user_id)
-            .update(id, name, min_rating, if_revision)
+            .update(id, name, min_rating, definition, if_revision)
             .await?;
         let summary = self.owned(user_id).rating_summary().await?;
         let missing = self.missing_cover_groups(&summary).await?;
-        Ok(summary.apply(def, &missing))
+        self.summarize(user_id, def, &summary, &missing).await
     }
 
     pub async fn delete(
@@ -179,11 +297,17 @@ impl<'a> SmartPlaylistsService<'a> {
             .await
             .map_err(CollectionsError::from)?
             .ok_or(CollectionsError::NotFound)?;
-        let after = match page.after {
+        let definition = definition(&playlist)?;
+        let maximum = definition
+            .as_ref()
+            .map_or(u64::MAX, |def| u64::from(def.limit));
+        let (after, seen) = match page.after {
             Some(cursor)
-                if cursor.playlist_id == playlist.id && cursor.revision == playlist.revision =>
+                if cursor.playlist_id == playlist.id
+                    && cursor.revision == playlist.revision
+                    && cursor.seen < maximum =>
             {
-                Some(cursor.library_cursor)
+                (Some(cursor.library_cursor), cursor.seen)
             }
             Some(_) => {
                 return Err(CollectionsError::invalid(
@@ -191,23 +315,62 @@ impl<'a> SmartPlaylistsService<'a> {
                 )
                 .into());
             }
-            None => None,
+            None => (None, 0),
         };
         let paging = ListPageQuery {
-            limit: Some(page.limit as i64),
+            limit: Some((page.limit as u64).min(maximum - seen) as i64),
             after,
             ..Default::default()
         };
-        let query = TrackQuery {
+        let query = track_query(&playlist, definition.as_ref())?;
+        let matches = list_tracks(self.deps, user_id, &paging, &query, false, None).await?;
+        let seen = seen.saturating_add(matches.items.len() as u64);
+        let next = matches
+            .next
+            .filter(|_| seen < maximum)
+            .map(|library_cursor| MatchesCursor {
+                playlist_id: playlist.id,
+                revision: playlist.revision,
+                library_cursor,
+                seen,
+            });
+        Ok(Page::new(matches.items, next).with_total(matches.total.min(maximum)))
+    }
+}
+
+fn encode(value: &impl serde::Serialize) -> Result<String, CollectionsError> {
+    serde_json::to_string(value).map_err(|error| CollectionsError::Internal {
+        cause: error.to_string(),
+    })
+}
+
+fn definition(
+    playlist: &SmartPlaylistDef,
+) -> Result<Option<SmartPlaylistDefinition>, CollectionsError> {
+    playlist
+        .definition
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|error| CollectionsError::Internal {
+            cause: error.to_string(),
+        })
+}
+
+fn track_query(
+    playlist: &SmartPlaylistDef,
+    definition: Option<&SmartPlaylistDefinition>,
+) -> Result<TrackQuery, CollectionsError> {
+    Ok(match definition {
+        Some(definition) => TrackQuery {
+            rules: Some(encode(&definition.rules)?),
+            sort: Some(definition.sort),
+            order: Some(definition.order),
+            ..Default::default()
+        },
+        None => TrackQuery {
             rating: Some(playlist.min_rating),
             ..Default::default()
-        };
-        let matches = list_tracks(self.deps, user_id, &paging, &query, false, None).await?;
-        let next = matches.next.map(|library_cursor| MatchesCursor {
-            playlist_id: playlist.id,
-            revision: playlist.revision,
-            library_cursor,
-        });
-        Ok(Page::new(matches.items, next).with_total(matches.total))
-    }
+        },
+    })
 }

@@ -1,4 +1,4 @@
-//! Private library playlists evaluated against the signed-in listener's current ratings.
+//! Private playlists evaluated against the signed-in listener's library filters.
 mod service;
 mod store;
 
@@ -19,7 +19,36 @@ use utoipa::{IntoParams, ToSchema};
 
 use self::service::{SmartPlaylistsService, TracksError};
 use super::http::HttpResult;
-use crate::local::{LibraryDeps, models::TrackView};
+use crate::local::{
+    LibraryDeps,
+    models::{ListOrder, TrackListSort, TrackView},
+    track_rules::TrackRuleGroup,
+};
+
+const MAX_RULE_TRACKS: u32 = 10_000;
+
+/// A portable definition using the same rules as the Tracks library.
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SmartPlaylistDefinition {
+    /// Rule format version. Currently 1.
+    version: u8,
+    rules: TrackRuleGroup,
+    sort: TrackListSort,
+    order: ListOrder,
+    #[schema(minimum = 1, maximum = 10000)]
+    limit: u32,
+}
+
+#[derive(Serialize, ToSchema)]
+struct Capabilities {
+    version: u8,
+    fields: &'static [&'static str],
+    sorts: &'static [&'static str],
+    max_nodes: u8,
+    max_depth: u8,
+    max_limit: u32,
+}
 
 /// A saved rule. Track membership is evaluated when a client requests a page.
 #[derive(Serialize, ToSchema)]
@@ -31,10 +60,15 @@ pub struct SmartPlaylist {
     /// Listener-chosen display name.
     pub name: String,
     /// Include tracks this listener rated at least this many stars.
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(minimum = 1, maximum = 5)]
-    pub min_rating: u8,
-    /// Current number of streamable library tracks matching this rule.
-    pub track_count: u64,
+    pub min_rating: Option<u8>,
+    /// Present for rule groups. When present, this definition governs membership.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub definition: Option<SmartPlaylistDefinition>,
+    /// Current number of matching tracks. Rule groups omit this in list responses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_count: Option<u64>,
     /// Up to 4 distinct cover URLs from matching tracks' albums.
     pub cover_urls: Vec<String>,
 }
@@ -47,7 +81,8 @@ pub struct SmartPlaylistInput {
     pub name: String,
     /// Minimum rating, inclusive. Unrated tracks are excluded.
     #[schema(minimum = 1, maximum = 5)]
-    pub min_rating: u8,
+    pub min_rating: Option<u8>,
+    pub definition: Option<SmartPlaylistDefinition>,
 }
 
 /// Create a playlist with an optional key for retrying the same request.
@@ -58,7 +93,8 @@ struct CreateSmartPlaylist {
     name: String,
     /// Minimum rating, inclusive. Unrated tracks are excluded.
     #[schema(minimum = 1, maximum = 5)]
-    min_rating: u8,
+    min_rating: Option<u8>,
+    definition: Option<SmartPlaylistDefinition>,
     /// A client-generated UUID scoped to this listener.
     idempotency_key: Option<String>,
 }
@@ -84,6 +120,8 @@ pub(super) struct MatchesCursor {
     playlist_id: String,
     revision: u64,
     library_cursor: String,
+    #[serde(default)]
+    seen: u64,
 }
 
 impl From<TracksError> for ApiError {
@@ -99,6 +137,7 @@ impl From<TracksError> for ApiError {
 pub fn routes() -> Routes<LibraryDeps> {
     Routes::new()
         .user(routes!(list_smart_playlists, create_smart_playlist))
+        .user(routes!(capabilities))
         .user(routes!(
             get_smart_playlist,
             update_smart_playlist,
@@ -107,11 +146,38 @@ pub fn routes() -> Routes<LibraryDeps> {
         .user(routes!(smart_playlist_tracks))
 }
 
+/// Advertise the supported rule subset to playlist clients.
+#[utoipa::path(
+    get,
+    path = "/api/v3/smart-playlists/capabilities",
+    tag = "collections",
+    responses((status = 200, description = "Supported portable rules", body = Capabilities))
+)]
+async fn capabilities(User(_caller): User) -> Json<Capabilities> {
+    Json(Capabilities {
+        version: 1,
+        fields: &["rating", "favorite", "artist", "genre"],
+        sorts: &["title", "artist", "album", "date_added"],
+        max_nodes: 9,
+        max_depth: 1,
+        max_limit: MAX_RULE_TRACKS,
+    })
+}
+
+/// Rule-aware clients opt in to responses that can include a full definition.
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct RuleVisibility {
+    #[serde(default)]
+    include_rule_groups: bool,
+}
+
 /// List the caller's private rules, ordered by name.
 #[utoipa::path(
     get,
     path = "/api/v3/smart-playlists",
     tag = "collections",
+    params(RuleVisibility),
     responses(
         (status = 200, description = "Owned smart playlists", body = [SmartPlaylist]),
         (status = 401, description = "Not authenticated"),
@@ -120,10 +186,11 @@ pub fn routes() -> Routes<LibraryDeps> {
 async fn list_smart_playlists(
     State(deps): State<LibraryDeps>,
     User(caller): User,
+    ValidQuery(query): ValidQuery<RuleVisibility>,
 ) -> HttpResult<Json<Vec<SmartPlaylist>>> {
     Ok(Json(
         SmartPlaylistsService::new(&deps)
-            .list(caller.user_id())
+            .list(caller.user_id(), query.include_rule_groups)
             .await?,
     ))
 }
@@ -163,7 +230,7 @@ async fn create_smart_playlist(
     get,
     path = "/api/v3/smart-playlists/{playlist_id}",
     tag = "collections",
-    params(("playlist_id" = String, Path, description = "Playlist id")),
+    params(("playlist_id" = String, Path, description = "Playlist id"), RuleVisibility),
     responses(
         (status = 200, description = "Owned smart playlist", body = SmartPlaylist),
         (status = 401, description = "Not authenticated"),
@@ -174,10 +241,11 @@ async fn get_smart_playlist(
     State(deps): State<LibraryDeps>,
     User(caller): User,
     Path(id): Path<String>,
+    ValidQuery(query): ValidQuery<RuleVisibility>,
 ) -> HttpResult<Json<SmartPlaylist>> {
     Ok(Json(
         SmartPlaylistsService::new(&deps)
-            .get(caller.user_id(), id)
+            .get(caller.user_id(), id, query.include_rule_groups)
             .await?,
     ))
 }

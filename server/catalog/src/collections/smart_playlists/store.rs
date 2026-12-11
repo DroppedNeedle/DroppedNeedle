@@ -17,6 +17,7 @@ pub(super) struct SmartPlaylistDef {
     pub name: String,
     pub min_rating: u8,
     pub revision: u64,
+    pub definition: Option<String>,
 }
 
 impl From<sql::SmartPlaylistRow> for SmartPlaylistDef {
@@ -26,6 +27,7 @@ impl From<sql::SmartPlaylistRow> for SmartPlaylistDef {
             name: row.name,
             min_rating: row.min_rating,
             revision: row.revision,
+            definition: row.definition,
         }
     }
 }
@@ -120,9 +122,10 @@ impl RatingSummary {
         SmartPlaylist {
             id: def.id,
             name: def.name,
-            min_rating: def.min_rating,
+            min_rating: Some(def.min_rating),
+            definition: None,
             revision: def.revision,
-            track_count,
+            track_count: Some(track_count),
             cover_urls,
         }
     }
@@ -139,8 +142,9 @@ fn revision_conflict(
     user_id: &str,
     id: &str,
     expected: Option<u64>,
+    rating_only_update: bool,
 ) -> Result<Option<CollectionsError>, StoreError> {
-    if let Some(expected) = expected {
+    if expected.is_some() || rating_only_update {
         let current = tx
             .query_row(
                 sql::GET_SMART.text(),
@@ -150,10 +154,18 @@ fn revision_conflict(
             .optional()?;
         return Ok(match current {
             None => Some(CollectionsError::NotFound),
-            Some(current) if current.revision != expected => Some(CollectionsError::Conflict {
-                message: "This smart playlist has changed. Open it again before making changes."
-                    .to_owned(),
-            }),
+            Some(current) if expected.is_some_and(|expected| current.revision != expected) => {
+                Some(CollectionsError::Conflict {
+                    message:
+                        "This smart playlist has changed. Open it again before making changes."
+                            .to_owned(),
+                })
+            }
+            Some(current) if rating_only_update && current.definition.is_some() => {
+                Some(CollectionsError::Conflict {
+                    message: "Edit this playlist in a client that supports its rules.".to_owned(),
+                })
+            }
             Some(_) => None,
         });
     }
@@ -161,21 +173,28 @@ fn revision_conflict(
 }
 
 impl Owned<'_> {
-    pub async fn list(self) -> Result<(Vec<SmartPlaylistDef>, Option<RatingSummary>), StoreError> {
+    pub async fn list(
+        self,
+        include_rule_groups: bool,
+    ) -> Result<(Vec<SmartPlaylistDef>, Option<RatingSummary>), StoreError> {
         // Read the saved rules and their rating summary in one snapshot so
         // counts and covers match the listed rules.
         self.db
             .read("list smart playlists", move |conn| {
                 let rows: Vec<SmartPlaylistDef> = conn
                     .prepare_cached(sql::LIST_SMART.text())?
-                    .query_map([&self.user_id], sql::SmartPlaylistRow::read)?
+                    .query_map(
+                        params![&self.user_id, include_rule_groups],
+                        sql::SmartPlaylistRow::read,
+                    )?
                     .map(|row| row.map(SmartPlaylistDef::from))
                     .collect::<rusqlite::Result<_>>()?;
-                if rows.is_empty() {
-                    return Ok((Vec::new(), None));
-                }
-                let summary = RatingSummary::read(conn, &self.user_id)?;
-                Ok((rows, Some(summary)))
+                let summary = rows
+                    .iter()
+                    .any(|row| row.definition.is_none())
+                    .then(|| RatingSummary::read(conn, &self.user_id))
+                    .transpose()?;
+                Ok((rows, summary))
             })
             .await
     }
@@ -183,6 +202,7 @@ impl Owned<'_> {
     pub async fn get(
         self,
         id: String,
+        include_rule_groups: bool,
     ) -> Result<Option<(SmartPlaylistDef, RatingSummary)>, StoreError> {
         // Read the rule and its rating summary in one snapshot so the returned
         // min_rating matches the computed counts and covers.
@@ -195,6 +215,7 @@ impl Owned<'_> {
                         sql::SmartPlaylistRow::read,
                     )
                     .optional()?
+                    .filter(|row| include_rule_groups || row.definition.is_none())
                 else {
                     return Ok(None);
                 };
@@ -235,15 +256,22 @@ impl Owned<'_> {
         self,
         name: String,
         min_rating: u8,
+        definition: Option<String>,
         idempotency_key: Option<uuid::Uuid>,
     ) -> Result<CreateOutcome, StoreError> {
         let id = uuid::Uuid::new_v4().to_string();
         let intent = idempotency_key.map(|key| {
-            let hash = Sha256::new()
-                .chain_update([min_rating])
-                .chain_update(name.as_bytes())
-                .finalize();
-            (key.to_string(), hash)
+            let mut hash = Sha256::new();
+            if let Some(definition) = &definition {
+                // Prefix zero distinguishes groups from the original 1–5 rating recipe.
+                hash.update([0]);
+                hash.update((definition.len() as u64).to_be_bytes());
+                hash.update(definition.as_bytes());
+            } else {
+                hash.update([min_rating]);
+            }
+            hash.update(name.as_bytes());
+            (key.to_string(), hash.finalize())
         });
         self.db
             .write(Lane::Foreground, "create smart playlist", move |tx| {
@@ -281,7 +309,8 @@ impl Owned<'_> {
                         &id,
                         &name,
                         min_rating,
-                        intent.as_ref().map(|(_, hash)| &hash[..])
+                        intent.as_ref().map(|(_, hash)| &hash[..]),
+                        definition
                     ],
                 )?;
                 if let Some((key, _)) = intent {
@@ -295,6 +324,7 @@ impl Owned<'_> {
                     name,
                     min_rating,
                     revision: 1,
+                    definition,
                 }))
             })
             .await
@@ -305,17 +335,20 @@ impl Owned<'_> {
         id: String,
         name: String,
         min_rating: u8,
+        definition: Option<String>,
         if_revision: Option<u64>,
     ) -> Result<SmartPlaylistDef, CollectionsError> {
         self.db
             .write::<_, StoreError, _>(Lane::Foreground, "update smart playlist", move |tx| {
-                if let Some(error) = revision_conflict(tx, &self.user_id, &id, if_revision)? {
+                if let Some(error) =
+                    revision_conflict(tx, &self.user_id, &id, if_revision, definition.is_none())?
+                {
                     return Ok(Err(error));
                 }
                 let row = tx
                     .query_row(
                         sql::UPDATE_SMART.text(),
-                        params![&self.user_id, &id, &name, min_rating],
+                        params![&self.user_id, &id, &name, min_rating, definition],
                         sql::SmartPlaylistRow::read,
                     )
                     .optional()?;
@@ -333,7 +366,8 @@ impl Owned<'_> {
     ) -> Result<(), CollectionsError> {
         self.db
             .write::<_, StoreError, _>(Lane::Foreground, "delete smart playlist", move |tx| {
-                if let Some(error) = revision_conflict(tx, &self.user_id, &id, if_revision)? {
+                if let Some(error) = revision_conflict(tx, &self.user_id, &id, if_revision, false)?
+                {
                     return Ok(Err(error));
                 }
                 let changed = tx.execute(sql::DELETE_SMART.text(), params![self.user_id, id])?;
