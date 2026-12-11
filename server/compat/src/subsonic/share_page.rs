@@ -4,8 +4,9 @@
 //! its track list, or a playlist with its songs. It works without its
 //! script: each song keeps the browser's own player. The script, allowed by
 //! its hash as the stylesheet is, turns the list into one player with a
-//! queue that lives in the page only. It drives the page's own `<audio>`
-//! elements and fetches nothing, so `connect-src` stays `'none'`.
+//! queue that lives in the page only. It plays every song through one audio
+//! element of its own, from the rows' song addresses (the rows' players are
+//! never loaded), and fetches nothing, so `connect-src` stays `'none'`.
 //!
 //! Its head carries Open Graph tags for a chat app's link preview, whose
 //! cover address is built only from the stated `https` public address,
@@ -462,12 +463,13 @@ pub(super) fn render(
             cover_of(track).map_or(String::new(), |src| format!(" data-cover=\"{src}\""));
         let _ = write!(
             html,
-            "<li data-artist=\"{artist}\"{data_cover}>{lead}\
+            "<li data-artist=\"{artist}\" data-album=\"{album}\"{data_cover}>{lead}\
              <button type=button class=t data-act=row disabled><span class=tt>{name}</span>{second}</button>\
              <span class=d>{length}</span>{more}\
              <audio controls preload=\"none\" controlslist=\"nodownload\" \
              aria-label=\"{name}\" src=\"{id}/{index}?sig={sig}\"></audio></li>",
             id = row.id,
+            album = escape(track.album_title.as_deref().unwrap_or_default()),
         );
     }
     let _ = write!(
