@@ -22,7 +22,7 @@ use droppedneedle_media::playback::listening::{ListeningStore, PrefsPatch};
 use droppedneedle_media::playback::listening_routes::MixGrants as _;
 use droppedneedle_media::playback::models::MixGrantState;
 use droppedneedle_providers::listenbrainz::playlists::{
-    RecommendationPlaylist, RecommendationTrack,
+    RecommendationPlaylist, RecommendationTrack, RecommendedRecording,
 };
 use droppedneedle_providers::listenbrainz::{ListenBrainzCredentials, SimilarArtist, TopRecording};
 use futures_util::future::BoxFuture;
@@ -1576,6 +1576,7 @@ impl MixSources for FakeMix {
             artist_mbids: artists.iter().map(|id| (*id).to_owned()).collect(),
             caa_release_mbid: None,
             duration_ms: None,
+            release_group_mbid: None,
         };
         Box::pin(async move {
             Ok(vec![
@@ -1583,6 +1584,19 @@ impl MixSources for FakeMix {
                 track("Two", MIX_REC_B, &[MIX_ARTIST]),
             ])
         })
+    }
+    fn recommended_recordings<'a>(
+        &'a self,
+        _creds: &'a ListenBrainzCredentials,
+    ) -> BoxFuture<'a, Result<Vec<RecommendedRecording>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn recording_tracks<'a>(
+        &'a self,
+        _recs: &'a [String],
+        _creds: &'a ListenBrainzCredentials,
+    ) -> BoxFuture<'a, Result<HashMap<String, RecommendationTrack>, String>> {
+        Box::pin(async { Ok(HashMap::new()) })
     }
     fn release_groups<'a>(
         &'a self,
@@ -1634,6 +1648,50 @@ const SIMILAR_TOPS: [(&str, &str, &str, &str); 2] = [
         "Album B",
     ),
 ];
+
+/// The production Weekly Mix builder over `wire`, for Ada's own
+/// ListenBrainz link, with its providers and the playlists it writes.
+async fn live_mix(
+    state: &RequestsState,
+    db: &AcquireDb,
+    wire: &Arc<droppedneedle_providers::test_support::ScriptedWire>,
+) -> (
+    droppedneedle_providers::Providers,
+    PlaylistStore,
+    Arc<PersonalMixBuilder>,
+) {
+    use droppedneedle_providers::listenbrainz::{DEFAULT_BASE_URL, LABS_BASE_URL};
+
+    let providers = droppedneedle_providers::Providers::unpaced_at(
+        wire.clone(),
+        droppedneedle_providers::ProviderEndpoints {
+            listenbrainz: DEFAULT_BASE_URL.to_owned(),
+            listenbrainz_labs: LABS_BASE_URL.to_owned(),
+            ..droppedneedle_providers::ProviderEndpoints::closed()
+        },
+    );
+    let listening = ListeningStore::new(
+        db.db().clone(),
+        Arc::new(droppedneedle_kernel::runtime_config::Crypto::from_key_bytes(&[7u8; 32]).unwrap()),
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
+    );
+    listening
+        .save_listenbrainz("u-ada", "ada-lb", "ada-token")
+        .await
+        .expect("link");
+    let dir = db.path().parent().expect("scratch dir").join("lb-settings");
+    let settings = droppedneedle_acquire::test_support::scratch_settings(&dir).expect("settings");
+    let playlists = PlaylistStore::new(CollectionsDb::new(db.db().clone(), db.clock().clone()));
+    let builder = droppedneedle_acquire::requests::mix_sources::live_builder(
+        state,
+        &providers,
+        listening,
+        playlists.clone(),
+        EventHub::new(),
+        settings.live(),
+    );
+    (providers, playlists, builder)
+}
 
 /// A linked person's Weekly Mix is topped up with the top song of each
 /// artist similar to the ones in it, on the album ListenBrainz places that
@@ -1742,25 +1800,7 @@ async fn a_weekly_mix_tops_up_with_the_persons_own_link() {
             include_str!("../fixtures/listenbrainz/top_release_groups_radiohead.json"),
         );
     }
-    let providers = droppedneedle_providers::Providers::unpaced_at(
-        wire.clone(),
-        droppedneedle_providers::ProviderEndpoints {
-            listenbrainz: DEFAULT_BASE_URL.to_owned(),
-            listenbrainz_labs: droppedneedle_providers::listenbrainz::LABS_BASE_URL.to_owned(),
-            ..droppedneedle_providers::ProviderEndpoints::closed()
-        },
-    );
-    let listening = ListeningStore::new(
-        db.db().clone(),
-        Arc::new(droppedneedle_kernel::runtime_config::Crypto::from_key_bytes(&[7u8; 32]).unwrap()),
-        Arc::new(droppedneedle_kernel::clock::SystemClock),
-    );
-    listening
-        .save_listenbrainz("u-ada", "ada-lb", "ada-token")
-        .await
-        .expect("link");
-    let dir = db.path().parent().expect("scratch dir").join("lb-settings");
-    let settings = droppedneedle_acquire::test_support::scratch_settings(&dir).expect("settings");
+    let (providers, playlists, builder) = live_mix(&state, &db, &wire).await;
     // The list an artist page kept: the mix reads kept lists only.
     droppedneedle_catalog::discover::listening::shared::similar_artists(
         &droppedneedle_catalog::discover::facts::KeptFacts::new(
@@ -1775,15 +1815,6 @@ async fn a_weekly_mix_tops_up_with_the_persons_own_link() {
     .await
     .expect("the artist page's similar artists");
     let counted = wire.sent().len();
-    let playlists = PlaylistStore::new(CollectionsDb::new(db.db().clone(), db.clock().clone()));
-    let builder = droppedneedle_acquire::requests::mix_sources::live_builder(
-        &state,
-        &providers,
-        listening,
-        playlists.clone(),
-        EventHub::new(),
-        settings.live(),
-    );
 
     let built = builder.build_for_user("u-ada", true).await.unwrap();
     assert_eq!(built.skipped, None);
@@ -1856,6 +1887,137 @@ async fn a_weekly_mix_tops_up_with_the_persons_own_link() {
     let unlinked = builder.build_for_user("u-bob", true).await.unwrap();
     assert_eq!(unlinked.skipped, Some(SkipReason::NotLinked));
     assert_eq!(wire.sent().len(), sent.len(), "nothing was sent for Bob");
+}
+
+/// With no weekly playlist listed, the Weekly Mix is dealt from the
+/// recordings ListenBrainz recommends: songs the person knows, then songs
+/// they never heard, which fill the mix when they know few, at most two by
+/// one artist. One heard in the last 60
+/// days, or at a time that does not read, is never even looked up.
+#[tokio::test]
+async fn a_weekly_mix_without_weekly_playlists_deals_the_recommendations() {
+    use droppedneedle_providers::executor::{Body, Method as WireMethod};
+    use droppedneedle_providers::listenbrainz::DEFAULT_BASE_URL;
+    use droppedneedle_providers::test_support::{Scripted, ScriptedWire};
+    use time::format_description::well_known::Rfc3339;
+
+    let (state, db, _) = setup().await;
+    let lb = |path: &str| format!("{DEFAULT_BASE_URL}/1/{path}");
+    let days_ago = |days: i64| {
+        let at = time::OffsetDateTime::now_utc() - time::Duration::days(days);
+        at.format(&Rfc3339).unwrap()
+    };
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer(
+        &lb("user/ada-lb/playlists/recommendations"),
+        200,
+        &[],
+        include_str!("../fixtures/listenbrainz/recommendation_playlists_account.json"),
+    );
+    let mut recommended: Value = serde_json::from_str(include_str!(
+        "../fixtures/listenbrainz/recording_recommendations_user.json"
+    ))
+    .unwrap();
+    let rows = &mut recommended["payload"]["mbids"];
+    rows[3]["latest_listened_at"] = json!(days_ago(1));
+    rows[5]["latest_listened_at"] = json!("last spring");
+    // Four known songs by two artists, then 400 never heard by 200 others.
+    let id = |kind: u32, n: u32| format!("{kind:08x}-0000-4000-8000-{n:012x}");
+    let (mut rows, mut songs_of_many) = (Vec::new(), serde_json::Map::new());
+    for n in 0..404 {
+        let heard = (n < 4).then(|| days_ago(90));
+        rows.push(json!({"recording_mbid": id(1, n), "latest_listened_at": heard, "score": 0.5}));
+        let song = json!({
+            "recording": {"name": if n < 4 { "known" } else { "new" }},
+            "artist": {"name": "A", "artists": [{"artist_mbid": id(2, n / 2)}]},
+            "release": {"name": "R", "release_group_mbid": id(3, n)},
+        });
+        songs_of_many.insert(id(1, n), song);
+    }
+    let many = json!({"payload": {"mbids": rows}});
+    for rows in [recommended, many] {
+        let path = "cf/recommendation/user/ada-lb/recording";
+        wire.answer(&lb(path), 200, &[], rows.to_string());
+    }
+    let few = include_str!("../fixtures/listenbrainz/recording_metadata_artist_post.json");
+    for body in [few, &Value::Object(songs_of_many).to_string()] {
+        wire.on(
+            WireMethod::Post,
+            &lb("metadata/recording/"),
+            Scripted::Answer {
+                status: 200,
+                headers: Vec::new(),
+                body: body.as_bytes().to_vec(),
+            },
+        );
+    }
+    let (_, playlists, builder) = live_mix(&state, &db, &wire).await;
+    let songs = || async {
+        let mine = playlists.owned_by("u-ada");
+        let mix = mine.find_by_source("personal-mix:u-ada").await.unwrap();
+        let entries = mine.tracks(&mix.expect("mix playlist")).await.unwrap();
+        entries
+            .into_iter()
+            .map(|entry| entry.track_name)
+            .collect::<Vec<_>>()
+    };
+
+    let built = builder.build_for_user("u-ada", true).await.unwrap();
+    assert_eq!(built.skipped, None);
+    let dealt = songs().await;
+    let known: HashSet<&str> = dealt[..2].iter().map(String::as_str).collect();
+    assert_eq!(known, HashSet::from(["Sarniezz", "Angor"]));
+    assert_eq!(
+        dealt[2..],
+        ["Sapience"],
+        "the new song by the artist of the two known ones is a third"
+    );
+    let sent = wire.sent();
+    let asked: Vec<_> = sent
+        .iter()
+        .filter(|sent| sent.url.path().contains("/cf/recommendation/"))
+        .map(|sent| sent.query("count"))
+        .collect();
+    assert_eq!(asked, [Some("1000".to_owned())]);
+    let lookups: Vec<Value> = sent
+        .iter()
+        .filter_map(|sent| match &sent.body {
+            Body::Json(body) => Some(serde_json::from_slice(body).unwrap()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        lookups,
+        [json!({
+            "recording_mbids": [
+                "2456f690-add7-467f-9ca7-4669dd923b54",
+                "729a06c4-cd63-497e-ab6f-80ffc02e8956",
+                "c1f8c611-e808-4f57-be01-c74996686822",
+                "d54fa3ef-0541-4587-9e1a-e83a53e12d7c",
+            ],
+            "inc": "artist release",
+        })]
+    );
+
+    builder.build_for_user("u-ada", true).await.unwrap();
+    let dealt = songs().await;
+    assert_eq!((dealt.len(), &*dealt[3], &*dealt[4]), (100, "known", "new"));
+    let sent = wire.sent().split_off(sent.len());
+    let paths: Vec<&str> = sent.iter().map(|sent| sent.url.path()).collect();
+    assert_eq!(
+        paths,
+        [
+            "/1/user/ada-lb/playlists/recommendations",
+            "/1/cf/recommendation/user/ada-lb/recording",
+            "/1/metadata/recording/",
+        ],
+        "one lookup, and nothing left to top up"
+    );
+    let Body::Json(lookup) = &sent[2].body else {
+        panic!("the lookup sends JSON");
+    };
+    let lookup: Value = serde_json::from_slice(lookup).unwrap();
+    assert_eq!(lookup["recording_mbids"].as_array().unwrap().len(), 300);
 }
 
 // History pages; a user hides a row from their own view while an admin

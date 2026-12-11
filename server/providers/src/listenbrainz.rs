@@ -42,10 +42,10 @@ use self::history::HistoryListen;
 pub use self::models::ExportStatus;
 use self::models::{
     ArtistPopularityAnswer, ExportAnswer, ExportListAnswer, ListenCountAnswer, ListensPageAnswer,
-    ListensPageItem, RecordingMetadataAnswer, RecordingPopularityAnswer, ReleaseGroupEntry,
-    ReleaseGroupMetadataAnswer, ReleaseGroupPopularityAnswer, ScoredSimilarArtistsAnswer,
-    SubmitAnswer, SubmitStatus, TagItem, TopRecordingRow, TopRecordingsAnswer, TopReleaseGroupRow,
-    TopReleaseGroupsAnswer, ValidateTokenAnswer,
+    ListensPageItem, RecordingPopularityAnswer, ReleaseGroupEntry, ReleaseGroupMetadataAnswer,
+    ReleaseGroupPopularityAnswer, ScoredSimilarArtistsAnswer, SubmitAnswer, SubmitStatus, TagItem,
+    TopRecordingRow, TopRecordingsAnswer, TopReleaseGroupRow, TopReleaseGroupsAnswer,
+    ValidateTokenAnswer,
 };
 
 pub mod history;
@@ -77,8 +77,10 @@ pub const RECORDING_POPULARITY_BATCH: usize = RELEASE_GROUP_POPULARITY_BATCH;
 /// Local ceiling on release-group ids per metadata GET: a local safety
 /// bound, not an upstream limit.
 pub const RELEASE_GROUP_BATCH: usize = 25;
-/// Local ceiling on recording ids per metadata POST.
-pub const RECORDING_BATCH: usize = 50;
+/// Local ceiling on recording ids per metadata POST. ListenBrainz takes
+/// `MAX_ITEMS_PER_GET` ids a call, 1,000 (its API docs, "Metadata" and the
+/// constants under "Core", read 2026-12-13); 300 is one Weekly Mix's lookup.
+pub const RECORDING_BATCH: usize = 300;
 /// Local ceiling on ids per genre-batch call.
 pub const MAX_GENRE_IDS: usize = 500;
 /// Longest token accepted for a header.
@@ -754,8 +756,8 @@ impl ListenBrainzClient {
     }
 
     /// Resolve recording MBIDs to release-group MBIDs (`POST
-    /// /1/metadata/recording/` with `inc=release`). Input dedupes, wire
-    /// calls batch at 50, and MBIDs absent from the answer are left out.
+    /// /1/metadata/recording/` with `inc=release`). MBIDs absent from the
+    /// answer are left out.
     ///
     /// # Errors
     ///
@@ -766,32 +768,12 @@ impl ListenBrainzClient {
         creds: &ListenBrainzCredentials,
         priority: RequestPriority,
     ) -> Result<HashMap<String, String>, ProviderError> {
-        let mut unique: Vec<&str> = Vec::new();
-        for mbid in recording_mbids {
-            if !mbid.is_empty() && !unique.contains(&mbid.as_str()) {
-                unique.push(mbid.as_str());
-            }
-        }
-        unique.sort_unstable();
-        let mut resolved: HashMap<String, String> = HashMap::new();
-        for batch in unique.chunks(RECORDING_BATCH) {
-            let body = serde_json::json!({"recording_mbids": batch, "inc": "release"});
-            let request = self.post(&["1", "metadata", "recording"], &body, creds)?;
-            // A read sent as POST: sending it twice is safe.
-            let request = request.trailing_slash().idempotent(true);
-            let Some(mut answer) = self
-                .read_unconfirmed::<RecordingMetadataAnswer>(request, priority)
-                .await?
-            else {
-                continue;
-            };
-            for mbid in batch {
-                if let Some(release) = answer.remove(*mbid).and_then(|metadata| metadata.release) {
-                    resolved.insert((*mbid).to_owned(), release.release_group_mbid);
-                }
-            }
-        }
-        Ok(resolved)
+        Ok(self
+            .recording_metadata(recording_mbids, "release", creds, priority)
+            .await?
+            .into_iter()
+            .filter_map(|(mbid, metadata)| Some((mbid, metadata.release?.release_group_mbid)))
+            .collect())
     }
 
     /// [`recording_release_groups`](Self::recording_release_groups) through
