@@ -674,7 +674,7 @@ pub async fn report_playback(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
     Ok(Outcome::ok())
 }
 
-/// Validated queue ids: at most 500, all tracks, all present.
+/// Validated queue ids: at most 500, all tracks, as they are now.
 pub async fn validated_queue_ids(ctx: &Ctx<'_>) -> Result<Vec<String>, SubsonicError> {
     let ids = ctx.plist("id")?;
     if ids.len() > MAX_QUEUE_ITEMS {
@@ -687,22 +687,48 @@ pub async fn validated_queue_ids(ctx: &Ctx<'_>) -> Result<Vec<String>, SubsonicE
         .iter()
         .map(|sid| decode_expect(sid, IdKind::Track))
         .collect::<Result<Vec<_>, _>>()?;
-    let file_ids = current_tracks(ctx, file_ids).await?;
+    current_tracks(ctx, file_ids).await
+}
+
+/// The queued songs the library still holds, with the current index and
+/// position moved to match. As on Navidrome, a song the library no longer
+/// holds never fails the whole save: it is left out, and when it was
+/// current the next song becomes current, from its start.
+async fn known_queue(
+    ctx: &Ctx<'_>,
+    file_ids: Vec<String>,
+    current: usize,
+    position: i64,
+) -> Result<(Vec<String>, Option<usize>, i64), SubsonicError> {
     let unique: Vec<(IdKind, String)> = file_ids
         .iter()
         .collect::<std::collections::HashSet<_>>()
         .into_iter()
         .map(|fid| (IdKind::Track, (*fid).clone()))
         .collect();
-    let missing = ctx
+    let missing: std::collections::HashSet<String> = ctx
         .store
         .missing_targets(&unique)
         .await
-        .map_err(Ctx::store_err)?;
-    if !missing.is_empty() {
-        return Err(SubsonicError::new(NOT_FOUND, "Play queue song not found"));
-    }
-    Ok(file_ids)
+        .map_err(Ctx::store_err)?
+        .into_iter()
+        .map(|(_, fid)| fid)
+        .collect();
+    let before = file_ids[..current]
+        .iter()
+        .filter(|fid| !missing.contains(*fid))
+        .count();
+    let position = if missing.contains(&file_ids[current]) {
+        0
+    } else {
+        position
+    };
+    let kept: Vec<String> = file_ids
+        .into_iter()
+        .filter(|fid| !missing.contains(fid))
+        .collect();
+    let current = (!kept.is_empty()).then(|| before.min(kept.len() - 1));
+    Ok((kept, current, position))
 }
 
 /// Queue entries with stale file ids filtered and the current index
@@ -775,8 +801,7 @@ pub async fn save_play_queue(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
         .pint("position", Some(0), Some(0), Some(MAX_MEDIA_POSITION_MS))?
         .unwrap_or(0)
         .max(0);
-    let mut current_index = None;
-    if !file_ids.is_empty() {
+    let (file_ids, current_index, position) = if !file_ids.is_empty() {
         let Some(current) = current else {
             return Err(SubsonicError::new(
                 10,
@@ -785,18 +810,19 @@ pub async fn save_play_queue(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
         };
         let current_file_id = decode_expect(&current, IdKind::Track)?;
         let current_file_id = current_id(ctx, IdKind::Track, current_file_id).await?;
-        current_index = Some(
-            file_ids
-                .iter()
-                .position(|fid| *fid == current_file_id)
-                .ok_or_else(|| SubsonicError::new(10, "current must reference a queued song"))?,
-        );
+        let index = file_ids
+            .iter()
+            .position(|fid| *fid == current_file_id)
+            .ok_or_else(|| SubsonicError::new(10, "current must reference a queued song"))?;
+        known_queue(ctx, file_ids, index, position).await?
     } else if current.is_some() {
         return Err(SubsonicError::new(
             10,
             "current is invalid for an empty play queue",
         ));
-    }
+    } else {
+        (file_ids, None, position)
+    };
     let user_id = ctx.user()?.user_id().to_owned();
     ctx.store
         .replace_play_queue(
@@ -847,18 +873,22 @@ pub async fn save_play_queue_by_index(ctx: &Ctx<'_>) -> Result<Outcome, Subsonic
             "currentIndex is required for a non-empty play queue",
         ));
     }
-    if current_index.is_some_and(|index| index as usize >= file_ids.len()) {
-        return Err(SubsonicError::new(
-            10,
-            "currentIndex is outside the play queue",
-        ));
-    }
+    let (file_ids, current_index, position) = match current_index {
+        None => (file_ids, None, position),
+        Some(index) if index as usize >= file_ids.len() => {
+            return Err(SubsonicError::new(
+                10,
+                "currentIndex is outside the play queue",
+            ));
+        }
+        Some(index) => known_queue(ctx, file_ids, index as usize, position).await?,
+    };
     let user_id = ctx.user()?.user_id().to_owned();
     ctx.store
         .replace_play_queue(
             &user_id,
             &file_ids,
-            current_index.map(|index| index as usize),
+            current_index,
             position,
             &ctx.p("c")?.unwrap_or_default(),
         )
