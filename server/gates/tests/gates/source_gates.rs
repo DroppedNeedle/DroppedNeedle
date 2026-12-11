@@ -900,7 +900,6 @@ const SPAWN_SITES: &[(&str, usize, &str)] = &[
     ("acquire/src/setup_folders/mod.rs", 1, AWAITED),
     ("acquire/src/slskd/repository.rs", 3, AWAITED),
     ("acquire/src/sources.rs", 2, AWAITED),
-    ("acquire/src/usenet/nzbget.rs", 2, AWAITED),
     ("acquire/src/usenet/sabnzbd.rs", 4, AWAITED),
     ("acquire/src/downloads/worker/mod.rs", 1, LIBRARY_CHECK),
     ("acquire/src/downloads/worker/landings.rs", 3, WORKER_CHILD),

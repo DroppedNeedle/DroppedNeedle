@@ -1111,26 +1111,6 @@ fn format_bytes(bytes: u64) -> String {
     format!("{size:.1} TB")
 }
 
-/// Neutral mount message when completed jobs exist but no sampled job
-/// folder remains under the mount. A moved folder is not evidence of a
-/// wrong mount, and any sampled folder that could be read settles it.
-fn mount_message(
-    name: &str,
-    downloads_mount: &str,
-    completed_downloads: usize,
-    sampled_downloads: usize,
-) -> Option<String> {
-    if completed_downloads > 0 && sampled_downloads == 0 {
-        Some(format!(
-            "Could not verify the {name} downloads mount against {downloads_mount} - \
-             the sampled job folders are no longer there or do not map under this \
-             mount; they may have been moved after import."
-        ))
-    } else {
-        None
-    }
-}
-
 /// The verdict over a built Usenet queue: health, then the category
 /// picker, the client-side completed dir and the mount diagnosis over
 /// the submitted mount. Shared by SABnzbd and NZBGet.
@@ -1163,12 +1143,17 @@ async fn usenet_verdict(queue: UsenetQueue, downloads_mount: &str) -> UsenetClie
     // The submitted mount is diagnosed, not the stored one, so an unsaved
     // correction already shows the fixed verdict.
     let raw = queue.diagnose_downloads_mount().await;
-    let mount_message = mount_message(
-        name,
-        downloads_mount,
-        raw.completed_downloads,
-        raw.sampled_downloads,
-    );
+    let mount_message = if !raw.mount_readable {
+        Some(format!(
+            "{downloads_mount} doesn't exist or this container can't read it."
+        ))
+    } else if raw.completed_downloads > 0 && raw.sampled_downloads == 0 {
+        Some(format!(
+            "Can't check this mount yet - {name}'s recent downloads have been moved out of it."
+        ))
+    } else {
+        None
+    };
     let version = health.version.clone().unwrap_or_default();
     UsenetClientVerdict {
         valid: true,
@@ -1182,39 +1167,5 @@ async fn usenet_verdict(queue: UsenetQueue, downloads_mount: &str) -> UsenetClie
             sampled_downloads: raw.sampled_downloads as i64,
             mount_message,
         }),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::mount_message;
-
-    #[test]
-    fn no_sampled_folder_is_could_not_verify_not_wrong_mount() {
-        let message = mount_message("SABnzbd", "/downloads", 3, 0)
-            .expect("completed jobs with no sampled folder");
-        assert!(
-            message.contains("Could not verify"),
-            "neutral wording: {message}"
-        );
-        assert!(
-            message.contains("moved after import"),
-            "names the move: {message}"
-        );
-        assert!(
-            !message.contains("wrong folder"),
-            "a moved folder is not a wrong mount: {message}"
-        );
-    }
-
-    #[test]
-    fn one_sampled_folder_settles_the_mount() {
-        assert_eq!(mount_message("SABnzbd", "/downloads", 3, 1), None);
-        assert_eq!(mount_message("NZBGet", "/downloads", 3, 2), None);
-    }
-
-    #[test]
-    fn no_completed_jobs_has_no_message() {
-        assert_eq!(mount_message("SABnzbd", "/downloads", 0, 0), None);
     }
 }

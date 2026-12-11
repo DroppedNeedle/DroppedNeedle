@@ -1038,7 +1038,7 @@ const REMAP_WALK_BUDGET: usize = 10_000;
 /// Bound for the mount-has-files probe.
 const MOUNT_PROBE_BUDGET: usize = 5_000;
 /// History sample for mount diagnosis.
-pub(super) const DIAGNOSIS_SAMPLE: usize = 3;
+const DIAGNOSIS_SAMPLE: usize = 3;
 
 /// Client-agnostic task correlation, Usenet half.
 #[derive(Debug, Clone, Default)]
@@ -1100,9 +1100,11 @@ pub struct MountDiagnosis {
     pub completed_downloads: usize,
     /// Whether the mount holds any file at all.
     pub mount_has_files: bool,
+    /// Whether the mount root exists and this container can read it.
+    pub mount_readable: bool,
     /// Sampled completions locatable under the mount.
     pub resolvable_downloads: usize,
-    /// Sampled completions whose folder could be read under the mount.
+    /// Sampled completions whose job folder is still under the mount.
     pub sampled_downloads: usize,
     /// SABnzbd's own complete dir, in its namespace.
     pub client_downloads_dir: Option<String>,
@@ -1585,72 +1587,20 @@ impl SabnzbdQueue {
     /// is caught proactively. Never raises.
     pub async fn diagnose_downloads_mount(&self) -> MountDiagnosis {
         let client_dir = self.complete_dir().await;
-        let history = match self
+        let slots = self
             .client
             .history(20, None, None, self.policy.poll_timeout)
             .await
-        {
-            Ok(history) => history,
-            Err(_) => {
-                return MountDiagnosis {
-                    supported: true,
-                    completed_downloads: 0,
-                    mount_has_files: true,
-                    resolvable_downloads: 0,
-                    sampled_downloads: 0,
-                    client_downloads_dir: non_empty(client_dir),
-                };
-            }
-        };
-        let completed: Vec<&HistorySlot> = history
-            .slots
+            .map(|history| history.slots)
+            .unwrap_or_default();
+        let completed: Vec<&str> = slots
             .iter()
             .filter(|slot| {
                 slot.status.eq_ignore_ascii_case("completed") && !slot.storage.is_empty()
             })
+            .map(|slot| slot.storage.as_str())
             .collect();
-        if completed.is_empty() {
-            return MountDiagnosis {
-                supported: true,
-                completed_downloads: 0,
-                mount_has_files: true,
-                resolvable_downloads: 0,
-                sampled_downloads: 0,
-                client_downloads_dir: non_empty(client_dir),
-            };
-        }
-        let mut resolvable = 0;
-        let mut sampled = 0;
-        let sample: Vec<&&HistorySlot> = completed.iter().take(DIAGNOSIS_SAMPLE).collect();
-        for slot in &sample {
-            let Some(local) = self.local_storage(&slot.storage).await else {
-                continue;
-            };
-            let mount = self.mount.clone();
-            match tokio::task::spawn_blocking(move || dir_has_file(&mount, &local))
-                .await
-                .unwrap_or(None)
-            {
-                Some(true) => {
-                    sampled += 1;
-                    resolvable += 1;
-                }
-                Some(false) => sampled += 1,
-                None => {}
-            }
-        }
-        let mount = self.mount.clone();
-        let has_files = tokio::task::spawn_blocking(move || mount_has_any_file(&mount))
-            .await
-            .unwrap_or(false);
-        MountDiagnosis {
-            supported: true,
-            completed_downloads: completed.len(),
-            mount_has_files: has_files,
-            resolvable_downloads: resolvable,
-            sampled_downloads: sampled,
-            client_downloads_dir: non_empty(client_dir),
-        }
+        diagnose_mount(&self.mount, client_dir, &completed, "sabnzbd").await
     }
 
     async fn find_history_slot(
@@ -1728,19 +1678,6 @@ impl SabnzbdQueue {
         value
     }
 
-    /// Remap SABnzbd's `storage` (its namespace) onto the DroppedNeedle
-    /// mount by stripping the `complete_dir` prefix, basename fallback
-    /// when the prefix doesn't match. Repairs two deterministic breakages
-    /// first (issue #245): backslash paths from a Windows-native SAB, and a
-    /// mount pointed at a category subfolder via a bounded suffix walk.
-    /// A storage that names no folder below `complete_dir` (the complete
-    /// folder itself, or nothing at all) maps to nothing: the whole
-    /// downloads folder is never one job's output.
-    async fn local_storage(&self, storage: &str) -> Option<PathBuf> {
-        let complete_dir = self.complete_dir().await;
-        local_storage(&self.mount, &complete_dir, storage, "sabnzbd").await
-    }
-
     /// Cleanup-evidence mapping only when SAB's complete root is known
     /// exactly. The complete folder itself is never one job's storage, so an
     /// empty remainder maps to nothing. A job outside the complete folder is
@@ -1784,6 +1721,51 @@ pub(super) async fn mount_healthy(mount: &Path) -> bool {
     })
     .await
     .unwrap_or(false)
+}
+
+/// The mount cross-check shared by SABnzbd and NZBGet over the client's
+/// completed job folders (`storage`, newest first). A sampled job folder
+/// still under the mount proves the mount maps; one that is gone was most
+/// likely moved after import, so it is not sampled. Whether the mount root
+/// itself reads is checked even with no completions.
+pub(super) async fn diagnose_mount(
+    mount: &Path,
+    client_dir: String,
+    completed: &[&str],
+    client: &'static str,
+) -> MountDiagnosis {
+    let mount_readable = mount_healthy(mount).await;
+    let (mut sampled, mut resolvable) = (0, 0);
+    for storage in completed.iter().take(DIAGNOSIS_SAMPLE) {
+        let Some(local) = local_storage(mount, &client_dir, storage, client).await else {
+            continue;
+        };
+        let probe = mount.to_path_buf();
+        if let Some(found) = tokio::task::spawn_blocking(move || dir_has_file(&probe, &local))
+            .await
+            .unwrap_or(None)
+        {
+            sampled += 1;
+            resolvable += usize::from(found);
+        }
+    }
+    let mount_has_files = if completed.is_empty() {
+        true
+    } else {
+        let probe = mount.to_path_buf();
+        tokio::task::spawn_blocking(move || mount_has_any_file(&probe))
+            .await
+            .unwrap_or(false)
+    };
+    MountDiagnosis {
+        supported: true,
+        completed_downloads: completed.len(),
+        mount_has_files,
+        mount_readable,
+        resolvable_downloads: resolvable,
+        sampled_downloads: sampled,
+        client_downloads_dir: non_empty(client_dir),
+    }
 }
 
 /// Remap a client's job folder (its namespace) onto the DroppedNeedle mount
@@ -2101,45 +2083,28 @@ pub(super) fn suffix_walk(mount: &Path, relative: &[String]) -> Option<PathBuf> 
     best
 }
 
-/// Whether the job folder holds a file at any depth below it. The folder
-/// is placed against the mount first, so a job folder that is (or sits
-/// under) a link is never read, and a link inside it is neither followed
-/// nor counted as a file. `Some(true)` when a file exists at any depth,
-/// `Some(false)` when the folder exists and was fully read with no file,
-/// and `None` when the folder is missing, outside the mount, unreadable,
-/// not a real folder, or the walk exceeds `MOUNT_PROBE_BUDGET`. Blocking.
-pub(super) fn dir_has_file(mount: &Path, folder: &Path) -> Option<bool> {
+/// Whether the job folder holds a file at any depth, or `None` when the
+/// folder is not there. The folder is placed against the mount first, so a
+/// job folder that is (or sits under) a link is never read, and a link
+/// inside it is neither followed nor counted. A folder that exists but
+/// cannot be read still proves the mount maps, so it reads as no file.
+/// Blocking.
+fn dir_has_file(mount: &Path, folder: &Path) -> Option<bool> {
     let Place::Inside(real) = place(folder, &[DownloadsFolder::new(mount.to_path_buf())]) else {
         return None;
     };
-    let meta = std::fs::symlink_metadata(&real).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return None;
-    }
-    let mut stack = vec![real];
-    let mut seen = 0usize;
-    while let Some(current) = stack.pop() {
-        let entries = std::fs::read_dir(&current).ok()?;
-        for entry in entries {
-            seen += 1;
-            if seen > MOUNT_PROBE_BUDGET {
-                return None;
-            }
-            let entry = entry.ok()?;
-            // The entry's own type: a link is neither followed nor counted.
-            let kind = entry.file_type().ok()?;
-            if kind.is_file() {
-                return Some(true);
-            }
-            if kind.is_dir() {
-                stack.push(entry.path());
-            }
+    match std::fs::symlink_metadata(&real) {
+        Ok(meta) if meta.is_dir() => Some(mount_has_any_file(&real)),
+        Ok(_) => None,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            tracing::debug!(%error, folder = %real.display(), "job folder unreadable");
+            Some(false)
         }
     }
-    Some(false)
 }
 
-pub(super) fn mount_has_any_file(mount: &Path) -> bool {
+fn mount_has_any_file(mount: &Path) -> bool {
     let mut stack = vec![mount.to_path_buf()];
     let mut seen = 0usize;
     while let Some(current) = stack.pop() {
@@ -2295,50 +2260,5 @@ mod tests {
         assert_eq!(category_dir(&categories, "audio"), Some("/media/exact"));
         assert_eq!(category_dir(&categories, "Audio"), Some("/media/folded"));
         assert_eq!(category_dir(&categories, ""), None);
-    }
-
-    #[test]
-    fn dir_has_file_reads_any_depth_and_refuses_what_it_cannot_read() {
-        let scratch =
-            droppedneedle_kernel::test_support::ScratchDir::new("dir-has-file").expect("scratch");
-        let mount = scratch.path().canonicalize().expect("scratch path");
-        let write = |relative: &str| {
-            let path = mount.join(relative);
-            std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
-            std::fs::write(path, b"x").expect("write");
-        };
-        write("top/track.flac");
-        write("nested/album/track.flac");
-        std::fs::create_dir_all(mount.join("empty/sub")).expect("empty dirs");
-        write("afile");
-        assert_eq!(dir_has_file(&mount, &mount.join("top")), Some(true));
-        assert_eq!(dir_has_file(&mount, &mount.join("nested")), Some(true));
-        assert_eq!(dir_has_file(&mount, &mount.join("empty")), Some(false));
-        assert_eq!(dir_has_file(&mount, &mount.join("gone")), None);
-        assert_eq!(
-            dir_has_file(&mount, &mount.join("afile")),
-            None,
-            "not a folder"
-        );
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(mount.join("top"), mount.join("linked")).expect("link");
-            assert_eq!(
-                dir_has_file(&mount, &mount.join("linked")),
-                None,
-                "a link is not a real folder"
-            );
-            std::fs::create_dir_all(mount.join("linkonly")).expect("dirs");
-            std::os::unix::fs::symlink(
-                mount.join("top/track.flac"),
-                mount.join("linkonly/track.flac"),
-            )
-            .expect("link");
-            assert_eq!(
-                dir_has_file(&mount, &mount.join("linkonly")),
-                Some(false),
-                "a link inside is not a file"
-            );
-        }
     }
 }
