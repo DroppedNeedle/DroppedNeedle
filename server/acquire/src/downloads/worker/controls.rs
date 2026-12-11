@@ -300,16 +300,23 @@ impl DownloadWorker {
                 "The download is no longer waiting in a remote queue.",
             ));
         }
-        self.fail_over(
-            pass.now,
-            &task,
-            &attempt.row,
-            source,
-            &handle,
-            TaskOutcome::new(Reason::MovedOn, NEXT_SOURCE_NOTE),
-            None,
-        )
-        .await;
+        if !self
+            .fail_over(
+                pass.now,
+                &task,
+                &attempt.row,
+                source,
+                &handle,
+                TaskOutcome::new(Reason::MovedOn, NEXT_SOURCE_NOTE),
+                None,
+            )
+            .await
+        {
+            // The download moved on since it was read (it finished, say).
+            return Err(NextSourceError::Conflict(
+                "The download is no longer waiting in a remote queue.",
+            ));
+        }
         tracing::info!(task_id = %task.id, "download moved to the next source by hand");
         self.wake();
         self.journal
