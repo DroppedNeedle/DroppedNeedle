@@ -108,6 +108,12 @@ use a boolean with `is`. Artist rules use `is` with a local library artist ID
 and match any track credit. Genre rules use `is` or `isNot` with a genre tag
 name. A track needs a genre tag to match `isNot`.
 
+`plays` uses the same numeric operators as ratings and accepts zero for a track you
+have never played. `lastPlayed` accepts `within` or `olderThan` and an integer
+from 1 through 36500. `olderThan` also matches tracks you have never played.
+Both rules use only the signed-in listener’s history and are available for Tracks
+and saved smart playlists.
+
 Search and other track filters also apply. Use the same rules and filters on
 each page. Start from the first page when changing the group.
 

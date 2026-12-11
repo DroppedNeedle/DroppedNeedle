@@ -41,6 +41,8 @@ use stores::LyricsPort;
 /// Every dependency the library reads need, injected by constructor.
 #[derive(Clone)]
 pub struct LibraryDeps {
+    /// Wall time for listening history filters.
+    pub clock: Arc<dyn droppedneedle_kernel::clock::Clock>,
     /// The local catalog: library pages, favorite flags and counts,
     /// membership, album status, track resolution and stats extras.
     pub catalog: store::LocalCatalog,

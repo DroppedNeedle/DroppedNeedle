@@ -481,6 +481,7 @@
 			bind:open={smartFiltersOpen}
 			rules={params.rules}
 			description="Combine rules to narrow your album list."
+			availableFields={['rating', 'year', 'favorite', 'artist', 'genre']}
 			onApply={(rules) => setParams({ rules })}
 		/>
 	{/if}

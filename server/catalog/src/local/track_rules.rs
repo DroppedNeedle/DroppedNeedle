@@ -31,6 +31,17 @@ pub enum TrackRule {
         #[schema(minimum = 1, maximum = 5)]
         value: u8,
     },
+    Plays {
+        op: TrackNumberOperator,
+        #[schema(maximum = 1000000)]
+        value: u32,
+    },
+    LastPlayed {
+        op: TrackLastPlayedOperator,
+        /// How many days to look back from the time of the query.
+        #[schema(minimum = 1, maximum = 36500)]
+        value: u16,
+    },
     Year {
         op: TrackNumberOperator,
         /// Release year of the local edition.
@@ -73,6 +84,13 @@ pub enum TrackGenreOperator {
     IsNot,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum TrackLastPlayedOperator {
+    Within,
+    OlderThan,
+}
+
 /// Checked predicates ready for the catalog's parameterized SQL.
 #[derive(Debug, Clone)]
 pub struct SmartTrackFilter {
@@ -101,6 +119,18 @@ impl SmartTrackFilter {
         group.checked(user_id)
     }
 
+    pub(super) fn parse_for_albums(raw: &str, user_id: &str) -> Result<Option<Self>, &'static str> {
+        let group = Self::read_group(raw)?;
+        if group
+            .rules
+            .iter()
+            .any(|rule| matches!(rule, TrackRule::Plays { .. } | TrackRule::LastPlayed { .. }))
+        {
+            return Err("Listening history rules are available for tracks.");
+        }
+        group.checked(user_id)
+    }
+
     fn read_group(raw: &str) -> Result<TrackRuleGroup, &'static str> {
         if raw.len() > MAX_RULE_BYTES {
             return Err("Track rules must fit in 4096 bytes.");
@@ -120,6 +150,12 @@ impl TrackRuleGroup {
             match rule {
                 TrackRule::Rating { value, .. } if !(1..=5).contains(value) => {
                     return Err("Track ratings must be between one and five.");
+                }
+                TrackRule::Plays { value, .. } if *value > 1_000_000 => {
+                    return Err("Play count must be between 0 and 1000000.");
+                }
+                TrackRule::LastPlayed { value, .. } if !(1..=36500).contains(value) => {
+                    return Err("Last played must look back between 1 and 36500 days.");
                 }
                 TrackRule::Year { value, .. } if !(1..=9999).contains(value) => {
                     return Err("Release year must be between 1 and 9999.");

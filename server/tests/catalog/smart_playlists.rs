@@ -224,9 +224,17 @@ async fn phase_rated_tracks_paging_and_rating_changes(app: &TestApp) {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(capabilities["version"], 1);
-    let definition = json!({"version":1,"rules":{"match":"any","rules":[
+    app.seed_with(
+        "INSERT INTO library_play_history
+         (id, user_id, local_track_id, track_name, artist_name, played_at)
+         VALUES ('first-track-play', ?1, 't00001', 'Song', 'Artist', 1000)",
+        [&ada.user_id],
+    )
+    .await;
+    let definition = json!({"version":1,"rules":{"match":"all","rules":[
         {"field":"rating","op":"is","value":5},
-        {"field":"genre","op":"is","value":"Jazz"}
+        {"field":"plays","op":"is","value":0},
+        {"field":"lastPlayed","op":"olderThan","value":90}
     ]},"sort":"title","order":"asc","limit":2});
     // A portable playlist cannot depend on an administrator's server totals.
     let mut restricted = definition.clone();
@@ -289,6 +297,7 @@ async fn phase_rated_tracks_paging_and_rating_changes(app: &TestApp) {
         .await;
     assert_eq!(status, StatusCode::OK, "{first}");
     assert_eq!(first["total"], 2);
+    assert_eq!(first["items"][0]["id"], "t00002");
     let cursor = first["next_cursor"].as_str().unwrap();
     let (status, second) = app
         .call(

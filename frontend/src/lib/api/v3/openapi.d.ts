@@ -30964,6 +30964,8 @@ export interface components {
             /** @description Linked download task, when dispatched. */
             task_id?: string | null;
         };
+        /** @enum {string} */
+        TrackLastPlayedOperator: "within" | "olderThan";
         /** @description One page of the track list. */
         TrackListPage: {
             /** @description This page of tracks. */
@@ -31106,6 +31108,21 @@ export interface components {
             field: "rating";
             op: components["schemas"]["TrackNumberOperator"];
             /** Format: int32 */
+            value: number;
+        } | {
+            /** @enum {string} */
+            field: "plays";
+            op: components["schemas"]["TrackNumberOperator"];
+            /** Format: int32 */
+            value: number;
+        } | {
+            /** @enum {string} */
+            field: "lastPlayed";
+            op: components["schemas"]["TrackLastPlayedOperator"];
+            /**
+             * Format: int32
+             * @description How many days to look back from the time of the query.
+             */
             value: number;
         } | {
             /** @enum {string} */

@@ -304,6 +304,7 @@ fn track_filter_values(
         values.extend([
             Value::Text(smart.rules_json.clone()),
             Value::Text(smart.user_id.clone()),
+            Value::Integer(filter.history_as_of),
             Value::Integer(i64::from(smart.minimum_matches)),
         ]);
     }

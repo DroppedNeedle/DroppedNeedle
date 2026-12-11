@@ -87461,6 +87461,13 @@
           }
         }
       },
+      "TrackLastPlayedOperator": {
+        "type": "string",
+        "enum": [
+          "within",
+          "olderThan"
+        ]
+      },
       "TrackListPage": {
         "type": "object",
         "description": "One page of the track list.",
@@ -87782,6 +87789,57 @@
                 "type": "integer",
                 "format": "int32",
                 "maximum": 5,
+                "minimum": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "plays"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/TrackNumberOperator"
+              },
+              "value": {
+                "type": "integer",
+                "format": "int32",
+                "maximum": 1000000,
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "lastPlayed"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/TrackLastPlayedOperator"
+              },
+              "value": {
+                "type": "integer",
+                "format": "int32",
+                "description": "How many days to look back from the time of the query.",
+                "maximum": 36500,
                 "minimum": 1
               }
             }

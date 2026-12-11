@@ -196,6 +196,8 @@ impl ArtistBounds {
 /// Track list filter.
 #[derive(Debug, Clone, Default)]
 pub struct TrackFilter {
+    /// Wall time to evaluate relative listening history rules at, in milliseconds.
+    pub history_as_of: i64,
     /// Title/artist/album substring, case folded.
     pub q: Option<String>,
     /// Restrict to one album.

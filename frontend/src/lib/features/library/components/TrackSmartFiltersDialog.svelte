@@ -10,6 +10,18 @@
 
 	type Group = components['schemas']['TrackRuleGroup'];
 	type Rule = Group['rules'][number];
+	type NumberRule = Extract<Rule, { value: number }>;
+	const numberBounds = {
+		rating: [1, 5],
+		year: [1, 9999],
+		plays: [0, 1_000_000],
+		lastPlayed: [1, 36500]
+	} satisfies Record<NumberRule['field'], [number, number]>;
+
+	function validNumber(field: NumberRule['field'], value: unknown): boolean {
+		const [min, max] = numberBounds[field];
+		return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
+	}
 
 	let {
 		open = $bindable(false),
@@ -33,6 +45,8 @@
 	const fields = {
 		rating: 'My rating',
 		year: 'Release year',
+		plays: 'My plays',
+		lastPlayed: 'Last played',
 		favorite: 'Favourite',
 		artist: 'Artist',
 		genre: 'Genre'
@@ -41,6 +55,8 @@
 	const seedRules: Record<Rule['field'], Rule> = {
 		rating: { field: 'rating', op: 'atLeast', value: 4 },
 		year: { field: 'year', op: 'is', value: new Date().getFullYear() },
+		plays: { field: 'plays', op: 'atLeast', value: 1 },
+		lastPlayed: { field: 'lastPlayed', op: 'olderThan', value: 90 },
 		favorite: { field: 'favorite', op: 'is', value: true },
 		artist: { field: 'artist', op: 'is', value: '' },
 		genre: { field: 'genre', op: 'is', value: '' }
@@ -53,13 +69,10 @@
 		switch (field) {
 			case 'rating':
 			case 'year':
-				return (
-					(op === 'is' || op === 'atLeast' || op === 'atMost') &&
-					typeof value === 'number' &&
-					Number.isInteger(value) &&
-					value >= 1 &&
-					value <= (field === 'rating' ? 5 : 9999)
-				);
+			case 'plays':
+				return (op === 'is' || op === 'atLeast' || op === 'atMost') && validNumber(field, value);
+			case 'lastPlayed':
+				return (op === 'within' || op === 'olderThan') && validNumber(field, value);
 			case 'favorite':
 				return op === 'is' && typeof value === 'boolean';
 			case 'artist':
@@ -108,12 +121,11 @@
 	const ready = $derived(
 		!tooLong &&
 			rows.every(({ rule }) =>
-				typeof rule.value === 'string'
+				rule.field === 'artist' || rule.field === 'genre'
 					? rule.value.trim() &&
 						!/\p{Cc}/u.test(rule.value.trim()) &&
 						rule.value.trim().length <= (rule.field === 'artist' ? 128 : 160)
-					: rule.field !== 'year' ||
-						(Number.isInteger(rule.value) && rule.value >= 1 && rule.value <= 9999)
+					: rule.field === 'favorite' || validNumber(rule.field, rule.value)
 			)
 	);
 </script>
@@ -159,19 +171,29 @@
 							onchange={(e) => {
 								const op = e.currentTarget.value;
 								if (
-									(row.rule.field === 'rating' || row.rule.field === 'year') &&
+									(row.rule.field === 'rating' ||
+										row.rule.field === 'year' ||
+										row.rule.field === 'plays') &&
 									(op === 'is' || op === 'atLeast' || op === 'atMost')
 								)
 									row.rule.op = op;
 								if (row.rule.field === 'genre' && (op === 'is' || op === 'isNot')) row.rule.op = op;
+								if (row.rule.field === 'lastPlayed' && (op === 'within' || op === 'olderThan')) {
+									row.rule.op = op;
+								}
 							}}
 						>
-							<option value="is">Is</option>
-							{#if row.rule.field === 'rating' || row.rule.field === 'year'}
-								<option value="atLeast">At least</option>
-								<option value="atMost">At most</option>
-							{:else if row.rule.field === 'genre'}
-								<option value="isNot">Is not</option>
+							{#if row.rule.field === 'lastPlayed'}
+								<option value="within">In the last</option>
+								<option value="olderThan">Not in the last</option>
+							{:else}
+								<option value="is">Is</option>
+								{#if row.rule.field === 'rating' || row.rule.field === 'year' || row.rule.field === 'plays'}
+									<option value="atLeast">At least</option>
+									<option value="atMost">At most</option>
+								{:else if row.rule.field === 'genre'}
+									<option value="isNot">Is not</option>
+								{/if}
 							{/if}
 						</select>
 					</label>
@@ -202,19 +224,25 @@
 							size="sm"
 							class="w-full"
 						/>
-					{:else if row.rule.field === 'year'}
+					{:else if row.rule.field === 'year' || row.rule.field === 'plays' || row.rule.field === 'lastPlayed'}
 						<label class="grid gap-1 text-sm">
-							Release year
+							{row.rule.field === 'lastPlayed' ? 'Days' : fields[row.rule.field]}
 							<Input
-								label="Release year"
+								label={row.rule.field === 'lastPlayed' ? 'Days' : fields[row.rule.field]}
 								size="sm"
 								type="number"
-								min="1"
-								max="9999"
+								min={numberBounds[row.rule.field][0]}
+								max={numberBounds[row.rule.field][1]}
 								step="1"
 								value={row.rule.value}
 								oninput={(event) => {
-									if (row.rule.field === 'year') row.rule.value = event.currentTarget.valueAsNumber;
+									if (
+										row.rule.field === 'year' ||
+										row.rule.field === 'plays' ||
+										row.rule.field === 'lastPlayed'
+									) {
+										row.rule.value = event.currentTarget.valueAsNumber;
+									}
 								}}
 							/>
 						</label>

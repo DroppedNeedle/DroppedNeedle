@@ -595,7 +595,22 @@ droppedneedle_kernel::sql! {
             SELECT key AS rule_id, json_extract(value, '$.field') AS field, \
                 json_extract(value, '$.op') AS op, json_extract(value, '$.value') AS argument \
             FROM json_each(?) \
-        ), account(user_id) AS (SELECT ?), hits(rule_id, track_id) AS ( \
+        ), account(user_id, now_ms) AS (SELECT ?, ?), \
+        history_bounds AS (SELECT MAX(field = 'plays') AS count_plays, \
+            MAX(CASE WHEN field = 'lastPlayed' THEN argument END) AS days FROM rules), \
+        history AS MATERIALIZED ( \
+            SELECT h.local_track_id AS track_id, COUNT(*) AS plays, MAX(h.played_at) AS last_played \
+            FROM history_bounds b CROSS JOIN library_play_history h INDEXED BY idx_play_history_user_track \
+            WHERE b.count_plays AND h.user_id = (SELECT user_id FROM account) \
+                AND h.local_track_id IS NOT NULL GROUP BY h.local_track_id \
+            UNION ALL \
+            SELECT h.local_track_id, 0, MAX(h.played_at) \
+            FROM history_bounds b CROSS JOIN library_play_history h INDEXED BY idx_target_history_user_played \
+            WHERE NOT b.count_plays AND b.days IS NOT NULL AND h.local_track_id IS NOT NULL \
+                AND h.user_id = (SELECT user_id FROM account) \
+                AND h.played_at >= (SELECT now_ms FROM account) - b.days * 86400000 \
+            GROUP BY h.local_track_id \
+        ), hits(rule_id, track_id) AS ( \
             SELECT rule_id, r.item_id FROM rules CROSS JOIN catalog_user_ratings r \
             WHERE field = 'rating' AND r.user_id = (SELECT user_id FROM account) \
                 AND r.item_kind = 'track' AND CASE op WHEN 'is' THEN r.rating = argument \
@@ -613,6 +628,19 @@ droppedneedle_kernel::sql! {
             UNION ALL \
             SELECT rule_id, a.local_track_id FROM rules CROSS JOIN local_track_artists a \
             WHERE field = 'artist' AND a.local_artist_id = argument \
+            UNION ALL \
+            SELECT rule_id, plays_by_track.track_id FROM rules CROSS JOIN history plays_by_track \
+            WHERE (field = 'plays' AND CASE op WHEN 'is' THEN plays_by_track.plays = argument \
+                WHEN 'atLeast' THEN plays_by_track.plays >= argument WHEN 'atMost' THEN plays_by_track.plays <= argument END) \
+                OR (field = 'lastPlayed' AND CASE op WHEN 'within' THEN plays_by_track.last_played >= \
+                    (SELECT now_ms FROM account) - argument * 86400000 \
+                WHEN 'olderThan' THEN plays_by_track.last_played < \
+                    (SELECT now_ms FROM account) - argument * 86400000 END) \
+            UNION ALL \
+            SELECT rule_id, x.id FROM rules CROSS JOIN local_tracks x \
+            WHERE ((field = 'plays' AND (op = 'atMost' OR argument = 0)) \
+                OR (field = 'lastPlayed' AND op = 'olderThan')) AND x.availability = 'indexed' \
+                AND NOT EXISTS (SELECT 1 FROM history plays_by_track WHERE plays_by_track.track_id = x.id) \
             UNION ALL \
             SELECT rule_id, x.id FROM rules CROSS JOIN local_tracks x \
             WHERE field = 'year' AND x.year BETWEEN \

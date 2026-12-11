@@ -689,7 +689,7 @@ fn album_filter(query: &AlbumQuery, user_id: &str) -> Result<AlbumFilter, Librar
         smart: query
             .rules
             .as_deref()
-            .map(|raw| super::track_rules::SmartTrackFilter::parse(raw, user_id))
+            .map(|raw| super::track_rules::SmartTrackFilter::parse_for_albums(raw, user_id))
             .transpose()
             .map_err(|error| LibraryFailure::InvalidInput(error.to_owned()))?
             .flatten(),
@@ -1207,6 +1207,7 @@ fn track_filter(query: &TrackQuery, user_id: &str) -> Result<TrackFilter, Librar
         lossless: query.lossless,
         rating: rating_bound(query.rating, query.rating_mode, user_id)?,
         favorites_of: favorites_of(query.favorites, user_id),
+        history_as_of: 0,
         smart,
     })
 }
@@ -1218,7 +1219,8 @@ pub async fn track_letters(
     user_id: &str,
     query: &TrackQuery,
 ) -> Result<LetterIndex, LibraryFailure> {
-    let filter = track_filter(query, user_id)?;
+    let mut filter = track_filter(query, user_id)?;
+    filter.history_as_of = deps.clock.now_ms();
     let sort = track_sort(query.sort, filter.favorites_of.is_some());
     if !matches!(
         sort,
@@ -1240,7 +1242,7 @@ pub async fn list_tracks(
     server_plays_admin: Option<&droppedneedle_auth::Admin>,
 ) -> Result<TrackListPage, LibraryFailure> {
     let (limit, _) = page(paging.limit, None, 50, 500)?;
-    let filter = track_filter(query, user_id)?;
+    let mut filter = track_filter(query, user_id)?;
     let favorites = filter.favorites_of.is_some();
     let sort = track_sort(query.sort, favorites);
     if sort == TrackSort::ServerPlays && server_plays_admin.is_none() {
@@ -1263,6 +1265,8 @@ pub async fn list_tracks(
         sql::track_keys(sort, descending).len(),
         sort == TrackSort::Random,
     )?;
+    // The cursor's filter fingerprint excludes the time of evaluation.
+    filter.history_as_of = deps.clock.now_ms();
     let page = deps
         .catalog
         .list_tracks(&filter, sort, descending, limit, &after)
