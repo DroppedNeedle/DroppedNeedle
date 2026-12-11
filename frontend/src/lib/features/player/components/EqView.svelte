@@ -30,21 +30,45 @@
 		type EqPresetName
 	} from '$lib/features/player/state/eqPresets';
 	import { CircleAlert, RotateCcw } from 'lucide-svelte';
+	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Knob from '$lib/ui/Knob.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
+	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
+	import SelectField from '$lib/ui/SelectField.svelte';
+	import TextField from '$lib/ui/TextField.svelte';
 	import SavedEqualizerPresets from './SavedEqualizerPresets.svelte';
 
 	const id = $props.id();
+	const modes = [
+		{ value: 'manual', label: 'Manual' },
+		{ value: 'adaptive', label: 'Adaptive' }
+	] as const;
+	const outputOptions = $derived([
+		{ value: '', label: 'Flat' },
+		...eqStore.outputNames.map((name) => ({ value: name, label: name }))
+	]);
+	let removeProfile = $state<string>();
+	let confirmingRemoval = $state(false);
 	const isYouTube = $derived(playerStore.nowPlaying?.sourceType === 'youtube');
-	const locked = $derived(isYouTube || !eqStore.enabled || eqStore.adaptive);
+	const locked = $derived(isYouTube || !eqStore.enabled || eqStore.mode === 'adaptive');
+	let editingOutput = $state(false);
+	let outputName = $state('');
+	let outputError = $state(false);
+	const outputCurve = $derived(
+		editingOutput && eqStore.mode === 'adaptive' && eqStore.outputEnabled
+			? eqStore.outputProfile?.gains
+			: undefined
+	);
+	const shownGains = $derived(outputCurve ?? eqStore.appliedGains);
+	const bandsLocked = $derived(outputCurve ? isYouTube || !eqStore.enabled : locked);
 
 	const TRACK_HEIGHT = 260;
 	const GAIN_RANGE = EQ_MAX_GAIN - EQ_MIN_GAIN;
 	const DB_TICKS = [12, 6, 0, -6, -12];
 
 	let draggingIndex = $state<number | null>(null);
-	let trackRefs: HTMLDivElement[] = [];
+	const trackRefs = $state<HTMLDivElement[]>([]);
 
 	function gainToY(gain: number): number {
 		return ((EQ_MAX_GAIN - gain) / GAIN_RANGE) * TRACK_HEIGHT;
@@ -69,7 +93,7 @@
 	}
 
 	function handlePointerDown(index: number, e: PointerEvent): void {
-		if (locked) return;
+		if (bandsLocked) return;
 		e.preventDefault();
 		draggingIndex = index;
 		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -83,7 +107,7 @@
 	function updateGainFromPointer(index: number, e: PointerEvent): void {
 		const track = trackRefs[index];
 		if (!track) return;
-		eqStore.setBandGain(index, yToGain(e.clientY - track.getBoundingClientRect().top));
+		setBandGain(index, yToGain(e.clientY - track.getBoundingClientRect().top));
 	}
 
 	function handlePresetChange(e: Event): void {
@@ -93,7 +117,7 @@
 
 	// Arrow keys step a band by half a decibel, Home and End jump to the limits.
 	function handleBandKeydown(index: number, e: KeyboardEvent): void {
-		if (locked) return;
+		if (bandsLocked) return;
 		const steps: Record<string, number> = {
 			ArrowUp: 0.5,
 			ArrowRight: 0.5,
@@ -101,13 +125,18 @@
 			ArrowLeft: -0.5
 		};
 		let gain: number;
-		if (e.key in steps) gain = eqStore.gains[index] + steps[e.key];
+		if (e.key in steps) gain = shownGains[index] + steps[e.key];
 		else if (e.key === 'Home') gain = EQ_MIN_GAIN;
 		else if (e.key === 'End') gain = EQ_MAX_GAIN;
 		else return;
 		e.preventDefault();
 		e.stopPropagation();
-		eqStore.setBandGain(index, Math.max(EQ_MIN_GAIN, Math.min(EQ_MAX_GAIN, gain)));
+		setBandGain(index, gain);
+	}
+
+	function setBandGain(index: number, gain: number): void {
+		if (outputCurve) eqStore.setOutputBandGain(index, gain);
+		else eqStore.setBandGain(index, gain);
 	}
 </script>
 
@@ -176,13 +205,75 @@
 		</p>
 	{/if}
 
-	<ToggleRow
-		label="Adjust for my music"
-		description="Use the preset assigned to the current song, playlist, album or genre."
-		bind:checked={() => eqStore.adaptive, eqStore.setAdaptive}
+	<SelectField
+		label="Equalizer mode"
+		size="sm"
+		options={[...modes]}
+		bind:value={() => eqStore.mode, eqStore.setMode}
 	/>
-	{#if eqStore.adaptive}
-		<p class="text-sm text-muted">{eqStore.adaptiveName ?? 'Flat'}</p>
+
+	{#if eqStore.mode === 'adaptive'}
+		<ToggleRow
+			label="Adjust for my music"
+			description="Use the preset assigned to the current song, playlist, album or genre."
+			bind:checked={() => eqStore.musicEnabled, eqStore.setMusicEnabled}
+		/>
+		{#if eqStore.adaptive}
+			<p class="text-sm text-muted">{eqStore.adaptiveName ?? 'Flat'}</p>
+		{/if}
+		<ToggleRow
+			label="Adjust for output"
+			description="Apply a correction saved on this device for your headphones or speakers."
+			bind:checked={() => eqStore.outputEnabled, eqStore.setOutputEnabled}
+		/>
+		{#if eqStore.outputEnabled}
+			<div class="grid gap-3">
+				<SelectField
+					label="Output profile"
+					size="sm"
+					options={outputOptions}
+					bind:value={() => eqStore.outputProfile?.name ?? '', eqStore.selectOutput}
+				/>
+				<form
+					class="flex flex-wrap items-end gap-2"
+					onsubmit={(event) => {
+						event.preventDefault();
+						outputError = !eqStore.addOutput(outputName);
+						if (!outputError) {
+							outputName = '';
+							editingOutput = true;
+						}
+					}}
+				>
+					<div class="min-w-0 flex-1">
+						<TextField label="New output profile" bind:value={outputName} maxlength={80} />
+					</div>
+					<Button type="submit" size="sm" disabled={!outputName.trim()}>Add</Button>
+				</form>
+				{#if outputError}
+					<p class="text-sm text-error" role="alert">
+						Use a unique name. You can save up to 20 output profiles.
+					</p>
+				{/if}
+				{#if eqStore.outputProfile}
+					<div class="flex flex-wrap gap-2">
+						<Button size="sm" variant="outline" onclick={() => (editingOutput = !editingOutput)}>
+							{outputCurve ? 'Show applied curve' : 'Edit output correction'}
+						</Button>
+						<Button
+							size="sm"
+							variant="ghost"
+							onclick={() => {
+								removeProfile = eqStore.outputProfile?.name;
+								confirmingRemoval = removeProfile !== undefined;
+							}}
+						>
+							Remove profile
+						</Button>
+					</div>
+				{/if}
+			</div>
+		{/if}
 	{/if}
 
 	<div class="flex items-center gap-2" class:dn-eq-locked={locked}>
@@ -212,7 +303,7 @@
 
 	<SavedEqualizerPresets {locked} />
 
-	<div class="dn-eq-bands" class:dn-eq-locked={locked}>
+	<div class="dn-eq-bands" class:dn-eq-locked={bandsLocked}>
 		<div class="dn-eq-scale" style:height="{TRACK_HEIGHT}px" aria-hidden="true">
 			{#each DB_TICKS as tick (tick)}
 				<span>{tick > 0 ? '+' : ''}{tick}</span>
@@ -220,9 +311,9 @@
 		</div>
 
 		{#each { length: EQ_BAND_COUNT } as _, i (i)}
-			{@const band = fill(eqStore.appliedGains[i])}
+			{@const band = fill(shownGains[i])}
 			<div class="dn-eq-band">
-				<span class="dn-eq-value" aria-hidden="true">{formatGain(eqStore.appliedGains[i])}</span>
+				<span class="dn-eq-value" aria-hidden="true">{formatGain(shownGains[i])}</span>
 				<div
 					class="dn-eq-track"
 					class:dn-eq-track--dragging={draggingIndex === i}
@@ -234,25 +325,40 @@
 					onpointercancel={() => (draggingIndex = null)}
 					onkeydown={(e) => handleBandKeydown(i, e)}
 					role="slider"
-					tabindex={locked ? -1 : 0}
+					tabindex={bandsLocked ? -1 : 0}
 					aria-label="{EQ_FREQUENCY_LABELS[i]} Hz"
 					aria-orientation="vertical"
-					aria-disabled={locked}
+					aria-disabled={bandsLocked}
 					aria-valuemin={EQ_MIN_GAIN}
 					aria-valuemax={EQ_MAX_GAIN}
-					aria-valuenow={eqStore.appliedGains[i]}
-					aria-valuetext="{eqStore.appliedGains[i]} dB"
+					aria-valuenow={shownGains[i]}
+					aria-valuetext="{shownGains[i]} dB"
 				>
 					<span class="dn-eq-rail"></span>
 					<span class="dn-eq-zero" style:top="{gainToY(0)}px"></span>
 					<span class="dn-eq-fill" style:top={band.top} style:height={band.height}></span>
-					<span class="dn-eq-thumb" style:top="{gainToY(eqStore.appliedGains[i]) - 8}px"></span>
+					<span class="dn-eq-thumb" style:top="{gainToY(shownGains[i]) - 8}px"></span>
 				</div>
 				<span class="dn-eq-hz" aria-hidden="true">{EQ_FREQUENCY_LABELS[i]}</span>
 			</div>
 		{/each}
 	</div>
 </div>
+
+<ConfirmDialog
+	bind:open={confirmingRemoval}
+	title="Remove output profile?"
+	message={removeProfile
+		? `Remove ${removeProfile} and its saved correction from this device?`
+		: undefined}
+	confirmLabel="Remove profile"
+	tone="danger"
+	onclose={() => (removeProfile = undefined)}
+	onconfirm={() => {
+		if (removeProfile) eqStore.removeOutput(removeProfile);
+		removeProfile = undefined;
+	}}
+/>
 
 <style>
 	.dn-sound-head {

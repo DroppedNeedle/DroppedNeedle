@@ -1,9 +1,11 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { page } from 'vitest/browser';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { apiError, fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import type { PlaybackSource } from '../playback/types';
+import EqView from '../components/EqView.svelte';
 import AdaptiveEqualizerTestHarness from './AdaptiveEqualizerTestHarness.svelte';
 import { eqStore } from './eq.svelte';
 import { playerStore } from './player.svelte';
@@ -70,11 +72,13 @@ it('holds the curve through resolve retries and clears it after an unmatched tra
 		})
 	);
 	if (!eqStore.enabled) eqStore.toggleEq();
-	eqStore.setAdaptive(true);
+	eqStore.setMode('adaptive');
+	eqStore.setMusicEnabled(true);
 	onTestFinished(() => {
 		next.resolve([]);
 		authStore.clear();
-		eqStore.setAdaptive(false);
+		eqStore.setMusicEnabled(false);
+		eqStore.setMode('manual');
 		if (eqStore.enabled) eqStore.toggleEq();
 		playerStore.stop();
 	});
@@ -92,4 +96,26 @@ it('holds the curve through resolve retries and clears it after an unmatched tra
 	await expect.poll(() => eqStore.appliedGains[0]).toBe(2);
 	authStore.clear();
 	await expect.poll(() => eqStore.appliedGains[0]).toBe(0);
+});
+
+it('keeps an output profile until its removal is confirmed', async () => {
+	eqStore.setMode('adaptive');
+	eqStore.setOutputEnabled(true);
+	expect(eqStore.addOutput('Test desk')).toBe(true);
+	onTestFinished(() => {
+		eqStore.removeOutput('Test desk');
+		eqStore.setOutputEnabled(false);
+		eqStore.setMode('manual');
+	});
+	await renderWithQuery(EqView, {});
+	const remove = page.getByRole('button', { name: 'Remove profile' });
+	await remove.click();
+	const dialog = page.getByRole('dialog', { name: 'Remove output profile?' });
+	await expect.element(dialog).toBeVisible();
+	await dialog.getByRole('button', { name: 'Cancel' }).click();
+	await expect.element(dialog).not.toBeInTheDocument();
+	expect(eqStore.outputProfile?.name).toBe('Test desk');
+	await remove.click();
+	await dialog.getByRole('button', { name: 'Remove profile' }).click();
+	await expect.poll(() => eqStore.outputNames.includes('Test desk')).toBe(false);
 });

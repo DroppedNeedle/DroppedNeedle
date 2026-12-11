@@ -108,7 +108,15 @@ Native v3 clients can save up to 32 named ten-band curves per account. Read the 
 
 Each player applies its own equalizer. Output correction and the current equalizer mode are device preferences.
 
-Turn on **Adjust for my music** in **Sound** to switch to adaptive music curves. Choose a saved preset and open **Adaptive assignments** to assign it to the current song, album, playlist, a genre on the song, or your account default. Switching back restores your manual curve.
+Choose **Adaptive** in **Sound** to start from a flat curve and enable either
+adjustment. **Adjust for my music** applies the matching preset for the song.
+In **Adaptive assignments**, choose where each preset applies.
+
+Use **Adjust for output** to select or create a profile on this browser.
+A new profile starts flat. Select **Edit output correction** to change its
+bands, then **Show applied curve** to see the combined result. When both
+adjustments are on, their gains add within the player's EQ range. Choose
+**Manual** to restore your previous manual curve.
 
 Adaptive players can save preset assignments for tracks, playlists, albums and genres. Prepare up to 32 local tracks at once with `POST /api/v3/me/equalizer-presets/resolve` and a `track_ids` array. Use the returned `requested_track_id` to associate each result with your queue, even when its file is now indexed under a new ID. Fetch curves ahead of playback and start flat if a result is unavailable. Include `playlist_id` only when playback started from that playlist. A matching track assignment wins first, followed by playlist, album, the highest-priority matching genre and the listener's default. Use the returned rule to show which curve is active. Combine the saved output correction with that curve on the player.
 
