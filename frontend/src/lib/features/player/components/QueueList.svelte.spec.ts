@@ -1,6 +1,6 @@
 import { page } from 'vitest/browser';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fakeApi } from '$lib/test/api';
+import { apiError, fakeApi, type FakeRequest } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import type { QueueItem } from '$lib/features/player/playback/types';
 
@@ -41,6 +41,22 @@ import { queryClient } from '$lib/queries/QueryClient';
 
 const RATINGS: Record<string, number> = { 'track-0': 5, 'track-1': 2, 'track-2': 4, 'track-4': 1 };
 
+// Library tracks are not measured yet.
+const UNMEASURED = {
+	track_gain_db: null,
+	track_peak: null,
+	album_gain_db: null,
+	album_peak: null
+};
+
+function lookUp({ body }: FakeRequest) {
+	const tracks: Record<string, number> = {};
+	for (const id of (body as { track_ids: string[] }).track_ids) {
+		if (RATINGS[id]) tracks[id] = RATINGS[id];
+	}
+	return { albums: {}, artists: {}, tracks };
+}
+
 const item = (n: number): QueueItem => ({
 	trackSourceId: `track-${n}`,
 	trackName: `Song ${n}`,
@@ -77,19 +93,8 @@ afterEach(() => {
 describe('the queue under a rating floor', () => {
 	it('marks and dims the tracks it skips, keeps them playable and counts only the rest', async () => {
 		fakeApi({
-			// Library tracks are not measured yet.
-			'GET /api/v3/library/tracks/{id}/loudness': {
-				track_gain_db: null,
-				track_peak: null,
-				album_gain_db: null,
-				album_peak: null
-			},
-			'POST /api/v3/ratings/lookup': ({ body }) => {
-				const ids = (body as { track_ids: string[] }).track_ids;
-				const tracks: Record<string, number> = {};
-				for (const id of ids) if (RATINGS[id]) tracks[id] = RATINGS[id];
-				return { albums: {}, artists: {}, tracks };
-			}
+			'GET /api/v3/library/tracks/{id}/loudness': UNMEASURED,
+			'POST /api/v3/ratings/lookup': lookUp
 		});
 		playerStore.appendQueueSilent([0, 1, 2, 3, 4].map(item));
 		skipByRating.setMinStars(4);
@@ -106,6 +111,40 @@ describe('the queue under a rating floor', () => {
 		await skipped.click();
 		await expect.poll(() => playerStore.currentIndex).toBe(1);
 	});
+
+	it('asks once a song while the ratings fail, and skips again once they come', async () => {
+		let down = true;
+		const server = fakeApi({
+			'GET /api/v3/library/tracks/{id}/loudness': UNMEASURED,
+			'POST /api/v3/ratings/lookup': (request) =>
+				down ? apiError(503, 'SERVER_BUSY') : lookUp(request)
+		});
+		const reads = () => server.calls('POST /api/v3/ratings/lookup').length;
+		playerStore.playQueue([0, 1, 2, 3, 4].map(item));
+		skipByRating.setMinStars(5);
+		await renderWithQuery(QueueList, { oncleared: () => undefined }, { client: queryClient });
+		await expect.element(page.getByText('4 upcoming')).toBeVisible();
+		const failed = () =>
+			queryClient
+				.getQueryCache()
+				.getAll()
+				.some((query) => query.state.errorUpdateCount > 0);
+		await expect.poll(failed).toBe(true);
+
+		// With no ratings nothing is skipped: Song 1 plays with its two stars.
+		playerStore.nextTrack();
+		await expect.poll(() => playerStore.currentIndex).toBe(1);
+		expect(reads()).toBe(2);
+
+		// Song 2 has four.
+		down = false;
+		playerStore.nextTrack();
+		await expect.poll(() => playerStore.currentIndex).toBe(3);
+		await expect
+			.element(page.getByRole('button', { name: /Song 4/ }).getByText('Skips'))
+			.toBeVisible();
+		expect(reads()).toBe(3);
+	});
 });
 
 describe('local album artwork in the queue', () => {
@@ -114,12 +153,7 @@ describe('local album artwork in the queue', () => {
 
 	it('uses coverUrl for a queued local track with a UUID albumId and draws only the placeholder when art is missing', async () => {
 		fakeApi({
-			'GET /api/v3/library/tracks/{id}/loudness': {
-				track_gain_db: null,
-				track_peak: null,
-				album_gain_db: null,
-				album_peak: null
-			},
+			'GET /api/v3/library/tracks/{id}/loudness': UNMEASURED,
 			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
 		});
 		const ownArtUrl = `/api/v3/library/albums/${LOCAL_ALBUM_ID}/artwork?size=250`;

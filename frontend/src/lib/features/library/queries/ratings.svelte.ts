@@ -70,11 +70,17 @@ export type TrackRatings = ReadonlyMap<string, number>;
 // read in pieces of this many.
 const TRACK_PIECE = 500;
 
-// A change to a cached rating lookup's data, for a store that reads the cache.
+// A change to a cached rating lookup's data, for a store that reads the cache:
+// an answer, a cancelled read put back, or a lookup let go. A read that starts
+// or fails changes none, and the player would ask again the moment one fails.
 const followRatings = createSubscriber((update) =>
 	queryClient.getQueryCache().subscribe((event) => {
 		if (event.query.queryKey[1] !== RatingQueryKeyFactory.feature) return;
-		if (event.type === 'updated' || event.type === 'removed') update();
+		const changed =
+			event.type === 'updated'
+				? event.action.type === 'success' || event.action.type === 'setState'
+				: event.type === 'removed';
+		if (changed) update();
 	})
 );
 
