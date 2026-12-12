@@ -250,9 +250,7 @@ fn artist_bound_values(bounds: &ArtistBounds, scope: ArtistScope) -> Vec<Value> 
     values
 }
 
-/// The track list's text and scope values: the search's binds, or the
-/// LIKE pattern four times, then the album, artist and genre binds of
-/// [`sql::TRACK_SCOPE`].
+/// Text search binds, then the filters in [`sql::TRACK_SCOPE`].
 fn track_filter_values(
     search: Option<&TextSearch>,
     pattern: Option<&str>,
@@ -285,6 +283,13 @@ fn track_filter_values(
     ]);
     values.extend(rating_values(filter.rating.as_ref()));
     values.extend(lossless_values(filter.lossless));
+    if let Some(smart) = &filter.smart {
+        values.extend([
+            Value::Text(smart.rules_json.clone()),
+            Value::Text(smart.user_id.clone()),
+            Value::Integer(i64::from(smart.minimum_matches)),
+        ]);
+    }
     values
 }
 
@@ -1128,11 +1133,12 @@ impl LocalCatalog {
             Some(short) => sql::track_letters_words(short, sort, favorites),
             None => sql::track_letters_like(sort, favorites),
         };
+        let rules = filter.smart.is_some();
         self.letters(
             format!("track letters {sort:?} {filter:?}"),
-            favorites || filter.rating.is_some(),
+            favorites || filter.rating.is_some() || rules,
             "library.tracks.letters",
-            text,
+            sql::track_rules_sql(text, rules),
             values,
         )
         .await
@@ -1159,6 +1165,7 @@ impl LocalCatalog {
         let width = keys.len();
         let favorites_of = filter.favorites_of.clone();
         let favorites = favorites_of.is_some();
+        let rules = filter.smart.is_some();
         let mut walk = Vec::new();
         walk.extend(favorites_value(
             favorites_of.as_deref(),
@@ -1169,16 +1176,13 @@ impl LocalCatalog {
         }
         walk.extend(filter_values.iter().cloned());
         let start = self
-            .page_start(
-                "library.tracks.list",
-                after,
-                width,
-                walk.clone(),
-                || match short {
+            .page_start("library.tracks.list", after, width, walk.clone(), || {
+                let text = match short {
                     Some(short) => sql::track_key_at_words(short, sort, descending, favorites),
                     None => sql::track_key_at_like(sort, descending, favorites),
-                },
-            )
+                };
+                sql::track_rules_sql(text, rules)
+            })
             .await?;
         let (items, next) = match start {
             Start::PastEnd => (Vec::new(), None),
@@ -1199,6 +1203,7 @@ impl LocalCatalog {
                     (None, false) => sql::track_page_like(sort, descending, after_cursor),
                     (None, true) => sql::favorite_track_page_like(sort, descending, after_cursor),
                 };
+                let text = sql::track_rules_sql(text, rules);
                 let keyed = self
                     .read("library.tracks.list", move |conn| {
                         rows(conn, &text, &values, |row| {
@@ -1216,6 +1221,7 @@ impl LocalCatalog {
             && filter.formats.is_empty()
             && filter.lossless.is_none()
             && filter.rating.is_none()
+            && !rules
             && favorites_of.is_none();
         // Unfiltered, the maintained exact count of indexed tracks
         // (`catalog_track_format_stats`) answers.
@@ -1228,8 +1234,8 @@ impl LocalCatalog {
             unsigned(total)
         } else {
             let favorites = favorites_of.is_some();
-            // A rating does not move the catalog revision either.
-            let uncached = favorites || filter.rating.is_some();
+            // Account ratings and favourites do not move the catalog revision.
+            let uncached = favorites || filter.rating.is_some() || rules;
             let mut count_values: Vec<Value> = favorites_of.map(Value::Text).into_iter().collect();
             count_values.extend(filter_values);
             let totals = self
@@ -1244,7 +1250,8 @@ impl LocalCatalog {
                             (None, false) => sql::TRACK_COUNT_LIKE.text().to_owned(),
                             (None, true) => sql::FAVORITE_TRACK_COUNT_LIKE.text().to_owned(),
                         };
-                        let total: i64 = scalar(conn, &text, &count_values)?;
+                        let total: i64 =
+                            scalar(conn, &sql::track_rules_sql(text, rules), &count_values)?;
                         Ok(vec![unsigned(total)])
                     },
                 )

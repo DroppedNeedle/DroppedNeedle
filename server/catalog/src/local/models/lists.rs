@@ -385,4 +385,6 @@ pub struct TrackQuery {
     /// Only the caller's favourites. Without `sort`, the newest favourite
     /// comes first, and `order=asc` puts the oldest first.
     pub favorites: Option<bool>,
+    /// A JSON-encoded `TrackRuleGroup`, combined with the other track filters.
+    pub rules: Option<String>,
 }

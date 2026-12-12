@@ -31,6 +31,7 @@ pub(crate) mod sql;
 pub mod sqlite;
 pub mod store;
 pub mod stores;
+pub mod track_rules;
 
 use std::sync::Arc;
 

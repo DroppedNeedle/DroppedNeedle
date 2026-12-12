@@ -26332,6 +26332,15 @@
             }
           },
           {
+            "name": "rules",
+            "in": "query",
+            "description": "A JSON-encoded `TrackRuleGroup`, combined with the other track filters.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "include_play_stats",
             "in": "query",
             "description": "Include the caller's play count and most recent play time for each\nitem on this page.",
@@ -26518,6 +26527,15 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "rules",
+            "in": "query",
+            "description": "A JSON-encoded `TrackRuleGroup`, combined with the other track filters.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -86865,6 +86883,12 @@
           }
         }
       },
+      "TrackEqualityOperator": {
+        "type": "string",
+        "enum": [
+          "is"
+        ]
+      },
       "TrackEvidenceView": {
         "type": "object",
         "description": "How one file fits a candidate release.",
@@ -86918,6 +86942,13 @@
             "description": "The file's title as the library shows it."
           }
         }
+      },
+      "TrackGenreOperator": {
+        "type": "string",
+        "enum": [
+          "is",
+          "isNot"
+        ]
       },
       "TrackIdentifier": {
         "type": "object",
@@ -87344,6 +87375,14 @@
           }
         }
       },
+      "TrackRatingOperator": {
+        "type": "string",
+        "enum": [
+          "is",
+          "atLeast",
+          "atMost"
+        ]
+      },
       "TrackRef": {
         "type": "object",
         "description": "One track inside a section.",
@@ -87420,6 +87459,129 @@
             "description": "Track title."
           }
         }
+      },
+      "TrackRule": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "rating"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/TrackRatingOperator"
+              },
+              "value": {
+                "type": "integer",
+                "format": "int32",
+                "maximum": 5,
+                "minimum": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "favorite"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/TrackEqualityOperator"
+              },
+              "value": {
+                "type": "boolean"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "artist"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/TrackEqualityOperator"
+              },
+              "value": {
+                "type": "string",
+                "description": "A local library artist ID."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "genre"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/TrackGenreOperator"
+              },
+              "value": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "TrackRuleGroup": {
+        "type": "object",
+        "required": [
+          "match",
+          "rules"
+        ],
+        "properties": {
+          "match": {
+            "$ref": "#/components/schemas/TrackRuleMode"
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackRule"
+            },
+            "maxItems": 8
+          }
+        },
+        "additionalProperties": false
+      },
+      "TrackRuleMode": {
+        "type": "string",
+        "enum": [
+          "all",
+          "any"
+        ]
       },
       "TrackSoundView": {
         "type": "object",
