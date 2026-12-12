@@ -1,4 +1,4 @@
-import { untrack } from 'svelte';
+import { onDestroy, untrack } from 'svelte';
 import { createQuery } from '@tanstack/svelte-query';
 import { ApiError } from '$lib/api/errors';
 import { authStore } from '$lib/stores/authStore.svelte';
@@ -38,6 +38,7 @@ export function useAdaptiveEqualizerPlayback() {
 	const trackId = $derived(current?.sourceType === 'local' ? current.trackSourceId : undefined);
 	const playlist = $derived(fromPlaylist(current?.playedFrom));
 	let appliedFor: string | undefined;
+	onDestroy(() => eqStore.applyAdaptive(undefined, null));
 	const query = createQuery(() => {
 		const user = authStore.user?.id;
 		const index = playerStore.currentIndex;
@@ -71,7 +72,7 @@ export function useAdaptiveEqualizerPlayback() {
 		}
 		// Keep the audible curve while the next queue block resolves, but only
 		// for the same signed-in listener.
-		if (appliedFor === user && (query.isPending || retryableResolveFailure(query.error))) return;
+		if (appliedFor === user && query.isPending && query.isFetching) return;
 		const result = query.isError
 			? undefined
 			: query.data?.find((match) => match.requested_track_id === trackId);

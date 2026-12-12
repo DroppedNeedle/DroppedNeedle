@@ -246,15 +246,23 @@
 					}}
 				>
 					<div class="min-w-0 flex-1">
-						<TextField label="New output profile" bind:value={outputName} maxlength={80} />
+						<TextField
+							label="New output profile"
+							bind:value={
+								() => outputName,
+								(value) => {
+									outputName = value;
+									outputError = false;
+								}
+							}
+							error={outputError
+								? 'Use a unique name. You can save up to 20 output profiles.'
+								: null}
+							maxlength={80}
+						/>
 					</div>
 					<Button type="submit" size="sm" disabled={!outputName.trim()}>Add</Button>
 				</form>
-				{#if outputError}
-					<p class="text-sm text-error" role="alert">
-						Use a unique name. You can save up to 20 output profiles.
-					</p>
-				{/if}
 				{#if eqStore.outputProfile}
 					<div class="flex flex-wrap gap-2">
 						<Button size="sm" variant="outline" onclick={() => (editingOutput = !editingOutput)}>

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { ApiError } from '$lib/api/errors';
 	import Button from '$lib/ui/Button.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
@@ -36,8 +37,12 @@
 		try {
 			await save(assignPreset(presets, target, selected));
 			if (userId === authStore.user?.id) onclose();
-		} catch {
-			if (userId === authStore.user?.id) error = "Couldn't save the equalizer assignment.";
+		} catch (cause) {
+			if (userId === authStore.user?.id)
+				error =
+					cause instanceof ApiError && [400, 409].includes(cause.status)
+						? cause.message
+						: "Couldn't save the equalizer assignment.";
 		} finally {
 			saving = false;
 		}
@@ -48,6 +53,7 @@
 	<form class="space-y-3" onsubmit={apply}>
 		{#if query.isError}
 			<p role="alert" class="text-sm text-error">Couldn't load saved equalizer presets.</p>
+			<Button size="sm" type="button" onclick={() => void query.refetch()}>Retry</Button>
 		{:else if query.isSuccess && presets.length === 0}
 			<p class="text-sm text-muted">Save a preset in the player's Sound panel first.</p>
 		{:else}

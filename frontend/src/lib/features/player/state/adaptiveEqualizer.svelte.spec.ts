@@ -29,6 +29,7 @@ it('holds the curve through resolve retries and clears it after an unmatched tra
 		[endpoint]: ({ body }) => {
 			const [id] = (body as { track_ids: string[] }).track_ids;
 			if (id === 'first') return result(id, 2);
+			if (id === 'offline') return apiError(503, 'UNAVAILABLE', 'Try again');
 			if (id === 'unmatched') return [];
 			if (nextAttempts++ === 0) return apiError(503, 'UNAVAILABLE', 'Try again');
 			return next.promise;
@@ -90,6 +91,11 @@ it('holds the curve through resolve retries and clears it after an unmatched tra
 	expect(eqStore.appliedGains[0]).toBe(2);
 	next.resolve(result('next', 4));
 	await expect.poll(() => eqStore.appliedGains[0]).toBe(4);
+	select('offline');
+	await expect.poll(() => eqStore.appliedGains[0], { timeout: 5500 }).toBe(0);
+	expect(eqStore.adaptiveName).toBeNull();
+	select('first');
+	await expect.poll(() => eqStore.appliedGains[0]).toBe(2);
 	select('unmatched');
 	await expect.poll(() => eqStore.appliedGains[0]).toBe(0);
 	select('first');

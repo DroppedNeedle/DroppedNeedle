@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { createUuid } from '$lib/utils/uuid';
 	import { createQuery } from '@tanstack/svelte-query';
 	import {
 		getEqualizerGenresQuery,
@@ -67,7 +68,7 @@
 		...presets.map(({ id, name }) => ({ value: id, label: name }))
 	]);
 	const assignmentOptions = $derived([
-		...choices.map(({ target, label }) => ({ value: targetKey(target), label })),
+		...choices.map(({ target, label }) => ({ value: target.scope, label })),
 		{ value: 'genre', label: 'Library genre' }
 	]);
 	const genreOptions = $derived([
@@ -79,8 +80,7 @@
 	]);
 	const scopeLabels = { track: 'Song', album: 'Album', playlist: 'Playlist' };
 	const chosen = $derived.by<Target | undefined>(() => {
-		if (choice !== 'genre')
-			return choices.find(({ target }) => targetKey(target) === choice)?.target;
+		if (choice !== 'genre') return choices.find(({ target }) => target.scope === choice)?.target;
 		if (!genreName) return;
 		if (genrePriority === undefined) return { scope: 'genre', value: genreName };
 		if (Number.isInteger(genrePriority) && genrePriority >= 1 && genrePriority <= 256) {
@@ -94,7 +94,7 @@
 			return typeof target.value === 'string' ? target.value : target.value.name;
 		if (target.scope === 'default') return 'Account default';
 		const current = choices.find((choice) => targetKey(choice.target) === targetKey(target));
-		if (!current) return scopeLabels[target.scope];
+		if (!current) return `${scopeLabels[target.scope]} · ${target.value.slice(0, 8)}`;
 		if (target.scope === 'track') return now?.trackName ?? current.label;
 		return target.scope === 'album' ? (now?.albumName ?? current.label) : current.label;
 	}
@@ -119,7 +119,7 @@
 		void write(assignPreset(presets, target, remove ? '' : id), id);
 	}
 
-	async function write(curves: Preset[], id: string) {
+	async function write(curves: Preset[], id: string, addedName?: string) {
 		const user = authStore.user?.id;
 		pending = true;
 		error = '';
@@ -127,7 +127,7 @@
 			await save(curves);
 			if (authStore.user?.id === user) {
 				selected = id;
-				name = '';
+				if (name === addedName) name = '';
 			}
 		} catch (cause) {
 			if (authStore.user?.id === user)
@@ -138,8 +138,9 @@
 	}
 
 	function add() {
-		const id = crypto.randomUUID();
-		void write([...presets, { id, name: name.trim(), gains_db: [...eqStore.gains] }], id);
+		if (locked || pending || !name.trim() || presets.length >= 32) return;
+		const id = createUuid();
+		void write([...presets, { id, name: name.trim(), gains_db: [...eqStore.gains] }], id, name);
 	}
 </script>
 
@@ -270,7 +271,11 @@
 				maxlength={64}
 				bind:value={name}
 			/>
-			<Button type="submit" size="sm" disabled={pending || !name.trim() || presets.length >= 32}>
+			<Button
+				type="submit"
+				size="sm"
+				disabled={locked || pending || !name.trim() || presets.length >= 32}
+			>
 				Save current curve
 			</Button>
 		</form>
