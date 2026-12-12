@@ -400,6 +400,8 @@ describe('effects', () => {
 		expect(check([U, 'library', 'catalog', 'track-block', { limit: 100 }, 0])).toBe(false);
 		expect(check([U, 'library', 'catalog', 'album-detail', 'a1'])).toBe(false);
 		const favorite = '{"match":"all","rules":[{"field":"favorite","op":"is","value":false}]}';
+		expect(check([U, 'library', 'catalog', 'artist-block', { rules: favorite }, 0])).toBe(true);
+		expect(check([U, 'library', 'catalog', 'album-letters', { rules: favorite }])).toBe(true);
 		const rating = '{"match":"all","rules":[{"field":"rating","op":"is","value":5}]}';
 		expect(check([U, 'library', 'catalog', 'track-letters', { rules: favorite }])).toBe(true);
 		expect(check([U, 'library', 'catalog', 'track-block', { rules: rating }, 0])).toBe(false);
