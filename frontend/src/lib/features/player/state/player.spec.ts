@@ -117,6 +117,7 @@ import { createPlaybackSource } from '$lib/features/player/playback/createSource
 import { audioFocus } from './audioFocus.svelte';
 import { skipByRating } from './skipByRating.svelte';
 import { queryClient } from '$lib/queries/QueryClient';
+import { muxEventStream } from '$lib/queries/events/MuxEventStream';
 import { RatingQueryKeyFactory } from '$lib/queries/featureKeys';
 
 function makeItem(overrides: Partial<QueueItem> = {}): QueueItem {
@@ -1129,6 +1130,18 @@ describe('track failure reporting', () => {
 				expect(loads().at(-1).seekTo.mock.calls).toEqual([[spot]]);
 				say('playing');
 			}
+			// A heartbeat that is answered again says so too, and nothing else is asked.
+			await outOfReach();
+			versionAsks = 0;
+			const before = loads().length;
+			muxEventStream.serverBack();
+			await vi.advanceTimersByTimeAsync(0);
+			muxEventStream.serverBack();
+			expect([loads().length - before, versionAsks]).toEqual([1, 0]);
+			say('playing');
+			muxEventStream.serverBack();
+			await vi.advanceTimersByTimeAsync(MINUTE);
+			expect(loads()).toHaveLength(before + 1);
 			await outOfReach();
 
 			// Next works all the while.

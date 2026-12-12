@@ -21,6 +21,8 @@ export interface MuxEventStream {
 	onMissed: (listener: () => void) => MuxUnsubscribe;
 	/** The server answers again after it did not: a stream that waits for its turn opens now. */
 	serverBack: () => void;
+	/** Tells whatever else waits for the server that it answers again. */
+	onBack: (listener: () => void) => MuxUnsubscribe;
 	/** Whether `event` is one of those the stream repeats as it opens. */
 	isRepeat: (event: Event) => boolean;
 	/** Keeps the stream open while the tab is hidden too, until the release it returns. */
@@ -126,6 +128,7 @@ export function createMuxEventStream(
 	const wrappedListeners = new WeakMap<MuxEventListener, MuxEventListener>();
 	const connectListeners = new Set<MuxConnectListener>();
 	const missedListeners = new Set<() => void>();
+	const backListeners = new Set<() => void>();
 
 	function persistCursor(): void {
 		if (currentUserId && lastEpoch !== null && lastSeq !== null) {
@@ -335,6 +338,12 @@ export function createMuxEventStream(
 
 		serverBack(): void {
 			if (!source && reopenTimer !== undefined) open();
+			for (const listener of [...backListeners]) listener();
+		},
+
+		onBack(listener: () => void): MuxUnsubscribe {
+			backListeners.add(listener);
+			return () => void backListeners.delete(listener);
 		},
 
 		isRepeat(event: Event): boolean {
