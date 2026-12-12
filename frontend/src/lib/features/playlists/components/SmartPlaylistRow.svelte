@@ -27,7 +27,7 @@
 		class="pl-smart__link"
 	>
 		<h3 class="pl-smart__name">{playlist.name}</h3>
-		<p class="pl-smart__meta">{ruleLabel(playlist.min_rating)}</p>
+		<p class="pl-smart__meta">{ruleLabel(playlist)}</p>
 	</a>
 	<div class="pl-smart__actions">
 		<IconButton

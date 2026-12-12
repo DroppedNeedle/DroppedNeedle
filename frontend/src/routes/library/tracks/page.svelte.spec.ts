@@ -485,4 +485,96 @@ describe('library tracks page', () => {
 			rating_mode: 'at_most'
 		});
 	});
+
+	it('applies the same smart rules to the list, letters and shuffle', async () => {
+		const artist = {
+			id: 'artist-1',
+			name: 'Aurora',
+			identity_state: 'local_only',
+			album_count: 1,
+			track_count: 1,
+			led_track_count: 1,
+			appearance_album_count: 0,
+			appearance_track_count: 0,
+			art_missing: false,
+			favorite: false
+		};
+		const api = fakeApi({
+			'GET /api/v3/library/tracks': { items: [track('t1', 'First Song', 'Aurora')], total: 1 },
+			'GET /api/v3/library/tracks/letters': { letters: [{ key: 'F', position: 0, count: 1 }] },
+			'GET /api/v3/library/artists': {
+				items: [artist],
+				total: 1,
+				album_artist_total: 1,
+				contributor_total: 0
+			},
+			'GET /api/v3/library/artists/{id}': artist,
+			'POST /api/v3/smart-playlists': {
+				id: 'keepers',
+				name: 'Keepers',
+				revision: 1,
+				track_count: 1,
+				cover_urls: []
+			},
+			'GET /api/v3/library/stats': stats
+		});
+		testPage.url.searchParams.set('sort', 'title');
+		await renderWithQuery(TracksPage, {});
+		await expect.element(page.getByText('First Song')).toBeVisible();
+		await page.getByRole('button', { name: 'All formats' }).click();
+		await page.getByRole('button', { name: 'Smart filters' }).click();
+		const dialog = page.getByRole('dialog', { name: 'Smart filters' });
+		await expect.element(dialog).toBeVisible();
+		await userEvent.selectOptions(dialog.getByRole('combobox', { name: 'Match' }), 'any');
+		const addRule = dialog.getByRole('button', { name: 'Add rule' });
+		await addRule.click();
+		await addRule.click();
+		await userEvent.selectOptions(
+			dialog.getByRole('group', { name: 'Rule 2' }).getByRole('combobox', { name: 'Field' }),
+			'artist'
+		);
+		await userEvent.fill(dialog.getByRole('searchbox', { name: 'Search library artists' }), 'Aur');
+		await dialog.getByRole('button', { name: 'Aurora' }).click();
+		await dialog.getByRole('button', { name: 'Apply' }).click();
+
+		const rules = JSON.stringify({
+			match: 'any',
+			rules: [
+				{ field: 'rating', op: 'atLeast', value: 4 },
+				{ field: 'artist', op: 'is', value: 'artist-1' }
+			]
+		});
+		await expect
+			.poll(() => api.calls('GET /api/v3/library/tracks').at(-1)?.query.get('rules'))
+			.toBe(rules);
+		await expect
+			.poll(() => api.calls('GET /api/v3/library/tracks/letters').at(-1)?.query.get('rules'))
+			.toBe(rules);
+		await page.getByRole('button', { name: 'Shuffle all tracks' }).click();
+		await expect
+			.poll(() =>
+				api
+					.calls('GET /api/v3/library/tracks')
+					.find((call) => call.query.get('sort') === 'random')
+					?.query.get('rules')
+			)
+			.toBe(rules);
+		await page.getByRole('button', { name: /All formats/ }).click();
+		await page.getByRole('button', { name: 'Smart filters' }).click();
+		await dialog.getByRole('button', { name: 'Save rules as playlist' }).click();
+		await page.getByRole('textbox', { name: 'Playlist name' }).fill('Keepers');
+		await page.getByRole('button', { name: 'Save', exact: true }).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/smart-playlists')[0]?.body)
+			.toEqual({
+				name: 'Keepers',
+				definition: {
+					version: 1,
+					rules: JSON.parse(rules),
+					sort: 'title',
+					order: 'asc',
+					limit: 10000
+				}
+			});
+	});
 });

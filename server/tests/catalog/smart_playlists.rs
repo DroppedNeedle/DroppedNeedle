@@ -33,9 +33,62 @@ async fn smart_playlists_scopes_cap_metadata_and_paging() {
     app.stop().await;
 }
 
+async fn phase_create_keys_are_account_scoped(app: &TestApp, ada: &str, bob: &str) {
+    let ada_auth = [("authorization", ada)];
+    let bob_auth = [("authorization", bob)];
+    let key = "ad8c9ec9-6089-4bc5-8818-fe701d38e01e";
+    let body = json!({"name":"Five stars","min_rating":5,"idempotency_key":key});
+
+    let (left, right) = tokio::join!(
+        app.call("POST", BASE, &ada_auth, Some(body.clone())),
+        app.call("POST", BASE, &ada_auth, Some(body.clone()))
+    );
+    let statuses = [left.0, right.0];
+    assert!(statuses.contains(&StatusCode::CREATED) && statuses.contains(&StatusCode::OK));
+    assert_eq!(left.1["id"], right.1["id"]);
+    let (status, separate) = app.call("POST", BASE, &bob_auth, Some(body.clone())).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_ne!(left.1["id"], separate["id"]);
+    let separate_id = separate["id"].as_str().unwrap();
+    let (status, _) = app
+        .call("DELETE", &format!("{BASE}/{separate_id}"), &bob_auth, None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let mut changed = body.clone();
+    changed["name"] = json!("Other rule");
+    let (status, _) = app.call("POST", BASE, &ada_auth, Some(changed)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let id = left.1["id"].as_str().unwrap();
+    let (status, _) = app
+        .call("DELETE", &format!("{BASE}/{id}"), &ada_auth, None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = app.call("POST", BASE, &ada_auth, Some(body)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
 async fn phase_rated_tracks_paging_and_rating_changes(app: &TestApp) {
     let ada = app.login_user("page-ada").await;
     let bob = app.login_user("page-bob").await;
+    phase_create_keys_are_account_scoped(app, &ada.authorization, &bob.authorization).await;
+    // Deleted playlists still protect their keys. Exhausting one listener's
+    // receipt budget cannot block another listener or unkeyed creates.
+    app.seed_with(
+        "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < 9999)
+         INSERT INTO catalog_smart_playlist_creates (user_id, idempotency_key) SELECT ?1, printf('key-%d',n) FROM seq",
+        [&bob.user_id],
+    ).await;
+    let body = json!({"name":"Too many","min_rating":4,"idempotency_key":"5bdf61c2-bbf0-4b34-a8c7-e56a363eb1f0"});
+    let (status, _) = app
+        .call(
+            "POST",
+            BASE,
+            &[("authorization", bob.authorization.as_str())],
+            Some(body),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     let auth = [("authorization", ada.authorization.as_str())];
     // Equal titles throughout exercise the file-id tie breaker at every boundary.
     app.seed(
@@ -84,6 +137,7 @@ async fn phase_rated_tracks_paging_and_rating_changes(app: &TestApp) {
         .await;
     assert_eq!(status, StatusCode::CREATED, "{def}");
     assert_eq!(def["name"], "Five stars");
+    assert_eq!(def["revision"], 1);
     let (status, others) = app
         .call("GET", BASE, &[("authorization", &bob.authorization)], None)
         .await;
@@ -136,13 +190,40 @@ async fn phase_rated_tracks_paging_and_rating_changes(app: &TestApp) {
     let (status, changed) = app
         .call(
             "PUT",
-            &definition,
+            &format!("{definition}?if_revision=1"),
             &auth,
             Some(json!({"name":"Four and five", "min_rating":4})),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(changed["id"], def["id"]);
+    assert_eq!(changed["revision"], 2);
+    for (method, body) in [
+        ("PUT", Some(json!({"name":"Old client", "min_rating":5}))),
+        ("DELETE", None),
+    ] {
+        let (status, _) = app
+            .call(
+                method,
+                &format!("{definition}?if_revision=1"),
+                &auth,
+                body.clone(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, _) = app
+            .call(
+                method,
+                &format!("{definition}?if_revision=2"),
+                &[("authorization", &bob.authorization)],
+                body,
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    let (status, unchanged) = app.call("GET", &definition, &auth, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(unchanged, changed);
     let (status, _) = app
         .call("GET", &format!("{path}?cursor={first_cursor}"), &auth, None)
         .await;
@@ -153,6 +234,145 @@ async fn phase_rated_tracks_paging_and_rating_changes(app: &TestApp) {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(page["total"], 10000);
     assert_eq!(page["items"][0]["id"], "t00001");
+    // A portable rule uses the same library evaluator, account and sort as a
+    // Tracks filter. The saved result limit is independent of the page size.
+    let (status, capabilities) = app
+        .call("GET", &format!("{BASE}/capabilities"), &auth, None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(capabilities["version"], 1);
+    let definition = json!({"version":1,"rules":{"match":"any","rules":[
+        {"field":"rating","op":"is","value":5},
+        {"field":"genre","op":"is","value":"Jazz"}
+    ]},"sort":"title","order":"asc","limit":2});
+    // A group can fit the field limits but exceed the wire limit in UTF-8.
+    let mut oversized = definition.clone();
+    oversized["rules"]["rules"] = json!(vec![
+        json!({"field":"genre","op":"is","value":"音".repeat(160)});
+        8
+    ]);
+    let (status, _) = app
+        .call(
+            "POST",
+            BASE,
+            &auth,
+            Some(json!({"name":"Oversized", "definition": oversized})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, unchanged) = app
+        .call(
+            "GET",
+            &format!("{BASE}?include_rule_groups=true"),
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!(
+        unchanged.as_array().unwrap().len(),
+        1,
+        "invalid create committed"
+    );
+
+    // A portable playlist cannot depend on an administrator's server totals.
+    let mut restricted = definition.clone();
+    restricted["sort"] = json!("server_plays");
+    let (status, _) = app
+        .call(
+            "POST",
+            BASE,
+            &auth,
+            Some(json!({"name":"Restricted", "definition":restricted})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, saved) = app
+        .call(
+            "POST",
+            BASE,
+            &auth,
+            Some(json!({
+                "name":"Portable", "definition": definition
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    assert_eq!(saved["definition"], definition);
+    assert!(saved.get("min_rating").is_none());
+    assert_eq!(saved["track_count"], 2);
+    let item = format!("{BASE}/{}", saved["id"].as_str().unwrap());
+    let (status, legacy) = app.call("GET", BASE, &auth, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(legacy.as_array().unwrap().len(), 1);
+    assert_eq!(legacy[0]["id"], def["id"]);
+    assert_eq!(legacy[0]["min_rating"], 4);
+    assert_eq!(legacy[0]["track_count"], 10000);
+    let (status, _) = app.call("GET", &item, &auth, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let rule_list = format!("{BASE}?include_rule_groups=true");
+    let (status, listed) = app.call("GET", &rule_list, &auth, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let summary = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == saved["id"])
+        .unwrap();
+    assert_eq!(summary["definition"], definition);
+    assert!(summary.get("track_count").is_none());
+    let (status, detail) = app
+        .call(
+            "GET",
+            &format!("{item}?include_rule_groups=true"),
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["track_count"], 2);
+    let (status, first) = app
+        .call("GET", &format!("{item}/tracks?limit=1"), &auth, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["total"], 2);
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let (status, second) = app
+        .call(
+            "GET",
+            &format!("{item}/tracks?limit=500&cursor={cursor}"),
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["items"].as_array().unwrap().len(), 1);
+    assert_ne!(first["items"][0]["id"], second["items"][0]["id"]);
+    assert!(second["next_cursor"].is_null());
+    let (status, _) = app
+        .call(
+            "PUT",
+            &item,
+            &auth,
+            Some(json!({"name":"Old client","min_rating":5})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let bob_auth = [("authorization", bob.authorization.as_str())];
+    let (status, _) = app
+        .call("GET", &format!("{item}/tracks"), &bob_auth, None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    app.seed_with(
+        "UPDATE catalog_smart_playlists SET definition = '{}' WHERE id = ?1",
+        [saved["id"].as_str().unwrap()],
+    )
+    .await;
+    let (status, listed) = app.call("GET", &rule_list, &auth, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        listed, legacy,
+        "an unreadable rule does not hide other playlists"
+    );
 }
 
 async fn phase_per_user_cap(app: &TestApp) {

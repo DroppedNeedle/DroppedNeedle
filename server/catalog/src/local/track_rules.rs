@@ -1,0 +1,138 @@
+//! The flat track rule group shared by library filters and playlist clients.
+
+use droppedneedle_kernel::db::fold_text;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+const MAX_RULES: usize = 8;
+const MAX_RULE_BYTES: usize = 4096;
+
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TrackRuleGroup {
+    #[serde(rename = "match")]
+    pub mode: TrackRuleMode,
+    #[schema(max_items = 8)]
+    pub rules: Vec<TrackRule>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TrackRuleMode {
+    All,
+    Any,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+#[serde(tag = "field", rename_all = "camelCase", deny_unknown_fields)]
+pub enum TrackRule {
+    Rating {
+        op: TrackRatingOperator,
+        #[schema(minimum = 1, maximum = 5)]
+        value: u8,
+    },
+    Favorite {
+        op: TrackEqualityOperator,
+        value: bool,
+    },
+    Artist {
+        op: TrackEqualityOperator,
+        /// A local library artist ID.
+        value: String,
+    },
+    Genre {
+        op: TrackGenreOperator,
+        value: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum TrackRatingOperator {
+    Is,
+    AtLeast,
+    AtMost,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum TrackEqualityOperator {
+    Is,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum TrackGenreOperator {
+    Is,
+    IsNot,
+}
+
+/// Checked predicates ready for the catalog's parameterized SQL.
+#[derive(Debug, Clone)]
+pub struct SmartTrackFilter {
+    pub(super) user_id: String,
+    pub(super) rules_json: String,
+    pub(super) minimum_matches: u8,
+}
+
+impl SmartTrackFilter {
+    pub(crate) fn parse(raw: &str, user_id: &str) -> Result<Option<Self>, &'static str> {
+        if raw.len() > MAX_RULE_BYTES {
+            return Err("Track rules must fit in 4096 bytes.");
+        }
+        let group = serde_json::from_str::<TrackRuleGroup>(raw)
+            .map_err(|_| "Expected a flat track rule group with supported fields and operators.")?;
+        group.checked(user_id)
+    }
+}
+
+impl TrackRuleGroup {
+    /// Validate the group and build the catalog filter for this account.
+    pub fn checked(mut self, user_id: &str) -> Result<Option<SmartTrackFilter>, &'static str> {
+        if self.rules.len() > MAX_RULES {
+            return Err("Use at most eight track rules.");
+        }
+        for rule in &mut self.rules {
+            match rule {
+                TrackRule::Rating { value, .. } if !(1..=5).contains(value) => {
+                    return Err("Track ratings must be between one and five.");
+                }
+                TrackRule::Genre { value, .. } => {
+                    let genre = checked_text(value, 160)
+                        .ok_or("Enter a valid genre name of at most 160 characters.")?;
+                    *value = fold_text(genre);
+                    if value.is_empty() {
+                        return Err("Enter a valid genre name.");
+                    }
+                }
+                TrackRule::Artist { value, .. } => {
+                    *value = checked_text(value, 128)
+                        .ok_or("Select a valid library artist.")?
+                        .to_owned();
+                }
+                _ => {}
+            }
+        }
+        if self.rules.is_empty() {
+            return Ok(None);
+        }
+        let minimum_matches = match self.mode {
+            TrackRuleMode::Any => 1,
+            TrackRuleMode::All => self.rules.len() as u8,
+        };
+        Ok(Some(SmartTrackFilter {
+            user_id: user_id.to_owned(),
+            rules_json: serde_json::to_string(&self.rules)
+                .map_err(|_| "Could not encode track rules.")?,
+            minimum_matches,
+        }))
+    }
+}
+
+fn checked_text(value: &str, max_len: usize) -> Option<&str> {
+    let value = value.trim();
+    (!value.is_empty()
+        && value.encode_utf16().count() <= max_len
+        && !value.chars().any(char::is_control))
+    .then_some(value)
+}

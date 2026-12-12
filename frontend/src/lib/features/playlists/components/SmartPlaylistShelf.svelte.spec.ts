@@ -1,5 +1,5 @@
 import { onlineManager } from '@tanstack/svelte-query';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { expect, it, vi } from 'vitest';
 import { fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
@@ -7,6 +7,7 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { playerStore } from '$lib/features/player/state/player.svelte';
 import SmartPlaylistShelf from './SmartPlaylistShelf.svelte';
+import SmartPlaylistEditor from './SmartPlaylistEditor.svelte';
 
 const listener = (id: string) =>
 	toAuthUser({
@@ -46,6 +47,7 @@ it('shows only its heading and button until a rule is saved, then a row for it',
 			const saved = {
 				id: 'five-stars',
 				name: 'Keepers',
+				revision: 1,
 				min_rating: 5,
 				track_count: 0,
 				cover_urls: []
@@ -66,18 +68,64 @@ it('shows only its heading and button until a rule is saved, then a row for it',
 	await expect
 		.element(shelf.getByRole('link', { name: 'Keepers' }))
 		.toHaveAttribute('href', '/playlists/smart/five-stars');
-	await expect.element(shelf.getByText('5 stars')).toBeVisible();
+	await expect.element(shelf.getByText('Rated 5 stars')).toBeVisible();
 	expect(api.calls('POST /api/v3/smart-playlists')[0]?.body).toEqual({
 		name: 'Keepers',
 		min_rating: 5
 	});
 });
 
+it('edits saved rules and ordering in the same revision-checked save', async () => {
+	authStore.setUser(listener('owner'));
+	const playlist: RouteData<'GET /api/v3/smart-playlists/{playlist_id}'> = {
+		id: 'rule-list',
+		name: 'Keepers',
+		revision: 4,
+		track_count: 0,
+		cover_urls: [],
+		definition: {
+			version: 1,
+			rules: { match: 'all', rules: [] },
+			sort: 'title',
+			order: 'asc',
+			limit: 100
+		}
+	};
+	const update = 'PUT /api/v3/smart-playlists/{playlist_id}' as const;
+	const api = fakeApi({ [update]: { ...playlist, revision: 5 } });
+	await renderWithQuery(SmartPlaylistEditor, { playlist, onclose: vi.fn() });
+	await page.getByRole('button', { name: 'Edit rules' }).click();
+	const rules = page.getByRole('dialog', { name: 'Edit playlist rules' });
+	await rules.getByRole('button', { name: 'Add rule' }).click();
+	await rules.getByRole('button', { name: 'Apply', exact: true }).click();
+	const editor = page.getByRole('dialog', { name: 'Edit smart playlist' });
+	await userEvent.selectOptions(
+		editor.getByRole('combobox', { name: 'Sort tracks' }),
+		'date_added'
+	);
+	await userEvent.selectOptions(editor.getByRole('combobox', { name: 'Sort direction' }), 'desc');
+	await editor.getByRole('spinbutton', { name: 'Track limit' }).fill('25');
+	await editor.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect
+		.poll(() => api.calls(update)[0]?.body)
+		.toEqual({
+			name: 'Keepers',
+			definition: {
+				version: 1,
+				rules: { match: 'all', rules: [{ field: 'rating', op: 'atLeast', value: 4 }] },
+				sort: 'date_added',
+				order: 'desc',
+				limit: 25
+			}
+		});
+	expect(api.calls(update)[0]?.query.get('if_revision')).toBe('4');
+});
+
 it("plays every song a row's rule matches, page after page", async () => {
 	authStore.setUser(listener('owner'));
 	fakeApi({
 		'GET /api/v3/smart-playlists': [
-			{ id: 'keepers', name: 'Keepers', min_rating: 4, track_count: 2, cover_urls: [] }
+			{ id: 'keepers', name: 'Keepers', revision: 1, min_rating: 4, track_count: 2, cover_urls: [] }
 		],
 		'GET /api/v3/smart-playlists/{playlist_id}/tracks': ({ query }) =>
 			query.get('cursor')
@@ -105,6 +153,7 @@ it('discards an offline save when another listener signs in before reconnection'
 		'POST /api/v3/smart-playlists': () => ({
 			id: 'wrong',
 			name: 'Private list',
+			revision: 1,
 			min_rating: 5,
 			track_count: 0,
 			cover_urls: []
