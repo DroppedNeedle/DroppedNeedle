@@ -836,6 +836,7 @@ const UPLOAD_CLEANUP: &str = "removes unused uploads when the request's guard dr
 const DROP_IMPORT_STEP: &str = "blocking file work, awaited by the drop import that runs it";
 const DROP_IMPORT: &str = "a drop import a request starts; it logs its own end";
 const HELD_ACTION: &str = "a held action a request starts and waits for, run detached so a dropped request cannot leave its entry claimed";
+const PREFS_SAVE: &str = "a listening settings save a request starts and waits for, run detached so a dropped request cannot leave a saved privacy choice unapplied";
 const MIX_REFRESH: &str = "a personal-mix refresh a request starts; it logs its own end";
 const SEARCH: &str = "an acquire search a request starts; it logs its own end";
 const LIBRARY_CHECK: &str = "the library folder check, bounded by a timeout; one that hangs is left to end and none starts beside it";
@@ -954,6 +955,7 @@ const SPAWN_SITES: &[(&str, usize, &str)] = &[
     ("library/src/scan/roots.rs", 1, FOLDER_LISTING),
     ("library/src/scan/walk.rs", 3, SCAN_WALK),
     ("library/src/service.rs", 1, LOOP_STEP),
+    ("media/src/playback/listening_routes.rs", 1, PREFS_SAVE),
     ("media/src/stream/download.rs", 2, REQUEST),
     ("media/src/stream/framing.rs", 1, REQUEST),
     ("media/src/stream/gateway.rs", 1, REQUEST),

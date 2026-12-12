@@ -283,6 +283,7 @@ impl MediaSetup {
             mix,
             presence: presence.clone(),
             history: history.clone(),
+            saves: Arc::default(),
         };
         let playback = PlaybackDeps {
             store: store.clone(),
