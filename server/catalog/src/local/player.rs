@@ -99,6 +99,19 @@ pub struct PlayerTrack {
     pub has_lyrics: bool,
 }
 
+impl PlayerTrack {
+    /// The codec a browser needs to know, where `format` is the file's
+    /// suffix: `alac` for an MP4 file with a bit depth, which only ALAC has.
+    /// The rule of `track_codec!` in `super::sql`.
+    pub fn codec(&self) -> &str {
+        if self.format == "m4a" && self.bit_depth.is_some() {
+            "alac"
+        } else {
+            &self.format
+        }
+    }
+}
+
 /// Per artist id: the summed length in seconds and the number of the
 /// streamable tracks crediting it (`artist_durations`).
 pub type ArtistTracks = HashMap<String, (f64, u64)>;

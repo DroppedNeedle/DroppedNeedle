@@ -24602,7 +24602,7 @@ export interface components {
              * @description Duration, seconds.
              */
             duration_seconds?: number | null;
-            /** @description Container label, lowercased. */
+            /** @description Codec label, lowercased: `alac` for an ALAC file, else its container. */
             format: string;
             /** @description Library track id, the stream key. */
             id: string;
