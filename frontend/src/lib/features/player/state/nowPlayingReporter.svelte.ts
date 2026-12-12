@@ -3,6 +3,7 @@ import { api } from '$lib/api/client';
 import { v3 } from '$lib/api/v3/endpoint';
 import { playerStore } from '$lib/features/player/state/player.svelte';
 import { muxEventStream } from '$lib/queries/events/MuxEventStream';
+import { heardServerTime } from '$lib/utils/serverClock';
 
 // The web player reports presence only for native content. jellyfin/navidrome/plex
 // playback is surfaced to other users by the server-side poll of those upstream
@@ -32,7 +33,9 @@ export function createNowPlayingReporter() {
 			!!np.trackName &&
 			REPORTED_SOURCES.has(np.sourceType) &&
 			state !== 'idle' &&
-			state !== 'error'
+			// A shared queue goes on past a song that fails here, and its keeper has to
+			// hear of it: without beats nobody would notice that the stream died.
+			(state !== 'error' || !!playerStore.shared)
 		);
 	}
 
@@ -49,6 +52,7 @@ export function createNowPlayingReporter() {
 		const state = playerStore.playbackState;
 		// Set first: a beat that runs out of time may still have been taken.
 		cleared = false;
+		const sentAt = Date.now();
 		try {
 			const newest = await api.v3.POST(
 				v3('/api/v3/now-playing'),
@@ -65,6 +69,7 @@ export function createNowPlayingReporter() {
 				},
 				LIMIT
 			);
+			heardServerTime(newest.now_ms, sentAt);
 			muxEventStream.heartbeatAnswered(newest);
 			if (away) muxEventStream.serverBack();
 			away = false;

@@ -21,8 +21,16 @@ export interface SharedQueue {
 	readonly line: string;
 	/** The number on the queue button; 0 shows none. */
 	readonly count: number;
+	/** How many songs are still to come, where the player has only the next of them; else null. */
+	readonly upcoming: number | null;
 	/** Why the song can't be chosen here, said on the locked buttons; null where it can. */
 	readonly locked: string | null;
+	/** Why Play does nothing now, said on it; null while it does. */
+	readonly playLocked: string | null;
+	/** Songs can go in right after the one playing, so the menus have Play Next. */
+	readonly takesNext: boolean;
+	/** Seconds of the next song to pass over, asked as it is loaded ahead. Only a conversion can start there. */
+	passes(): number;
 	/** The song shown here plays somewhere else. */
 	readonly elsewhere: boolean;
 	/**
@@ -44,6 +52,10 @@ interface Handles {
 	/** Shows a song, silent, with nothing loaded; `spot` moves its time on. */
 	show(items: QueueItem[], index: number, seconds: number): void;
 	spot(seconds: number): void;
+	/** Goes to another spot of the song in it, which `locked` keeps the person from. */
+	jump(seconds: number): void;
+	/** The paused song plays on: the same play, though it may have to load again. */
+	playOn(): void;
 }
 
 /** The player in its keeper's hands. Once let go, every call does nothing. */
@@ -98,6 +110,8 @@ export function createSharing(player: Player) {
 				play: held(player.play),
 				show: held(player.show),
 				spot: held(player.spot),
+				jump: held(player.jump),
+				playOn: held(player.playOn),
 				letGo: held((how) => {
 					if (how === 'left') {
 						// Closed while it still stores nothing, so the person's own queue stays
@@ -131,6 +145,13 @@ export function createSharing(player: Player) {
 			<Args extends unknown[], Result>(act: (...args: Args) => Result) =>
 			(...args: Args): Result | undefined =>
 				shared ? undefined : act(...args),
+
+		/** Choosing another song or spot: nothing while that is not the person's to do here. */
+		choosing:
+			<Args extends unknown[]>(act: (...args: Args) => void) =>
+			(...args: Args): void => {
+				if (!shared?.locked) act(...args);
+			},
 
 		resume: (): boolean => shared?.resume() ?? false,
 		close: (): boolean => shared?.close() ?? false,

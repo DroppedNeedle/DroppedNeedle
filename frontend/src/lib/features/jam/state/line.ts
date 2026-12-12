@@ -15,6 +15,8 @@ export interface Place {
 	song: number;
 	/** Seconds into it, never past its end. */
 	at: number;
+	/** Seconds until its end; Infinity while its length is not known. */
+	left: number;
 	playing: boolean;
 	/** How long ago its time was up, ms; 0 while it is not. */
 	over: number;
@@ -29,9 +31,10 @@ export function placeOf(
 	const { song_id: song, is_playing: playing } = line;
 	// A clock a little behind the server's must not put the spot before the word.
 	const spot = line.position_ms + (playing ? Math.max(0, now - line.at_ms) : 0);
-	if (!length) return { song, at: spot / 1000, playing, over: 0 };
+	if (!length) return { song, at: spot / 1000, left: Infinity, playing, over: 0 };
 	const past = Math.max(0, spot - length * 1000);
-	return { song, at: (spot - past) / 1000, playing, over: playing ? past : 0 };
+	const at = (spot - past) / 1000;
+	return { song, at, left: length - at, playing, over: playing ? past : 0 };
 }
 
 /**

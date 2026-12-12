@@ -4,6 +4,7 @@ import { get } from 'svelte/store';
 
 import { setAudioDecks } from '$lib/features/player/playback/audioElement';
 import type { QueueItem } from '$lib/features/player/playback/types';
+import { crossfade } from '$lib/features/player/state/crossfade.svelte';
 import { playerStore } from '$lib/features/player/state/player.svelte';
 import { serverEvents } from '$lib/queries/events/dispatcher';
 import { muxEventStream } from '$lib/queries/events/MuxEventStream';
@@ -49,6 +50,8 @@ describe('the page that plays a Jam', () => {
 	let decks: FakeDeck[];
 	let loads: string[];
 	let time: number;
+	// How far ahead of this device's clock the server's is, ms.
+	let ahead: number;
 	let stopFeed: () => void;
 
 	// A small server: the list, the line, and who may move it.
@@ -86,7 +89,7 @@ describe('the page that plays a Jam', () => {
 	};
 	/** The whole Jam after a change; the page takes what is new of it. */
 	const changed = (what: Partial<typeof jam>): JamChanged =>
-		(jam = { ...jam, ...what, revision: jam.revision + 1, now_ms: time });
+		(jam = { ...jam, ...what, revision: jam.revision + 1, now_ms: time + ahead });
 	const tell = (what: Partial<typeof jam>) =>
 		stream.dispatchEvent(new MessageEvent('jam_changed', { data: JSON.stringify(changed(what)) }));
 
@@ -130,6 +133,7 @@ describe('the page that plays a Jam', () => {
 			providers: ['local']
 		});
 		time = 1_000_000_000;
+		ahead = 0;
 		vi.spyOn(Date, 'now').mockImplementation(() => time);
 		down = hangs = false;
 		lastId = 0;
@@ -141,7 +145,10 @@ describe('the page that plays a Jam', () => {
 		});
 		loads = [];
 		api = fakeApi({
-			'GET /api/v3/jam': () => ({ jam: jam ?? null, invites: [] }),
+			'GET /api/v3/jam': () => ({
+				jam: jam ? { ...jam, now_ms: time + ahead } : null,
+				invites: []
+			}),
 			'POST /api/v3/jam': ({ body }) => {
 				const start = body as JamWord & { track_ids: string[] };
 				jam = {
@@ -211,15 +218,17 @@ describe('the page that plays a Jam', () => {
 		playerStore.playQueue(['a', 'long', 'b', 'c', 'd', 'e'].map(own));
 		await isNow('a');
 		goOn(30);
+		// The player heard of its spot a moment ago. The sound is a little further by now.
+		sounding()[0].element.currentTime = 30.2;
 		const jamHost = await loadHost();
 		await jamHost.start([]);
 		expect(playerStore.shared?.name).toBe('Jam');
 		expect(api.calls('POST /api/v3/jam')[0].body).toMatchObject({
 			track_ids: ['a', 'long', 'b', 'c', 'd', 'e'],
-			position_ms: 30_000,
+			position_ms: 30_200,
 			is_playing: true
 		});
-		expect([sounding()[0].element.currentTime, jamHost.here]).toEqual([30, true]);
+		expect([sounding()[0].element.currentTime, jamHost.here]).toEqual([30.2, true]);
 		expect(loads).toEqual(['/api/v3/stream/local/a']);
 
 		// Each song is said once, as it starts, also after one longer than the library has it.
@@ -257,7 +266,7 @@ describe('the page that plays a Jam', () => {
 		await isNow('d');
 		await expect.poll(() => jam.playing.player).toBe(page);
 		const took = { player: page, song_id: 5, is_playing: true, take: true };
-		expect(words().slice(4)).toEqual([
+		expect(words().slice(4)).toMatchObject([
 			{ ...took, position_ms: 101_000 },
 			{ ...took, position_ms: 106_000 }
 		]);
@@ -306,6 +315,18 @@ describe('the page that plays a Jam', () => {
 		tell(gone);
 		await isNow('after');
 		await expect.poll(() => said().at(-1)).toEqual([lastId, 0, true]);
+
+		// Whoever plays along goes by his crossfade, so another one is a word, with its time.
+		crossfade.setSeconds(4);
+		const faded = { song_id: lastId, at_ms: time, fade: { seconds: 4 } };
+		await expect.poll(() => words().at(-1)).toMatchObject(faded);
+
+		// This device's clock is set back 4 s. The word that follows still goes by the old one, its
+		// answer tells, and it is said again with the time it was true.
+		time -= 4000;
+		ahead = 4000;
+		goOn(0.25);
+		await expect.poll(() => words().at(-1)?.at_ms).toBe(time + ahead);
 
 		// The end: the songs are their own queue now, stored, and play on.
 		const { leaveJam } = await import('../queries/jam.svelte');

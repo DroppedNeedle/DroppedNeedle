@@ -44,6 +44,7 @@ export function fakeDeck(result: LoadResult = () => null, loads: string[] = []):
 	const element = new Audio();
 	const plays: string[] = [];
 	let src = '';
+	let addressed = false;
 	let error: { code: number } | null = null;
 	let time = 0;
 	let paused = true;
@@ -60,12 +61,26 @@ export function fakeDeck(result: LoadResult = () => null, loads: string[] = []):
 	const fire = (...events: string[]) =>
 		events.forEach((event) => element.dispatchEvent(new Event(event)));
 	const length = () => (!ready ? NaN : src.includes('format=') ? Infinity : LENGTH);
-	Object.defineProperty(element, 'src', { get: () => src, set: (url: string) => (src = url) });
+	Object.defineProperty(element, 'src', {
+		get: () => src,
+		set(url: string) {
+			src = url;
+			addressed = true;
+		}
+	});
+	element.removeAttribute = (name) => {
+		if (name !== 'src') return;
+		src = '';
+		addressed = false;
+	};
 	Object.defineProperty(element, 'error', { get: () => error });
 	Object.defineProperty(element, 'paused', { get: () => paused });
 	Object.defineProperty(element, 'ended', { get: () => ended });
 	Object.defineProperty(element, 'duration', { get: length });
 	Object.defineProperty(element, 'readyState', { get: () => (ready ? 4 : 0) });
+	Object.defineProperty(element, 'buffered', {
+		get: () => ({ length: ready ? 1 : 0, start: () => 0, end: () => LENGTH })
+	});
 	Object.defineProperty(element, 'currentTime', {
 		get: () => time,
 		set(seconds: number) {
@@ -92,8 +107,10 @@ export function fakeDeck(result: LoadResult = () => null, loads: string[] = []):
 		ended = false;
 		ready = false;
 		abort('a new load');
+		// With no address at all there is nothing to load, and nothing fails.
+		if (!addressed) return;
 		if (src) loads.push(src);
-		// A deck let go is given no address, which fails as well.
+		// A deck let go is given an empty address, which fails as well.
 		const code = src ? result(src) : MEDIA_ERR_SRC_NOT_SUPPORTED;
 		setTimeout(() => {
 			if (load !== mine) return;

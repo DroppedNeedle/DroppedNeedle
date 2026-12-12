@@ -231,7 +231,10 @@ function createPlayerStore() {
 
 	function resumePlaying(): void {
 		void resumeAudioEngine();
-		if (sharing.resume()) return;
+		if (!sharing.resume()) playOn();
+	}
+
+	function playOn(): void {
 		listenerPaused = false;
 		if (serverWait.held) serverWait.now();
 		else if (hasQueue && !recovery.skipTimer && ['idle', 'failed'].includes(recovery.phase)) {
@@ -246,8 +249,8 @@ function createPlayerStore() {
 		listenerPaused = true;
 		if (serverWait.waiting) serverWait.rest();
 		currentSource?.pause();
-		// The browser says nothing when a song that ended is paused.
-		if (sharing.queue && playbackState === 'ended') playbackState = 'paused';
+		// The browser says nothing when a song that ended, or is not loaded yet, is paused.
+		if (sharing.queue && ['ended', 'loading'].includes(playbackState)) playbackState = 'paused';
 		transition.interrupt();
 		session.paused(progress);
 		persist();
@@ -305,7 +308,12 @@ function createPlayerStore() {
 			setList(items, index);
 			hold(buildNowPlayingMetadata(items[index]), seconds);
 		},
-		spot: (seconds) => void (progress = seconds)
+		spot: (seconds) => void (progress = seconds),
+		jump,
+		playOn() {
+			playbackState = 'loading'; // Before sound starts, or a quick pause looks like the person's.
+			playOn();
+		}
 	});
 
 	const order = createPlayOrder({
@@ -332,7 +340,6 @@ function createPlayerStore() {
 	const isBuffering = $derived(playbackState === 'buffering' || playbackState === 'loading');
 	const hasQueue = $derived(queue.length > 0);
 	const currentQueueItem = $derived(queue.length > 0 ? queue[currentIndex] : null);
-	const queueLength = $derived(queue.length);
 
 	const session = createPlaybackSession({
 		intervalMs: SESSION_REPORT_INTERVAL_MS,
@@ -538,7 +545,8 @@ function createPlayerStore() {
 		transition.reset();
 		currentSource = null;
 		if (kind === 'fresh') {
-			newPlay(playEndFrom(playbackState, 'skipped'));
+			// A song its keeper ends was not skipped by whoever listens here.
+			newPlay(playEndFrom(playbackState, sharing.locked ? 'stopped' : 'skipped'));
 			listenerPaused = recovery.restored = false;
 			progress = at;
 			duration = 0;
@@ -762,7 +770,7 @@ function createPlayerStore() {
 		if (!isCurrent(gen) || preloadFor !== gen || order.upcoming !== item) return;
 		let built: BuiltSource;
 		try {
-			built = buildSource(item, false);
+			built = buildSource(item, false, sharing.queue?.passes());
 		} catch (e) {
 			console.warn('The next track could not be loaded ahead', e);
 			return;
@@ -928,6 +936,15 @@ function createPlayerStore() {
 		if (!sharing.close()) closePlayer();
 	}
 
+	function jump(seconds: number): void {
+		if (!isSeekable) return;
+		transition.interrupt();
+		if (landAt === null) currentSource?.seekTo(seconds);
+		else landAt = seconds;
+		progress = seconds;
+		persist();
+	}
+
 	/** Puts a song in the player at a spot, silent and with nothing loaded. */
 	function hold(shown: NowPlaying, seconds: number): void {
 		void session.end(progress);
@@ -1030,12 +1047,9 @@ function createPlayerStore() {
 		get currentQueueItem() {
 			return currentQueueItem;
 		},
-		get queueLength() {
-			return queueLength;
-		},
 		/** The tracks still to play, less those the rating floor passes over. */
 		get upcomingQueueLength() {
-			return order.upcomingCount;
+			return sharing.queue?.upcoming ?? order.upcomingCount;
 		},
 		/** The library tracks the rating floor judges; empty while it is off. */
 		get floorTrackIds() {
@@ -1110,31 +1124,27 @@ function createPlayerStore() {
 
 		playQueue,
 
-		nextTrack(): void {
-			if (sharing.locked) return;
+		nextTrack: sharing.choosing(() =>
 			order.pick('next', ({ step }) => {
 				if (step !== null) advance(step);
-			});
-		},
+			})
+		),
 
-		previousTrack(): void {
-			if (sharing.locked) return;
+		previousTrack: sharing.choosing(() =>
 			order.pick('previous', ({ step }) => {
 				if (step !== null) void loadQueueItem(step.index);
-			});
-		},
+			})
+		),
 
-		nextAlbum(): void {
-			if (sharing.locked) return;
+		nextAlbum: sharing.choosing(() => {
 			const index = order.nextAlbum;
 			if (index !== null) advance({ index, lap: null });
-		},
+		}),
 
-		previousAlbum(): void {
-			if (sharing.locked) return;
+		previousAlbum: sharing.choosing(() => {
 			const index = order.previousAlbum;
 			if (index !== null) void loadQueueItem(index);
-		},
+		}),
 
 		/** Off, then the whole queue, then this track. */
 		cycleRepeat: sharing.own(() => {
@@ -1156,14 +1166,7 @@ function createPlayerStore() {
 		pause: pausePlaying,
 		togglePlay: () => (isPlaying ? pausePlaying() : resumePlaying()),
 
-		seekTo(seconds: number): void {
-			if (!isSeekable || sharing.locked) return;
-			transition.interrupt();
-			if (landAt === null) currentSource?.seekTo(seconds);
-			else landAt = seconds;
-			progress = seconds;
-			persist();
-		},
+		seekTo: sharing.choosing(jump),
 
 		setVolume(level: number): void {
 			const clamped = Math.max(0, Math.min(100, level));

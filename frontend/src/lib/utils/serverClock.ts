@@ -5,6 +5,8 @@
  * trip is trusted.
  */
 const KEPT = 8;
+/** Two readings may differ by this much more than their trips allow, ms: clocks drift, and count whole ms. */
+const DRIFT_MS = 20;
 
 let readings: { trip: number; ahead: number }[] = [];
 
@@ -12,12 +14,20 @@ let readings: { trip: number; ahead: number }[] = [];
 export function heardServerTime(serverMs: number, sentAt: number): void {
 	const now = Date.now();
 	const trip = Math.max(0, now - sentAt);
-	readings = [...readings, { trip, ahead: serverMs + trip / 2 - now }].slice(-KEPT);
+	const ahead = serverMs + trip / 2 - now;
+	// One that can't be true beside this one was read before this device's clock was set.
+	const still = readings.filter(
+		(one) => Math.abs(one.ahead - ahead) <= (one.trip + trip) / 2 + DRIFT_MS
+	);
+	readings = [...still, { trip, ahead }].slice(-KEPT);
+}
+
+/** What the server's clock said when this device's said `at` (`Date.now()`); null until it named a time. */
+export function serverTimeAt(at: number): number | null {
+	if (readings.length === 0) return null;
+	const best = readings.reduce((a, b) => (b.trip < a.trip ? b : a));
+	return Math.round(at + best.ahead);
 }
 
 /** The server's time now, unix ms; this device's until the server named its own. */
-export function serverNow(): number {
-	if (readings.length === 0) return Date.now();
-	const best = readings.reduce((a, b) => (b.trip < a.trip ? b : a));
-	return Date.now() + best.ahead;
-}
+export const serverNow = (): number => serverTimeAt(Date.now()) ?? Date.now();

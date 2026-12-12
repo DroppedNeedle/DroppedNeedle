@@ -53,9 +53,11 @@ export function queueMenuItems(
 		onclick: () => void pick(true),
 		disabled
 	};
-	const own = endOnly ? [atEnd] : nextFirst ? [next, atEnd] : [atEnd, next];
+	const { shared } = playerStore;
+	const noNext = endOnly || shared?.takesNext === false;
+	const own = noNext ? [atEnd] : nextFirst ? [next, atEnd] : [atEnd, next];
 	// While a shared queue has the player, its own two already add there.
-	const extra = library && !playerStore.shared ? queueMenuExtra.item : null;
+	const extra = library && !shared ? queueMenuExtra.item : null;
 	if (!extra) return own;
 	const also = async () => {
 		const items = await take();

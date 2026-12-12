@@ -175,6 +175,8 @@
 	// Play tries a shared queue's song again. A queue of one's own that stopped is closed.
 	const closes = $derived(isError && !shared);
 	const serverNote = $derived(playerStore.serverNote);
+	// A phone has room for the title and a note. A shared queue's own line is one too many.
+	const noteAlone = $derived(!!serverNote || (isError && !!shared));
 	const unplayableReason = $derived(
 		isError && playerStore.currentQueueItem
 			? playerStore.unplayableReasonFor(playerStore.currentQueueItem)
@@ -370,11 +372,11 @@
 							</a>
 						{:else if np.trackName}{np.trackName}{:else}{@render albumName()}{/if}
 					</p>
-					<!-- A phone has room for the title and the note, so the note takes this line's place there. -->
+					<!-- The note takes this line's place on a phone. -->
 					<p
 						class={[
 							'truncate text-xs text-muted md:text-[0.8125rem]',
-							serverNote && 'max-sm:hidden'
+							noteAlone && 'max-sm:hidden'
 						]}
 					>
 						{#if np.trackName}{@render albumName()}<span class="px-1" aria-hidden="true">
@@ -387,14 +389,14 @@
 							<span class="sr-only">No more tracks rated {floor.minStars} stars and up.</span>
 						</p>
 					{:else if shared}
-						<p class={['dn-player__mono mt-0.5 truncate', serverNote && 'max-sm:hidden']}>
+						<p class={['dn-player__mono mt-0.5 truncate', noteAlone && 'max-sm:hidden']}>
 							{shared.line}{#if !locked}<span class="hidden sm:inline">
-									&nbsp;· {playerStore.currentTrackNumber} of {playerStore.queueLength}
+									&nbsp;· {playerStore.currentTrackNumber} of {playerStore.queue.length}
 								</span>{/if}
 						</p>
 					{:else if playerStore.hasQueue}
 						<p class="dn-player__mono mt-0.5 hidden sm:block">
-							Track {playerStore.currentTrackNumber} of {playerStore.queueLength}
+							Track {playerStore.currentTrackNumber} of {playerStore.queue.length}
 						</p>
 					{/if}
 					{#if stationItem && (bySound || reason || steerable || keepWhat)}
@@ -565,6 +567,7 @@
 						size="lg"
 						icon={playPauseIcon}
 						label={closes ? 'Close' : playerStore.isPlaying ? 'Pause' : 'Play'}
+						locked={shared?.playLocked}
 						class={closes
 							? ''
 							: playerStore.isBuffering

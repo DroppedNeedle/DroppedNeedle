@@ -55,6 +55,8 @@ export class NativeAudioSource implements PlaybackSource {
 	private destroyed = false;
 	// Asked to play since the last load: only then can it stall.
 	private started = false;
+	// The last load is done.
+	private loaded = false;
 	// The failure the server is being asked about, until it is reported.
 	private asking: symbol | null = null;
 	private rejectLoad: ((reason: Error) => void) | null = null;
@@ -83,7 +85,7 @@ export class NativeAudioSource implements PlaybackSource {
 
 	async load(_info?: unknown): Promise<void> {
 		this.destroyed = false;
-		this.started = false;
+		this.started = this.loaded = false;
 		this.asking = null;
 		this.cleanupListeners();
 		this.clearStallTimeout();
@@ -164,6 +166,7 @@ export class NativeAudioSource implements PlaybackSource {
 				for (const event of readyEvents) {
 					this.unregisterListener(event, handleReady);
 				}
+				this.loaded = true;
 				emitProgress();
 				this.readyCallbacks.forEach((cb) => cb());
 				resolve();
@@ -232,6 +235,31 @@ export class NativeAudioSource implements PlaybackSource {
 		if (this.audio.src) {
 			this.audio.volume = clamped / 100;
 		}
+	}
+
+	/**
+	 * A paused transcode gives up its pipe, so the server converts nothing for a song nobody hears.
+	 * It stays where it is; the next seek, which has to come before it plays, starts a new one there.
+	 */
+	dropPipe(): void {
+		if (!this.transcode || !this.seekable || !this.loaded || !this.audio.src) return;
+		this.pipeStart = this.getCurrentTime();
+		this.asking = null;
+		this.clearStallTimeout();
+		// No address, rather than an empty one, which the element would report as a failure.
+		this.audio.removeAttribute('src');
+		this.audio.load();
+		this.emitStateChange('paused');
+	}
+
+	/** Whether the sound at this spot is here already: going there waits for nothing. Never a pipe's. */
+	isLoaded(seconds: number): boolean {
+		if (this.transcode) return false;
+		const { buffered } = this.audio;
+		for (let i = 0; i < buffered.length; i++) {
+			if (seconds >= buffered.start(i) && seconds < buffered.end(i)) return true;
+		}
+		return false;
 	}
 
 	getCurrentTime(): number {
@@ -311,6 +339,7 @@ export class NativeAudioSource implements PlaybackSource {
 		const wasPlaying = !this.audio.paused;
 		this.asking = null;
 		this.audio.src = this.pipeFrom(transcode, seconds);
+		this.audio.volume = this.pendingVolume / 100;
 		this.audio.load();
 		if (wasPlaying) this.play();
 	}
