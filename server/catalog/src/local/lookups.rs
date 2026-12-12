@@ -41,6 +41,38 @@ enum Owners {
 }
 
 impl LocalCatalog {
+    /// Prove the selected file and read its copies in the same snapshot.
+    pub(crate) async fn recording_tracks(
+        &self,
+        track_id: String,
+        after: String,
+        limit: usize,
+    ) -> Result<Option<(String, Vec<TrackRecord>)>, StoreError> {
+        self.read("library.recording_tracks", move |conn| {
+            let Some((seed, recording)) = first(
+                conn,
+                sql::RECORDING_SEED.text(),
+                &[Value::Text(track_id)],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )?
+            else {
+                return Ok(None);
+            };
+            let Some(recording) = crate::metadata::clean_recording(&recording) else {
+                return Ok(None);
+            };
+            let values = [
+                Value::Text(recording.clone()),
+                Value::Text(after),
+                Value::Integer(limit as i64),
+                Value::Text(seed),
+            ];
+            let copies = rows(conn, sql::RECORDING_TRACKS.text(), &values, track_row)?;
+            Ok(Some((recording, copies)))
+        })
+        .await
+    }
+
     /// Review, local-only and last-scan totals.
     pub async fn stats_extras(&self) -> Result<StatsExtras, StoreError> {
         let (reviews, guesses, not_found, looks_wrong, to_check, local_only, last_scan): (

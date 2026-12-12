@@ -238,6 +238,32 @@ async fn explain(db: &Db, text: &str, binds: &[ExplainBind<'_>]) -> Vec<String> 
     .await
 }
 
+#[tokio::test]
+async fn recording_copies_seek_both_recording_indexes() {
+    let fixture = seed_small().await;
+    let plan = explain(
+        fixture.db(),
+        sql::RECORDING_TRACKS.text(),
+        &[
+            ExplainBind::Text(Some("a0b11111-2222-4333-8444-555555555555")),
+            ExplainBind::Text(Some("")),
+            ExplainBind::Int(26),
+            ExplainBind::Text(Some("seed")),
+        ],
+    )
+    .await;
+    for index in [
+        "idx_local_track_identity_recording_lower",
+        "idx_local_tracks_recording_lower",
+    ] {
+        assert!(
+            plan.iter()
+                .any(|line| line.starts_with("SEARCH ") && line.contains(index)),
+            "recording lookup must seek {index}: {plan:?}"
+        );
+    }
+}
+
 /// The plan's detail lines for `text` with every parameter bound NULL: a
 /// plan does not depend on the values.
 async fn explain_unbound(db: &Db, text: &str) -> Vec<String> {

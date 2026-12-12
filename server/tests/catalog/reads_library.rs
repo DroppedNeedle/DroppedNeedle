@@ -341,6 +341,7 @@ const ROUTES: &[&str] = &[
     "/api/v3/library/artists/a1/appearances",
     "/api/v3/library/artists/a1/gap",
     "/api/v3/library/tracks",
+    "/api/v3/library/tracks/t1/recording-copies",
     "/api/v3/library/tracks/letters",
     "/api/v3/library/tracks/t1/lyrics",
     "/api/v3/library/stats",
@@ -374,12 +375,81 @@ async fn bad_input_stays_in_the_envelope() {
         "/api/v3/library/artists?scope=nope",
         "/api/v3/library/artists?sort=nope",
         "/api/v3/library/tracks?sort=nope",
+        "/api/v3/library/tracks/t1/recording-copies?cursor=!invalid",
         "/api/v3/library/suggestions?limit=99",
     ] {
         let (status, json) = get(app.clone(), path).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "for {path}");
         assert_eq!(json["error"]["code"], "INVALID_INPUT", "for {path}");
         assert!(json["error"]["message"].is_string(), "for {path}");
+    }
+}
+
+#[tokio::test]
+async fn recording_tracks_page_exact_copies_without_guessed_or_unavailable_tracks() {
+    let fixture = sqlite_fixture().await;
+    seed(
+        &fixture,
+        "UPDATE local_tracks SET embedded_recording_mbid = 'A0B11111-2222-4333-8444-555555555555'
+         WHERE id IN ('t3', 't4', 't5', 't6', 'tg4');
+         UPDATE local_tracks SET availability = 'indexed' WHERE id = 't5';
+         UPDATE local_tracks SET title = 'Opener', title_folded = 'opener',
+             embedded_recording_mbid = 'a0b11111-2222-4333-8444-555555555556'
+         WHERE id IN ('t1', 't2');
+         UPDATE local_tracks SET availability = 'indexed' WHERE id = 'tg4';
+         UPDATE local_albums SET retired_into_album_id = 'al1' WHERE id = 'al4';
+         INSERT INTO local_album_external_identities
+            (local_album_id, provider, release_group_mbid, release_mbid, decision_source, selected_at)
+         VALUES ('al3', 'musicbrainz', 'rg2', 'r2', 'automatic', 1000);
+         INSERT INTO library_album_match_state (local_album_id, state, reason_code, updated_at)
+         VALUES ('al3', 'unconfirmed', 'UNCONFIRMED_MATCH', 1000);
+         INSERT INTO local_track_external_identities
+            (local_track_id, provider, release_mbid, release_track_mbid, recording_mbid, decision_source, selected_at)
+         VALUES ('t1', 'musicbrainz', 'r1', 'rt1', 'a0b11111-2222-4333-8444-555555555555', 'manual', 1000),
+                ('t6', 'musicbrainz', 'r2', 'rt2', 'a0b11111-2222-4333-8444-555555555555', 'automatic', 1000);",
+    )
+    .await;
+    let rig = AuthRig::new("recording-tracks").await;
+    let other_listener = app(deps(&rig, fixture.runtime.db(), None), Some(ADA));
+    let app = app(
+        deps(&rig, fixture.runtime.db(), None),
+        Some(("u1", Role::User)),
+    );
+    let path = "/api/v3/library/tracks/t5/recording-copies";
+    let other = "/api/v3/library/tracks/t2/recording-copies";
+    let (status, first) = get(app.clone(), &format!("{path}?limit=1")).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["items"][0]["id"], "t1");
+    assert_eq!(
+        first["items"][0]["recording_mbid"],
+        "a0b11111-2222-4333-8444-555555555555"
+    );
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let (status, last) = get(app.clone(), &format!("{path}?limit=1&cursor={cursor}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(last["items"][0]["id"], "t4");
+    assert_eq!(last["items"][0]["favorite"], true);
+    assert!(last["next_cursor"].is_null());
+    let (status, other_listener_last) =
+        get(other_listener, &format!("{path}?limit=1&cursor={cursor}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(other_listener_last["items"][0]["favorite"], false);
+    let (status, _) = get(app.clone(), &format!("{other}?cursor={cursor}")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Removing the file match must not restore the tag on a flagged album.
+    seed(
+        &fixture,
+        "DELETE FROM local_track_external_identities WHERE local_track_id = 't6'",
+    )
+    .await;
+    for track in ["t2", "t6", "tg4", "unknown"] {
+        let (status, empty) = get(
+            app.clone(),
+            &format!("/api/v3/library/tracks/{track}/recording-copies"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(empty["items"].as_array().unwrap().is_empty(), "{track}");
     }
 }
 
