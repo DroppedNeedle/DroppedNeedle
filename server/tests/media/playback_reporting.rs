@@ -3750,6 +3750,108 @@ async fn a_playback_event_is_a_record_of_its_own_and_never_a_play() {
     assert_eq!(rig.plays(), 2, "forgetting leaves the plays");
 }
 
+/// A player's clock can be minutes or hours off. A report that says what
+/// that clock said as it was sent is kept, at the time it was by the
+/// server's clock, less the minute it may have been on its way: within that
+/// a right clock is taken at its word. A try sent again counts once, and a
+/// clock put right in mid-song loses nothing. A report that does not say it
+/// is taken at its word, and refused when that is in the future.
+#[tokio::test]
+async fn a_play_is_filed_by_the_servers_clock() {
+    let rig = rig();
+    let post = |path: &'static str, start_field: &str, starts: i64, sent_at_ms: Option<i64>| {
+        let mut body = json!({
+            "track_name": "Roads",
+            "artist_name": "Portishead",
+            "duration_ms": 240_000,
+            "source": "local",
+            "listened_ms": 125_000,
+            "ended_by": "skipped",
+            "came_from": "album",
+            "counted": true,
+        });
+        body[start_field] = json!(starts);
+        if let Some(sent_at_ms) = sent_at_ms {
+            body["sent_at_ms"] = json!(sent_at_ms);
+        }
+        let app = app(&rig, Some("user-1"));
+        async move { call(app, "POST", path, Some(body)).await.0 }
+    };
+    let played_at = |rig: &Rig| -> Vec<i64> {
+        rig.sql()
+            .prepare("SELECT played_at / 1000 FROM library_play_history ORDER BY rowid")
+            .expect("plays query")
+            .query_map([], |row| row.get(0))
+            .expect("plays read")
+            .collect::<Result<_, _>>()
+            .expect("plays decode")
+    };
+
+    // How far the clock is ahead, how long the report is on its way, and how
+    // far off the play is filed, all in seconds. Nothing jumps at a minute,
+    // or two plays on either side of it could change places.
+    for (tried, (ahead, trip, off)) in [
+        (0, 0, 0),
+        (0, 45, 0),
+        (210, 0, 0),
+        (-59, 0, -59),
+        (-61, 0, -60),
+        (-3600, 0, -60),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let case = format!("{ahead} s ahead, {trip} s on its way");
+        let started = NOW - 130 - 300 * i64::try_from(tried).expect("a few");
+        let sent = (NOW + ahead - trip) * 1000 + 300;
+        for again in [0, 5_000] {
+            rig.clock.set(NOW * 1000 + 700 + again);
+            let submit = post(
+                "/api/v3/scrobble/submit",
+                "timestamp",
+                started + ahead,
+                Some(sent + again),
+            );
+            assert_eq!(submit.await, StatusCode::OK, "{case}");
+            let plays = played_at(&rig);
+            assert_eq!(plays.len(), tried + 1, "{case}");
+            assert_eq!(plays.last(), Some(&(started + off)), "{case}");
+        }
+        let event = post(
+            "/api/v3/playback/events",
+            "started_at",
+            started + ahead,
+            Some(sent + 5_000),
+        );
+        assert_eq!(event.await, StatusCode::NO_CONTENT, "{case}");
+        let event = stored_events(&rig, "user-1").pop().expect("the event");
+        assert_eq!(
+            (event.started_at, event.listened_ms),
+            ((started + off) * 1000, 125_000),
+            "{case}"
+        );
+    }
+
+    // The clock was 210 s fast as the song started, and right as it was sent.
+    rig.clock.set(NOW * 1000);
+    let set_back = post(
+        "/api/v3/scrobble/submit",
+        "timestamp",
+        NOW + 90,
+        Some(NOW * 1000),
+    );
+    assert_eq!(set_back.await, StatusCode::OK);
+    assert_eq!(played_at(&rig).last(), Some(&NOW));
+
+    for (path, field) in [
+        ("/api/v3/scrobble/submit", "timestamp"),
+        ("/api/v3/playback/events", "started_at"),
+    ] {
+        let unsaid = post(path, field, NOW + 80, None);
+        assert_eq!(unsaid.await, StatusCode::BAD_REQUEST, "{path}");
+    }
+}
+
 /// Playback event retention prunes events older than 365 days across chunks
 /// while preserving recent events, user play history, and imported listens.
 #[tokio::test]

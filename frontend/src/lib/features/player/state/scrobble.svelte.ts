@@ -189,7 +189,8 @@ function createScrobbleManager() {
 	): Promise<void> {
 		try {
 			const body = makeScrobbleSubmission(play, durationMs, timestamp);
-			const data = await submitScrobble(body);
+			// This clock may be wrong: the server puts the start right by what it says now.
+			const data = await submitScrobble({ ...body, sent_at_ms: Date.now() });
 			lastServiceDetail = Object.fromEntries(
 				Object.entries(data.services ?? {}).map(([k, v]) => [k, { queued: v.queued }])
 			);
@@ -228,7 +229,7 @@ function createScrobbleManager() {
 		);
 		void (async () => {
 			try {
-				await reportPlaybackEvent(body);
+				await reportPlaybackEvent({ ...body, sent_at_ms: Date.now() });
 			} catch {
 				// Sent once: a report that does not go is not tried again.
 			}

@@ -276,6 +276,7 @@ impl CompatPlayback {
                 track_name: track.title,
                 artist_name: track.artist_name,
                 timestamp,
+                sent_at_ms: None,
                 album_name: Some(track.album_title).filter(|name| !name.is_empty()),
                 duration_ms: Some(track.duration_ms).filter(|duration| *duration > 0),
                 mbid: track.recording_mbid,

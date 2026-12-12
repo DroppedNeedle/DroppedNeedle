@@ -15,7 +15,7 @@ use utoipa::ToSchema;
 use super::{
     PlaybackDeps,
     models::PlaybackEventRequest,
-    report::{SCROBBLE_FUTURE_SKEW_SECS, SCROBBLE_TIMESTAMP_MAX_AGE_SECS},
+    report::{SCROBBLE_FUTURE_SKEW_SECS, SCROBBLE_TIMESTAMP_MAX_AGE_SECS, start_by_our_clock},
     rules::ServiceError,
     sqlite::PlaybackStore,
 };
@@ -193,13 +193,12 @@ pub async fn forget(store: &PlaybackStore, user_id: &str) -> Result<usize, DbErr
 
 /// Record how one web-player playback ended. Names must be 1 to 1024
 /// characters, ids at most 256, and a recording a MusicBrainz id. The start
-/// is held to the scrobble's window (not ahead of now, no older than 14
-/// days), a library
-/// track is filed under the track its id names now with that track's
-/// recording and release group (an id the library does not know keeps the
-/// event by name), and the time heard is held to the time the playback
-/// could have run. Answers once the write was tried: a failed write is
-/// logged and not retried.
+/// is moved to this server's clock and held to the scrobble's window (not
+/// ahead of now, no older than 14 days), a library track is filed under the
+/// track its id names now with that track's recording and release group (an
+/// id the library does not know keeps the event by name), and the time heard
+/// is held to the time the playback could have run. Answers once the write
+/// was tried: a failed write is logged and not retried.
 pub fn submit(
     deps: &PlaybackDeps,
     user_id: &str,
@@ -207,12 +206,13 @@ pub fn submit(
 ) -> Result<(), ServiceError> {
     let now_ms = deps.clock.now_ms();
     let now = now_ms.div_euclid(1000);
-    if request.started_at > now + SCROBBLE_FUTURE_SKEW_SECS {
+    let started_at = start_by_our_clock(request.started_at, request.sent_at_ms, now_ms);
+    if started_at > now + SCROBBLE_FUTURE_SKEW_SECS {
         return Err(ServiceError::InvalidInput(
             "started_at cannot be in the future".to_owned(),
         ));
     }
-    if request.started_at < now - SCROBBLE_TIMESTAMP_MAX_AGE_SECS {
+    if started_at < now - SCROBBLE_TIMESTAMP_MAX_AGE_SECS {
         return Err(ServiceError::InvalidInput(
             "started_at cannot be older than 14 days".to_owned(),
         ));
@@ -242,7 +242,7 @@ pub fn submit(
             }
         },
     };
-    let started_ms = request.started_at.saturating_mul(1000);
+    let started_ms = started_at.saturating_mul(1000);
     // A start the window lets through may sit up to the skew ahead of this
     // clock, and the bound allows the same, so a client clock that runs
     // fast does not cut a listen short.
