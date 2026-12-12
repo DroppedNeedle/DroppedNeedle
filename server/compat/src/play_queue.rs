@@ -4,6 +4,7 @@
 //! either side, reaches the person's open tabs as `play_queue_changed`.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
@@ -24,17 +25,22 @@ use crate::subsonic::store::SubsonicStore;
 pub const WEB_PLAYER: &str = "DroppedNeedle web player";
 
 /// State behind the routes: the store the Subsonic queue calls use, and the
-/// library for the songs' details.
+/// library for the songs' details. Both sit behind an `Arc`: inline they
+/// are over 4 KB, which the app state carries through startup, and a debug
+/// build's startup frames then overflow a test thread's stack.
 #[derive(Clone)]
 pub struct PlayQueueRoutes {
-    store: SubsonicStore,
-    library: CompatLibrary,
+    store: Arc<SubsonicStore>,
+    library: Arc<CompatLibrary>,
 }
 
 impl PlayQueueRoutes {
     /// The routes over the Subsonic store and the library.
     pub fn new(store: SubsonicStore, library: CompatLibrary) -> Self {
-        Self { store, library }
+        Self {
+            store: Arc::new(store),
+            library: Arc::new(library),
+        }
     }
 }
 
