@@ -2,6 +2,7 @@
 	import { onMount, onDestroy } from 'svelte';
 	import { browser } from '$app/environment';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
+	import { queueMenuItems } from '$lib/features/player/state/queueMenu';
 	import { toastStore } from '$lib/stores/toast';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { setQueueMutationToastsSuppressed } from '$lib/features/player/state/playerUtils';
@@ -39,7 +40,7 @@
 		suggestionToCrateTrack,
 		type SpinAlbum
 	} from '$lib/features/library/queries/LocalV3Adapters';
-	import { ChevronDown, Headphones, ListPlus, ListStart, Play } from 'lucide-svelte';
+	import { ChevronDown, Headphones, Play } from 'lucide-svelte';
 
 	const MBID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 	const isMbid = (id?: string | null): id is string => !!id && MBID_RE.test(id);
@@ -160,13 +161,16 @@
 	}
 
 	function queueCrateTrack(t: CrateTrack) {
-		playerStore.addToQueue(crateToQueueItem(t));
+		playerStore.addMultipleToQueue([crateToQueueItem(t)]);
 		void suggestionsQuery.refetch();
 	}
 
-	function playCrateNext(t: CrateTrack) {
-		playerStore.playNext(crateToQueueItem(t));
-		void suggestionsQuery.refetch();
+	function crateQueueMenu(t: CrateTrack) {
+		const take = () => {
+			void suggestionsQuery.refetch();
+			return [crateToQueueItem(t)];
+		};
+		return queueMenuItems(take, { nextFirst: true });
 	}
 
 	async function playAlbum(album: SpinAlbum, shuffle = false) {
@@ -186,7 +190,7 @@
 		playerStore.playQueue([crateToQueueItem(t)], 0, false);
 	}
 	function searchQueueTrack(t: CrateTrack) {
-		playerStore.addToQueue(crateToQueueItem(t));
+		playerStore.addMultipleToQueue([crateToQueueItem(t)]);
 	}
 
 	async function albumQueueItems(album: SpinAlbum): Promise<QueueItem[]> {
@@ -201,22 +205,18 @@
 		}));
 	}
 
-	async function queueAlbum(album: SpinAlbum) {
+	/** An album's songs for the queue, or none once it has said that they couldn't be read. */
+	async function albumToQueue(album: SpinAlbum): Promise<QueueItem[]> {
 		try {
-			const items = await albumQueueItems(album);
-			if (items.length) playerStore.addMultipleToQueue(items);
+			return await albumQueueItems(album);
 		} catch {
 			toastStore.notify("Couldn't queue that album", 'error');
+			return [];
 		}
 	}
 
-	async function playAlbumNext(album: SpinAlbum) {
-		try {
-			const items = await albumQueueItems(album);
-			if (items.length) playerStore.playMultipleNext(items);
-		} catch {
-			toastStore.notify("Couldn't queue that album", 'error');
-		}
+	async function queueAlbum(album: SpinAlbum) {
+		playerStore.addMultipleToQueue(await albumToQueue(album));
 	}
 
 	// one menu for every album tile, opened from a tile
@@ -225,8 +225,7 @@
 	function albumMenuItems(album: AlbumCardV3) {
 		return [
 			{ label: 'Play', icon: Play, onclick: () => void playAlbum(album) },
-			{ label: 'Play Next', icon: ListStart, onclick: () => void playAlbumNext(album) },
-			{ label: 'Add to Queue', icon: ListPlus, onclick: () => void queueAlbum(album) }
+			...queueMenuItems(() => albumToQueue(album), { nextFirst: true })
 		];
 	}
 
@@ -360,7 +359,7 @@
 					onRefresh={() => suggestionsQuery.refetch()}
 					onPlay={playCrateTrack}
 					onQueue={queueCrateTrack}
-					onPlayNext={playCrateNext}
+					queueMenu={crateQueueMenu}
 					onQueueAlbum={queueAlbum}
 				/>
 			</div>

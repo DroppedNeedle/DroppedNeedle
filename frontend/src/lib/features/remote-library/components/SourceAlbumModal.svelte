@@ -4,9 +4,10 @@
 		fetchRemoteAlbumInfo,
 		fetchRemoteMix
 	} from '$lib/features/remote-library/queries/RemoteQueries.svelte';
-	import { Shuffle, Play, ListPlus, ListStart, ListMusic, Info } from 'lucide-svelte';
+	import { Shuffle, Play, ListMusic, Info } from 'lucide-svelte';
 	import { goto } from '$app/navigation';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
+	import { queueMenuItems } from '$lib/features/player/state/queueMenu';
 	import { launchRemotePlayback } from '$lib/features/player/playback/launchRemotePlayback';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
 	import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
@@ -239,18 +240,6 @@
 		return buildRemoteQueueItems([...remoteTracks].sort(compareDiscTrack), getTrackMeta());
 	}
 
-	function addAllToQueue(): void {
-		const queueItems = buildAlbumQueueItems();
-		if (queueItems.length === 0) return;
-		playerStore.addMultipleToQueue(queueItems);
-	}
-
-	function playAllNext(): void {
-		const queueItems = buildAlbumQueueItems();
-		if (queueItems.length === 0) return;
-		playerStore.playMultipleNext(queueItems);
-	}
-
 	function addAllToPlaylist(): void {
 		const queueItems = buildAlbumQueueItems();
 		if (queueItems.length === 0) return;
@@ -265,8 +254,7 @@
 
 	function getBulkMenuItems(): MenuItem[] {
 		return [
-			{ label: 'Add All to Queue', icon: ListPlus, onclick: addAllToQueue },
-			{ label: 'Play All Next', icon: ListStart, onclick: playAllNext },
+			...queueMenuItems(buildAlbumQueueItems, { all: true }),
 			{ label: 'Add All to Playlist', icon: ListMusic, onclick: addAllToPlaylist }
 		];
 	}
@@ -275,22 +263,7 @@
 		const queueItem = buildTrackQueueItem(index);
 		const hasQueueItem = queueItem !== null;
 		return [
-			{
-				label: 'Add to Queue',
-				icon: ListPlus,
-				onclick: () => {
-					if (queueItem) playerStore.addToQueue(queueItem);
-				},
-				disabled: !hasQueueItem
-			},
-			{
-				label: 'Play Next',
-				icon: ListStart,
-				onclick: () => {
-					if (queueItem) playerStore.playNext(queueItem);
-				},
-				disabled: !hasQueueItem
-			},
+			...queueMenuItems(() => (queueItem ? [queueItem] : []), { disabled: !hasQueueItem }),
 			{
 				label: 'Add to Playlist',
 				icon: ListMusic,

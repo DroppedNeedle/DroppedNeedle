@@ -364,7 +364,7 @@ describe('the next track on the second deck', () => {
 	it('drops the preload when the queue changes what plays next', async () => {
 		await playUntilPreloaded([track('one', 'album', 1), track('two', 'album', 2)]);
 
-		playerStore.playNext(track('other', 'album', 5));
+		playerStore.playMultipleNext([track('other', 'album', 5)]);
 
 		await expect.poll(() => b.element.src).toBe('');
 		a.at(181);

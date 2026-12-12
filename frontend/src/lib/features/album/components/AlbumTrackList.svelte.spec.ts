@@ -27,14 +27,14 @@ vi.mock('$lib/stores/authStore.svelte', () => ({
 	}
 }));
 
-const player = vi.hoisted(() => ({ addToQueue: vi.fn(), playNext: vi.fn() }));
+const player = vi.hoisted(() => ({ addMultipleToQueue: vi.fn(), playMultipleNext: vi.fn() }));
 vi.mock('$lib/features/player/state/player.svelte', () => ({
 	playerStore: {
 		isPlaying: false,
 		nowPlaying: null,
 		currentQueueItem: null,
-		addToQueue: player.addToQueue,
-		playNext: player.playNext
+		addMultipleToQueue: player.addMultipleToQueue,
+		playMultipleNext: player.playMultipleNext
 	}
 }));
 

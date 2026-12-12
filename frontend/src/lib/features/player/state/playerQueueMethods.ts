@@ -223,11 +223,9 @@ export function createQueueEdits(holder: QueueHolder) {
 	}
 
 	return {
-		addToQueue: (item: QueueItem): void => addMultipleToQueue([item]),
 		addMultipleToQueue,
 		appendQueueSilent,
 		regenerateShuffleOrder,
-		playNext: (item: QueueItem): void => playMultipleNext([item]),
 		playMultipleNext,
 		dropTracks,
 		removeFromQueue,

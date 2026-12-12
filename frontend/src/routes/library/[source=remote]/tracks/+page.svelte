@@ -11,15 +11,15 @@
 	import type { RemoteTrack } from '$lib/features/remote-library/queries/types';
 	import { withPlayedFrom } from '$lib/features/player/playback/queueHelpers';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
+	import { queueMenuItems, songNamed } from '$lib/features/player/state/queueMenu';
 	import { toastStore } from '$lib/stores/toast';
 	import { createLibraryTrackLoader } from '$lib/features/remote-library/state/libraryTrackLoader.svelte';
 	import NowPlayingIndicator from '$lib/features/player/components/NowPlayingIndicator.svelte';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
-	import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
 	import LibraryFilterBar from '$lib/features/remote-library/components/LibraryFilterBar.svelte';
 	import { formatDurationSec } from '$lib/utils/formatting';
 	import { reveal } from '$lib/actions/reveal';
-	import { Play, Shuffle, ListPlus, ListStart, LoaderCircle } from 'lucide-svelte';
+	import { Play, Shuffle, LoaderCircle } from 'lucide-svelte';
 	import ListHeader from '$lib/features/remote-library/components/ListHeader.svelte';
 	import Pager from '$lib/features/remote-library/components/Pager.svelte';
 	import type { PageData } from './$types';
@@ -114,28 +114,11 @@
 		playerStore.playQueue(queue, queueIndex >= 0 ? queueIndex : 0, false);
 	}
 
-	function queueTrack(track: RemoteTrack, next: boolean) {
-		if (remote.playKey(track) === null) {
-			toastStore.show({ message: "This track can't be played.", type: 'error' });
-			return;
-		}
-		const queued = fromLibrary([track]);
-		if (queued.length === 0) return;
-		if (next) {
-			playerStore.playMultipleNext(queued);
-			toastStore.show({ message: `"${track.title}" will play next`, type: 'info' });
-		} else {
-			playerStore.addMultipleToQueue(queued);
-			toastStore.show({ message: `"${track.title}" was added to the queue`, type: 'info' });
-		}
-	}
-
-	function getTrackMenuItems(track: RemoteTrack): MenuItem[] {
-		const disabled = remote.playKey(track) === null;
-		return [
-			{ label: 'Add to Queue', icon: ListPlus, onclick: () => queueTrack(track, false), disabled },
-			{ label: 'Play Next', icon: ListStart, onclick: () => queueTrack(track, true), disabled }
-		];
+	function getTrackMenuItems(track: RemoteTrack) {
+		return queueMenuItems(() => fromLibrary([track]), {
+			disabled: remote.playKey(track) === null,
+			say: songNamed(track.title)
+		});
 	}
 
 	function isTrackPlaying(track: RemoteTrack): boolean {

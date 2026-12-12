@@ -54,13 +54,13 @@
 		ExternalLink,
 		FingerprintPattern,
 		ListMusic,
-		ListPlus,
 		Play,
 		Radio,
 		RefreshCw,
 		Shuffle
 	} from 'lucide-svelte';
 	import { startRadio } from '$lib/features/player/playback/launchRadio';
+	import { queueMenuItems } from '$lib/features/player/state/queueMenu';
 	import {
 		SCROBBLING_PLACE,
 		listeningSourceNotice
@@ -310,14 +310,13 @@
 					albumPlayback.shuffle();
 				}
 			},
-			{
-				label: 'Add to Queue',
-				icon: ListPlus,
-				onclick: () => {
+			...queueMenuItems(
+				() => {
 					targetAlbum(album, kind);
-					void albumPlayback.addToQueue();
-				}
-			},
+					return albumPlayback.queueItems();
+				},
+				{ endOnly: true, say: (_next, count) => albumPlayback.said(count) }
+			),
 			{
 				label: 'Add to Playlist',
 				icon: ListMusic,
@@ -348,11 +347,11 @@
 		];
 		if (canPlayAll) {
 			items.push(
-				{
-					label: 'Add All to Queue',
-					icon: ListPlus,
-					onclick: () => void allPlayback.addToQueue()
-				},
+				...queueMenuItems(allPlayback.queueItems, {
+					all: true,
+					endOnly: true,
+					say: (_next, count) => allPlayback.said(count)
+				}),
 				{
 					label: 'Add All to Playlist',
 					icon: CirclePlus,

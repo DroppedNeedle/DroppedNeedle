@@ -82,15 +82,13 @@ export function createReleasePlayback(getConfig: () => ReleasePlaybackConfig) {
 		(message, type) => toastStore.show({ message, type: type === 'error' ? 'error' : 'info' })
 	);
 
-	async function addToQueue() {
-		const tracks = await loader.fetchTracks();
-		if (tracks.length === 0) return;
-		playerStore.addMultipleToQueue(fromArtist(tracks));
-		toastStore.show({
-			message: `Added ${tracks.length} tracks to queue from ${getConfig().artistName}`,
-			type: 'success'
-		});
-	}
+	const queueItems = async () => fromArtist(await loader.fetchTracks());
+
+	/** The toast once `count` of the songs were added to the queue. */
+	const said = (count: number) => ({
+		message: `Added ${count} tracks to queue from ${getConfig().artistName}`,
+		type: 'success' as const
+	});
 
 	async function addToPlaylist() {
 		const tracks = await loader.fetchTracks();
@@ -106,7 +104,8 @@ export function createReleasePlayback(getConfig: () => ReleasePlaybackConfig) {
 		},
 		play: () => loader.playAll(),
 		shuffle: () => loader.shuffleAll(),
-		addToQueue,
+		queueItems,
+		said,
 		addToPlaylist,
 		abort: () => loader.abort()
 	};

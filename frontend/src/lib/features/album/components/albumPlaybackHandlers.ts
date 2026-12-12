@@ -19,9 +19,9 @@ import {
 import { getCoverUrl } from '$lib/utils/errorHandling';
 import { launchRemotePlayback } from '$lib/features/player/playback/launchRemotePlayback';
 import { launchLocalPlayback } from '$lib/features/player/playback/launchLocalPlayback';
-import { playerStore } from '$lib/features/player/state/player.svelte';
+import { queueMenuItems } from '$lib/features/player/state/queueMenu';
 import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
-import { ListPlus, ListStart, ListMusic, Download, Link, Radio, Trash2 } from 'lucide-svelte';
+import { ListMusic, Download, Link, Radio, Trash2 } from 'lucide-svelte';
 import { startRadio } from '$lib/features/player/playback/launchRadio';
 import {
 	downloadAlbumArchive,
@@ -196,22 +196,7 @@ export function getTrackContextMenuItems(
 	);
 	const hasSource = queueItem !== null;
 	const items: MenuItem[] = [
-		{
-			label: 'Add to Queue',
-			icon: ListPlus,
-			onclick: () => {
-				if (queueItem) playerStore.addToQueue(queueItem);
-			},
-			disabled: !hasSource
-		},
-		{
-			label: 'Play Next',
-			icon: ListStart,
-			onclick: () => {
-				if (queueItem) playerStore.playNext(queueItem);
-			},
-			disabled: !hasSource
-		},
+		...queueMenuItems(() => (queueItem ? [queueItem] : []), { disabled: !hasSource }),
 		{
 			label: 'Add to Playlist',
 			icon: ListMusic,
@@ -318,6 +303,19 @@ export function buildSourceCallbacks<
 	canonicalTracksGetter: () => Track[],
 	playlistModalRefGetter: () => { open: (tracks: QueueItem[]) => void } | null
 ): SourceCallbacks {
+	function queueItems(): QueueItem[] {
+		const a = albumGetter();
+		if (!a) return [];
+		return getSourceQueueItems(
+			source,
+			a,
+			tracksGetters.jellyfin(),
+			tracksGetters.local(),
+			tracksGetters.navidrome(),
+			tracksGetters.plex(),
+			canonicalTracksGetter()
+		);
+	}
 	return {
 		onPlayAll: () => {
 			const a = albumGetter();
@@ -327,46 +325,9 @@ export function buildSourceCallbacks<
 			const a = albumGetter();
 			if (a) playSource(matchGetter(), launcher, a, canonicalTracksGetter(), { shuffle: true });
 		},
-		onAddAllToQueue: () => {
-			const a = albumGetter();
-			if (!a) return;
-			const items = getSourceQueueItems(
-				source,
-				a,
-				tracksGetters.jellyfin(),
-				tracksGetters.local(),
-				tracksGetters.navidrome(),
-				tracksGetters.plex(),
-				canonicalTracksGetter()
-			);
-			if (items.length > 0) playerStore.addMultipleToQueue(items);
-		},
-		onPlayAllNext: () => {
-			const a = albumGetter();
-			if (!a) return;
-			const items = getSourceQueueItems(
-				source,
-				a,
-				tracksGetters.jellyfin(),
-				tracksGetters.local(),
-				tracksGetters.navidrome(),
-				tracksGetters.plex(),
-				canonicalTracksGetter()
-			);
-			if (items.length > 0) playerStore.playMultipleNext(items);
-		},
+		queueItems,
 		onAddAllToPlaylist: () => {
-			const a = albumGetter();
-			if (!a) return;
-			const items = getSourceQueueItems(
-				source,
-				a,
-				tracksGetters.jellyfin(),
-				tracksGetters.local(),
-				tracksGetters.navidrome(),
-				tracksGetters.plex(),
-				canonicalTracksGetter()
-			);
+			const items = queueItems();
 			if (items.length > 0) playlistModalRefGetter()?.open(items);
 		}
 	};

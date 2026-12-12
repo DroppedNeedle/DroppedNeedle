@@ -152,7 +152,7 @@ describe('playerStore queue methods', () => {
 				resetPlayer();
 				playerStore.playQueue(makeItems(2));
 				const newItem = makeItem({ trackName: 'New Track' });
-				playerStore.addToQueue(newItem);
+				playerStore.addMultipleToQueue([newItem]);
 				expect(playerStore.queue).toHaveLength(3);
 				expect(playerStore.queue[2].trackName).toBe('New Track');
 			}
@@ -162,7 +162,7 @@ describe('playerStore queue methods', () => {
 				resetPlayer();
 				playerStore.playQueue(makeItems(3));
 				const newItem = makeItem({ trackName: 'Inserted' });
-				playerStore.playNext(newItem);
+				playerStore.playMultipleNext([newItem]);
 				expect(playerStore.queue[1].trackName).toBe('Inserted');
 				expect(playerStore.queue).toHaveLength(4);
 			}
@@ -189,7 +189,7 @@ describe('playerStore queue methods', () => {
 			{
 				// Stops playback when removing only item.
 				resetPlayer();
-				playerStore.addToQueue(makeItem());
+				playerStore.addMultipleToQueue([makeItem()]);
 				playerStore.removeFromQueue(0);
 				expect(playerStore.queue).toHaveLength(0);
 				expect(playerStore.isPlayerVisible).toBe(false);
@@ -353,7 +353,7 @@ describe('playerStore queue methods', () => {
 				// AddToQueue stamps item as manual.
 				resetPlayer();
 				playerStore.playQueue(makeItems(2));
-				playerStore.addToQueue(makeItem({ trackName: 'Manual' }));
+				playerStore.addMultipleToQueue([makeItem({ trackName: 'Manual' })]);
 				expect(playerStore.queue[2].queueOrigin).toBe('manual');
 			}
 
@@ -374,7 +374,7 @@ describe('playerStore queue methods', () => {
 				// Removes manual tracks after advancing past them.
 				resetPlayer();
 				playerStore.playQueue(makeItems(2));
-				playerStore.playNext(makeItem({ trackName: 'Manual Next' }));
+				playerStore.playMultipleNext([makeItem({ trackName: 'Manual Next' })]);
 				expect(playerStore.queue).toHaveLength(3);
 
 				playerStore.jumpToTrack(1);
