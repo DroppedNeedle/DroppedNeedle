@@ -1,21 +1,13 @@
 <script lang="ts">
-	import {
-		Shuffle,
-		Pencil,
-		Trash2,
-		Play,
-		ExternalLink,
-		ListPlus,
-		ListStart,
-		ListMusic,
-		Search
-	} from 'lucide-svelte';
+	import { Shuffle, Pencil, Trash2, Play, ExternalLink, ListMusic, Search } from 'lucide-svelte';
 	import { goto } from '$app/navigation';
 	import { TOAST_DURATION } from '$lib/constants';
 	import { getAlbumYouTubeTrackLinksQuery } from '$lib/features/album/queries/AlbumQueries.svelte';
 	import { createDeleteYouTubeLinkMutation } from '$lib/features/youtube/queries/youtube.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
+	import { queueMenuItems } from '$lib/features/player/state/queueMenu';
+	import type { QueueItem } from '$lib/features/player/playback/types';
 	import { launchYouTubePlayback } from '$lib/features/player/playback/launchYouTubePlayback';
 	import { launchTrackPlayback } from '$lib/features/player/playback/launchTrackPlayback';
 	import { getCoverUrl } from '$lib/utils/errorHandling';
@@ -171,40 +163,21 @@
 		});
 	}
 
-	function addAllToQueue(): void {
+	function allItems(): QueueItem[] {
 		const meta = getTrackMeta();
-		if (!meta || tracks.length === 0) return;
-		const items = buildQueueItemsFromYouTube(getSortedTracks(), meta);
-		playerStore.addMultipleToQueue(items);
+		return meta ? buildQueueItemsFromYouTube(getSortedTracks(), meta) : [];
 	}
 
 	function addAllToPlaylist(): void {
-		const meta = getTrackMeta();
-		if (!meta || tracks.length === 0) return;
-		const items = buildQueueItemsFromYouTube(getSortedTracks(), meta);
-		openGlobalPlaylistModal(items);
+		const items = allItems();
+		if (items.length > 0) openGlobalPlaylistModal(items);
 	}
 
 	function getTrackMenuItems(track: YouTubeTrackLink): MenuItem[] {
 		const meta = getTrackMeta();
 		if (!meta) return [];
 		return [
-			{
-				label: 'Play Next',
-				icon: ListStart,
-				onclick: () => {
-					const item = buildQueueItemFromYouTube(track, meta);
-					playerStore.playNext(item);
-				}
-			},
-			{
-				label: 'Add to Queue',
-				icon: ListPlus,
-				onclick: () => {
-					const item = buildQueueItemFromYouTube(track, meta);
-					playerStore.addToQueue(item);
-				}
-			},
+			...queueMenuItems(() => [buildQueueItemFromYouTube(track, meta)], { nextFirst: true }),
 			{
 				label: 'Add to Playlist',
 				icon: ListMusic,
@@ -218,23 +191,7 @@
 
 	function getBulkMenuItems(): MenuItem[] {
 		return [
-			{
-				label: 'Play All Next',
-				icon: ListStart,
-				onclick: () => {
-					const meta = getTrackMeta();
-					if (!meta || tracks.length === 0) return;
-					const items = buildQueueItemsFromYouTube(getSortedTracks(), meta);
-					playerStore.playMultipleNext(items);
-				},
-				disabled: tracks.length === 0
-			},
-			{
-				label: 'Add All to Queue',
-				icon: ListPlus,
-				onclick: addAllToQueue,
-				disabled: tracks.length === 0
-			},
+			...queueMenuItems(allItems, { all: true, nextFirst: true, disabled: tracks.length === 0 }),
 			{
 				label: 'Add All to Playlist',
 				icon: ListMusic,

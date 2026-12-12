@@ -85,12 +85,19 @@ export async function fetchAlbumQueueItems(
 	return [];
 }
 
-export async function cardQuickPlay(meta: AlbumCardMeta, signal?: AbortSignal): Promise<boolean> {
+/** An album card's songs to play, or none once it has said that there are none. */
+export async function cardQueueItems(
+	meta: AlbumCardMeta,
+	signal?: AbortSignal
+): Promise<QueueItem[]> {
 	const items = await fetchAlbumQueueItems(meta, signal);
-	if (items.length === 0) {
-		toastStore.notify('Nothing here can be played right now', 'info');
-		return false;
-	}
+	if (items.length === 0) toastStore.notify('Nothing here can be played right now', 'info');
+	return items;
+}
+
+export async function cardQuickPlay(meta: AlbumCardMeta, signal?: AbortSignal): Promise<boolean> {
+	const items = await cardQueueItems(meta, signal);
+	if (items.length === 0) return false;
 	playerStore.playQueue(items, 0, false);
 	return true;
 }
@@ -99,31 +106,8 @@ export async function cardQuickShuffle(
 	meta: AlbumCardMeta,
 	signal?: AbortSignal
 ): Promise<boolean> {
-	const items = await fetchAlbumQueueItems(meta, signal);
-	if (items.length === 0) {
-		toastStore.notify('Nothing here can be played right now', 'info');
-		return false;
-	}
+	const items = await cardQueueItems(meta, signal);
+	if (items.length === 0) return false;
 	playerStore.playQueue(items, 0, true);
-	return true;
-}
-
-export async function cardAddToQueue(meta: AlbumCardMeta, signal?: AbortSignal): Promise<boolean> {
-	const items = await fetchAlbumQueueItems(meta, signal);
-	if (items.length === 0) {
-		toastStore.notify('Nothing here can be played right now', 'info');
-		return false;
-	}
-	playerStore.addMultipleToQueue(items);
-	return true;
-}
-
-export async function cardPlayNext(meta: AlbumCardMeta, signal?: AbortSignal): Promise<boolean> {
-	const items = await fetchAlbumQueueItems(meta, signal);
-	if (items.length === 0) {
-		toastStore.notify('Nothing here can be played right now', 'info');
-		return false;
-	}
-	playerStore.playMultipleNext(items);
 	return true;
 }

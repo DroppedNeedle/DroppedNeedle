@@ -11,8 +11,6 @@ import { getCoverUrl } from '$lib/utils/errorHandling';
 import type { QueueItem } from '$lib/features/player/playback/types';
 import type { YouTubeLink } from '$lib/features/youtube/queries/types';
 
-type FetchResult = { items: QueueItem[]; error: boolean };
-
 function buildMeta(link: YouTubeLink): TrackMeta {
 	return {
 		albumId: link.album_id,
@@ -22,83 +20,35 @@ function buildMeta(link: YouTubeLink): TrackMeta {
 	};
 }
 
-async function fetchTrackItems(link: YouTubeLink): Promise<FetchResult> {
+/** A link's songs, or none once it has said why there are none. */
+export async function linkedItems(link: YouTubeLink): Promise<QueueItem[]> {
 	try {
 		const tracks = await api.v3.GET(
 			v3('/api/v3/youtube/track-links/{album_id}', { path: { album_id: link.album_id } })
 		);
-		if (tracks.length === 0) return { items: [], error: false };
-		return { items: buildQueueItemsFromYouTube(tracks, buildMeta(link)), error: false };
+		if (tracks.length === 0) toastStore.notify('No tracks linked yet', 'info');
+		return buildQueueItemsFromYouTube(tracks, buildMeta(link));
 	} catch {
-		return { items: [], error: true };
+		toastStore.notify("Couldn't load the track list", 'error');
+		return [];
 	}
 }
 
 export async function ytCardQuickPlay(link: YouTubeLink): Promise<boolean> {
-	const { items, error } = await fetchTrackItems(link);
-	if (error) {
-		toastStore.notify("Couldn't load the track list", 'error');
-		return false;
-	}
-	if (items.length === 0) {
-		toastStore.notify('No tracks linked yet', 'info');
-		return false;
-	}
+	const items = await linkedItems(link);
+	if (items.length === 0) return false;
 	playerStore.playQueue(items, 0, false);
 	return true;
 }
 
 export async function ytCardQuickShuffle(link: YouTubeLink): Promise<boolean> {
-	const { items, error } = await fetchTrackItems(link);
-	if (error) {
-		toastStore.notify("Couldn't load the track list", 'error');
-		return false;
-	}
-	if (items.length === 0) {
-		toastStore.notify('No tracks linked yet', 'info');
-		return false;
-	}
+	const items = await linkedItems(link);
+	if (items.length === 0) return false;
 	playerStore.playQueue(items, 0, true);
 	return true;
 }
 
-export async function ytCardAddToQueue(link: YouTubeLink): Promise<boolean> {
-	const { items, error } = await fetchTrackItems(link);
-	if (error) {
-		toastStore.notify("Couldn't load the track list", 'error');
-		return false;
-	}
-	if (items.length === 0) {
-		toastStore.notify('No tracks linked yet', 'info');
-		return false;
-	}
-	playerStore.addMultipleToQueue(items);
-	return true;
-}
-
-export async function ytCardPlayNext(link: YouTubeLink): Promise<boolean> {
-	const { items, error } = await fetchTrackItems(link);
-	if (error) {
-		toastStore.notify("Couldn't load the track list", 'error');
-		return false;
-	}
-	if (items.length === 0) {
-		toastStore.notify('No tracks linked yet', 'info');
-		return false;
-	}
-	playerStore.playMultipleNext(items);
-	return true;
-}
-
 export async function ytCardAddToPlaylist(link: YouTubeLink): Promise<void> {
-	const { items, error } = await fetchTrackItems(link);
-	if (error) {
-		toastStore.notify("Couldn't load the track list", 'error');
-		return;
-	}
-	if (items.length === 0) {
-		toastStore.notify('No tracks linked yet', 'info');
-		return;
-	}
-	openGlobalPlaylistModal(items);
+	const items = await linkedItems(link);
+	if (items.length > 0) openGlobalPlaylistModal(items);
 }

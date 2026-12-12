@@ -22,9 +22,10 @@
 		playlistTrackToQueueItem
 	} from '$lib/features/player/playback/queueHelpers';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
+	import { queueMenuItems } from '$lib/features/player/state/queueMenu';
 	import { toastStore } from '$lib/stores/toast';
 	import { isAlreadyInLibrary } from '$lib/api/errors';
-	import type { SourceType } from '$lib/features/player/playback/types';
+	import type { QueueItem, SourceType } from '$lib/features/player/playback/types';
 	import { formatDurationSec, isValidMbid } from '$lib/utils/formatting';
 	import { withBasePath } from '$lib/utils/basePath';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
@@ -32,17 +33,7 @@
 	import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
 	import SourcePickerDropdown from '$lib/features/playlists/components/SourcePickerDropdown.svelte';
 	import NowPlayingIndicator from '$lib/features/player/components/NowPlayingIndicator.svelte';
-	import {
-		Undo2,
-		Trash2,
-		ListPlus,
-		ListStart,
-		GripVertical,
-		Play,
-		X,
-		Download,
-		Music
-	} from 'lucide-svelte';
+	import { Undo2, Trash2, GripVertical, Play, X, Download, Music } from 'lucide-svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import VinylRecord from '$lib/ui/VinylRecord.svelte';
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
@@ -258,28 +249,12 @@
 		}
 	}
 
-	/** A playlist row as a queue item that says it came from this playlist. */
-	function rowItem(track: PlaylistTrack) {
+	/** A row's song for the queue, as one from this playlist, or none once it has said it can't play. */
+	function rowItems(track: PlaylistTrack): QueueItem[] {
 		const item = playlistTrackToQueueItem(track);
-		return item && { ...item, playedFrom: { kind: 'playlist' as const, id: playlist.id } };
-	}
-
-	function addTrackToQueue(track: PlaylistTrack) {
-		const item = rowItem(track);
-		if (!item) {
-			toastStore.show({ message: 'Track is not playable', type: 'error' });
-			return;
-		}
-		playerStore.addToQueue(item);
-	}
-
-	function playTrackNext(track: PlaylistTrack) {
-		const item = rowItem(track);
-		if (!item) {
-			toastStore.show({ message: 'Track is not playable', type: 'error' });
-			return;
-		}
-		playerStore.playNext(item);
+		if (item) return [{ ...item, playedFrom: { kind: 'playlist', id: playlist.id } }];
+		toastStore.show({ message: 'Track is not playable', type: 'error' });
+		return [];
 	}
 
 	/** The sources the row's chip offers: only Local while its library file plays. */
@@ -446,18 +421,7 @@
 	}
 
 	function getTrackMenuItems(track: PlaylistTrack): MenuItem[] {
-		const items: MenuItem[] = [
-			{
-				label: 'Add to Queue',
-				icon: ListPlus,
-				onclick: () => addTrackToQueue(track)
-			},
-			{
-				label: 'Play Next',
-				icon: ListStart,
-				onclick: () => playTrackNext(track)
-			}
-		];
+		const items = queueMenuItems(() => rowItems(track));
 		const entry = entries.get(track.id);
 		const state = entry?.state;
 		if (state === 'requestable') {

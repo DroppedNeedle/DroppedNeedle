@@ -15,7 +15,7 @@
 	import { defaultSortOrder } from '$lib/features/remote-library/queries/remoteSources';
 	import type { RemoteAlbum } from '$lib/features/remote-library/queries/types';
 	import type { PlaybackMeta, QueueItem } from '$lib/features/player/playback/types';
-	import { playerStore } from '$lib/features/player/state/player.svelte';
+	import { queueMenuItems } from '$lib/features/player/state/queueMenu';
 	import { toastStore } from '$lib/stores/toast';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
@@ -31,7 +31,7 @@
 	import VirtualRows from '$lib/ui/VirtualRows.svelte';
 	import { getCoverUrl } from '$lib/utils/errorHandling';
 	import { withBasePath } from '$lib/utils/basePath';
-	import { ChevronLeft, ListMusic, ListPlus, ListStart, Play, Shuffle } from 'lucide-svelte';
+	import { ChevronLeft, ListMusic, Play, Shuffle } from 'lucide-svelte';
 	import type { PageData } from './$types';
 
 	const DECADES = ['2020s', '2010s', '2000s', '1990s', '1980s', '1970s', '1960s'];
@@ -157,18 +157,19 @@
 		}
 	}
 
-	async function withAlbumQueue(album: RemoteAlbum, use: (items: QueueItem[]) => void) {
+	/** An album's songs for the queue, or none once it has said why there are none. */
+	async function albumQueueItems(album: RemoteAlbum): Promise<QueueItem[]> {
 		menuLoadingId = album.id;
 		try {
 			const tracks = await fetchRemoteAlbumTracks(remote.source, album.id);
 			const items = remote.albumQueue(tracks.items, meta(album));
 			if (items.length === 0) {
 				toastStore.show({ message: 'No tracks found for this album', type: 'info' });
-				return;
 			}
-			use(items);
+			return items;
 		} catch {
 			toastStore.show({ message: 'Failed to load album tracks', type: 'error' });
+			return [];
 		} finally {
 			menuLoadingId = null;
 		}
@@ -177,22 +178,14 @@
 	function albumMenu(album: RemoteAlbum): MenuItem[] {
 		const disabled = menuLoadingId === album.id;
 		return [
-			{
-				label: 'Add to Queue',
-				icon: ListPlus,
-				onclick: () => void withAlbumQueue(album, (items) => playerStore.addMultipleToQueue(items)),
-				disabled
-			},
-			{
-				label: 'Play Next',
-				icon: ListStart,
-				onclick: () => void withAlbumQueue(album, (items) => playerStore.playMultipleNext(items)),
-				disabled
-			},
+			...queueMenuItems(() => albumQueueItems(album), { disabled }),
 			{
 				label: 'Add to Playlist',
 				icon: ListMusic,
-				onclick: () => void withAlbumQueue(album, openGlobalPlaylistModal),
+				onclick: async () => {
+					const items = await albumQueueItems(album);
+					if (items.length > 0) openGlobalPlaylistModal(items);
+				},
 				disabled
 			}
 		];
