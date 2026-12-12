@@ -1,12 +1,15 @@
 /**
  * The player's wait for a server that is out of reach or busy. That says
- * nothing about the song, so the song and the queue stay: it is tried again
- * after a few seconds, then every half minute, and at once when the browser
- * comes online or the listener presses Play. After ten minutes it rests,
- * paused, until Play. A song nobody is listening to (paused, or restored and
- * not played yet) rests from the start, so no music starts by itself once the
- * server is back. Nothing here runs while the server answers.
+ * nothing about the song, so the song and the queue stay: the server is asked
+ * again after a few seconds, then every half minute, and at once when the
+ * browser comes online or the listener presses Play. Only once it answers does
+ * the song load, as the browser may still have part of it, and would play that
+ * with the server away. After ten minutes it rests, paused, until Play. A song
+ * nobody is listening to (paused, or restored and not played yet) rests from
+ * the start, so no music starts by itself once the server is back. Nothing
+ * here runs while the server answers.
  */
+import { serverAnswers } from '$lib/features/player/playback/streamRefusal';
 import { toastStore } from '$lib/stores/toast';
 import { deckFocus } from './deckFocus.svelte';
 
@@ -31,10 +34,12 @@ export function createServerWait({ unload, tryAgain }: Hooks) {
 	let tries = 0;
 	let until = 0;
 	let timer: ReturnType<typeof setTimeout> | null = null;
+	// The question to the server that is out, the newest one.
+	let asking: symbol | null = null;
 
 	function clearTimer(): void {
 		if (timer) clearTimeout(timer);
-		timer = null;
+		timer = asking = null;
 	}
 
 	function enter(next: typeof state, says: string | null): void {
@@ -62,16 +67,31 @@ export function createServerWait({ unload, tryAgain }: Hooks) {
 	// minutes must not start to play when it wakes.
 	const overdue = () => state === 'waiting' && Date.now() >= until;
 
-	function due(): void {
+	function later(): void {
 		clearTimer();
-		if (overdue()) rest(STOPPED);
-		else tryAgain();
+		if (overdue()) return rest(STOPPED);
+		// The player bar shows the note, except where the Listening Room's deck replaces it.
+		if (tries === 0 && deckFocus.inView) toastStore.notify(WAITING, 'warning');
+		const wait = WAITS_MS[Math.min(tries++, WAITS_MS.length - 1)];
+		timer = setTimeout(() => void due(), Math.min(wait, until - Date.now()));
+	}
+
+	async function due(): Promise<void> {
+		clearTimer();
+		if (overdue()) return rest(STOPPED);
+		const asked = (asking = Symbol());
+		const back = await serverAnswers();
+		// Play, Pause, another song or another question came meanwhile.
+		if (asking !== asked) return;
+		asking = null;
+		if (back && !overdue()) tryAgain();
+		else later();
 	}
 
 	function online(): void {
 		// The network may need a moment yet, so the short waits start over.
 		tries = 0;
-		due();
+		void due();
 	}
 
 	return {
@@ -95,17 +115,14 @@ export function createServerWait({ unload, tryAgain }: Hooks) {
 		failed(paused: boolean): void {
 			if (paused) return rest();
 			if (state !== 'waiting') start();
-			if (overdue()) return rest(STOPPED);
 			unload('loading');
-			// The player bar shows the note, except where the Listening Room's deck replaces it.
-			if (tries === 0 && deckFocus.inView) toastStore.notify(WAITING, 'warning');
-			const wait = WAITS_MS[Math.min(tries++, WAITS_MS.length - 1)];
-			timer = setTimeout(due, Math.min(wait, until - Date.now()));
+			later();
 		},
 		/** Play was pressed: tries now, with ten new minutes. */
 		now(): void {
 			start();
-			tryAgain();
+			unload('loading');
+			void due();
 		},
 		/** Pause was pressed: nothing is tried until Play. */
 		rest: () => rest(),

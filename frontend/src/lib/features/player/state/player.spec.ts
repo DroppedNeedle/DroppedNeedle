@@ -11,6 +11,7 @@ let capturedProgressCallbacks: ProgressCallback[] = [];
 let capturedErrorCallbacks: ErrorCallback[] = [];
 // A load that nobody answers neither finishes nor fails by itself.
 let serverAnswers = true;
+let versionAsks = 0;
 
 vi.mock('$lib/features/player/playback/createSource', () => ({
 	createPlaybackSource: vi.fn(() => {
@@ -85,14 +86,20 @@ vi.mock('$lib/api/client', () => ({
 	api: {
 		get: (...args: unknown[]) => mockApiGet(...args),
 		head: (...args: unknown[]) => mockApiHead(...args),
-		// Every library track is unmeasured.
 		v3: {
-			GET: async () => ({
-				track_gain_db: null,
-				track_peak: null,
-				album_gain_db: null,
-				album_peak: null
-			})
+			GET: async (url: string) => {
+				if (url === '/api/v3/version') {
+					versionAsks += 1;
+					if (!serverAnswers) throw new Error('out of reach');
+				}
+				// Every library track is unmeasured.
+				return {
+					track_gain_db: null,
+					track_peak: null,
+					album_gain_db: null,
+					album_peak: null
+				};
+			}
 		}
 	}
 }));
@@ -1080,14 +1087,17 @@ describe('track failure reporting', () => {
 			await vi.advanceTimersByTimeAsync(0);
 			expect(loads()).toHaveLength(2);
 
+			// The server itself is asked, and nothing loads until it answers: the part of the
+			// song the browser still has would play without it.
 			await outOfReach();
-			for (const [tried, seconds] of [2, 4, 8, 15, 30, 30].entries()) {
+			versionAsks = 0;
+			for (const [asked, seconds] of [2, 4, 8, 15, 30, 30].entries()) {
 				await vi.advanceTimersByTimeAsync(seconds * 1000 - 1);
-				expect(loads()).toHaveLength(2 + tried);
+				expect(versionAsks).toBe(asked);
 				await vi.advanceTimersByTimeAsync(1);
-				expect(loads()).toHaveLength(3 + tried);
-				await outOfReach();
+				expect(versionAsks).toBe(asked + 1);
 			}
+			expect(loads()).toHaveLength(2);
 			expect(playerStore.nowPlaying?.trackName).toBe('Track 2');
 			expect(tracks()).toEqual(['Track 1', 'Track 2', 'Track 3']);
 			expect(playerStore.serverNote).toBe('Waiting for the server');
@@ -1096,12 +1106,12 @@ describe('track failure reporting', () => {
 			serverAnswers = true;
 			window.dispatchEvent(new Event('online'));
 			await vi.advanceTimersByTimeAsync(0);
-			expect(loads()).toHaveLength(9);
+			expect(loads()).toHaveLength(3);
 			say('playing');
 			expect(playerStore.isPlaying).toBe(true);
 			expect(playerStore.serverNote).toBeNull();
 			await vi.advanceTimersByTimeAsync(20 * MINUTE);
-			expect(loads()).toHaveLength(9);
+			expect(loads()).toHaveLength(3);
 
 			// Cut off in the middle, however many tries it takes: back at the same spot,
 			// or at the one the listener moved to during a try.
@@ -1160,6 +1170,7 @@ describe('track failure reporting', () => {
 			await rests();
 
 			playerStore.play();
+			expect(playerStore.playbackState).toBe('loading');
 			await vi.advanceTimersByTimeAsync(0);
 			expect(loads().at(-1).play).toHaveBeenCalled();
 
@@ -1214,7 +1225,11 @@ describe('track failure reporting', () => {
 				capturedProgressCallbacks.forEach((cb) => cb(95, 600));
 				if (how === 'paused') playerStore.pause();
 				await outOfReach();
-				if (how === 'paused while it waits') playerStore.pause();
+				if (how === 'paused while it waits') {
+					// The server is asked just then, and its answer comes after the press.
+					window.dispatchEvent(new Event('online'));
+					playerStore.pause();
+				}
 				if (how === 'waiting when a sample played') audioFocus.claim('sample', () => {});
 			}
 
