@@ -446,6 +446,7 @@
 									size="lg"
 									icon={isPlaying ? Pause : Play}
 									label={isPlaying ? 'Pause' : 'Play'}
+									locked={shared?.playLocked}
 									onclick={() => playerStore.togglePlay()}
 								/>
 								<IconButton

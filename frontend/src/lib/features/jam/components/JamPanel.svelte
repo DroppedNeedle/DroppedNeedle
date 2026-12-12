@@ -2,8 +2,8 @@
 	A Jam: who is in it, the songs that wait for the host, and the list, which
 	follows the host's player. The host picks, moves, lets in and takes out
 	any song. Everyone else takes back only what they asked for themselves,
-	and not once it plays. `onclose` draws a close button, for a drawer that
-	has none of its own.
+	and not once it plays, and can play it along on their own device. `onclose`
+	draws a close button, for a drawer that has none of its own.
 -->
 <script lang="ts">
 	import { Check, Trash2, X } from 'lucide-svelte';
@@ -13,6 +13,7 @@
 	import Button from '$lib/ui/Button.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
+	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import { slide } from '$lib/ui/motion';
 	import { serverNow } from '$lib/utils/serverClock';
 	import {
@@ -25,8 +26,11 @@
 	import { listOf, type Jam, type JamSong } from '../state/copy';
 	import { jamHost } from '../state/jamHost.svelte';
 	import { hostOf, itemOf, whoAsked } from '../state/jamItems';
+	import { jamListen } from '../state/jamListen.svelte';
 	import { placeOf, QUIET_MS, statusOf } from '../state/line';
 	import JamHead from './JamHead.svelte';
+	// This panel again, as the player's own drawer shows it while they listen.
+	import JamTab from './JamTab.svelte';
 
 	interface Props {
 		jam: Jam;
@@ -129,6 +133,16 @@
 
 <JamHead {jam} {status} {onclose} bring={hosting && !here && !lost && songs.length > 0} />
 
+{#if !hosting && songs.length}
+	<div class="listen border-t border-line px-4 py-2.5">
+		<ToggleRow
+			label="Listen along"
+			description={jamListen.line ?? `Play the Jam here, in time with ${hostOf(jam)}.`}
+			bind:checked={() => jamListen.on, (on) => (on ? jamListen.start(JamTab) : jamListen.stop())}
+		/>
+	</div>
+{/if}
+
 {#if waiting.length}
 	<section
 		class="border-t border-line bg-base-300"
@@ -224,6 +238,12 @@
 />
 
 <style>
+	/* The switch's line keeps its room on a phone, so no case of it moves the list. */
+	@media (max-width: 767px) {
+		.listen :global(p) {
+			min-height: 2.5rem;
+		}
+	}
 	.caps {
 		display: flex;
 		align-items: center;

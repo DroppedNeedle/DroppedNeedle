@@ -1,6 +1,6 @@
 # Jams
 
-A Jam is a queue you share with the people you invite. Your player plays it. Everyone else sees what plays and what is next, and adds songs of their own.
+A Jam is a queue you share with the people you invite. Your player plays it. Everyone else sees what plays and what is next, adds songs of their own, and can play it along on their own device.
 
 ## Contents
 
@@ -9,6 +9,7 @@ A Jam is a queue you share with the people you invite. Your player plays it. Eve
 - [Which device plays](#which-device-plays)
 - [Joining one](#joining-one)
 - [Adding songs](#adding-songs)
+- [Listen along](#listen-along)
 - [Your own queue](#your-own-queue)
 - [How it ends](#how-it-ends)
 - [Limits](#limits)
@@ -48,9 +49,22 @@ Your songs may wait for the host's OK first. Those are at the top of the Jam, an
 
 In a Subsonic app, the Jam is one of your playlists: add songs to it there. See [What apps get](connect-your-app.md#what-apps-get).
 
+## Listen along
+
+While you are in somebody's Jam, the **Listen along** switch at the top of it plays the Jam on your own device, in time with the host. The host picks the songs, skips, seeks and pauses, and the songs go into each other with the host's crossfade. Volume and sound stay yours.
+
+- **Your own queue comes back,** paused where it was, when you turn the switch off, close the player, reload, leave, or the Jam ends. Playing something of your own turns it off too.
+- **Pause is yours.** The Jam goes on without you, and Play joins back in where it is by then.
+- **Add to Queue** adds to the Jam while you listen along.
+- **How close it is:** about a quarter of a second from the host's device, and up to 2 seconds on a song the server converts for your browser. On a slow connection it takes a few seconds to get there when it starts. Bluetooth adds its own delay, and two devices in one room echo.
+- **If the host's device goes quiet,** you hear the song playing and one more. Then it waits for the host. A song that won't play on your device is silent, and the next one tries again.
+- What you hear counts in your own history, like anything else you play.
+
+Each listener streams the songs for themselves. A song that has to be converted is converted for each of them, and the server converts as many at once as it has CPUs.
+
 ## Your own queue
 
-- **In somebody's Jam,** nothing happens to it. Your player and your queue stay as they are, on this device and in your apps.
+- **In somebody's Jam,** nothing happens to it. Your player and your queue stay as they are, on this device and in your apps. While you listen along they wait, and nothing is saved over them.
 - **In your own,** the queue you had waits, and nothing is saved over it while the Jam is on. If you end the Jam while one of your devices plays it, the Jam's songs become your queue there and play on, and the queue from before is gone, with any songs that could not go in. If no tab of yours was playing it, the queue from before is back and the Jam's list is gone.
 
 ## How it ends

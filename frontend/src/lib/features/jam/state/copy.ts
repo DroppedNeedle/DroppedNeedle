@@ -36,3 +36,10 @@ export function listOf(jam: Jam): JamSong[] {
 	const byId = new Map(jam.songs.map((song) => [song.id, song]));
 	return jam.queue.flatMap((id) => byId.get(id) ?? []);
 }
+
+/** The songs after the line's that can play. */
+export function afterLine(jam: Jam): JamSong[] {
+	const line = jam.queue.indexOf(jam.playing.song_id);
+	const coming = new Set(jam.queue.slice(line + 1));
+	return listOf(jam).filter((song) => coming.has(song.id));
+}

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 
 import { setAudioDecks } from '$lib/features/player/playback/audioElement';
@@ -236,13 +236,17 @@ describe('the next track on the second deck', () => {
 	});
 
 	it('crossfades on the length the element reads when the catalog gives another', async () => {
-		crossfade.setSeconds(6);
+		// By a fade borrowed for a while. Their own setting, here and stored, is not touched.
+		crossfade.borrow({ seconds: 6, smart: false, insideAlbums: false });
+		onTestFinished(() => crossfade.borrow(null));
 		const one = { ...track('one', 'first', 1), duration: 197 };
 		await playUntilPreloaded([one, track('two', 'second', 1)]);
 
 		a.at(194);
 
 		await expect.poll(() => b.plays).toEqual([stream('two')]);
+		expect(crossfade.seconds).toBe(0);
+		expect(localStorage.getItem('droppedneedle_player_crossfade:deck-user')).toBeNull();
 	});
 
 	it('joins the last track to the first under Repeat: queue', async () => {

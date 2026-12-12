@@ -105,7 +105,11 @@ describe("the player bar's Repeat", () => {
 			Panel: () => ({}),
 			line: 'Shared',
 			count: 3,
+			upcoming: null,
 			locked: why,
+			playLocked: 'Harvey paused',
+			takesNext: true,
+			passes: () => 0,
 			elsewhere: true,
 			play: () => true,
 			add: () => {},
@@ -122,6 +126,9 @@ describe("the player bar's Repeat", () => {
 		const next = page.getByRole('button', { name: 'Next' });
 		await expect.element(next).toBeDisabled();
 		await expect.element(next).toHaveAccessibleDescription(why);
+		const play = page.getByRole('button', { name: 'Play', exact: true });
+		await expect.element(play).toBeDisabled();
+		await expect.element(play).toHaveAccessibleDescription('Harvey paused');
 		await expect.element(page.getByRole('slider', { name: 'Seek' })).toBeDisabled();
 		await expect.element(page.getByLabelText('3 waiting')).toBeVisible();
 	});

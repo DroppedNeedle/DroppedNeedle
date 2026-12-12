@@ -176,6 +176,11 @@ describe('the Jam on screen', () => {
 			.element(panel.getByRole('region', { name: '1 song waiting' }))
 			.toHaveTextContent(/^Waiting for Harvey1\s*Mine too/);
 		expect(row('Theirs too').query()).toBeNull();
+		const along = panel.getByRole('checkbox', { name: 'Listen along' });
+		await expect.element(along).not.toBeChecked();
+		await expect
+			.element(along)
+			.toHaveAccessibleDescription('Play the Jam here, in time with Harvey.');
 
 		// A song is added from a library menu. The answer alone shows it.
 		const menu = queueMenuItems(() => [own], { library: true });
@@ -298,6 +303,7 @@ describe('the Jam on screen', () => {
 		await open('harvey');
 
 		const panel = page.getByRole('dialog', { name: "Harvey's Jam" });
+		expect(panel.getByRole('checkbox', { name: 'Listen along' }).query()).toBeNull();
 		const titles = () =>
 			[...document.querySelectorAll<HTMLElement>('[data-display-pos]')]
 				.sort((a, b) => Number(a.dataset.displayPos) - Number(b.dataset.displayPos))

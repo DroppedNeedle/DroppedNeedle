@@ -68,6 +68,8 @@ export interface PlaybackSource {
 	setVolume(level: number): void;
 	getCurrentTime(): number;
 	getDuration(): number;
+	isLoaded?(seconds: number): boolean;
+	dropPipe?(): void;
 	isSeekable?(): boolean;
 	destroy(): void;
 

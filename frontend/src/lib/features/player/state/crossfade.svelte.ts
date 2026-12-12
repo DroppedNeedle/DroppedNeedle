@@ -15,6 +15,9 @@ export interface BetweenSongs {
 	evenOutVolume: boolean;
 }
 
+/** How one song goes into the next. */
+export type Fade = Pick<BetweenSongs, 'seconds' | 'smart' | 'insideAlbums'>;
+
 export const CROSSFADE_MAX_S = 12;
 export const CROSSFADE_STEP_S = 2;
 
@@ -70,11 +73,23 @@ function store(userId: string, settings: BetweenSongs): void {
 class Crossfade {
 	// What was set or read this visit, by user.
 	#known = $state<Record<string, BetweenSongs>>({});
+	// Another player's, while this one plays along with it.
+	#borrowed = $state.raw<Fade | null>(null);
 
 	get settings(): BetweenSongs {
 		const userId = authStore.user?.id;
 		if (!userId) return DEFAULTS;
 		return this.#known[userId] ?? readStored(userId);
+	}
+
+	/** What the player goes by: the person's own settings, or a fade borrowed for a while. */
+	get inForce(): Fade {
+		return this.#borrowed ?? this.settings;
+	}
+
+	/** Plays with another player's fade until null gives it back. Their own settings stay as they are. */
+	borrow(fade: Fade | null): void {
+		this.#borrowed = fade;
 	}
 
 	get seconds(): number {

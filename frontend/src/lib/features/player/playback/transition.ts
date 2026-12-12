@@ -175,7 +175,7 @@ export function createTransition(hooks: TransitionHooks) {
 
 	/** A's sound edges, while smart fades are on. */
 	function edgesFor(a: Playing): SoundEdges | null {
-		return crossfade.smart ? (a.edges ?? null) : null;
+		return crossfade.inForce.smart ? (a.edges ?? null) : null;
 	}
 
 	/**
@@ -188,7 +188,7 @@ export function createTransition(hooks: TransitionHooks) {
 	 */
 	function plan(a: Playing, b: Preload, position: number, length: number): Move | null {
 		if (!a.item || !(a.source instanceof NativeAudioSource)) return null;
-		const { seconds, insideAlbums } = crossfade.settings;
+		const { seconds, insideAlbums } = crossfade.inForce;
 		const onAlbum = followsOnAlbum(a.item, b.item);
 		if (seconds > 0 && (insideAlbums || !onAlbum)) {
 			const shorter = Math.min(length, b.item.duration || b.source.getDuration() || length);
@@ -306,7 +306,7 @@ export function createTransition(hooks: TransitionHooks) {
 		 */
 		earliestStart(length: number): number {
 			const edges = current ? edgesFor(current) : null;
-			return earliestStart(length, crossfade.seconds, edges);
+			return earliestStart(length, crossfade.inForce.seconds, edges);
 		},
 
 		/** The player loaded `playing` itself (not through a move): it plays at full. */

@@ -1,18 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import { wordDue, type Sounding, type Word } from './word';
 
+const OFF = { seconds: 0, smart: true, inside_albums: false };
+const SIX = { ...OFF, seconds: 6 };
 /** Times are in seconds here; the songs are 200 s long. */
 const player = (
 	song: number | null,
 	state: Sounding['state'],
 	at: number,
-	since = 0
-): Sounding => ({ song, at, state, since: since * 1000 });
-const word = (song: number, playing: boolean, at: number, when: number): Word => ({
+	since = 0,
+	fade = OFF
+): Sounding => ({ song, at, state, since: since * 1000, fade });
+const word = (song: number, playing: boolean, at: number, when: number, fade = OFF): Word => ({
 	song,
 	at,
 	playing,
-	when: when * 1000
+	when: when * 1000,
+	fade
 });
 /** Song 1, playing from its start at time 0. */
 const FIRST = word(1, true, 0, 0);
@@ -20,7 +24,8 @@ const PAUSED = word(1, false, 60, 60);
 const STALLED = word(1, false, 60, 63);
 
 describe("the word a host's page owes", () => {
-	it.each<[string, Sounding, Word | null, number, [number, boolean, number] | null]>([
+	it.each<[string, Sounding, Word | null, number, [number, boolean, number] | null, typeof OFF?]>([
+		['another crossfade', player(1, 'playing', 60, 0, SIX), FIRST, 60, [1, true, 60], SIX],
 		['nothing said yet', player(1, 'playing', 3), null, 3, [1, true, 3]],
 		['in step', player(1, 'playing', 60), FIRST, 60, null],
 		['0.3 s off is in step', player(1, 'playing', 59.7), FIRST, 60, null],
@@ -46,7 +51,7 @@ describe("the word a host's page owes", () => {
 		['ran out, then a song came in', player(3, 'playing', 0, 600), FIRST, 600, [3, true, 0]],
 		['no song of the Jam here', player(null, 'paused', 0), FIRST, 60, null],
 		['no word got through for a minute', player(2, 'playing', 58), FIRST, 258, [2, true, 58]]
-	])('%s', (_, sounding, said, at, owed) => {
-		expect(wordDue(sounding, said, at * 1000)).toEqual(owed && word(...owed, at));
+	])('%s', (_, sounding, said, at, owed, fade) => {
+		expect(wordDue(sounding, said, at * 1000)).toEqual(owed && word(...owed, at, fade));
 	});
 });

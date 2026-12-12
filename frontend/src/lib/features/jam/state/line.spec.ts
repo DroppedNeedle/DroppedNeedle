@@ -13,12 +13,12 @@ const at = (seconds: number) => 1_000_000 + seconds * 1000;
 
 describe('where the line has the Jam', () => {
 	it.each([
-		['running', line(), 200, at(50), { at: 60, playing: true, over: 0 }],
-		['paused', line(false), 200, at(50), { at: 10, playing: false, over: 0 }],
-		['over for 5 s', line(), 200, at(195), { at: 200, playing: true, over: 5000 }],
-		['paused past its end', line(false), 8, at(50), { at: 8, playing: false, over: 0 }],
-		['length unknown', line(), null, at(900), { at: 910, playing: true, over: 0 }],
-		['a clock a little behind', line(), 200, at(-2), { at: 10, playing: true, over: 0 }]
+		['running', line(), 200, at(50), { at: 60, left: 140, playing: true, over: 0 }],
+		['paused', line(false), 200, at(50), { at: 10, left: 190, playing: false, over: 0 }],
+		['over for 5 s', line(), 200, at(195), { at: 200, left: 0, playing: true, over: 5000 }],
+		['paused past its end', line(false), 8, at(50), { at: 8, left: 0, playing: false, over: 0 }],
+		['length unknown', line(), null, at(900), { at: 910, left: Infinity, playing: true, over: 0 }],
+		['a clock a little behind', line(), 200, at(-2), { at: 10, left: 190, playing: true, over: 0 }]
 	])('%s', (_, said, length, now, place) => {
 		expect(placeOf(said, length, now)).toEqual({ song: 7, ...place });
 	});

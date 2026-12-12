@@ -15,7 +15,7 @@ import type { SharedPlayer, SharedQueue } from '$lib/features/player/state/share
 import { libraryTrackId } from '$lib/features/player/state/skipByRating.svelte';
 import { muxEventStream } from '$lib/queries/events/MuxEventStream';
 import { toastStore } from '$lib/stores/toast';
-import { serverNow } from '$lib/utils/serverClock';
+import { serverNow, serverTimeAt } from '$lib/utils/serverClock';
 import { registerLastWord } from '$lib/utils/userSessionCleanup';
 import { createUuid } from '$lib/utils/uuid';
 import {
@@ -28,9 +28,10 @@ import {
 	startJam
 } from '../queries/jam.svelte';
 import { addToJam } from './addToJam';
-import { listOf, type Jam, type JamSong } from './copy';
+import { afterLine, listOf, type Jam, type JamSong } from './copy';
 import { itemOf, standIn } from './jamItems';
 import { placeOf, QUIET_MS } from './line';
+import { fadeNow, spotNow } from './spot';
 import { startSongs } from './startSongs';
 import { STALL_MS, wordDue, type Sounding, type Word } from './word';
 
@@ -40,6 +41,8 @@ const PAGE = createUuid();
 const RETRY_MS = 5000;
 /** A song paused this close to its end has run out, seconds. */
 const END_S = 0.5;
+/** A word is said again once the time it gave turns out this wrong, ms: this device's clock was set. */
+const MISTIMED_MS = 1000;
 
 const SOUNDS: Record<PlaybackState, Sounding['state']> = {
 	idle: 'paused',
@@ -54,12 +57,14 @@ const SOUNDS: Record<PlaybackState, Sounding['state']> = {
 const isMine = (jam: Jam | null) => jam?.playing.player === PAGE;
 const inMs = (seconds: number) => Math.round(seconds * 1000);
 
-/** The first song after the line's that can play. */
-function afterLine(jam: Jam): JamSong | undefined {
-	const line = jam.queue.indexOf(jam.playing.song_id);
-	const coming = new Set(jam.queue.slice(line + 1));
-	return listOf(jam).find((song) => coming.has(song.id));
-}
+/** What a word says: where the player was, when by the server's clock, and its crossfade. */
+const spell = ({ at, playing, when, fade }: Omit<Word, 'song'>) => ({
+	player: PAGE,
+	position_ms: inMs(at),
+	is_playing: playing,
+	at_ms: serverTimeAt(when),
+	fade
+});
 
 const lineNow = (jam: Jam) => {
 	const song = jam.songs.find(({ id }) => id === jam.playing.song_id);
@@ -70,7 +75,7 @@ const lineNow = (jam: Jam) => {
 function onwards(jam: Jam): Pick<Word, 'song' | 'at'> {
 	const { song, at, over } = lineNow(jam);
 	if (over === 0 && listOf(jam).some(({ id }) => id === song)) return { song, at };
-	return { song: afterLine(jam)?.id ?? song, at: 0 };
+	return { song: afterLine(jam)[0]?.id ?? song, at: 0 };
 }
 
 function createJamHost() {
@@ -86,19 +91,19 @@ function createJamHost() {
 	// The song shown on a page that does not play.
 	let shown: number | null = null;
 
-	// The last word the server took, and what it made the Jam's revision.
-	let said: (Word & { revision: number }) | null = null;
+	// The last word the server took, the time it gave, and what it made the Jam's revision.
+	let said: (Word & { at_ms: number | null; revision: number }) | null = null;
 	let out = 0;
 	let failed: Word | null = null;
 	let retry: ReturnType<typeof setTimeout> | undefined;
 	let stall: ReturnType<typeof setTimeout> | undefined;
-	let now: Omit<Sounding, 'at'> = { song: null, state: 'paused', since: 0 };
+	let now: Pick<Sounding, 'song' | 'state' | 'since'> = { song: null, state: 'paused', since: 0 };
 
 	const here = $derived(isMine(jam) && !closed);
 
 	function sounding(): Sounding {
 		if (closed) return closed;
-		const { playbackState, currentQueueItem, currentIndex, progress } = playerStore;
+		const { playbackState, currentQueueItem, currentIndex } = playerStore;
 		const song = currentQueueItem ? (ids[currentIndex] ?? null) : null;
 		const state = SOUNDS[playbackState];
 		if (song !== now.song || state !== now.state) {
@@ -106,7 +111,7 @@ function createJamHost() {
 			clearTimeout(stall);
 			if (state === 'stalled') stall = setTimeout(check, STALL_MS);
 		}
-		return { ...now, at: progress };
+		return { ...now, at: spotNow(), fade: fadeNow() };
 	}
 
 	/** Whether the line is not the last word's: one that was given up on landed after it. */
@@ -116,12 +121,18 @@ function createJamHost() {
 		return song_id !== said.song || position_ms !== inMs(said.at) || is_playing !== said.playing;
 	}
 
+	/** Whether this device's clock was set since the last word, which then named the wrong time. */
+	function isMistimed(): boolean {
+		if (!said?.playing || said.at_ms === null) return false;
+		return Math.abs((serverTimeAt(said.when) ?? said.at_ms) - said.at_ms) > MISTIMED_MS;
+	}
+
 	/** Says what the player does, when the last word no longer does. */
 	function check(): void {
 		const doing = sounding();
 		// A take says so itself, and the Jam may name this page before its song is loaded.
 		if (!isMine(jam) || taking || out > 0) return;
-		const word = wordDue(doing, isUndone() ? null : said, Date.now());
+		const word = wordDue(doing, isUndone() || isMistimed() ? null : said, Date.now());
 		if (!word) return;
 		// One that failed is tried again in a while. Another song or a press does not wait.
 		if (failed?.song === word.song && failed.playing === word.playing) return;
@@ -129,14 +140,16 @@ function createJamHost() {
 	}
 
 	async function give(word: Word, take = false, keepalive = false): Promise<void> {
-		const { song: song_id, at, playing: is_playing } = word;
 		out += 1;
+		const spelled = spell(word);
 		try {
 			const { id, revision } = await sayJamWord(
-				{ player: PAGE, song_id, position_ms: inMs(at), is_playing, take },
+				{ ...spelled, song_id: word.song, take },
 				keepalive
 			);
-			if (id === jam?.id && revision > (said?.revision ?? 0)) said = { ...word, revision };
+			if (id === jam?.id && revision > (said?.revision ?? 0)) {
+				said = { ...word, at_ms: spelled.at_ms, revision };
+			}
 		} finally {
 			out -= 1;
 		}
@@ -161,10 +174,11 @@ function createJamHost() {
 
 	/** The page or the person goes: whoever looks on sees a pause, not a host who went quiet. */
 	async function sayPaused(): Promise<void> {
-		const { song, at, state } = sounding();
+		const { song, at, state, fade } = sounding();
 		if (!isMine(jam) || song === null || state === 'ended') return;
 		if (said?.playing === false && out === 0) return;
-		await give({ song, at, playing: false, when: Date.now() }, false, true).catch(() => undefined);
+		const word = { song, at, playing: false, when: Date.now(), fade };
+		await give(word, false, true).catch(() => undefined);
 	}
 
 	const queue: SharedQueue = {
@@ -176,12 +190,16 @@ function createJamHost() {
 		get count() {
 			return jam?.waiting.length ?? 0;
 		},
+		upcoming: null,
 		get locked() {
 			return here ? null : 'Press Play to bring the Jam here';
 		},
 		get elsewhere() {
 			return !here;
 		},
+		playLocked: null,
+		takesNext: true,
+		passes: () => 0,
 		play(items) {
 			void playNow(items);
 			return true;
@@ -270,7 +288,7 @@ function createJamHost() {
 		const at = ids.indexOf(playing);
 		if (at < 0) {
 			// It was taken out as it started, before the server heard that it plays.
-			const after = afterLine(next);
+			const [after] = afterLine(next);
 			if (after) return player?.play(items, ids.indexOf(after.id));
 			const line = ids.indexOf(next.playing.song_id);
 			return player?.show(items, Math.max(0, line), lineNow(next).at);
@@ -287,7 +305,7 @@ function createJamHost() {
 		const { song_id: line } = next.playing;
 		const { items, moved } = relist(songs);
 		const at = ids.indexOf(line);
-		const index = at < 0 ? Math.max(0, ids.indexOf(afterLine(next)?.id ?? -1)) : at;
+		const index = at < 0 ? Math.max(0, ids.indexOf(afterLine(next)[0]?.id ?? -1)) : at;
 		const seconds = at < 0 ? 0 : lineNow(next).at;
 		if (shown !== line) {
 			player?.show(items, index, seconds);
@@ -341,7 +359,7 @@ function createJamHost() {
 		if (!from || taking) return;
 		taking = true;
 		const place = song === undefined ? onwards(from) : { song, at: 0 };
-		const word: Word = { ...place, playing: true, when: Date.now() };
+		const word: Word = { ...place, playing: true, when: Date.now(), fade: fadeNow() };
 		let refused: unknown = null;
 		try {
 			await give(word, true);
@@ -377,7 +395,7 @@ function createJamHost() {
 		// Past 50 new songs only the whole Jam names them.
 		if (!answer.songs.length) await askJam();
 		const next = currentJam();
-		const first = answer.songs[0] ?? (next && afterLine(next));
+		const first = answer.songs[0] ?? (next && afterLine(next)[0]);
 		if (!first) return;
 		apply();
 		// One that came in after the list had run out plays by itself.
@@ -391,13 +409,12 @@ function createJamHost() {
 	 */
 	async function start(userIds: string[]): Promise<void> {
 		const { items } = startSongs();
-		const { progress, isPlaying } = playerStore;
-		const when = Date.now();
+		const { isPlaying } = playerStore;
+		const word = { at: spotNow(), playing: isPlaying, when: Date.now(), fade: fadeNow() };
+		const spelled = spell(word);
 		await startJam(
 			{
-				player: PAGE,
-				position_ms: inMs(progress),
-				is_playing: isPlaying,
+				...spelled,
 				track_ids: items.map((item) => libraryTrackId(item)!),
 				user_ids: userIds
 			},
@@ -406,13 +423,13 @@ function createJamHost() {
 				const playing = playerStore.currentQueueItem;
 				jam = started;
 				const { playing: line, revision } = started;
-				said = { song: line.song_id, at: progress, playing: isPlaying, when, revision };
+				said = { ...word, song: line.song_id, at_ms: spelled.at_ms, revision };
 				const { items: list } = relist(listOf(started));
 				const at = playing ? list.indexOf(playing) : -1;
 				const port = attach();
 				if (at >= 0) port.list(list, at);
 				// They moved on to a song that is not in the Jam while the server made it.
-				else port.play(list, 0, progress);
+				else port.play(list, 0, word.at);
 			}
 		).catch(async (error) => {
 			// The answer may be lost and the Jam made all the same: then it is taken up from the line.
