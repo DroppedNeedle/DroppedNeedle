@@ -76,9 +76,9 @@ export function createReleasePlayback(getConfig: () => ReleasePlaybackConfig) {
 		withPlayedFrom(items, { kind: 'artist', id: getConfig().artistId });
 	const loader = createArtistTrackLoader(
 		getConfig,
-		(items, startIndex, shuffle) => playerStore.playQueue(fromArtist(items), startIndex, shuffle),
+		(items, ...how) => playerStore.playQueue(fromArtist(items), ...how),
 		(items) => playerStore.appendQueueSilent(fromArtist(items)),
-		() => playerStore.regenerateShuffleOrder(),
+		playerStore.regenerateShuffleOrder,
 		(message, type) => toastStore.show({ message, type: type === 'error' ? 'error' : 'info' })
 	);
 

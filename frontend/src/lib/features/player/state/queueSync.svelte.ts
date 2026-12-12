@@ -2,7 +2,8 @@
  * The web player on the one saved play queue Subsonic apps share
  * (`/me/play-queue`). This tab saves its library songs a moment after the
  * queue or song changes, when it pauses, and when it goes out of view; a
- * closed player never saves. While it is paused or stopped, it picks up a
+ * closed player never saves, nor does one a shared queue has, which picks
+ * nothing up either. While it is paused or stopped, it picks up a
  * queue another app or tab saved: at page open always, and live (a save
  * heard, the tab coming back) only while this tab's player is showing, so
  * a closed player stays closed. A new list of songs replaces the session,
@@ -11,6 +12,7 @@
  * already saved, took or undid is never offered again, even after a reload.
  */
 import { serverEvents } from '$lib/queries/events/dispatcher';
+import { muxEventStream } from '$lib/queries/events/MuxEventStream';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import { registerUserSessionReset } from '$lib/utils/userSessionCleanup';
@@ -24,6 +26,7 @@ import { buildDiscoveryQueueFromLocal } from '../playback/queueHelpers';
 import type { NowPlaying, PlaybackState, QueueItem } from '../playback/types';
 import { buildNowPlayingMetadata } from './playerSourceResolver';
 import { getStoredSession, storeSessionData, type StoredSession } from './playerUtils';
+import type { SharedQueue } from './sharedQueue.svelte';
 
 /** The most songs the server keeps. */
 const MAX_SONGS = 500;
@@ -46,7 +49,8 @@ export interface QueuePlayer {
 	readonly progress: number;
 	readonly shuffleEnabled: boolean;
 	readonly shuffleOrder: number[];
-	resumeSession(): void;
+	readonly shared: SharedQueue | null;
+	resumeSession(sameSongs?: boolean): void;
 	seekTo(seconds: number): void;
 }
 
@@ -66,6 +70,8 @@ let saving: Promise<unknown> = Promise.resolve();
 let own = 0;
 /** Aborts the reads in flight when sync stops. */
 let reads = new AbortController();
+/** The last look got no answer: a save may wait there that nothing tells of again. */
+let missed = false;
 
 registerUserSessionReset(() => localStorage.removeItem(SEEN_KEY));
 
@@ -89,8 +95,9 @@ function see(userId: string, changedAt: number): void {
 	}
 }
 
-/** Paused, stopped or failed: nothing the person is waiting on. */
-const idle = (state: PlaybackState) => state === 'paused' || state === 'idle' || state === 'error';
+/** Paused, stopped or failed with the person's own queue: nothing they are waiting on. */
+const free = ({ shared, playbackState: state }: QueuePlayer) =>
+	!shared && (state === 'paused' || state === 'idle' || state === 'error');
 
 /**
  * The save for a session: its library songs in play order, at most 500 from
@@ -175,6 +182,12 @@ function saveNow(keepalive = false): void {
 		});
 }
 
+/** Sends the save that waits, if any, and forgets it: nothing of this queue goes out later. */
+export function settleQueueSave(): void {
+	saveNow();
+	next = null;
+}
+
 /**
  * Take up the saved queue when another app or tab saved it after this one
  * and this player is idle. A `live` look (a save heard, the tab coming back)
@@ -187,7 +200,7 @@ export async function followSavedQueue(
 ): Promise<boolean> {
 	const userId = authStore.user?.id;
 	await saving;
-	if (!userId || !idle(player.playbackState)) return false;
+	if (!userId || !free(player)) return false;
 	if (live && !player.isPlayerVisible) return false;
 	// A page open skips a save this browser already saved, took or undid.
 	if (!live) own = Math.max(own, seenBy(userId));
@@ -196,11 +209,16 @@ export async function followSavedQueue(
 	// is stored, which is what it would resume.
 	const current = () => (live ? heldBy(player, userId) : getStoredSession(userId));
 	const before = current();
-	const queue = await readPlayQueue(reads.signal, READ_TIMEOUT_MS).catch(() => null);
+	const { signal } = reads;
+	missed = false;
+	const queue = await readPlayQueue(signal, READ_TIMEOUT_MS).catch(() => {
+		missed = !signal.aborted;
+		return null;
+	});
 	if (
 		!queue ||
 		queue.changed_at <= own ||
-		!idle(player.playbackState) ||
+		!free(player) ||
 		authStore.user?.id !== userId ||
 		// The person started something else while this looked.
 		JSON.stringify(current()) !== JSON.stringify(before)
@@ -239,18 +257,15 @@ export async function followSavedQueue(
 		storeSessionData(moved);
 		const showing = player.isPlayerVisible && player.playbackState === 'paused';
 		if (currentIndex === before.currentIndex && showing) player.seekTo(progress);
-		else player.resumeSession();
+		else player.resumeSession(true);
 		return true;
 	}
 	next = save;
 	storeSessionData(session);
 	player.resumeSession();
 	const by = queue.changed_by === WEB_PLAYER ? 'the web player' : queue.changed_by || 'another app';
-	// A YouTube session can't be resumed, so there is nothing to undo to.
-	const undoable =
-		before?.nowPlaying.sourceType !== 'youtube' && before?.queue[before.currentIndex]
-			? before
-			: null;
+	// A video played on its own can't be resumed, so there is nothing to undo to.
+	const undoable = before?.queue[before.currentIndex] ? before : null;
 	toastStore.show({
 		message: `Picked up your queue from ${by}.`,
 		type: 'info',
@@ -271,7 +286,8 @@ export async function followSavedQueue(
 /**
  * Keep this tab on the saved queue while someone is signed in: it saves when
  * the player pauses or the tab is hidden, and looks again when another save
- * is heard or the tab comes back. Returns the stop.
+ * is heard or the tab comes back, or as the event stream opens after a look
+ * that got no answer. Returns the stop.
  */
 export function startQueueSync(player: QueuePlayer): () => void {
 	const onVisibility = () => {
@@ -284,6 +300,9 @@ export function startQueueSync(player: QueuePlayer): () => void {
 		if (document.visibilityState === 'visible') {
 			void followSavedQueue(player, { changedAt: data.changed_at });
 		}
+	});
+	const unopened = muxEventStream.onConnect(() => {
+		if (missed) void followSavedQueue(player, {});
 	});
 	// Only the person pausing playback saves at once. Loading and buffering pass
 	// on every skip and stall, and a song loading into a pause (a resume, a skip
@@ -299,6 +318,7 @@ export function startQueueSync(player: QueuePlayer): () => void {
 	return () => {
 		document.removeEventListener('visibilitychange', onVisibility);
 		unheard();
+		unopened();
 		stopPauses();
 		reads.abort();
 		reads = new AbortController();

@@ -8,90 +8,9 @@ import { queryClient } from '$lib/queries/QueryClient';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import { fakeApi, type FakeApi } from '$lib/test/api';
+import { fakeDeck, type FakeDeck } from '$lib/test/audio';
 import { crossfade } from './crossfade.svelte';
 import { playerStore } from './player.svelte';
-
-const MEDIA_ERR_NETWORK = 2;
-
-interface FakeDeck {
-	element: HTMLAudioElement;
-	/** What it was asked to play, in order. */
-	plays: string[];
-	playing(): boolean;
-	/** Moves the play head and says so, as the element does a few times a second. */
-	at(seconds: number): void;
-	fail(): void;
-}
-
-// A deck that loads at once, holds whatever position it is given and plays
-// when asked, 200 seconds long. Emptying it stops it, as on a real element.
-function fakeDeck(): FakeDeck {
-	const element = new Audio();
-	let src = '';
-	let time = 0;
-	let paused = true;
-	let ready = 0;
-	let error: { code: number } | null = null;
-	const plays: string[] = [];
-	Object.defineProperty(element, 'src', {
-		get: () => src,
-		set: (url: string) => {
-			src = url;
-			paused = true;
-			ready = 0;
-			time = 0;
-			error = null;
-		}
-	});
-	Object.defineProperty(element, 'currentTime', {
-		get: () => time,
-		set: (t: number) => (time = t)
-	});
-	Object.defineProperty(element, 'duration', { get: () => (src ? 200 : NaN) });
-	Object.defineProperty(element, 'paused', { get: () => paused });
-	Object.defineProperty(element, 'readyState', { get: () => ready });
-	Object.defineProperty(element, 'error', { get: () => error });
-	element.load = () => {
-		const loading = src;
-		if (!loading) return;
-		setTimeout(() => {
-			if (src !== loading) return;
-			ready = 4;
-			element.dispatchEvent(new Event('canplay'));
-		}, 1);
-	};
-	element.play = async () => {
-		const playing = src;
-		plays.push(playing);
-		paused = false;
-		element.dispatchEvent(new Event('play'));
-		setTimeout(() => {
-			if (src === playing && !paused) element.dispatchEvent(new Event('playing'));
-		}, 2);
-	};
-	element.pause = () => {
-		if (paused) return;
-		paused = true;
-		element.dispatchEvent(new Event('pause'));
-	};
-	return {
-		element,
-		plays,
-		playing: () => !paused && src !== '',
-		at(seconds) {
-			time = seconds;
-			element.dispatchEvent(new Event('timeupdate'));
-		},
-		fail() {
-			error = { code: MEDIA_ERR_NETWORK };
-			const asked = !paused;
-			paused = true;
-			element.dispatchEvent(new Event('error'));
-			// Nobody paused it, but a deck in the page says so as well.
-			if (asked) element.dispatchEvent(new Event('pause'));
-		}
-	};
-}
 
 // Jellyfin tracks, so each play opens a session the server hears about.
 function track(id: string, albumId: string, trackNumber: number): QueueItem {

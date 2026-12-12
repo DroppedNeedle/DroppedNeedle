@@ -710,7 +710,8 @@
 		</div>
 	</div>
 
-	{#if isYouTube}
+	<!-- A video that waits for Play has no player yet, so no empty box shows for it. -->
+	{#if isYouTube && playerStore.currentSource}
 		<YouTubePlayer />
 	{/if}
 

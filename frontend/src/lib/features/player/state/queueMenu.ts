@@ -32,9 +32,11 @@ export function queueMenuItems(
 	const pick = async (next: boolean) => {
 		const items = await take();
 		if (items.length === 0) return;
+		// A shared queue says itself what became of them.
+		const { shared } = playerStore;
 		if (next) playerStore.playMultipleNext(items);
 		else playerStore.addMultipleToQueue(items);
-		if (say) toastStore.show(say(next, items.length));
+		if (say && !shared) toastStore.show(say(next, items.length));
 	};
 	const atEnd: MenuItem = {
 		label: all ? 'Add All to Queue' : 'Add to Queue',

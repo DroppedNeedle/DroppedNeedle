@@ -79,6 +79,7 @@ The web player and Subsonic apps that save their play queue share one saved queu
 - While the web player is playing or loading a song, it keeps its own queue, and its next save takes over.
 - While its player is open and paused, the web player follows a save as it happens, or when you come back to the tab. Once you close the player, it saves nothing and waits until you next open DroppedNeedle.
 - Only library songs are shared. YouTube and preview songs stay in that browser.
+- A queue you left at a YouTube video waits there, paused, when you open DroppedNeedle again. A video you played on its own starts again.
 - A queue holds up to 500 songs; the web player saves the current one and the songs around it. A song the library no longer holds is left out when the queue is resumed, and if it was the current song, the next one plays from its start.
 - Jellyfin apps don't save a play queue, so they don't share it.
 

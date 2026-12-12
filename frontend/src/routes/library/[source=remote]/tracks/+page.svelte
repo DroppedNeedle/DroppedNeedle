@@ -67,9 +67,9 @@
 				return queueIndex >= 0 ? queueIndex : 0;
 			}
 		},
-		(queued) => playerStore.appendQueueSilent(queued),
-		(queued, startIndex, shuffle) => playerStore.playQueue(queued, startIndex, shuffle),
-		() => playerStore.regenerateShuffleOrder(),
+		playerStore.appendQueueSilent,
+		playerStore.playQueue,
+		playerStore.regenerateShuffleOrder,
 		(message, type) => toastStore.show({ message, type })
 	);
 

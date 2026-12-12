@@ -26,9 +26,9 @@
 	const queue = createLibraryTrackQueue({
 		buildQueue: (tracks) =>
 			withPlayedFrom(buildDiscoveryQueueFromLocal(tracks), { kind: 'library' }),
-		playQueue: (items, startIndex, shuffle) => playerStore.playQueue(items, startIndex, shuffle),
-		appendQueue: (items) => playerStore.appendQueueSilent(items),
-		reshuffle: () => playerStore.regenerateShuffleOrder(),
+		playQueue: playerStore.playQueue,
+		appendQueue: playerStore.appendQueueSilent,
+		reshuffle: playerStore.regenerateShuffleOrder,
 		toast: (message, type) => toastStore.notify(message, type)
 	});
 

@@ -44,7 +44,10 @@ function withinTime<T>(promise: Promise<T>, ms: number): Promise<T> {
 	return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
-export function createPlayOrder(player: Readonly<QueueState & { playId: number }>) {
+/** `shared`: the queue is not the person's own, so their Repeat and rating floor wait. */
+export function createPlayOrder(
+	player: Readonly<QueueState & { playId: number; shared: boolean }>
+) {
 	// A failed ratings read was told once; the next good read clears it.
 	let ratingsReadFailed = false;
 	// A repeating shuffled queue's next lap, dealt once for the queue's length
@@ -52,10 +55,12 @@ export function createPlayOrder(player: Readonly<QueueState & { playId: number }
 	let lap: { key: string; order: number[] } | null = null;
 
 	// A station never runs out, so Repeat waits while one plays.
-	const repeatMode = $derived<RepeatMode>(radioSession.active ? 'off' : repeat.mode);
+	const repeatMode = $derived<RepeatMode>(
+		radioSession.active || player.shared ? 'off' : repeat.mode
+	);
 	// The library tracks the rating floor judges; none while it is off.
 	const floorTrackIds = $derived(
-		skipByRating.on
+		skipByRating.on && !player.shared
 			? player.queue.map(libraryTrackId).filter((id): id is string => id !== null)
 			: []
 	);
@@ -99,6 +104,7 @@ export function createPlayOrder(player: Readonly<QueueState & { playId: number }
 
 	/** Whether the queue item at an index plays under the floor, given these ratings. */
 	function plays(ratings: TrackRatings | null): (index: number) => boolean {
+		if (player.shared) return () => true;
 		const floor = skipByRating.floor;
 		return (index) => skippedRating(floor, ratings, player.queue[index]) === null;
 	}

@@ -96,13 +96,13 @@
 		<Button variant="danger-ghost" size="sm" icon={Trash2} onclick={handleClearQueue}>Clear</Button>
 	</div>
 
-	<!-- A song keeps its entry when its source changes. -->
+	<!-- A song keeps its entry when its source changes. Songs kept from a shared queue have none. -->
 	<QueueRows
 		{items}
 		{current}
 		playing={playerStore.isPlaying}
 		label="Queue tracks"
-		keyOf={(position) => items[position].entry}
+		keyOf={(position) => items[position].entry ?? items[position]}
 		onplay={(position) => playerStore.jumpToTrack(displayOrder[position])}
 		onmove={move}
 		onremove={remove}
