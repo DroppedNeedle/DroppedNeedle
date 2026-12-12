@@ -194,6 +194,12 @@ pub struct PlaybackEventRequest {
     pub source: PlaySource,
     /// When the playback started, unix seconds.
     pub started_at: i64,
+    /// What the sender's own clock said as it sent this, unix milliseconds.
+    /// The server then files the start by its own clock however wrong that
+    /// one is. Up to a minute behind, the report may only have been on its
+    /// way: that much is left as sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at_ms: Option<i64>,
     /// Time heard in milliseconds, seeks left out.
     pub listened_ms: i64,
     /// Track length in milliseconds, when known.
@@ -225,6 +231,12 @@ pub struct ScrobbleSubmitRequest {
     pub artist_name: String,
     /// Play time, unix seconds.
     pub timestamp: i64,
+    /// What the sender's own clock said as it sent this, unix milliseconds.
+    /// The server then files the start by its own clock however wrong that
+    /// one is. Up to a minute behind, the report may only have been on its
+    /// way: that much is left as sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at_ms: Option<i64>,
     /// Album title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album_name: Option<String>,

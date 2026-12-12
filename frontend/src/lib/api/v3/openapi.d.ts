@@ -25059,6 +25059,14 @@ export interface components {
             listened_ms: number;
             /** @description Recording MBID the source gave, for a playback from anywhere else. */
             recording_mbid?: string | null;
+            /**
+             * Format: int64
+             * @description What the sender's own clock said as it sent this, unix milliseconds.
+             *     The server then files the start by its own clock however wrong that
+             *     one is. Up to a minute behind, the report may only have been on its
+             *     way: that much is left as sent.
+             */
+            sent_at_ms?: number | null;
             /** @description Where the audio came from. */
             source: components["schemas"]["PlaySource"];
             /**
@@ -29057,6 +29065,14 @@ export interface components {
             mbid?: string | null;
             /** @description Release-group MBID, when known. */
             release_group_mbid?: string | null;
+            /**
+             * Format: int64
+             * @description What the sender's own clock said as it sent this, unix milliseconds.
+             *     The server then files the start by its own clock however wrong that
+             *     one is. Up to a minute behind, the report may only have been on its
+             *     way: that much is left as sent.
+             */
+            sent_at_ms?: number | null;
             /** @description Playback source. */
             source?: string | null;
             /**

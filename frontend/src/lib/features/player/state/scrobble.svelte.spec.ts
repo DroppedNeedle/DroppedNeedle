@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { flushSync } from 'svelte';
 import type { NowPlaying } from '$lib/features/player/playback/types';
 import type { LocalTrackInfo, PlayEnd, PlaybackState } from '$lib/features/player/playback/types';
+import type { ScrobbleSubmitRequest } from '$lib/features/player/playback/playbackGateway';
 import { buildQueueItemsFromLocal } from '$lib/features/player/playback/queueHelpers';
 import { buildNowPlayingMetadata } from './playerSourceResolver';
 import type { scrobbleManager as ScrobbleManager } from './scrobble.svelte';
@@ -112,6 +113,12 @@ describe('web player plays with forwarding off', () => {
 		h.submit.mockRejectedValue(new Error('server unreachable'));
 		await listen(200);
 		expect(h.submit).toHaveBeenCalledTimes(4);
+		// Each names the same start, and what this clock says as it goes: the server counts
+		// them as one play, and files it by its own clock.
+		const tries: ScrobbleSubmitRequest[] = h.submit.mock.calls.map(([body]) => body);
+		const [{ timestamp, sent_at_ms: first }] = tries;
+		expect(tries.map((body) => body.timestamp)).toEqual(Array(4).fill(timestamp));
+		expect(tries.map((body) => body.sent_at_ms! - first!)).toEqual([0, 5_000, 15_000, 35_000]);
 	});
 
 	it('records the same song played again straight after as a second play', async () => {

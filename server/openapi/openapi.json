@@ -74283,6 +74283,14 @@
             ],
             "description": "Recording MBID the source gave, for a playback from anywhere else."
           },
+          "sent_at_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "What the sender's own clock said as it sent this, unix milliseconds.\nThe server then files the start by its own clock however wrong that\none is. Up to a minute behind, the report may only have been on its\nway: that much is left as sent."
+          },
           "source": {
             "$ref": "#/components/schemas/PlaySource",
             "description": "Where the audio came from."
@@ -83306,6 +83314,14 @@
               "null"
             ],
             "description": "Release-group MBID, when known."
+          },
+          "sent_at_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "What the sender's own clock said as it sent this, unix milliseconds.\nThe server then files the start by its own clock however wrong that\none is. Up to a minute behind, the report may only have been on its\nway: that much is left as sent."
           },
           "source": {
             "type": [
