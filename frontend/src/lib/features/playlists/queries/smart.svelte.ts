@@ -1,9 +1,11 @@
 import { createInfiniteQuery, createQuery, useQueryClient } from '@tanstack/svelte-query';
 import type { Getter } from 'runed';
+import { ApiError } from '$lib/api/errors';
 import { api } from '$lib/api/client';
 import { v3 } from '$lib/api/v3/endpoint';
 import type { components } from '$lib/api/v3/openapi';
 import {
+	applyEffectsIn,
 	createAppMutation,
 	smartPlaylistChanged,
 	smartPlaylistRemoved
@@ -82,39 +84,68 @@ export const getSmartTracksQuery = (getId: Getter<string>) =>
 		};
 	});
 
-export const createSaveSmartPlaylistMutation = () =>
-	createAppMutation(
+function refreshOnConflict(
+	client: ReturnType<typeof useQueryClient>,
+	error: unknown,
+	{ userId, id }: { userId: string; id?: string }
+) {
+	if (id && error instanceof ApiError && error.status === 409 && authStore.user?.id === userId) {
+		return applyEffectsIn(client, [smartPlaylistChanged(userId, id)]);
+	}
+}
+
+export const createSaveSmartPlaylistMutation = () => {
+	const client = useQueryClient();
+	return createAppMutation(
 		() => ({
 			mutationFn: ({
 				id,
 				input,
+				revision,
 				userId
 			}: {
 				id?: string;
+				revision?: number;
 				userId: string;
 				input: SmartPlaylistInput;
 			}) => {
 				sameAccount(userId, 'saved');
 				return id
 					? api.v3.PUT(
-							v3('/api/v3/smart-playlists/{playlist_id}', { path: { playlist_id: id } }),
+							v3('/api/v3/smart-playlists/{playlist_id}', {
+								path: { playlist_id: id },
+								query: { if_revision: revision }
+							}),
 							input
 						)
 					: api.v3.POST(v3('/api/v3/smart-playlists'), input);
 			},
+			onError: (error, variables) => refreshOnConflict(client, error, variables),
 			effects: (saved, variables) => [smartPlaylistChanged(variables.userId, saved.id)]
 		}),
-		useQueryClient()
+		client
 	);
+};
 
 export const createDeleteSmartPlaylistMutation = () => {
 	const client = useQueryClient();
 	return createAppMutation(
 		() => ({
-			mutationFn: async ({ id, userId }: { id: string; userId: string }) => {
+			mutationFn: async ({
+				id,
+				revision,
+				userId
+			}: {
+				id: string;
+				revision: number;
+				userId: string;
+			}) => {
 				sameAccount(userId, 'deleted');
 				await api.v3.DELETE(
-					v3('/api/v3/smart-playlists/{playlist_id}', { path: { playlist_id: id } })
+					v3('/api/v3/smart-playlists/{playlist_id}', {
+						path: { playlist_id: id },
+						query: { if_revision: revision }
+					})
 				);
 			},
 			// Back to its page must not show the deleted playlist from the cache.
@@ -122,6 +153,7 @@ export const createDeleteSmartPlaylistMutation = () => {
 				client.removeQueries({ queryKey: keys.smartDetail(userId, id) });
 				client.removeQueries({ queryKey: keys.smartTracks(userId, id) });
 			},
+			onError: (error, variables) => refreshOnConflict(client, error, variables),
 			effects: (_done, variables) => [smartPlaylistRemoved(variables.userId)]
 		}),
 		client

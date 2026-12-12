@@ -46,6 +46,7 @@ it('shows only its heading and button until a rule is saved, then a row for it',
 			const saved = {
 				id: 'five-stars',
 				name: 'Keepers',
+				revision: 1,
 				min_rating: 5,
 				track_count: 0,
 				cover_urls: []
@@ -77,7 +78,7 @@ it("plays every song a row's rule matches, page after page", async () => {
 	authStore.setUser(listener('owner'));
 	fakeApi({
 		'GET /api/v3/smart-playlists': [
-			{ id: 'keepers', name: 'Keepers', min_rating: 4, track_count: 2, cover_urls: [] }
+			{ id: 'keepers', name: 'Keepers', revision: 1, min_rating: 4, track_count: 2, cover_urls: [] }
 		],
 		'GET /api/v3/smart-playlists/{playlist_id}/tracks': ({ query }) =>
 			query.get('cursor')
@@ -105,6 +106,7 @@ it('discards an offline save when another listener signs in before reconnection'
 		'POST /api/v3/smart-playlists': () => ({
 			id: 'wrong',
 			name: 'Private list',
+			revision: 1,
 			min_rating: 5,
 			track_count: 0,
 			cover_urls: []

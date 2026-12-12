@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use droppedneedle_kernel::page::{Page, PageRequest};
 
 use super::store::{self, CreateOutcome, MAX_SMART_PLAYLISTS, RatingSummary};
-use super::{MatchesCursor, SmartPlaylist, SmartPlaylistInput};
+use super::{CreateSmartPlaylist, MatchesCursor, SmartPlaylist, SmartPlaylistInput};
 use crate::collections::error::CollectionsError;
 use crate::local::{
     LibraryDeps,
@@ -107,11 +107,34 @@ impl<'a> SmartPlaylistsService<'a> {
     pub async fn create(
         &self,
         user_id: &str,
-        input: SmartPlaylistInput,
-    ) -> Result<SmartPlaylist, CollectionsError> {
-        let (name, min_rating) = Self::validate(input)?;
-        let def = match self.owned(user_id).create(name, min_rating).await? {
-            CreateOutcome::Created(def) => def,
+        input: CreateSmartPlaylist,
+    ) -> Result<(SmartPlaylist, bool), CollectionsError> {
+        let key = input
+            .idempotency_key
+            .as_deref()
+            .map(|key| {
+                uuid::Uuid::parse_str(key)
+                    .map_err(|_| CollectionsError::invalid("The idempotency key must be a UUID."))
+            })
+            .transpose()?;
+        let (name, min_rating) = Self::validate(SmartPlaylistInput {
+            name: input.name,
+            min_rating: input.min_rating,
+        })?;
+        let (def, reused) = match self.owned(user_id).create(name, min_rating, key).await? {
+            CreateOutcome::Created(def) => (def, false),
+            CreateOutcome::Reused(def) => (def, true),
+            CreateOutcome::KeyConflict => {
+                return Err(CollectionsError::Conflict {
+                    message: "This key belongs to a different request or a deleted playlist."
+                        .to_owned(),
+                });
+            }
+            CreateOutcome::KeyLimitReached => {
+                return Err(CollectionsError::invalid(
+                    "This account has reached the smart playlist create key limit.",
+                ));
+            }
             CreateOutcome::LimitReached => {
                 return Err(CollectionsError::invalid(&format!(
                     "You can save at most {MAX_SMART_PLAYLISTS} smart playlists"
@@ -120,31 +143,33 @@ impl<'a> SmartPlaylistsService<'a> {
         };
         let summary = self.owned(user_id).rating_summary().await?;
         let missing = self.missing_cover_groups(&summary).await?;
-        Ok(summary.apply(def, &missing))
+        Ok((summary.apply(def, &missing), reused))
     }
 
     pub async fn update(
         &self,
         user_id: &str,
         id: String,
+        if_revision: Option<u64>,
         input: SmartPlaylistInput,
     ) -> Result<SmartPlaylist, CollectionsError> {
         let (name, min_rating) = Self::validate(input)?;
         let def = self
             .owned(user_id)
-            .update(id, name, min_rating)
-            .await?
-            .ok_or(CollectionsError::NotFound)?;
+            .update(id, name, min_rating, if_revision)
+            .await?;
         let summary = self.owned(user_id).rating_summary().await?;
         let missing = self.missing_cover_groups(&summary).await?;
         Ok(summary.apply(def, &missing))
     }
 
-    pub async fn delete(&self, user_id: &str, id: String) -> Result<(), CollectionsError> {
-        if !self.owned(user_id).delete(id).await? {
-            return Err(CollectionsError::NotFound);
-        }
-        Ok(())
+    pub async fn delete(
+        &self,
+        user_id: &str,
+        id: String,
+        if_revision: Option<u64>,
+    ) -> Result<(), CollectionsError> {
+        self.owned(user_id).delete(id, if_revision).await
     }
 
     pub async fn tracks(
@@ -161,8 +186,7 @@ impl<'a> SmartPlaylistsService<'a> {
             .ok_or(CollectionsError::NotFound)?;
         let after = match page.after {
             Some(cursor)
-                if cursor.playlist_id == playlist.id
-                    && cursor.min_rating == playlist.min_rating =>
+                if cursor.playlist_id == playlist.id && cursor.revision == playlist.revision =>
             {
                 Some(cursor.library_cursor)
             }
@@ -186,7 +210,7 @@ impl<'a> SmartPlaylistsService<'a> {
         let matches = list_tracks(self.deps, user_id, &paging, &query, false, None).await?;
         let next = matches.next.map(|library_cursor| MatchesCursor {
             playlist_id: playlist.id,
-            min_rating: playlist.min_rating,
+            revision: playlist.revision,
             library_cursor,
         });
         Ok(Page::new(matches.items, next).with_total(matches.total))

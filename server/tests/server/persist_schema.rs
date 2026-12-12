@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 226);
+    assert_eq!(table_names(&connection).len(), 227);
     assert_eq!(
         scalar(
             &connection,
@@ -630,7 +630,49 @@ const SHIPPED: &[(&str, &str)] = &[
         "0214_compat_share_kind.sql",
         "d1ae36a02aafe7cac39271573e68432c37a39610bde3ac9fc3b8cc4b211ad144",
     ),
+    (
+        "0215_smart_playlist_revisions.sql",
+        "d65ef46e7cc655b1e84f3b0cbab66d139b5c1c2ffa371a41e1a7472b248aa34a",
+    ),
+    (
+        "0216_smart_playlist_create_keys.sql",
+        "e3aafb41f7b39abb90d2d5b554aeb78e1ddcac41a39e3aaf04fb1b5479a921af",
+    ),
 ];
+
+#[test]
+fn smart_playlist_upgrades_keep_existing_rating_rules() {
+    let at = MIGRATIONS.iter().position(|m| m.version == 215).unwrap();
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO auth_users (id, display_name, role, created_at) VALUES ('u','Listener','trusted',1); \
+         INSERT INTO catalog_smart_playlists (id,user_id,name,min_rating) VALUES ('p','u','Liked',4)"
+    ).unwrap();
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT revision FROM catalog_smart_playlists WHERE id='p'"
+        ),
+        1
+    );
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at + 1], None)).unwrap();
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT count(*) FROM catalog_smart_playlists WHERE id='p' AND min_rating=4 AND create_hash IS NULL"
+        ),
+        1
+    );
+    assert_eq!(
+        scalar(&conn, "SELECT count(*) FROM catalog_smart_playlist_creates"),
+        0
+    );
+}
 
 /// 0214 adds the kind of thing a share was made from: a share made before
 /// keeps its row and reads as songs picked in an app.
@@ -6058,6 +6100,8 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("catalog_playlist_source_songs", "playlist_id", "catalog_playlists", "CASCADE"),
     ("catalog_playlist_tracks", "playlist_id", "catalog_playlists", "CASCADE"),
     ("catalog_playlists", "user_id", "auth_users", "CASCADE"),
+    ("catalog_smart_playlist_creates", "user_id", "auth_users", "CASCADE"),
+    ("catalog_smart_playlist_creates", "playlist_id", "catalog_smart_playlists", "SET NULL"),
     ("catalog_smart_playlists", "user_id", "auth_users", "CASCADE"),
     ("catalog_rotation_lists", "playlist_id", "catalog_playlists", "SET NULL"),
     ("catalog_rotation_lists", "user_id", "auth_users", "CASCADE"),
