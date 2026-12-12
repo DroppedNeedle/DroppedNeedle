@@ -66,7 +66,7 @@ pub trait TickSink: Send + Sync {
 
 /// A flow outcome announced to plugin subscribers or to a user's open
 /// tabs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FlowEvent {
     /// Tell one user's open tabs (`wanted_*`, `auto_download_enqueued`,
     /// `request_imported`).

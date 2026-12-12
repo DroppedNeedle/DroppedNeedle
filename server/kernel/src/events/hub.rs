@@ -25,6 +25,7 @@ use tokio::sync::{broadcast, watch};
 use tokio_util::sync::CancellationToken;
 
 use super::model::{Audience, Event, Frame, Replay, StreamHello, UserNotice, new_event_id};
+use crate::db::Db;
 
 /// Frames buffered per stream before it starts skipping (v2 queue size
 /// was 200).
@@ -116,6 +117,15 @@ impl EventHub {
             user_id: user_id.to_owned(),
             notice,
         });
+    }
+
+    /// [`Self::notify`], sent once the write closure this is called in has
+    /// committed. Notices leave in the order the writes landed, also when
+    /// whoever asked has hung up; a write that fails sends none. Outside a
+    /// write closure on `db` it sends nothing.
+    pub fn notify_on_commit(&self, db: &Db, user_id: &str, notice: UserNotice) {
+        let (hub, user_id) = (self.clone(), user_id.to_owned());
+        crate::db::scope::on_commit(db.lane_id(), move || hub.notify(&user_id, notice));
     }
 
     /// Open a subscription for one user's stream. It carries the boot epoch

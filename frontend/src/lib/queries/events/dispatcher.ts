@@ -157,6 +157,9 @@ export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
 	},
 	// The player follows it itself (`player/state/queueSync`).
 	play_queue_changed: {},
+	// No screen shows a Jam yet.
+	jam_changed: {},
+	jam_notice: {},
 	requests_decided: {
 		effects: (_, { userId }) => [requestsChanged(userId), playlistRequestStatesChanged()],
 		toast: (data) => ({

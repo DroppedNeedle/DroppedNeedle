@@ -4,12 +4,28 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 /// An account other users may see by its display name, over an
-/// `auth_users` alias: the person chose that name. The user directory and
-/// whom a playlist can be shared with both read it.
+/// `auth_users` alias: the person chose that name. The user directory, whom
+/// a playlist can be shared with and whom a Jam can ask read it.
 #[macro_export]
 macro_rules! listed_user {
     ($user:literal) => {
         concat!($user, ".display_name_chosen = 1")
+    };
+}
+
+/// An account's name as other users see it, over an `auth_users` alias: the
+/// display name its person chose, else "No display name". Never the name
+/// they sign in with.
+#[macro_export]
+macro_rules! shown_name {
+    ($user:literal) => {
+        concat!(
+            "CASE WHEN ",
+            $crate::listed_user!($user),
+            " THEN ",
+            $user,
+            ".display_name ELSE 'No display name' END"
+        )
     };
 }
 

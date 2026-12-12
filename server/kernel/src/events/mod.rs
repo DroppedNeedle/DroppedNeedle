@@ -21,6 +21,8 @@
 //! - `downloads.changed`: [`downloads::start`], from the durable download
 //!   activity revision.
 //! - `cache.sync`: the library image precache, as it moves.
+//! - `jam_changed`, `jam_notice`: the Jam service, from inside the write
+//!   that changes a Jam ([`EventHub::notify_on_commit`]).
 //! - `concerts_new`, `personal_mix_refreshed`, `drop_import_updated`:
 //!   their features call [`EventHub::notify`] with the matching
 //!   [`UserNotice`].
@@ -31,11 +33,16 @@
 pub mod downloads;
 mod follow;
 pub mod hub;
+pub mod jam;
 pub mod model;
 pub mod revisions;
 pub(crate) mod sql;
 
 pub use hub::{EventHub, Subscription};
+pub use jam::{
+    JamChanged, JamNotice, JamNoticeKind, JamPerson, JamPersonState, JamPlaying, JamSong,
+    PlayQueueTrack,
+};
 
 /// The event loops on the supervisor, always on from boot.
 pub const LOOPS: &[&str] = &[revisions::JOB_NAME, downloads::JOB_NAME];

@@ -10,7 +10,7 @@ use droppedneedle_kernel::db::time::Millis;
 
 use super::models::{AlbumPick, FiledKind, SourceAlbumKind};
 
-use droppedneedle_auth::listed_user;
+use droppedneedle_auth::{listed_user, shown_name};
 use droppedneedle_library::{copy_of_group, holds_recording, owns_group};
 
 /// The playlist over an alias is not one only the app writes: a list on
@@ -710,11 +710,9 @@ droppedneedle_kernel::sql! {
     }
     /// The people the caller's playlist `?2` is shared with, first shared
     /// first: user id, display name and whether they may edit.
-    /// A member whose person did not choose their display name shows as
-    /// "No display name".
-    pub(super) MEMBERS = "SELECT u.id AS user_id, CASE WHEN "
-        + (listed_user!("u"))
-        + " THEN u.display_name ELSE 'No display name' END AS display_name, \
+    pub(super) MEMBERS = "SELECT u.id AS user_id, "
+        + (shown_name!("u"))
+        + " AS display_name, \
          m.can_edit AS can_edit FROM catalog_playlist_members m \
          JOIN auth_users u ON u.id = m.user_id WHERE m.playlist_id = ?2 \
          AND EXISTS (SELECT 1 FROM catalog_playlists p WHERE p.id = ?2 AND " + OWNED + ") \
