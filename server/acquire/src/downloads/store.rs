@@ -301,10 +301,23 @@ impl AttemptRow {
             created_at: secs(row.get("created_at")?),
         })
     }
+}
 
-    /// The row and its stored client handle (empty when it has none).
-    fn with_handle(row: &Row<'_>) -> rusqlite::Result<(Self, String)> {
-        Ok((Self::from_row(row)?, row.get("handle_json")?))
+/// An attempt and its client handle as stored.
+#[derive(Debug, Clone)]
+pub struct StoredAttempt {
+    /// The attempt.
+    pub row: AttemptRow,
+    /// The handle's JSON, empty when the attempt has none.
+    pub handle_json: String,
+}
+
+impl StoredAttempt {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            row: AttemptRow::from_row(row)?,
+            handle_json: row.get("handle_json")?,
+        })
     }
 }
 
@@ -1034,16 +1047,12 @@ impl<'conn> DownloadStore<'conn> {
         )
     }
 
-    /// [`Self::list_attempts`], each with its stored client handle (empty
-    /// when it has none).
-    pub fn attempts_with_handles(
-        &self,
-        task_id: &str,
-    ) -> Result<Vec<(AttemptRow, String)>, StoreError> {
+    /// [`Self::list_attempts`], each with its stored client handle.
+    pub fn attempts_with_handles(&self, task_id: &str) -> Result<Vec<StoredAttempt>, StoreError> {
         self.rows(
             sql::ATTEMPTS_FOR_TASK.text(),
             rusqlite::params![task_id],
-            AttemptRow::with_handle,
+            StoredAttempt::from_row,
         )
     }
 
@@ -1053,7 +1062,7 @@ impl<'conn> DownloadStore<'conn> {
     pub fn live_with_attempts(
         &self,
         statuses: &[TaskStatus],
-    ) -> Result<(Vec<TaskRow>, Vec<(AttemptRow, String)>), StoreError> {
+    ) -> Result<(Vec<TaskRow>, Vec<StoredAttempt>), StoreError> {
         let tasks = self.list_active(statuses)?;
         if tasks.is_empty() {
             return Ok((tasks, Vec::new()));
@@ -1063,7 +1072,7 @@ impl<'conn> DownloadStore<'conn> {
         let attempts = self.rows(
             &text,
             rusqlite::params_from_iter(wires),
-            AttemptRow::with_handle,
+            StoredAttempt::from_row,
         )?;
         Ok((tasks, attempts))
     }

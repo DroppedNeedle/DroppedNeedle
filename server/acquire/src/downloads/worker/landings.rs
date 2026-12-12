@@ -130,7 +130,7 @@ impl DownloadWorker {
     /// Await every landing started so far (shutdown, tests).
     pub async fn wait_for_landings(&self) {
         loop {
-            let pending: Vec<_> = self.lock_landings().tasks.drain(..).collect();
+            let pending = std::mem::take(&mut self.lock_landings().tasks);
             if pending.is_empty() {
                 return;
             }
