@@ -166,8 +166,8 @@ pub struct SearchCandidateView {
     pub tier: CandidateTier,
     /// Why, in one sentence.
     pub note: CandidateNote,
-    /// Every way it is outside the download settings, the one to show
-    /// first. Empty when it is inside them.
+    /// Every way it is outside the download settings or larger than its
+    /// album can be, the one to show first. Empty when it is neither.
     #[serde(default)]
     pub refusal: Vec<CandidateRefusal>,
     /// Soulseek peer or plugin account, when there is one.

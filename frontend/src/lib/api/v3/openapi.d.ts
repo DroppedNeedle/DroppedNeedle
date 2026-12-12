@@ -24496,8 +24496,9 @@ export interface components {
             /** @description `candidate_index` of the candidate to download. */
             candidate_index: number;
             /**
-             * @description Download it even though it is outside the download settings (its
-             *     `refusal` is not empty). Without it such a pick answers 409.
+             * @description Download it even though it is outside the download settings or larger
+             *     than its album can be (its `refusal` is not empty). Without it such a
+             *     pick answers 409.
              */
             confirm_policy_break?: boolean;
         };
@@ -28794,8 +28795,8 @@ export interface components {
              */
             queue_length?: number | null;
             /**
-             * @description Every way it is outside the download settings, the one to show
-             *     first. Empty when it is inside them.
+             * @description Every way it is outside the download settings or larger than its
+             *     album can be, the one to show first. Empty when it is neither.
              */
             refusal?: components["schemas"]["CandidateRefusal"][];
             /**

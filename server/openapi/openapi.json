@@ -72551,7 +72551,7 @@
           },
           "confirm_policy_break": {
             "type": "boolean",
-            "description": "Download it even though it is outside the download settings (its\n`refusal` is not empty). Without it such a pick answers 409."
+            "description": "Download it even though it is outside the download settings or larger\nthan its album can be (its `refusal` is not empty). Without it such a\npick answers 409."
           }
         }
       },
@@ -82231,7 +82231,7 @@
             "items": {
               "$ref": "#/components/schemas/CandidateRefusal"
             },
-            "description": "Every way it is outside the download settings, the one to show\nfirst. Empty when it is inside them."
+            "description": "Every way it is outside the download settings or larger than its\nalbum can be, the one to show first. Empty when it is neither."
           },
           "score": {
             "type": [

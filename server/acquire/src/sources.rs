@@ -2371,6 +2371,26 @@ mod tests {
                 isrcs: Vec::new(),
             })
             .collect();
+
+        // Over the size limit and too large for its album: both are
+        // recorded, the size limit first.
+        let capped = UsenetPolicy {
+            max_size_mb: 2000,
+            ..policy.clone()
+        };
+        assert_eq!(
+            usenet_refusals(
+                &capped,
+                &sized("Portishead - Dummy [WEB] [FLAC]", 9_000_000_000),
+                &["Portishead", "Dummy"],
+                album_size_bound(&timed.tracklist),
+            ),
+            [
+                CandidateRefusal::OverSizeCap,
+                CandidateRefusal::TooLargeForAlbum
+            ]
+        );
+
         let over_and_at_bound: Arc<dyn Indexer> = Arc::new(StaticIndexer {
             album_hits: vec![
                 sized("Portishead - Dummy [WEB] [FLAC]", 5_529_600_001),
