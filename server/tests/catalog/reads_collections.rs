@@ -2277,3 +2277,44 @@ async fn playlist_folders_are_each_persons_own() {
         "a move takes it out of every other place"
     );
 }
+
+#[tokio::test]
+async fn playlist_recording_warning_uses_verified_files_in_editable_playlists() {
+    let rig = Rig::open().await;
+    rig.seed_library().await;
+    rig.seed_owned_album("rg-a").await;
+    rig.runtime.db().write(
+        droppedneedle_kernel::db::Lane::Foreground,
+        "seed recording warning",
+        |tx| {
+            tx.execute_batch(
+                "UPDATE local_tracks SET embedded_recording_mbid = 'a0b11111-2222-4333-8444-555555555555'
+                 WHERE id IN ('trk-9', 'trk-a1');
+                 INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id, is_public)
+                 VALUES ('ada-list', 'Ada list', 1, 1, 'u-ada', 1);
+                 INSERT INTO catalog_playlist_tracks (id, playlist_id, position, track_name,
+                    artist_name, album_name, source_type, library_file_id, created_at)
+                 VALUES ('entry', 'ada-list', 0, 'Opener', 'Aurora', 'First Light', 'local', 'trk-a1', 1);",
+            )?;
+            Ok::<_, droppedneedle_kernel::db::DbError>(())
+        },
+    ).await.unwrap();
+    let app = rig.app();
+    let body = json!({"tracks": [
+        {"track_name":"Opener","artist_name":"Aurora","album_name":"Other edition","local_track_id":"trk-9"},
+        {"track_name":"Opener","artist_name":"Aurora","album_name":"Other edition","local_track_id":"trk-a2"},
+        {"track_name":"Opener","artist_name":"Aurora","album_name":"Other edition"},
+        {"track_name":"Encore","artist_name":"Aurora","album_name":"Other edition","local_track_id":"trk-9"}
+    ]});
+    let check = "/api/v3/playlists/check-tracks";
+    let (status, result) = call(&app, Method::POST, check, Some(ADA), Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["membership"]["0"], json!([]));
+    assert_eq!(
+        result["recording_membership"],
+        json!({"0":["ada-list"], "3":["ada-list"]})
+    );
+    let (status, result) = call(&app, Method::POST, check, Some(BOB), Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert!(result.get("recording_membership").is_none());
+}

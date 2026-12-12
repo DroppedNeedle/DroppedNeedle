@@ -6756,6 +6756,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/library/tracks/{track_id}/recording-copies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Find other playable copies of a local track’s verified MusicBrainz recording. */
+        get: operations["list_recording_tracks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/library/unconfirmed": {
         parameters: {
             query?: never;
@@ -15183,6 +15200,10 @@ export interface components {
         CheckTracksResponse: {
             /** @description Request index (as a string) to playlist ids. */
             membership: {
+                [key: string]: string[];
+            };
+            /** @description Request index to editable playlists holding the same verified recording. */
+            recording_membership?: {
                 [key: string]: string[];
             };
         };
@@ -30815,6 +30836,8 @@ export interface components {
             album_name: string;
             /** @description Artist name. */
             artist_name: string;
+            /** @description Local file ID for an additional exact recording check, when available. */
+            local_track_id?: string | null;
             /** @description Track title. */
             track_name: string;
         };
@@ -51750,6 +51773,52 @@ export interface operations {
             };
             /** @description SOUND_ANALYSIS_OFF: sound analysis is off; SOUND_ANALYSIS_UNREADABLE: its settings cannot be read */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_recording_tracks: {
+        parameters: {
+            query?: {
+                /** @description Page size. Defaults to 25 and is clamped to 1-100. */
+                limit?: number;
+                /** @description The last page's opaque `next_cursor`. */
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Local track ID */
+                track_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Local tracks that hold this recording */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_TrackView"];
+                };
+            };
+            /** @description Cursor does not belong to this track or recording */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

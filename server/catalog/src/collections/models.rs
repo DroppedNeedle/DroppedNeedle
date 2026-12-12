@@ -623,6 +623,8 @@ pub struct TrackIdentifier {
     pub artist_name: String,
     /// Album name.
     pub album_name: String,
+    /// Local file ID for an additional exact recording check, when available.
+    pub local_track_id: Option<String>,
 }
 
 /// Membership-check body.
@@ -638,6 +640,9 @@ pub struct CheckTracksBody {
 pub struct CheckTracksResponse {
     /// Request index (as a string) to playlist ids.
     pub membership: HashMap<String, Vec<String>>,
+    /// Request index to editable playlists holding the same verified recording.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub recording_membership: HashMap<String, Vec<String>>,
 }
 
 /// Source-resolution answer: each track id maps to its known sources.

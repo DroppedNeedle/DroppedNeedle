@@ -72,6 +72,17 @@ Discover keeps playlists for you in your apps: "This week's set" (the albums of 
 
 Similar songs (Subsonic `getSimilarSongs`) and instant mixes (Jellyfin's Instant Mix and Similar) come from your library only. Once an admin turns on sound analysis (Settings > Library) and it has analysed nine in ten of your tracks, they are the tracks that sound like the song, album or artist; until then, and for a track it hasn't analysed yet, the album artist's own tracks. While it has, Subsonic apps that support the OpenSubsonic `sonicSimilarity` extension can also ask for tracks that sound alike and for a path of songs from one track to another. An artist's similar artists list the artists in your library that Discover found close to it. A track is transcoded only when the app asks for another format or a lower bitrate. A Jellyfin app gets at most 20,000 items per request, and apps that page through a list get the rest. The details, including sign-in limits, pictures and ids, are in [Music apps](discovery.md#music-apps).
 
+### Local copies of a recording
+
+Send the local file's track ID to `GET /api/v3/library/tracks/{track_id}/recording-copies`.
+DroppedNeedle resolves the selected track's recording and returns other playable
+files with the same verified MusicBrainz recording ID. Each result has a local
+track and album ID, so an app can offer the other editions and formats.
+
+Follow `next_cursor` as the next request's `cursor`. A track without verified
+recording evidence returns an empty page. Start from the first page if the
+track's recording changes while paging.
+
 ### Your queue on every device
 
 The web player and Subsonic apps that save their play queue share one saved queue. Start an album in an app, open DroppedNeedle in the browser, and the web player picks up from the same song and spot, paused, saying which app the queue came from, with Undo. It works the other way too: the web player saves its queue a moment after it changes, when you pause and when you leave the tab, so an app that loads its saved queue carries on from there.

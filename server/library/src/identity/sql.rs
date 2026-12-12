@@ -186,42 +186,73 @@ macro_rules! accepted {
 }
 pub(crate) use crate::accepted;
 
-/// The indexed tracks that hold a recording on proof: `track_id`, the
-/// album's `album_id` and its `created_at`, for ordering the holders of one
-/// recording. `$test` finishes the comparison of a lowered recording, as in
-/// [`owns_group!`], and `$provider` names the provider compared and read
-/// for a file's own tags. A track's match row names it on an album whose
-/// match is accepted, or a file with no match row is tagged with it. A
-/// guess holds nothing.
+/// The indexed tracks that hold a recording on proof. A track's match
+/// row names it on an accepted album, or a file with no match row carries
+/// the recording in its tags. The default lookup starts at the recording
+/// indexes. The track form starts at the track key.
 #[macro_export]
 macro_rules! holds_recording {
     ($test:literal, $provider:literal) => {
+        $crate::holds_recording!(
+            @keys "lower(hi.recording_mbid)", "lower(hit.embedded_recording_mbid)",
+            $test, $provider
+        )
+    };
+    (track $test:literal, $provider:literal) => {
+        $crate::holds_recording!(@keys "hit.id", "hit.id", $test, $provider)
+    };
+    (@keys $match_key:literal, $tag_key:literal, $test:literal, $provider:literal) => {
         concat!(
             "SELECT hit.id AS track_id, hab.id AS album_id, \
-             hab.created_at AS album_created_at \
+             hab.created_at AS album_created_at, lower(hi.recording_mbid) AS recording, \
+             hab.retired_into_album_id AS retired_into_album_id \
              FROM local_track_external_identities hi \
              JOIN local_tracks hit ON hit.id = hi.local_track_id \
              JOIN local_albums hab ON hab.id = hit.local_album_id \
              JOIN local_album_external_identities he \
              ON he.local_album_id = hit.local_album_id AND he.provider = ",
             $provider,
-            " WHERE lower(hi.recording_mbid) ",
+            " WHERE ",
+            $match_key,
+            " ",
             $test,
             " AND hi.provider = ",
             $provider,
             " AND +hit.availability = 'indexed' AND ",
             $crate::accepted!("he"),
-            " UNION ALL SELECT hit.id, hab.id, hab.created_at \
+            " UNION ALL SELECT hit.id, hab.id, hab.created_at, \
+             lower(COALESCE(hit.embedded_recording_mbid, '')), hab.retired_into_album_id \
              FROM local_tracks hit \
              JOIN local_albums hab ON hab.id = hit.local_album_id \
-             WHERE hit.embedded_recording_mbid IS NOT NULL \
-             AND lower(hit.embedded_recording_mbid) ",
+             WHERE hit.embedded_recording_mbid IS NOT NULL AND ",
+            $tag_key,
+            " ",
             $test,
             " AND +hit.availability = 'indexed' AND NOT EXISTS (SELECT 1 \
              FROM local_track_external_identities hx \
              WHERE hx.local_track_id = hit.id AND hx.provider = ",
             $provider,
             ")"
+        )
+    };
+}
+
+/// The exact MusicBrainz recording proved by a live file, found by file id
+/// or recording id. Copies and ratings share the same proof and valid-id check.
+#[macro_export]
+macro_rules! verified_recordings {
+    ($($key:tt)+) => {
+        concat!(
+            "SELECT proof.track_id, proof.recording FROM (",
+            $crate::holds_recording!($($key)+, "'musicbrainz'"),
+            ") proof WHERE +proof.retired_into_album_id IS NULL \
+             AND NOT ",
+            $crate::match_flagged!("proof.album_id"),
+            " AND NOT EXISTS (SELECT 1 FROM library_custom_edition_active active \
+                 WHERE active.local_album_id = proof.album_id) \
+             AND proof.recording GLOB '",
+            $crate::mbid_shape!(),
+            "'"
         )
     };
 }
