@@ -153,6 +153,8 @@ export interface QueueItem {
 	/** Plex ratingKey used for scrobble and now-playing calls. Streaming uses part_key in trackSourceId. */
 	plexRatingKey?: string;
 	queueOrigin?: QueueOrigin;
+	/** Its number among all songs put in a queue on this page: the same song twice is two entries. */
+	entry?: number;
 	/** Stable playlist-level track identifier that survives source changes. */
 	playlistTrackId?: string;
 	/** 30s preview stream (radio preview tier): never scrobbled/reported, fades out. */

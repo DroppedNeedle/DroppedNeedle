@@ -1,6 +1,6 @@
 import type { NowPlaying, QueueItem } from '$lib/features/player/playback/types';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { getStoredSession, storeSessionData } from './playerUtils';
+import { getStoredSession, stampOrigin, storeSessionData } from './playerUtils';
 import type { StoredSession } from './playerUtils';
 import { queueChanged } from './queueSync.svelte';
 
@@ -48,10 +48,7 @@ export interface ResumeState {
 
 export function buildResumeState(session: StoredSession): ResumeState | null {
 	if (session.nowPlaying.sourceType === 'youtube') return null;
-	const queue = session.queue.map((item) => ({
-		...item,
-		queueOrigin: item.queueOrigin ?? 'context'
-	}));
+	const queue = stampOrigin(session.queue);
 	const currentItem = queue[session.currentIndex];
 	if (!currentItem) return null;
 
