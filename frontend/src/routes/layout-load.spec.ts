@@ -29,6 +29,8 @@ vi.stubGlobal('localStorage', {
 	setItem: (key: string, value: string) => storage.set(key, value),
 	removeItem: (key: string) => storage.delete(key)
 });
+// `browser` is true below, so the load reads the page's fragment too
+vi.stubGlobal('window', { location: new URL('http://localhost/') });
 
 vi.mock('$app/environment', () => ({ browser: true }));
 // imported for its side effect (applying the theme), which needs a DOM
