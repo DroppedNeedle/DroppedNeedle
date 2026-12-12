@@ -334,7 +334,7 @@ pub fn decide(
 ///   -f <mp3|ogg> pipe:1
 /// ```
 ///
-/// FLAC output takes `-c:a flac -f flac` and no bitrate.
+/// FLAC output takes `-c:a flac -frame_size 4096 -f flac` and no bitrate.
 ///
 /// `-ss` comes before `-i` (fast input seek) and only when the offset is
 /// positive; output always goes to piped stdout. Returns `None` for a direct
@@ -390,6 +390,8 @@ pub fn build_cmd(source_path: &Path, plan: &StreamPlan) -> Option<Vec<String>> {
         }
         OutFormat::Flac => {
             argv.push("flac".to_owned());
+            argv.push("-frame_size".to_owned());
+            argv.push(FLAC_BLOCK_SAMPLES.to_owned());
             argv.push("-f".to_owned());
             argv.push("flac".to_owned());
         }
@@ -525,6 +527,14 @@ pub trait FfmpegSpawner: Send + Sync {
 /// reopened through `/proc` so it reads as the seekable file it is (a
 /// `pipe:` input cannot seek, and an MP4 may keep its index at the end).
 pub const INPUT: &str = "/proc/self/fd/0";
+
+/// Samples in each block of FLAC output, the same as in an ALAC file. Left to
+/// itself, ffmpeg takes the first block it decodes as the size for all of
+/// them, and after a seek that is only what was left of the source's block:
+/// under 16 samples the encoder refuses it and nothing is written, and a
+/// little above, the stream is several times the size. The other encoders
+/// set their own.
+const FLAC_BLOCK_SAMPLES: &str = "4096";
 
 /// Production spawner: one `tokio::process` child per transcode.
 pub struct ProcessSpawner {
