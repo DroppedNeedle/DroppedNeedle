@@ -36,7 +36,7 @@ Closing the player pauses the Jam, and so does signing out, or reloading or clos
 
 ## Joining one
 
-An invite shows as a message with **Join**, and as a number on the Jam button in the top bar until you answer it. **Not now** turns it down, and the host can ask again.
+An invite shows as a message with **Join**, and as a number on the Jam button in the top bar until you answer it, the host takes it back or the Jam ends. **Not now** turns it down, and the host can ask again.
 
 You can be in one Jam at a time. Joining another means leaving yours first.
 

@@ -126,16 +126,16 @@ impl<'a> Change<'a> {
         let Some(person) = people.find(|person| person.id == id) else {
             return Err(JamError::Conflict("They aren't in the Jam any more"));
         };
-        // Someone who was only asked has no songs, and hears nothing.
+        // Someone who was only asked has no songs.
         if person.state == JamPersonState::Joined {
             let songs = self.songs()?;
             let waiting = songs.rows.iter().filter(|song| song.waits);
             let theirs = waiting.filter(|song| song.added_by == Some(id));
             let theirs: Vec<i64> = theirs.map(|song| song.id).collect();
             songs.list.take(&theirs);
-            let notice = person.user_id.map(|user_id| (user_id, JamNoticeKind::Out));
-            self.notices.extend(notice);
         }
+        let notice = person.user_id.map(|user_id| (user_id, JamNoticeKind::Out));
+        self.notices.extend(notice);
         self.conn.execute(sql::DROP_PERSON.text(), [id])?;
         self.people_moved = true;
         Ok(())
@@ -182,12 +182,12 @@ impl<'a> Change<'a> {
         Ok(changed)
     }
 
-    /// The Jam ends, and everyone in it hears so.
+    /// The Jam ends, and everyone in it or asked to it hears so.
     pub(super) fn end(self, jams: &JamService) -> Result<()> {
         let people = people_of(self.conn, &self.row)?;
         self.conn.execute(sql::END.text(), [&self.row.id])?;
-        for user_id in joined(&people) {
-            jams.tell(&user_id, notice(&self.row, &people, JamNoticeKind::Ended));
+        for user_id in people.iter().filter_map(|person| person.user_id.as_deref()) {
+            jams.tell(user_id, notice(&self.row, &people, JamNoticeKind::Ended));
         }
         Ok(())
     }

@@ -70,8 +70,8 @@ function closeOffer({ invites }: MyJam): void {
 
 async function hearNotice(notice: ServerEventData<'jam_notice'>, repeated: boolean): Promise<void> {
 	const { event_id: eventId, kind, jam_id: jamId, name, host_name: host } = notice;
-	if (kind === 'out') return endJam(jamId, 'out');
-	if (kind === 'ended') return endJam(jamId);
+	if (kind === 'out') return endJam(jamId, repeated, 'out');
+	if (kind === 'ended') return endJam(jamId, repeated);
 	await askInvites(repeated);
 	// The stream repeats a notice for minutes, and they may have answered it already.
 	if (!currentInvites().some((invite) => invite.jam_id === jamId)) return;

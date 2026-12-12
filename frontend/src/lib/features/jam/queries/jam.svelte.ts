@@ -39,7 +39,7 @@ type Call<T> = (limit: typeof LIMIT) => Promise<T>;
 // The newest revision any change has named, with no id for no Jam. A new object
 // for each newer one, so a read can tell whether it heard of one while it was out.
 let heard: { id?: string; revision: number; repeated?: boolean } = { revision: 0 };
-// Invites told of. A read that was out by then may have been asked before one.
+// News of invites. A read that was out by then may have been asked before it.
 let told = 0;
 // Calls out that change which Jam the person is in.
 let moves = 0;
@@ -60,8 +60,8 @@ const isBehind = (jam: Jam | null) =>
 	jam ? jam.id !== heard.id || jam.revision < heard.revision : !!heard.id && !heard.repeated;
 
 /**
- * Reads the whole Jam, again while something newer was heard, or an invite
- * told of, after the question went out. Then the answer is taken as it is.
+ * Reads the whole Jam, again while something newer was heard, or news of an
+ * invite, after the question went out. Then the answer is taken as it is.
  */
 async function readJam(signal: AbortSignal): Promise<MyJam> {
 	for (;;) {
@@ -195,8 +195,17 @@ function part(parted?: MyJam['parted']): void {
 	if (copy?.jam) hold({ jam: null, invites: copy.invites, parted });
 }
 
-/** The server says the person is out of this Jam, or that it ended: nothing is asked about it. */
-export function endJam(jamId: string, parted?: 'out'): void {
+/**
+ * The server says the person is out of this Jam or no longer asked to it, or
+ * that it ended: nothing is asked about it.
+ */
+export function endJam(jamId: string, repeated: boolean, parted?: 'out'): void {
+	// A read that is out may still answer with the invite.
+	if (!repeated) told += 1;
+	const copy = held();
+	if (copy?.invites.some((invite) => invite.jam_id === jamId)) {
+		hold({ ...copy, invites: withoutInvite(jamId) });
+	}
 	// A call of this page's own that is out takes care of it, and knows why.
 	if (moves === 0 && held()?.jam?.id === jamId) part(parted);
 }
