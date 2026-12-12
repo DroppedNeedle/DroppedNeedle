@@ -8,6 +8,7 @@ import {
 	downloadRequestsChanged,
 	downloadsChanged,
 	dropImportsChanged,
+	jamChanged,
 	layoutChanged,
 	libraryActivityChanged,
 	libraryOperationsChanged,
@@ -28,7 +29,8 @@ import {
 } from '$lib/queries/effects';
 import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQueryKeyFactory';
 import type { LibraryActivityResponse } from '$lib/features/library-management/queries/LibraryOperationsTypes';
-import { toastStore } from '$lib/stores/toast';
+import { toastStore, type ToastAction } from '$lib/stores/toast';
+import { joinJam } from '$lib/features/player/state/jamSession.svelte';
 import { muxEventStream, type MuxEventStream, type MuxUnsubscribe } from './MuxEventStream';
 
 type StreamEvent = components['schemas']['StreamEvent'];
@@ -47,6 +49,8 @@ export interface EventToast {
 	id: string;
 	message: string;
 	type: 'success' | 'info';
+	/** One button beside the message; the toast then stays long enough to press it. */
+	action?: ToastAction;
 }
 
 interface EventContext {
@@ -164,6 +168,18 @@ export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
 			message: decidedMessage(data),
 			type: data.approved > 0 ? 'success' : 'info'
 		})
+	},
+	jam_invited: {
+		effects: (_, { userId }) => [jamChanged(userId)],
+		toast: (data) => ({
+			id: `jam-invited:${data.event_id}`,
+			message: `${data.host_name} invited you to ${data.name}.`,
+			type: 'info',
+			action: { label: 'Join', run: () => joinJam(data.jam_id) }
+		})
+	},
+	jam_changed: {
+		effects: (_, { userId }) => [jamChanged(userId)]
 	}
 };
 
@@ -212,6 +228,8 @@ function reconnectEffects({ userId, isAdmin }: EventSession): Effect[] {
 // The stream replays recent notices on every reconnect, so a toast is shown
 // once per id, remembered for the browser session.
 const SEEN_TOASTS_KEY = 'dn:event_toasts';
+/** How long a toast with a button stays. */
+const ACTION_TOAST_MS = 15_000;
 const MAX_SEEN_TOASTS = 200;
 
 function loadSeenToasts(): string[] {
@@ -363,7 +381,12 @@ export function createEventDispatcher(mux: MuxEventStream = muxEventStream) {
 		if (!toast || seenToasts.includes(toast.id)) return;
 		seenToasts = [...seenToasts, toast.id].slice(-MAX_SEEN_TOASTS);
 		saveSeenToasts(seenToasts);
-		toastStore.show({ message: toast.message, type: toast.type });
+		toastStore.show({
+			message: toast.message,
+			type: toast.type,
+			action: toast.action,
+			duration: toast.action ? ACTION_TOAST_MS : undefined
+		});
 	}
 
 	function dispatch<N extends ServerEventName>(name: N, event: Event): void {

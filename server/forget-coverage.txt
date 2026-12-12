@@ -28,6 +28,8 @@ catalog_weekly_sets forgotten
 # imported until they add a file.
 media_history_imports forgotten
 media_imported_listens forgotten
+media_jam_members kept: the Jams they are in or invited to, which go when the Jam ends
+media_jams kept: the Jam they host, which goes when it ends
 media_playback_events forgotten
 
 # What the person told Discover.

@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 226);
+    assert_eq!(table_names(&connection).len(), 229);
     assert_eq!(
         scalar(
             &connection,
@@ -629,6 +629,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0214_compat_share_kind.sql",
         "d1ae36a02aafe7cac39271573e68432c37a39610bde3ac9fc3b8cc4b211ad144",
+    ),
+    (
+        "0215_media_jams.sql",
+        "8b75d790247b8ea3f50f80a9fb099f4e388aad3bd3c6cb32c9ecc80daccbd129",
     ),
 ];
 
@@ -6225,6 +6229,11 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("local_tracks", "local_album_id", "local_albums", "RESTRICT"),
     ("media_history_imports", "user_id", "auth_users", "CASCADE"),
     ("media_imported_listens", "user_id", "auth_users", "CASCADE"),
+    ("media_jam_items", "added_by", "auth_users", "SET NULL"),
+    ("media_jam_items", "jam_id", "media_jams", "CASCADE"),
+    ("media_jam_members", "jam_id", "media_jams", "CASCADE"),
+    ("media_jam_members", "user_id", "auth_users", "CASCADE"),
+    ("media_jams", "host_user_id", "auth_users", "CASCADE"),
     ("media_navidrome_folder_preferences", "user_id", "auth_users", "CASCADE"),
     ("media_playback_events", "user_id", "auth_users", "CASCADE"),
     ("media_scrobble_status", "user_id", "auth_users", "CASCADE"),
@@ -6689,6 +6698,7 @@ fn state_columns() -> Vec<StateColumn> {
     use droppedneedle_library::scan::sqlite_store::retag_pairs::{RetagPairReason, RetagPairState};
     use droppedneedle_library::tags::lyrics::LyricsSource;
     use droppedneedle_media::history::{HistoryImportSource, HistoryImportState};
+    use droppedneedle_media::playback::jam::{JamApproval, JamMemberState, JamSongState};
     use droppedneedle_media::playback::events::{PlayClient, PlayEnd, PlayOrigin, PlaySource};
     use droppedneedle_media::playback::forwarding::Service as ScrobbleService;
     use droppedneedle_media::playback::ports::Visibility;
@@ -6776,6 +6786,9 @@ fn state_columns() -> Vec<StateColumn> {
         // media
         state("media_history_imports", "source", &HistoryImportSource::ALL, HistoryImportSource::as_str),
         state("media_history_imports", "state", &HistoryImportState::ALL, HistoryImportState::as_str),
+        state("media_jam_items", "state", &JamSongState::ALL, JamSongState::as_str),
+        state("media_jam_members", "state", &JamMemberState::ALL, JamMemberState::as_str),
+        state("media_jams", "approval", &JamApproval::ALL, JamApproval::as_str),
         state("media_navidrome_folder_preferences", "mode", &FolderMode::ALL, FolderMode::as_str),
         state("media_playback_events", "came_from", &PlayOrigin::ALL, PlayOrigin::as_str),
         state("media_playback_events", "client", &PlayClient::ALL, PlayClient::as_str),
@@ -11331,4 +11344,93 @@ fn server_play_counts_upgrade_and_keep_in_step_with_history() {
     )
     .unwrap();
     assert!(totals().is_empty());
+}
+
+/// 0215 adds the empty Jam tables: one Jam per host, which approves songs
+/// by default; its members and songs go with it; a member's row goes with
+/// their account, and their songs stay with no name on them.
+#[test]
+fn media_jams_upgrade_adds_empty_tables() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 215)
+        .expect("migration 0215 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, created_at) VALUES ('host', 'Host', 1);
+             INSERT INTO auth_users (id, display_name, created_at) VALUES ('guest', 'Guest', 1);",
+        )
+        .unwrap();
+
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 215);
+    for table in ["media_jams", "media_jam_members", "media_jam_items"] {
+        assert_eq!(
+            scalar(&connection, &format!("SELECT COUNT(*) FROM {table}")),
+            0
+        );
+    }
+
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             INSERT INTO media_jams (id, host_user_id, name, created_at, expires_at)
+             VALUES ('j', 'host', 'Road', 1, 2);
+             INSERT INTO media_jam_members (jam_id, user_id, state, updated_at)
+             VALUES ('j', 'guest', 'joined', 1);
+             INSERT INTO media_jam_items (jam_id, track_id, position, added_by, state, added_at)
+             VALUES ('j', 't', 1.0, 'guest', 'queued', 1);",
+        )
+        .unwrap();
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM media_jams WHERE approval = 'host_approves' AND revision = 1"
+        ),
+        1
+    );
+    assert!(
+        connection
+            .execute(
+                "INSERT INTO media_jams (id, host_user_id, name, created_at, expires_at) \
+                 VALUES ('k', 'host', 'Two', 1, 2)",
+                []
+            )
+            .is_err(),
+        "one Jam per host"
+    );
+    assert!(
+        connection
+            .execute("UPDATE media_jams SET approval = 'anyone'", [])
+            .is_err(),
+        "approval is direct or host_approves"
+    );
+
+    connection
+        .execute("DELETE FROM auth_users WHERE id = 'guest'", [])
+        .unwrap();
+    assert_eq!(
+        scalar(&connection, "SELECT COUNT(*) FROM media_jam_members"),
+        0
+    );
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM media_jam_items WHERE added_by IS NULL"
+        ),
+        1
+    );
+    connection
+        .execute("DELETE FROM auth_users WHERE id = 'host'", [])
+        .unwrap();
+    assert_eq!(scalar(&connection, "SELECT COUNT(*) FROM media_jams"), 0);
+    assert_eq!(
+        scalar(&connection, "SELECT COUNT(*) FROM media_jam_items"),
+        0
+    );
 }
