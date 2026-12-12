@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use super::jam::{JamChanged, JamNotice};
 use crate::layouts::PageKey;
 use crate::runtime_config::sections::{CodeCardsPolicy, PersonalizationMode};
 
@@ -90,6 +91,10 @@ pub mod names {
     pub const REQUESTS_DECIDED: &str = "requests_decided";
     /// An app or the web player saved the user's play queue.
     pub const PLAY_QUEUE_CHANGED: &str = "play_queue_changed";
+    /// The Jam the user is in changed.
+    pub const JAM_CHANGED: &str = "jam_changed";
+    /// The user is invited to a Jam, or is no longer in one.
+    pub const JAM_NOTICE: &str = "jam_notice";
     /// The download queue changed (a task was added, moved status,
     /// switched source or was removed, or a held file came or went).
     pub const DOWNLOADS_CHANGED: &str = "downloads.changed";
@@ -101,7 +106,7 @@ pub mod names {
     pub const LAYOUT_SHARED_CHANGED: &str = "layout.shared_changed";
 
     /// Every event name the stream sends.
-    pub const ALL: [&str; 21] = [
+    pub const ALL: [&str; 23] = [
         STREAM_HELLO,
         ACTIVITY_CHANGED,
         NOW_PLAYING,
@@ -119,6 +124,8 @@ pub mod names {
         SEARCH_JOB_UPDATED,
         REQUESTS_DECIDED,
         PLAY_QUEUE_CHANGED,
+        JAM_CHANGED,
+        JAM_NOTICE,
         DOWNLOADS_CHANGED,
         CACHE_SYNC,
         LAYOUT_POLICY_CHANGED,
@@ -209,6 +216,12 @@ pub enum StreamEvent {
     /// To one user: an app or the web player saved their play queue.
     #[serde(rename = "play_queue_changed")]
     PlayQueueChanged(PlayQueueChanged),
+    /// To one user: the Jam they are in changed.
+    #[serde(rename = "jam_changed")]
+    JamChanged(JamChanged),
+    /// To one user: they are invited to a Jam, or no longer in one.
+    #[serde(rename = "jam_notice")]
+    JamNotice(JamNotice),
 }
 
 /// A fresh id the web UI uses to drop an event it has already shown (a
@@ -504,7 +517,7 @@ pub struct LayoutSharedChanged {
 }
 
 /// One event for one user.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum UserNotice {
     /// `wanted_new_candidates`.
     WantedNewCandidates(WantedNotice),
@@ -534,6 +547,10 @@ pub enum UserNotice {
     RequestsDecided(RequestsDecided),
     /// `play_queue_changed`.
     PlayQueueChanged(PlayQueueChanged),
+    /// `jam_changed`.
+    JamChanged(Box<JamChanged>),
+    /// `jam_notice`.
+    JamNotice(JamNotice),
 }
 
 impl UserNotice {
@@ -554,6 +571,8 @@ impl UserNotice {
             Self::SearchJobUpdated(_) => names::SEARCH_JOB_UPDATED,
             Self::RequestsDecided(_) => names::REQUESTS_DECIDED,
             Self::PlayQueueChanged(_) => names::PLAY_QUEUE_CHANGED,
+            Self::JamChanged(_) => names::JAM_CHANGED,
+            Self::JamNotice(_) => names::JAM_NOTICE,
         }
     }
 
@@ -573,6 +592,8 @@ impl UserNotice {
             Self::SearchJobUpdated(payload) => serde_json::to_string(payload),
             Self::RequestsDecided(payload) => serde_json::to_string(payload),
             Self::PlayQueueChanged(payload) => serde_json::to_string(payload),
+            Self::JamChanged(payload) => serde_json::to_string(payload),
+            Self::JamNotice(payload) => serde_json::to_string(payload),
         }
     }
 }

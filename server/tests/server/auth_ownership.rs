@@ -118,6 +118,8 @@ enum Owned {
     PlaylistFolder,
     /// A personal custom card and its per-user KV state.
     CustomCard,
+    /// A Jam: its host's, with a guest who joined and whose song waits.
+    Jam,
 }
 
 const ADMITTED: u16 = 0;
@@ -761,6 +763,14 @@ const PATH_ID_ROWS: &[(Owned, &str, &str, u16, u16)] = &[
         404,
         ADMITTED,
     ),
+    // Nobody outside a Jam reaches it, admins included.
+    (
+        Owned::Jam,
+        "DELETE",
+        "/api/v3/jam/people/{person_id}",
+        404,
+        404,
+    ),
 ];
 
 /// Caller-keyed operations with a path parameter that names no user: each
@@ -796,6 +806,9 @@ const BODY_ID_OPERATIONS: &[(&str, &str)] = &[
     ("POST", "/api/v3/held/bulk"),
     ("POST", "/api/v3/discover/playlist-suggestions"),
     ("PUT", "/api/v3/me/layouts/{page}"),
+    ("DELETE", "/api/v3/jam/songs"),
+    ("POST", "/api/v3/jam/songs/place"),
+    ("PUT", "/api/v3/jam/playing"),
 ];
 
 /// Resource families whose reads (GET and HEAD) hold nothing one user
@@ -849,6 +862,16 @@ const PLUGIN_ROUTE: &str = "a plugin's own route: the plugin checks its caller";
 
 /// Writes under an exempt family that hold nothing one user owns.
 const EXACT_EXEMPTIONS: &[(&str, &str, &str)] = &[
+    (
+        "POST",
+        "/api/v3/jam/invites/{jam_id}",
+        "only the invitee answers it; the Jam journey checks it",
+    ),
+    (
+        "DELETE",
+        "/api/v3/jam/invites/{jam_id}",
+        "only the invitee answers it; the Jam journey checks it",
+    ),
     (
         "DELETE",
         "/api/v3/playlists/{playlist_id}/members/me",
@@ -1315,6 +1338,48 @@ async fn seed(app: &TestApp, kind: Owned, owner: &Who, n: u32) -> Ids {
                 batch["id"].as_str().expect("batch id").to_owned(),
             );
         }
+        Owned::Jam => {
+            app.seed(format!(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+                 updated_at) VALUES ('jam-artist-{n}', 'Someone', 'someone', 'person', 0, 0); \
+                 INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+                 album_artist_id, grouping_source, created_at, updated_at) VALUES \
+                 ('jam-album-{n}', 'root-1', 'g-jam-{n}', 'Something', 'something', \
+                 'jam-artist-{n}', 'manual', 0, 0); \
+                 INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+                 path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+                 album_title, album_title_folded, file_format, ingest_source, imported_at, \
+                 membership_source, availability) VALUES ('jam-track-{n}', 'jam-album-{n}', \
+                 'root-1', '/music/J/{n}.flac', 'J/{n}.flac', 'h-jam-{n}', 4096, 0, 's', 'One', \
+                 'one', 'Something', 'something', 'flac', 'scan', 0, 'automatic', 'indexed');"
+            ))
+            .await;
+            let track = format!("jam-track-{n}");
+            let guest = user(app, &format!("jamguest{n}")).await;
+            app.seed_with(
+                "UPDATE auth_users SET display_name_chosen = 1 WHERE id = ?1",
+                [guest.id.as_str()],
+            )
+            .await;
+            // A host has one Jam, so one seeded before goes.
+            call(app, owner, "DELETE", "/api/v3/jam", None).await;
+            let start = json!({
+                "track_ids": [track, track], "player": "desk", "position_ms": 0,
+                "is_playing": true, "user_ids": [guest.id],
+            });
+            let (status, jam) = call(app, owner, "POST", "/api/v3/jam", Some(start)).await;
+            assert_eq!(status, StatusCode::CREATED, "{jam}");
+            let invite = format!("/api/v3/jam/invites/{}", jam["id"].as_str().expect("id"));
+            let (status, body) = call(app, &guest, "POST", &invite, None).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let ask = Some(json!({"track_ids": [track]}));
+            let (status, asked) = call(app, &guest, "POST", "/api/v3/jam/songs", ask).await;
+            assert_eq!(status, StatusCode::OK, "{asked}");
+            ids.insert("person_id", jam["people"][1]["id"].to_string());
+            ids.insert("playing", jam["queue"][0].to_string());
+            ids.insert("next", jam["queue"][1].to_string());
+            ids.insert("waiting", asked["waiting"][0].to_string());
+        }
         Owned::PlaylistFolder => {
             let name = format!("Folder {n}");
             let (status, made) = call(
@@ -1722,6 +1787,11 @@ async fn look(app: &TestApp, kind: Owned, owner: &Who, ids: &Ids) -> Value {
         Owned::AppPassword => read("/api/v3/me/app-passwords".to_owned()).await,
         Owned::Share => read("/api/v3/me/shares".to_owned()).await["shares"].clone(),
         Owned::PlaylistFolder => read("/api/v3/playlist-folders".to_owned()).await,
+        Owned::Jam => {
+            let mut mine = read("/api/v3/jam".to_owned()).await;
+            mine["jam"]["now_ms"].take();
+            mine
+        }
         Owned::CustomCard => json!([
             read(fill("/api/v3/custom-cards/{card_id}", ids)).await,
             read(fill("/api/v3/custom-cards/{card_id}/state", ids)).await,
@@ -1893,6 +1963,7 @@ async fn another_users_resources_stay_out_of_reach() {
         Owned::Share,
         Owned::PlaylistFolder,
         Owned::CustomCard,
+        Owned::Jam,
     ];
     let mut wrong = Vec::new();
     for (n, kind) in (0u32..).step_by(2).zip(families) {
@@ -3118,6 +3189,40 @@ async fn body_ids_never_reach_another_users_resources() {
         status,
         StatusCode::OK,
         "owner pins own personal custom card: {body}"
+    );
+
+    // A Jam's songs are named by number. B hosts one too, so every call is
+    // theirs to make, and naming A's songs still changes nothing of A's.
+    let theirs = seed(&app, Owned::Jam, &ada, 5).await;
+    seed(&app, Owned::Jam, &bob, 6).await;
+    let before = look(&app, Owned::Jam, &ada, &theirs).await;
+    let number = |id: &str| theirs[id].parse::<i64>().expect("a number");
+    let all = [number("playing"), number("next"), number("waiting")];
+    for (method, uri, body) in [
+        ("DELETE", "/api/v3/jam/songs", json!({"song_ids": all})),
+        (
+            "POST",
+            "/api/v3/jam/songs/place",
+            json!({"song_ids": [all[2]]}),
+        ),
+        (
+            "POST",
+            "/api/v3/jam/songs/place",
+            json!({"song_ids": [all[1]], "after": all[0]}),
+        ),
+        (
+            "PUT",
+            "/api/v3/jam/playing",
+            json!({"player": "desk", "song_id": all[1], "position_ms": 0, "is_playing": true}),
+        ),
+    ] {
+        let (status, answer) = call(&app, &bob, method, uri, Some(body)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{method} {uri}: {answer}");
+    }
+    assert_eq!(
+        look(&app, Owned::Jam, &ada, &theirs).await,
+        before,
+        "B reached A's Jam"
     );
     app.stop().await;
 }

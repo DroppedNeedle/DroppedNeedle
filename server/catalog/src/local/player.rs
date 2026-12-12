@@ -15,6 +15,7 @@ use std::sync::Mutex;
 use super::sqlite::like_pattern;
 use droppedneedle_kernel::db::fold_text;
 use droppedneedle_kernel::db::statement::{ListLen, Statement};
+use droppedneedle_kernel::events::PlayQueueTrack;
 use droppedneedle_providers::musicbrainz::is_valid_mbid;
 use rusqlite::Row;
 use rusqlite::types::Value;
@@ -108,6 +109,27 @@ impl PlayerTrack {
             "alac"
         } else {
             &self.format
+        }
+    }
+}
+
+impl From<PlayerTrack> for PlayQueueTrack {
+    fn from(track: PlayerTrack) -> Self {
+        let format = track.codec().to_owned();
+        Self {
+            id: track.id,
+            title: track.title,
+            artist_name: track.artist_name,
+            artist_id: track.artist_id,
+            album_id: track.album_id,
+            album_title: track.album_title,
+            disc_number: track.disc_number,
+            track_number: track.track_number,
+            duration_seconds: track.duration_seconds,
+            format,
+            bit_rate: track.bit_rate,
+            sample_rate: track.sample_rate,
+            channels: track.channels,
         }
     }
 }

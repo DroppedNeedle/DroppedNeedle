@@ -12559,6 +12559,862 @@
         ]
       }
     },
+    "/api/v3/jam": {
+      "get": {
+        "tags": [
+          "jam"
+        ],
+        "summary": "The Jam you are in, whole, and the ones that invite you.",
+        "operationId": "my_jam",
+        "responses": {
+          "200": {
+            "description": "Your Jam, or null, and your invites",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyJam"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "jam"
+        ],
+        "summary": "Start a Jam from your queue and ask people to it. Songs that are not in\nthe library stay out.",
+        "operationId": "start_jam",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JamStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The whole Jam",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JamChanged"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The first song is not in the library, a person nobody can ask, or a bad player or spot (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "You are in a Jam, or it would hold too many songs or people (CONFLICT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "jam"
+        ],
+        "summary": "Leave the Jam. The host ends it, for everyone.",
+        "operationId": "leave_jam",
+        "responses": {
+          "204": {
+            "description": "Left, or ended"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "You are in no Jam",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "jam"
+        ],
+        "summary": "Rename your Jam, or say whether songs wait for your OK. The host only.",
+        "operationId": "change_jam_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JamSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JamChanged"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A bad name (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "You do not host it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "You are in no Jam",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/jam/invites": {
+      "post": {
+        "tags": [
+          "jam"
+        ],
+        "summary": "Ask people to your Jam. The host only.",
+        "operationId": "invite_to_jam",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JamInvites"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JamChanged"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Someone who chose no display name, or no such account (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "You do not host it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "You are in no Jam",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "More than 20 people (CONFLICT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/jam/invites/{jam_id}": {
+      "post": {
+        "tags": [
+          "jam"
+        ],
+        "summary": "Join a Jam that invites you.",
+        "operationId": "join_jam",
+        "parameters": [
+          {
+            "name": "jam_id",
+            "in": "path",
+            "description": "The Jam",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The whole Jam",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JamChanged"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such Jam invites you",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "You are in a Jam (CONFLICT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "jam"
+        ],
+        "summary": "Turn down a Jam that invites you.",
+        "operationId": "decline_jam",
+        "parameters": [
+          {
+            "name": "jam_id",
+            "in": "path",
+            "description": "The Jam",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Turned down"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such Jam invites you",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/jam/people/{person_id}": {
+      "delete": {
+        "tags": [
+          "jam"
+        ],
+        "summary": "Take a person out of your Jam, or take their invite back. The host only.",
+        "operationId": "remove_jam_person",
+        "parameters": [
+          {
+            "name": "person_id",
+            "in": "path",
+            "description": "The person, by their number in the Jam",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JamChanged"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "You do not host it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "You are in no Jam",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "They are not in it any more, or that is you (CONFLICT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/jam/playing": {
+      "put": {
+        "tags": [
+          "jam"
+        ],
+        "summary": "Say what your page plays. The host only, from the page that plays the\nJam or takes it over.",
+        "operationId": "set_jam_playing",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JamPlays"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JamChanged"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A bad player or spot (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "You do not host it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "You are in no Jam",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another page plays the Jam (JAM_PLAYS_ELSEWHERE), or the song is not in its queue (CONFLICT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/jam/songs": {
+      "post": {
+        "tags": [
+          "jam"
+        ],
+        "summary": "Add songs to the Jam. The host's go last, or next; anyone else's take\ntheir turn, or wait for the host's OK. Songs that are not in the library\nstay out.",
+        "operationId": "add_jam_songs",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JamSongsAdd"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JamChanged"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "None of them is in the library (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the host plays a song next",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "You are in no Jam",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "More than 500 songs to play or waiting (CONFLICT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "jam"
+        ],
+        "summary": "Take songs out of the Jam: the host any, anyone else their own. The song\nplaying stays in.",
+        "operationId": "remove_jam_songs",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JamSongsRemove"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JamChanged"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "More songs than a Jam holds (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "One of them is someone else's, and none goes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "You are in no Jam",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "None of them is there, or only the one playing (CONFLICT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/jam/songs/place": {
+      "post": {
+        "tags": [
+          "jam"
+        ],
+        "summary": "Move songs of your Jam, and let in those that wait. Nothing goes before\nthe song playing. The host only.",
+        "operationId": "place_jam_songs",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JamSongsPlace"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JamChanged"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No song, one after itself, or more than a Jam holds (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "You do not host it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "You are in no Jam",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "One of them is gone or playing, and none moves (CONFLICT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/library/activity": {
       "get": {
         "tags": [
@@ -61757,6 +62613,429 @@
           }
         }
       },
+      "JamChanged": {
+        "type": "object",
+        "description": "`jam_changed`: what a Jam looks like after a change, sent to everyone in\nit. Every change raises `revision` by one, and messages leave in that\norder. What did not move is absent, so someone who holds the revision\nbefore this one takes it as it is, and anyone else reads the Jam again.\nReading a Jam answers the same shape with nothing left out.\n\nTwo things change with no message and no new revision: a person whose\naccount is deleted is gone, a host with the whole Jam, and one who chose\nanother display name has it. Only a read, or the next message with\n`people`, shows either.",
+        "required": [
+          "id",
+          "revision",
+          "now_ms",
+          "expires_at",
+          "name",
+          "songs_wait",
+          "playing",
+          "songs"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the Jam goes unless something changes first, unix milliseconds."
+          },
+          "id": {
+            "type": "string",
+            "description": "The Jam."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          },
+          "now_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When this was made, unix milliseconds by the server's clock."
+          },
+          "people": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JamPerson"
+            },
+            "description": "Everyone in it or asked to it. Absent when nobody came, went or\nchanged state."
+          },
+          "playing": {
+            "$ref": "#/components/schemas/JamPlaying",
+            "description": "What plays."
+          },
+          "queue": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Every song's id in play order, those already played first. It comes\ntogether with `waiting`. An id with no song in hand, after the Jam\nwas read again, has lost its file."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Raised by one with every change."
+          },
+          "songs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JamSong"
+            },
+            "description": "The songs this change added. Empty when it added more than 50: then\neveryone reads the Jam once."
+          },
+          "songs_wait": {
+            "type": "boolean",
+            "description": "Whether songs from anyone but the host wait for the host's OK."
+          },
+          "waiting": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "The ids of the songs that wait for the host's OK, oldest first."
+          }
+        }
+      },
+      "JamInvite": {
+        "type": "object",
+        "description": "A Jam that invites the caller. Nothing else of it shows before they join.",
+        "required": [
+          "jam_id",
+          "name",
+          "host_name"
+        ],
+        "properties": {
+          "host_name": {
+            "type": "string",
+            "description": "The display name its host chose, else \"No display name\"."
+          },
+          "jam_id": {
+            "type": "string",
+            "description": "The Jam."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          }
+        }
+      },
+      "JamInvites": {
+        "type": "object",
+        "description": "Accounts to ask to a Jam.",
+        "required": [
+          "user_ids"
+        ],
+        "properties": {
+          "user_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The accounts, 20 at most. Those in the Jam, or asked already, are\npassed over."
+          }
+        }
+      },
+      "JamNotice": {
+        "type": "object",
+        "description": "`jam_notice`: the user is invited to a Jam, or is no longer in one.",
+        "required": [
+          "event_id",
+          "kind",
+          "jam_id",
+          "name",
+          "host_name"
+        ],
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "description": "Id for de-duplication."
+          },
+          "host_name": {
+            "type": "string",
+            "description": "The display name its host chose, else \"No display name\"."
+          },
+          "jam_id": {
+            "type": "string",
+            "description": "The Jam."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/JamNoticeKind",
+            "description": "What happened."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          }
+        }
+      },
+      "JamNoticeKind": {
+        "type": "string",
+        "description": "What happened to a person's place in a Jam.",
+        "enum": [
+          "invited",
+          "out",
+          "ended"
+        ]
+      },
+      "JamPerson": {
+        "type": "object",
+        "description": "A person in a Jam, or asked to it.",
+        "required": [
+          "id",
+          "name",
+          "state",
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "boolean",
+            "description": "Whether they host it."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Their number in this Jam, which songs name them by."
+          },
+          "name": {
+            "type": "string",
+            "description": "The display name they chose, else \"No display name\"."
+          },
+          "state": {
+            "$ref": "#/components/schemas/JamPersonState",
+            "description": "Where they stand."
+          },
+          "user_id": {
+            "type": "string",
+            "description": "Their account."
+          }
+        }
+      },
+      "JamPersonState": {
+        "type": "string",
+        "description": "Where a person stands in a Jam.",
+        "enum": [
+          "invited",
+          "waiting",
+          "joined"
+        ]
+      },
+      "JamPlaying": {
+        "type": "object",
+        "description": "What plays: this song, from this spot, since this time, on this player.\nOnly the host's word changes it. It is stored as it is sent, and a Jam\noutlives an update of the server, so a field added here needs a default.",
+        "required": [
+          "player",
+          "song_id",
+          "position_ms",
+          "at_ms",
+          "is_playing"
+        ],
+        "properties": {
+          "at_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the host said so, unix milliseconds by the server's clock."
+          },
+          "is_playing": {
+            "type": "boolean",
+            "description": "False while paused."
+          },
+          "player": {
+            "type": "string",
+            "description": "The host's page that plays, by the id it made up for itself."
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How far into it at `at_ms`, milliseconds."
+          },
+          "song_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The song."
+          }
+        }
+      },
+      "JamPlays": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/JamWord",
+            "description": "What the page says about it."
+          },
+          {
+            "type": "object",
+            "required": [
+              "song_id"
+            ],
+            "properties": {
+              "song_id": {
+                "type": "integer",
+                "format": "int64",
+                "description": "The song, by its number in the Jam."
+              },
+              "take": {
+                "type": "boolean",
+                "description": "Play the Jam here, when another page plays it."
+              }
+            }
+          }
+        ],
+        "description": "What a page of the host's plays."
+      },
+      "JamSettings": {
+        "type": "object",
+        "description": "The host's settings. What is absent stays.",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its name, 1 to 80 letters."
+          },
+          "songs_wait": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether songs from anyone but the host wait for the host's OK."
+          }
+        }
+      },
+      "JamSong": {
+        "type": "object",
+        "description": "A song in a Jam. Whether it waits and when it plays is in the lists that\nhold its id.",
+        "required": [
+          "id",
+          "track"
+        ],
+        "properties": {
+          "added_by": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Who added it, by their number. A number nobody among the people has\nsays as much as none: whoever it was is out."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its number in this Jam. The same track added twice is two songs."
+          },
+          "track": {
+            "$ref": "#/components/schemas/PlayQueueTrack",
+            "description": "The song itself."
+          }
+        }
+      },
+      "JamSongsAdd": {
+        "type": "object",
+        "description": "Songs to add to a Jam.",
+        "required": [
+          "track_ids"
+        ],
+        "properties": {
+          "next": {
+            "type": "boolean",
+            "description": "Right after the song playing, which only the host may ask for."
+          },
+          "track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Library track ids, in order."
+          }
+        }
+      },
+      "JamSongsPlace": {
+        "type": "object",
+        "description": "Where songs of a Jam go.",
+        "required": [
+          "song_ids"
+        ],
+        "properties": {
+          "after": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The song they go after. Absent: after the requests still to come."
+          },
+          "song_ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "The songs, by their numbers in the Jam, in the order they go in."
+          }
+        }
+      },
+      "JamSongsRemove": {
+        "type": "object",
+        "description": "Songs to take out of a Jam.",
+        "required": [
+          "song_ids"
+        ],
+        "properties": {
+          "song_ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "The songs, by their numbers in the Jam."
+          }
+        }
+      },
+      "JamStart": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/JamWord",
+            "description": "What the caller's page says about that one."
+          },
+          {
+            "type": "object",
+            "required": [
+              "track_ids"
+            ],
+            "properties": {
+              "track_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Library track ids, 1 to 500, the one playing first."
+              },
+              "user_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Accounts to ask to it, 20 at most."
+              }
+            }
+          }
+        ],
+        "description": "A Jam to start from what the caller's page plays."
+      },
+      "JamWord": {
+        "type": "object",
+        "description": "What a page of the host's says about the song it plays.",
+        "required": [
+          "player",
+          "position_ms",
+          "is_playing"
+        ],
+        "properties": {
+          "is_playing": {
+            "type": "boolean",
+            "description": "False while paused."
+          },
+          "player": {
+            "type": "string",
+            "description": "The page, by an id it made up for itself: 1 to 64 letters, digits,\ndashes or underscores."
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How far into the song, milliseconds."
+          }
+        }
+      },
       "JellyfinConnection": {
         "type": "object",
         "description": "Jellyfin connection. The section URL is the single owner (the top-level\nmirror and the in-memory `Settings` mutation are gone).",
@@ -68080,6 +69359,33 @@
           "text": {
             "type": "string",
             "description": "The sheet, empty when there is none."
+          }
+        }
+      },
+      "MyJam": {
+        "type": "object",
+        "description": "The caller's Jam and invites.",
+        "required": [
+          "invites"
+        ],
+        "properties": {
+          "invites": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JamInvite"
+            },
+            "description": "The Jams that invite them, the newest invite first."
+          },
+          "jam": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/JamChanged"
+              }
+            ],
+            "description": "The Jam they are in, with nothing left out. A song whose file has\ngone is in its lists and has no entry in `songs`."
           }
         }
       },
@@ -85713,6 +87019,46 @@
                 "type": "string",
                 "enum": [
                   "play_queue_changed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "To one user: the Jam they are in changed.",
+            "required": [
+              "data",
+              "event"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/JamChanged",
+                "description": "To one user: the Jam they are in changed."
+              },
+              "event": {
+                "type": "string",
+                "enum": [
+                  "jam_changed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "To one user: they are invited to a Jam, or no longer in one.",
+            "required": [
+              "data",
+              "event"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/JamNotice",
+                "description": "To one user: they are invited to a Jam, or no longer in one."
+              },
+              "event": {
+                "type": "string",
+                "enum": [
+                  "jam_notice"
                 ]
               }
             }
