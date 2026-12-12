@@ -97,7 +97,8 @@ export function createPlayOrder(
 
 	$effect.root(() => {
 		$effect(() => {
-			// Reads only what no lookup holds, again after the cache lets one go.
+			// Reads only what no lookup holds, again after the cache lets one go. A read that
+			// failed waits for that, any other rating's answer, a queue edit or the next pick.
 			if (cachedRatings !== null) warmTrackRatings(floorTrackIds);
 		});
 	});
