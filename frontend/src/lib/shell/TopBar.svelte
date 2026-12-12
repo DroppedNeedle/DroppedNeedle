@@ -1,6 +1,6 @@
 <!--
-	The bar along the top: logo, search, service health, the theme toggle and the
-	profile link. On phones the search field gives way to an icon that opens the
+	The bar along the top: logo, search, the Jam while there is one, service
+	health, the theme toggle and the profile link. On phones the search field gives way to an icon that opens the
 	search dialog, so the logo keeps its full width, except on the search
 	pages, where the field stays with the query in it.
 -->
@@ -14,6 +14,8 @@
 	import Logo from '$lib/ui/Logo.svelte';
 	import { part } from '$lib/ui/parts';
 	import SearchSuggestions from '$lib/features/search/components/SearchSuggestions.svelte';
+	import JamButton from '$lib/features/jam/components/JamButton.svelte';
+	import { currentInvites, currentJam } from '$lib/features/jam/queries/jam.svelte';
 	import ServiceHealthIndicator from '$lib/shell/ServiceHealthIndicator.svelte';
 	import { getApiUrl } from '$lib/api/api-utils';
 	import { authStore } from '$lib/stores/authStore.svelte';
@@ -46,6 +48,8 @@
 				? 'Switch to light theme'
 				: 'Switch to dark theme'
 	);
+
+	const hasJam = $derived(currentJam() !== null || currentInvites().length > 0);
 
 	const saveTheme = createThemeSaver();
 
@@ -121,7 +125,8 @@
 		{#if !onSearchPage}
 			<IconButton label="Search" icon={Search} class="sm:hidden" onclick={onsearch} />
 		{/if}
-		<ServiceHealthIndicator />
+		{#if hasJam}<JamButton />{/if}
+		<ServiceHealthIndicator compact={hasJam} />
 		<IconButton label={themeLabel} glyph={themeGlyph} onclick={toggleTheme} />
 		<IconButton
 			href={withBasePath('/profile')}

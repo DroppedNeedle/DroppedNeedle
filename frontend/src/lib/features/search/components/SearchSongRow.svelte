@@ -35,7 +35,10 @@
 	}
 
 	const menuItems = $derived(
-		queueMenuItems(() => [searchSongQueueItem(song)], { say: songNamed(song.title) })
+		queueMenuItems(() => [searchSongQueueItem(song)], {
+			library: true,
+			say: songNamed(song.title)
+		})
 	);
 </script>
 

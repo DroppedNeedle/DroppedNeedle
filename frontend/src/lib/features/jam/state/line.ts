@@ -1,0 +1,48 @@
+/**
+ * What a Jam's line says now. The line is the host's word: this song, from
+ * this spot, since this time. Between words the clock moves the spot inside
+ * that one song, and once its time is up the line is over. It never runs on
+ * into another song.
+ */
+import type { Jam, JamChanged } from './copy';
+import { hostOf } from './jamItems';
+
+/** How long a line is over, or the server out of reach, before the panel says so. */
+export const QUIET_MS = 5000;
+
+/** Where the line has the Jam. */
+export interface Place {
+	song: number;
+	/** Seconds into it, never past its end. */
+	at: number;
+	playing: boolean;
+	/** How long ago its time was up, ms; 0 while it is not. */
+	over: number;
+}
+
+/** Where the line has the Jam at `now`, a server time, for a song `length` seconds long. */
+export function placeOf(
+	line: JamChanged['playing'],
+	length: number | null | undefined,
+	now: number
+): Place {
+	const { song_id: song, is_playing: playing } = line;
+	// A clock a little behind the server's must not put the spot before the word.
+	const spot = line.position_ms + (playing ? Math.max(0, now - line.at_ms) : 0);
+	if (!length) return { song, at: spot / 1000, playing, over: 0 };
+	const past = Math.max(0, spot - length * 1000);
+	return { song, at: (spot - past) / 1000, playing, over: playing ? past : 0 };
+}
+
+/**
+ * The one line that says what the Jam does, to someone who does not host it.
+ * `lost`: the server is out of reach, so nothing here is sure any more.
+ */
+export function statusOf(jam: Jam, { song, playing, over }: Place, lost: boolean): string {
+	if (lost) return 'Waiting for the server';
+	const isLast = jam.queue.at(-1) === song;
+	if (!playing) return `${hostOf(jam, true)} paused`;
+	if (over > 0 && isLast) return 'Nothing next. Add a song.';
+	if (over >= QUIET_MS) return `Waiting for ${hostOf(jam)}`;
+	return `${hostOf(jam, true)} is playing`;
+}

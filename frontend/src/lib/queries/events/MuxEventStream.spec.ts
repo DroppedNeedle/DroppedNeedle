@@ -354,6 +354,8 @@ describe('createMuxEventStream', () => {
 		const streams = FakeEventSource.instances;
 		const mux = createMuxEventStream();
 		mux.on('snapshot', () => undefined);
+		const missed = vi.fn();
+		mux.onMissed(missed);
 		mux.connect();
 		const event = (seq: number) => streams.at(-1)!.emit('snapshot', {}, String(seq));
 		const beat = (epoch: string, seq: number) => {
@@ -379,9 +381,13 @@ describe('createMuxEventStream', () => {
 		for (let n = 0; n < 5; n += 1) beat('e2', 2);
 		expect(streams).toHaveLength(1);
 
-		// Dead: event 3 never came.
+		// Dead: event 3 never came. That is told at once, and once; the stream waits its turn.
+		missed.mockClear();
+		mux.heartbeatAnswered({ epoch: 'e2', seq: 3 });
+		expect(missed).toHaveBeenCalledOnce();
+		vi.advanceTimersByTime(5_000);
 		beat('e2', 3);
-		beat('e2', 3);
+		expect(missed).toHaveBeenCalledOnce();
 		expect(streams).toHaveLength(2);
 		streams[1].emit('stream.hello', { epoch: 'e2', seq: 3 }, '3');
 		// Dead across a restart, whose numbers start over.
@@ -391,11 +397,26 @@ describe('createMuxEventStream', () => {
 		expect(streams).toHaveLength(3);
 		streams[2].emit('stream.hello', { epoch: 'e3', seq: 1 }, '1');
 
+		// Refused out loud, it is closed until its turn. An event that goes past it is told all the
+		// same, and a server that was away and is back opens it now, once.
+		streams[2].readyState = 2;
+		streams[2].emit('error', null);
+		missed.mockClear();
+		mux.heartbeatAnswered({ epoch: 'e3', seq: 2 });
+		expect(missed).toHaveBeenCalledOnce();
+		expect(streams).toHaveLength(3);
+		mux.serverBack();
+		mux.serverBack();
+		expect(streams).toHaveLength(4);
+		streams[3].emit('stream.hello', { epoch: 'e3', seq: 2 }, '2');
+
 		// A hidden tab has no stream to miss anything.
 		doc.hidden = true;
 		visibilityHandler(doc)();
-		for (let seq = 2; seq < 9; seq += 1) beat('e3', seq);
-		expect(streams).toHaveLength(3);
+		missed.mockClear();
+		for (let seq = 3; seq < 9; seq += 1) beat('e3', seq);
+		mux.serverBack();
+		expect([streams.length, missed.mock.calls.length]).toEqual([4, 0]);
 		mux.disconnect();
 	});
 });

@@ -7,8 +7,10 @@
 <script lang="ts">
 	import { X } from 'lucide-svelte';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
-	import { deckFocus } from '$lib/features/player/state/deckFocus.svelte';
-	import type { PlayerDrawerTab } from '$lib/features/player/state/playerDrawer.svelte';
+	import {
+		clearOfPlayer,
+		type PlayerDrawerTab
+	} from '$lib/features/player/state/playerDrawer.svelte';
 	import { getLyricsQuery } from '$lib/features/player/queries/lyrics.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { navidromeFolderScope } from '$lib/features/remote-library/queries/RemoteQueries.svelte';
@@ -51,14 +53,6 @@
 		eq: 'Sound'
 	};
 
-	// Clear of the player bar while it shows; the Listening Room hides it behind its deck.
-	const barShowing = $derived(playerStore.isPlayerVisible && !deckFocus.inView);
-	const bottom = $derived(
-		barShowing
-			? 'calc(var(--ms-bottom-nav-offset) + var(--ms-player-clearance) + 0.5rem)'
-			: 'calc(var(--ms-bottom-nav-offset) + 0.75rem)'
-	);
-
 	function close(): void {
 		open = false;
 		onclose();
@@ -69,7 +63,7 @@
 	bind:open
 	label={titles[shown]}
 	closeLabel="Close {names[shown]}"
-	{bottom}
+	bottom={clearOfPlayer()}
 	onclose={() => onclose()}
 >
 	<Tabs

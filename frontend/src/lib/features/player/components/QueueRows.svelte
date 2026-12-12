@@ -35,6 +35,7 @@
 		onmove?: (from: number, to: number) => void;
 		onremove?: (position: number) => void;
 		removable?: (position: number) => boolean;
+		removeLabel?: (position: number) => string;
 		note?: (position: number) => string | null;
 		marks?: Snippet<[number]>;
 		source?: Snippet<[number]>;
@@ -42,6 +43,8 @@
 		dimmed?: (position: number) => boolean;
 		next?: Snippet;
 		nextHeight?: number;
+		/** How many played songs show above the playing one as the list opens, in place of centring it. */
+		above?: number;
 	}
 
 	let {
@@ -54,12 +57,14 @@
 		onmove,
 		onremove,
 		removable = () => true,
+		removeLabel = () => 'Remove from queue',
 		note,
 		marks,
 		source,
 		dimmed = () => false,
 		next,
-		nextHeight = 32
+		nextHeight = 32,
+		above
 	}: Props = $props();
 
 	let list = $state<HTMLElement | null>(null);
@@ -73,6 +78,7 @@
 
 	// A fixed row pitch keeps virtual scroll math exact without measuring individual rows.
 	const ROW_PITCH = 56;
+	const LIST_PADDING = 12;
 	const OVERSCAN = 10;
 
 	const draggedAt = $derived(placeOf(dragged));
@@ -128,14 +134,19 @@
 		return () => observer.disconnect();
 	});
 
-	// Centres the playing row in the list when the tab opens, scrolling the list alone.
+	// Brings the playing row into view when the tab opens, scrolling the list alone.
 	let revealed = false;
 	$effect(() => {
 		const box = scroller;
 		if (!box || revealed || current < 0 || items.length === 0) return;
 		revealed = true;
 		const height = box.clientHeight || viewportHeight;
-		const target = Math.max(0, rowTop(current) - height / 2 + ROW_PITCH / 2);
+		const target = Math.max(
+			0,
+			above === undefined
+				? rowTop(current) - height / 2 + ROW_PITCH / 2
+				: rowTop(current - above) + LIST_PADDING / 2
+		);
 		box.scrollTop = target;
 		scrollTop = target;
 	});
@@ -311,7 +322,7 @@
 						<span class="truncate">{item.artistName}</span>
 						{#if by}
 							<span class="shrink-0" aria-hidden="true">&nbsp;·&nbsp;</span>
-							<b class="shrink-0 font-semibold text-base-content">{by}</b>
+							<b class="max-w-3/4 shrink-0 truncate font-semibold text-base-content">{by}</b>
 						{/if}
 					</p>
 				</div>
@@ -331,7 +342,7 @@
 							size="xs"
 							variant="danger-ghost"
 							icon={Trash2}
-							label="Remove from queue"
+							label={removeLabel(position)}
 							class="dn-queue-remove"
 							onclick={(e: MouseEvent) => {
 								e.stopPropagation();

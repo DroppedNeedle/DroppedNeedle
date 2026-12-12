@@ -26,6 +26,7 @@ import { RequestQueryKeyFactory } from '$lib/features/requests/queries/RequestQu
 import {
 	CardQueryKeyFactory,
 	HomeQueryKeyFactory,
+	JamQueryKeyFactory,
 	LayoutQueryKeyFactory
 } from '$lib/queries/featureKeys';
 
@@ -48,6 +49,9 @@ function fakeMux() {
 		connect: () => undefined,
 		disconnect: () => undefined,
 		heartbeatAnswered: () => undefined,
+		onMissed: () => () => undefined,
+		serverBack: () => undefined,
+		isRepeat: () => false,
 		on(name, listener) {
 			let set = listeners.get(name);
 			if (!set) listeners.set(name, (set = new Set()));
@@ -224,7 +228,7 @@ describe('event dispatcher', () => {
 		emit('activity.changed', { id: 'b', revisions: { scan: 'two' } });
 		expect(h.invalidate).not.toHaveBeenCalled();
 		emit('download_progress', { task_id: 't1' });
-		expect(live).toHaveBeenCalledWith({ task_id: 't1' });
+		expect(live).toHaveBeenCalledWith({ task_id: 't1' }, false);
 	});
 
 	it("refreshes an admin's personalization mode on a stale reconnect", () => {
@@ -246,6 +250,7 @@ describe('event dispatcher', () => {
 		expect(swept(['user:user-1', 'following', 'new-releases-unseen'])).toBe(true);
 		expect(swept(['user:user-1', 'wanted', 'list'])).toBe(true);
 		expect(swept(['user:user-1', 'playlists'])).toBe(true);
+		expect(swept(JamQueryKeyFactory.mine('user-1'))).toBe(true);
 		expect(swept(LayoutQueryKeyFactory.me('user-1', 'home'))).toBe(true);
 		expect(swept(LayoutQueryKeyFactory.personalization())).toBe(false);
 		expect(swept(DownloadQueryKeyFactory.searchJob('user-1', 'job-1'))).toBe(true);

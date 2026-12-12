@@ -7,6 +7,7 @@ import type { QueueItem } from '$lib/features/player/playback/types';
 import { toastStore } from '$lib/stores/toast';
 import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
 import { playerStore } from './player.svelte';
+import { queueMenuExtra } from './queueMenuExtra.svelte';
 
 interface QueueMenuOptions {
 	/** The words for a whole album or list: "Add All to Queue", "Play All Next". */
@@ -16,6 +17,8 @@ interface QueueMenuOptions {
 	nextFirst?: boolean;
 	/** Leaves Play Next out. */
 	endOnly?: boolean;
+	/** The library has the songs, so they can also go where `queueMenuExtra` takes them. */
+	library?: boolean;
 	/** Said in place of the player's own toast. */
 	say?: (next: boolean, count: number) => Parameters<typeof toastStore.show>[0];
 }
@@ -27,7 +30,7 @@ interface QueueMenuOptions {
  */
 export function queueMenuItems(
 	take: () => QueueItem[] | Promise<QueueItem[]>,
-	{ all, disabled, nextFirst, endOnly, say }: QueueMenuOptions = {}
+	{ all, disabled, nextFirst, endOnly, library, say }: QueueMenuOptions = {}
 ): MenuItem[] {
 	const pick = async (next: boolean) => {
 		const items = await take();
@@ -50,8 +53,23 @@ export function queueMenuItems(
 		onclick: () => void pick(true),
 		disabled
 	};
-	if (endOnly) return [atEnd];
-	return nextFirst ? [next, atEnd] : [atEnd, next];
+	const own = endOnly ? [atEnd] : nextFirst ? [next, atEnd] : [atEnd, next];
+	// While a shared queue has the player, its own two already add there.
+	const extra = library && !playerStore.shared ? queueMenuExtra.item : null;
+	if (!extra) return own;
+	const also = async () => {
+		const items = await take();
+		if (items.length > 0) await extra.take(items);
+	};
+	return [
+		...own,
+		{
+			label: all ? extra.allLabel : extra.label,
+			icon: extra.icon,
+			onclick: () => void also(),
+			disabled
+		}
+	];
 }
 
 /** `say` for one named song: "X" was added to the queue, "X" will play next. */

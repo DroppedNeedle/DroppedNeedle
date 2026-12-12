@@ -170,7 +170,7 @@
 			void suggestionsQuery.refetch();
 			return [crateToQueueItem(t)];
 		};
-		return queueMenuItems(take, { nextFirst: true });
+		return queueMenuItems(take, { nextFirst: true, library: true });
 	}
 
 	async function playAlbum(album: SpinAlbum, shuffle = false) {
@@ -225,7 +225,7 @@
 	function albumMenuItems(album: AlbumCardV3) {
 		return [
 			{ label: 'Play', icon: Play, onclick: () => void playAlbum(album) },
-			...queueMenuItems(() => albumToQueue(album), { nextFirst: true })
+			...queueMenuItems(() => albumToQueue(album), { nextFirst: true, library: true })
 		];
 	}
 

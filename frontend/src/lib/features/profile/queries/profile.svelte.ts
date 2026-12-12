@@ -8,7 +8,7 @@ import type { Getter } from 'runed';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import type { AuthSessionUser } from '$lib/features/auth/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { createAppMutation, profileChanged } from '$lib/queries/effects';
+import { createAppMutation, jamChanged, profileChanged } from '$lib/queries/effects';
 
 /** Own profile: identity only. The v3 backend split the old fat profile -
  *  connected services live in the connections aggregate plus the remotes
@@ -75,7 +75,8 @@ export const createUpdateDisplayNameMutation = (userId: string) =>
 	createAppMutation(() => ({
 		mutationFn: (vars: DisplayNameUpdateVars) => api.v3.PATCH(v3('/api/v3/me'), vars),
 		onSuccess: applyUser,
-		effects: () => [profileChanged(userId)]
+		// A Jam lists them by it.
+		effects: () => [profileChanged(userId), jamChanged(userId)]
 	}));
 
 export const createUpdateUsernameMutation = (userId: string) =>

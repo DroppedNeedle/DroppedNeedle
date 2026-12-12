@@ -315,7 +315,11 @@
 					targetAlbum(album, kind);
 					return albumPlayback.queueItems();
 				},
-				{ endOnly: true, say: (_next, count) => albumPlayback.said(count) }
+				{
+					endOnly: true,
+					library: playSource.selected === 'local',
+					say: (_next, count) => albumPlayback.said(count)
+				}
 			),
 			{
 				label: 'Add to Playlist',
@@ -350,6 +354,7 @@
 				...queueMenuItems(allPlayback.queueItems, {
 					all: true,
 					endOnly: true,
+					library: playSource.selected === 'local',
 					say: (_next, count) => allPlayback.said(count)
 				}),
 				{

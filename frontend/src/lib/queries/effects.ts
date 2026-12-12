@@ -21,7 +21,7 @@ import { CardQueryKeyFactory, LayoutQueryKeyFactory } from '$lib/queries/feature
 import { DropImportQueryKeyFactory } from '$lib/queries/featureKeys';
 import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQueryKeyFactory';
 import { LOCAL_KEYS } from '$lib/features/library/queries/LocalV3Keys';
-import { LyricsQueryKeyFactory } from '$lib/queries/featureKeys';
+import { JamQueryKeyFactory, LyricsQueryKeyFactory } from '$lib/queries/featureKeys';
 import { RatingQueryKeyFactory } from '$lib/queries/featureKeys';
 import { RequestQueryKeyFactory } from '$lib/features/requests/queries/RequestQueryKeyFactory';
 import { SearchQueryKeyFactory } from '$lib/features/search/queries/SearchQueryKeyFactory';
@@ -181,6 +181,8 @@ export const EFFECTS = {
 		{ key: PlaylistQueryKeyFactory.root(userId) },
 		...cardReads(userId, ['playlists.list'])
 	],
+	/** The caller's Jam and invites, read whole: for a page that may have missed a message. */
+	jamChanged: (userId: UserId): Sweep[] => [{ key: JamQueryKeyFactory.mine(userId) }],
 	/** New releases from followed artists. */
 	newReleasesChanged: (userId: UserId): Sweep[] => [
 		{ key: FollowQueryKeyFactory.newReleasesUnseen(userId) },
@@ -806,6 +808,7 @@ export const searchJobChanged = fact('searchJobChanged');
 export const searchJobsChanged = fact('searchJobsChanged');
 export const dropImportsChanged = fact('dropImportsChanged');
 export const playlistsChanged = fact('playlistsChanged');
+export const jamChanged = fact('jamChanged');
 export const newReleasesChanged = fact('newReleasesChanged');
 export const concertsChanged = fact('concertsChanged');
 export const wantedChanged = fact('wantedChanged');

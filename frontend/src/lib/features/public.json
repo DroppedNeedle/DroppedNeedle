@@ -87,6 +87,13 @@
 	],
 	"health": ["components/problemText.ts", "queries/problems.svelte.ts"],
 	"home": ["queries/home.svelte.ts", "queries/layouts.svelte.ts", "queries/widgetData.svelte.ts"],
+	"jam": [
+		"components/JamButton.svelte",
+		"components/JamDrawer.svelte",
+		"queries/jam.svelte.ts",
+		"state/jamDrawer.svelte.ts",
+		"state/jamFeed.svelte.ts"
+	],
 	"library": [
 		"components/AlbumHistory.svelte",
 		"components/ArtistAppearancesSection.svelte",
@@ -171,10 +178,12 @@
 		"state/player.svelte.ts",
 		"state/playerDrawer.svelte.ts",
 		"state/queueMenu.ts",
+		"state/queueMenuExtra.svelte.ts",
 		"state/queueSync.svelte.ts",
 		"state/restoreSession.ts",
 		"state/scrobble.svelte.ts",
-		"state/sharedQueue.svelte.ts"
+		"state/sharedQueue.svelte.ts",
+		"state/skipByRating.svelte.ts"
 	],
 	"playlists": [
 		"components/AddToPlaylistModal.svelte",

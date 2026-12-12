@@ -49,7 +49,7 @@
 
 	function getMenuItems(): MenuItem[] {
 		const items: MenuItem[] = [
-			...queueMenuItems(() => cardQueueItems(getMeta())),
+			...queueMenuItems(() => cardQueueItems(getMeta()), { library: true }),
 			{
 				label: 'Add to Playlist',
 				icon: ListMusic,
