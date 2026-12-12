@@ -15,11 +15,8 @@
 <script lang="ts">
 	import { formatDurationSec, isValidMbid } from '$lib/utils/formatting';
 	import { part } from '$lib/ui/parts';
-	import {
-		formatLabel,
-		playerStore,
-		REPEAT_LABELS
-	} from '$lib/features/player/state/player.svelte';
+	import { formatLabel } from '$lib/features/player/state/failureNotes';
+	import { playerStore, REPEAT_LABELS } from '$lib/features/player/state/player.svelte';
 	import { deckFocus } from '$lib/features/player/state/deckFocus.svelte';
 	import { eqStore } from '$lib/features/player/state/eq.svelte';
 	import { scrobbleManager } from '$lib/features/player/state/scrobble.svelte';

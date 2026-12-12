@@ -6,11 +6,8 @@
 	`oncleared`, which shuts the drawer.
 -->
 <script lang="ts">
-	import {
-		formatLabel,
-		playerStore,
-		type UnplayableReason
-	} from '$lib/features/player/state/player.svelte';
+	import { formatLabel } from '$lib/features/player/state/failureNotes';
+	import { playerStore, type UnplayableReason } from '$lib/features/player/state/player.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import { CircleSlash, ListMusic, Shuffle, Trash2 } from 'lucide-svelte';
 	import Button from '$lib/ui/Button.svelte';

@@ -27,21 +27,14 @@ import {
 import { createTransition, type Preload } from '$lib/features/player/playback/transition';
 import { edgesOf } from '$lib/features/player/playback/fadeWindow';
 import { playEndFrom } from '$lib/features/player/playback/playEnd';
-import {
-	REFUSAL_SAYS,
-	askWhyRefused,
-	isSaidRefusal
-} from '$lib/features/player/playback/streamRefusal';
+import { askWhyRefused, isSaidRefusal } from '$lib/features/player/playback/streamRefusal';
 import {
 	getPlaybackConversionQueryOptions,
 	type Conversion
 } from '$lib/features/player/queries/conversion';
 import { queryClient } from '$lib/queries/QueryClient';
-import { authStore } from '$lib/stores/authStore.svelte';
-import { withBasePath } from '$lib/utils/basePath';
-import { goto } from '$app/navigation';
-import { toastStore } from '$lib/stores/toast';
 import { radioSession } from '$lib/features/player/state/radioSession.svelte';
+import { sayFailed, sayStopped, whyFailed, type Failure } from './failureNotes';
 import { getStoredVolume, storeVolume, type StoredSession } from './playerUtils';
 import { performCleanup, type Step } from './playerQueueOps';
 import { buildNowPlayingMetadata } from './playerSourceResolver';
@@ -114,7 +107,7 @@ interface Recovery {
 	/** Bumped by every load: a callback from an older load is ignored. */
 	generation: number;
 	/** The tracks that failed in a row and why; its length is the error count. */
-	failed: { track: string; why: string }[];
+	failed: Failure[];
 	/** The current load asked the server for a transcode. */
 	transcoded: boolean;
 	/** The browser could not read this track's original, so its reloads stay transcodes. */
@@ -140,8 +133,6 @@ export type UnplayableReason = 'converting_off' | 'cannot_convert' | 'conversion
 // The load error for a track the server would not convert; its message is the Conversion.
 const NOT_CONVERTING = 'NOT_CONVERTING';
 
-const CONNECT_APPS_SETTINGS = '/settings?tab=connect-apps';
-
 /** A track's source as built, before any of it is the player's. */
 interface BuiltSource {
 	source: PlaybackSource;
@@ -154,11 +145,6 @@ interface BuiltSource {
 
 function itemKey(item: QueueItem): string {
 	return `${item.sourceType}:${item.trackSourceId}`;
-}
-
-/** The format as a person reads it: `ALAC`, or "this format" when nobody named it. */
-export function formatLabel(format: string | undefined): string {
-	return format ? format.toUpperCase() : 'this format';
 }
 
 function createPlayerStore() {
@@ -639,39 +625,17 @@ function createPlayerStore() {
 				? 'conversion_failed'
 				: null;
 		if (item && reason) unplayable = { ...unplayable, [itemKey(item)]: reason };
-		const why = notConverting
-			? `this browser can't play ${formatLabel(item?.format)}`
-			: refusal
-				? REFUSAL_SAYS[refusal]
-				: "can't play it";
+		const why = whyFailed(item?.format, notConverting, refusal);
 		recovery.failed.push({ track: trackName, why });
 		if (recovery.failed.length >= MAX_CONSECUTIVE_ERRORS) {
-			const named = recovery.failed.map((failure) => `"${failure.track}"`).join(', ');
-			const shared = recovery.failed.every((failure) => failure.why === why);
-			toastStore.notify(
-				!shared
-					? "Stopped after three tracks in a row couldn't play"
-					: refusal
-						? `Stopped: ${why}`
-						: `Stopped: can't play ${named}`,
-				'error'
-			);
+			sayStopped(recovery.failed, refusal);
 			applyResetState();
 			return;
 		}
-		// An admin can turn transcoding on; the note says where.
-		const action =
-			reason === 'converting_off' && authStore.isAdmin
-				? {
-						label: 'Turn on transcoding',
-						run: () => goto(withBasePath(CONNECT_APPS_SETTINGS))
-					}
-				: undefined;
-		const say = (message: string, type: 'warning' | 'error') =>
-			action ? toastStore.show({ message, type, action }) : toastStore.notify(message, type);
+		const convertingOff = reason === 'converting_off';
 		// With a song paused, or restored and not played yet, nothing else starts by itself.
 		if (!listenerPaused && order.next() !== null) {
-			say(`Skipped "${trackName}": ${why}`, 'warning');
+			sayFailed(`Skipped "${trackName}": ${why}`, 'warning', convertingOff);
 			recovery.skipTimer = setTimeout(() => {
 				recovery.skipTimer = null;
 				if (!isCurrent(gen) || listenerPaused) return;
@@ -682,12 +646,9 @@ function createPlayerStore() {
 				void loadQueueItem(next.index);
 			}, ERROR_SKIP_DELAY_MS);
 		} else {
-			say(
-				notConverting || refusal
-					? `Can't play "${trackName}": ${why}`
-					: `Can't play "${trackName}"`,
-				'error'
-			);
+			const reasoned = notConverting || refusal;
+			const note = `Can't play "${trackName}"${reasoned ? `: ${why}` : ''}`;
+			sayFailed(note, 'error', convertingOff);
 		}
 	}
 
