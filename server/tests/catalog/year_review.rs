@@ -692,13 +692,12 @@ async fn phase_listens_count_only_when_asked(app: &TestApp) {
         track("trk-1", "alb-1", "Known Song", 200.0, "indexed"),
         track("trk-2", "alb-1", "Other Take", 150.0, "indexed"),
         track("trk-3", "alb-1", "Imported Original", 120.0, "indexed"),
-        format!(
-            "INSERT INTO local_track_external_identities (local_track_id, recording_mbid, \
-             decision_source, selected_at) VALUES \
-             ('trk-2', '22222222-2222-4222-8222-222222222222', 'manual', 0); \
-             INSERT INTO local_track_artists (local_track_id, local_artist_id, role, position) \
-             VALUES ('trk-2', 'art-1', 'primary', 0), ('trk-3', 'art-1', 'primary', 0);"
-        ),
+        "INSERT INTO local_track_external_identities (local_track_id, recording_mbid, \
+         decision_source, selected_at) VALUES \
+         ('trk-2', '22222222-2222-4222-8222-222222222222', 'manual', 0); \
+         INSERT INTO local_track_artists (local_track_id, local_artist_id, role, position) \
+         VALUES ('trk-2', 'art-1', 'primary', 0), ('trk-3', 'art-1', 'primary', 0);"
+            .to_owned(),
         format!(
             "UPDATE local_tracks SET embedded_recording_mbid = '{RECORDING}' \
              WHERE id IN ('trk-0', 'trk-1'); \

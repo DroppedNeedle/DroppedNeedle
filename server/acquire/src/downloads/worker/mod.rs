@@ -56,7 +56,7 @@ use crate::downloads::journal::Journal;
 use crate::downloads::source_tag::SourceTag;
 use crate::downloads::sources::{DownloadSource, SourceHandle};
 use crate::downloads::state::{AttemptState, TaskStatus};
-use crate::downloads::store::{AttemptRow, StoreError, TaskRow};
+use crate::downloads::store::{AttemptRow, StoreError, StoredAttempt, TaskRow};
 use crate::downloads::watchdog::{RetryPolicy, Watchdog, WatchdogConfig};
 use crate::landing::LandingService;
 use crate::library_ready::LibraryWait;
@@ -211,11 +211,12 @@ struct Attempt {
 }
 
 impl Attempt {
-    /// An attempt row and its stored handle; an empty or unreadable handle
-    /// reads as none.
-    fn decoded((row, handle_json): (AttemptRow, String)) -> Self {
-        let handle = serde_json::from_str::<SourceHandle>(&handle_json).ok();
-        Self { row, handle }
+    /// A stored attempt; an empty or unreadable handle reads as none.
+    fn decoded(stored: StoredAttempt) -> Self {
+        Self {
+            handle: serde_json::from_str(&stored.handle_json).ok(),
+            row: stored.row,
+        }
     }
 }
 
@@ -556,8 +557,7 @@ impl DownloadWorker {
             .await?;
         // Attempts with their handles, by task id, each task's in read order.
         let mut by_task: HashMap<String, Vec<Attempt>> = HashMap::new();
-        for row in attempts {
-            let attempt = Attempt::decoded(row);
+        for attempt in attempts.into_iter().map(Attempt::decoded) {
             by_task
                 .entry(attempt.row.task_id.clone())
                 .or_default()
