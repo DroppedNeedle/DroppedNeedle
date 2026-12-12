@@ -24,6 +24,7 @@ use droppedneedle_media::playback::PlaybackDeps;
 use droppedneedle_media::playback::events::{
     self, PlayClient, PlayEnd, PlayOrigin, PlaySource, PlaybackEvent,
 };
+use droppedneedle_media::playback::jam::JamService;
 use droppedneedle_media::playback::models::{
     NowPlayingHeartbeat, ScrobbleNowPlayingRequest, ScrobbleSubmitRequest,
 };
@@ -239,6 +240,7 @@ impl CompatPlayback {
                 is_paused: paused,
                 progress_ms: position_ms,
                 duration_ms: Some(track.duration_ms).filter(|duration| *duration > 0),
+                track_id: None,
             },
             &track.track_id,
             Self::hold_secs(reporter, track.duration_ms, position_ms, paused),
@@ -287,6 +289,25 @@ impl CompatPlayback {
         RecordedPlay {
             taken: answer.is_ok(),
             saved: answer.is_ok_and(|response| response.accepted),
+        }
+    }
+
+    /// The Jams, whose host may play theirs from an app, and which guests
+    /// reach through a guest link.
+    pub fn jams(&self) -> &JamService {
+        &self.deps.jams
+    }
+
+    /// Tell the Jam `user_id` hosts, if any, what their app plays. Like
+    /// every report it never fails: a failure is logged.
+    pub async fn jam_report(&self, file_id: &str, user_id: &str, position_ms: i64, playing: bool) {
+        if let Err(error) = self
+            .deps
+            .jams
+            .app_report(user_id, file_id, position_ms, playing)
+            .await
+        {
+            tracing::warn!(%error, "a Jam did not hear what its host's app plays");
         }
     }
 

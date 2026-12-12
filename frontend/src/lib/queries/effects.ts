@@ -17,6 +17,7 @@ import { DiscoverQueryKeyFactory } from '$lib/features/discover/queries/Discover
 import { DownloadQueryKeyFactory } from '$lib/features/downloads/queries/DownloadQueryKeyFactory';
 import { FollowQueryKeyFactory } from '$lib/features/following/queries/FollowQueryKeyFactory';
 import { HomeQueryKeyFactory } from '$lib/queries/featureKeys';
+import { JamQueryKeyFactory } from '$lib/queries/featureKeys';
 import { CardQueryKeyFactory, LayoutQueryKeyFactory } from '$lib/queries/featureKeys';
 import { DropImportQueryKeyFactory } from '$lib/queries/featureKeys';
 import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQueryKeyFactory';
@@ -310,6 +311,8 @@ export const EFFECTS = {
 	appPasswordsChanged: (userId: string): Sweep[] => [
 		{ key: ConnectAppsQueryKeyFactory.appPasswords(userId) }
 	],
+	/** The caller's Jam and the Jams they are invited to. */
+	jamChanged: (userId: UserId): Sweep[] => [{ key: JamQueryKeyFactory.mine(userId) }],
 	/** The caller's share links. */
 	sharesChanged: (userId: string): Sweep[] => [{ key: ConnectAppsQueryKeyFactory.shares(userId) }],
 	/** Every account's app passwords, as the admin sees them. */
@@ -825,6 +828,7 @@ export const albumHeaderChanged = fact('albumHeaderChanged');
 export const albumCoverRefreshed = fact('albumCoverRefreshed');
 export const appPasswordsChanged = fact('appPasswordsChanged');
 export const sharesChanged = fact('sharesChanged');
+export const jamChanged = fact('jamChanged');
 export const appPasswordRosterChanged = fact('appPasswordRosterChanged');
 export const connectAppsSettingsChanged = fact('connectAppsSettingsChanged');
 export const appConnectSettingsChanged = fact('appConnectSettingsChanged');

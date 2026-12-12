@@ -90,6 +90,12 @@ pub mod names {
     pub const REQUESTS_DECIDED: &str = "requests_decided";
     /// An app or the web player saved the user's play queue.
     pub const PLAY_QUEUE_CHANGED: &str = "play_queue_changed";
+    /// Someone invited the user to their Jam.
+    pub const JAM_INVITED: &str = "jam_invited";
+    /// A Jam the user is in changed, or ended.
+    pub const JAM_CHANGED: &str = "jam_changed";
+    /// Where a Jam's song is, as the device playing it last said.
+    pub const JAM_TIMELINE: &str = "jam_timeline";
     /// The download queue changed (a task was added, moved status,
     /// switched source or was removed, or a held file came or went).
     pub const DOWNLOADS_CHANGED: &str = "downloads.changed";
@@ -101,7 +107,7 @@ pub mod names {
     pub const LAYOUT_SHARED_CHANGED: &str = "layout.shared_changed";
 
     /// Every event name the stream sends.
-    pub const ALL: [&str; 21] = [
+    pub const ALL: [&str; 24] = [
         STREAM_HELLO,
         ACTIVITY_CHANGED,
         NOW_PLAYING,
@@ -119,6 +125,9 @@ pub mod names {
         SEARCH_JOB_UPDATED,
         REQUESTS_DECIDED,
         PLAY_QUEUE_CHANGED,
+        JAM_INVITED,
+        JAM_CHANGED,
+        JAM_TIMELINE,
         DOWNLOADS_CHANGED,
         CACHE_SYNC,
         LAYOUT_POLICY_CHANGED,
@@ -206,6 +215,15 @@ pub enum StreamEvent {
     /// To one user: an app or the web player saved their play queue.
     #[serde(rename = "play_queue_changed")]
     PlayQueueChanged(PlayQueueChanged),
+    /// To one user: someone invited them to their Jam.
+    #[serde(rename = "jam_invited")]
+    JamInvited(JamInvited),
+    /// To one user: a Jam they are in changed, or ended.
+    #[serde(rename = "jam_changed")]
+    JamChanged(JamChanged),
+    /// To one user: where the song of a Jam they are in is.
+    #[serde(rename = "jam_timeline")]
+    JamTimeline(JamTimeline),
 }
 
 /// A fresh id the web UI uses to drop an event it has already shown (a
@@ -292,6 +310,49 @@ pub struct RequestImported {
     pub artist_name: String,
     /// Album title.
     pub album_title: String,
+}
+
+/// `jam_invited`: someone invited the user to their Jam.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct JamInvited {
+    /// Id for de-duplication.
+    pub event_id: String,
+    /// The Jam.
+    pub jam_id: String,
+    /// Its name.
+    pub name: String,
+    /// The host's display name.
+    pub host_name: String,
+}
+
+/// `jam_changed`: a Jam the user is in, or was invited to, changed: its
+/// people, its songs, what plays or its settings. The client reads the Jam
+/// again; `ended` says it is gone, or the user is no longer in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct JamChanged {
+    /// The Jam.
+    pub jam_id: String,
+    /// Its revision after the change.
+    pub revision: i64,
+    /// The Jam ended, or the user left or was removed.
+    pub ended: bool,
+}
+
+/// `jam_timeline`: where a Jam's song is, as the device playing it last
+/// said: the song, its position at a moment of the server's clock, and
+/// whether it plays. A device listening along plays from there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct JamTimeline {
+    /// The Jam.
+    pub jam_id: String,
+    /// The song playing, by its place in the Jam.
+    pub item_id: i64,
+    /// Where it was, in milliseconds, at `at_ms`.
+    pub position_ms: i64,
+    /// When, in milliseconds of the server's clock.
+    pub at_ms: i64,
+    /// Whether it plays, or is paused.
+    pub playing: bool,
 }
 
 /// `requests_decided`: an admin decided one of the user's approval cards,
@@ -531,6 +592,12 @@ pub enum UserNotice {
     RequestsDecided(RequestsDecided),
     /// `play_queue_changed`.
     PlayQueueChanged(PlayQueueChanged),
+    /// `jam_invited`.
+    JamInvited(JamInvited),
+    /// `jam_changed`.
+    JamChanged(JamChanged),
+    /// `jam_timeline`.
+    JamTimeline(JamTimeline),
 }
 
 impl UserNotice {
@@ -551,6 +618,9 @@ impl UserNotice {
             Self::SearchJobUpdated(_) => names::SEARCH_JOB_UPDATED,
             Self::RequestsDecided(_) => names::REQUESTS_DECIDED,
             Self::PlayQueueChanged(_) => names::PLAY_QUEUE_CHANGED,
+            Self::JamInvited(_) => names::JAM_INVITED,
+            Self::JamChanged(_) => names::JAM_CHANGED,
+            Self::JamTimeline(_) => names::JAM_TIMELINE,
         }
     }
 
@@ -570,6 +640,9 @@ impl UserNotice {
             Self::SearchJobUpdated(payload) => serde_json::to_string(payload),
             Self::RequestsDecided(payload) => serde_json::to_string(payload),
             Self::PlayQueueChanged(payload) => serde_json::to_string(payload),
+            Self::JamInvited(payload) => serde_json::to_string(payload),
+            Self::JamChanged(payload) => serde_json::to_string(payload),
+            Self::JamTimeline(payload) => serde_json::to_string(payload),
         }
     }
 }
