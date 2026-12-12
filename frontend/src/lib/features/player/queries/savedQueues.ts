@@ -1,5 +1,6 @@
-import { createQuery } from '@tanstack/svelte-query';
-import { createAppMutation } from '$lib/queries/effects';
+import { createQuery, useQueryClient } from '@tanstack/svelte-query';
+import { createAppMutation, savedQueuesChanged } from '$lib/queries/effects';
+import { STALE_LIVE } from '$lib/queries/staleTime';
 import { key, userScope } from '$lib/queries/keys';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { api } from '$lib/api/client';
@@ -41,6 +42,7 @@ export function getSavedQueuesQuery() {
 	return createQuery(() => ({
 		queryKey: key(userScope(authStore.user?.id), 'saved-queues'),
 		enabled: Boolean(authStore.user?.id),
+		staleTime: STALE_LIVE,
 		queryFn: ({ signal }) => api.v3.GET(endpoint, { signal })
 	}));
 }
@@ -53,34 +55,42 @@ function requireQueueWriter({ signal, userId }: QueueWrite) {
 }
 
 export function createSaveQueueMutation() {
-	return createAppMutation(() => ({
-		mutationFn: (write: QueueWrite & { queue: Schemas['SavedQueue'] }) => {
-			requireQueueWriter(write);
-			return api.v3.POST(
-				endpoint,
-				{ expected_revision: write.revision, queue: write.queue },
-				{ signal: write.signal }
-			);
-		},
-		effects: () => []
-	}));
+	const client = useQueryClient();
+	return createAppMutation(
+		() => ({
+			mutationFn: (write: QueueWrite & { queue: Schemas['SavedQueue'] }) => {
+				requireQueueWriter(write);
+				return api.v3.POST(
+					endpoint,
+					{ expected_revision: write.revision, queue: write.queue },
+					{ signal: write.signal }
+				);
+			},
+			effects: (_, write) => [savedQueuesChanged(write.userId)]
+		}),
+		client
+	);
 }
 
 export function createRemoveSavedQueueMutation() {
-	return createAppMutation(() => ({
-		mutationFn: (write: QueueWrite & { id: string }) => {
-			requireQueueWriter(write);
-			return api.v3.DELETE(
-				v3('/api/v3/playback/queues/{queue_id}', {
-					path: { queue_id: write.id },
-					query: { expected_revision: write.revision }
-				}),
-				undefined,
-				{ signal: write.signal }
-			);
-		},
-		effects: () => []
-	}));
+	const client = useQueryClient();
+	return createAppMutation(
+		() => ({
+			mutationFn: (write: QueueWrite & { id: string }) => {
+				requireQueueWriter(write);
+				return api.v3.DELETE(
+					v3('/api/v3/playback/queues/{queue_id}', {
+						path: { queue_id: write.id },
+						query: { expected_revision: write.revision }
+					}),
+					undefined,
+					{ signal: write.signal }
+				);
+			},
+			effects: (_, write) => [savedQueuesChanged(write.userId)]
+		}),
+		client
+	);
 }
 
 /** Hydrate the immutable queue completely before replacing the current player. */
@@ -112,7 +122,10 @@ export async function readSavedQueue(summary: Summary, userId: string, signal: A
 		nowPlaying: chosen.item,
 		queue: original.map((entry) => entry.item),
 		currentIndex: original.indexOf(chosen),
-		progress: chosen.index === first.cursor ? first.position_ms / 1000 : 0,
+		progress:
+			chosen.index === first.cursor
+				? Math.max(0, Math.min(first.position_ms / 1000, chosen.item.duration ?? Infinity))
+				: 0,
 		shuffleEnabled: first.shuffled,
 		shuffleOrder: first.shuffled ? order.map((entry) => indexes.get(entry.index)!) : []
 	};

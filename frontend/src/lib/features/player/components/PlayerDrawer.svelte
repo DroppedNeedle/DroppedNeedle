@@ -29,6 +29,9 @@
 
 	let { open = $bindable(), tab = $bindable(), onclose }: Props = $props();
 	let savedOpen = $state(false);
+	$effect(() => {
+		if (!open) savedOpen = false;
+	});
 
 	const lyricsQuery = getLyricsQuery(
 		() => playerStore.nowPlaying,

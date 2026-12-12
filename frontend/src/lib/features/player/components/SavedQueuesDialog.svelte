@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { createUuid } from '$lib/utils/uuid';
 	import { onDestroy } from 'svelte';
 	import type { components } from '$lib/api/v3/openapi';
 	import { authStore } from '$lib/stores/authStore.svelte';
@@ -30,7 +31,7 @@
 	const removeQueue = createRemoveSavedQueueMutation();
 	const hasSaveableQueue = $derived(
 		playerStore.currentIndex >= 0 &&
-			playerStore.queue.length > 0 &&
+			playerStore.currentIndex < playerStore.queue.length &&
 			playerStore.queue.length <= 10_000 &&
 			playerStore.queue.every((track) => track.sourceType === 'local' && !track.isPreview)
 	);
@@ -58,12 +59,12 @@
 		void run(async (signal, userId) => {
 			if (!list.data) return;
 			draft ??= {
-				id: crypto.randomUUID(),
+				id: createUuid(),
 				name: name.trim(),
 				snapshot: {
 					track_ids: playerStore.queue.map((track) => track.trackSourceId),
 					cursor: playerStore.currentIndex,
-					position_ms: Math.round(playerStore.progress * 1000),
+					position_ms: Math.max(0, Math.round(playerStore.progress * 1000)),
 					shuffle_order: playerStore.shuffleEnabled ? [...playerStore.shuffleOrder] : null,
 					repeat: playerStore.repeatMode === 'queue' ? 'all' : playerStore.repeatMode
 				}
@@ -71,7 +72,6 @@
 			await saveQueue.mutateAsync({ revision: list.data.revision, queue: draft, signal, userId });
 			draft = null;
 			name = '';
-			await list.refetch();
 		});
 	}
 
@@ -81,8 +81,11 @@
 			if (signal.aborted || authStore.user?.id !== user) return;
 			playerStore.resumeSession(result);
 			if (result.missing)
-				toastStore.show({ message: `Skipped ${result.missing} unavailable tracks.`, type: 'info' });
-			open = false;
+				toastStore.show({
+					message: `Skipped ${result.missing} unavailable ${result.missing === 1 ? 'track' : 'tracks'}.`,
+					type: 'info'
+				});
+			onclose();
 		});
 	}
 
@@ -90,7 +93,6 @@
 		void run(async (signal, userId) => {
 			if (!list.data) return;
 			await removeQueue.mutateAsync({ id, revision: list.data.revision, signal, userId });
-			await list.refetch();
 		});
 	}
 </script>
@@ -121,7 +123,14 @@
 			</p>{/if}
 		{#if error}
 			<p role="alert" class="text-sm text-error">{error}</p>
-			<Button size="sm" onclick={() => void list.refetch()}>Refresh queues</Button>
+			<Button
+				size="sm"
+				onclick={async () => {
+					if ((await list.refetch()).isSuccess) error = '';
+				}}
+			>
+				Refresh queues
+			</Button>
 		{/if}
 		<ul class="divide-y divide-line">
 			{#each list.data?.queues ?? [] as summary (summary.id)}
