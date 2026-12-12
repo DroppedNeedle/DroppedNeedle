@@ -811,13 +811,9 @@ impl NavidromeAdapter {
                     track_title: text(&entry.title),
                     artist_name: text(&entry.artist),
                     album_name: text(&entry.album),
-                    // getNowPlaying reports only minutes since the play
-                    // started, so the position is estimated from it.
-                    progress_ms: if minutes_ago > 0 {
-                        (duration_ms - minutes_ago * 60_000).max(0)
-                    } else {
-                        0
-                    },
+                    // getNowPlaying reports only whole minutes since the play
+                    // started.
+                    progress_ms: minutes_ago.saturating_mul(60_000).min(duration_ms).max(0),
                     duration_ms,
                     // getNowPlaying carries no play/pause state.
                     is_paused: false,
