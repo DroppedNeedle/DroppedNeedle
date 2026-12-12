@@ -10,6 +10,7 @@
 		createRetryRequestMutation
 	} from '$lib/features/requests/queries/RequestMutations.svelte';
 	import type { RequestItem, RequestKind } from '$lib/features/requests/queries/types';
+	import type { HistoryRequester } from '$lib/features/requests/queries/historyQuery';
 	import { getWantedWatchesQuery } from '$lib/features/requests/queries/wanted.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import RequestsAlert from './RequestsAlert.svelte';
@@ -19,21 +20,24 @@
 
 	interface Props {
 		active: boolean;
+		requester?: HistoryRequester | '';
 		oncount?: (count: number) => void;
 	}
 
-	let { active, oncount }: Props = $props();
+	let { requester = $bindable(''), active, oncount }: Props = $props();
 
 	let historyPage = $state(1);
 	const historyPageSize = 20;
 	let historyFilter = $state<string | undefined>(undefined);
 	let historySort = $state<string | undefined>(undefined);
+
 	const historyQuery = getRequestHistoryQuery(
 		() => ({
 			page: historyPage,
 			pageSize: historyPageSize,
 			status: historyFilter,
-			sort: historySort
+			sort: historySort,
+			requester: authStore.isAdmin && requester ? requester : undefined
 		}),
 		() => active
 	);
@@ -102,6 +106,19 @@
 {#if active}
 	<div in:fade={{ duration: 150 }}>
 		<div class="dn-toolbar">
+			{#if authStore.isAdmin}
+				<select
+					class="select dn-toolbar__select"
+					aria-label="Filter by requester"
+					bind:value={requester}
+					onchange={() => (historyPage = 1)}
+				>
+					<option value="">All requests</option>
+					<option value="mine">My requests</option>
+					<option value="others">Other users' requests</option>
+				</select>
+			{/if}
+
 			<select
 				class="select dn-toolbar__select"
 				aria-label="Filter by status"
@@ -152,8 +169,16 @@
 		{#if historyLoading && historyItems.length === 0}
 			<RequestSkeleton count={5} />
 		{:else if historyItems.length === 0}
-			<RequestsEmpty icon={Clock} tone="muted" title="No history yet">
-				Completed and failed requests will appear here.
+			<RequestsEmpty
+				icon={Clock}
+				tone="muted"
+				title={(authStore.isAdmin && requester) || historyFilter
+					? 'No matching requests'
+					: 'No history yet'}
+			>
+				{(authStore.isAdmin && requester) || historyFilter
+					? 'No requests match these filters.'
+					: 'Completed and failed requests will appear here.'}
 			</RequestsEmpty>
 		{:else}
 			<div class="flex flex-col gap-4">

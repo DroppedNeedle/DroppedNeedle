@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { HistoryRequester } from '$lib/features/requests/queries/historyQuery';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { fade, fly } from '$lib/ui/motion';
 	import { CircleCheck, CircleX, ListFilter } from 'lucide-svelte';
@@ -18,15 +19,16 @@
 
 	interface Props {
 		active: boolean;
+		requester?: HistoryRequester | '';
 	}
 
-	let { active }: Props = $props();
+	let { requester = $bindable(''), active }: Props = $props();
 
 	const activeListQuery = getActiveRequestsQuery(() => active);
-	let requester = $state<'all' | 'mine' | 'others'>('all');
+
 	const allItems = $derived(activeListQuery.data?.items ?? []);
 	const activeItems = $derived.by(() => {
-		if (!authStore.isAdmin || requester === 'all') return allItems;
+		if (!authStore.isAdmin || !requester) return allItems;
 		const me = authStore.user?.id;
 		return allItems.filter((item) => (item.user_id === me) === (requester === 'mine'));
 	});
@@ -105,7 +107,7 @@
 					aria-label="Filter by requester"
 					bind:value={requester}
 				>
-					<option value="all">All requests</option>
+					<option value="">All requests</option>
 					<option value="mine">My requests</option>
 					<option value="others">Other users' requests</option>
 				</select>
