@@ -2795,6 +2795,32 @@ async fn caller_keyed_state_stays_with_its_caller() {
         "B sees the server address on the shared account: {body}"
     );
 
+    // Equalizer presets belong to the caller. A stale edit cannot erase a newer curve.
+    let eq = "/api/v3/me/equalizer-presets";
+    let curve = json!({"id": "ad3c5dce-8601-4b29-8821-50658c31cfbf", "name": "Quiet room",
+        "gains_db": [0,1,2,3,4,5,4,3,2,1]});
+    let write = json!({"presets":[curve], "revision": null});
+    let (status, saved) = call(&app, &ada, "PUT", eq, Some(write.clone())).await;
+    ok(status, &saved, "save account presets");
+    assert!(saved["revision"].is_string());
+    let (status, other) = call(&app, &bob, "GET", eq, None).await;
+    ok(status, &other, "read another account's own presets");
+    assert_eq!(other, json!({"revision":null, "presets":[]}));
+    let (status, _) = call(&app, &ada, "PUT", eq, Some(write)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let mut invalid = saved.clone();
+    invalid["presets"][0]["gains_db"][1] = json!(13);
+    let (status, _) = call(&app, &ada, "PUT", eq, Some(invalid)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, read) = call(&app, &ada, "GET", eq, None).await;
+    ok(status, &read, "read saved curves");
+    assert_eq!(read, saved);
+    let clear = json!({"revision": saved["revision"], "presets":[]});
+    let (status, cleared) = call(&app, &ada, "PUT", eq, Some(clear)).await;
+    ok(status, &cleared, "clear saved curves");
+    assert_ne!(cleared["revision"], saved["revision"]);
+    assert_eq!(cleared["presets"], json!([]));
+
     // Theme and custom CSS, and the saves of that CSS.
     let appearance = "/api/v3/me/appearance";
     let saves = "/api/v3/me/appearance/css-saves";

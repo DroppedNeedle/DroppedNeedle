@@ -254,6 +254,10 @@ where
     PlaybackDeps: FromRef<S>,
 {
     Routes::new()
+        .user(routes!(
+            super::equalizer::get_equalizer_presets,
+            super::equalizer::put_equalizer_presets
+        ))
         .user(routes!(start_playback))
         .user(routes!(report_progress))
         .user(routes!(stop_playback))
