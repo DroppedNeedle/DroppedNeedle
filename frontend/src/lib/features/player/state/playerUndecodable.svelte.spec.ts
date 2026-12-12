@@ -90,7 +90,11 @@ describe('a track the browser cannot play', () => {
 	});
 
 	it('plays a lossless file as FLAC, with its length and seeking', async () => {
-		const { element, loads } = fakeElement(() => true);
+		const { element, loads } = fakeElement(() => {
+			// The third load is under way when the listener goes back to the start.
+			if (loads.length === 3) playerStore.seekTo(0);
+			return true;
+		});
 
 		playerStore.playQueue([item('alac-track', 'alac')]);
 		await expect.poll(() => playerStore.playbackState).toBe('playing');
@@ -102,6 +106,16 @@ describe('a track the browser cannot play', () => {
 		playerStore.seekTo(42);
 		expect(loads.at(-1)).toBe('/api/v3/stream/local/alac-track?format=flac&start_seconds=42');
 		expect(playerStore.currentSource?.getCurrentTime()).toBe(element.currentTime + 42);
+
+		// It breaks off and loads again at 42; a seek to 0:00 made meanwhile is kept.
+		element.dispatchEvent(new Event('error'));
+		await expect
+			.poll(() => loads.slice(2))
+			.toEqual([
+				'/api/v3/stream/local/alac-track?format=flac&start_seconds=42',
+				'/api/v3/stream/local/alac-track?format=flac'
+			]);
+		expect(playerStore.progress).toBe(0);
 		expect(toastStore.notify).not.toHaveBeenCalled();
 	});
 
@@ -246,6 +260,7 @@ describe('a track the browser cannot play', () => {
 		playerStore.playQueue([item('held', 'alac'), item('next', 'mp3')]);
 		await expect.poll(() => playerStore.serverNote).toBe('Waiting for the server');
 		expect(loads).toEqual(['/api/v3/stream/local/held?format=flac']);
+		playerStore.seekTo(42);
 
 		// The server is back just after the next try failed: that try says nothing of the song.
 		returning = true;
@@ -253,7 +268,13 @@ describe('a track the browser cannot play', () => {
 		await expect.poll(() => playerStore.playbackState).toBe('playing');
 		expect(playerStore.serverNote).toBeNull();
 		expect(playerStore.queue.map((queued) => queued.trackSourceId)).toEqual(['held', 'next']);
-		expect(loads).toEqual(Array(3).fill('/api/v3/stream/local/held?format=flac'));
+		// Each try is one conversion, from where the listener went meanwhile.
+		expect(loads).toEqual([
+			'/api/v3/stream/local/held?format=flac',
+			'/api/v3/stream/local/held?format=flac&start_seconds=42',
+			'/api/v3/stream/local/held?format=flac&start_seconds=42'
+		]);
+		expect(playerStore.progress).toBe(42);
 		expect(toastStore.notify).not.toHaveBeenCalled();
 	});
 
