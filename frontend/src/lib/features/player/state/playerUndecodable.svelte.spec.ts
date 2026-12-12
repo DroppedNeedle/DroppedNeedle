@@ -240,7 +240,11 @@ describe('a track the browser cannot play', () => {
 	);
 
 	it.each([
-		{ answer: 'every conversion slot is taken', reply: apiError(429, 'STREAM_CAPACITY_EXHAUSTED') },
+		{
+			answer: 'every conversion slot is taken',
+			reply: apiError(429, 'STREAM_CAPACITY_EXHAUSTED'),
+			there: true
+		},
 		{ answer: 'the server is busy', reply: apiError(503, 'SERVER_BUSY') },
 		{ answer: 'a proxy finds no server', reply: textReply(502, 'Bad Gateway') },
 		{ answer: 'a proxy has dropped its route', reply: textReply(404, '404 page not found') },
@@ -254,7 +258,8 @@ describe('a track the browser cannot play', () => {
 				down &&= !returning;
 				return down ? reply : undefined;
 			},
-			'GET /api/v3/version': there ? { version: 'v3.1.0', build_date: null } : reply
+			'GET /api/v3/version': () =>
+				there || returning ? { version: 'v3.1.0', build_date: null } : reply
 		});
 
 		playerStore.playQueue([item('held', 'alac'), item('next', 'mp3')]);

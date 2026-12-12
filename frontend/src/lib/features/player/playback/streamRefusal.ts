@@ -59,7 +59,7 @@ export async function askWhyRefused(
 }
 
 /** Whether the server answers at all, with something only it can say. */
-async function serverAnswers(): Promise<boolean> {
+export async function serverAnswers(): Promise<boolean> {
 	try {
 		await api.v3.GET(v3('/api/v3/version'), { timeoutMs: PROBE_TIMEOUT_MS });
 		return true;
