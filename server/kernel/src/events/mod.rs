@@ -11,7 +11,8 @@
 //! - `activity.changed`: [`revisions::start`], from the durable library
 //!   revisions (scans bump `scan`, identification bumps `identification`,
 //!   catalog writes bump `catalog`), read after the database commits.
-//! - `snapshot`: the presence registry, on every presence change.
+//! - `snapshot`: the presence registry, when the list changes and every few
+//!   seconds while something plays.
 //! - `wanted_*`, `auto_download_enqueued`, `request_imported`: the
 //!   acquisition flows, through their tick sink.
 //! - `playlist_imported`: the Spotify playlist import.

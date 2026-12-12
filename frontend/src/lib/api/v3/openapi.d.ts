@@ -22815,7 +22815,7 @@ export interface components {
             is_paused: boolean;
             /**
              * Format: int64
-             * @description Position in milliseconds, when known.
+             * @description Position in milliseconds when this was sent, when known.
              */
             progress_ms?: number | null;
             /** @description True when the owner hides the track. */

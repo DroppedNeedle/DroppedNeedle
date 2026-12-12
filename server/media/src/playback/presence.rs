@@ -1,13 +1,17 @@
-//! Live presence: the in-memory registry and the native and session-driven
-//! presence writes.
+//! Live presence: the in-memory registry, the native and session-driven
+//! presence writes, and the one sender of the now-playing list.
+//!
+//! Every write goes through [`PresenceRegistry::edit`], which compares what
+//! others see before and after it. A heartbeat that says the song played on
+//! changes nothing, so it sends nothing.
 
 use std::{
-    collections::HashMap,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
 };
+
+use tokio::{sync::watch, time::Instant};
 
 use super::{
     PlaybackDeps,
@@ -17,90 +21,110 @@ use super::{
     },
     rules::presence_cover_url,
 };
-use droppedneedle_kernel::entry_cover::entry_cover;
-use droppedneedle_kernel::events::{NowPlayingEntry, NowPlayingSnapshot};
+use droppedneedle_kernel::{
+    clock::Clock,
+    entry_cover::entry_cover,
+    events::{Event, EventHub, NowPlayingEntry, NowPlayingSnapshot},
+    jobs::{CancellationToken, presence::PresenceSession},
+};
+
+/// Name of the run that sends the list ([`PresenceRegistry::run`]).
+pub const JOB_NAME: &str = "now-playing-list";
 
 /// Presence time-to-live in seconds: how long an entry outlives its last
 /// report unless the report holds it longer
-/// ([`PresenceRegistry::update_until`]).
+/// ([`PresenceRegistry::update`]).
 pub const PRESENCE_TTL_SECS: i64 = 45;
 
-/// One live presence entry. Times are unix seconds.
-#[derive(Debug, Clone)]
+/// How long changes gather before the list goes out, so twenty people
+/// changing song together are one list.
+const GATHER: Duration = Duration::from_secs(1);
+
+/// The longest the list stays unsent while something plays: a page stops a
+/// song's bar 12 s after the last list.
+const REFRESH: Duration = Duration::from_secs(8);
+
+/// How far a report may be from where its song had got to before the
+/// position counts as jumped. A media server is polled every 4 to 5 s, so
+/// its positions can be off by that much.
+const JUMP_MS: u64 = 5_000;
+
+/// One live presence entry.
 struct PresenceEntry {
-    key: String,
+    /// The session as reported, with nothing hidden.
+    session: NowPlayingEntry,
+    /// `None` for an upstream session: its listener has no account here.
     user_id: Option<String>,
-    user_name: String,
-    source: String,
-    device_name: String,
-    track_name: String,
-    artist_name: String,
-    album_name: Option<String>,
-    cover_url: String,
-    is_paused: bool,
-    progress_ms: Option<i64>,
-    duration_ms: Option<i64>,
-    updated_at: i64,
-    /// The sweep drops the entry once this unix second has passed.
-    expires_at: i64,
     track_file_id: Option<String>,
+    /// When the position was reported (unix milliseconds). A playing song
+    /// has moved on by the time since.
+    at_ms: i64,
+    /// The sweep drops the entry once this unix millisecond has passed.
+    expires_at_ms: i64,
 }
 
-/// One mapped session from a polled upstream server (`user_id` is always
-/// `None`: upstream listeners are not DroppedNeedle accounts).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExternalSession {
-    /// Presence key (`{source}:{remote session id}`).
-    pub key: String,
-    /// Upstream display name.
-    pub user_name: String,
-    /// Upstream device label.
-    pub device_name: String,
-    /// Track title.
-    pub track_name: String,
-    /// Artist name.
-    pub artist_name: String,
-    /// Album title, when known.
-    pub album_name: Option<String>,
-    /// Cover art URL.
-    pub cover_url: String,
-    /// True while paused.
-    pub is_paused: bool,
-    /// Position in milliseconds, when known.
-    pub progress_ms: Option<i64>,
-    /// Track length in milliseconds, when known.
-    pub duration_ms: Option<i64>,
+impl PresenceEntry {
+    /// What others see of the session at `now_ms`. Upstream sessions have no
+    /// owner setting and always show full; uncached owners redact
+    /// fail-closed; offline owners vanish; hidden owners keep identity and
+    /// progress with the song stripped.
+    fn seen(&self, visibility: &HashMap<String, String>, now_ms: i64) -> Option<NowPlayingEntry> {
+        let setting = self.user_id.as_ref().map_or(VISIBILITY_FULL, |user_id| {
+            visibility
+                .get(user_id)
+                .map_or(VISIBILITY_TRACK_HIDDEN, String::as_str)
+        });
+        if setting == VISIBILITY_OFFLINE {
+            return None;
+        }
+        let mut session = self.session.clone();
+        if let Some(progress) = session.progress_ms.as_mut().filter(|_| !session.is_paused) {
+            let length = session.duration_ms.filter(|length| *length > 0);
+            *progress = progress
+                .saturating_add((now_ms - self.at_ms).max(0))
+                .min(length.unwrap_or(i64::MAX));
+        }
+        if setting == VISIBILITY_TRACK_HIDDEN {
+            session.track_name.clear();
+            session.artist_name.clear();
+            session.album_name = None;
+            session.cover_url.clear();
+            session.redacted = true;
+        }
+        Some(session)
+    }
 }
 
-/// Fields for a presence upsert.
-#[derive(Debug, Clone)]
-pub struct PresenceUpdate {
-    /// Presence key (`{user_id}:{device}` for native reports).
-    pub key: String,
-    /// Owning user id (`None` for upstream sessions).
-    pub user_id: Option<String>,
-    /// Display name of the listener.
-    pub user_name: String,
-    /// Playback source.
-    pub source: String,
-    /// Device label.
-    pub device_name: String,
-    /// Track title.
-    pub track_name: String,
-    /// Artist name.
-    pub artist_name: String,
-    /// Album title, when known.
-    pub album_name: Option<String>,
-    /// Cover art URL.
-    pub cover_url: String,
-    /// True while paused.
-    pub is_paused: bool,
-    /// Position in milliseconds, when known.
-    pub progress_ms: Option<i64>,
-    /// Track length in milliseconds, when known.
-    pub duration_ms: Option<i64>,
-    /// Catalog track id, when the reporter knows it.
-    pub track_file_id: Option<String>,
+/// The live sessions and, per user, the visibility they chose.
+#[derive(Default)]
+struct Live {
+    entries: BTreeMap<String, PresenceEntry>,
+    visibility: HashMap<String, String>,
+}
+
+impl Live {
+    /// The list as others see it at `now_ms`.
+    fn list(&self, now_ms: i64) -> Vec<NowPlayingEntry> {
+        self.entries
+            .values()
+            .filter_map(|entry| entry.seen(&self.visibility, now_ms))
+            .collect()
+    }
+}
+
+/// Whether two lists of the same moment look the same to others. A playing
+/// song may be up to [`JUMP_MS`] from where it was expected; a paused one has
+/// not moved, so any difference is a seek.
+fn look_alike(mut before: Vec<NowPlayingEntry>, after: &[NowPlayingEntry]) -> bool {
+    for (was, is) in before.iter_mut().zip(after) {
+        if !is.is_paused
+            && let (Some(expected), Some(reported)) = (was.progress_ms, is.progress_ms)
+            && expected.abs_diff(reported) <= JUMP_MS
+        {
+            was.progress_ms = is.progress_ms;
+        }
+    }
+    before == after
 }
 
 /// In-memory live presence registry.
@@ -108,32 +132,25 @@ pub struct PresenceUpdate {
 /// Presence is transient and process-local: it is intentionally lost on
 /// restart. Privacy is enforced here,
 /// server-side, keyed on the owner's visibility setting, so a hidden track
-/// is never serialized to other clients. Each change broadcasts the
-/// projected snapshot as the `snapshot` event on the event hub, and bumps
-/// the generation.
-#[derive(Debug, Clone)]
+/// is never serialized to other clients. [`Self::run`] sends the projected
+/// list as the `snapshot` event on the event hub.
+#[derive(Clone)]
 pub struct PresenceRegistry {
-    entries: Arc<Mutex<HashMap<String, PresenceEntry>>>,
-    visibility: Arc<Mutex<HashMap<String, String>>>,
-    generation: Arc<AtomicU64>,
-    events: droppedneedle_kernel::events::EventHub,
+    live: Arc<Mutex<Live>>,
+    changed: watch::Sender<()>,
+    events: EventHub,
+    clock: Arc<dyn Clock>,
 }
 
 impl PresenceRegistry {
-    /// An empty registry that broadcasts on `events`.
-    pub fn new(events: droppedneedle_kernel::events::EventHub) -> Self {
+    /// An empty registry that broadcasts on `events` and reads `clock`.
+    pub fn new(events: EventHub, clock: Arc<dyn Clock>) -> Self {
         Self {
-            entries: Arc::new(Mutex::new(HashMap::new())),
-            visibility: Arc::new(Mutex::new(HashMap::new())),
-            generation: Arc::new(AtomicU64::new(0)),
+            live: Arc::default(),
+            changed: watch::Sender::new(()),
             events,
+            clock,
         }
-    }
-
-    /// Broadcast count: bumped on every publish, so tests can assert the
-    /// no-op-no-publish rule without an SSE bus.
-    pub fn generation(&self) -> u64 {
-        self.generation.load(Ordering::SeqCst)
     }
 
     /// Whether any SSE client is currently subscribed to live events.
@@ -142,262 +159,202 @@ impl PresenceRegistry {
     }
 
     /// Moves whenever a new SSE client connects.
-    pub fn watcher_arrivals(&self) -> tokio::sync::watch::Receiver<u64> {
+    pub fn watcher_arrivals(&self) -> watch::Receiver<u64> {
         self.events.subscriber_arrivals()
     }
 
-    /// Broadcast the projected snapshot of `entries`. Callers hold the
-    /// entries lock across this call, so two concurrent changes publish in
-    /// the order they were applied and the hub keeps the latest one.
-    fn publish(&self, entries: &HashMap<String, PresenceEntry>) {
-        self.generation.fetch_add(1, Ordering::SeqCst);
-        let Ok(visibility) = self.visibility.lock() else {
-            tracing::warn!("presence visibility lock is poisoned; snapshot not published");
-            return;
+    /// Send the list [`GATHER`] after it changes, and every [`REFRESH`]
+    /// while something plays and someone is connected, until `stop`.
+    pub async fn run(self, stop: CancellationToken) {
+        let sending = async {
+            let mut changes = self.changed.subscribe();
+            loop {
+                let sent = Instant::now();
+                tokio::select! {
+                    _ = changes.changed() => tokio::time::sleep(GATHER).await,
+                    () = self.refresh_due(sent) => {}
+                }
+                // Seen before the list is built, so a change after it is not missed.
+                changes.mark_unchanged();
+                self.publish();
+            }
         };
-        let sessions = entries
-            .values()
-            .filter_map(|entry| project(entry, &visibility))
-            .collect();
-        drop(visibility);
-        self.events
-            .publish(droppedneedle_kernel::events::Event::NowPlaying(
-                NowPlayingSnapshot { sessions },
-            ));
+        stop.run_until_cancelled(sending).await;
     }
 
-    /// Upsert a session. `load_visibility` resolves the owner's setting on
+    /// Ready when the list is due again although nothing changed: a while
+    /// after it was `sent`, or once someone connects after that. Never
+    /// while nothing plays.
+    async fn refresh_due(&self, sent: Instant) {
+        if self.snapshot().iter().all(|session| session.is_paused) {
+            std::future::pending::<()>().await;
+        }
+        tokio::time::sleep_until(sent + REFRESH).await;
+        let _ = self
+            .watcher_arrivals()
+            .wait_for(|_| self.has_watchers())
+            .await;
+    }
+
+    /// Send the list as it is now. It is built and sent under the lock, so
+    /// none leaves after a privacy choice it was built without.
+    fn publish(&self) {
+        let live = self.lock();
+        let sessions = live.list(self.clock.now_ms());
+        self.events
+            .publish(Event::NowPlaying(NowPlayingSnapshot { sessions }));
+    }
+
+    /// Change the live state, and have the list sent when others now see
+    /// anything but the songs playing on.
+    fn edit(&self, change: impl FnOnce(&mut Live, i64)) {
+        let now_ms = self.clock.now_ms();
+        let mut live = self.lock();
+        let before = live.list(now_ms);
+        change(&mut live, now_ms);
+        if !look_alike(before, &live.list(now_ms)) {
+            self.changed.send_replace(());
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Live> {
+        self.live.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Upsert a user's session, keyed by its id, kept for `hold_secs`: a
+    /// reporter that sends no heartbeat holds its entry for the rest of the
+    /// track. `load_visibility` resolves the owner's setting on
     /// first sight; a failed load leaves the user uncached so the next
     /// report retries and the entry redacts fail-closed meanwhile. A
     /// fail-open default is never cached, and presence never fails a play
     /// report.
     pub fn update(
         &self,
-        update: PresenceUpdate,
-        now: i64,
+        user_id: &str,
+        mut session: NowPlayingEntry,
+        track_file_id: Option<String>,
+        hold_secs: i64,
         load_visibility: impl FnOnce(&str) -> Result<String, ProviderFailure>,
     ) {
-        self.update_until(update, now, now + PRESENCE_TTL_SECS, load_visibility);
-    }
-
-    /// [`Self::update`], kept until `expires_at` (unix seconds) instead of
-    /// [`PRESENCE_TTL_SECS`] past `now`: a reporter that sends no
-    /// heartbeat holds its entry for the rest of the track.
-    pub fn update_until(
-        &self,
-        update: PresenceUpdate,
-        now: i64,
-        expires_at: i64,
-        load_visibility: impl FnOnce(&str) -> Result<String, ProviderFailure>,
-    ) {
-        if let Some(user_id) = update.user_id.as_deref()
-            && !self.knows_visibility(user_id)
-            && let Ok(visibility) = load_visibility(user_id)
-            && let Ok(mut cached) = self.visibility.lock()
-        {
-            cached.insert(user_id.to_owned(), visibility);
-        }
-        if let Ok(mut entries) = self.entries.lock() {
-            entries.insert(
-                update.key.clone(),
+        let known = self.lock().visibility.contains_key(user_id);
+        let loaded = (!known).then(|| load_visibility(user_id).ok()).flatten();
+        session.cover_url = entry_cover(&session.cover_url).unwrap_or_default();
+        self.edit(|live, now_ms| {
+            if let Some(visibility) = loaded {
+                live.visibility
+                    .entry(user_id.to_owned())
+                    .or_insert(visibility);
+            }
+            live.entries.insert(
+                session.id.clone(),
                 PresenceEntry {
-                    key: update.key,
-                    user_id: update.user_id,
-                    user_name: update.user_name,
-                    source: update.source,
-                    device_name: update.device_name,
-                    track_name: update.track_name,
-                    artist_name: update.artist_name,
-                    album_name: update.album_name,
-                    cover_url: entry_cover(&update.cover_url).unwrap_or_default(),
-                    is_paused: update.is_paused,
-                    progress_ms: update.progress_ms,
-                    duration_ms: update.duration_ms,
-                    updated_at: now,
-                    expires_at,
-                    track_file_id: update.track_file_id,
+                    session,
+                    user_id: Some(user_id.to_owned()),
+                    track_file_id,
+                    at_ms: now_ms,
+                    expires_at_ms: now_ms + hold_secs * 1_000,
                 },
             );
-            self.publish(&entries);
-        }
+        });
     }
 
-    /// Drop one session, publishing only when something was there.
+    /// Drop one session.
     pub fn remove(&self, key: &str) {
-        if let Ok(mut entries) = self.entries.lock()
-            && entries.remove(key).is_some()
-        {
-            self.publish(&entries);
-        }
+        self.edit(|live, _| {
+            live.entries.remove(key);
+        });
     }
 
     /// Replace every polled-upstream entry for `source` with the fresh poll
-    /// result. Idle stays silent: no entries before and none now means no
-    /// publish.
-    pub fn reconcile_source(&self, source: &str, sessions: Vec<ExternalSession>, now: i64) {
-        if let Ok(mut entries) = self.entries.lock() {
-            let had_any = entries
-                .values()
-                .any(|entry| entry.source == source && entry.user_id.is_none());
-            if sessions.is_empty() && !had_any {
-                return;
-            }
-            entries.retain(|_, entry| !(entry.source == source && entry.user_id.is_none()));
-            for session in sessions {
-                entries.insert(
-                    session.key.clone(),
-                    PresenceEntry {
-                        key: session.key,
-                        user_id: None,
+    /// result. A media server repeats a session until its player reports
+    /// again, so a repeat keeps counting from when it was first seen.
+    pub fn reconcile_source(&self, source: &str, sessions: Vec<PresenceSession>) {
+        self.edit(|live, now_ms| {
+            let fresh: Vec<PresenceEntry> = sessions
+                .into_iter()
+                .map(|session| {
+                    let session = NowPlayingEntry {
+                        id: session.key,
                         user_name: session.user_name,
-                        source: source.to_owned(),
-                        device_name: session.device_name,
                         track_name: session.track_name,
                         artist_name: session.artist_name,
                         album_name: session.album_name,
                         cover_url: entry_cover(&session.cover_url).unwrap_or_default(),
+                        device_name: session.device_name,
                         is_paused: session.is_paused,
-                        progress_ms: session.progress_ms,
-                        duration_ms: session.duration_ms,
-                        updated_at: now,
-                        expires_at: now + PRESENCE_TTL_SECS,
+                        source: source.to_owned(),
+                        progress_ms: Some(session.progress_ms),
+                        duration_ms: Some(session.duration_ms),
+                        redacted: false,
+                    };
+                    let repeated = live
+                        .entries
+                        .get(&session.id)
+                        .filter(|last| last.session == session);
+                    PresenceEntry {
+                        at_ms: repeated.map_or(now_ms, |last| last.at_ms),
+                        session,
+                        user_id: None,
                         track_file_id: None,
-                    },
-                );
-            }
-            self.publish(&entries);
-        }
+                        expires_at_ms: now_ms + PRESENCE_TTL_SECS * 1_000,
+                    }
+                })
+                .collect();
+            live.entries
+                .retain(|_, entry| entry.user_id.is_some() || entry.session.source != source);
+            live.entries.extend(
+                fresh
+                    .into_iter()
+                    .map(|entry| (entry.session.id.clone(), entry)),
+            );
+        });
     }
 
     /// Drop sessions past their expiry (no report within
-    /// [`PRESENCE_TTL_SECS`], or past the time a report held them for);
-    /// publish only when any were removed.
-    pub fn sweep(&self, now: i64) -> usize {
-        self.entries
-            .lock()
-            .map(|mut entries| {
-                let stale: Vec<String> = entries
-                    .values()
-                    .filter(|entry| entry.expires_at < now)
-                    .map(|entry| entry.key.clone())
-                    .collect();
-                for key in &stale {
-                    entries.remove(key);
-                }
-                if !stale.is_empty() {
-                    self.publish(&entries);
-                }
-                stale.len()
-            })
-            .unwrap_or(0)
+    /// [`PRESENCE_TTL_SECS`], or past the time a report held them for).
+    pub fn sweep(&self) {
+        self.edit(|live, now_ms| {
+            live.entries
+                .retain(|_, entry| entry.expires_at_ms >= now_ms)
+        });
     }
 
-    /// Apply a user's privacy choice (unknown values normalize to full)
-    /// and re-broadcast so it takes effect live.
+    /// Apply a user's privacy choice (unknown values normalize to full) and
+    /// send the list at once, never after [`GATHER`].
     pub fn set_visibility(&self, user_id: &str, visibility: &str) {
         let normalized = match visibility {
-            VISIBILITY_TRACK_HIDDEN | VISIBILITY_OFFLINE => visibility.to_owned(),
-            _ => VISIBILITY_FULL.to_owned(),
+            VISIBILITY_TRACK_HIDDEN | VISIBILITY_OFFLINE => visibility,
+            _ => VISIBILITY_FULL,
         };
-        if let Ok(mut cached) = self.visibility.lock() {
-            cached.insert(user_id.to_owned(), normalized);
-        }
-        if let Ok(entries) = self.entries.lock() {
-            self.publish(&entries);
-        }
+        self.edit(|live, _| {
+            live.visibility
+                .insert(user_id.to_owned(), normalized.to_owned());
+        });
+        self.publish();
     }
 
     /// Privacy-projected live sessions. No sweep here: the sweeper loop owns
     /// TTLs.
     pub fn snapshot(&self) -> Vec<NowPlayingEntry> {
-        let (entries, visibility) = match (self.entries.lock(), self.visibility.lock()) {
-            (Ok(entries), Ok(visibility)) => (entries.clone(), visibility.clone()),
-            _ => return Vec::new(),
-        };
-        entries
-            .values()
-            .filter_map(|entry| project(entry, &visibility))
-            .collect()
+        self.lock().list(self.clock.now_ms())
     }
 
-    /// Sessions a Subsonic `getNowPlaying` can serve: a catalog track id is
-    /// known and the owner's visibility is full. Redacted projections carry
+    /// Sessions a Subsonic `getNowPlaying` can serve, each with its catalog
+    /// track id and the unix second of its last report: the track is known
+    /// and the owner's visibility is full. Redacted projections carry
     /// no track, so they are skipped, not leaked.
     pub fn compat_now_playing(&self) -> Vec<(NowPlayingEntry, String, i64)> {
-        let (entries, visibility) = match (self.entries.lock(), self.visibility.lock()) {
-            (Ok(entries), Ok(visibility)) => (entries.clone(), visibility.clone()),
-            _ => return Vec::new(),
-        };
-        let mut out = Vec::new();
-        for entry in entries.values() {
-            let Some(file_id) = entry.track_file_id.clone() else {
-                continue;
-            };
-            let Some(projection) = project(entry, &visibility) else {
-                continue;
-            };
-            if projection.redacted {
-                continue;
-            }
-            out.push((projection, file_id, entry.updated_at));
-        }
-        out
+        let now_ms = self.clock.now_ms();
+        let live = self.lock();
+        live.entries
+            .values()
+            .filter_map(|entry| {
+                let file_id = entry.track_file_id.clone()?;
+                let session = entry.seen(&live.visibility, now_ms)?;
+                (!session.redacted).then(|| (session, file_id, entry.at_ms.div_euclid(1_000)))
+            })
+            .collect()
     }
-
-    fn knows_visibility(&self, user_id: &str) -> bool {
-        self.visibility
-            .lock()
-            .map(|cached| cached.contains_key(user_id))
-            .unwrap_or(true)
-    }
-}
-
-/// Privacy projection: upstream sessions have no owner
-/// setting and always show full; uncached owners redact fail-closed;
-/// offline owners vanish; hidden owners keep identity and progress with
-/// the song stripped.
-fn project(entry: &PresenceEntry, visibility: &HashMap<String, String>) -> Option<NowPlayingEntry> {
-    let setting = match entry.user_id.as_deref() {
-        None => VISIBILITY_FULL,
-        Some(user_id) => visibility
-            .get(user_id)
-            .map(String::as_str)
-            .unwrap_or(VISIBILITY_TRACK_HIDDEN),
-    };
-    if setting == VISIBILITY_OFFLINE {
-        return None;
-    }
-    let redacted = setting == VISIBILITY_TRACK_HIDDEN;
-    Some(NowPlayingEntry {
-        id: entry.key.clone(),
-        user_name: entry.user_name.clone(),
-        track_name: if redacted {
-            String::new()
-        } else {
-            entry.track_name.clone()
-        },
-        artist_name: if redacted {
-            String::new()
-        } else {
-            entry.artist_name.clone()
-        },
-        album_name: if redacted {
-            None
-        } else {
-            entry.album_name.clone()
-        },
-        cover_url: if redacted {
-            String::new()
-        } else {
-            entry.cover_url.clone()
-        },
-        device_name: entry.device_name.clone(),
-        is_paused: entry.is_paused,
-        source: entry.source.clone(),
-        progress_ms: entry.progress_ms,
-        duration_ms: entry.duration_ms,
-        redacted,
-    })
 }
 
 /// Native presence key: `{user_id}:{device}`.
@@ -446,26 +403,24 @@ fn write_heartbeat(
     track_file_id: Option<String>,
     hold_secs: i64,
 ) {
-    let now = deps.clock.now_unix();
-    let user_name = deps.store.display_name(user_id);
-    deps.presence.update_until(
-        PresenceUpdate {
-            key: presence_key(user_id, &request.device),
-            user_id: Some(user_id.to_owned()),
-            user_name,
-            source: request.source.clone(),
-            device_name: device_label(&request.device),
+    deps.presence.update(
+        user_id,
+        NowPlayingEntry {
+            id: presence_key(user_id, &request.device),
+            user_name: deps.store.display_name(user_id),
             track_name: request.track_name.clone(),
             artist_name: request.artist_name.clone(),
             album_name: request.album_name.clone(),
             cover_url: request.cover_url.clone(),
+            device_name: device_label(&request.device),
             is_paused: request.is_paused,
+            source: request.source.clone(),
             progress_ms: request.progress_ms,
             duration_ms: request.duration_ms,
-            track_file_id,
+            redacted: false,
         },
-        now,
-        now + hold_secs,
+        track_file_id,
+        hold_secs,
         |owner| deps.store.visibility(owner),
     );
 }
@@ -494,25 +449,25 @@ pub(super) fn write_session_presence(
     source: Option<&str>,
     is_paused: bool,
     progress_ms: Option<i64>,
-    now: i64,
 ) {
     deps.presence.update(
-        PresenceUpdate {
-            key: presence_key(user_id, device),
-            user_id: Some(user_id.to_owned()),
+        user_id,
+        NowPlayingEntry {
+            id: presence_key(user_id, device),
             user_name: user_name.to_owned(),
-            source: source.unwrap_or("local").to_owned(),
-            device_name: device_label(device),
             track_name: track.title.clone(),
             artist_name: track.artist_name.clone(),
             album_name: Some(track.album_title.clone()).filter(|name| !name.is_empty()),
             cover_url: presence_cover_url(track),
+            device_name: device_label(device),
             is_paused,
+            source: source.unwrap_or("local").to_owned(),
             progress_ms,
             duration_ms: Some(track.duration_ms).filter(|duration| *duration > 0),
-            track_file_id: Some(track.track_id.clone()),
+            redacted: false,
         },
-        now,
+        Some(track.track_id.clone()),
+        PRESENCE_TTL_SECS,
         |owner| deps.store.visibility(owner),
     );
 }

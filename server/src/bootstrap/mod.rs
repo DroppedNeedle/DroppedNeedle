@@ -90,6 +90,7 @@ use droppedneedle_kernel::{
 use droppedneedle_library::wiring::{LibraryServices, LibrarySetup};
 use droppedneedle_media::history::{HistoryParts, HistoryStore};
 use droppedneedle_media::playback::listening::ListeningStore;
+use droppedneedle_media::playback::presence;
 use droppedneedle_media::playback::sqlite::PlaybackStore;
 use droppedneedle_media::{
     MediaSetup,
@@ -645,6 +646,13 @@ pub(crate) async fn build_on(
             Ok(())
         })
         .map_err(|error| stage("media workers")(error.to_string()))?;
+    let live = media.playback.presence.clone();
+    supervisor
+        .one_shot(presence::JOB_NAME, move |ctx| async move {
+            live.run(ctx.token().clone()).await;
+            Ok(())
+        })
+        .map_err(|error| stage("now playing list")(error.to_string()))?;
 
     let grace = config.shutdown_grace;
     // Every publishing bundle took the hub when it was built, so what the

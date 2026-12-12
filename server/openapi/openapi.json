@@ -68570,7 +68570,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Position in milliseconds, when known."
+            "description": "Position in milliseconds when this was sent, when known."
           },
           "redacted": {
             "type": "boolean",

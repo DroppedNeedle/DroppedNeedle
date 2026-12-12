@@ -21,11 +21,12 @@ use droppedneedle_auth::Principal;
 use droppedneedle_auth::Role;
 use droppedneedle_auth::session::store::SessionKind;
 use droppedneedle_kernel::clock::Clock;
+use droppedneedle_kernel::jobs::presence::PresenceSession;
 use droppedneedle_kernel::test_support::ManualClock;
 use droppedneedle_media::remotes::models::SourceName;
 use playback::PlaybackDeps;
 use playback::ports::{RemoteReport, RemoteReporters, ReportTrack, ScrobbleSinks, ScrobbleTargets};
-use playback::presence::{ExternalSession, PresenceRegistry};
+use playback::presence::PresenceRegistry;
 use playback::report::ScrobbleDedup;
 use playback::sessions::{SESSION_TTL_SECS, SessionStore};
 use playback::sqlite::PlaybackStore;
@@ -176,7 +177,7 @@ fn rig() -> Rig {
         lastfm_switch: lastfm_on(&scratch),
         remotes: remotes.clone(),
         sessions: SessionStore::new(),
-        presence: PresenceRegistry::new(events.clone()),
+        presence: PresenceRegistry::new(events.clone(), Arc::new(clock.clone())),
         dedup: ScrobbleDedup::new(),
         clock: Arc::new(clock.clone()),
         events: Arc::new(playback::ports::NoPlayEvents),
@@ -643,14 +644,12 @@ async fn presence_visibility_redacts_and_omits() {
 
 /// Covers on now-playing presence are kept only from addresses viewers'
 /// browsers may load: DroppedNeedle's own image routes, a base path cut
-/// off, and https on known art hosts. Anything else reaches neither the
-/// snapshot nor the live event stream, and a polled upstream session is
-/// held to the same rule.
+/// off, and https on known art hosts. Anything else never reaches the list,
+/// and a polled upstream session is held to the same rule.
 #[tokio::test]
 async fn now_playing_heartbeat_covers_only_from_known_addresses() {
     let mbid = "8a7b6c5d-1234-4abc-9def-0123456789ab";
     let rig = rig();
-    let mut events = rig.events.subscribe("user-1");
 
     for cover in [
         "https://tracker.example/pixel.png",
@@ -676,11 +675,6 @@ async fn now_playing_heartbeat_covers_only_from_known_addresses() {
         assert_eq!(sessions[0]["cover_url"], "", "{cover}");
         assert_eq!(sessions[0]["track_name"], "Roads", "{cover}");
         assert_eq!(sessions[0]["artist_name"], "Portishead", "{cover}");
-
-        let frame = events.next().await.expect("the heartbeat broadcasts");
-        let live: Value = serde_json::from_str(frame.data()).expect("the event carries json");
-        assert_eq!(live["sessions"][0]["cover_url"], "", "{cover}");
-        assert_eq!(live["sessions"][0]["track_name"], "Roads", "{cover}");
     }
 
     for (device, cover, kept) in [
@@ -723,17 +717,9 @@ async fn now_playing_heartbeat_covers_only_from_known_addresses() {
         assert_eq!(session["cover_url"], json!(kept), "{cover}");
     }
 
-    let external = |key: &str, cover: &str| ExternalSession {
-        key: key.to_owned(),
-        user_name: "Upstream".to_owned(),
-        device_name: "Jellyfin".to_owned(),
-        track_name: "Roads".to_owned(),
-        artist_name: "Portishead".to_owned(),
-        album_name: Some("Dummy".to_owned()),
+    let external = |key: &str, cover: &str| PresenceSession {
         cover_url: cover.to_owned(),
-        is_paused: false,
-        progress_ms: Some(10_000),
-        duration_ms: Some(240_000),
+        ..polled(key, 10_000)
     };
     rig.deps.presence.reconcile_source(
         "jellyfin",
@@ -744,7 +730,6 @@ async fn now_playing_heartbeat_covers_only_from_known_addresses() {
                 "/api/v3/remotes/jellyfin/images/al-1?tag=t1",
             ),
         ],
-        NOW,
     );
     let body = snapshot(&rig, "user-hidden").await;
     let sessions = body["sessions"].as_array().unwrap();
@@ -761,6 +746,109 @@ async fn now_playing_heartbeat_covers_only_from_known_addresses() {
         "/api/v3/remotes/jellyfin/images/al-1?tag=t1",
         "an upstream own route"
     );
+}
+
+/// One session polled from an upstream server.
+fn polled(key: &str, progress_ms: i64) -> PresenceSession {
+    PresenceSession {
+        key: key.to_owned(),
+        user_name: "Upstream".to_owned(),
+        device_name: "Jellyfin".to_owned(),
+        track_name: "Roads".to_owned(),
+        artist_name: "Portishead".to_owned(),
+        album_name: Some("Dummy".to_owned()),
+        cover_url: String::new(),
+        is_paused: false,
+        progress_ms,
+        duration_ms: 240_000,
+    }
+}
+
+/// Everyone gets the now-playing list when it changes for them, not on
+/// every heartbeat:
+/// - twenty people starting within a second are one list;
+/// - heartbeats of a song playing on, and a media server repeating an old
+///   position, send nothing; the list goes again 8 s after the last one,
+///   with every position run on to then;
+/// - a privacy choice goes out at once, even while other changes gather;
+/// - nothing goes out while nobody plays, but any seek does.
+#[tokio::test(start_paused = true)]
+async fn the_now_playing_list_goes_out_when_it_changes() {
+    let rig = rig();
+    let presence = &rig.deps.presence;
+    let mut events = rig.events.subscribe("user-1");
+    tokio::spawn(presence.clone().run(Default::default()));
+    let mut next_list = async || {
+        let asked = tokio::time::Instant::now();
+        let wait = tokio::time::timeout(Duration::from_secs(600), events.next());
+        let frame = wait.await.ok()?.expect("the hub stays open");
+        let list: Value = serde_json::from_str(frame.data()).expect("the event carries json");
+        Some((asked.elapsed().as_secs(), list["sessions"].clone()))
+    };
+    let users: Vec<String> = (1..=20).map(|n| format!("user-{n}")).collect();
+    let beat = |user: &str, track: &str, is_paused: bool, progress_ms: i64| {
+        let report = playback::models::NowPlayingHeartbeat {
+            track_name: track.to_owned(),
+            artist_name: "Portishead".to_owned(),
+            album_name: None,
+            cover_url: String::new(),
+            source: "local".to_owned(),
+            device: "web".to_owned(),
+            is_paused,
+            progress_ms: Some(progress_ms),
+            duration_ms: Some(240_000),
+        };
+        playback::presence::heartbeat(&rig.deps, user, &report);
+    };
+    let pass = async |seconds: u64| {
+        rig.clock.advance(seconds as i64 * 1_000);
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+    };
+    let row = |list: &Value, id: &str| {
+        let rows = list.as_array().expect("sessions");
+        let row = rows.iter().find(|row| row["id"] == id);
+        row.unwrap_or_else(|| panic!("{id} is listed: {list}"))
+            .clone()
+    };
+    tokio::task::yield_now().await;
+
+    for user in &users {
+        beat(user, "Roads", false, 10_000);
+        tokio::time::advance(Duration::from_millis(40)).await;
+    }
+    presence.reconcile_source("jellyfin", vec![polled("jellyfin:1", 0)]);
+    let (_, list) = next_list().await.expect("the burst is sent");
+    assert_eq!(list.as_array().unwrap().len(), 21, "one list for the burst");
+
+    pass(5).await;
+    for user in &users {
+        beat(user, "Roads", false, 15_400);
+    }
+    presence.reconcile_source("jellyfin", vec![polled("jellyfin:1", 0)]);
+    // The clock the positions are read by is moved to when the list is due.
+    rig.clock.advance(3_000);
+    let (waited, list) = next_list().await.expect("the list is refreshed");
+    assert_eq!(waited, 3, "8 s after the last list, and not before");
+    assert_eq!(row(&list, "user-1:web")["progress_ms"], 18_400);
+    assert_eq!(row(&list, "jellyfin:1")["progress_ms"], 8_000);
+
+    beat("user-2", "Mysterons", false, 0);
+    presence.set_visibility("user-1", "track_hidden");
+    let (waited, list) = next_list().await.expect("the choice is sent");
+    assert_eq!(waited, 0, "a privacy choice never waits");
+    assert_eq!(row(&list, "user-1:web")["track_name"], "");
+    assert_eq!(row(&list, "user-2:web")["track_name"], "Mysterons");
+
+    for user in &users {
+        beat(user, "Roads", true, 20_000);
+    }
+    presence.reconcile_source("jellyfin", vec![]);
+    let (_, list) = next_list().await.expect("the pauses are sent");
+    assert_eq!(row(&list, "user-1:web")["is_paused"], true);
+    assert_eq!(next_list().await, None, "nobody plays");
+    beat("user-1", "Roads", true, 22_000);
+    let (_, list) = next_list().await.expect("a paused seek is sent");
+    assert_eq!(row(&list, "user-1:web")["progress_ms"], 22_000);
 }
 
 // ---------------------------------------------------------------------------
@@ -3318,7 +3406,10 @@ const SECOND_TRACK: &str = "\
 /// Whether the presence sweep at `at` (unix seconds) keeps the listener's
 /// compat entry.
 fn present_at(rig: &Rig, at: i64) -> bool {
-    rig.deps.presence.sweep(at);
+    let now_ms = rig.clock.now_ms();
+    rig.clock.set(at * 1000);
+    rig.deps.presence.sweep();
+    rig.clock.set(now_ms);
     !rig.deps.presence.snapshot().is_empty()
 }
 

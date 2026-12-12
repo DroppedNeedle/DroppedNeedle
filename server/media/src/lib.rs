@@ -34,7 +34,7 @@ use crate::history::sync::{self as history_sync, SyncJobs};
 use crate::playback::PlaybackDeps;
 use crate::playback::forwarding::{Courier, NowPlayingSender, NowPlayingWorker, ScrobbleJobs};
 use crate::playback::listening_routes::{ListeningDeps, MixGrants};
-use crate::playback::presence::PresenceRegistry;
+use crate::playback::presence::{self, PresenceRegistry};
 use crate::playback::report::ScrobbleDedup;
 use crate::playback::reports::{ReportQueue, run_report_worker};
 use crate::playback::sessions::SessionStore;
@@ -95,6 +95,7 @@ pub const MEDIA_WORKERS: &str = "media-workers";
 /// Every always-on media loop, by name.
 pub const LOOPS: &[&str] = &[
     MEDIA_WORKERS,
+    presence::JOB_NAME,
     warmup::JELLYFIN_JOB,
     warmup::NAVIDROME_JOB,
     warmup::PLEX_JOB,
@@ -276,7 +277,7 @@ impl MediaSetup {
         );
         let (now_playing, slots) =
             NowPlayingSender::channel(store.clone(), users.lastfm_switch.clone());
-        let presence = PresenceRegistry::new(platform.events.clone());
+        let presence = PresenceRegistry::new(platform.events.clone(), platform.clock.clone());
         let listening = ListeningDeps {
             store: store.listening().clone(),
             verifier: Arc::new(providers.listenbrainz.clone()),
@@ -349,13 +350,12 @@ impl MediaSetup {
 
     /// What the jobs bundle reads from media: the presence registry the
     /// playback routes write, the bundle's connection resolver and MBID
-    /// index, the platform's same-host client and its clock.
+    /// index, and the platform's same-host client.
     pub fn jobs(&self, platform: &Platform) -> MediaJobs {
         MediaJobs::new(
             self.playback.presence.clone(),
             self.remotes.service.resolver().clone(),
             platform.http.same_host_redirects().clone(),
-            platform.clock.clone(),
             self.remotes.service.index().clone(),
         )
     }
