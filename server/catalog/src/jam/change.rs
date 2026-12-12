@@ -30,7 +30,8 @@ pub(super) struct Change<'a> {
     songs: Option<Songs>,
     /// The songs added.
     added: Vec<JamSong>,
-    /// Whether anyone came, went or changed state.
+    /// Whether the people go along: anyone came, went or changed state, or
+    /// another song plays.
     pub people_moved: bool,
     /// Who hears more than the change itself.
     notices: Vec<(String, JamNoticeKind)>,

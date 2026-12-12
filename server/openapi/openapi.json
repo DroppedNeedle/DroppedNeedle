@@ -62615,7 +62615,7 @@
       },
       "JamChanged": {
         "type": "object",
-        "description": "`jam_changed`: what a Jam looks like after a change, sent to everyone in\nit. Every change raises `revision` by one, and messages leave in that\norder. What did not move is absent, so someone who holds the revision\nbefore this one takes it as it is, and anyone else reads the Jam again.\nReading a Jam answers the same shape with nothing left out.\n\nTwo things change with no message and no new revision: a person whose\naccount is deleted is gone, a host with the whole Jam, and one who chose\nanother display name has it. Only a read, or the next message with\n`people`, shows either.",
+        "description": "`jam_changed`: what a Jam looks like after a change, sent to everyone in\nit. Every change raises `revision` by one, and messages leave in that\norder. What did not move is absent, so someone who holds the revision\nbefore this one takes it as it is, and anyone else reads the Jam again.\nReading a Jam answers the same shape with nothing left out.\n\nTwo things change with no message and no new revision: a person whose\naccount is deleted is gone, a host with the whole Jam, and one who chose\nanother display name has it. Only a read, or the next message with\n`people`, shows either, and that comes with the next song at the latest.",
         "required": [
           "id",
           "revision",
@@ -62650,7 +62650,7 @@
             "items": {
               "$ref": "#/components/schemas/JamPerson"
             },
-            "description": "Everyone in it or asked to it. Absent when nobody came, went or\nchanged state."
+            "description": "Everyone in it or asked to it. Absent when nobody came, went or\nchanged state and the same song plays."
           },
           "playing": {
             "$ref": "#/components/schemas/JamPlaying",
