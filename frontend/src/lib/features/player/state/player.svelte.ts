@@ -100,8 +100,8 @@ const PRELOAD_RELEASE_S = 15;
 type RecoveryPhase = 'idle' | 'loading' | 'retrying' | 'fallingBack' | 'failed';
 // A rejoin loads the same track again, after the browser refused it at a join
 // or the server could not send it: the same play goes on, so it spends no
-// recovery step and keeps what recovery knows. A resume loads a restored
-// track, or one that failed for good when Play is pressed on it.
+// recovery step and keeps what recovery knows. A resume loads the track Play
+// is pressed on, restored and not loaded yet, or failed for good.
 type LoadKind = 'fresh' | 'retry' | 'fallback' | 'rejoin' | 'resume';
 
 interface Recovery {
@@ -116,6 +116,8 @@ interface Recovery {
 	directFailed: boolean;
 	/** The item moved to another source once already. */
 	fellBack: boolean;
+	/** The track was brought back and not heard yet: if it fails, none starts in its place. */
+	restored: boolean;
 	/** Seconds heard since the last load, counted from the player's own progress. */
 	heard: number;
 	lastPosition: number;
@@ -192,6 +194,7 @@ function createPlayerStore() {
 		transcoded: false,
 		directFailed: false,
 		fellBack: false,
+		restored: false,
 		heard: 0,
 		lastPosition: 0,
 		skipTimer: null
@@ -536,7 +539,7 @@ function createPlayerStore() {
 		currentSource = null;
 		if (kind === 'fresh') {
 			newPlay(playEndFrom(playbackState, 'skipped'));
-			listenerPaused = false;
+			listenerPaused = recovery.restored = false;
 			progress = at;
 			duration = 0;
 		}
@@ -700,8 +703,8 @@ function createPlayerStore() {
 			return;
 		}
 		const convertingOff = reason === 'converting_off';
-		// With a song paused, or restored and not played yet, nothing else starts by itself.
-		if (!listenerPaused && !locked && order.next() !== null) {
+		// With a song paused, or restored and not heard yet, nothing else starts by itself.
+		if (!listenerPaused && !recovery.restored && !locked && order.next() !== null) {
 			sayFailed(`Skipped "${trackName}": ${why}`, 'warning', convertingOff);
 			recovery.skipTimer = setTimeout(() => {
 				recovery.skipTimer = null;
@@ -825,7 +828,7 @@ function createPlayerStore() {
 			if (state === 'playing') {
 				serverWait.over();
 				unheard = false;
-				listenerPaused = false;
+				listenerPaused = recovery.restored = false;
 				floorStopped = false;
 				recovery.failed = [];
 				session.playing();
@@ -940,7 +943,7 @@ function createPlayerStore() {
 		duration = queue[currentIndex]?.duration ?? 0;
 		playbackState = 'paused';
 		// It waits for Play, as one the listener paused.
-		listenerPaused = true;
+		listenerPaused = recovery.restored = true;
 	}
 
 	// The next person on this browser never resumes the last one's listening. Their
@@ -1183,10 +1186,10 @@ function createPlayerStore() {
 			if (!resume) return;
 			if (!sameSongs) changeQueue();
 			setQueue(resume);
+			// It loads at Play: a tab nobody listens to holds no stream and no conversion.
 			hold(buildNowPlayingMetadata(resume.currentItem), resume.progress);
-			// A video starts by itself once it is loaded, so that waits for Play.
-			if (resume.currentItem.sourceType === 'youtube') return;
-			void loadQueueItem(resume.currentIndex, 'resume');
+			// Read now, so the queue can mark what will not play and Play need not wait to hear it.
+			if (queue.some(needsConversion)) void readConversion();
 		})
 	};
 }

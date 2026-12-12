@@ -210,11 +210,13 @@
 			cleanupResumeListeners?.();
 			cleanupResumeListeners = null;
 		};
-		document.addEventListener('click', resumeAudioContext, { once: true });
-		document.addEventListener('keydown', resumeAudioContext, { once: true });
+		// Before what was pressed hears of it: a deck it claims first stays locked.
+		const first = { once: true, capture: true };
+		document.addEventListener('click', resumeAudioContext, first);
+		document.addEventListener('keydown', resumeAudioContext, first);
 		cleanupResumeListeners = () => {
-			document.removeEventListener('click', resumeAudioContext);
-			document.removeEventListener('keydown', resumeAudioContext);
+			document.removeEventListener('click', resumeAudioContext, first);
+			document.removeEventListener('keydown', resumeAudioContext, first);
 		};
 
 		if (browser) {
