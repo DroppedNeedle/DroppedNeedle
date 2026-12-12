@@ -6,9 +6,12 @@
 use crate::common::Probe;
 use crate::common::ScratchDir;
 use crate::common::auth::{test_principal, with_test_principal};
+use crate::common::until;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -19,9 +22,7 @@ use droppedneedle_kernel::db::{DbConfig, DbRuntime, Lane, open_runtime};
 use droppedneedle_kernel::events::EventHub;
 use droppedneedle_kernel::runtime_config::crypto::Crypto;
 use droppedneedle_media::playback::listening::{ListeningStore, PrefsPatch};
-use droppedneedle_media::playback::listening_routes::{
-    ListeningDeps, MixGrants, routes, update_prefs,
-};
+use droppedneedle_media::playback::listening_routes::{ListeningDeps, MixGrants, routes};
 use droppedneedle_media::playback::models::MixGrantState;
 use droppedneedle_media::playback::ports::Visibility;
 use droppedneedle_media::playback::presence::{PresenceRegistry, PresenceUpdate};
@@ -56,8 +57,12 @@ impl ListenBrainzVerifier for Verifier {
     }
 }
 
-/// The grant answered by role alone: no requests side behind it.
-struct RoleOnlyGrants;
+/// The grant answered by role alone: no requests side behind it. It
+/// remembers that a toggle reached it.
+#[derive(Default)]
+struct RoleOnlyGrants {
+    toggled: AtomicBool,
+}
 
 impl MixGrants for RoleOnlyGrants {
     fn on_toggle<'a>(
@@ -66,6 +71,7 @@ impl MixGrants for RoleOnlyGrants {
         _role: Role,
         _enabled: bool,
     ) -> BoxFuture<'a, ()> {
+        self.toggled.store(true, Ordering::SeqCst);
         Box::pin(async {})
     }
 
@@ -87,6 +93,7 @@ impl MixGrants for RoleOnlyGrants {
 struct Rig {
     deps: ListeningDeps,
     verifier: Arc<Verifier>,
+    grants: Arc<RoleOnlyGrants>,
     runtime: DbRuntime,
     _scratch: ScratchDir,
 }
@@ -106,19 +113,22 @@ async fn rig() -> Rig {
     let runtime = crate::common::scratch_runtime(&scratch.join("app.db")).await;
     mirror_user(&runtime, "user-1").await;
     let verifier = Arc::new(Verifier(Mutex::new(connected())));
+    let grants = Arc::new(RoleOnlyGrants::default());
     let platform = crate::common::platform::TestPlatform::on(runtime.db(), &scratch)
         .build()
         .await;
     let deps = ListeningDeps {
         store: store_over(&runtime),
         verifier: verifier.clone(),
-        mix: Arc::new(RoleOnlyGrants),
+        mix: grants.clone(),
         presence: PresenceRegistry::new(EventHub::new()),
         history: crate::common::history_store(&platform),
+        saves: Arc::default(),
     };
     Rig {
         deps,
         verifier,
+        grants,
         runtime,
         _scratch: scratch,
     }
@@ -346,7 +356,8 @@ async fn scrobble_store_rows_survive_reopen() {
 }
 
 /// Privacy: a user who sets their now-playing visibility to offline drops
-/// out of the live feed at once, not after a restart.
+/// out of the live feed at once, not after a restart. What a save leads to
+/// happens even when the client hangs up while the save waits for its turn.
 #[tokio::test]
 async fn saved_visibility_reaches_the_live_presence_feed() {
     let rig = rig().await;
@@ -371,17 +382,44 @@ async fn saved_visibility_reaches_the_live_presence_feed() {
         |_| Ok("full".to_owned()),
     );
     assert_eq!(registry.snapshot().len(), 1);
-    update_prefs(
-        &rig.deps,
-        "user-1",
-        Role::User,
-        &PrefsPatch {
-            now_playing_visibility: Some(Visibility::Offline),
-            ..PrefsPatch::default()
-        },
-    )
-    .await
-    .unwrap();
-    assert!(registry.snapshot().is_empty(), "offline hides the session");
+
+    let (entered, inside) = tokio::sync::oneshot::channel();
+    let (let_go, release) = std::sync::mpsc::channel::<()>();
+    let db = rig.runtime.db().clone();
+    let holder = tokio::spawn(async move {
+        db.write(Lane::Background, "brief-hold", move |_| {
+            let _ = entered.send(());
+            let _ = release.recv();
+            Ok::<_, droppedneedle_kernel::db::DbError>(())
+        })
+        .await
+    });
+    inside.await.expect("the lane is held");
+    let router = with_test_principal(
+        routes().with_state(rig.deps.clone()).into_router(),
+        user_session("user-1"),
+    );
+    let save = router.oneshot(put(
+        "/api/v3/me/scrobble-preferences",
+        serde_json::json!({"now_playing_visibility": "offline", "auto_request_personal_mix": true}),
+    ));
+    let hung_up = tokio::time::timeout(Duration::from_millis(200), save).await;
+    assert!(hung_up.is_err(), "the save waits behind the held lane");
+    drop(let_go);
+    holder.await.unwrap().expect("the hold commits");
+
+    until("the save lands", || async {
+        let prefs = rig.deps.store.prefs("user-1").await;
+        (prefs.now_playing_visibility == Visibility::Offline).then_some(())
+    })
+    .await;
+    until("offline hides the session", || async {
+        registry.snapshot().is_empty().then_some(())
+    })
+    .await;
+    until("the toggle reaches the grant", || async {
+        rig.grants.toggled.load(Ordering::SeqCst).then_some(())
+    })
+    .await;
     rig.runtime.shutdown().await;
 }

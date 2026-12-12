@@ -32,9 +32,7 @@ use droppedneedle_kernel::mount::{Routes, routes};
 use droppedneedle_plugins::models::StatusMessage;
 use droppedneedle_providers::listenbrainz::ListenBrainzVerifier;
 
-use super::listening::{
-    BoxFuture, LinkSaveError, ListenBrainzLink, ListeningStore, PrefsPatch, ScrobblePrefs,
-};
+use super::listening::{BoxFuture, LinkSaveError, ListenBrainzLink, ListeningStore, PrefsPatch};
 use super::models::{
     LinkStatus, ListenBrainzConnectRequest, MixGrantState, ScrobblePreferences,
     ScrobblePreferencesUpdate, ScrobbleStatus,
@@ -80,6 +78,10 @@ pub struct ListeningDeps {
     pub presence: PresenceRegistry,
     /// The listening history a new link imports.
     pub history: Arc<HistoryStore>,
+    /// One preference save at a time, first come first served: a save and
+    /// what it leads to finish before the next starts, so the live feed
+    /// never ends on an older choice than the stored one.
+    pub saves: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Every way a ListenBrainz connect can fail.
@@ -138,23 +140,33 @@ pub async fn connect_listenbrainz(
 /// else; a saved visibility applies to the live feed at once; only a real
 /// change of the auto-request toggle reaches the grant, so sending an
 /// unchanged full object back never queues a grant again.
-pub async fn update_prefs(
+///
+/// It all runs on a task of its own: the save lands even when the client
+/// hangs up while it waits, and a hidden person must not stay on the feed.
+async fn update_prefs(
     deps: &ListeningDeps,
     user_id: &str,
     role: Role,
-    patch: &PrefsPatch,
-) -> Result<ScrobblePrefs, DbError> {
-    let before = deps.store.prefs(user_id).await;
-    deps.store.update_prefs(user_id, patch).await?;
-    if let Some(visibility) = patch.now_playing_visibility {
-        deps.presence.set_visibility(user_id, visibility.as_str());
-    }
-    if let Some(enabled) = patch.auto_request_personal_mix
-        && enabled != before.auto_request_personal_mix
-    {
-        deps.mix.on_toggle(user_id, role, enabled).await;
-    }
-    Ok(deps.store.prefs(user_id).await)
+    patch: PrefsPatch,
+) -> Result<(), DbError> {
+    let (deps, user_id) = (deps.clone(), user_id.to_owned());
+    let saved = tokio::spawn(async move {
+        let _turn = deps.saves.lock().await;
+        let before = deps.store.prefs(&user_id).await;
+        deps.store.update_prefs(&user_id, &patch).await?;
+        if let Some(visibility) = patch.now_playing_visibility {
+            deps.presence.set_visibility(&user_id, visibility.as_str());
+        }
+        if let Some(enabled) = patch.auto_request_personal_mix
+            && enabled != before.auto_request_personal_mix
+        {
+            deps.mix.on_toggle(&user_id, role, enabled).await;
+        }
+        Ok(())
+    });
+    saved
+        .await
+        .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
 }
 
 async fn prefs_response(deps: &ListeningDeps, user_id: &str, role: Role) -> ScrobblePreferences {
@@ -225,12 +237,12 @@ pub async fn update_scrobble_preferences(
         auto_request_personal_mix: body.auto_request_personal_mix,
         year_review_include_listens: body.year_review_include_listens,
     };
-    match update_prefs(&deps, user.user_id(), user.role(), &patch).await {
-        Ok(_) => Ok(Json(
-            prefs_response(&deps, user.user_id(), user.role()).await,
-        )),
-        Err(error) => Err(store_error(error)),
-    }
+    update_prefs(&deps, user.user_id(), user.role(), patch)
+        .await
+        .map_err(store_error)?;
+    Ok(Json(
+        prefs_response(&deps, user.user_id(), user.role()).await,
+    ))
 }
 
 /// Read the caller's scrobble delivery health for Last.fm and ListenBrainz.
