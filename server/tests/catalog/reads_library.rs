@@ -436,6 +436,12 @@ async fn recording_tracks_page_exact_copies_without_guessed_or_unavailable_track
     assert_eq!(other_listener_last["items"][0]["favorite"], false);
     let (status, _) = get(app.clone(), &format!("{other}?cursor={cursor}")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Removing the file match must not restore the tag on a flagged album.
+    seed(
+        &fixture,
+        "DELETE FROM local_track_external_identities WHERE local_track_id = 't6'",
+    )
+    .await;
     for track in ["t2", "t6", "tg4", "unknown"] {
         let (status, empty) = get(
             app.clone(),
