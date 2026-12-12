@@ -48,7 +48,10 @@ const toMs = (seconds: number) => Math.round(seconds * 1000);
  * pause, stop when it ends or is left. A page unload sends the stop as a
  * beacon. A track that was loaded but never played (a restored queue)
  * reports nothing, so a reload never counts a play twice. Reports are
- * best-effort: a failed one never touches playback.
+ * best-effort: a failed one never touches playback, and nothing waits for
+ * one but the next. They go out one at a time, since the server passes them
+ * on as they arrive and a media server ends whatever it has playing when a
+ * stop comes in: a late stop would end the next track there.
  */
 export function createPlaybackSession(options: SessionOptions) {
 	let active: SessionKey | null = null;
@@ -57,6 +60,14 @@ export function createPlaybackSession(options: SessionOptions) {
 	let started = false;
 	let startMs = 0;
 	let lengthMs: number | undefined;
+	let sending: Promise<void> = Promise.resolve();
+
+	/** Sends a report once the one before it is answered or given up. */
+	function send(report: () => Promise<unknown>): Promise<void> {
+		const sent = sending.then(report).then(() => {});
+		sending = sent.catch(() => {});
+		return sent;
+	}
 
 	function stopInterval(): void {
 		if (interval) clearInterval(interval);
@@ -72,14 +83,15 @@ export function createPlaybackSession(options: SessionOptions) {
 		return lengthMs;
 	}
 
-	async function sendProgress(key: SessionKey, seconds: number, isPaused: boolean) {
-		await reportPlaybackProgress({
+	function sendProgress(key: SessionKey, seconds: number, isPaused: boolean): Promise<void> {
+		const progress = {
 			source: key.source,
 			track_id: key.trackId,
 			position_ms: toMs(seconds),
 			duration_ms: durationMs(),
 			is_paused: isPaused
-		});
+		};
+		return send(() => reportPlaybackProgress(progress));
 	}
 
 	function handleBeforeUnload(): void {
@@ -129,12 +141,13 @@ export function createPlaybackSession(options: SessionOptions) {
 				started = true;
 				startMs = toMs(options.position().seconds);
 				listen(true);
-				void startPlaybackSession({
+				const start = {
 					source: key.source,
 					track_id: key.trackId,
 					position_ms: startMs,
 					duration_ms: durationMs()
-				}).catch(() => {
+				};
+				void send(() => startPlaybackSession(start)).catch(() => {
 					// The session stays open: its later reports are sent regardless.
 				});
 			}
@@ -163,14 +176,15 @@ export function createPlaybackSession(options: SessionOptions) {
 			const length = durationMs();
 			clear();
 			if (!key) return;
+			const stop = {
+				source: key.source,
+				track_id: key.trackId,
+				position_ms: toMs(seconds),
+				start_position_ms: from,
+				duration_ms: length
+			};
 			try {
-				await stopPlaybackSession({
-					source: key.source,
-					track_id: key.trackId,
-					position_ms: toMs(seconds),
-					start_position_ms: from,
-					duration_ms: length
-				});
+				await send(() => stopPlaybackSession(stop));
 			} catch {
 				// Best-effort, like every session report.
 			}

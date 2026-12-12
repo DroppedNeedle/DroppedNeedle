@@ -129,11 +129,16 @@ function isReply(value: unknown): value is FakeReply {
 	return typeof value === 'object' && value !== null && replyBrand in value;
 }
 
+// Every answer of the server's own names its request; a proxy's page (`textReply`) does not.
+const FROM_SERVER = { 'x-request-id': 'fake-request' };
+
 function jsonResponse(status: number, body: unknown): Response {
-	if (body === undefined) return new Response(null, { status: status === 200 ? 204 : status });
+	if (body === undefined) {
+		return new Response(null, { status: status === 200 ? 204 : status, headers: FROM_SERVER });
+	}
 	return new Response(JSON.stringify(body), {
 		status,
-		headers: { 'Content-Type': 'application/json' }
+		headers: { 'Content-Type': 'application/json', ...FROM_SERVER }
 	});
 }
 

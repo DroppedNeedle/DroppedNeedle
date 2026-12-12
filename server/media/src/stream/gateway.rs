@@ -246,6 +246,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
                     cause: "transcode plan carries no codec".to_owned(),
                 })?;
                 let (body, lease) = if head_only {
+                    self.check_slots(request)?;
                     drop(opened);
                     (MediaBody::Empty, Some(lease))
                 } else {
@@ -271,6 +272,15 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
                 })
             }
         }
+    }
+
+    /// A HEAD that runs no ffmpeg, refused while none could run if the
+    /// request asks for that ([`StreamOpen::head_checks_slots`]).
+    fn check_slots(&self, request: &StreamOpen) -> Result<(), StreamFault> {
+        if request.head_checks_slots && !self.transcoder.has_room(&request.user_id) {
+            return Err(StreamFault::Capacity);
+        }
+        Ok(())
     }
 
     /// Resolve the file, its content type, and the plan.
@@ -389,6 +399,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
             lease: None,
         };
         if head_only {
+            self.check_slots(request)?;
             out.lease = Some(lease);
             return Ok(out);
         }
@@ -592,6 +603,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
             lease: None,
         };
         if head_only {
+            self.check_slots(request)?;
             media.lease = Some(lease);
             return Ok(media);
         }

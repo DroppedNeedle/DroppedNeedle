@@ -84,8 +84,11 @@ function fakeDeck(): FakeDeck {
 		},
 		fail() {
 			error = { code: MEDIA_ERR_NETWORK };
+			const asked = !paused;
 			paused = true;
 			element.dispatchEvent(new Event('error'));
+			// Nobody paused it, but a deck in the page says so as well.
+			if (asked) element.dispatchEvent(new Event('pause'));
 		}
 	};
 }

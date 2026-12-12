@@ -667,6 +667,12 @@ pub trait Transcoder: Send + Sync {
         principal: &str,
         direct: Option<OwnedDirectLease>,
     ) -> impl Future<Output = Result<ChunkStream, TranscodeError>> + Send;
+
+    /// Whether an ffmpeg slot is free for `principal` now. True for one that
+    /// counts no slots.
+    fn has_room(&self, _principal: &str) -> bool {
+        true
+    }
 }
 
 /// The [`Transcoder`] implementation: a spawner plus the ffmpeg gate.
@@ -708,6 +714,10 @@ impl<S: FfmpegSpawner> Transcoder for FfmpegTranscoder<S> {
                 _direct: direct,
             },
         ))
+    }
+
+    fn has_room(&self, principal: &str) -> bool {
+        self.gate.has_room(principal)
     }
 }
 

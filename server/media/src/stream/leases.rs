@@ -208,6 +208,16 @@ impl<P: Pool> Gate<P> {
         }
     }
 
+    /// Whether an acquire for `key` would get a slot now, without waiting.
+    pub fn has_room(&self, key: &str) -> bool {
+        let state = self.lock();
+        state.active < self.limits.global && self.key_has_room(&state, key)
+    }
+
+    fn key_has_room(&self, state: &GateState, key: &str) -> bool {
+        state.active_by_key.get(key).copied().unwrap_or(0) < self.limits.per_key
+    }
+
     /// Slots currently held.
     pub fn active(&self) -> usize {
         self.lock().active
@@ -225,13 +235,11 @@ impl<P: Pool> Gate<P> {
         if state.active >= self.limits.global {
             return false;
         }
-        let has_room =
-            |key: &str| state.active_by_key.get(key).copied().unwrap_or(0) < self.limits.per_key;
         for waiter in &state.waiters {
             if waiter.id == id {
-                return has_room(&waiter.key);
+                return self.key_has_room(state, &waiter.key);
             }
-            if has_room(&waiter.key) {
+            if self.key_has_room(state, &waiter.key) {
                 return false;
             }
         }

@@ -170,6 +170,7 @@
 
 	const isYouTube = $derived(playerStore.nowPlaying?.sourceType === 'youtube');
 	const isError = $derived(playerStore.playbackState === 'error');
+	const serverNote = $derived(playerStore.serverNote);
 	const unplayableReason = $derived(
 		isError && playerStore.currentQueueItem
 			? playerStore.unplayableReasonFor(playerStore.currentQueueItem)
@@ -361,7 +362,13 @@
 							</a>
 						{:else if np.trackName}{np.trackName}{:else}{@render albumName()}{/if}
 					</p>
-					<p class="truncate text-xs text-muted md:text-[0.8125rem]">
+					<!-- A phone has room for the title and the note, so the note takes this line's place there. -->
+					<p
+						class={[
+							'truncate text-xs text-muted md:text-[0.8125rem]',
+							serverNote && 'max-sm:hidden'
+						]}
+					>
 						{#if np.trackName}{@render albumName()}<span class="px-1" aria-hidden="true">
 								·
 							</span>{/if}{@render artistName()}
@@ -434,6 +441,10 @@
 									Turn on
 								</a>
 							{/if}
+						</p>
+					{:else if serverNote}
+						<p class="line-clamp-2 text-xs font-semibold text-muted" role="status">
+							{serverNote}
 						</p>
 					{:else}
 						<div class="mt-1 hidden items-center gap-1.5 sm:flex">

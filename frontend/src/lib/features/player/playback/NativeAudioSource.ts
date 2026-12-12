@@ -13,6 +13,8 @@ const HAVE_FUTURE_DATA = 3;
 export const UNPLAYABLE_ERROR = 'UNPLAYABLE';
 /** The server would not send the stream; the error's message is the StreamRefusal. */
 export const STREAM_REFUSED = 'STREAM_REFUSED';
+/** The browser wants a press before it plays sound; the stream itself is fine. */
+export const AUTOPLAY_BLOCKED = 'AUTOPLAY_BLOCKED';
 
 type NativeSourceType = 'jellyfin' | 'local' | 'navidrome' | 'plex';
 
@@ -51,6 +53,9 @@ export class NativeAudioSource implements PlaybackSource {
 	private destroyed = false;
 	// Asked to play since the last load: only then can it stall.
 	private started = false;
+	// The failure the server is being asked about, until it is reported.
+	private asking: symbol | null = null;
+	private rejectLoad: ((reason: Error) => void) | null = null;
 	private currentState: PlaybackState = 'idle';
 
 	constructor(
@@ -77,18 +82,13 @@ export class NativeAudioSource implements PlaybackSource {
 	async load(_info?: unknown): Promise<void> {
 		this.destroyed = false;
 		this.started = false;
+		this.asking = null;
 		this.cleanupListeners();
 		this.clearStallTimeout();
 		this.emitStateChange('loading');
 
 		await new Promise<void>((resolve, reject) => {
-			let settled = false;
-
-			const finalize = (action: () => void): void => {
-				if (settled || this.destroyed) return;
-				settled = true;
-				action();
-			};
+			this.rejectLoad = reject;
 
 			const emitProgress = () => {
 				const currentTime = this.getCurrentTime();
@@ -96,16 +96,10 @@ export class NativeAudioSource implements PlaybackSource {
 				this.progressCallbacks.forEach((cb) => cb(currentTime, duration));
 			};
 
-			const onReady = () => {
-				finalize(() => {
-					emitProgress();
-					this.readyCallbacks.forEach((cb) => cb());
-					resolve();
-				});
-			};
-
 			const onPlaying = () => {
 				this.clearStallTimeout();
+				// Sound came back while the server was asked: nothing failed after all.
+				this.asking = null;
 				if (this.currentState !== 'playing') {
 					this.emitStateChange('playing');
 				}
@@ -114,7 +108,9 @@ export class NativeAudioSource implements PlaybackSource {
 			const onPause = () => {
 				// A paused deck waits for its listener: data it stops fetching is not a stall.
 				this.clearStallTimeout();
-				if (this.audio.ended) return;
+				// The browser also says `pause` when a song ends or fails while it plays.
+				// Nobody paused that one; a press, a headset or a phone call comes with neither.
+				if (this.audio.ended || this.audio.error) return;
 				this.emitStateChange('paused');
 			};
 
@@ -137,24 +133,11 @@ export class NativeAudioSource implements PlaybackSource {
 
 			const onError = () => {
 				const code = this.audio.error?.code ?? 0;
-				const message = this.getMediaErrorMessage(code);
-				const failed = this.audio.src;
-				this.emitStateChange('error');
-				// The element reads a refused stream as one it cannot decode.
-				void this.refusalOf(failed).then((refusal) => {
-					if (this.destroyed) return;
-					if (refusal) {
-						this.emitError(STREAM_REFUSED, refusal);
-					} else {
-						this.emitError(
-							code === MEDIA_ERR_DECODE || code === MEDIA_ERR_SRC_NOT_SUPPORTED
-								? UNPLAYABLE_ERROR
-								: 'LOAD_ERROR',
-							message
-						);
-					}
-					finalize(() => reject(new Error(message)));
-				});
+				const unreadable = code === MEDIA_ERR_DECODE || code === MEDIA_ERR_SRC_NOT_SUPPORTED;
+				void this.fail(
+					unreadable ? UNPLAYABLE_ERROR : 'LOAD_ERROR',
+					this.getMediaErrorMessage(code)
+				);
 			};
 
 			const onStalled = () => {
@@ -162,25 +145,26 @@ export class NativeAudioSource implements PlaybackSource {
 			};
 
 			const timeoutHandle = setTimeout(() => {
-				if (settled || this.destroyed) return;
-				settled = true;
-				const message = `Native audio source load timed out after ${LOAD_TIMEOUT_MS}ms`;
-				if (this.lease.held()) this.audio.src = '';
+				if (this.destroyed) return;
+				void this.fail(
+					'LOAD_TIMEOUT',
+					`Native audio source load timed out after ${LOAD_TIMEOUT_MS}ms`
+				);
 				this.cleanupListeners();
-				this.clearStallTimeout();
-				this.emitError('LOAD_TIMEOUT', message);
-				reject(new Error(message));
+				if (this.lease.held()) this.audio.src = '';
 			}, LOAD_TIMEOUT_MS);
 
 			const readyEvents = ['canplay', 'loadedmetadata', 'loadeddata'];
 			const handleReady = () => {
 				clearTimeout(timeoutHandle);
 				// Single-shot: detach all ready listeners on first fire so the other
-				// two events can never re-enter onReady.
+				// two events never say it is ready again.
 				for (const event of readyEvents) {
 					this.unregisterListener(event, handleReady);
 				}
-				onReady();
+				emitProgress();
+				this.readyCallbacks.forEach((cb) => cb());
+				resolve();
 			};
 			for (const event of readyEvents) {
 				this.registerListener(event, handleReady);
@@ -297,13 +281,26 @@ export class NativeAudioSource implements PlaybackSource {
 		return this.seekable;
 	}
 
-	private async refusalOf(url: string): Promise<StreamRefusal | null> {
-		if (!this.whyRefused || !url) return null;
-		return this.whyRefused(url);
+	/**
+	 * Every failure ends here: the server is asked why, then it is reported,
+	 * once. The element reads a refused stream as one it cannot decode, and a
+	 * stall or a load that never came say nothing of the server at all.
+	 */
+	private async fail(code: string, message: string): Promise<void> {
+		if (this.asking) return;
+		const asking = (this.asking = Symbol());
+		const failed = this.audio.src;
+		this.clearStallTimeout();
+		this.emitStateChange('error');
+		const refusal = failed ? await this.whyRefused?.(failed) : null;
+		if (this.destroyed || this.asking !== asking) return;
+		this.emitError(refusal ? STREAM_REFUSED : code, refusal ?? message);
+		this.rejectLoad?.(new Error(message));
 	}
 
 	private restartPipe(transcode: LiveTranscode, seconds: number): void {
 		const wasPlaying = !this.audio.paused;
+		this.asking = null;
 		this.pipeStart = seconds;
 		this.audio.src = transcode.urlAt(seconds);
 		this.audio.load();
@@ -334,8 +331,7 @@ export class NativeAudioSource implements PlaybackSource {
 		this.clearStallTimeout();
 		this.stallTimeoutHandle = setTimeout(() => {
 			if (this.destroyed || this.audio.paused) return;
-			this.emitError('NETWORK_STALL', `Playback stalled for ${STALL_TIMEOUT_MS}ms`);
-			this.emitStateChange('error');
+			void this.fail('NETWORK_STALL', `Playback stalled for ${STALL_TIMEOUT_MS}ms`);
 		}, STALL_TIMEOUT_MS);
 	}
 
@@ -364,14 +360,13 @@ export class NativeAudioSource implements PlaybackSource {
 			// A new load interrupted this play: a seek or a track change, not a failure.
 			if (name === 'AbortError') return;
 			if (name === 'NotAllowedError') {
-				this.emitError('AUTOPLAY_BLOCKED', 'Playback failed. Browser may be blocking autoplay.');
-			} else {
-				this.emitError(
-					'PLAY_FAILED',
-					'Playback failed (' + (name || 'unknown error') + '). The server may not have responded.'
-				);
+				this.emitStateChange('error');
+				this.emitError(AUTOPLAY_BLOCKED, 'Playback failed. Browser may be blocking autoplay.');
+				return;
 			}
-			this.emitStateChange('error');
+			// A load that failed rejects this too, in the same moment: its own error says more.
+			if (this.destroyed || this.audio.error) return;
+			void this.fail('PLAY_FAILED', `Playback failed (${name || 'unknown error'}).`);
 		}
 	}
 
