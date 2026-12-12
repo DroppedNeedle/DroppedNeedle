@@ -29,9 +29,9 @@
 //! | stream/download | bytes | yes | decide() policy; ranges; 416; HEAD |
 //! | getTranscodeDecision | transcodeDecision | yes | POST-only, JSON-only |
 //! | getTranscodeStream | bytes | yes | signed params |
-//! | getPlaylists/getPlaylist | playlists/playlist | yes | streamable-only counts (#181) |
-//! | createPlaylist | playlist | yes | with playlistId = rewrite the served songs, hidden ones kept |
-//! | updatePlaylist/deletePlaylist | ok | yes | rename/public/add/remove-by-index (served songs) |
+//! | getPlaylists/getPlaylist | playlists/playlist | yes | streamable-only counts (#181); the Jam the caller is in is one ([`jam`]) |
+//! | createPlaylist | playlist | yes | with playlistId = rewrite the served songs, hidden ones kept; a Jam: 50 |
+//! | updatePlaylist/deletePlaylist | ok | yes | rename/public/add/remove-by-index (served songs); a Jam: add, the rest 50 |
 //! | star/unstar | ok | yes | prefix-routed, deduped; empty -> 10 |
 //! | getStarred2/getStarred | starred2/starred | yes | ID3 vs file shapes |
 //! | setRating | ok | yes | per user, 1-5; 0 clears; unknown target 70 |
@@ -118,6 +118,7 @@ pub mod auth;
 pub mod browse;
 pub mod error;
 pub mod ids;
+mod jam;
 pub mod library;
 pub mod media;
 pub mod models;

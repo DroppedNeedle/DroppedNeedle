@@ -7,6 +7,9 @@
 use droppedneedle_auth::{listed_user, shown_name};
 use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_kernel::events::{JamPersonState, JamPlaying};
+use droppedneedle_library::current_track;
+
+use crate::local::sql::LIVE_TRACK;
 
 droppedneedle_kernel::sql! {
     /// The live Jam user `?1` is in at `?2`, with their number in it and the
@@ -76,6 +79,29 @@ droppedneedle_kernel::sql! {
         added_by: Option<i64>,
         waits: bool,
         played: bool,
+    }
+    /// What is still to come in Jam `?1`, from the song that plays, `?2`, on:
+    /// each with the track `t` it plays as now. A song that waits has no
+    /// place, and one whose file has gone has no track, so neither is in it.
+    fragment TO_COME = " FROM catalog_jam_songs s JOIN local_tracks t ON t.id = ("
+        + (current_track!("s.track_id")) + ") AND " + LIVE_TRACK
+        + " WHERE s.jam_id = ?1 AND s.place >= \
+         (SELECT l.place FROM catalog_jam_songs l WHERE l.id = ?2)";
+    /// Those songs' tracks, in play order.
+    pub(super) TO_COME_TRACKS = "SELECT t.id" + TO_COME + " ORDER BY s.place";
+    /// How many they are and how long they last, each rounded to whole
+    /// seconds as an app is sent it, with when the Jam was made and whose it
+    /// is.
+    pub(super) AS_PLAYLIST = "SELECT j.created_at AS created_at, " + (shown_name!("u"))
+        + " AS host_name, n.songs AS songs, n.seconds AS seconds FROM (SELECT COUNT(*) AS songs, \
+         CAST(TOTAL(ROUND(t.duration_seconds)) AS INTEGER) AS seconds" + TO_COME
+        + ") n JOIN catalog_jams j ON j.id = ?1 JOIN auth_users u ON u.id = j.host_user_id";
+    /// A Jam as an app's list of playlists shows it.
+    pub(super) row PlaylistRow for [AS_PLAYLIST] {
+        created_at: Millis,
+        host_name: String,
+        songs: i64,
+        seconds: i64,
     }
 
     /// The display name user `?1` chose, if they chose one.

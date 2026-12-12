@@ -46,6 +46,8 @@ While you are in somebody's Jam, the menu of any song or album in the library ha
 
 Your songs may wait for the host's OK first. Those are at the top of the Jam, and you can take them back there. A name on a song says who asked for it. You can also take out a song of yours that has not started yet.
 
+In a Subsonic app, the Jam is one of your playlists: add songs to it there. See [What apps get](connect-your-app.md#what-apps-get).
+
 ## Your own queue
 
 - **In somebody's Jam,** nothing happens to it. Your player and your queue stay as they are, on this device and in your apps.

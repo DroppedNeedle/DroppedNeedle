@@ -1,7 +1,8 @@
 //! Type-prefixed Subsonic ids. Quirk (v2): the prefixes keep v2's spelling.
 //!
 //! Internal ids are local library ids for artists, albums and tracks, the
-//! playlist id and the genre slug. Unknown prefix decodes to error 70.
+//! playlist id, the Jam id and the genre slug. Unknown prefix decodes to
+//! error 70.
 //!
 //! An album's cover id is its id with the cover version after an
 //! underscore, `al-<id>_<version>`, as Navidrome sends it (see
@@ -25,6 +26,10 @@ pub enum IdKind {
     Track,
     /// `pl-` + playlist_id.
     Playlist,
+    /// `jm-` + Jam id. Apps are shown a Jam as a playlist, but it has a kind
+    /// of its own, so a method that takes playlists and knows no Jams
+    /// answers this id as one of the wrong kind and looks nothing up.
+    Jam,
     /// `ge-` + slug.
     Genre,
 }
@@ -37,6 +42,7 @@ impl IdKind {
             Self::Album => "al-",
             Self::Track => "tr-",
             Self::Playlist => "pl-",
+            Self::Jam => "jm-",
             Self::Genre => "ge-",
         }
     }
@@ -48,6 +54,7 @@ impl IdKind {
             Self::Album => "album",
             Self::Track => "track",
             Self::Playlist => "playlist",
+            Self::Jam => "Jam",
             Self::Genre => "genre",
         }
     }
@@ -85,6 +92,7 @@ pub fn decode(sid: &str) -> Result<(IdKind, String), SubsonicError> {
         IdKind::Album,
         IdKind::Track,
         IdKind::Playlist,
+        IdKind::Jam,
         IdKind::Genre,
     ] {
         if let Some(rest) = sid.strip_prefix(kind.prefix()) {

@@ -13,7 +13,7 @@ use super::params::SubsonicParameters;
 use super::picture::{INFO_SIZES, PictureKind};
 use super::records::{PlaylistDetail, PlaylistEntry, PlaylistRecord};
 use super::views::{ViewTrack, iso};
-use super::{Ctx, Outcome};
+use super::{Ctx, Outcome, jam};
 use crate::library::{CompatError, SoundSeed};
 use crate::subsonic::principal::CompatPrincipal;
 use droppedneedle_library::tags::lyrics::{AgentRole, LyricsKind, LyricsTrack};
@@ -90,31 +90,39 @@ fn playlist_view(
     owner: String,
     can_edit: bool,
 ) -> SPlaylist {
-    let total = tracks
-        .iter()
-        .map(|track| track.duration_seconds.round() as i64)
-        .sum::<i64>();
-    let songs = tracks
-        .iter()
-        .map(|track| ctx.child(track))
-        .collect::<Vec<_>>();
+    with_songs(ctx, playlist_head(record, owner, can_edit), tracks)
+}
+
+/// A playlist without its songs, their count and their length.
+fn playlist_head(record: &PlaylistRecord, owner: String, can_edit: bool) -> SPlaylist {
     SPlaylist {
         id: encode(IdKind::Playlist, &record.id),
         name: record.name.clone(),
-        comment: None,
         owner: Some(owner),
         public: Some(record.is_public),
         readonly: !can_edit,
-        songCount: songs.len() as i64,
-        duration: Some(total),
         created: record.created_at.clone(),
         changed: record.changed_at.clone(),
         coverArt: Some(encode(IdKind::Playlist, &record.id)),
-        entry: Some(songs),
+        ..SPlaylist::default()
     }
 }
 
-/// The playlists the caller may read, with streamable-only counts (#181).
+/// `playlist` with the songs it serves, which its count and length go by.
+pub(super) fn with_songs(ctx: &Ctx<'_>, playlist: SPlaylist, tracks: &[ViewTrack]) -> SPlaylist {
+    let seconds = tracks
+        .iter()
+        .map(|track| track.duration_seconds.round() as i64);
+    SPlaylist {
+        songCount: tracks.len() as i64,
+        duration: Some(seconds.sum()),
+        entry: Some(tracks.iter().map(|track| ctx.child(track)).collect()),
+        ..playlist
+    }
+}
+
+/// The playlists the caller may read, with streamable-only counts (#181),
+/// and the Jam they are in.
 pub async fn playlists(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
     let user_id = ctx.user()?.user_id().to_owned();
     let views = ctx
@@ -130,28 +138,23 @@ pub async fn playlists(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
         } else {
             view.owner_name.clone()
         };
-        let (song_count, duration) = (view.song_count, view.duration);
         out.push(SPlaylist {
-            id: encode(IdKind::Playlist, &record.id),
-            name: record.name.clone(),
-            comment: None,
-            owner: Some(owner),
-            public: Some(record.is_public),
-            readonly: !view.can_edit,
-            songCount: song_count,
-            duration: Some(duration),
-            created: record.created_at.clone(),
-            changed: record.changed_at.clone(),
-            coverArt: Some(encode(IdKind::Playlist, &record.id)),
-            entry: None,
+            songCount: view.song_count,
+            duration: Some(view.duration),
+            ..playlist_head(record, owner, view.can_edit)
         });
     }
+    out.extend(jam::listed(ctx).await?);
     Outcome::keyed("playlists", Wrap("playlist", out))
 }
 
 /// Playlist detail.
 pub async fn playlist(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
-    let pid = decode_expect(&ctx.p("id")?.unwrap_or_default(), IdKind::Playlist)?;
+    let sid = ctx.p("id")?.unwrap_or_default();
+    if let Some(jam_id) = jam::id(&sid) {
+        return jam::detail(ctx, jam_id).await;
+    }
+    let pid = decode_expect(&sid, IdKind::Playlist)?;
     let user_id = ctx.user()?.user_id().to_owned();
     let detail = ctx
         .store
@@ -162,6 +165,31 @@ pub async fn playlist(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
     Outcome::keyed("playlist", playlist_detail(ctx, &detail).await?)
 }
 
+/// The library tracks a repeated song parameter names.
+pub(super) fn song_ids(ctx: &Ctx<'_>, key: &str) -> Result<Vec<String>, SubsonicError> {
+    ctx.plist(key)?
+        .iter()
+        .map(|sid| decode_expect(sid, IdKind::Track))
+        .collect()
+}
+
+/// The tracks of `file_ids` the library holds, in their order and each as
+/// often as it is named.
+pub(super) async fn served_tracks(
+    ctx: &Ctx<'_>,
+    file_ids: &[String],
+) -> Result<Vec<ViewTrack>, SubsonicError> {
+    let by_id = ctx
+        .store
+        .get_tracks_by_file_ids(file_ids)
+        .await
+        .map_err(Ctx::store_err)?;
+    Ok(file_ids
+        .iter()
+        .filter_map(|id| by_id.get(id).cloned())
+        .collect())
+}
+
 /// Create a playlist, or rewrite the songs it serves when `playlistId` is
 /// given: songs the app is not shown stay where they are. Every read comes
 /// first and the change is one write with nothing read
@@ -169,23 +197,15 @@ pub async fn playlist(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
 /// safe. The answer lists the songs as read before the write.
 pub async fn create_playlist(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
     let user_id = ctx.user()?.user_id().to_owned();
-    let song_file_ids = ctx
-        .plist("songId")?
-        .iter()
-        .map(|sid| decode_expect(sid, IdKind::Track))
-        .collect::<Result<Vec<_>, _>>()?;
+    let song_file_ids = song_ids(ctx, "songId")?;
+    let playlist_id = ctx.p("playlistId")?;
+    if let Some(jam_id) = playlist_id.as_deref().and_then(jam::id) {
+        return jam::refuse(ctx, jam_id, "Change the Jam's songs in DroppedNeedle").await;
+    }
     let song_file_ids = current_tracks(ctx, song_file_ids).await?;
-    let by_id = ctx
-        .store
-        .get_tracks_by_file_ids(&song_file_ids)
-        .await
-        .map_err(Ctx::store_err)?;
-    let tracks: Vec<ViewTrack> = song_file_ids
-        .iter()
-        .filter_map(|fid| by_id.get(fid).cloned())
-        .collect();
+    let tracks = served_tracks(ctx, &song_file_ids).await?;
     let mut other_owner = None;
-    let record = match ctx.p("playlistId")? {
+    let record = match playlist_id {
         Some(playlist_id) => {
             let pid = decode_expect(&playlist_id, IdKind::Playlist)?;
             let name = ctx.p("name")?;
@@ -238,14 +258,13 @@ pub async fn create_playlist(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
 /// after the first lands a busy database answers as a failure: a busy
 /// answer tells the app nothing was done and to ask again.
 pub async fn update_playlist(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
-    let pid = decode_expect(&ctx.p("playlistId")?.unwrap_or_default(), IdKind::Playlist)?;
+    let sid = ctx.p("playlistId")?.unwrap_or_default();
+    if let Some(jam_id) = jam::id(&sid) {
+        return jam::update(ctx, jam_id).await;
+    }
+    let pid = decode_expect(&sid, IdKind::Playlist)?;
     let user_id = ctx.user()?.user_id().to_owned();
-    let add_file_ids = ctx
-        .plist("songIdToAdd")?
-        .iter()
-        .map(|sid| decode_expect(sid, IdKind::Track))
-        .collect::<Result<Vec<_>, _>>()?;
-    let add_file_ids = current_tracks(ctx, add_file_ids).await?;
+    let add_file_ids = current_tracks(ctx, song_ids(ctx, "songIdToAdd")?).await?;
     let mut remove_indices = Vec::new();
     for value in ctx.plist("songIndexToRemove")? {
         let single = SubsonicParameters::new(vec![("songIndexToRemove".to_owned(), value)]);
@@ -325,7 +344,11 @@ pub async fn update_playlist(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
 
 /// Delete a playlist.
 pub async fn delete_playlist(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
-    let pid = decode_expect(&ctx.p("id")?.unwrap_or_default(), IdKind::Playlist)?;
+    let sid = ctx.p("id")?.unwrap_or_default();
+    if let Some(jam_id) = jam::id(&sid) {
+        return jam::refuse(ctx, jam_id, "Leave or end the Jam in DroppedNeedle").await;
+    }
+    let pid = decode_expect(&sid, IdKind::Playlist)?;
     let user_id = ctx.user()?.user_id().to_owned();
     ctx.store
         .delete_playlist(&pid, &user_id)
@@ -1417,7 +1440,7 @@ pub async fn similar_songs_query(
         IdKind::Track => Some(SoundSeed::Track(&internal)),
         IdKind::Album => Some(SoundSeed::Album(&internal)),
         IdKind::Artist => Some(SoundSeed::Artist(&internal)),
-        IdKind::Playlist | IdKind::Genre => None,
+        IdKind::Playlist | IdKind::Jam | IdKind::Genre => None,
     };
     if let Some(seed) = seed {
         let found = ctx
@@ -1459,7 +1482,7 @@ async fn similar_seed_artist(
             .map_err(Ctx::store_err)?
             .and_then(|track| track.album_artist_mbid.or(track.artist_mbid))
             .ok_or_else(not_found),
-        IdKind::Playlist | IdKind::Genre => Err(SubsonicError::new(
+        IdKind::Playlist | IdKind::Jam | IdKind::Genre => Err(SubsonicError::new(
             NOT_FOUND,
             "Expected an artist, album or song id",
         )),

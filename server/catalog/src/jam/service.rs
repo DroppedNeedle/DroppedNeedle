@@ -18,8 +18,8 @@ use droppedneedle_kernel::platform::Platform;
 
 use super::change::{Change, Lists, add_person, jam_of, message, people_of, songs_of};
 use super::rules::Spot;
-use super::sql::{self, InviteRow, InvitedRow};
-use super::{IDLE_MS, JamInvite, JamWord, MAX_HELD, MAX_PEOPLE, MAX_SONGS, MyJam};
+use super::sql::{self, InviteRow, InvitedRow, PlaylistRow};
+use super::{IDLE_MS, JamInvite, JamPlaylist, JamWord, MAX_HELD, MAX_PEOPLE, MAX_SONGS, MyJam};
 use crate::local::store::LocalCatalog;
 use crate::local::stores::StoreError;
 
@@ -166,6 +166,48 @@ impl JamService {
             jam: Some(jam),
             invites,
         })
+    }
+
+    /// The Jam `user_id` is in, as their music apps list it. Apps ask over
+    /// and over, so its songs are counted, not read, and someone in no Jam
+    /// costs one look at an index.
+    pub async fn as_playlist(&self, user_id: &str) -> Result<Option<JamPlaylist>> {
+        let (user, now) = (user_id.to_owned(), self.clock.now_ms());
+        self.db
+            .read("jam.as_playlist", move |conn| {
+                // One snapshot: the song that plays is where the list starts.
+                let Some(jam) = jam_of(conn, &user, now)? else {
+                    return Ok(None);
+                };
+                let list = conn
+                    .prepare_cached(sql::AS_PLAYLIST.text())?
+                    .query_row(params![jam.id, jam.playing.song_id], PlaylistRow::read)?;
+                Ok(Some(JamPlaylist {
+                    id: jam.id,
+                    name: jam.name,
+                    host_name: (jam.me != jam.host).then_some(list.host_name),
+                    created_at: list.created_at.0,
+                    changed_at: jam.expires_at.0 - IDLE_MS,
+                    songs: list.songs,
+                    seconds: list.seconds,
+                }))
+            })
+            .await
+    }
+
+    /// The tracks of the songs [`Self::as_playlist`] counts, in order.
+    pub async fn to_come(&self, user_id: &str) -> Result<Vec<String>> {
+        let (user, now) = (user_id.to_owned(), self.clock.now_ms());
+        self.db
+            .read("jam.to_come", move |conn| {
+                // One snapshot, as above.
+                let jam = jam_of(conn, &user, now)?.ok_or(JamError::NotFound)?;
+                let mut tracks = conn.prepare_cached(sql::TO_COME_TRACKS.text())?;
+                let tracks =
+                    tracks.query_map(params![jam.id, jam.playing.song_id], |row| row.get(0))?;
+                Ok(tracks.collect::<rusqlite::Result<_>>()?)
+            })
+            .await
     }
 
     /// Start a Jam with `track_ids`, the first of which plays as `word`

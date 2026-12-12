@@ -19,6 +19,7 @@ use droppedneedle_catalog::collections::store::play_marks::MarkScope;
 use droppedneedle_catalog::collections::store::playlists::NewEntry;
 use droppedneedle_catalog::collections::store::ratings::{ItemRating, RatedKind};
 use droppedneedle_catalog::collections::{CollectionsState, error::CollectionsError};
+use droppedneedle_catalog::jam::{JamError, JamService};
 use droppedneedle_catalog::local::edition_tracks::album_tracks;
 use droppedneedle_catalog::local::player::{
     AlbumArtistCredit, AlbumOrder, AlbumQuery, PlayStat, PlayedValues, PlayerAlbum, PlayerIds,
@@ -133,6 +134,22 @@ impl From<CollectionsError> for CompatError {
     }
 }
 
+impl From<JamError> for CompatError {
+    fn from(error: JamError) -> Self {
+        match error {
+            JamError::NotFound => Self::NotFound,
+            JamError::NotAllowed(_) => Self::Forbidden,
+            // A conflict too: it would go out as code 0, which Feishin takes
+            // for a success, so a full Jam would seem to have taken the song.
+            JamError::Invalid(_) | JamError::PlaysElsewhere | JamError::Conflict(_) => {
+                Self::Invalid(error.to_string())
+            }
+            JamError::Db(error) => error.into(),
+            JamError::Library(error) => error.into(),
+        }
+    }
+}
+
 impl CompatError {
     /// The Subsonic code and user-safe message for a client fault (not
     /// found, not allowed, bad input); `None` for a server fault, which is
@@ -210,6 +227,8 @@ pub struct CompatLibrary {
     pub catalog: LocalCatalog,
     /// Shared playlists and favorites.
     pub collections: CollectionsState,
+    /// Jams, which a Subsonic app sees as a playlist.
+    pub jams: JamService,
     /// Stored or fetched lyrics.
     pub lyrics: Arc<dyn LyricsPort>,
     /// Cover art by MBID.
@@ -326,6 +345,7 @@ impl CompatLibrary {
             facts: KeptFacts::new(db.clone(), platform.clock.clone()),
             catalog: catalog_setup.local.catalog.clone(),
             collections: catalog_setup.collections.clone(),
+            jams: catalog_setup.jams.clone(),
             lyrics: catalog_setup.local.lyrics.clone(),
             covers: catalog_setup.covers.covers.clone(),
             artwork: catalog_setup.artwork.clone(),

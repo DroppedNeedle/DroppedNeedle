@@ -90,3 +90,24 @@ pub struct MyJam {
     /// The Jams that invite them, the newest invite first.
     pub invites: Vec<JamInvite>,
 }
+
+/// The Jam someone is in as their music apps list it: the song playing and
+/// those after it. Songs already played or waiting for an OK are not in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JamPlaylist {
+    /// The Jam.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// The display name its host chose, else "No display name". None when
+    /// it is their own Jam.
+    pub host_name: Option<String>,
+    /// When it started, unix milliseconds.
+    pub created_at: i64,
+    /// When it last changed, unix milliseconds.
+    pub changed_at: i64,
+    /// How many songs it holds that the library can play.
+    pub songs: i64,
+    /// Their length, seconds.
+    pub seconds: i64,
+}
