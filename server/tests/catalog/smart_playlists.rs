@@ -72,6 +72,23 @@ async fn phase_rated_tracks_paging_and_rating_changes(app: &TestApp) {
     let ada = app.login_user("page-ada").await;
     let bob = app.login_user("page-bob").await;
     phase_create_keys_are_account_scoped(app, &ada.authorization, &bob.authorization).await;
+    // Deleted playlists still protect their keys. Exhausting one listener's
+    // receipt budget cannot block another listener or unkeyed creates.
+    app.seed_with(
+        "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < 9999)
+         INSERT INTO catalog_smart_playlist_creates (user_id, idempotency_key) SELECT ?1, printf('key-%d',n) FROM seq",
+        [&bob.user_id],
+    ).await;
+    let body = json!({"name":"Too many","min_rating":4,"idempotency_key":"5bdf61c2-bbf0-4b34-a8c7-e56a363eb1f0"});
+    let (status, _) = app
+        .call(
+            "POST",
+            BASE,
+            &[("authorization", bob.authorization.as_str())],
+            Some(body),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     let auth = [("authorization", ada.authorization.as_str())];
     // Equal titles throughout exercise the file-id tie breaker at every boundary.
     app.seed(

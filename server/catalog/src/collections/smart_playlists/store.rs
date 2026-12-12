@@ -10,6 +10,9 @@ use crate::collections::{db::StoreError, error::CollectionsError, sql};
 
 /// Maximum saved smart playlists per user, keeping list reads bounded.
 pub(super) const MAX_SMART_PLAYLISTS: i64 = 100;
+// Retiring old keys would allow a delayed retry to recreate a deleted playlist.
+// Bound the receipts separately from the live playlists, per listener.
+const MAX_CREATE_KEYS: i64 = 10_000;
 
 /// Stored definition of one smart playlist without computed track count or covers.
 pub(super) struct SmartPlaylistDef {
@@ -38,6 +41,7 @@ pub(super) enum CreateOutcome {
     Reused(SmartPlaylistDef),
     /// A used key may never create another playlist.
     KeyConflict,
+    KeyLimitReached,
     /// The user already has [`MAX_SMART_PLAYLISTS`] saved rules.
     LimitReached,
 }
@@ -267,6 +271,13 @@ impl Owned<'_> {
                             return Ok(CreateOutcome::Reused(row.into()));
                         }
                         return Ok(CreateOutcome::KeyConflict);
+                    }
+                    let keys: i64 =
+                        tx.query_row(sql::COUNT_SMART_CREATES.text(), [&self.user_id], |row| {
+                            row.get(0)
+                        })?;
+                    if keys >= MAX_CREATE_KEYS {
+                        return Ok(CreateOutcome::KeyLimitReached);
                     }
                 }
                 let count: i64 =

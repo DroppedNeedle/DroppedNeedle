@@ -640,6 +640,40 @@ const SHIPPED: &[(&str, &str)] = &[
     ),
 ];
 
+#[test]
+fn smart_playlist_upgrades_keep_existing_rating_rules() {
+    let at = MIGRATIONS.iter().position(|m| m.version == 215).unwrap();
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO auth_users (id, display_name, role, created_at) VALUES ('u','Listener','trusted',1); \
+         INSERT INTO catalog_smart_playlists (id,user_id,name,min_rating) VALUES ('p','u','Liked',4)"
+    ).unwrap();
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT revision FROM catalog_smart_playlists WHERE id='p'"
+        ),
+        1
+    );
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at + 1], None)).unwrap();
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT count(*) FROM catalog_smart_playlists WHERE id='p' AND min_rating=4 AND create_hash IS NULL"
+        ),
+        1
+    );
+    assert_eq!(
+        scalar(&conn, "SELECT count(*) FROM catalog_smart_playlist_creates"),
+        0
+    );
+}
+
 /// 0214 adds the kind of thing a share was made from: a share made before
 /// keeps its row and reads as songs picked in an app.
 #[test]
@@ -7372,7 +7406,6 @@ fn every_registered_statement_prepares() {
 /// downloads it.
 /// The library management overview's per-root counts, which scan every
 /// indexed track across configured roots when an admin opens the overview.
-/// Smart filters can enumerate the library for explicitly requested exclusions.
 const TRACK_WALKS: &[&str] = &[
     "droppedneedle_catalog::collections::rotation::sql::ADDED_RECENTLY",
     "droppedneedle_catalog::collections::rotation::sql::NEVER_PLAYED",

@@ -1,9 +1,11 @@
 import { createInfiniteQuery, createQuery, useQueryClient } from '@tanstack/svelte-query';
 import type { Getter } from 'runed';
+import { ApiError } from '$lib/api/errors';
 import { api } from '$lib/api/client';
 import { v3 } from '$lib/api/v3/endpoint';
 import type { components } from '$lib/api/v3/openapi';
 import {
+	applyEffectsIn,
 	createAppMutation,
 	smartPlaylistChanged,
 	smartPlaylistRemoved
@@ -82,8 +84,19 @@ export const getSmartTracksQuery = (getId: Getter<string>) =>
 		};
 	});
 
-export const createSaveSmartPlaylistMutation = () =>
-	createAppMutation(
+function refreshOnConflict(
+	client: ReturnType<typeof useQueryClient>,
+	error: unknown,
+	{ userId, id }: { userId: string; id?: string }
+) {
+	if (id && error instanceof ApiError && error.status === 409 && authStore.user?.id === userId) {
+		return applyEffectsIn(client, [smartPlaylistChanged(userId, id)]);
+	}
+}
+
+export const createSaveSmartPlaylistMutation = () => {
+	const client = useQueryClient();
+	return createAppMutation(
 		() => ({
 			mutationFn: ({
 				id,
@@ -107,10 +120,12 @@ export const createSaveSmartPlaylistMutation = () =>
 						)
 					: api.v3.POST(v3('/api/v3/smart-playlists'), input);
 			},
+			onError: (error, variables) => refreshOnConflict(client, error, variables),
 			effects: (saved, variables) => [smartPlaylistChanged(variables.userId, saved.id)]
 		}),
-		useQueryClient()
+		client
 	);
+};
 
 export const createDeleteSmartPlaylistMutation = () => {
 	const client = useQueryClient();
@@ -138,6 +153,7 @@ export const createDeleteSmartPlaylistMutation = () => {
 				client.removeQueries({ queryKey: keys.smartDetail(userId, id) });
 				client.removeQueries({ queryKey: keys.smartTracks(userId, id) });
 			},
+			onError: (error, variables) => refreshOnConflict(client, error, variables),
 			effects: (_done, variables) => [smartPlaylistRemoved(variables.userId)]
 		}),
 		client

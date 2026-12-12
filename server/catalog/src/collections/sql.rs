@@ -74,6 +74,7 @@ droppedneedle_kernel::sql! {
     }
     pub(super) COUNT_SMART = "SELECT COUNT(*) FROM catalog_smart_playlists WHERE user_id = ?1";
     pub(super) INSERT_SMART = "INSERT INTO catalog_smart_playlists (user_id, id, name, min_rating, create_hash) VALUES (?1, ?2, ?3, ?4, ?5)";
+    pub(super) COUNT_SMART_CREATES = "SELECT COUNT(*) FROM catalog_smart_playlist_creates WHERE user_id = ?1";
     pub(super) RECORD_SMART_CREATE = "INSERT INTO catalog_smart_playlist_creates (user_id, idempotency_key, playlist_id) VALUES (?1, ?2, ?3)";
     pub(super) GET_SMART_CREATE = "SELECT p.id AS playlist_id, p.create_hash FROM catalog_smart_playlist_creates c LEFT JOIN catalog_smart_playlists p ON p.id = c.playlist_id AND p.user_id = c.user_id WHERE c.user_id = ?1 AND c.idempotency_key = ?2";
     pub(super) row SmartCreateRow for [GET_SMART_CREATE] {

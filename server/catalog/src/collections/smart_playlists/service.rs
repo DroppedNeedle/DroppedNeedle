@@ -130,6 +130,11 @@ impl<'a> SmartPlaylistsService<'a> {
                         .to_owned(),
                 });
             }
+            CreateOutcome::KeyLimitReached => {
+                return Err(CollectionsError::invalid(
+                    "This account has reached the smart playlist create key limit.",
+                ));
+            }
             CreateOutcome::LimitReached => {
                 return Err(CollectionsError::invalid(&format!(
                     "You can save at most {MAX_SMART_PLAYLISTS} smart playlists"
