@@ -35,14 +35,15 @@ export function placeOf(
 }
 
 /**
- * The one line that says what the Jam does, to someone who does not host it.
- * `lost`: the server is out of reach, so nothing here is sure any more.
+ * The one line that says what the Jam does, on a page that does not play it:
+ * a member's, or with `own` another of the host's.
  */
-export function statusOf(jam: Jam, { song, playing, over }: Place, lost: boolean): string {
-	if (lost) return 'Waiting for the server';
+export function statusOf(jam: Jam, { song, playing, over }: Place, own: boolean): string {
 	const isLast = jam.queue.at(-1) === song;
-	if (!playing) return `${hostOf(jam, true)} paused`;
-	if (over > 0 && isLast) return 'Nothing next. Add a song.';
-	if (over >= QUIET_MS) return `Waiting for ${hostOf(jam)}`;
-	return `${hostOf(jam, true)} is playing`;
+	if (!playing) return own ? 'Paused' : `${hostOf(jam, true)} paused`;
+	if (over > 0 && isLast) return own ? 'Nothing next' : 'Nothing next. Add a song.';
+	if (over >= QUIET_MS) {
+		return own ? 'Your other device or tab went quiet' : `Waiting for ${hostOf(jam)}`;
+	}
+	return own ? 'Playing on another device or tab' : `${hostOf(jam, true)} is playing`;
 }

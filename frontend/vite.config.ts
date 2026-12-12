@@ -101,6 +101,7 @@ const SHELL_CORE_PATHS = new Set([
 	'/src/lib/features/jam/queries/jam.svelte.ts',
 	'/src/lib/features/jam/state/copy.ts',
 	'/src/lib/features/jam/state/jamDrawer.svelte.ts',
+	'/src/lib/features/jam/state/loadHost.ts',
 	'/src/lib/features/player/state/queueMenuExtra.svelte.ts',
 	'/src/lib/media/AlbumImage.svelte',
 	'/src/lib/media/ArtistImage.svelte',

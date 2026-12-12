@@ -1,16 +1,23 @@
 <!--
 	The Jam in the top bar, drawn while the person is in one or invited to
-	one. It opens the drawer. Invites show their number until answered.
+	one. It opens the drawer. Its number is what waits for them: invites, or
+	for a host the songs people asked for.
 -->
 <script lang="ts">
 	import { UsersRound } from 'lucide-svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
-	import { currentInvites, currentJam } from '../queries/jam.svelte';
+	import { currentInvites, currentJam, hosts } from '../queries/jam.svelte';
 	import { jamDrawer } from '../state/jamDrawer.svelte';
 
 	const jam = $derived(currentJam());
-	const invites = $derived(jam ? 0 : currentInvites().length);
-	const label = $derived(jam ? jam.name : `${invites} Jam ${invites === 1 ? 'invite' : 'invites'}`);
+	const count = $derived.by(() => {
+		if (!jam) return currentInvites().length;
+		return hosts(jam) ? jam.waiting.length : 0;
+	});
+	const label = $derived.by(() => {
+		if (!jam) return `${count} Jam ${count === 1 ? 'invite' : 'invites'}`;
+		return count ? `${jam.name}, ${count} ${count === 1 ? 'song' : 'songs'} waiting` : jam.name;
+	});
 </script>
 
 <span class="relative inline-flex">
@@ -21,7 +28,7 @@
 		aria-expanded={jamDrawer.open}
 		onclick={() => (jamDrawer.open = true)}
 	/>
-	{#if invites}<span class="count" aria-hidden="true">{invites}</span>{/if}
+	{#if count}<span class="count" aria-hidden="true">{count}</span>{/if}
 </span>
 
 <style>

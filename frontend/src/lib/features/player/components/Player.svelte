@@ -167,6 +167,13 @@
 
 	const isYouTube = $derived(playerStore.nowPlaying?.sourceType === 'youtube');
 	const isError = $derived(playerStore.playbackState === 'error');
+	// A queue that is not the person's own: its line and its number, and no Shuffle, Repeat
+	// or Skip by rating. Where it plays elsewhere, Play alone is left, which brings it here.
+	const shared = $derived(playerStore.shared);
+	const locked = $derived(shared?.locked ?? null);
+	const queueCount = $derived(shared ? shared.count : playerStore.upcomingQueueLength);
+	// Play tries a shared queue's song again. A queue of one's own that stopped is closed.
+	const closes = $derived(isError && !shared);
 	const serverNote = $derived(playerStore.serverNote);
 	const unplayableReason = $derived(
 		isError && playerStore.currentQueueItem
@@ -260,7 +267,7 @@
 	}
 
 	const playPauseIcon = $derived(
-		isError
+		closes
 			? CircleAlert
 			: playerStore.isBuffering
 				? LoaderCircle
@@ -308,7 +315,11 @@
 				aria-pressed={isOpenOn('queue')}
 				class="dn-player__tab md:hidden"
 				onclick={() => toggleTab('queue')}
-			/>
+			>
+				{#if shared?.count && !isOpenOn('queue')}
+					<span class="font-mono text-[0.6875rem] font-bold">{shared.count}</span>
+				{/if}
+			</Button>
 			<Button
 				variant="neutral"
 				size="xs"
@@ -374,6 +385,12 @@
 						<p class="dn-player__mono mt-0.5" role="status">
 							<span aria-hidden="true">No more {floor.minStars}{@render floorStar()}+ tracks.</span>
 							<span class="sr-only">No more tracks rated {floor.minStars} stars and up.</span>
+						</p>
+					{:else if shared}
+						<p class={['dn-player__mono mt-0.5 truncate', serverNote && 'max-sm:hidden']}>
+							{shared.line}{#if !locked}<span class="hidden sm:inline">
+									&nbsp;· {playerStore.currentTrackNumber} of {playerStore.queueLength}
+								</span>{/if}
 						</p>
 					{:else if playerStore.hasQueue}
 						<p class="dn-player__mono mt-0.5 hidden sm:block">
@@ -478,7 +495,7 @@
 
 			<div class="dn-player__transport" data-part={part('player-bar-controls')}>
 				<div class="flex items-center gap-1 sm:gap-2.5">
-					{#if playerStore.hasQueue}
+					{#if playerStore.hasQueue && !shared}
 						<Popover
 							look="icon"
 							side="above"
@@ -539,6 +556,7 @@
 						label="Previous"
 						class="[&_svg]:fill-current"
 						disabled={!playerStore.hasPrevious}
+						{locked}
 						onclick={() => playerStore.previousTrack()}
 					/>
 					<!-- Buffering shows a spinning icon rather than `loading`, which would block a pause. -->
@@ -546,22 +564,23 @@
 						variant="primary"
 						size="lg"
 						icon={playPauseIcon}
-						label={isError ? 'Close' : playerStore.isPlaying ? 'Pause' : 'Play'}
-						class={isError
+						label={closes ? 'Close' : playerStore.isPlaying ? 'Pause' : 'Play'}
+						class={closes
 							? ''
 							: playerStore.isBuffering
 								? 'motion-safe:[&_svg]:animate-spin'
 								: '[&_svg]:fill-current'}
-						onclick={() => (isError ? playerStore.stop() : playerStore.togglePlay())}
+						onclick={() => (closes ? playerStore.stop() : playerStore.togglePlay())}
 					/>
 					<IconButton
 						icon={SkipForward}
 						label="Next"
 						class="[&_svg]:fill-current"
 						disabled={!playerStore.hasNext}
+						{locked}
 						onclick={() => playerStore.nextTrack()}
 					/>
-					{#if playerStore.hasQueue}
+					{#if playerStore.hasQueue && !shared}
 						<IconButton
 							icon={playerStore.repeatMode === 'one' ? Repeat1 : Repeat}
 							label={REPEAT_LABELS[playerStore.repeatMode]}
@@ -584,7 +603,8 @@
 						max={playerStore.duration || 1}
 						step="any"
 						value={shownProgress}
-						disabled={!playerStore.isSeekable}
+						disabled={!playerStore.isSeekable || !!locked}
+						title={locked}
 						oninput={handleScrub}
 						onchange={handleSeek}
 						onpointercancel={() => (scrub = null)}
@@ -612,13 +632,13 @@
 							aria-pressed={isOpenOn('queue')}
 							onclick={() => toggleTab('queue')}
 						/>
-						{#if playerStore.upcomingQueueLength > 0}
+						{#if queueCount > 0}
 							<span
 								class="dn-player__count"
 								class:dn-player__count--on={isOpenOn('queue')}
-								aria-label="{playerStore.upcomingQueueLength} upcoming"
+								aria-label="{queueCount} {shared ? 'waiting' : 'upcoming'}"
 							>
-								{playerStore.upcomingQueueLength}
+								{queueCount}
 							</span>
 						{/if}
 					</span>

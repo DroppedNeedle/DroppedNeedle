@@ -30,3 +30,9 @@ export function received(held: Jam | null, change: JamChanged): Jam | 'ask' {
 	const songs = [...held.songs, ...change.songs].filter((song) => listed.has(song.id));
 	return { ...held, ...change, people: change.people ?? held.people, queue, waiting, songs };
 }
+
+/** The songs in play order. One that lost its file has a place and no details, so it has no row and can't play. */
+export function listOf(jam: Jam): JamSong[] {
+	const byId = new Map(jam.songs.map((song) => [song.id, song]));
+	return jam.queue.flatMap((id) => byId.get(id) ?? []);
+}

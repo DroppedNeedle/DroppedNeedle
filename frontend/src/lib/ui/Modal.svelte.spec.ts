@@ -60,6 +60,18 @@ describe('Modal', () => {
 			await expect.element(dialog()).not.toBeInTheDocument();
 			await expect.element(opener()).toHaveFocus();
 		}
+
+		{
+			// The opener goes with it, and the drawer both were in takes the focus.
+			cleanup();
+			await render(ModalTestHarness);
+			await opener().click();
+
+			await page.getByRole('button', { name: 'Remove both' }).click();
+
+			await expect.element(opener()).not.toBeInTheDocument();
+			await expect.element(page.getByRole('dialog', { name: 'Drawer' })).toHaveFocus();
+		}
 	});
 
 	it('stays open on Escape while it is not dismissible', async () => {

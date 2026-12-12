@@ -44,6 +44,7 @@
 		unregisterPlaylistModal,
 		type PlaylistModalHandle
 	} from '$lib/features/playlists/state/playlistModal.svelte';
+	import { readHosting } from '$lib/features/jam/queries/jam.svelte';
 	import { jamDrawer } from '$lib/features/jam/state/jamDrawer.svelte';
 	import { startJamFeed } from '$lib/features/jam/state/jamFeed.svelte';
 	import {
@@ -159,6 +160,8 @@
 		return () => mq.removeEventListener('change', onChange);
 	});
 
+	// A host's own queue showing for a moment is better than no player for long.
+	const JAM_WAIT_MS = 1000;
 	const NAV_PROGRESS_DELAY_MS = 120;
 	const NAV_PROGRESS_MIN_VISIBLE_MS = 220;
 	const navigationProgress = createNavigationProgressController({
@@ -376,7 +379,10 @@
 		if (sessionUserId) {
 			const cancelDeferred = untrack(() => {
 				return deferInit(() => {
-					void restoreOwnQueue(true);
+					// A host's player shows the Jam instead. Their own queue waits for its end.
+					void readHosting(JAM_WAIT_MS).then((hosting) => {
+						if (!hosting) void restoreOwnQueue(true);
+					});
 					void scrobbleManager.init();
 					syncStatus.connect();
 				});
