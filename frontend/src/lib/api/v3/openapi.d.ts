@@ -7399,7 +7399,11 @@ export interface paths {
         /** The live now-playing snapshot across users. */
         get: operations["now_playing"];
         put?: never;
-        /** Record a native heartbeat (upsert presence). */
+        /**
+         * Record a native heartbeat (upsert presence).
+         * @description The answer says where the event stream has got to for the caller. A page
+         *     that has not heard that event by its next heartbeat has a dead stream.
+         */
         post: operations["heartbeat"];
         /** Clear one native device (stop presence). */
         delete: operations["clear_now_playing"];
@@ -30299,15 +30303,18 @@ export interface components {
             event: "play_queue_changed";
         };
         /**
-         * @description `stream.hello`: sent once immediately when an SSE stream opens so a
-         *     reconnecting tab can tell whether any events occurred while it was hidden.
+         * @description Where the event stream has got to. Sent as `stream.hello` when a stream
+         *     opens, so a reconnecting tab can tell whether any events occurred while it
+         *     was hidden, and as the answer to a now-playing heartbeat, so a tab can
+         *     tell that its stream has died.
          */
         StreamHello: {
             /** @description Random identifier for this server boot (changes on restart). */
             epoch: string;
             /**
              * Format: int64
-             * @description Monotonic count of events published on this boot up to stream open.
+             * @description Number of the newest event of this boot: of any event in
+             *     `stream.hello`, of those meant for the caller in a heartbeat's answer.
              */
             seq: number;
         };
@@ -53453,11 +53460,13 @@ export interface operations {
         };
         responses: {
             /** @description Heartbeat recorded */
-            204: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["StreamHello"];
+                };
             };
             /** @description Bad request body */
             400: {

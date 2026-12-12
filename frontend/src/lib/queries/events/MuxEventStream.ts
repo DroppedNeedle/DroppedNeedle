@@ -1,19 +1,29 @@
 import { openEventStream } from '$lib/api/channels';
 import { v3 } from '$lib/api/v3/endpoint';
+import type { components } from '$lib/api/v3/openapi';
 
 export type MuxEventListener = (event: Event) => void;
 export type MuxConnectListener = (stale: boolean, connectStartedAt?: number) => void;
 export type MuxUnsubscribe = () => void;
+type StreamHello = components['schemas']['StreamHello'];
 
 export interface MuxEventStream {
 	connect: (userId?: string) => void;
 	disconnect: () => void;
 	on: (eventName: string, listener: MuxEventListener) => MuxUnsubscribe;
 	onConnect: (listener: MuxConnectListener) => MuxUnsubscribe;
+	/** Takes a now-playing heartbeat's answer: the newest event meant for this person. */
+	heartbeatAnswered: (newest: StreamHello) => void;
 	readonly isConnected: boolean;
 }
 
 const CURSOR_STORAGE_KEY = 'dn:sse_cursor';
+
+// The wait before a dead stream is opened again. It doubles each time, and
+// starts over once a reopened stream has lasted five minutes: a hello alone
+// would loop behind a proxy that holds events back.
+const REOPEN_FIRST_MS = 5_000;
+const REOPEN_LONGEST_MS = 5 * 60_000;
 
 interface StoredMuxCursor {
 	userId: string;
@@ -74,7 +84,10 @@ function parseSeq(raw: string | undefined): number | null {
  * Consumers register named-event listeners; the connection itself is owned by
  * the app shell (connect on login, disconnect on logout) and hibernates while
  * the tab is hidden. Drops reconnect natively, paced by the server-sent
- * `retry:` frame, so no client retry timers are needed.
+ * `retry:` frame. Two ends are not the browser's to mend, and are opened again
+ * here: one HTTP error (a proxy's 502 during a restart) closes a stream for
+ * good, and a stream can die without a sign when a phone changes networks,
+ * which the answers to the now-playing heartbeats give away.
  *
  * Tracks the server's `(epoch, seq)` cursor from `stream.hello` and frame
  * `id:` headers (persisted per user in `localStorage`) so reloads and returns
@@ -89,6 +102,10 @@ export function createMuxEventStream(
 	let lastEpoch: string | null = null;
 	let lastSeq: number | null = null;
 	let pendingConnectStartedAt: number | undefined;
+	let reopenTimer: ReturnType<typeof setTimeout> | undefined;
+	let reopenDelay = REOPEN_FIRST_MS;
+	let reopenedAt = 0;
+	let answered: StreamHello | null = null;
 	const listeners = new Map<string, Set<MuxEventListener>>();
 	const wrappedListeners = new WeakMap<MuxEventListener, MuxEventListener>();
 	const connectListeners = new Set<MuxConnectListener>();
@@ -111,7 +128,32 @@ export function createMuxEventStream(
 		}
 	}
 
+	function heard(newest: StreamHello): boolean {
+		return newest.epoch === lastEpoch && lastSeq !== null && lastSeq >= newest.seq;
+	}
+
+	/** Opens the stream again after the wait, unless `missed` still arrives on it. */
+	function reopenLater(missed?: StreamHello): void {
+		if (reopenTimer !== undefined) return;
+		const steady = Date.now() - reopenedAt >= REOPEN_LONGEST_MS;
+		reopenDelay = steady ? REOPEN_FIRST_MS : Math.min(reopenDelay * 2, REOPEN_LONGEST_MS);
+		reopenTimer = setTimeout(() => {
+			reopenTimer = undefined;
+			if (source && missed && heard(missed)) return;
+			reopenedAt = Date.now();
+			open();
+		}, reopenDelay);
+	}
+
+	function cancelReopen(): void {
+		clearTimeout(reopenTimer);
+		reopenTimer = undefined;
+	}
+
 	function handleHello(event: Event): void {
+		// A new stream: what was answered before it says nothing about it.
+		answered = null;
+		cancelReopen();
 		const connectStartedAt = pendingConnectStartedAt;
 		pendingConnectStartedAt = undefined;
 		let epoch: string | null = null;
@@ -161,6 +203,7 @@ export function createMuxEventStream(
 	}
 
 	function closeSource(): void {
+		cancelReopen();
 		source?.close();
 		source = null;
 	}
@@ -172,6 +215,11 @@ export function createMuxEventStream(
 		pendingConnectStartedAt = Date.now();
 		const next = openEventStream(streamUrl);
 		attachAll(next);
+		next.addEventListener('error', () => {
+			if (source !== next || next.readyState !== next.CLOSED) return;
+			source = null;
+			reopenLater();
+		});
 		source = next;
 	}
 
@@ -237,6 +285,15 @@ export function createMuxEventStream(
 			return () => {
 				connectListeners.delete(listener);
 			};
+		},
+
+		// An event can still be on its way when the answer that counts it lands,
+		// so the page is held to the answer before.
+		heartbeatAnswered(newest: StreamHello): void {
+			if (!source) return;
+			const due = answered;
+			answered = newest;
+			if (due && !heard(due)) reopenLater(due);
 		},
 
 		get isConnected(): boolean {

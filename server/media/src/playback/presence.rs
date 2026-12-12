@@ -24,7 +24,7 @@ use super::{
 use droppedneedle_kernel::{
     clock::Clock,
     entry_cover::entry_cover,
-    events::{Event, EventHub, NowPlayingEntry, NowPlayingSnapshot},
+    events::{Event, EventHub, NowPlayingEntry, NowPlayingSnapshot, StreamHello},
     jobs::{CancellationToken, presence::PresenceSession},
 };
 
@@ -372,9 +372,11 @@ pub fn device_label(device: &str) -> String {
     }
 }
 
-/// Record a native heartbeat.
-pub fn heartbeat(deps: &PlaybackDeps, user_id: &str, request: &NowPlayingHeartbeat) {
+/// Record a native heartbeat, answered with the newest event meant for its
+/// sender.
+pub fn heartbeat(deps: &PlaybackDeps, user_id: &str, request: &NowPlayingHeartbeat) -> StreamHello {
     write_heartbeat(deps, user_id, request, None, PRESENCE_TTL_SECS);
+    deps.presence.events.newest_for(user_id)
 }
 
 /// Record a compat now-playing report for a catalog track, kept for
