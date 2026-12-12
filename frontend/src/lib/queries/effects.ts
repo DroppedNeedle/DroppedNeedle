@@ -278,6 +278,9 @@ export const EFFECTS = {
 	userImportCandidatesChanged: (userId: UserId, provider: string): Sweep[] => [
 		{ key: AuthQueryKeyFactory.importCandidates(userId, provider) }
 	],
+	savedQueuesChanged: (userId: UserId): Sweep[] => [
+		{ key: key(userScope(userId), 'saved-queues') }
+	],
 	/** One account's quota. */
 	userQuotaChanged: (accountId: string): Sweep[] => [
 		{ key: AuthQueryKeyFactory.userQuota(accountId) }
@@ -891,6 +894,7 @@ export const cardFeedsChanged = fact('cardFeedsChanged');
 export const playlistListChanged = fact('playlistListChanged');
 export const playlistFoldersChanged = fact('playlistFoldersChanged');
 export const playlistRotationChanged = fact('playlistRotationChanged');
+export const savedQueuesChanged = fact('savedQueuesChanged');
 export const smartPlaylistChanged = fact('smartPlaylistChanged');
 export const smartPlaylistRemoved = fact('smartPlaylistRemoved');
 export const playlistChanged = fact('playlistChanged');

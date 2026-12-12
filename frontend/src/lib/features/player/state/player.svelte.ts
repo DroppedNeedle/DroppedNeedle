@@ -1461,12 +1461,15 @@ function createPlayerStore() {
 			return restoreSessionData();
 		},
 
-		resumeSession(): void {
-			const stored = restoreSessionData();
-			if (!stored) return;
+		resumeSession(saved?: { session: StoredSession; repeat: RepeatMode }): void {
+			const stored = saved?.session ?? restoreSessionData();
+			if (!stored || stored.userId !== authStore.user?.id) return;
 			const resume = buildResumeState(stored);
 			if (!resume) return;
 
+			radioSession.end();
+			if (saved) repeat.set(saved.repeat);
+			unplayable = {};
 			queue = resume.queue;
 			shuffleEnabled = resume.shuffleEnabled;
 			shuffleOrder = resume.shuffleOrder;
@@ -1531,6 +1534,8 @@ function createPlayerStore() {
 						source.seekTo(resume.progress);
 						progress = resume.progress;
 					}
+					// Choosing a named queue is an edit. A passive resume must not echo a sync.
+					if (saved) persist();
 				} catch {
 					if (!isCurrent(gen)) return;
 					playbackState = 'error';

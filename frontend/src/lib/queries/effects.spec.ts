@@ -265,6 +265,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	playlistListChanged: [key(U, 'playlists', 'list'), ...cardRead('playlists.list')],
 	playlistFoldersChanged: [key(U, 'playlists', 'folders')],
 	playlistRotationChanged: [key(U, 'playlists', 'rotation'), key(U, 'playlists', 'list')],
+	savedQueuesChanged: [key(U, 'saved-queues')],
 	smartPlaylistChanged: [
 		key(U, 'playlists', 'smart-list'),
 		key(U, 'playlists', 'smart-detail', 'job'),

@@ -47,7 +47,8 @@
 	}
 
 	function onWindowKeydown(event: KeyboardEvent): void {
-		if (open && event.key === 'Escape') close();
+		// A nested modal owns Escape until it closes.
+		if (open && event.key === 'Escape' && !document.querySelector('dialog:modal')) close();
 	}
 
 	function keepKeys(event: KeyboardEvent): void {

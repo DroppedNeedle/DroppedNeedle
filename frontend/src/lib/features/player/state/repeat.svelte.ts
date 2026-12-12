@@ -43,9 +43,12 @@ class Repeat {
 
 	/** Off, then the queue, then this track, then off again. */
 	cycle(): void {
+		this.set(MODES[(MODES.indexOf(this.mode) + 1) % MODES.length]);
+	}
+
+	set(mode: RepeatMode): void {
 		const userId = authStore.user?.id;
 		if (!userId) return;
-		const mode = MODES[(MODES.indexOf(this.mode) + 1) % MODES.length];
 		this.#set = { ...this.#set, [userId]: mode };
 		try {
 			localStorage.setItem(storageKey(userId), mode);

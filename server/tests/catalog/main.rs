@@ -39,5 +39,6 @@ mod reads_platform;
 mod reads_search;
 mod reads_youtube;
 mod rotation_lists;
+mod saved_queues;
 mod smart_playlists;
 mod year_review;
