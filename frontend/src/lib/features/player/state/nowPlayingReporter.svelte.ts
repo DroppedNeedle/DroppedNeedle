@@ -48,7 +48,9 @@ export function createNowPlayingReporter() {
 				device: 'web',
 				is_paused: state === 'paused' || state === 'buffering' || state === 'loading',
 				progress_ms: Math.round(playerStore.progress * 1000),
-				duration_ms: Math.round(playerStore.duration * 1000)
+				duration_ms: Math.round(playerStore.duration * 1000),
+				// A library song names its track, so a Jam's timeline can follow it.
+				track_id: np.sourceType === 'local' ? (np.trackSourceId ?? null) : null
 			});
 			cleared = false;
 		} catch {
@@ -100,7 +102,12 @@ export function createNowPlayingReporter() {
 		if (!cleared) void clear();
 	}
 
-	return { start, stop };
+	/** Reports at once, rather than at the next beat, while reporting at all. */
+	function reportNow(): void {
+		if (timer !== undefined && reportable()) void report();
+	}
+
+	return { start, stop, reportNow };
 }
 
 export const nowPlayingReporter = createNowPlayingReporter();

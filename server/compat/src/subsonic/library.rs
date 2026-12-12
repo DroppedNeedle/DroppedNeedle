@@ -706,7 +706,7 @@ pub async fn queue_entries(
     let user_id = ctx.user()?.user_id().to_owned();
     let mut queue = ctx
         .store
-        .get_play_queue(&user_id)
+        .get_play_queue(&user_id, &ctx.p("c")?.unwrap_or_default())
         .await
         .map_err(Ctx::store_err)?;
     let mapped = ctx

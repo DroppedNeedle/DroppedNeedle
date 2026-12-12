@@ -33,6 +33,7 @@ use droppedneedle_catalog::metadata::song_links;
 use droppedneedle_kernel::db::DbError;
 use droppedneedle_kernel::error::{ApiError, Unavailable};
 use droppedneedle_library::tags::lyrics::Lyrics;
+use droppedneedle_media::playback::jam::JamError;
 
 use crate::sound::CompatSound;
 use crate::sql;
@@ -93,6 +94,18 @@ impl From<DbError> for CompatError {
         match error {
             DbError::Busy { .. } => Self::Busy(error.to_string()),
             other => Self::Internal(other.to_string()),
+        }
+    }
+}
+
+impl From<JamError> for CompatError {
+    fn from(error: JamError) -> Self {
+        match error {
+            JamError::Db(error) => error.into(),
+            JamError::Invalid(message) => Self::Invalid(message),
+            JamError::NotFound => Self::NotFound,
+            JamError::NotAllowed(_) => Self::Forbidden,
+            JamError::Conflict(message) => Self::Conflict(message.to_owned()),
         }
     }
 }

@@ -1637,3 +1637,188 @@ async fn an_id_handed_out_before_turning_off_survives_a_new_data_key() {
     assert_eq!(eight.to_jf("album", "alb-2"), handed);
     assert_eq!(eight.from_jf(&handed).await, Ok(named("album", "alb-2")));
 }
+
+/// A native call that must go through; its answer.
+async fn jam_call(
+    rig: &CompatApp,
+    auth: String,
+    method: &str,
+    uri: String,
+    body: Option<Value>,
+) -> Value {
+    let (status, answer) = rig
+        .app
+        .call(method, &uri, &[("authorization", auth.as_str())], body)
+        .await;
+    assert!(status.is_success(), "{method} {uri}: {status} {answer}");
+    answer
+}
+
+/// The player's Subsonic play queue.
+async fn play_queue(rig: &CompatApp) -> Value {
+    let body = subsonic(rig, "getPlayQueue", &[]).await;
+    let value: Value = serde_json::from_str(&body).expect("json answer");
+    value["subsonic-response"]["playQueue"].clone()
+}
+
+/// The host of a Jam plays it from a Subsonic app: the app's play queue is
+/// the Jam, the app's save changes only the songs it was given, and its
+/// reports move the Jam on. Once the Jam ends the app has its own queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_jam_host_plays_the_jam_from_a_subsonic_app() {
+    let rig = app("compat-catalog-jam").await;
+    rig.app
+        .seed(
+            [
+                track_row("trk-2", "Roads", 2),
+                track_row("trk-3", "Glory Box", 3),
+            ]
+            .concat(),
+        )
+        .await;
+    let host = player(&rig).await;
+    let guest = rig.app.login_user("guest").await;
+    let call = |auth: &str, method: &'static str, uri: String, body: Option<Value>| {
+        jam_call(&rig, auth.to_owned(), method, uri, body)
+    };
+    let ids = |queue: &Value| -> Vec<String> {
+        queue["entry"]
+            .as_array()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|entry| entry["id"].as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let tracks = |jam: &Value| -> Vec<String> {
+        jam["songs"]
+            .as_array()
+            .expect("songs")
+            .iter()
+            .filter_map(|song| song["track_id"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let item_of = |jam: &Value, track: &str| -> Value {
+        jam["songs"]
+            .as_array()
+            .expect("songs")
+            .iter()
+            .find(|song| song["track_id"] == track)
+            .map(|song| song["item_id"].clone())
+            .unwrap_or_default()
+    };
+
+    let jam = call(
+        &host,
+        "POST",
+        "/api/v3/jams".to_owned(),
+        Some(json!({"track_ids": ["trk-1", "trk-2"], "playing_index": 0})),
+    )
+    .await;
+    let id = jam["id"].as_str().expect("id").to_owned();
+    let at = |rest: &str| format!("/api/v3/jams/{id}{rest}");
+    call(
+        &host,
+        "PUT",
+        at("/settings"),
+        Some(json!({"name": "Ours", "approval": "direct"})),
+    )
+    .await;
+    call(
+        &host,
+        "POST",
+        at("/invites"),
+        Some(json!({"user_ids": [guest.user_id]})),
+    )
+    .await;
+    call(&guest.authorization, "POST", at("/join"), None).await;
+
+    // The app's play queue is the Jam.
+    let read = play_queue(&rig).await;
+    assert_eq!(ids(&read), ["tr-trk-1", "tr-trk-2"], "{read}");
+    assert_eq!(read["current"], "tr-trk-1");
+    assert_eq!(read["changedBy"], "DroppedNeedle Jam");
+
+    // Another app, which never loaded the Jam, saves its own queue: the
+    // Jam stays as it was.
+    let uri = rest(
+        "savePlayQueue?id=tr-trk-3&current=tr-trk-3",
+        &rig.subsonic_auth("other"),
+    );
+    let (status, _, _) = rig.app.raw("GET", &uri, &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    let jam = call(&host, "GET", at(""), None).await;
+    assert_eq!(tracks(&jam), ["trk-1", "trk-2"], "{jam}");
+
+    // A guest adds a song the app has not seen; the app plays the second
+    // song first and saves. The app's order and song apply, and the
+    // guest's song stays after the one it followed.
+    call(
+        &guest.authorization,
+        "POST",
+        at("/songs"),
+        Some(json!({"track_ids": ["trk-3"]})),
+    )
+    .await;
+    let saved = subsonic(
+        &rig,
+        "savePlayQueue",
+        &[
+            ("id", "tr-trk-2"),
+            ("id", "tr-trk-1"),
+            ("current", "tr-trk-2"),
+            ("position", "5000"),
+        ],
+    )
+    .await;
+    assert!(saved.contains("\"status\":\"ok\""), "{saved}");
+    let jam = call(&host, "GET", at(""), None).await;
+    assert_eq!(tracks(&jam), ["trk-2", "trk-3", "trk-1"], "{jam}");
+    assert_eq!(jam["playing_item_id"], item_of(&jam, "trk-2"));
+    assert_eq!(jam["timeline"]["position_ms"], 5000);
+
+    // Read again, the app has the guest's song, and plays it next by itself.
+    let read = play_queue(&rig).await;
+    assert_eq!(ids(&read), ["tr-trk-2", "tr-trk-3", "tr-trk-1"], "{read}");
+    let reported = subsonic(
+        &rig,
+        "reportPlayback",
+        &[
+            ("mediaId", "tr-trk-3"),
+            ("mediaType", "song"),
+            ("positionMs", "0"),
+            ("state", "starting"),
+        ],
+    )
+    .await;
+    assert!(reported.contains("\"status\":\"ok\""), "{reported}");
+    let jam = call(&host, "GET", at(""), None).await;
+    assert_eq!(jam["playing_item_id"], item_of(&jam, "trk-3"));
+
+    // A song the host takes out on the web stays out when the app, which
+    // still holds it, saves again.
+    let last = item_of(&jam, "trk-1");
+    call(&host, "DELETE", at(&format!("/songs/{last}")), None).await;
+    subsonic(
+        &rig,
+        "savePlayQueue",
+        &[
+            ("id", "tr-trk-2"),
+            ("id", "tr-trk-3"),
+            ("id", "tr-trk-1"),
+            ("current", "tr-trk-3"),
+        ],
+    )
+    .await;
+    let jam = call(&host, "GET", at(""), None).await;
+    assert_eq!(tracks(&jam), ["trk-2", "trk-3"], "{jam}");
+
+    // Once the Jam ends, the app has the queue it saved.
+    call(&host, "POST", at("/end"), None).await;
+    let own = play_queue(&rig).await;
+    assert_eq!(ids(&own), ["tr-trk-2", "tr-trk-3", "tr-trk-1"], "{own}");
+    assert_eq!(own["changedBy"], "catalog");
+    rig.stop().await;
+}
