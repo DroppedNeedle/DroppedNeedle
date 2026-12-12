@@ -13,9 +13,14 @@
 
 	let open = $state(false);
 	let mounted = $state(true);
+	let opens = $state(true);
 </script>
 
-<button type="button" onclick={() => (open = true)}>Open settings</button>
+<div role="dialog" aria-label="Drawer" tabindex="-1">
+	{#if opens}
+		<button type="button" onclick={() => (open = true)}>Open settings</button>
+	{/if}
+</div>
 <p>{open ? 'Dialog is open' : 'Dialog is closed'}</p>
 
 {#if mounted}
@@ -32,6 +37,7 @@
 		{#snippet actions()}
 			<button type="button" onclick={() => (open = false)}>Cancel</button>
 			<button type="button" onclick={() => (mounted = false)}>Remove dialog</button>
+			<button type="button" onclick={() => (mounted = opens = false)}>Remove both</button>
 		{/snippet}
 	</Modal>
 {/if}

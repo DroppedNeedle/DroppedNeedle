@@ -79,6 +79,10 @@
 	const np = $derived(playerStore.nowPlaying);
 	const isLocal = $derived(np?.sourceType === 'local');
 	const isPlaying = $derived(playerStore.isPlaying);
+	// The player bar's rules for a queue that is not the person's own.
+	const shared = $derived(playerStore.shared);
+	const locked = $derived(shared?.locked ?? null);
+	const queueCount = $derived(shared ? shared.count : playerStore.upcomingQueueLength);
 	const format = $derived(np?.format ?? null);
 	const bitRate = $derived(np?.bitRate ?? null);
 	const sampleRate = $derived(np?.sampleRate ?? null);
@@ -413,7 +417,8 @@
 									onchange={onSeek}
 									onpointercancel={() => (scrubRatio = null)}
 									onblur={() => (scrubRatio = null)}
-									disabled={!playerStore.isSeekable}
+									disabled={!playerStore.isSeekable || !!locked}
+									title={locked}
 									aria-label="Seek"
 									class="range range-xs range-primary flex-1"
 								/>
@@ -426,12 +431,14 @@
 									icon={ChevronsLeft}
 									label="Previous album"
 									disabled={!playerStore.hasPreviousAlbum}
+									{locked}
 									onclick={() => playerStore.previousAlbum()}
 								/>
 								<IconButton
 									icon={SkipBack}
 									label="Previous"
 									disabled={!playerStore.hasPrevious}
+									{locked}
 									onclick={() => playerStore.previousTrack()}
 								/>
 								<IconButton
@@ -445,6 +452,7 @@
 									icon={SkipForward}
 									label="Next"
 									disabled={!playerStore.hasNext}
+									{locked}
 									onclick={() => playerStore.nextTrack()}
 								/>
 								<IconButton
@@ -452,32 +460,35 @@
 									icon={ChevronsRight}
 									label="Next album"
 									disabled={!playerStore.hasNextAlbum}
+									{locked}
 									onclick={() => playerStore.nextAlbum()}
 								/>
 							</div>
 
 							<div class="dn-deck__utility">
-								<IconButton
-									size="sm"
-									icon={Shuffle}
-									label="Shuffle"
-									active={playerStore.shuffleEnabled}
-									aria-pressed={playerStore.shuffleEnabled}
-									onclick={() => playerStore.toggleShuffle()}
-								/>
-								<IconButton
-									size="sm"
-									icon={playerStore.repeatMode === 'one' ? Repeat1 : Repeat}
-									label={REPEAT_LABELS[playerStore.repeatMode]}
-									active={playerStore.repeatMode !== 'off'}
-									aria-pressed={playerStore.repeatMode !== 'off'}
-									disabled={!playerStore.canRepeat}
-									onclick={() => playerStore.cycleRepeat()}
-								/>
+								{#if !shared}
+									<IconButton
+										size="sm"
+										icon={Shuffle}
+										label="Shuffle"
+										active={playerStore.shuffleEnabled}
+										aria-pressed={playerStore.shuffleEnabled}
+										onclick={() => playerStore.toggleShuffle()}
+									/>
+									<IconButton
+										size="sm"
+										icon={playerStore.repeatMode === 'one' ? Repeat1 : Repeat}
+										label={REPEAT_LABELS[playerStore.repeatMode]}
+										active={playerStore.repeatMode !== 'off'}
+										aria-pressed={playerStore.repeatMode !== 'off'}
+										disabled={!playerStore.canRepeat}
+										onclick={() => playerStore.cycleRepeat()}
+									/>
+								{/if}
 								<div class="indicator">
-									{#if playerStore.upcomingQueueLength > 0}
+									{#if queueCount > 0}
 										<span class="badge indicator-item badge-xs badge-primary">
-											{playerStore.upcomingQueueLength}
+											{queueCount}
 										</span>
 									{/if}
 									<IconButton size="sm" icon={ListMusic} label="Open queue" onclick={onOpenQueue} />

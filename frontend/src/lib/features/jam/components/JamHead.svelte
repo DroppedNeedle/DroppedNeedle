@@ -1,21 +1,35 @@
-<!-- The top of the panel: the Jam's name, one line on what it does, who is in it, and the way out. -->
+<!--
+	The top of the panel: the Jam's name, one line on what it does, who is in
+	it, and what the person can do with it. Pressing the names opens the
+	people. The host invites, sets it up and ends it here; a member leaves.
+	`bring` offers the host to play it on this page.
+-->
 <script lang="ts">
-	import { LogOut, X } from 'lucide-svelte';
+	import { LogOut, Settings, UserPlus, X } from 'lucide-svelte';
 	import Button from '$lib/ui/Button.svelte';
+	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
-	import { createJamMutation, leaveJam } from '../queries/jam.svelte';
+	import { createJamMutation, hosts, leaveJam } from '../queries/jam.svelte';
 	import type { Jam, JamPerson } from '../state/copy';
-	import { hosts, nameOf } from '../state/jamItems';
+	import { jamHost } from '../state/jamHost.svelte';
+	import { nameOf } from '../state/jamItems';
+	import JamPeople from './JamPeople.svelte';
+	import JamSettings from './JamSettings.svelte';
 
 	interface Props {
 		jam: Jam;
 		status: string;
-		onpeople: () => void;
-		onclose: () => void;
+		bring: boolean;
+		onclose?: () => void;
 	}
 
-	let { jam, status, onpeople, onclose }: Props = $props();
+	let { jam, status, bring, onclose }: Props = $props();
+
+	const hosting = $derived(hosts(jam));
+	let people = $state(false);
+	let settings = $state(false);
+	let ending = $state(false);
 
 	// Two lines of names at most, then how many more: fewer fit on a phone.
 	const ALL = 7;
@@ -26,41 +40,79 @@
 
 	const leave = createJamMutation(leaveJam, "Couldn't leave the Jam");
 
+	// The dialog stays open on a failure, and says this.
+	const end = () =>
+		leaveJam().catch(() => {
+			throw new Error("Couldn't end the Jam");
+		});
+
 	const roleOf = ({ host, state }: JamPerson): string =>
 		host ? ' · host' : state === 'invited' ? ' · invited' : '';
 </script>
 
+{#snippet names()}
+	<button
+		type="button"
+		class="people"
+		aria-label="People in the Jam"
+		onclick={() => (people = true)}
+	>
+		{#each shown as person, at (person.id)}
+			<StatusChip size="xs" class="max-w-full {some && at >= NARROW ? 'max-md:hidden' : ''}">
+				<span class="flex min-w-0 whitespace-pre">
+					<span class="truncate">{nameOf(person)}</span>{roleOf(person)}
+				</span>
+			</StatusChip>
+		{/each}
+		{#if some}
+			<StatusChip size="xs" class="md:hidden">+{jam.people.length - NARROW}</StatusChip>
+			{#if jam.people.length > WIDE}
+				<StatusChip size="xs" class="max-md:hidden">+{jam.people.length - WIDE}</StatusChip>
+			{/if}
+		{/if}
+	</button>
+{/snippet}
+
 <header class="px-4 pt-2.5 pb-1.5">
 	<div class="flex items-center gap-2">
 		<h2 class="min-w-0 flex-1 truncate text-lg leading-7 font-semibold">{jam.name}</h2>
-		<IconButton
-			size="sm"
-			icon={X}
-			label="Close {jam.name}"
-			class="-mr-2 max-md:size-11"
-			onclick={onclose}
-		/>
+		{#if onclose}
+			<IconButton
+				size="sm"
+				icon={X}
+				label="Close {jam.name}"
+				class="-mr-2 max-md:size-11"
+				onclick={onclose}
+			/>
+		{/if}
 	</div>
-	<p class="min-h-5 truncate text-sm text-muted" role="status" title={status}>{status}</p>
-	<div class="flex items-center gap-2">
-		<div class="min-w-0 flex-1">
-			<button type="button" class="people" aria-label="People in the Jam" onclick={onpeople}>
-				{#each shown as person, at (person.id)}
-					<StatusChip size="xs" class="max-w-full {some && at >= NARROW ? 'max-md:hidden' : ''}">
-						<span class="flex min-w-0 whitespace-pre">
-							<span class="truncate">{nameOf(person)}</span>{roleOf(person)}
-						</span>
-					</StatusChip>
-				{/each}
-				{#if some}
-					<StatusChip size="xs" class="md:hidden">+{jam.people.length - NARROW}</StatusChip>
-					{#if jam.people.length > WIDE}
-						<StatusChip size="xs" class="max-md:hidden">+{jam.people.length - WIDE}</StatusChip>
-					{/if}
-				{/if}
-			</button>
+	<!-- Its longest line just fits a phone with the room the close button takes. -->
+	<div class={['flex min-h-5 items-center gap-2', bring ? 'my-0.5' : '-mr-2']}>
+		<p class="min-w-0 flex-1 truncate text-sm text-muted" role="status" title={status}>{status}</p>
+		{#if bring}
+			<Button
+				size="sm"
+				class="shrink-0 max-md:relative max-md:after:absolute max-md:after:-inset-1.5"
+				loading={jamHost.taking}
+				onclick={() => void jamHost.take()}
+			>
+				Play here
+			</Button>
+		{/if}
+	</div>
+	{#if hosting}
+		{@render names()}
+		<div class="-mx-2 flex items-center gap-1">
+			<IconButton icon={UserPlus} label="Invite people" onclick={() => (people = true)} />
+			<IconButton icon={Settings} label="Jam settings" onclick={() => (settings = true)} />
+			<span class="flex-1"></span>
+			<Button variant="danger-ghost" size="sm" class="max-md:h-11" onclick={() => (ending = true)}>
+				End
+			</Button>
 		</div>
-		{#if !hosts(jam)}
+	{:else}
+		<div class="flex items-center gap-2">
+			<div class="min-w-0 flex-1">{@render names()}</div>
 			<Button
 				variant="ghost"
 				size="sm"
@@ -71,9 +123,22 @@
 			>
 				Leave
 			</Button>
-		{/if}
-	</div>
+		</div>
+	{/if}
 </header>
+
+<JamPeople bind:open={people} {jam} />
+{#if hosting}
+	<JamSettings bind:open={settings} {jam} />
+	<ConfirmDialog
+		bind:open={ending}
+		tone="danger"
+		title="End the Jam?"
+		message="Everyone leaves. The Jam's songs become your queue and keep playing."
+		confirmLabel="End Jam"
+		onconfirm={end}
+	/>
+{/if}
 
 <style>
 	.people {

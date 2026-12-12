@@ -22,6 +22,23 @@ export function registerUserSessionReset(reset: SessionReset): () => void {
 	return () => registeredSessionResets.delete(reset);
 }
 
+type LastWord = () => Promise<unknown>;
+const registeredLastWords = new Set<LastWord>();
+const LAST_WORDS_MS = 1000;
+
+/** Register what the server has to hear while the person is still signed in. */
+export function registerLastWord(say: LastWord): () => void {
+	registeredLastWords.add(say);
+	return () => registeredLastWords.delete(say);
+}
+
+/** Send them, before the call that signs the person out. A server that hangs does not hold that up. */
+export async function sayLastWords(): Promise<void> {
+	if (registeredLastWords.size === 0) return;
+	const said = Promise.allSettled([...registeredLastWords].map((say) => say()));
+	await Promise.race([said, new Promise((resolve) => setTimeout(resolve, LAST_WORDS_MS))]);
+}
+
 function runCleanupLeg(failures: unknown[], cleanup: () => void): void {
 	try {
 		cleanup();

@@ -3,6 +3,7 @@
 	tooltip, so it is required.
 	`image` shows a picture (an avatar) in place of the icon, cropped to the
 	button's shape and decorative, since `label` names the button.
+	While `locked` its tooltip says why instead.
 	`glyph` draws a mark the icon set lacks (a service's brand mark): a
 	snippet handed the size class, in place of `icon`.
 	Replaces the hand-written `btn-circle` and `btn-square` buttons.
@@ -63,7 +64,7 @@
 	{size}
 	class="{shapes[shape]} {className}"
 	aria-label={label}
-	title={label}
+	title={rest.locked ? undefined : label}
 >
 	{#if !rest.loading}
 		{#if image}

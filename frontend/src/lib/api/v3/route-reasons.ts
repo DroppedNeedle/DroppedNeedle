@@ -88,10 +88,4 @@ export const ROUTE_REASONS: readonly { method: string; path: string; reason: str
 		path: '/api/v3/library/albums/{album_id}/undo-automatic-edition',
 		reason: 'kept while awaiting album-page undo UI so automatic scan editions stay undoable'
 	},
-	{ method: 'POST', path: '/api/v3/jam', reason: 'The web cannot host a Jam yet' },
-	{ method: 'PATCH', path: '/api/v3/jam', reason: 'The web cannot host a Jam yet' },
-	{ method: 'POST', path: '/api/v3/jam/invites', reason: 'The web cannot host a Jam yet' },
-	{ method: 'DELETE', path: '/api/v3/jam/people/{person_id}', reason: 'The web cannot host a Jam yet' },
-	{ method: 'PUT', path: '/api/v3/jam/playing', reason: 'The web cannot host a Jam yet' },
-	{ method: 'POST', path: '/api/v3/jam/songs/place', reason: 'The web cannot host a Jam yet' }
 ];

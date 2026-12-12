@@ -90,6 +90,7 @@
 	"jam": [
 		"components/JamButton.svelte",
 		"components/JamDrawer.svelte",
+		"components/StartJam.svelte",
 		"queries/jam.svelte.ts",
 		"state/jamDrawer.svelte.ts",
 		"state/jamFeed.svelte.ts"
@@ -177,6 +178,7 @@
 		"state/nowPlayingMerged.svelte.ts",
 		"state/player.svelte.ts",
 		"state/playerDrawer.svelte.ts",
+		"state/playerQueueOps.ts",
 		"state/queueMenu.ts",
 		"state/queueMenuExtra.svelte.ts",
 		"state/queueSync.svelte.ts",

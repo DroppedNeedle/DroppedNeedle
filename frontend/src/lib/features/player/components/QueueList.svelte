@@ -13,6 +13,7 @@
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import StartJam from '$lib/features/jam/components/StartJam.svelte';
 	import QueueRows from '$lib/features/player/components/QueueRows.svelte';
 	import type { QueueItem } from '$lib/features/player/playback/types';
 	import { skipByRating, skippedRating } from '$lib/features/player/state/skipByRating.svelte';
@@ -82,9 +83,10 @@
 		<p class="text-xs text-muted">Add tracks from album pages or your library</p>
 	</div>
 {:else}
-	<div class="flex items-center gap-2 border-b border-line px-4 py-2.5">
+	<div class="relative z-10 flex items-center gap-2 border-b border-line px-4 py-2.5 max-md:gap-1">
 		<StatusChip size="sm">{upcomingCount} upcoming</StatusChip>
 		<span class="flex-1"></span>
+		<StartJam />
 		<IconButton
 			size="sm"
 			icon={Shuffle}
@@ -93,7 +95,15 @@
 			aria-pressed={playerStore.shuffleEnabled}
 			onclick={() => playerStore.toggleShuffle()}
 		/>
-		<Button variant="danger-ghost" size="sm" icon={Trash2} onclick={handleClearQueue}>Clear</Button>
+		<Button
+			variant="danger-ghost"
+			size="sm"
+			icon={Trash2}
+			class="max-md:-mr-2"
+			onclick={handleClearQueue}
+		>
+			Clear
+		</Button>
 	</div>
 
 	<!-- A song keeps its entry when its source changes. Songs kept from a shared queue have none. -->

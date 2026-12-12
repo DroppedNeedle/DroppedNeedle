@@ -8,6 +8,7 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import { createAppMutation, sessionsChanged } from '$lib/queries/effects';
 import { leaveSignedOut } from '$lib/utils/logout';
+import { sayLastWords } from '$lib/utils/userSessionCleanup';
 
 export type SessionView = components['schemas']['SessionView'];
 export type SessionListResponse = components['schemas']['SessionListResponse'];
@@ -61,7 +62,10 @@ export const createRevokeSessionMutation = () =>
  */
 export const createSignOutEverywhereMutation = () =>
 	createAppMutation(() => ({
-		mutationFn: () => api.v3.POST(v3('/api/v3/auth/logout-all')),
+		mutationFn: async () => {
+			await sayLastWords();
+			return api.v3.POST(v3('/api/v3/auth/logout-all'));
+		},
 		// Everything cached is cleared on the way out.
 		effects: () => [],
 		onSuccess: () => leaveSignedOut()

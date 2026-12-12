@@ -1,5 +1,6 @@
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { tick } from 'svelte';
 import { get } from 'svelte/store';
 
 import type { QueueItem } from '$lib/features/player/playback/types';
@@ -9,6 +10,7 @@ import { queueMenuExtra } from '$lib/features/player/state/queueMenuExtra.svelte
 import { startQueueSync } from '$lib/features/player/state/queueSync.svelte';
 import { serverEvents } from '$lib/queries/events/dispatcher';
 import { muxEventStream } from '$lib/queries/events/MuxEventStream';
+import { JamQueryKeyFactory } from '$lib/queries/featureKeys';
 import { queryClient } from '$lib/queries/QueryClient';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
@@ -94,23 +96,32 @@ const own: QueueItem = {
 	sourceType: 'local'
 };
 
-describe('a member in a Jam', () => {
+describe('the Jam on screen', () => {
 	const stops: (() => void)[] = [];
 
 	beforeEach(() => {
 		localStorage.clear();
 		sessionStorage.clear();
+	});
+
+	/** Signs `id` in, and opens the Jam's drawer on the stream. */
+	async function open(id: string): Promise<void> {
 		authStore.setUser({
-			id: 'sam',
-			display_name: 'Sam',
+			id,
+			display_name: id,
 			role: 'user',
 			email: null,
 			avatar_url: null,
-			username: 'sam',
-			username_display: 'Sam',
+			username: id,
+			username_display: id,
 			providers: ['local']
 		});
-	});
+		serverEvents.start({ userId: id, isAdmin: false });
+		stops.push(startQueueSync(playerStore), startJamFeed(id));
+		muxEventStream.connect(id);
+		await renderWithQuery(JamDrawer, {}, { client: queryClient });
+		jamDrawer.open = true;
+	}
 	afterEach(() => {
 		for (const stop of stops.splice(0)) stop();
 		serverEvents.stop();
@@ -119,7 +130,7 @@ describe('a member in a Jam', () => {
 		authStore.clear();
 	});
 
-	it('sees it, adds to it and takes back only their own, and keeps their own queue', async () => {
+	it('lets a member see it, add and take back only their own, and keeps their queue', async () => {
 		let held: RouteData<typeof JAM> = { jam: whole, invites: [] };
 		let onItsWay = Promise.resolve();
 		const api = fakeApi({
@@ -137,11 +148,7 @@ describe('a member in a Jam', () => {
 		const stored = JSON.stringify(session);
 		localStorage.setItem(STORED, stored);
 
-		serverEvents.start({ userId: 'sam', isAdmin: false });
-		stops.push(startQueueSync(playerStore), startJamFeed('sam'));
-		muxEventStream.connect('sam');
-		await renderWithQuery(JamDrawer, {}, { client: queryClient });
-		jamDrawer.open = true;
+		await open('sam');
 		// Started over, it goes on from the copy the page holds.
 		await expect.poll(() => jamDrawer.open && currentJam()).toBeTruthy();
 		stops.pop()!();
@@ -243,5 +250,84 @@ describe('a member in a Jam', () => {
 		expect(playerStore.queue).toEqual([]);
 		expect(localStorage.getItem(STORED)).toBe(stored);
 		expect(api.calls('PUT /api/v3/me/play-queue')).toHaveLength(0);
+	});
+
+	it('lets the host let in, move, take out and clear, each with one call', async () => {
+		const answers: (() => void)[] = [];
+		const asked = () => new Promise<void>((resolve) => answers.push(resolve));
+		const lists = { queue: [1, 2, 3, 4, 7, 5], waiting: [6] };
+		const places = [
+			() => change(8, lists),
+			async () => {
+				await asked();
+				return change(9, { queue: [1, 2, 4, 3, 7, 5], waiting: [6] });
+			},
+			async () => {
+				await asked();
+				return change(10, { queue: [1, 2, 4, 7, 3, 5], waiting: [6] });
+			}
+		];
+		const removes = [
+			() => change(11, { queue: [1, 2, 4, 7, 3], waiting: [6] }),
+			() => change(12, { queue: [1, 2], waiting: [6] })
+		];
+		const api = fakeApi({
+			[JAM]: { jam: whole, invites: [] },
+			'POST /api/v3/jam/songs/place': () => places.shift()!(),
+			'DELETE /api/v3/jam/songs': () => removes.shift()!(),
+			'GET /api/v3/me/play-queue': {
+				tracks: [],
+				position_ms: 0,
+				changed_at: 0,
+				changed_by: ''
+			}
+		});
+		await open('harvey');
+
+		const panel = page.getByRole('dialog', { name: "Harvey's Jam" });
+		const titles = () =>
+			[...document.querySelectorAll<HTMLElement>('[data-display-pos]')]
+				.sort((a, b) => Number(a.dataset.displayPos) - Number(b.dataset.displayPos))
+				.map((row) => row.querySelector('.dn-queue-title')!.textContent!.trim());
+		await panel.getByRole('button', { name: 'Let Theirs too in' }).click();
+		await expect
+			.poll(titles)
+			.toEqual(['Played', 'Playing', 'Mine', 'Theirs', 'Theirs too', 'Hosted']);
+
+		// A row moved stays where it was put while the server is told, also as it answers the
+		// move before.
+		const handle = panel.getByRole('button', { name: 'Drag to reorder', exact: true }).first();
+		(handle.element() as HTMLElement).focus();
+		await userEvent.keyboard('{ArrowDown}');
+		await userEvent.keyboard('{ArrowDown}');
+		const moved = ['Played', 'Playing', 'Theirs', 'Theirs too', 'Mine', 'Hosted'];
+		await expect.poll(titles).toEqual(moved);
+		await expect.poll(() => answers).toHaveLength(2);
+		const key = JamQueryKeyFactory.mine('harvey');
+		const revision = () => queryClient.getQueryData<RouteData<typeof JAM>>(key)?.jam?.revision;
+		for (const [at, answer] of answers.entries()) {
+			answer();
+			await expect.poll(revision).toBe(9 + at);
+			await tick();
+			expect(titles()).toEqual(moved);
+		}
+		expect(api.calls('POST /api/v3/jam/songs/place').map((call) => call.body)).toEqual([
+			{ song_ids: [7] },
+			{ song_ids: [3], after: 4 },
+			{ song_ids: [3], after: 7 }
+		]);
+
+		await panel.getByRole('button', { name: 'Remove Hosted', exact: true }).click();
+		await expect.poll(titles).toEqual(moved.slice(0, 5));
+		await panel.getByRole('button', { name: 'Clear' }).click();
+		const sure = page.getByRole('dialog', { name: 'Clear 3 songs?' });
+		await expect.element(sure.getByText('3 were added by others.')).toBeVisible();
+		await sure.getByRole('button', { name: 'Clear' }).click();
+		await expect.poll(titles).toEqual(['Played', 'Playing']);
+		expect(api.calls('DELETE /api/v3/jam/songs').map((call) => call.body)).toEqual([
+			{ song_ids: [5] },
+			{ song_ids: [4, 7, 3] }
+		]);
+		expect(api.calls(JAM)).toHaveLength(1);
 	});
 });

@@ -5,7 +5,7 @@
  * opens, when the event stream opens again, and when a change does not
  * follow the copy held.
  */
-import { createQuery, queryOptions } from '@tanstack/svelte-query';
+import { createQuery, QueryObserver, queryOptions } from '@tanstack/svelte-query';
 import { createSubscriber } from 'svelte/reactivity';
 import { api } from '$lib/api/client';
 import { ApiError } from '$lib/api/errors';
@@ -17,9 +17,11 @@ import { queryClient, setQueryDataWithPersister } from '$lib/queries/QueryClient
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import { heardServerTime } from '$lib/utils/serverClock';
-import { received, type Jam, type JamChanged } from '../state/copy';
+import { received, type Jam, type JamChanged, type JamPerson } from '../state/copy';
 
 export type JamInvite = components['schemas']['JamInvite'];
+/** What one of the host's pages says it plays. */
+export type JamWord = components['schemas']['JamPlays'];
 
 /** The caller's Jam, or null, and their invites, the newest first. */
 export interface MyJam {
@@ -87,6 +89,13 @@ export const jamQueryOptions = (userId: string | undefined) =>
 
 export const getJamQuery = () => createQuery(() => jamQueryOptions(authStore.user?.id));
 
+/** The caller among the Jam's people. */
+export const meIn = (jam: Jam): JamPerson | undefined =>
+	jam.people.find((person) => person.user_id === authStore.user?.id);
+
+/** Whether the caller hosts it. */
+export const hosts = (jam: Jam): boolean => !!meIn(jam)?.host;
+
 const mine = () => JamQueryKeyFactory.mine(authStore.user?.id);
 const held = () => queryClient.getQueryData<MyJam>(mine());
 const hold = (next: MyJam) => void setQueryDataWithPersister<MyJam>(mine(), next);
@@ -111,6 +120,28 @@ export function currentJam(): Jam | null {
 export function currentInvites(): JamInvite[] {
 	followJam();
 	return held()?.invites ?? [];
+}
+
+/**
+ * Whether this person hosts a Jam, once the page's first read is in. A read
+ * that fails, or takes longer than `withinMs`, says no.
+ */
+export function readHosting(withinMs: number): Promise<boolean> {
+	return new Promise((resolve) => {
+		const observer = new QueryObserver(queryClient, jamQueryOptions(authStore.user?.id));
+		const settle = (answer: boolean) => {
+			clearTimeout(limit);
+			stop();
+			resolve(answer);
+		};
+		const limit = setTimeout(() => settle(false), withinMs);
+		const see = ({ data, isError }: { data?: MyJam; isError: boolean }) => {
+			if (data) settle(!!data.jam && hosts(data.jam));
+			else if (isError) settle(false);
+		};
+		const stop = observer.subscribe(see);
+		see(observer.getCurrentResult());
+	});
 }
 
 /** Reads the whole Jam now, joining a read that is out. A read that fails leaves the copy. */
@@ -197,18 +228,29 @@ async function move<T>(call: Call<T>): Promise<T> {
 const withoutInvite = (jamId: string) =>
 	(held()?.invites ?? []).filter((invite) => invite.jam_id !== jamId);
 
-export const joinJam = (jamId: string): Promise<Jam> =>
+/** Goes into a Jam. `ready` is handed it before anything else on the page hears of it. */
+const enter = (call: Call<JamChanged>, ready?: (jam: Jam) => void): Promise<Jam> =>
 	move(async (limit) => {
 		const sentAt = Date.now();
-		const url = v3('/api/v3/jam/invites/{jam_id}', { path: { jam_id: jamId } });
-		const jam = whole(await api.v3.POST(url, undefined, limit));
+		const jam = whole(await call(limit));
 		heardServerTime(jam.now_ms, sentAt);
-		hold({ jam, invites: withoutInvite(jamId) });
+		ready?.(jam);
+		hold({ jam, invites: withoutInvite(jam.id) });
 		// A change after the join can be heard before its answer.
 		if (jam.id === heard.id && isBehind(jam)) void askJam();
 		else hear(jam);
 		return jam;
 	});
+
+export const joinJam = (jamId: string): Promise<Jam> =>
+	enter((limit) =>
+		api.v3.POST(v3('/api/v3/jam/invites/{jam_id}', { path: { jam_id: jamId } }), undefined, limit)
+	);
+
+export const startJam = (
+	start: components['schemas']['JamStart'],
+	ready: (jam: Jam) => void
+): Promise<Jam> => enter((limit) => api.v3.POST(v3('/api/v3/jam'), start, limit), ready);
 
 export const declineJam = (jamId: string): Promise<void> =>
 	move(async (limit) => {
@@ -217,6 +259,7 @@ export const declineJam = (jamId: string): Promise<void> =>
 		hold({ jam: held()?.jam ?? null, invites: withoutInvite(jamId) });
 	});
 
+/** Leaves the Jam. The host's ends it, for everyone. */
 export const leaveJam = (): Promise<void> =>
 	move(async (limit) => {
 		await api.v3.DELETE(v3('/api/v3/jam'), undefined, limit);
@@ -245,6 +288,31 @@ export const addJamSongs = (trackIds: string[], next: boolean) =>
 
 export const removeJamSongs = (songIds: number[]) =>
 	change((limit) => api.v3.DELETE(v3('/api/v3/jam/songs'), { song_ids: songIds }, limit));
+
+/** Gives songs a place after `after`, or in their turn without it. It lets in those that wait. */
+export const placeJamSongs = (songIds: number[], after?: number) =>
+	change((limit) =>
+		api.v3.POST(v3('/api/v3/jam/songs/place'), { song_ids: songIds, after }, limit)
+	);
+
+/** `keepalive` sends it though the page goes away. */
+export const sayJamWord = (word: JamWord, keepalive = false) =>
+	change((limit) => api.v3.PUT(v3('/api/v3/jam/playing'), word, { ...limit, keepalive }));
+
+export const setUpJam = (settings: components['schemas']['JamSettings']) =>
+	change((limit) => api.v3.PATCH(v3('/api/v3/jam'), settings, limit));
+
+export const inviteToJam = (userIds: string[]) =>
+	change((limit) => api.v3.POST(v3('/api/v3/jam/invites'), { user_ids: userIds }, limit));
+
+export const removeFromJam = (personId: number) =>
+	change((limit) =>
+		api.v3.DELETE(
+			v3('/api/v3/jam/people/{person_id}', { path: { person_id: personId } }),
+			undefined,
+			limit
+		)
+	);
 
 /** Says why a call on the Jam failed: the server's own sentence for a refusal, else `failed`. */
 export function sayJamFailed(error: unknown, failed: string): void {

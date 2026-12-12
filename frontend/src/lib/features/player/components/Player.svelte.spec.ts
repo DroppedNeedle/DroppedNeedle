@@ -1,5 +1,5 @@
 import '../../../../app.css';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 
 // Keep album covers on their initial source: these specs have no image server.
@@ -73,6 +73,7 @@ describe("the player bar's Repeat", () => {
 			'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' },
 			'GET /api/v3/me/section-prefs': { pages: {} },
 			'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },
+			'PUT /api/v3/me/play-queue': { changed_at: 1 },
 			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
 		});
 	});
@@ -95,6 +96,34 @@ describe("the player bar's Repeat", () => {
 		await expect
 			.element(page.getByRole('button', { name: 'Repeat: off' }))
 			.toHaveAttribute('aria-pressed', 'false');
+
+		// A queue that is not theirs has its own line and no modes. Played elsewhere, its song
+		// can't be chosen here, and the locked buttons say why.
+		const why = 'Press Play to bring it here';
+		const keeper = {
+			name: 'Shared',
+			Panel: () => ({}),
+			line: 'Shared',
+			count: 3,
+			locked: why,
+			elsewhere: true,
+			play: () => true,
+			add: () => {},
+			resume: () => true,
+			close: () => false
+		};
+		const shared = playerStore.share(keeper);
+		onTestFinished(() => shared.letGo('left'));
+		shared.show([playerStore.currentQueueItem!], 0, 5);
+		await expect.element(page.getByText('Shared', { exact: true })).toBeVisible();
+		for (const name of [/^Repeat/, /shuffle/, /^Skip by rating/]) {
+			expect(page.getByRole('button', { name }).query()).toBeNull();
+		}
+		const next = page.getByRole('button', { name: 'Next' });
+		await expect.element(next).toBeDisabled();
+		await expect.element(next).toHaveAccessibleDescription(why);
+		await expect.element(page.getByRole('slider', { name: 'Seek' })).toBeDisabled();
+		await expect.element(page.getByLabelText('3 waiting')).toBeVisible();
 	});
 });
 

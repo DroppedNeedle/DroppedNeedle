@@ -2,7 +2,7 @@
 import { buildDiscoveryQueueFromLocal } from '$lib/features/player/playback/queueHelpers';
 import type { QueueItem } from '$lib/features/player/playback/types';
 import { authStore } from '$lib/stores/authStore.svelte';
-import type { Jam, JamPerson, JamSong } from './copy';
+import { listOf, type Jam, type JamPerson, type JamSong } from './copy';
 
 // One object for each song for as long as the Jam lasts, so a list that
 // changes round a song leaves its row, and a player that has it loaded, alone.
@@ -16,6 +16,24 @@ export function itemOf(song: JamSong): QueueItem {
 	const [item] = buildDiscoveryQueueFromLocal([song.track]);
 	items.set(song.id, item);
 	return item;
+}
+
+/**
+ * The host's own queue items stand in for the songs a new Jam made of them, so
+ * a player that has them loaded goes on. The first is always the first; any
+ * other may have stayed out.
+ */
+export function standIn(jam: Jam, own: QueueItem[]): void {
+	let from = 0;
+	for (const song of listOf(jam)) {
+		const is = (item: QueueItem) =>
+			item.sourceType === 'local' && item.trackSourceId === song.track.id;
+		const at =
+			song.id === jam.playing.song_id ? 0 : own.findIndex((item, i) => i >= from && is(item));
+		if (at < 0) continue;
+		items.set(song.id, own[at]);
+		from = at + 1;
+	}
 }
 
 export const forgetItems = (): void => items.clear();
@@ -34,12 +52,6 @@ export const hostOf = (jam: Jam, start = false): string =>
 
 /** A person's name in a list. */
 export const nameOf = ({ host, name }: JamPerson): string => (host ? hostName(name, true) : name);
-
-/** The caller among the Jam's people. */
-export const meIn = (jam: Jam): JamPerson | undefined =>
-	jam.people.find((person) => person.user_id === authStore.user?.id);
-
-export const hosts = (jam: Jam): boolean => !!meIn(jam)?.host;
 
 /**
  * Who asked for a song: "You" or a name. Null for the host's own, and for one
