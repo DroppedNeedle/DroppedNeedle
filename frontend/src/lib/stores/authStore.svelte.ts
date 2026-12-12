@@ -47,12 +47,16 @@ function createAuthStore() {
 		},
 
 		setUser(newUser: AuthUser) {
-			const previousUserId = user?.id ?? null;
 			setDownloadScope(newUser.id, newUser.role);
+			if (user?.id === newUser.id) {
+				// What follows who is signed in must not start over because their name changed.
+				Object.assign(user, newUser);
+				return;
+			}
 			user = newUser;
 			// The source scope arrives with the MusicBrainz settings and discover
 			// reads; a different account starts from the default scope.
-			if (previousUserId !== newUser.id) resetMusicBrainzSourceScope();
+			resetMusicBrainzSourceScope();
 		},
 
 		clear() {

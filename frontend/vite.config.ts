@@ -98,6 +98,10 @@ const BOOT_CORE_PATHS = new Set([
 // media, core utils). Route-only media and utility files are intentionally
 // omitted so Rollup chunks them naturally with their routes.
 const SHELL_CORE_PATHS = new Set([
+	'/src/lib/features/jam/queries/jam.svelte.ts',
+	'/src/lib/features/jam/state/copy.ts',
+	'/src/lib/features/jam/state/jamDrawer.svelte.ts',
+	'/src/lib/features/player/state/queueMenuExtra.svelte.ts',
 	'/src/lib/media/AlbumImage.svelte',
 	'/src/lib/media/ArtistImage.svelte',
 	'/src/lib/media/BaseImage.svelte',
@@ -124,7 +128,8 @@ const SHELL_CORE_PATHS = new Set([
 	'/src/lib/utils/entityRoutes.ts',
 	'/src/lib/utils/errorHandling.ts',
 	'/src/lib/utils/formatting.ts',
-	'/src/lib/utils/logout.ts'
+	'/src/lib/utils/logout.ts',
+	'/src/lib/utils/serverClock.ts'
 ]);
 
 const LUCIDE_ICON_FILE_RE =

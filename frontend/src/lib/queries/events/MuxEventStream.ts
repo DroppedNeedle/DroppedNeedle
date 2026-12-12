@@ -14,6 +14,15 @@ export interface MuxEventStream {
 	onConnect: (listener: MuxConnectListener) => MuxUnsubscribe;
 	/** Takes a now-playing heartbeat's answer: the newest event meant for this person. */
 	heartbeatAnswered: (newest: StreamHello) => void;
+	/**
+	 * Tells of an event this page has not heard, as soon as a heartbeat's answer counts it. It
+	 * may be on its way still, or the stream may have died without a sign.
+	 */
+	onMissed: (listener: () => void) => MuxUnsubscribe;
+	/** The server answers again after it did not: a stream that waits for its turn opens now. */
+	serverBack: () => void;
+	/** Whether `event` is one of those the stream repeats as it opens. */
+	isRepeat: (event: Event) => boolean;
 	/** Keeps the stream open while the tab is hidden too, until the release it returns. */
 	hold: () => MuxUnsubscribe;
 	/** When the stream broke, unix ms; null while it is up. */
@@ -105,6 +114,7 @@ export function createMuxEventStream(
 	let currentUserId: string | null = null;
 	let lastEpoch: string | null = null;
 	let lastSeq: number | null = null;
+	let openedAt = 0;
 	let pendingConnectStartedAt: number | undefined;
 	let reopenTimer: ReturnType<typeof setTimeout> | undefined;
 	let reopenDelay = REOPEN_FIRST_MS;
@@ -115,6 +125,7 @@ export function createMuxEventStream(
 	const listeners = new Map<string, Set<MuxEventListener>>();
 	const wrappedListeners = new WeakMap<MuxEventListener, MuxEventListener>();
 	const connectListeners = new Set<MuxConnectListener>();
+	const missedListeners = new Set<() => void>();
 
 	function persistCursor(): void {
 		if (currentUserId && lastEpoch !== null && lastSeq !== null) {
@@ -185,7 +196,7 @@ export function createMuxEventStream(
 		}
 		const unchanged = lastEpoch !== null && lastEpoch === epoch && lastSeq === seq;
 		lastEpoch = epoch;
-		lastSeq = seq;
+		lastSeq = openedAt = seq;
 		persistCursor();
 		notifyConnect(!unchanged, connectStartedAt);
 	}
@@ -308,10 +319,27 @@ export function createMuxEventStream(
 		// An event can still be on its way when the answer that counts it lands,
 		// so the page is held to the answer before.
 		heartbeatAnswered(newest: StreamHello): void {
-			if (!source) return;
 			const due = answered;
 			answered = newest;
-			if (due && !heard(due)) reopenLater(due);
+			const isNews = due?.epoch !== newest.epoch || due.seq !== newest.seq;
+			if (isNews && !asleep() && !heard(newest)) {
+				for (const listener of [...missedListeners]) listener();
+			}
+			if (source && due && !heard(due)) reopenLater(due);
+		},
+
+		onMissed(listener: () => void): MuxUnsubscribe {
+			missedListeners.add(listener);
+			return () => void missedListeners.delete(listener);
+		},
+
+		serverBack(): void {
+			if (!source && reopenTimer !== undefined) open();
+		},
+
+		isRepeat(event: Event): boolean {
+			const seq = parseSeq((event as MessageEvent).lastEventId);
+			return seq !== null && seq <= openedAt;
 		},
 
 		hold(): MuxUnsubscribe {

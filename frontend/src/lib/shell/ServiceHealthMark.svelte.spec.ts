@@ -60,7 +60,8 @@ describe('the header mark', () => {
 			'GET /api/v3/admin/problems': broken,
 			'GET /api/v3/system/health': { degraded: [] }
 		});
-		await renderWithQuery(ServiceHealthIndicator, {});
+		// On a phone beside a Jam its words go, but not its name.
+		await renderWithQuery(ServiceHealthIndicator, { compact: true });
 
 		const mark = page.getByRole('button', { name: '1 need you' });
 		await expect.element(mark).toBeInTheDocument();

@@ -421,7 +421,7 @@
 	}
 
 	function getTrackMenuItems(track: PlaylistTrack): MenuItem[] {
-		const items = queueMenuItems(() => rowItems(track));
+		const items = queueMenuItems(() => rowItems(track), { library: !!track.library_file_id });
 		const entry = entries.get(track.id);
 		const state = entry?.state;
 		if (state === 'requestable') {

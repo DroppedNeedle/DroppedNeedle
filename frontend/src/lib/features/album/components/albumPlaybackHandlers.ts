@@ -196,7 +196,10 @@ export function getTrackContextMenuItems(
 	);
 	const hasSource = queueItem !== null;
 	const items: MenuItem[] = [
-		...queueMenuItems(() => (queueItem ? [queueItem] : []), { disabled: !hasSource }),
+		...queueMenuItems(() => (queueItem ? [queueItem] : []), {
+			disabled: !hasSource,
+			library: resolvedLocal !== null
+		}),
 		{
 			label: 'Add to Playlist',
 			icon: ListMusic,

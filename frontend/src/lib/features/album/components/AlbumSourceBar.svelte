@@ -17,6 +17,8 @@
 		onShuffle: () => void;
 		/** The source's songs: with them the menu has the queue items. */
 		queueItems?: () => QueueItem[];
+		/** The source is this library. */
+		library?: boolean;
 		onAddAllToPlaylist?: () => void;
 		onDownload?: () => void;
 		icon: Snippet;
@@ -31,6 +33,7 @@
 		onPlayAll,
 		onShuffle,
 		queueItems,
+		library = false,
 		onAddAllToPlaylist,
 		onDownload,
 		icon
@@ -41,7 +44,7 @@
 
 	const menuItems = $derived.by<MenuItem[]>(() => {
 		const items: MenuItem[] = [];
-		if (queueItems) items.push(...queueMenuItems(queueItems, { all: true }));
+		if (queueItems) items.push(...queueMenuItems(queueItems, { all: true, library }));
 		if (onAddAllToPlaylist) {
 			items.push({ label: 'Add All to Playlist', icon: ListMusic, onclick: onAddAllToPlaylist });
 		}

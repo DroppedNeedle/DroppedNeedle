@@ -44,8 +44,11 @@
 		unregisterPlaylistModal,
 		type PlaylistModalHandle
 	} from '$lib/features/playlists/state/playlistModal.svelte';
+	import { jamDrawer } from '$lib/features/jam/state/jamDrawer.svelte';
+	import { startJamFeed } from '$lib/features/jam/state/jamFeed.svelte';
 	import {
 		loadDiscographyModal,
+		loadJamDrawer,
 		loadMoreNavSheet,
 		loadPlayer,
 		loadPlaylistModal,
@@ -90,6 +93,7 @@
 	let SearchDialog = $state<SearchDialogComponent | null>(null);
 	let MoreNavSheet = $state<MoreNavSheetComponent | null>(null);
 	let PlaylistModal = $state<PlaylistModalComponent | null>(null);
+	let JamDrawer = $state<Component | null>(null);
 	let DiscographyModal = $state<Component | null>(null);
 	let playlistModalRef = $state<PlaylistModalHandle | undefined>(undefined);
 	let showNavigationProgress = $state(false);
@@ -251,6 +255,23 @@
 	});
 
 	$effect(() => {
+		if (!jamDrawer.open || JamDrawer) return;
+		let cancelled = false;
+		void loadJamDrawer()
+			.then((component) => {
+				if (!cancelled) JamDrawer = component;
+			})
+			.catch(() => {
+				if (cancelled) return;
+				jamDrawer.open = false;
+				toastStore.notify('Could not load the Jam. Try again.', 'error');
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
+
+	$effect(() => {
 		if (!searchOpen || SearchDialog) return;
 		let cancelled = false;
 		void loadSearchDialog()
@@ -386,8 +407,17 @@
 			})
 		);
 		const stopQueueSync = untrack(() => startQueueSync(playerStore));
+		const stopJamFeed = untrack(() => {
+			serverEvents.start({
+				userId: sessionUserId,
+				// Their role can change while they are signed in.
+				get isAdmin() {
+					return authStore.isAdmin;
+				}
+			});
+			return startJamFeed(sessionUserId);
+		});
 		untrack(() => {
-			serverEvents.start({ userId: sessionUserId, isAdmin: authStore.isAdmin });
 			// presence is server-driven now (the backend polls upstream servers itself),
 			// so it no longer waits on integration status
 			nowPlayingStore.start();
@@ -402,6 +432,7 @@
 		return () => {
 			unsubDownloadsChanged();
 			stopQueueSync();
+			stopJamFeed();
 			downloadActivityFromSse = false;
 			serverEvents.stop();
 			nowPlayingStore.stop();
@@ -518,6 +549,9 @@
 {/if}
 {#if PlaylistModal}
 	<PlaylistModal bind:this={playlistModalRef} />
+{/if}
+{#if JamDrawer}
+	<JamDrawer />
 {/if}
 
 <style>

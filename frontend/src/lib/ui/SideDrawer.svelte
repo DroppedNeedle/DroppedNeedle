@@ -47,7 +47,8 @@
 	}
 
 	function onWindowKeydown(event: KeyboardEvent): void {
-		if (open && event.key === 'Escape') close();
+		// A dialog over the drawer takes its own Escape.
+		if (open && event.key === 'Escape' && !document.querySelector('dialog:modal')) close();
 	}
 
 	function keepKeys(event: KeyboardEvent): void {
@@ -99,6 +100,10 @@
 {/if}
 
 <style>
+	/* The page keeps no room for a scrollbar behind a drawer. A dialog over it would bring that back and move everything. */
+	:global(:root:has(.dn-side-drawer)) {
+		scrollbar-gutter: auto;
+	}
 	.dn-side-drawer__scrim {
 		position: fixed;
 		inset: 0;

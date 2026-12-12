@@ -67,7 +67,7 @@
 
 	function menu(track: TrackView): MenuItem[] {
 		return [
-			...queueMenuItems(() => one(track), { say: songNamed(track.title) }),
+			...queueMenuItems(() => one(track), { library: true, say: songNamed(track.title) }),
 			{
 				label: 'Start radio',
 				icon: Radio,

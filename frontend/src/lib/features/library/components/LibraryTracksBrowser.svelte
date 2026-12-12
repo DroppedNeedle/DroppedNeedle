@@ -460,7 +460,10 @@
 
 	function getTrackMenuItems(track: TrackView): MenuItem[] {
 		return [
-			...queueMenuItems(() => fromLibrary([track]), { say: songNamed(track.title) }),
+			...queueMenuItems(() => fromLibrary([track]), {
+				library: true,
+				say: songNamed(track.title)
+			}),
 			{
 				label: 'Start radio',
 				icon: Radio,

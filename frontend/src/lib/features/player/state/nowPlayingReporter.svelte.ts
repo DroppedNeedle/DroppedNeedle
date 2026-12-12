@@ -20,6 +20,8 @@ export function createNowPlayingReporter() {
 	// A restored song this tab has not played says nothing: it would show the
 	// person as paused, and fight the beats of the tab that is playing.
 	let played = false;
+	// The last beat failed.
+	let away = false;
 
 	function reportable(): boolean {
 		const np = playerStore.nowPlaying;
@@ -64,8 +66,11 @@ export function createNowPlayingReporter() {
 				LIMIT
 			);
 			muxEventStream.heartbeatAnswered(newest);
+			if (away) muxEventStream.serverBack();
+			away = false;
 		} catch {
 			// presence is best-effort; a dropped heartbeat just lets the entry TTL out
+			away = true;
 		}
 	}
 

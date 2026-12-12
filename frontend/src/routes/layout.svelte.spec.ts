@@ -1,7 +1,7 @@
 import { page } from 'vitest/browser';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { render } from 'vitest-browser-svelte';
-import { createRawSnippet } from 'svelte';
+import { createRawSnippet, tick } from 'svelte';
 
 const { routeState, shellModuleState } = vi.hoisted(() => ({
 	routeState: { pathname: '/' },
@@ -96,6 +96,8 @@ const { muxMock } = vi.hoisted(() => ({
 		disconnect: vi.fn(),
 		on: vi.fn(() => () => {}),
 		onConnect: vi.fn(() => () => {}),
+		onMissed: vi.fn(() => () => {}),
+		serverBack: vi.fn(),
 		isConnected: false
 	}
 }));
@@ -194,6 +196,8 @@ vi.mock('$lib/shell/lazyComponentLoaders', () => ({
 		return (await import('$lib/features/downloads/components/DiscographyDownloadModal.svelte'))
 			.default;
 	},
+	loadJamDrawer: async () =>
+		(await import('$lib/features/jam/components/JamDrawer.svelte')).default,
 	loadWhatsNewModal: async () => (await import('$lib/shell/WhatsNewModal.svelte')).default,
 	loadPlayer: async () => (await import('$lib/features/player/components/Player.svelte')).default,
 	loadPreviewWidget: async () =>
@@ -382,7 +386,8 @@ describe('+layout.svelte sidebar', () => {
 			'GET /api/v3/following/concerts/unseen-count': { count: 0 },
 			'GET /api/v3/following/new-releases/unseen-count': { count: 0 },
 			'GET /api/v3/me/section-prefs': { pages: {} },
-			'GET /api/v3/me/play-queue': NO_SAVED_QUEUE
+			'GET /api/v3/me/play-queue': NO_SAVED_QUEUE,
+			'GET /api/v3/jam': { jam: null, invites: [] }
 		});
 		authStore.setUser({ ...testUser('user'), id: 'user-shell-sidebar' });
 		await renderLayout();
@@ -480,7 +485,8 @@ describe('+layout.svelte sidebar', () => {
 			'GET /api/v3/following/concerts/unseen-count': { count: 0 },
 			'GET /api/v3/following/new-releases/unseen-count': { count: 0 },
 			'GET /api/v3/me/section-prefs': { pages: {} },
-			'GET /api/v3/me/play-queue': NO_SAVED_QUEUE
+			'GET /api/v3/me/play-queue': NO_SAVED_QUEUE,
+			'GET /api/v3/jam': { jam: null, invites: [] }
 		});
 		const prevPath = window.location.pathname;
 		window.history.replaceState({}, '', '/settings');
@@ -563,7 +569,8 @@ describe('+layout.svelte sidebar', () => {
 			'GET /api/v3/following/concerts/unseen-count': { count: 0 },
 			'GET /api/v3/following/new-releases/unseen-count': { count: 0 },
 			'GET /api/v3/me/section-prefs': { pages: {} },
-			'GET /api/v3/me/play-queue': NO_SAVED_QUEUE
+			'GET /api/v3/me/play-queue': NO_SAVED_QUEUE,
+			'GET /api/v3/jam': { jam: null, invites: [] }
 		});
 		try {
 			await page.viewport(390, 844);
@@ -646,6 +653,18 @@ describe('+layout.svelte auth-reactive session state (#155)', () => {
 			vi.mocked(nowPlayingStore.start).mock.invocationCallOrder[0]
 		);
 		expect(lastStart).toBeLessThan(muxMock.connect.mock.invocationCallOrder[0]);
+
+		// Another name, picture or role is the same person: nothing starts over, and a role counts.
+		authStore.setUser({ ...testUser('admin'), display_name: 'Renamed' });
+		await tick();
+		expect(authStore.user?.display_name).toBe('Renamed');
+		for (const start of [serverEventsMock.start, nowPlayingStore.start, muxMock.connect]) {
+			expect(start).toHaveBeenCalledOnce();
+		}
+		expect(syncStatusMock.connect).toHaveBeenCalledOnce();
+		expect(serverEventsMock.start.mock.calls[0]).toEqual([
+			{ userId: testUser().id, isAdmin: true }
+		]);
 	});
 
 	it('starts session services after a warm in-app login without a remount', async () => {

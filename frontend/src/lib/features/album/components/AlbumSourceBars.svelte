@@ -161,6 +161,7 @@
 			onPlayAll={localCallbacks.onPlayAll}
 			onShuffle={localCallbacks.onShuffle}
 			queueItems={localCallbacks.queueItems}
+			library
 			onAddAllToPlaylist={localCallbacks.onAddAllToPlaylist}
 			onDownload={localDownloadCallback?.callback}
 		>

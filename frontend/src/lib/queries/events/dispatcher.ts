@@ -8,6 +8,7 @@ import {
 	downloadRequestsChanged,
 	downloadsChanged,
 	dropImportsChanged,
+	jamChanged,
 	layoutChanged,
 	libraryActivityChanged,
 	libraryOperationsChanged,
@@ -28,7 +29,7 @@ import {
 } from '$lib/queries/effects';
 import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQueryKeyFactory';
 import type { LibraryActivityResponse } from '$lib/features/library-management/queries/LibraryOperationsTypes';
-import { toastStore } from '$lib/stores/toast';
+import { toastStore, type ToastAction } from '$lib/stores/toast';
 import { muxEventStream, type MuxEventStream, type MuxUnsubscribe } from './MuxEventStream';
 
 type StreamEvent = components['schemas']['StreamEvent'];
@@ -47,6 +48,8 @@ export interface EventToast {
 	id: string;
 	message: string;
 	type: 'success' | 'info';
+	/** One button, which keeps the toast long enough to press it. */
+	action?: ToastAction;
 }
 
 interface EventContext {
@@ -157,7 +160,7 @@ export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
 	},
 	// The player follows it itself (`player/state/queueSync`).
 	play_queue_changed: {},
-	// No screen shows a Jam yet.
+	// The Jam's copy follows both itself (`jam/state/jamFeed`).
 	jam_changed: {},
 	jam_notice: {},
 	requests_decided: {
@@ -206,7 +209,8 @@ function reconnectEffects({ userId, isAdmin }: EventSession): Effect[] {
 		downloadsChanged(userId),
 		requestsChanged(userId),
 		localChanged(),
-		layoutChanged(userId, 'home')
+		layoutChanged(userId, 'home'),
+		jamChanged(userId)
 	];
 	if (isAdmin) effects.push(libraryOperationsChanged(), personalizationChanged());
 	return effects;
@@ -216,6 +220,7 @@ function reconnectEffects({ userId, isAdmin }: EventSession): Effect[] {
 // once per id, remembered for the browser session.
 const SEEN_TOASTS_KEY = 'dn:event_toasts';
 const MAX_SEEN_TOASTS = 200;
+const ACTION_TOAST_MS = 15_000;
 
 function loadSeenToasts(): string[] {
 	try {
@@ -349,7 +354,11 @@ function createActivityTracker(getSession: () => EventSession | null): ActivityT
 	};
 }
 
-type LiveListener<N extends ServerEventName> = (data: ServerEventData<N>) => void;
+/** `repeated`: the stream said it again as it opened, so a page has read what came of it. */
+type LiveListener<N extends ServerEventName> = (
+	data: ServerEventData<N>,
+	repeated: boolean
+) => void;
 
 /**
  * The one way server events reach the app. Each event runs its table entry
@@ -359,14 +368,14 @@ export function createEventDispatcher(mux: MuxEventStream = muxEventStream) {
 	let session: EventSession | null = null;
 	let unsubs: MuxUnsubscribe[] = [];
 	let seenToasts: string[] = [];
-	const live = new Map<ServerEventName, Set<(data: unknown) => void>>();
+	const live = new Map<ServerEventName, Set<(data: unknown, repeated: boolean) => void>>();
 	const activity = createActivityTracker(() => session);
 
-	function showToast(toast: EventToast | null): void {
-		if (!toast || seenToasts.includes(toast.id)) return;
-		seenToasts = [...seenToasts, toast.id].slice(-MAX_SEEN_TOASTS);
+	function toastOnce({ id, ...toast }: EventToast): void {
+		if (seenToasts.includes(id)) return;
+		seenToasts = [...seenToasts, id].slice(-MAX_SEEN_TOASTS);
 		saveSeenToasts(seenToasts);
-		toastStore.show({ message: toast.message, type: toast.type });
+		toastStore.show({ ...toast, duration: toast.action && ACTION_TOAST_MS });
 	}
 
 	function dispatch<N extends ServerEventName>(name: N, event: Event): void {
@@ -381,9 +390,10 @@ export function createEventDispatcher(mux: MuxEventStream = muxEventStream) {
 		if (session) {
 			if (entry.effects) void applyEffects(...entry.effects(data, session));
 			entry.handle?.(data, { session, activity });
-			if (entry.toast) showToast(entry.toast(data));
+			const toast = entry.toast?.(data);
+			if (toast) toastOnce(toast);
 		}
-		for (const listener of [...(live.get(name) ?? [])]) listener(data);
+		for (const listener of [...(live.get(name) ?? [])]) listener(data, mux.isRepeat(event));
 	}
 
 	function reconnected(stale = true, connectStartedAt?: number): void {
@@ -415,11 +425,13 @@ export function createEventDispatcher(mux: MuxEventStream = muxEventStream) {
 			if (mux.isConnected) reconnected();
 		},
 		stop,
+		/** Shows a toast about an event, once, whatever the stream replays. */
+		toastOnce,
 		/** Listens for one event's data while a live view is open. */
 		on<N extends ServerEventName>(name: N, listener: LiveListener<N>): MuxUnsubscribe {
 			let set = live.get(name);
 			if (!set) live.set(name, (set = new Set()));
-			const wrapped = listener as (data: unknown) => void;
+			const wrapped = listener as (data: unknown, repeated: boolean) => void;
 			set.add(wrapped);
 			return () => {
 				set.delete(wrapped);
