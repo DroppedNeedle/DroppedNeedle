@@ -50747,10 +50747,11 @@
       },
       "CandidateRefusal": {
         "type": "string",
-        "description": "Why a candidate is outside the download settings. Declared in the order\nthe page names them: the first that applies is shown.",
+        "description": "Why an automatic pick never takes a candidate: it is outside the download\nsettings, or larger than its album can be. Declared in the order the page\nnames them: the first that applies is shown.",
         "enum": [
           "quality_outside_range",
           "over_size_cap",
+          "too_large_for_album",
           "ignored_term",
           "required_term_missing",
           "below_minimum_score"

@@ -80,10 +80,11 @@ pub enum Verdict {
 /// Judge the candidates, listed source by source in try order with each
 /// source's best first. The first recommended one wins, so an earlier
 /// source's good copy beats a later source's.
-/// Candidates outside the download settings count for nothing: when only
-/// those were found, the download searches as usual rather than waiting
-/// for a person. So do folders that hold none of the release's tracks: a
-/// pick between copies of other albums is no choice worth asking for.
+/// Candidates outside the download settings, or larger than their album can
+/// be, count for nothing: when only those were found, the download searches
+/// as usual rather than waiting for a person. So do folders that hold none of
+/// the release's tracks: a pick between copies of other albums is no choice
+/// worth asking for.
 pub fn verdict(mode: ReviewMode, candidates: &[Candidate]) -> Verdict {
     if candidates
         .iter()

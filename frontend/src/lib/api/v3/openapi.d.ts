@@ -14751,11 +14751,12 @@ export interface components {
          */
         CandidateNoteCode: "complete" | "incomplete" | "title_conflict" | "lengths" | "minor_length_drift" | "quality" | "no_tracklist" | "names_album" | "title_unclear" | "strong" | "weak" | "turned_down_before";
         /**
-         * @description Why a candidate is outside the download settings. Declared in the order
-         *     the page names them: the first that applies is shown.
+         * @description Why an automatic pick never takes a candidate: it is outside the download
+         *     settings, or larger than its album can be. Declared in the order the page
+         *     names them: the first that applies is shown.
          * @enum {string}
          */
-        CandidateRefusal: "quality_outside_range" | "over_size_cap" | "ignored_term" | "required_term_missing" | "below_minimum_score";
+        CandidateRefusal: "quality_outside_range" | "over_size_cap" | "too_large_for_album" | "ignored_term" | "required_term_missing" | "below_minimum_score";
         /**
          * @description How strongly a candidate is recommended.
          * @enum {string}

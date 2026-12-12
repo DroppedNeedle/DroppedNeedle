@@ -10,9 +10,10 @@
 //! count that does not fit the album's tracklist, and an indexer may send
 //! none. The size step is what sets a pack that names the album without
 //! saying so in its title (a bundle of albums, a video) behind the release
-//! that is the album. Size only ranks: no release is left out for it (the
-//! download settings' size limit does that). Ties keep the indexer's order,
-//! so the list is the same on every failover.
+//! that is the album. Size only ranks here. A release larger than the album
+//! can be in any format ([`album_size_bound`]) is refused by the source, and
+//! the download settings' size limit refuses what is above it. Ties keep the
+//! indexer's order, so the list is the same on every failover.
 
 use super::{SearchTarget, TrackWant};
 use crate::downloads::plan::ExpectedTrack;
@@ -132,20 +133,27 @@ pub fn release_fit(
     }
 }
 
-/// The release's size against the most its tracklist can weigh. A track
-/// with no length counts as the average of the rest, and a tracklist with
-/// no lengths at all leaves nothing to weigh.
-fn size_fit(release: &UsenetRelease, names: &[&str], tracklist: &[ExpectedTrack]) -> SizeFit {
+/// Seconds of audio on the tracklist. A track with no length counts as the
+/// average of the rest; `None` when no track has one.
+fn tracklist_seconds(tracklist: &[ExpectedTrack]) -> Option<f64> {
     let lengths: Vec<f64> = tracklist
         .iter()
         .filter_map(|track| track.duration_seconds)
         .filter(|seconds| *seconds > 0.0)
         .collect();
     if lengths.is_empty() {
-        return SizeFit::Plausible;
+        return None;
     }
-    let seconds = lengths.iter().sum::<f64>() / lengths.len() as f64 * tracklist.len() as f64;
-    size_fit_for(release, names, seconds)
+    Some(lengths.iter().sum::<f64>() / lengths.len() as f64 * tracklist.len() as f64)
+}
+
+/// The release's size against the most its tracklist can weigh. A track
+/// with no length counts as the average of the rest, and a tracklist with
+/// no lengths at all leaves nothing to weigh.
+fn size_fit(release: &UsenetRelease, names: &[&str], tracklist: &[ExpectedTrack]) -> SizeFit {
+    tracklist_seconds(tracklist).map_or(SizeFit::Plausible, |seconds| {
+        size_fit_for(release, names, seconds)
+    })
 }
 
 /// The release's size against the most `seconds` of audio can weigh at the
@@ -167,6 +175,16 @@ fn size_fit_for(release: &UsenetRelease, names: &[&str], seconds: f64) -> SizeFi
     } else {
         SizeFit::Plausible
     }
+}
+
+/// The most a release of the album can weigh in any format, in bytes
+/// rounded down: its playing time as 24-bit/192 kHz stereo PCM, with the
+/// same room for parity files and artwork (about 5.5 GB for 40 minutes). A
+/// release above it is not the album, whatever its title says: an automatic
+/// pick never takes one, a person still may. `None` when no track has a
+/// length: there is nothing to weigh.
+pub fn album_size_bound(tracklist: &[ExpectedTrack]) -> Option<u64> {
+    tracklist_seconds(tracklist).map(|seconds| (seconds * HI_RES_BYTE_RATE * ROOM) as u64)
 }
 
 /// Best album fit first; stable.
@@ -459,6 +477,16 @@ mod tests {
             release_fit(&pack, &partial, &policy).size,
             SizeFit::Over(2400 * MIB)
         );
+
+        // Whatever the format, the album's bound is its playing time as
+        // 24-bit/192 kHz stereo PCM with the same room: 40 minutes allow
+        // 5,529,600,000 bytes, also with half the lengths missing. No
+        // lengths, lengths of zero or no tracklist leave no bound.
+        assert_eq!(album_size_bound(&album.tracklist), Some(5_529_600_000));
+        assert_eq!(album_size_bound(&partial.tracklist), Some(5_529_600_000));
+        assert_eq!(album_size_bound(&target(None).tracklist), None);
+        assert_eq!(album_size_bound(&target(Some(0.0)).tracklist), None);
+        assert_eq!(album_size_bound(&[]), None);
     }
 
     #[test]

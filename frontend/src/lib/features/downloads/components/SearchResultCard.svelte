@@ -1,10 +1,11 @@
 <script lang="ts" module>
 	import type { CandidateRefusal } from '$lib/features/downloads/queries/SearchQueries.svelte';
 
-	/** Why a candidate is outside the download settings, as a short label. */
+	/** Why an automatic pick never takes a candidate, as a short label. */
 	export const REFUSAL_LABELS: Record<CandidateRefusal, string> = {
 		quality_outside_range: 'Not in your quality settings',
 		over_size_cap: 'Over your size limit',
+		too_large_for_album: 'Larger than any format of this album',
 		ignored_term: 'Has a term you ignore',
 		required_term_missing: 'Missing a term you require',
 		below_minimum_score: 'Scored below your minimum'

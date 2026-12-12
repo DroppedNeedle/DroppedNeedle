@@ -10,9 +10,10 @@
 //! no indexer key is ever written to the database.
 //!
 //! A candidate outside the download settings (quality band, size cap,
-//! terms, minimum score) is still listed, with every reason it is outside
-//! them and tier [`CandidateTier::Refused`], after every candidate that is
-//! not. Automatic picks never take one; a person may, after confirming.
+//! terms, minimum score), or a Usenet release larger than its album can be
+//! in any format, is still listed, with every reason it is refused and tier
+//! [`CandidateTier::Refused`], after every candidate that is not. Automatic
+//! picks never take one; a person may, after confirming.
 //! What cannot be fetched at all (blocklisted, password-protected, past
 //! retention, nothing importable) is never listed.
 
@@ -55,8 +56,9 @@ pub enum CandidateTier {
     Refused,
 }
 
-/// Why a candidate is outside the download settings. Declared in the order
-/// the page names them: the first that applies is shown.
+/// Why an automatic pick never takes a candidate: it is outside the download
+/// settings, or larger than its album can be. Declared in the order the page
+/// names them: the first that applies is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CandidateRefusal {
@@ -64,6 +66,9 @@ pub enum CandidateRefusal {
     QualityOutsideRange,
     /// It is bigger than the size cap.
     OverSizeCap,
+    /// It is larger than its album can be in any format (Usenet: the
+    /// playing time at 24-bit/192 kHz, twice over), size cap or not.
+    TooLargeForAlbum,
     /// Its title holds an ignored term.
     IgnoredTerm,
     /// Its title lacks a required term.
@@ -78,6 +83,7 @@ impl CandidateRefusal {
         match self {
             Self::QualityOutsideRange => "its format or quality isn't in your settings",
             Self::OverSizeCap => "it is over your size limit",
+            Self::TooLargeForAlbum => "it is larger than the album can be in any format",
             Self::IgnoredTerm => "its title has a term you ignore",
             Self::RequiredTermMissing => "its title lacks a term you require",
             Self::BelowMinimumScore => "the source scores it below your minimum",
@@ -310,7 +316,8 @@ pub fn mark_turned_down(candidates: &mut [Candidate], turned_down: &RejectedCopi
 }
 
 impl Candidate {
-    /// Outside the download settings: automatic picks never take it.
+    /// Outside the download settings, or larger than its album can be:
+    /// automatic picks never take it.
     pub fn is_refused(&self) -> bool {
         !self.view.refusal.is_empty()
     }
@@ -1206,6 +1213,19 @@ mod tests {
         assert_eq!(candidate.view.tier, CandidateTier::Possible);
         assert_eq!(candidate.view.note.code, CandidateNoteCode::TitleUnclear);
         assert!(!candidate.is_refused());
+
+        // Over the size limit and too large for its album: the page names the
+        // size limit first, whichever order the reasons arrive in.
+        let both = Candidate::from_release(
+            &hit,
+            &target,
+            &UsenetPolicy::v2_defaults(),
+            vec![
+                CandidateRefusal::TooLargeForAlbum,
+                CandidateRefusal::OverSizeCap,
+            ],
+        );
+        assert_eq!(both.first_refusal(), Some(CandidateRefusal::OverSizeCap));
     }
 
     #[test]
