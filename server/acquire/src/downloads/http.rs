@@ -1116,8 +1116,9 @@ pub struct SearchJobResponse {
 pub struct PickRequest {
     /// `candidate_index` of the candidate to download.
     pub candidate_index: usize,
-    /// Download it even though it is outside the download settings (its
-    /// `refusal` is not empty). Without it such a pick answers 409.
+    /// Download it even though it is outside the download settings or larger
+    /// than its album can be (its `refusal` is not empty). Without it such a
+    /// pick answers 409.
     #[serde(default)]
     pub confirm_policy_break: bool,
 }
