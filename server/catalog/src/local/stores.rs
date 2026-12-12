@@ -155,6 +155,8 @@ pub struct AlbumFilter {
     pub rating: Option<RatingBound>,
     /// Restrict to this user's favourites.
     pub favorites_of: Option<String>,
+    /// The rule group checked for this listener.
+    pub smart: Option<super::track_rules::SmartTrackFilter>,
 }
 
 /// The stars a list keeps of one user's ratings: the items they rated
@@ -171,7 +173,7 @@ pub struct RatingBound {
 }
 
 /// An artist list's track bound and rating.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct ArtistBounds {
     /// The track bound: at least this many tracks, the count the scope's
     /// cards show, or with `below` fewer.
@@ -180,18 +182,22 @@ pub struct ArtistBounds {
     pub below: bool,
     /// Only artists one user rated within these stars.
     pub rating: Option<RatingBound>,
+    /// Portable rating and favourite rules over artists.
+    pub smart: Option<super::track_rules::SmartTrackFilter>,
 }
 
 impl ArtistBounds {
     /// Whether nothing narrows the list.
     pub fn is_empty(&self) -> bool {
-        self.min_tracks.is_none() && self.rating.is_none()
+        self.min_tracks.is_none() && self.rating.is_none() && self.smart.is_none()
     }
 }
 
 /// Track list filter.
 #[derive(Debug, Clone, Default)]
 pub struct TrackFilter {
+    /// Wall time to evaluate relative listening history rules at, in milliseconds.
+    pub history_as_of: i64,
     /// Title/artist/album substring, case folded.
     pub q: Option<String>,
     /// Restrict to one album.
@@ -211,6 +217,8 @@ pub struct TrackFilter {
     pub rating: Option<RatingBound>,
     /// Restrict to this user's favourites.
     pub favorites_of: Option<String>,
+    /// A checked group of rules evaluated for the signed-in account.
+    pub smart: Option<super::track_rules::SmartTrackFilter>,
 }
 
 /// One library album with its streamable-only aggregates: what the album

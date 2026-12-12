@@ -11302,6 +11302,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/smart-playlists/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Advertise the supported rule subset to playlist clients. */
+        get: operations["capabilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/smart-playlists/{playlist_id}": {
         parameters: {
             query?: never;
@@ -14805,6 +14822,18 @@ export interface components {
             /** @description How each of the album's files fits this release. */
             track_evidence: components["schemas"]["TrackEvidenceView"][];
         };
+        Capabilities: {
+            fields: string[];
+            /** Format: int32 */
+            max_depth: number;
+            /** Format: int32 */
+            max_limit: number;
+            /** Format: int32 */
+            max_nodes: number;
+            sorts: string[];
+            /** Format: int32 */
+            version: number;
+        };
         /**
          * @description Click-gated action a code card may request from the host bridge.
          * @enum {string}
@@ -15747,6 +15776,19 @@ export interface components {
             name: string;
             /** @description Import provenance (`<source>:<id>`), when the playlist was imported. */
             source_ref?: string | null;
+        };
+        /** @description Create a playlist with an optional key for retrying the same request. */
+        CreateSmartPlaylist: {
+            definition?: null | components["schemas"]["SmartPlaylistDefinition"];
+            /** @description A client-generated UUID scoped to this listener. */
+            idempotency_key?: string | null;
+            /**
+             * Format: int32
+             * @description Minimum rating, inclusive. Unrated tracks are excluded.
+             */
+            min_rating?: number | null;
+            /** @description Display name, up to 200 UTF-8 bytes after trimming. */
+            name: string;
         };
         /** @description One refused part of a sheet. */
         CssProblem: {
@@ -29753,28 +29795,49 @@ export interface components {
         SmartPlaylist: {
             /** @description Up to 4 distinct cover URLs from matching tracks' albums. */
             cover_urls: string[];
+            /** @description Present for rule groups. When present, this definition governs membership. */
+            definition?: null | components["schemas"]["SmartPlaylistDefinition"];
             /** @description Stable playlist id. */
             id: string;
             /**
              * Format: int32
              * @description Include tracks this listener rated at least this many stars.
              */
-            min_rating: number;
+            min_rating?: number | null;
             /** @description Listener-chosen display name. */
             name: string;
             /**
              * Format: int64
-             * @description Current number of streamable library tracks matching this rule.
+             * @description Current definition revision for conditional edits and deletes.
              */
-            track_count: number;
+            revision: number;
+            /**
+             * Format: int64
+             * @description Current number of matching tracks. Rule groups omit this in list responses.
+             */
+            track_count?: number | null;
+        };
+        /** @description A portable definition using the same rules as the Tracks library. */
+        SmartPlaylistDefinition: {
+            /** Format: int32 */
+            limit: number;
+            order: components["schemas"]["ListOrder"];
+            rules: components["schemas"]["TrackRuleGroup"];
+            sort: components["schemas"]["TrackListSort"];
+            /**
+             * Format: int32
+             * @description Rule format version. Currently 1.
+             */
+            version: number;
         };
         /** @description Create or replace a private rule. */
         SmartPlaylistInput: {
+            definition?: null | components["schemas"]["SmartPlaylistDefinition"];
             /**
              * Format: int32
              * @description Minimum rating, inclusive. Unrated tracks are excluded.
              */
-            min_rating: number;
+            min_rating?: number | null;
             /** @description Display name, up to 200 UTF-8 bytes after trimming. */
             name: string;
         };
@@ -30794,6 +30857,8 @@ export interface components {
             /** Format: double */
             pair_distance?: number | null;
         };
+        /** @enum {string} */
+        TrackEqualityOperator: "is";
         /** @description How one file fits a candidate release. */
         TrackEvidenceView: {
             classification: components["schemas"]["EvidenceClass"];
@@ -30809,6 +30874,8 @@ export interface components {
             /** @description The file's title as the library shows it. */
             title: string;
         };
+        /** @enum {string} */
+        TrackGenreOperator: "is" | "isNot";
         /** @description Track identity for membership checks. */
         TrackIdentifier: {
             /** @description Album name. */
@@ -30897,6 +30964,8 @@ export interface components {
             /** @description Linked download task, when dispatched. */
             task_id?: string | null;
         };
+        /** @enum {string} */
+        TrackLastPlayedOperator: "within" | "olderThan";
         /** @description One page of the track list. */
         TrackListPage: {
             /** @description This page of tracks. */
@@ -30967,6 +31036,8 @@ export interface components {
              */
             track_peak?: number | null;
         };
+        /** @enum {string} */
+        TrackNumberOperator: "is" | "atLeast" | "atMost";
         /** @description One page of catalog tracks. */
         TrackPage: {
             /** @description This page of tracks. */
@@ -31032,6 +31103,59 @@ export interface components {
             /** @description Track title. */
             title: string;
         };
+        TrackRule: {
+            /** @enum {string} */
+            field: "rating";
+            op: components["schemas"]["TrackNumberOperator"];
+            /** Format: int32 */
+            value: number;
+        } | {
+            /** @enum {string} */
+            field: "plays";
+            op: components["schemas"]["TrackNumberOperator"];
+            /** Format: int32 */
+            value: number;
+        } | {
+            /** @enum {string} */
+            field: "lastPlayed";
+            op: components["schemas"]["TrackLastPlayedOperator"];
+            /**
+             * Format: int32
+             * @description How many days to look back from the time of the query.
+             */
+            value: number;
+        } | {
+            /** @enum {string} */
+            field: "year";
+            op: components["schemas"]["TrackNumberOperator"];
+            /**
+             * Format: int32
+             * @description Release year of the local edition.
+             */
+            value: number;
+        } | {
+            /** @enum {string} */
+            field: "favorite";
+            op: components["schemas"]["TrackEqualityOperator"];
+            value: boolean;
+        } | {
+            /** @enum {string} */
+            field: "artist";
+            op: components["schemas"]["TrackEqualityOperator"];
+            /** @description A local library artist ID. */
+            value: string;
+        } | {
+            /** @enum {string} */
+            field: "genre";
+            op: components["schemas"]["TrackGenreOperator"];
+            value: string;
+        };
+        TrackRuleGroup: {
+            match: components["schemas"]["TrackRuleMode"];
+            rules: components["schemas"]["TrackRule"][];
+        };
+        /** @enum {string} */
+        TrackRuleMode: "all" | "any";
         /** @description One track's stored sound. */
         TrackSoundView: {
             /** @description The 200 values the model gave the track, as stored. */
@@ -41892,6 +42016,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description A JSON-encoded rule group for album ratings, favourites, artists, genres and years. */
+                rules?: string;
                 /** @description Include this page's server play counts. Administrators only. */
                 include_server_plays?: boolean;
             };
@@ -42032,6 +42158,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description A JSON-encoded rule group for album ratings, favourites, artists, genres and years. */
+                rules?: string;
             };
             header?: never;
             path?: never;
@@ -44906,6 +45034,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description A URL-encoded TrackRuleGroup using artist ratings and favourites. */
+                rules?: string;
                 /**
                  * @description Include the caller's play count and most recent play time for each
                  *     item on this page.
@@ -45226,6 +45356,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description A URL-encoded TrackRuleGroup using artist ratings and favourites. */
+                rules?: string;
             };
             header?: never;
             path?: never;
@@ -51224,6 +51356,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description A JSON-encoded `TrackRuleGroup`, combined with the other track filters. */
+                rules?: string;
                 /**
                  * @description Include the caller's play count and most recent play time for each
                  *     item on this page.
@@ -51315,6 +51449,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description A JSON-encoded `TrackRuleGroup`, combined with the other track filters. */
+                rules?: string;
             };
             header?: never;
             path?: never;
@@ -61957,7 +62093,9 @@ export interface operations {
     };
     list_smart_playlists: {
         parameters: {
-            query?: never;
+            query?: {
+                include_rule_groups?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -61993,10 +62131,19 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SmartPlaylistInput"];
+                "application/json": components["schemas"]["CreateSmartPlaylist"];
             };
         };
         responses: {
+            /** @description Playlist from an equivalent earlier request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SmartPlaylist"];
+                };
+            };
             /** @description Created playlist */
             201: {
                 headers: {
@@ -62024,11 +62171,42 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description Key belongs to another request or a deleted playlist */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    capabilities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Supported portable rules */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Capabilities"];
+                };
+            };
         };
     };
     get_smart_playlist: {
         parameters: {
-            query?: never;
+            query?: {
+                include_rule_groups?: boolean;
+            };
             header?: never;
             path: {
                 /** @description Playlist id */
@@ -62069,7 +62247,10 @@ export interface operations {
     };
     update_smart_playlist: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Apply the write only if this is still the current revision. */
+                if_revision?: number;
+            };
             header?: never;
             path: {
                 /** @description Playlist id */
@@ -62119,11 +62300,23 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description Definition revision has changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
         };
     };
     delete_smart_playlist: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Apply the write only if this is still the current revision. */
+                if_revision?: number;
+            };
             header?: never;
             path: {
                 /** @description Playlist id */
@@ -62151,6 +62344,15 @@ export interface operations {
             };
             /** @description No such owned playlist */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Definition revision has changed */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

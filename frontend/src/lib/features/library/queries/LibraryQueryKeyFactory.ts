@@ -15,6 +15,7 @@ export interface LibraryV3AlbumsParams {
 	q?: string;
 	artistId?: string;
 	decade?: number;
+	rules?: string;
 	format?: string;
 	/** Primary formats to keep, or with `formatMode: 'without'` to hide. */
 	formats?: string[];
@@ -34,6 +35,7 @@ export interface LibraryV3AlbumsParams {
 }
 
 export interface LibraryV3ArtistsParams {
+	rules?: string;
 	limit: number;
 	sort?: Schemas['ArtistListSort'];
 	order?: Schemas['ListOrder'];
@@ -62,6 +64,8 @@ export interface LibraryV3TracksParams {
 	albumId?: string;
 	artistId?: string;
 	genre?: string;
+	/** JSON-encoded track smart rule group. */
+	rules?: string;
 	/** Track formats to keep, or with `formatMode: 'without'` to hide. */
 	formats?: string[];
 	formatMode?: Schemas['FormatMode'];

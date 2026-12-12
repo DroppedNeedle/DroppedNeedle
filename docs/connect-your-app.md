@@ -84,16 +84,83 @@ The web player and Subsonic apps that save their play queue share one saved queu
 
 A client signed in to the native v3 API reads and replaces the same queue with `GET` and `PUT /api/v3/me/play-queue`. Every save, from an app or the web player, reaches the person's open tabs as `play_queue_changed` on `/api/v3/events/stream`.
 
+### Track smart filters
+
+Send a URL-encoded JSON `TrackRuleGroup` in the `rules` query parameter on
+`GET /api/v3/library/tracks` or `GET /api/v3/library/tracks/letters` to filter
+the library for the signed-in listener. For example, this group matches
+favourites and tracks rated four stars or higher.
+
+```json
+{
+  "match": "any",
+  "rules": [
+    { "field": "favorite", "op": "is", "value": true },
+    { "field": "rating", "op": "atLeast", "value": 4 }
+  ]
+}
+```
+
+The same `rules` parameter works on `GET /api/v3/library/albums` and
+`GET /api/v3/library/artists` and their `/letters` routes. Album rules support
+rating, favourite, artist, genre and year. Artist rules support rating and
+favourite. Ratings and favourites refer to the listed item.
+
+Use `all` to require every rule. An empty group adds no filter. The server
+accepts up to eight rules in a single group. Ratings support `is`, `atLeast`
+and `atMost` for one to five stars, and exclude unrated tracks. Favourites
+use a boolean with `is`. Artist rules use `is` with a local library artist ID
+and match any track credit. Genre rules use `is` or `isNot` with a genre tag
+name. A track needs a genre tag to match `isNot`.
+
+`plays` uses the same numeric operators as ratings and accepts zero for a track you
+have never played. `lastPlayed` accepts `within` or `olderThan` and an integer
+from 1 through 36500. `olderThan` also matches tracks you have never played.
+Both rules use only the signed-in listener’s history and are available for Tracks
+and saved smart playlists.
+
+Search and other track filters also apply. Use the same rules and filters on
+each page. Start from the first page when changing the group.
+
 ### Saved smart playlists
 
 Saved smart playlists are available over the native v3 API only and are not exposed in OpenSubsonic or Jellyfin apps.
 
-A client signed in to the native v3 API can save a private playlist of library tracks rated by that listener (up to 100 per account).
+A client signed in to the native v3 API can save up to 100 private playlists per account.
 Send `{"name":"Five stars","min_rating":5}` to `POST /api/v3/smart-playlists`.
 A minimum of 1 through 5 stars is supported. The response includes the new playlist's
 `id`. List the listener's definitions with `GET /api/v3/smart-playlists`, or use
 `GET`, `PUT` and `DELETE` on `/api/v3/smart-playlists/{id}` to read, replace or
 remove a definition.
+
+For portable rules, check `GET /api/v3/smart-playlists/capabilities` before
+syncing. Send `name` and `definition` instead of `min_rating`. A version 1
+definition includes `version`, `rules`, `sort`, `order` and `limit`. The `rules`
+field uses the same rule object as the Tracks filter. The result limit applies
+across all pages. The server rejects unsupported definitions and prevents an
+older client from replacing a saved group with a rating rule. Random order
+and admin-only server play totals cannot be saved as playlist sorts.
+
+The `year` rule uses the local track year for Tracks and the original release
+year when available for Albums. An unknown year does not match.
+
+Set `include_rule_groups=true` when listing or reading saved playlists with
+a rule-aware client. Without this opt-in, the list and detail reads expose
+rating-only playlists. The list endpoint returns rule-group definitions with an empty `cover_urls`
+array and without `track_count`. Read the individual playlist for its current
+count and covers. Existing rating playlists include both in the list response.
+
+Each definition has a `revision` starting at 1. Send the revision you read as
+`if_revision` on a `PUT` or `DELETE` to guard against edits from another
+device. A stale revision returns HTTP 409. Read the current definition before
+retrying a change.
+
+Clients can send a UUID as `idempotency_key` on create. Retrying the same
+request returns its existing playlist. Reusing that key with a different
+request, or after deleting its playlist, returns HTTP 409.
+Each account can use up to 10,000 distinct create keys over its lifetime.
+At the limit, new keys return HTTP 400. Existing keys still protect retries
+and creation without a key remains available.
 
 Read matching tracks at `GET /api/v3/smart-playlists/{id}/tracks?limit=50`.
 Follow `next_cursor` as the next request's `cursor` until it is null. A page holds at most

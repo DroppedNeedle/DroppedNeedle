@@ -3,18 +3,24 @@ use std::collections::HashSet;
 
 use droppedneedle_kernel::db::{Db, Lane};
 use rusqlite::{OptionalExtension, params};
+use sha2::{Digest, Sha256};
 
 use super::SmartPlaylist;
-use crate::collections::{db::StoreError, sql};
+use crate::collections::{db::StoreError, error::CollectionsError, sql};
 
 /// Maximum saved smart playlists per user, keeping list reads bounded.
 pub(super) const MAX_SMART_PLAYLISTS: i64 = 100;
+// Retiring old keys would allow a delayed retry to recreate a deleted playlist.
+// Bound the receipts separately from the live playlists, per listener.
+const MAX_CREATE_KEYS: i64 = 10_000;
 
 /// Stored definition of one smart playlist without computed track count or covers.
 pub(super) struct SmartPlaylistDef {
     pub id: String,
     pub name: String,
     pub min_rating: u8,
+    pub revision: u64,
+    pub definition: Option<String>,
 }
 
 impl From<sql::SmartPlaylistRow> for SmartPlaylistDef {
@@ -23,6 +29,8 @@ impl From<sql::SmartPlaylistRow> for SmartPlaylistDef {
             id: row.id,
             name: row.name,
             min_rating: row.min_rating,
+            revision: row.revision,
+            definition: row.definition,
         }
     }
 }
@@ -31,6 +39,11 @@ impl From<sql::SmartPlaylistRow> for SmartPlaylistDef {
 pub(super) enum CreateOutcome {
     /// Stored and returned (summary read runs on the read pool after commit).
     Created(SmartPlaylistDef),
+    /// An equivalent earlier create still has a playlist.
+    Reused(SmartPlaylistDef),
+    /// A used key may never create another playlist.
+    KeyConflict,
+    KeyLimitReached,
     /// The user already has [`MAX_SMART_PLAYLISTS`] saved rules.
     LimitReached,
 }
@@ -113,8 +126,10 @@ impl RatingSummary {
         SmartPlaylist {
             id: def.id,
             name: def.name,
-            min_rating: def.min_rating,
-            track_count,
+            min_rating: Some(def.min_rating),
+            definition: None,
+            revision: def.revision,
+            track_count: Some(track_count),
             cover_urls,
         }
     }
@@ -125,22 +140,65 @@ pub(super) struct Owned<'a> {
     pub user_id: String,
 }
 
+/// The comparison and the following write share the same transaction.
+fn revision_conflict(
+    tx: &rusqlite::Transaction<'_>,
+    user_id: &str,
+    id: &str,
+    expected: Option<u64>,
+    rating_only_update: bool,
+) -> Result<Option<CollectionsError>, StoreError> {
+    if expected.is_some() || rating_only_update {
+        let current = tx
+            .query_row(
+                sql::GET_SMART.text(),
+                params![user_id, id],
+                sql::SmartPlaylistRow::read,
+            )
+            .optional()?;
+        return Ok(match current {
+            None => Some(CollectionsError::NotFound),
+            Some(current) if expected.is_some_and(|expected| current.revision != expected) => {
+                Some(CollectionsError::Conflict {
+                    message:
+                        "This smart playlist has changed. Open it again before making changes."
+                            .to_owned(),
+                })
+            }
+            Some(current) if rating_only_update && current.definition.is_some() => {
+                Some(CollectionsError::Conflict {
+                    message: "Edit this playlist in a client that supports its rules.".to_owned(),
+                })
+            }
+            Some(_) => None,
+        });
+    }
+    Ok(None)
+}
+
 impl Owned<'_> {
-    pub async fn list(self) -> Result<(Vec<SmartPlaylistDef>, Option<RatingSummary>), StoreError> {
+    pub async fn list(
+        self,
+        include_rule_groups: bool,
+    ) -> Result<(Vec<SmartPlaylistDef>, Option<RatingSummary>), StoreError> {
         // Read the saved rules and their rating summary in one snapshot so
         // counts and covers match the listed rules.
         self.db
             .read("list smart playlists", move |conn| {
                 let rows: Vec<SmartPlaylistDef> = conn
                     .prepare_cached(sql::LIST_SMART.text())?
-                    .query_map([&self.user_id], sql::SmartPlaylistRow::read)?
+                    .query_map(
+                        params![&self.user_id, include_rule_groups],
+                        sql::SmartPlaylistRow::read,
+                    )?
                     .map(|row| row.map(SmartPlaylistDef::from))
                     .collect::<rusqlite::Result<_>>()?;
-                if rows.is_empty() {
-                    return Ok((Vec::new(), None));
-                }
-                let summary = RatingSummary::read(conn, &self.user_id)?;
-                Ok((rows, Some(summary)))
+                let summary = rows
+                    .iter()
+                    .any(|row| row.definition.is_none())
+                    .then(|| RatingSummary::read(conn, &self.user_id))
+                    .transpose()?;
+                Ok((rows, summary))
             })
             .await
     }
@@ -148,7 +206,8 @@ impl Owned<'_> {
     pub async fn get(
         self,
         id: String,
-    ) -> Result<Option<(SmartPlaylistDef, RatingSummary)>, StoreError> {
+        include_rule_groups: bool,
+    ) -> Result<Option<(SmartPlaylistDef, Option<RatingSummary>)>, StoreError> {
         // Read the rule and its rating summary in one snapshot so the returned
         // min_rating matches the computed counts and covers.
         self.db
@@ -160,10 +219,15 @@ impl Owned<'_> {
                         sql::SmartPlaylistRow::read,
                     )
                     .optional()?
+                    .filter(|row| include_rule_groups || row.definition.is_none())
                 else {
                     return Ok(None);
                 };
-                let summary = RatingSummary::read(conn, &self.user_id)?;
+                let summary = row
+                    .definition
+                    .is_none()
+                    .then(|| RatingSummary::read(conn, &self.user_id))
+                    .transpose()?;
                 Ok(Some((row.into(), summary)))
             })
             .await
@@ -196,10 +260,58 @@ impl Owned<'_> {
             .await
     }
 
-    pub async fn create(self, name: String, min_rating: u8) -> Result<CreateOutcome, StoreError> {
+    pub async fn create(
+        self,
+        name: String,
+        min_rating: u8,
+        definition: Option<String>,
+        idempotency_key: Option<uuid::Uuid>,
+    ) -> Result<CreateOutcome, StoreError> {
         let id = uuid::Uuid::new_v4().to_string();
+        let intent = idempotency_key.map(|key| {
+            let mut hash = Sha256::new();
+            if let Some(definition) = &definition {
+                // Prefix zero distinguishes groups from the original 1–5 rating recipe.
+                hash.update([0]);
+                hash.update((definition.len() as u64).to_be_bytes());
+                hash.update(definition.as_bytes());
+            } else {
+                hash.update([min_rating]);
+            }
+            hash.update(name.as_bytes());
+            (key.to_string(), hash.finalize())
+        });
         self.db
             .write(Lane::Foreground, "create smart playlist", move |tx| {
+                if let Some((key, hash)) = &intent {
+                    let receipt = tx
+                        .query_row(
+                            sql::GET_SMART_CREATE.text(),
+                            params![&self.user_id, key],
+                            sql::SmartCreateRow::read,
+                        )
+                        .optional()?;
+                    if let Some(receipt) = receipt {
+                        if let Some(id) = receipt.playlist_id
+                            && receipt.create_hash.as_deref() == Some(&hash[..])
+                        {
+                            let row = tx.query_row(
+                                sql::GET_SMART.text(),
+                                params![&self.user_id, id],
+                                sql::SmartPlaylistRow::read,
+                            )?;
+                            return Ok(CreateOutcome::Reused(row.into()));
+                        }
+                        return Ok(CreateOutcome::KeyConflict);
+                    }
+                    let keys: i64 =
+                        tx.query_row(sql::COUNT_SMART_CREATES.text(), [&self.user_id], |row| {
+                            row.get(0)
+                        })?;
+                    if keys >= MAX_CREATE_KEYS {
+                        return Ok(CreateOutcome::KeyLimitReached);
+                    }
+                }
                 let count: i64 =
                     tx.query_row(sql::COUNT_SMART.text(), [&self.user_id], |row| row.get(0))?;
                 if count >= MAX_SMART_PLAYLISTS {
@@ -207,12 +319,27 @@ impl Owned<'_> {
                 }
                 tx.execute(
                     sql::INSERT_SMART.text(),
-                    params![&self.user_id, &id, &name, min_rating],
+                    params![
+                        &self.user_id,
+                        &id,
+                        &name,
+                        min_rating,
+                        intent.as_ref().map(|(_, hash)| &hash[..]),
+                        definition
+                    ],
                 )?;
+                if let Some((key, _)) = intent {
+                    tx.execute(
+                        sql::RECORD_SMART_CREATE.text(),
+                        params![&self.user_id, key, &id],
+                    )?;
+                }
                 Ok(CreateOutcome::Created(SmartPlaylistDef {
                     id,
                     name,
                     min_rating,
+                    revision: 1,
+                    definition,
                 }))
             })
             .await
@@ -223,32 +350,46 @@ impl Owned<'_> {
         id: String,
         name: String,
         min_rating: u8,
-    ) -> Result<Option<SmartPlaylistDef>, StoreError> {
+        definition: Option<String>,
+        if_revision: Option<u64>,
+    ) -> Result<SmartPlaylistDef, CollectionsError> {
         self.db
-            .write(Lane::Foreground, "update smart playlist", move |tx| {
-                let changed = tx.execute(
-                    sql::UPDATE_SMART.text(),
-                    params![&self.user_id, &id, &name, min_rating],
-                )?;
-                if changed == 0 {
-                    return Ok(None);
+            .write::<_, StoreError, _>(Lane::Foreground, "update smart playlist", move |tx| {
+                if let Some(error) =
+                    revision_conflict(tx, &self.user_id, &id, if_revision, definition.is_none())?
+                {
+                    return Ok(Err(error));
                 }
-                Ok(Some(SmartPlaylistDef {
-                    id,
-                    name,
-                    min_rating,
-                }))
+                let row = tx
+                    .query_row(
+                        sql::UPDATE_SMART.text(),
+                        params![&self.user_id, &id, &name, min_rating, definition],
+                        sql::SmartPlaylistRow::read,
+                    )
+                    .optional()?;
+                Ok(row
+                    .map(SmartPlaylistDef::from)
+                    .ok_or(CollectionsError::NotFound))
             })
-            .await
+            .await?
     }
 
-    pub async fn delete(self, id: String) -> Result<bool, StoreError> {
-        let changed = self
-            .db
+    pub async fn delete(
+        self,
+        id: String,
+        if_revision: Option<u64>,
+    ) -> Result<(), CollectionsError> {
+        self.db
             .write::<_, StoreError, _>(Lane::Foreground, "delete smart playlist", move |tx| {
-                Ok(tx.execute(sql::DELETE_SMART.text(), params![self.user_id, id])?)
+                if let Some(error) = revision_conflict(tx, &self.user_id, &id, if_revision, false)?
+                {
+                    return Ok(Err(error));
+                }
+                let changed = tx.execute(sql::DELETE_SMART.text(), params![self.user_id, id])?;
+                Ok((changed != 0)
+                    .then_some(())
+                    .ok_or(CollectionsError::NotFound))
             })
-            .await?;
-        Ok(changed > 0)
+            .await?
     }
 }

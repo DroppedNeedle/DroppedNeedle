@@ -25,7 +25,9 @@
 	const picked = (all: SmartPlaylist[]): SmartPlaylist[] =>
 		config.smart_playlist_ids.flatMap((id) => all.filter((list) => list.id === id));
 	const facts = (list: SmartPlaylist) =>
-		`${ruleLabel(list.min_rating)} · ${list.track_count} song${list.track_count === 1 ? '' : 's'}`;
+		list.track_count == null
+			? ruleLabel(list)
+			: `${ruleLabel(list)} · ${list.track_count} song${list.track_count === 1 ? '' : 's'}`;
 	const href = (list: SmartPlaylist) => withBasePath(`/playlists/smart/${list.id}`);
 </script>
 

@@ -216,6 +216,17 @@ fn list_order(order: String, favorites: bool) -> String {
     }
 }
 
+fn smart_rule_order(order: String, rules: Option<&super::track_rules::SmartTrackFilter>) -> String {
+    use sha2::{Digest, Sha256};
+    match rules {
+        Some(rules) => {
+            let scope = hex::encode(Sha256::digest(format!("{rules:?}")));
+            format!("{order}/rules/{scope}")
+        }
+        None => order,
+    }
+}
+
 fn album_sort(sort: Option<AlbumListSort>, favorites: bool) -> AlbumSort {
     match sort {
         None if favorites => AlbumSort::Favorited,
@@ -675,6 +686,13 @@ fn album_filter(query: &AlbumQuery, user_id: &str) -> Result<AlbumFilter, Librar
         tracks_below: query.tracks_mode == Some(TracksMode::Below),
         rating: rating_bound(query.rating, query.rating_mode, user_id)?,
         favorites_of: favorites_of(query.favorites, user_id),
+        smart: query
+            .rules
+            .as_deref()
+            .map(|raw| super::track_rules::SmartTrackFilter::parse_for_albums(raw, user_id))
+            .transpose()
+            .map_err(|error| LibraryFailure::InvalidInput(error.to_owned()))?
+            .flatten(),
     })
 }
 
@@ -709,6 +727,7 @@ pub async fn list_albums(
         ""
     };
     let order = list_order(format!("albums/{sort:?}/{descending}{mode}"), favorites);
+    let order = smart_rule_order(order, filter.smart.as_ref());
     let after = start(
         paging,
         &order,
@@ -880,6 +899,13 @@ fn artist_bounds(query: &ArtistQuery, user_id: &str) -> Result<ArtistBounds, Lib
         min_tracks: check_min_tracks(query.min_tracks)?,
         below: query.tracks_mode == Some(TracksMode::Below),
         rating: rating_bound(query.rating, query.rating_mode, user_id)?,
+        smart: query
+            .rules
+            .as_deref()
+            .map(|raw| super::track_rules::SmartTrackFilter::parse_for_artists(raw, user_id))
+            .transpose()
+            .map_err(|message| LibraryFailure::InvalidInput(message.to_owned()))?
+            .flatten(),
     })
 }
 
@@ -939,10 +965,12 @@ pub async fn list_artists(
         | ArtistSort::MyPlays
         | ArtistSort::ServerPlays => "",
     };
+    let bounds = artist_bounds(query, user_id)?;
     let order = list_order(
         format!("artists/{scope:?}/{sort:?}/{descending}{kept}"),
         favorites,
     );
+    let order = smart_rule_order(order, bounds.smart.as_ref());
     let keys = if favorites {
         sql::favorite_artist_keys(sort, descending)
     } else {
@@ -959,7 +987,7 @@ pub async fn list_artists(
             descending,
             limit,
             &after,
-            &artist_bounds(query, user_id)?,
+            &bounds,
             user_id,
         )
         .await?;
@@ -1162,6 +1190,13 @@ pub async fn artist_gap(
 
 /// The track list's filter, checked.
 fn track_filter(query: &TrackQuery, user_id: &str) -> Result<TrackFilter, LibraryFailure> {
+    let smart = query
+        .rules
+        .as_deref()
+        .map(|raw| super::track_rules::SmartTrackFilter::parse(raw, user_id))
+        .transpose()
+        .map_err(|message| LibraryFailure::InvalidInput(message.to_owned()))?
+        .flatten();
     Ok(TrackFilter {
         q: clean_q(query.q.as_deref()),
         album_id: query.album_id.clone(),
@@ -1172,6 +1207,8 @@ fn track_filter(query: &TrackQuery, user_id: &str) -> Result<TrackFilter, Librar
         lossless: query.lossless,
         rating: rating_bound(query.rating, query.rating_mode, user_id)?,
         favorites_of: favorites_of(query.favorites, user_id),
+        history_as_of: 0,
+        smart,
     })
 }
 
@@ -1182,7 +1219,8 @@ pub async fn track_letters(
     user_id: &str,
     query: &TrackQuery,
 ) -> Result<LetterIndex, LibraryFailure> {
-    let filter = track_filter(query, user_id)?;
+    let mut filter = track_filter(query, user_id)?;
+    filter.history_as_of = deps.clock.now_ms();
     let sort = track_sort(query.sort, filter.favorites_of.is_some());
     if !matches!(
         sort,
@@ -1204,7 +1242,7 @@ pub async fn list_tracks(
     server_plays_admin: Option<&droppedneedle_auth::Admin>,
 ) -> Result<TrackListPage, LibraryFailure> {
     let (limit, _) = page(paging.limit, None, 50, 500)?;
-    let filter = track_filter(query, user_id)?;
+    let mut filter = track_filter(query, user_id)?;
     let favorites = filter.favorites_of.is_some();
     let sort = track_sort(query.sort, favorites);
     if sort == TrackSort::ServerPlays && server_plays_admin.is_none() {
@@ -1214,12 +1252,21 @@ pub async fn list_tracks(
     }
     let descending = descending(query.order, sort == TrackSort::Favorited);
     let order = list_order(format!("tracks/{sort:?}/{descending}"), favorites);
+    let order = if filter.smart.is_some() {
+        use sha2::{Digest, Sha256};
+        let scope = hex::encode(Sha256::digest(format!("{filter:?}")));
+        format!("{order}/rules/{scope}")
+    } else {
+        order
+    };
     let after = start(
         paging,
         &order,
         sql::track_keys(sort, descending).len(),
         sort == TrackSort::Random,
     )?;
+    // The cursor's filter fingerprint excludes the time of evaluation.
+    filter.history_as_of = deps.clock.now_ms();
     let page = deps
         .catalog
         .list_tracks(&filter, sort, descending, limit, &after)
