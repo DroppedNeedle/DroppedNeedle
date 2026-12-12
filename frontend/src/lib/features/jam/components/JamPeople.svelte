@@ -23,16 +23,19 @@
 	let chosen = $state<Invitee[]>([]);
 	const directory = getUserDirectoryV3Query(() => open && hosting);
 	const inJam = $derived(new Set(jam.people.flatMap((person) => person.user_id ?? [])));
+	// Whoever is in by now, or asked, is in the list above.
+	const picked = $derived(chosen.filter((person) => !inJam.has(person.id)));
 
 	const invite = createJamMutation(inviteToJam, "Couldn't invite them");
 	const remove = createJamMutation(removeFromJam, "Couldn't remove them");
 
 	function ask(): void {
-		const asked = chosen;
+		const asked = picked;
 		invite.mutate(
 			asked.map((person) => person.id),
 			{
 				onSuccess: () => {
+					chosen = [];
 					open = false;
 					sayInvited(asked);
 				}
@@ -42,7 +45,7 @@
 </script>
 
 {#snippet inviting()}
-	<Button variant="primary" disabled={chosen.length === 0} loading={invite.isPending} onclick={ask}>
+	<Button variant="primary" disabled={picked.length === 0} loading={invite.isPending} onclick={ask}>
 		Invite
 	</Button>
 {/snippet}
@@ -79,7 +82,7 @@
 		<div class="mt-4 border-t border-line pt-4">
 			<h3 class="mb-2 text-sm">Invite people</h3>
 			<PeoplePicker
-				bind:chosen
+				bind:chosen={() => picked, (people) => (chosen = people)}
 				people={directory}
 				placeholder="Find people"
 				noneText={NONE_TEXT}

@@ -14,7 +14,7 @@ import { JamQueryKeyFactory } from '$lib/queries/featureKeys';
 import { queryClient } from '$lib/queries/QueryClient';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
-import { fakeApi, type RouteData } from '$lib/test/api';
+import { apiError, fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { currentJam, declineJam } from '../queries/jam.svelte';
 import type { JamChanged, JamSong } from '../state/copy';
@@ -84,6 +84,9 @@ const whole = change(7, {
 		song(7, 'Theirs too', 3)
 	]
 });
+
+const dana = { id: 4, user_id: 'dana', name: 'Dana', host: false, state: 'invited' as const };
+const kim = { ...dana, id: 5, user_id: 'kim', name: 'Kim' };
 
 const own: QueueItem = {
 	trackSourceId: 'own',
@@ -328,6 +331,42 @@ describe('the Jam on screen', () => {
 			{ song_ids: [5] },
 			{ song_ids: [4, 7, 3] }
 		]);
+
+		// Somebody asked is in the list, and not still picked below it: also when the answer is
+		// lost, and the next time the sheet opens.
+		const replies = [
+			() => {
+				say('jam_changed', change(13, { people: [...whole.people!, dana] }));
+				return apiError(502, 'BAD_GATEWAY');
+			},
+			() => change(14, { people: [...whole.people!, dana, kim] })
+		];
+		const users = [dana, kim].map(({ user_id: id, name }) => ({ id, display_name: name }));
+		api.use({
+			'GET /api/v3/users/directory': { users },
+			'POST /api/v3/jam/invites': () => replies.shift()!()
+		});
+		const ask = panel.getByRole('button', { name: 'Invite people' });
+		const sheet = page.getByRole('dialog', { name: 'People' });
+		const send = sheet.getByRole('button', { name: 'Invite', exact: true });
+		const times = (name: string) => sheet.getByText(name, { exact: true }).elements().length;
+		const invite = async (name: string) => {
+			await sheet.getByLabelText('Add people').fill(name);
+			await sheet.getByRole('button', { name: `Add ${name}` }).click();
+			await send.click();
+		};
+		await ask.click();
+		await invite('Dana');
+		await expect.element(sheet.getByText('invited', { exact: true })).toBeVisible();
+		expect(times('Dana')).toBe(1);
+		await expect.element(send).toBeDisabled();
+		await invite('Kim');
+		await expect.element(sheet).not.toBeInTheDocument();
+		await ask.click();
+		await expect.poll(() => [times('Dana'), times('Kim')]).toEqual([1, 1]);
+		// One who turns it down is gone from the sheet, not picked again.
+		say('jam_changed', change(15, { people: [...whole.people!, dana] }));
+		await expect.poll(() => [times('Dana'), times('Kim')]).toEqual([1, 0]);
 		expect(api.calls(JAM)).toHaveLength(1);
 	});
 });
