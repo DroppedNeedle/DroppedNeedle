@@ -164,7 +164,10 @@ export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
 			message: decidedMessage(data),
 			type: data.approved > 0 ? 'success' : 'info'
 		})
-	}
+	},
+	// The web app has no Jam screens yet; other clients follow Jams from these.
+	jam_invited: {},
+	jam_changed: {}
 };
 
 function decidedMessage(data: ServerEventData<'requests_decided'>): string {
