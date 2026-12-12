@@ -5,7 +5,9 @@ use std::collections::HashMap;
 
 use super::CollectionsService;
 use crate::collections::error::CollectionsError;
-use crate::collections::models::{RatingLookupBody, RatingLookupResponse, RatingStatusResponse};
+use crate::collections::models::{
+    RatingLookupBody, RatingLookupResponse, RatingStatusResponse, SetRatingBody,
+};
 use crate::collections::store::ratings::{ItemRating, MAX_RATING, RatedKind};
 use crate::local::stores::StoreError as LibraryStoreError;
 
@@ -32,6 +34,34 @@ fn library_error(error: LibraryStoreError) -> CollectionsError {
 }
 
 impl CollectionsService<'_> {
+    /// Read the listener's own preference.
+    pub async fn recording_rating_preference(
+        &self,
+        user_id: &str,
+    ) -> Result<crate::collections::models::RecordingRatingPreference, CollectionsError> {
+        let enabled = self
+            .state
+            .stores
+            .ratings
+            .recording_ratings_enabled(user_id)
+            .await?;
+        Ok(crate::collections::models::RecordingRatingPreference { enabled })
+    }
+
+    /// Turn recording-based ratings on or off for this listener.
+    pub async fn set_recording_rating_preference(
+        &self,
+        user_id: &str,
+        enabled: bool,
+    ) -> Result<(), CollectionsError> {
+        Ok(self
+            .state
+            .stores
+            .ratings
+            .set_recording_ratings_enabled(user_id, enabled)
+            .await?)
+    }
+
     /// Set the caller's rating of one item, 1 to 5, or clear it with 0.
     pub async fn set_rating(
         &self,
@@ -62,11 +92,18 @@ impl CollectionsService<'_> {
         user_id: &str,
         kind: &str,
         item_id: &str,
-        rating: u8,
+        body: SetRatingBody,
     ) -> Result<RatingStatusResponse, CollectionsError> {
         let kind = rated_kind(kind)?;
+        let rating = body.rating;
         if rating > MAX_RATING {
             return Err(CollectionsError::invalid("Rating must be 0 to 5"));
+        }
+        let include_copies = body.include_recording_copies.unwrap_or(false);
+        if include_copies && kind != RatedKind::Track {
+            return Err(CollectionsError::invalid(
+                "Recording copies can only be rated for tracks",
+            ));
         }
         let items = &self.state.items;
         let current = items
@@ -89,11 +126,21 @@ impl CollectionsService<'_> {
                 current
             }
         };
-        self.set_rating(user_id, kind, &current, rating).await?;
+        let recording_copy_ids = if include_copies {
+            self.state
+                .stores
+                .ratings
+                .set_recording_copies(user_id, &current, rating)
+                .await?
+        } else {
+            self.set_rating(user_id, kind, &current, rating).await?;
+            Vec::new()
+        };
         Ok(RatingStatusResponse {
             kind,
             item_id: current,
             rating,
+            recording_copy_ids,
         })
     }
 

@@ -27,8 +27,10 @@ use super::stores::{
 };
 use crate::artwork::KnownMissing;
 use droppedneedle_kernel::db::fold_text;
+use droppedneedle_kernel::page::{Page, PageRequest};
 use droppedneedle_providers::musicbrainz::is_valid_mbid;
 use rusqlite::types::Value;
+use serde::{Deserialize, Serialize};
 
 /// Domain failures. Handlers convert these; nothing here names HTTP.
 #[derive(Debug, PartialEq, Eq)]
@@ -786,6 +788,82 @@ pub async fn get_album(
     })
 }
 
+#[derive(Serialize, Deserialize)]
+pub(super) struct RecordingCursor {
+    seed: String,
+    recording: String,
+    after: String,
+}
+
+/// Other files that hold the same exact recording as the selected local track.
+pub(super) async fn recording_tracks(
+    deps: &LibraryDeps,
+    user_id: &str,
+    track_id: String,
+    paging: PageRequest<RecordingCursor>,
+) -> Result<Page<TrackView>, LibraryFailure> {
+    let restart =
+        || LibraryFailure::InvalidInput("Start from the first page of this recording.".into());
+    let cursor = paging.after;
+    if cursor
+        .as_ref()
+        .is_some_and(|cursor| cursor.seed != track_id)
+    {
+        return Err(restart());
+    }
+    let after = cursor
+        .as_ref()
+        .map(|cursor| cursor.after.clone())
+        .unwrap_or_default();
+    let found = deps
+        .catalog
+        .recording_tracks(track_id.clone(), after, paging.limit + 1)
+        .await?;
+    let Some((recording, records)) = found else {
+        if cursor.is_some() {
+            return Err(restart());
+        }
+        return Ok(Page::new::<RecordingCursor>(Vec::new(), None));
+    };
+    if cursor
+        .as_ref()
+        .is_some_and(|cursor| cursor.recording != recording)
+    {
+        return Err(restart());
+    }
+    let page = Page::cut(records, paging.limit, |track| RecordingCursor {
+        seed: track_id.clone(),
+        recording: recording.clone(),
+        after: track.id.clone(),
+    });
+    let (favorites, missing) = track_marks(deps, user_id, &page.items).await?;
+    Ok(page.map(|mut record| {
+        record.recording_mbid = Some(recording.clone());
+        track_view(record, &favorites, &missing)
+    }))
+}
+
+async fn track_marks(
+    deps: &LibraryDeps,
+    user_id: &str,
+    records: &[TrackRecord],
+) -> Result<(HashSet<String>, HashSet<String>), LibraryFailure> {
+    let ids: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
+    let favorites = favorites_for(deps, user_id, "track", &ids).await?;
+    let missing_art = track_albums_missing_art(deps, records).await?;
+    Ok((favorites, missing_art))
+}
+
+fn track_view(
+    record: TrackRecord,
+    favorites: &HashSet<String>,
+    missing_art: &HashSet<String>,
+) -> TrackView {
+    let favorite = favorites.contains(&record.id);
+    let art_missing = missing_art.contains(&record.album_id);
+    TrackView::from((record, favorite, art_missing))
+}
+
 /// One page of an album's streamable tracks. Unknown albums are 404.
 pub async fn album_tracks(
     deps: &LibraryDeps,
@@ -796,17 +874,11 @@ pub async fn album_tracks(
     let (limit, offset) = page(query.limit, query.offset, 200, 1000)?;
     let album = album_record(deps, album_id).await?;
     let (records, total) = deps.catalog.album_tracks(&album.id, limit, offset).await?;
-    let ids: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
-    let favorites = favorites_for(deps, user_id, "track", &ids).await?;
-    let missing = track_albums_missing_art(deps, &records).await?;
+    let (favorites, missing_art) = track_marks(deps, user_id, &records).await?;
     Ok(TrackPage {
         items: records
             .into_iter()
-            .map(|record| {
-                let favorite = favorites.contains(&record.id);
-                let art_missing = missing.contains(&record.album_id);
-                TrackView::from((record, favorite, art_missing))
-            })
+            .map(|record| track_view(record, &favorites, &missing_art))
             .collect(),
         total,
         offset,
@@ -1162,6 +1234,13 @@ pub async fn artist_gap(
 
 /// The track list's filter, checked.
 fn track_filter(query: &TrackQuery, user_id: &str) -> Result<TrackFilter, LibraryFailure> {
+    let smart = query
+        .rules
+        .as_deref()
+        .map(|raw| super::track_rules::SmartTrackFilter::parse(raw, user_id))
+        .transpose()
+        .map_err(|message| LibraryFailure::InvalidInput(message.to_owned()))?
+        .flatten();
     Ok(TrackFilter {
         q: clean_q(query.q.as_deref()),
         album_id: query.album_id.clone(),
@@ -1172,6 +1251,7 @@ fn track_filter(query: &TrackQuery, user_id: &str) -> Result<TrackFilter, Librar
         lossless: query.lossless,
         rating: rating_bound(query.rating, query.rating_mode, user_id)?,
         favorites_of: favorites_of(query.favorites, user_id),
+        smart,
     })
 }
 
@@ -1214,6 +1294,13 @@ pub async fn list_tracks(
     }
     let descending = descending(query.order, sort == TrackSort::Favorited);
     let order = list_order(format!("tracks/{sort:?}/{descending}"), favorites);
+    let order = if filter.smart.is_some() {
+        use sha2::{Digest, Sha256};
+        let scope = hex::encode(Sha256::digest(format!("{filter:?}")));
+        format!("{order}/rules/{scope}")
+    } else {
+        order
+    };
     let after = start(
         paging,
         &order,

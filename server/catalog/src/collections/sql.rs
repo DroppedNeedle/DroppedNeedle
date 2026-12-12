@@ -11,7 +11,7 @@ use droppedneedle_kernel::db::time::Millis;
 use super::models::{AlbumPick, FiledKind, SourceAlbumKind};
 
 use droppedneedle_auth::listed_user;
-use droppedneedle_library::{copy_of_group, holds_recording, owns_group};
+use droppedneedle_library::{copy_of_group, holds_recording, owns_group, verified_recordings};
 
 /// The playlist over an alias is not one only the app writes: a list on
 /// rotation (`super::rotation`) or a list Discover keeps for its owner's
@@ -65,7 +65,79 @@ macro_rules! made_by_app {
 
 pub(crate) use {made_by_app, not_app_kept};
 
+/// Resolve the default and override once per user and verified recording.
+/// Keep zero overrides here so clearing a recording masks the file scores.
+macro_rules! chosen_recording_ratings {
+    () => {
+        "chosen AS (SELECT f.user_id, f.recording, MAX(f.rating) AS rating, \
+            MAX(f.rated_at) AS rated_at FROM recording_fallbacks f \
+            WHERE NOT EXISTS (SELECT 1 FROM catalog_recording_ratings r \
+                WHERE r.user_id = f.user_id AND r.recording_mbid = f.recording) \
+            GROUP BY f.user_id, f.recording \
+            UNION ALL SELECT user_id, recording, rating, rated_at FROM recording_overrides)"
+    };
+}
+
+/// All effective track scores for one listener. No recording proof is read
+/// for a listener using per-file ratings.
+macro_rules! personal_track_ratings {
+    ($user:literal) => {
+        concat!(
+            "WITH listener(user_id) AS (VALUES (", $user, ")), \
+            mode AS MATERIALIZED (SELECT m.user_id FROM listener l \
+                CROSS JOIN catalog_recording_rating_modes m ON m.user_id = l.user_id), \
+            file_scores AS MATERIALIZED (SELECT r.user_id, r.item_id, r.rating, r.rated_at, \
+                CASE WHEN EXISTS (SELECT 1 FROM mode) THEN (SELECT recording FROM (",
+            droppedneedle_library::verified_recordings!(track "= +r.item_id"),
+            ")) END AS recording FROM listener l CROSS JOIN catalog_user_ratings r \
+                ON r.user_id = l.user_id AND r.item_kind = 'track'), \
+            recording_fallbacks AS (SELECT user_id, recording, rating, rated_at \
+                FROM file_scores WHERE recording IS NOT NULL), \
+            recording_overrides AS (SELECT r.user_id, r.recording_mbid AS recording, \
+                r.rating, r.rated_at FROM mode m CROSS JOIN catalog_recording_ratings r \
+                ON r.user_id = m.user_id), ",
+            $crate::collections::sql::chosen_recording_ratings!(),
+            " SELECT item_id, rating, rated_at FROM file_scores WHERE recording IS NULL \
+            UNION ALL SELECT t.id, c.rating, c.rated_at FROM chosen c \
+                CROSS JOIN local_tracks t ON t.id IN (SELECT track_id FROM (",
+            droppedneedle_library::verified_recordings!("= +c.recording"),
+            ")) WHERE c.rating > 0"
+        )
+    };
+}
+
+pub(crate) use {chosen_recording_ratings, personal_track_ratings};
+
 droppedneedle_kernel::sql! {
+    /// The caller, item kind and JSON array of IDs. Read other users' scores
+    /// only for the requested items and any proved copies needed for the mean.
+    pub(crate) ITEM_RATINGS = "WITH asked AS MATERIALIZED (SELECT q.value AS id, \
+        CASE WHEN ?2 = 'track' AND EXISTS (SELECT 1 FROM catalog_recording_rating_modes) \
+            THEN (SELECT recording FROM (" + (verified_recordings!(track "= +q.value"))
+        + ")) END AS recording FROM (SELECT DISTINCT value FROM json_each(?3)) q), \
+        recordings AS MATERIALIZED (SELECT DISTINCT recording FROM asked WHERE recording IS NOT NULL), \
+        recording_fallbacks AS (SELECT a.recording, r.user_id, r.rating, r.rated_at \
+            FROM recordings a CROSS JOIN local_tracks t ON t.id IN (SELECT track_id FROM ("
+        + (verified_recordings!("= +a.recording"))
+        + ")) CROSS JOIN catalog_user_ratings r ON r.item_kind = 'track' AND r.item_id = t.id \
+            CROSS JOIN catalog_recording_rating_modes m ON m.user_id = r.user_id), \
+        recording_overrides AS (SELECT a.recording, r.user_id, r.rating, r.rated_at \
+            FROM recordings a CROSS JOIN catalog_recording_ratings r ON r.recording_mbid = a.recording \
+            CROSS JOIN catalog_recording_rating_modes m ON m.user_id = r.user_id), "
+        + (chosen_recording_ratings!())
+        + ", scores(item_id, user_id, rating) AS (SELECT a.id, r.user_id, r.rating \
+            FROM asked a CROSS JOIN catalog_user_ratings r ON r.item_kind = ?2 AND r.item_id = a.id \
+            WHERE a.recording IS NULL OR NOT EXISTS (SELECT 1 FROM catalog_recording_rating_modes m \
+                WHERE m.user_id = r.user_id) \
+            UNION ALL SELECT a.id, c.user_id, c.rating FROM asked a JOIN chosen c USING (recording) \
+                WHERE c.rating > 0) \
+        SELECT item_id, MAX(CASE WHEN user_id = ?1 THEN rating END), AVG(rating) \
+            FROM scores GROUP BY item_id";
+
+    /// The track IDs a listener rated, highest then most recently rated first.
+    pub(super) RATED_TRACK_IDS = "SELECT item_id FROM (" + (personal_track_ratings!("?1"))
+        + ") ORDER BY rating DESC, rated_at DESC, item_id";
+
     fragment SMART_PLAYLIST_COLUMNS = "SELECT id, name, min_rating FROM catalog_smart_playlists WHERE user_id = ?1";
     pub(super) LIST_SMART = SMART_PLAYLIST_COLUMNS + " ORDER BY name COLLATE NOCASE, id";
     pub(super) GET_SMART = SMART_PLAYLIST_COLUMNS + " AND id = ?2";
@@ -79,7 +151,7 @@ droppedneedle_kernel::sql! {
     /// Per-rating-tier (`1..=5`) track counts and up to 8 candidate distinct
     /// cover URLs for one listener's rated live tracks, computed in a single
     /// query so smart-playlist lists never run per-playlist queries.
-    /// Materializes `rated` starting from `catalog_user_ratings` via
+    /// Materializes `rated` starting from the listener's scores via
     /// `CROSS JOIN` so fresh databases without `ANALYZE` statistics never scan
     /// `local_tracks`.
     pub(crate) SMART_RATING_SUMMARY = "WITH rated AS MATERIALIZED ( \
@@ -93,14 +165,14 @@ droppedneedle_kernel::sql! {
                THEN lower(trim(ae.release_group_mbid)) \
              ELSE NULL \
            END AS release_group_mbid \
-         FROM catalog_user_ratings ur \
+         FROM (" + (personal_track_ratings!("?1")) + ") ur \
          CROSS JOIN local_tracks t ON t.id = ur.item_id AND t.availability = 'indexed' \
          CROSS JOIN local_albums a ON a.id = t.local_album_id AND a.retired_into_album_id IS NULL \
          LEFT JOIN local_album_artwork w \
            ON w.local_album_id = a.id AND w.source IN ('folder', 'embedded') \
          LEFT JOIN local_album_external_identities ae \
            ON ae.local_album_id = a.id AND ae.provider = 'musicbrainz' \
-         WHERE ur.user_id = ?1 AND ur.item_kind = 'track' AND ur.rating BETWEEN 1 AND 5 \
+         WHERE ur.rating BETWEEN 1 AND 5 \
        ), \
        tier_counts AS ( \
          SELECT rating AS tier, COUNT(*) AS cnt FROM rated GROUP BY rating \
@@ -880,8 +952,12 @@ droppedneedle_kernel::sql! {
          (user_id, item_kind, item_id, rating, rated_at) VALUES (?1, ?2, ?3, ?4, ?5) \
          ON CONFLICT (user_id, item_kind, item_id) DO UPDATE SET \
          rating = excluded.rating, rated_at = excluded.rated_at";
-    /// Some items' ratings: item id, the user's own, the mean of everyone's.
-    family RATINGS = ratings;
+    pub(super) RECORDING_RATINGS_ENABLED = "SELECT EXISTS (SELECT 1 FROM catalog_recording_rating_modes WHERE user_id = ?1)";
+    pub(super) ENABLE_RECORDING_RATINGS = "INSERT OR IGNORE INTO catalog_recording_rating_modes (user_id) VALUES (?1)";
+    pub(super) DISABLE_RECORDING_RATINGS = "DELETE FROM catalog_recording_rating_modes WHERE user_id = ?1";
+    pub(super) SET_RECORDING_RATING = "INSERT INTO catalog_recording_ratings \
+        (user_id, recording_mbid, rating, rated_at) VALUES (?1, ?2, ?3, ?4) \
+        ON CONFLICT (user_id, recording_mbid) DO UPDATE SET rating = excluded.rating, rated_at = excluded.rated_at";
     /// The ids of one kind a user rated, highest first, then the most
     /// recently rated.
     pub(super) RATED_IDS = "SELECT item_id FROM catalog_user_ratings \
@@ -952,15 +1028,6 @@ pub(super) fn starred_at(ids: ListLen) -> String {
     format!(
         "SELECT item_id, created_at FROM catalog_user_favorites \
          WHERE user_id = ? AND item_kind = ? AND item_id IN ({})",
-        marks(ids)
-    )
-}
-
-/// `RATINGS`: the user, the kind, then the ids.
-pub(super) fn ratings(ids: ListLen) -> String {
-    format!(
-        "SELECT item_id, MAX(CASE WHEN user_id = ? THEN rating END), AVG(rating) \
-         FROM catalog_user_ratings WHERE item_kind = ? AND item_id IN ({}) GROUP BY item_id",
         marks(ids)
     )
 }

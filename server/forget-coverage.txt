@@ -50,6 +50,8 @@ compat_shares kept: share links they made, which they delete themselves
 catalog_user_favorites kept: hearts on artists, albums and songs
 catalog_user_favorite_names kept: the names shown with those hearts
 catalog_user_ratings kept: ratings on artists, albums and songs
+catalog_recording_rating_modes kept: listener choice about sharing ratings
+catalog_recording_ratings kept: ratings on verified recordings
 catalog_playlists kept: their playlists, except the ones Discover kept for their apps, which go
 catalog_smart_playlists kept: playlist rules the listener saved
 catalog_playlist_members kept: playlists shared with them

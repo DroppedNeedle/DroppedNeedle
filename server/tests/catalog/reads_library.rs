@@ -341,6 +341,7 @@ const ROUTES: &[&str] = &[
     "/api/v3/library/artists/a1/appearances",
     "/api/v3/library/artists/a1/gap",
     "/api/v3/library/tracks",
+    "/api/v3/library/tracks/t1/recording-copies",
     "/api/v3/library/tracks/letters",
     "/api/v3/library/tracks/t1/lyrics",
     "/api/v3/library/stats",
@@ -374,12 +375,81 @@ async fn bad_input_stays_in_the_envelope() {
         "/api/v3/library/artists?scope=nope",
         "/api/v3/library/artists?sort=nope",
         "/api/v3/library/tracks?sort=nope",
+        "/api/v3/library/tracks/t1/recording-copies?cursor=!invalid",
         "/api/v3/library/suggestions?limit=99",
     ] {
         let (status, json) = get(app.clone(), path).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "for {path}");
         assert_eq!(json["error"]["code"], "INVALID_INPUT", "for {path}");
         assert!(json["error"]["message"].is_string(), "for {path}");
+    }
+}
+
+#[tokio::test]
+async fn recording_tracks_page_exact_copies_without_guessed_or_unavailable_tracks() {
+    let fixture = sqlite_fixture().await;
+    seed(
+        &fixture,
+        "UPDATE local_tracks SET embedded_recording_mbid = 'A0B11111-2222-4333-8444-555555555555'
+         WHERE id IN ('t3', 't4', 't5', 't6', 'tg4');
+         UPDATE local_tracks SET availability = 'indexed' WHERE id = 't5';
+         UPDATE local_tracks SET title = 'Opener', title_folded = 'opener',
+             embedded_recording_mbid = 'a0b11111-2222-4333-8444-555555555556'
+         WHERE id IN ('t1', 't2');
+         UPDATE local_tracks SET availability = 'indexed' WHERE id = 'tg4';
+         UPDATE local_albums SET retired_into_album_id = 'al1' WHERE id = 'al4';
+         INSERT INTO local_album_external_identities
+            (local_album_id, provider, release_group_mbid, release_mbid, decision_source, selected_at)
+         VALUES ('al3', 'musicbrainz', 'rg2', 'r2', 'automatic', 1000);
+         INSERT INTO library_album_match_state (local_album_id, state, reason_code, updated_at)
+         VALUES ('al3', 'unconfirmed', 'UNCONFIRMED_MATCH', 1000);
+         INSERT INTO local_track_external_identities
+            (local_track_id, provider, release_mbid, release_track_mbid, recording_mbid, decision_source, selected_at)
+         VALUES ('t1', 'musicbrainz', 'r1', 'rt1', 'a0b11111-2222-4333-8444-555555555555', 'manual', 1000),
+                ('t6', 'musicbrainz', 'r2', 'rt2', 'a0b11111-2222-4333-8444-555555555555', 'automatic', 1000);",
+    )
+    .await;
+    let rig = AuthRig::new("recording-tracks").await;
+    let other_listener = app(deps(&rig, fixture.runtime.db(), None), Some(ADA));
+    let app = app(
+        deps(&rig, fixture.runtime.db(), None),
+        Some(("u1", Role::User)),
+    );
+    let path = "/api/v3/library/tracks/t5/recording-copies";
+    let other = "/api/v3/library/tracks/t2/recording-copies";
+    let (status, first) = get(app.clone(), &format!("{path}?limit=1")).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["items"][0]["id"], "t1");
+    assert_eq!(
+        first["items"][0]["recording_mbid"],
+        "a0b11111-2222-4333-8444-555555555555"
+    );
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let (status, last) = get(app.clone(), &format!("{path}?limit=1&cursor={cursor}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(last["items"][0]["id"], "t4");
+    assert_eq!(last["items"][0]["favorite"], true);
+    assert!(last["next_cursor"].is_null());
+    let (status, other_listener_last) =
+        get(other_listener, &format!("{path}?limit=1&cursor={cursor}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(other_listener_last["items"][0]["favorite"], false);
+    let (status, _) = get(app.clone(), &format!("{other}?cursor={cursor}")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Removing the file match must not restore the tag on a flagged album.
+    seed(
+        &fixture,
+        "DELETE FROM local_track_external_identities WHERE local_track_id = 't6'",
+    )
+    .await;
+    for track in ["t2", "t6", "tg4", "unknown"] {
+        let (status, empty) = get(
+            app.clone(),
+            &format!("/api/v3/library/tracks/{track}/recording-copies"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(empty["items"].as_array().unwrap().is_empty(), "{track}");
     }
 }
 
@@ -2131,6 +2201,134 @@ async fn lists_filter_by_your_rating_and_by_fewer_tracks() {
     ] {
         let (status, body) = get(app(), path).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+    }
+}
+
+fn smart_rules_query(mode: &str, rules: Value) -> String {
+    url::form_urlencoded::Serializer::new(String::new())
+        .append_pair(
+            "rules",
+            &serde_json::json!({ "match": mode, "rules": rules }).to_string(),
+        )
+        .finish()
+}
+
+#[tokio::test]
+async fn track_smart_filters_share_the_count_page_letters_and_shuffle_scope() {
+    use serde_json::json;
+
+    let fixture = sqlite_fixture().await;
+    seed(
+        &fixture,
+        "INSERT INTO auth_users (id, display_name, role, created_at) VALUES ('user-ada', 'Ada', 'user', 1); \
+         INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, rated_at) VALUES \
+         ('user-ada', 'track', 't1', 5, 1), ('user-ada', 'track', 't2', 2, 1), ('u1', 'track', 't4', 5, 1); \
+         INSERT INTO catalog_user_favorites (user_id, item_kind, item_id, created_at) VALUES \
+         ('user-ada', 'track', 't2', 1); \
+         UPDATE local_tracks SET genre_folded='' WHERE id='t6';
+         UPDATE local_tracks SET genre='Rock', genre_folded='rock' WHERE id='t2';",
+    )
+    .await;
+    let beside = AuthRig::new("reads-library-track-rules").await;
+    let as_user = |caller| app(deps(&beside, fixture.runtime.db(), None), Some(caller));
+    let any = smart_rules_query(
+        "any",
+        json!([
+            {"field":"rating","op":"atLeast","value":4},
+            {"field":"favorite","op":"is","value":true},
+            {"field":"artist","op":"is","value":"a3"}
+        ]),
+    );
+    let all = smart_rules_query(
+        "all",
+        json!([
+            {"field":"genre","op":"is","value":" Róck "},
+            {"field":"favorite","op":"is","value":false}
+        ]),
+    );
+
+    let (status, first) = get(
+        as_user(ADA),
+        &format!("/api/v3/library/tracks?sort=title&limit=1&{any}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["total"], 3);
+    assert_eq!(first["items"][0]["id"], "t2");
+    let cursor = first["next"].as_str().expect("three matches");
+
+    for position in [format!("after={cursor}"), "offset=1".to_owned()] {
+        let (status, body) = get(
+            as_user(ADA),
+            &format!("/api/v3/library/tracks?sort=title&limit=1&{position}&{any}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["items"][0]["id"], "t1");
+    }
+    let (status, letters) = get(
+        as_user(ADA),
+        &format!("/api/v3/library/tracks/letters?sort=title&{any}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{letters}");
+    assert_eq!(
+        letters["letters"],
+        json!([
+            {"key":"C","position":0,"count":1},
+            {"key":"O","position":1,"count":1},
+            {"key":"P","position":2,"count":1}
+        ])
+    );
+
+    for (user, query, want) in [
+        (
+            ADA,
+            format!("sort=random&seed=123&{any}"),
+            vec!["t1", "t2", "t6"],
+        ),
+        (ADA, format!("q=first&formats=flac&{any}"), vec!["t1", "t2"]),
+        (ADA, format!("favorites=true&{any}"), vec!["t2"]),
+        (ADA, format!("q=first&favorites=true&{any}"), vec!["t2"]),
+        (ADA, all.clone(), vec!["t1"]),
+        (("u1", Role::User), any.clone(), vec!["t4", "t6"]),
+        (
+            ADA,
+            smart_rules_query(
+                "all",
+                json!([{"field":"genre","op":"isNot","value":"rock"}]),
+            ),
+            vec!["t4"],
+        ),
+        (
+            ADA,
+            smart_rules_query("all", json!([{"field":"rating","op":"atMost","value":3}])),
+            vec!["t2"],
+        ),
+    ] {
+        let (status, body) = get(as_user(user), &format!("/api/v3/library/tracks?{query}")).await;
+        assert_eq!(status, StatusCode::OK, "{query}: {body}");
+        assert_eq!(sorted_ids(&body["items"], "id"), want, "{query}");
+        assert_eq!(body["total"], want.len(), "{query}");
+    }
+
+    let invalid = [
+        format!("after={cursor}&sort=title&{all}"),
+        smart_rules_query("all", json!([{"match":"any","rules":[]}])),
+        smart_rules_query("any", json!([{"field":"rating","op":"isNot","value":5}])),
+        smart_rules_query("all", json!([{"field":"rating","op":"is","value":0}])),
+        smart_rules_query(
+            "all",
+            json!([{"field":"favorite","op":"is","value":"true"}]),
+        ),
+        smart_rules_query(
+            "all",
+            json!(vec![json!({"field":"rating","op":"is","value":5}); 9]),
+        ),
+    ];
+    for query in invalid {
+        let (status, body) = get(as_user(ADA), &format!("/api/v3/library/tracks?{query}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
     }
 }
 

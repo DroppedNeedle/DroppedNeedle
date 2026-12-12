@@ -52,6 +52,8 @@ use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_library::corrections::continuation::CURRENT_TRACK;
 use rusqlite::types::Value;
 
+use crate::collections::sql::personal_track_ratings;
+
 use super::player::{
     AlbumKey, AlbumSequence, AlbumShape, HistoryKey, ItemKind, KeyedBy, PlayedFilter, TextMatch,
     TrackKey, TrackSequence, TrackShape,
@@ -60,7 +62,7 @@ use super::stores::{AlbumSort, ArtistScope, ArtistSort, TrackSort};
 use droppedneedle_library::identity::asked_groups;
 use droppedneedle_library::{
     album_can_forget, all_owners, copy_of_group, match_flag_state, named_group_guess,
-    not_yet_identified, owns_group, recording_mbid,
+    not_yet_identified, owns_group, recording_mbid, verified_recordings,
 };
 
 /// An album that has not been merged into another, over an album alias.
@@ -253,6 +255,14 @@ macro_rules! artist_min_appearances {
 /// Whether one user rated an item, its kind and id column given, within a
 /// span of stars. Binds the user, the fewest stars, then the most.
 macro_rules! rated_within {
+    ("track", $item_id:literal) => {
+        concat!(
+            $item_id,
+            " IN (SELECT item_id FROM (",
+            personal_track_ratings!("?"),
+            ") WHERE rating BETWEEN ? AND ?)"
+        )
+    };
     ($kind:literal, $item_id:literal) => {
         concat!(
             "EXISTS (SELECT 1 FROM catalog_user_ratings ur WHERE ur.user_id = ? \
@@ -562,6 +572,47 @@ droppedneedle_kernel::sql! {
             AND tai.provider = 'musicbrainz' \
         LEFT JOIN local_artist_external_identities tbi \
             ON tbi.local_artist_id = tal.album_artist_id AND tbi.provider = 'musicbrainz'";
+    // Each rule contributes at most one hit per track, even if a genre
+    // matches both the tags and the legacy column. Positive rules seek
+    // their catalog indexes; the two exclusion rules check for absence.
+    TRACK_RULE_MATCHES = "WITH rules AS MATERIALIZED ( \
+            SELECT key AS rule_id, json_extract(value, '$.field') AS field, \
+                json_extract(value, '$.op') AS op, json_extract(value, '$.value') AS argument \
+            FROM json_each(?) \
+        ), account(user_id) AS (SELECT ?), hits(rule_id, track_id) AS ( \
+            SELECT rule_id, r.item_id FROM rules CROSS JOIN ("
+            + (personal_track_ratings!("(SELECT user_id FROM account WHERE EXISTS (SELECT 1 FROM rules WHERE field = 'rating'))"))
+            + ") r WHERE field = 'rating' AND CASE op WHEN 'is' THEN r.rating = argument \
+                    WHEN 'atLeast' THEN r.rating >= argument WHEN 'atMost' THEN r.rating <= argument END \
+            UNION ALL \
+            SELECT rule_id, f.item_id FROM rules CROSS JOIN catalog_user_favorites f \
+            WHERE field = 'favorite' AND argument = 1 AND f.item_kind = 'track' \
+                AND f.user_id = (SELECT user_id FROM account) \
+            UNION ALL \
+            SELECT rule_id, x.id FROM rules CROSS JOIN local_tracks x \
+            WHERE field = 'favorite' AND argument = 0 AND x.availability = 'indexed' AND NOT EXISTS ( \
+                SELECT 1 FROM catalog_user_favorites f WHERE f.user_id = (SELECT user_id FROM account) \
+                    AND f.item_kind = 'track' AND f.item_id = x.id \
+            ) \
+            UNION ALL \
+            SELECT rule_id, a.local_track_id FROM rules CROSS JOIN local_track_artists a \
+            WHERE field = 'artist' AND a.local_artist_id = argument \
+            UNION ALL \
+            SELECT rule_id, g.local_track_id FROM rules CROSS JOIN local_track_genres g \
+            WHERE field = 'genre' AND op = 'is' AND g.folded_name = argument \
+            UNION ALL \
+            SELECT rule_id, x.id FROM rules CROSS JOIN local_tracks x \
+            WHERE field = 'genre' AND op = 'is' AND x.genre_folded = argument \
+            UNION ALL \
+            SELECT rule_id, x.id FROM rules CROSS JOIN local_tracks x \
+            WHERE field = 'genre' AND op = 'isNot' AND x.availability = 'indexed' AND x.genre_folded IS NOT argument \
+                AND (x.genre_folded <> '' OR EXISTS ( \
+                    SELECT 1 FROM local_track_genres g WHERE g.local_track_id = x.id AND g.folded_name <> '' \
+                )) AND NOT EXISTS ( \
+                    SELECT 1 FROM local_track_genres g \
+                    WHERE g.local_track_id = x.id AND g.folded_name = argument \
+                ) \
+        ) SELECT track_id FROM hits GROUP BY track_id HAVING COUNT(DISTINCT rule_id) >= ?";
     /// The album, artist, genre, format, rating and lossless filters of the
     /// track list, after its text filter: the album twice, the artist twice,
     /// the genre three times, the formats (`,flac,alac,`, as [`track_codec!`]
@@ -578,7 +629,7 @@ droppedneedle_kernel::sql! {
         OR t.genre_folded = ?) \
         AND (? IS NULL OR (instr(?, ',' || LOWER(" + (track_codec!("t")) + ") || ',') > 0) = ?) \
         AND (? IS NULL OR " + (rated_within!("track", "t.id")) + ") \
-        AND (? IS NULL OR (instr(?, ',' || LOWER(" + (track_codec!("t")) + ") || ',') > 0) = ?)";
+        AND (? IS NULL OR (instr(?, ',' || LOWER(" + (track_codec!("t")) + ") || ',') > 0) = ?) /* track rules */";
     /// A live track `t`: indexed, on a live album.
     pub(crate) fragment LIVE_TRACK = (live_track!("t"));
     /// [`LIVE_TRACK`] for a walk over many tracks' keys. An album is emptied
@@ -652,6 +703,19 @@ droppedneedle_kernel::sql! {
     /// One live track by the id it has now.
     pub(crate) TRACK_BY_ID = "SELECT " + TRACK_COLUMNS + " " + TRACK_JOINS
         + " WHERE t.id = (" + CURRENT_TRACK + ") AND " + LIVE_TRACK;
+    /// Resolve a file alias, then test the current file's recording proof by key.
+    pub(crate) RECORDING_SEED = "WITH seed(id) AS MATERIALIZED (SELECT (" + CURRENT_TRACK
+        + ")) " + (verified_recordings!(track "= (SELECT id FROM seed)"));
+    /// Other live local IDs for an already verified recording in the same transaction.
+    pub(crate) RECORDING_COPY_IDS = "SELECT hits.track_id FROM ("
+        + (verified_recordings!("= ?1"))
+        + ") hits WHERE hits.track_id <> ?2 ORDER BY hits.track_id";
+    /// Live copies of recording `?1`, after track id `?2`, up to `?3` rows, excluding the selected track `?4`.
+    /// Start at the recording indexes, then read each matching track by key.
+    pub(crate) RECORDING_TRACKS = "SELECT " + TRACK_COLUMNS + " FROM ("
+        + (verified_recordings!("= ?1"))
+        + ") hits CROSS JOIN local_tracks t ON t.id = hits.track_id " + TRACK_LOOKUPS
+        + " WHERE t.id > ?2 AND t.id <> ?4 ORDER BY t.id LIMIT ?3";
     /// Whether one live track's file carries lyrics.
     pub(crate) TRACK_HAS_LYRICS = "SELECT EXISTS (SELECT 1 FROM local_tracks t \
         JOIN local_track_lyrics l ON l.local_track_id = t.id \
@@ -2020,6 +2084,20 @@ pub(crate) fn track_count_words(short: ListLen) -> String {
         "SELECT COUNT(*) FROM local_tracks t WHERE {}{TRACK_SCOPE}",
         track_words(short)
     )
+}
+
+/// Fill the rule slot only for a smart-filtered track query, so the normal
+/// track list keeps its existing query plans and bind order.
+pub(crate) fn track_rules_sql(text: String, active: bool) -> String {
+    if active {
+        debug_assert!(text.contains("/* track rules */"));
+        text.replace(
+            "/* track rules */",
+            &format!(" AND t.id IN ({})", TRACK_RULE_MATCHES.text()),
+        )
+    } else {
+        text
+    }
 }
 
 /// [`track_count_words`] over one user's favourites, the user bound first.

@@ -153,6 +153,61 @@ async fn phase_rated_tracks_paging_and_rating_changes(app: &TestApp) {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(page["total"], 10000);
     assert_eq!(page["items"][0]["id"], "t00001");
+
+    app.seed(
+        "UPDATE local_tracks SET embedded_recording_mbid = 'a0b11111-2222-4333-8444-555555555555'
+         WHERE id IN ('t00002', 't10001', 't10002');",
+    )
+    .await;
+    let (status, _) = app
+        .call(
+            "PUT",
+            "/api/v3/me/recording-ratings",
+            &auth,
+            Some(json!({"enabled": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, detail) = app.call("GET", &definition, &auth, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["track_count"], 10001);
+    let (_, page) = app
+        .call("GET", &format!("{path}?limit=1"), &auth, None)
+        .await;
+    assert_eq!(page["total"], 10001);
+
+    // The general rule evaluator sees the same effective ratings as the
+    // original rating-only playlist and includes the unrated local copy.
+    let rules = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair(
+            "rules",
+            &json!({"match":"all","rules":[{"field":"rating","op":"atLeast","value":4}]})
+                .to_string(),
+        )
+        .finish();
+    let tracks = format!("/api/v3/library/tracks?limit=1&{rules}");
+    let (status, page) = app.call("GET", &tracks, &auth, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["total"], 10001);
+
+    let (status, _) = app
+        .call(
+            "PUT",
+            "/api/v3/ratings/track/t00002",
+            &auth,
+            Some(json!({"rating": 0})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, detail) = app.call("GET", &definition, &auth, None).await;
+    assert_eq!(detail["track_count"], 9999);
+    let (_, page) = app
+        .call("GET", &format!("{path}?limit=1"), &auth, None)
+        .await;
+    assert_eq!(page["total"], 9999);
+    let (status, page) = app.call("GET", &tracks, &auth, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["total"], 9999);
 }
 
 async fn phase_per_user_cap(app: &TestApp) {

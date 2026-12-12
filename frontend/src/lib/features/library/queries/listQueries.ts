@@ -99,6 +99,7 @@ export function tracksQuery(params: LibraryV3TracksParams, after: string | null)
 		...(params.albumId ? { album_id: params.albumId } : {}),
 		...(params.artistId ? { artist_id: params.artistId } : {}),
 		...(params.genre ? { genre: params.genre } : {}),
+		...(params.rules ? { rules: params.rules } : {}),
 		...(params.formats?.length ? { formats: params.formats.join(',') } : {}),
 		...(params.formats?.length && params.formatMode === 'without'
 			? { format_mode: 'without' as const }

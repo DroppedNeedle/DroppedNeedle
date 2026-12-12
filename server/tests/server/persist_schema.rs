@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 226);
+    assert_eq!(table_names(&connection).len(), 228);
     assert_eq!(
         scalar(
             &connection,
@@ -630,6 +630,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0214_compat_share_kind.sql",
         "d1ae36a02aafe7cac39271573e68432c37a39610bde3ac9fc3b8cc4b211ad144",
     ),
+    (
+        "0218_recording_ratings.sql",
+        "c221dbd171a3e1f4a3bd5587b18aa114f9853b399a94b3ebc0805065e8708eef",
+    ),
 ];
 
 /// 0214 adds the kind of thing a share was made from: a share made before
@@ -775,6 +779,46 @@ fn original_release_sort_upgrade_keeps_existing_album_dates() {
             "0211 must create {added}: {indexes:?}"
         );
     }
+}
+
+/// Existing file ratings survive the upgrade and sharing starts disabled.
+#[test]
+fn recording_ratings_upgrade_preserves_file_ratings() {
+    let at = MIGRATIONS.iter().position(|m| m.version == 218).unwrap();
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u', 'Listener', 1);
+         INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, rated_at)
+         VALUES ('u', 'track', 'original', 3, 10), ('u', 'track', 'copy', 5, 20);",
+    )
+    .unwrap();
+    let conn = migrate(conn, &Chain::new(MIGRATIONS, None)).unwrap();
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT rating FROM catalog_user_ratings WHERE item_id = 'original'"
+        ),
+        3
+    );
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT rating FROM catalog_user_ratings WHERE item_id = 'copy'"
+        ),
+        5
+    );
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM catalog_recording_rating_modes"),
+        0
+    );
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM catalog_recording_ratings"),
+        0
+    );
 }
 
 /// Upgrading an instance keeps existing sessions valid and outside the
@@ -6071,6 +6115,8 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("catalog_user_play_marks", "local_track_id", "local_tracks", "CASCADE"),
     ("catalog_user_play_marks", "user_id", "auth_users", "CASCADE"),
     ("catalog_user_ratings", "user_id", "auth_users", "CASCADE"),
+    ("catalog_recording_rating_modes", "user_id", "auth_users", "CASCADE"),
+    ("catalog_recording_ratings", "user_id", "auth_users", "CASCADE"),
     ("catalog_weekly_set_picks", "user_id", "auth_users", "CASCADE"),
     ("catalog_weekly_set_picks", "user_id, week_start_at", "catalog_weekly_sets", "CASCADE"),
     ("catalog_weekly_sets", "user_id", "auth_users", "CASCADE"),
@@ -7362,7 +7408,9 @@ fn every_registered_statement_prepares() {
 /// downloads it.
 /// The library management overview's per-root counts, which scan every
 /// indexed track across configured roots when an admin opens the overview.
+/// Smart filters can enumerate the library for explicitly requested exclusions.
 const TRACK_WALKS: &[&str] = &[
+    "droppedneedle_catalog::local::sql::TRACK_RULE_MATCHES",
     "droppedneedle_catalog::collections::rotation::sql::ADDED_RECENTLY",
     "droppedneedle_catalog::collections::rotation::sql::NEVER_PLAYED",
     "droppedneedle_catalog::collections::rotation::sql::LOSSLESS",

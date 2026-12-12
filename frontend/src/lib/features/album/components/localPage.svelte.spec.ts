@@ -1,4 +1,4 @@
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiError, fakeApi, type FakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
@@ -16,6 +16,8 @@ vi.mock('$lib/features/player/state/player.svelte', () => ({
 	}
 }));
 
+import { readTrackRatings } from '$lib/features/library/queries/ratings.svelte';
+import { queryClient } from '$lib/queries/QueryClient';
 import LocalAlbumPage from './LocalAlbumPage.svelte';
 import { goto } from '$app/navigation';
 import { clearCoverRefresh } from '$lib/media/coverRefresh.svelte';
@@ -200,6 +202,70 @@ describe('local album page track menu', () => {
 		await vi.waitFor(() =>
 			expect(api.calls(tagEditorRoute).map((call) => call.params.track_id)).toEqual([track.id])
 		);
+	});
+
+	it('looks for other copies by the selected library track when asked', async () => {
+		const recording_mbid = 'a0b11111-2222-4333-8444-555555555555';
+		const copiesRoute = 'GET /api/v3/library/tracks/{track_id}/recording-copies' as const;
+		const ratingRoute = 'PUT /api/v3/ratings/{kind}/{item_id}' as const;
+		const api = fakeLibrary({ downloadAllowed: false });
+		api.use({
+			'GET /api/v3/library/albums/{id}/tracks': {
+				items: [{ ...track, recording_mbid }],
+				total: 1,
+				offset: 0,
+				limit: 100
+			},
+			'POST /api/v3/albums/track-popularity': { recordings: {} },
+			'POST /api/v3/ratings/lookup': () => ({
+				albums: {},
+				artists: {},
+				tracks: { 'local-track-2': api.calls(ratingRoute).length ? 5 : 2 }
+			}),
+			[ratingRoute]: {
+				kind: 'track',
+				item_id: track.id,
+				rating: 5,
+				recording_copy_ids: ['local-track-2']
+			},
+			[copiesRoute]: {
+				next_cursor: null,
+				total: null,
+				items: [
+					{
+						...track,
+						id: 'local-track-2',
+						album_id: 'local-album-2',
+						album_title: 'Second Edition',
+						recording_mbid
+					}
+				]
+			}
+		});
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id }, { client: queryClient });
+		const otherRating = async () =>
+			(await readTrackRatings(['local-track-2'])).get('local-track-2');
+		expect(await otherRating()).toBe(2);
+
+		await expect.element(page.getByText(track.title)).toBeVisible();
+		expect(api.calls(copiesRoute)).toHaveLength(0);
+		await (await page.getByLabelText('More actions').all())[0].click();
+		await page.getByRole('menuitem', { name: 'Find other copies' }).click();
+
+		const dialog = page.getByRole('dialog', { name: 'Other copies' });
+		await expect
+			.element(dialog.getByRole('link', { name: 'Second Edition' }))
+			.toHaveAttribute('href', '/album/local-album-2');
+		expect(api.calls(copiesRoute).map((call) => call.params.track_id)).toEqual([track.id]);
+		expect(api.calls(ratingRoute)).toHaveLength(0);
+		await userEvent.selectOptions(
+			dialog.getByRole('combobox', { name: 'My rating for all verified copies' }),
+			'5'
+		);
+		await dialog.getByRole('button', { name: 'Apply to all copies' }).click();
+		await expect.element(dialog.getByText('Rating updated for this recording.')).toBeVisible();
+		expect(api.calls(ratingRoute)[0]?.body).toEqual({ rating: 5, include_recording_copies: true });
+		expect(await otherRating()).toBe(5);
 	});
 });
 

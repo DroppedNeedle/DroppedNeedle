@@ -24,6 +24,8 @@ How DroppedNeedle scans your music, works out which album and edition each folde
 
 ## Browsing
 
+In the Tracks filter menu, open **Smart filters** to combine up to eight rules for your rating, favourites, credited artists and genres. Match **All rules** or **Any rule**, then select **Apply**. The result also follows your search and other filters. Play All and Shuffle use the filtered list. Remove every rule and apply to clear just the smart filters.
+
 The Albums, Artists and Tracks lists are one long list each, however large the library: the page is as tall as the whole list, so the scroll bar shows where you are, and rows load as they come into view. Albums sort by recently added, release date (newest or oldest), title or artist. Each list keeps the order you last chose on it in this browser, unless a link names one, and signing out forgets it. On an order by name (title, artist or album), a letter rail beside the list jumps to the first row under a letter: `#` holds numbers and symbols, `…` other alphabets, and letters with nothing under them are greyed. Accents don't count, so "Élan" is under E. On a phone, a thumb shows at the right edge while you scroll; drag it to move through the list, with a bubble giving the letter and the position. Going back from an album or artist returns to the same place in the list. Pressing a track plays the list on from it, and Shuffle on the Tracks page plays every track once in a random order.
 
 Release Date sorting and decade shelves use the album's original release date, or its indexed year if the original date is unavailable. Album pages use that same date when MusicBrainz is unavailable. Albums with no known date sort last. The edition picker shows the date of the selected edition.
@@ -167,6 +169,16 @@ Names that differ only in capitals, spacing or the accents of Latin letters ("Be
 ## Duplicate albums
 
 Duplicates (in the menu for curators) lists every album your library holds more than once: two or more albums in the same MusicBrainz release group, by their match or by their files' tags. An album that isn't matched to MusicBrainz is listed beside albums with the same title and album artist, and two such albums are listed together. A group also says when it holds two copies of the same release, copies of different releases (a deluxe and a standard edition, say), or a copy with fewer tracks than another. Each copy shows its cover, how many tracks it has, their formats and size, and how it was matched. Clicking a matched copy opens that exact copy on the album page (`?copy=<id>`), where "Copies in your library" lets you switch between copies in place (updating the tracklist, edition plate, ratings, heart, history, rescan and remove actions for the active copy) with each copy's track count, edition summary, format and first track shown so copies are easy to tell apart. Admins also get a **Merge copies...** button in each group on Duplicates and in "Copies in your library" on the album page to open the merge dialog with the other copies pre-listed. An album whose match is a guess its files' tags contradict is listed with the albums whose group its tags name, not the one it guessed, and opens on its own page.
+
+On a local album, open a song’s menu and choose **Find other copies** to see other files that match its exact MusicBrainz recording. DroppedNeedle verifies the selected song and each result. The list can include different editions or formats.
+
+In **Other copies**, choose a rating and select **Apply to all copies** to update your rating for every verified local copy of that recording. The same control can clear those ratings.
+
+In **Profile → Account**, enable **Share my ratings across recording copies**
+to do this automatically. When copies already have different ratings, the
+recording starts at your highest rating. A rating or clear you make while
+sharing is on takes precedence, including on copies added later. Switch the
+setting off to use your original per-file ratings again.
 
 ## Albums from the import folder
 

@@ -10,15 +10,16 @@ use axum::{
 use droppedneedle_auth::{Admin, Principal, User};
 use droppedneedle_kernel::error::ApiError;
 use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
+use droppedneedle_kernel::page::{Page, PageRequest};
 
 use super::LibraryDeps;
 use super::models::{
     AlbumDetailView, AlbumFormatCounts, AlbumPage, AlbumQuery, ArtistGapQuery, ArtistGapResponse,
     ArtistPage, ArtistQuery, ArtistView, CursorQuery, DecadesResponse, GenresResponse, LetterIndex,
     LibraryAlbumStatus, LibraryMembershipRequest, LibraryMembershipResponse, ListPageQuery,
-    LyricsView, PageQuery, PlayStatsQuery, RecentQuery, ResolveTracksRequest,
+    LyricsView, PageQuery, PlayStatsQuery, RecentQuery, RecordingTracksQuery, ResolveTracksRequest,
     ResolveTracksResponse, ServerPlaysQuery, StatsView, SuggestionsQuery, SuggestionsResponse,
-    TrackListPage, TrackPage, TrackQuery, UnlinkedCopies, UnlinkedCopiesQuery,
+    TrackListPage, TrackPage, TrackQuery, TrackView, UnlinkedCopies, UnlinkedCopiesQuery,
 };
 use super::services;
 
@@ -26,6 +27,31 @@ fn server_plays_access(caller: &Principal, requested: bool) -> Result<Option<Adm
     requested
         .then(|| Admin::try_from(caller.clone()))
         .transpose()
+        .map_err(ApiError::from)
+}
+
+/// Find other playable copies of a local track’s verified MusicBrainz recording.
+#[utoipa::path(
+    get,
+    tag = "library",
+    path = "/api/v3/library/tracks/{track_id}/recording-copies",
+    params(("track_id" = String, Path, description = "Local track ID"), RecordingTracksQuery),
+    responses(
+        (status = 200, description = "Local tracks that hold this recording", body = Page<TrackView>),
+        (status = 400, description = "Cursor does not belong to this track or recording"),
+        (status = 401, description = "Not authenticated"),
+    )
+)]
+pub async fn list_recording_tracks(
+    State(deps): State<LibraryDeps>,
+    User(caller): User,
+    Path(track_id): Path<String>,
+    ValidQuery(query): ValidQuery<RecordingTracksQuery>,
+) -> Result<Json<Page<TrackView>>, ApiError> {
+    let page = PageRequest::read(query.limit, query.cursor.as_deref(), 25, 100)?;
+    services::recording_tracks(&deps, caller.user_id(), track_id, page)
+        .await
+        .map(Json)
         .map_err(ApiError::from)
 }
 

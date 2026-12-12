@@ -6756,6 +6756,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/library/tracks/{track_id}/recording-copies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Find other playable copies of a local track’s verified MusicBrainz recording. */
+        get: operations["list_recording_tracks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/library/unconfirmed": {
         parameters: {
             query?: never;
@@ -7213,6 +7230,24 @@ export interface paths {
          *     none it holds is refused.
          */
         put: operations["save_play_queue"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/me/recording-ratings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the signed-in listener's recording rating preference. */
+        get: operations["get_recording_ratings_preference"];
+        /** Change the signed-in listener's recording rating preference. */
+        put: operations["put_recording_ratings_preference"];
         post?: never;
         delete?: never;
         options?: never;
@@ -26489,6 +26524,8 @@ export interface components {
              * @description The caller's rating now, 0 when cleared.
              */
             rating: number;
+            /** @description Other local track IDs whose ratings were included in this change. */
+            recording_copy_ids?: string[];
         };
         /**
          * @description One reason, stored and sent by its snake_case spelling.
@@ -26590,6 +26627,11 @@ export interface components {
              * @description Plays.
              */
             listens: number;
+        };
+        /** @description The signed-in listener's recording rating preference. */
+        RecordingRatingPreference: {
+            /** @description Treat verified copies as one recording when reading or editing ratings. */
+            enabled: boolean;
         };
         /** @description A minted recovery code. The code appears here once, never again. */
         RecoveryCodeResponse: {
@@ -29466,6 +29508,11 @@ export interface components {
         /** @description Set-rating body. */
         SetRatingBody: {
             /**
+             * @description Apply this change to the caller's ratings of all verified local copies.
+             *     Valid only for tracks. The default rates the selected copy.
+             */
+            include_recording_copies?: boolean | null;
+            /**
              * Format: int32
              * @description 1 to 5 stars, or 0 to clear the rating.
              */
@@ -30794,6 +30841,8 @@ export interface components {
             /** Format: double */
             pair_distance?: number | null;
         };
+        /** @enum {string} */
+        TrackEqualityOperator: "is";
         /** @description How one file fits a candidate release. */
         TrackEvidenceView: {
             classification: components["schemas"]["EvidenceClass"];
@@ -30809,6 +30858,8 @@ export interface components {
             /** @description The file's title as the library shows it. */
             title: string;
         };
+        /** @enum {string} */
+        TrackGenreOperator: "is" | "isNot";
         /** @description Track identity for membership checks. */
         TrackIdentifier: {
             /** @description Album name. */
@@ -31006,6 +31057,8 @@ export interface components {
             /** @description Track title, when found. */
             title?: string | null;
         };
+        /** @enum {string} */
+        TrackRatingOperator: "is" | "atLeast" | "atMost";
         /** @description One track inside a section. */
         TrackRef: {
             /** @description Album title, when known. */
@@ -31032,6 +31085,35 @@ export interface components {
             /** @description Track title. */
             title: string;
         };
+        TrackRule: {
+            /** @enum {string} */
+            field: "rating";
+            op: components["schemas"]["TrackRatingOperator"];
+            /** Format: int32 */
+            value: number;
+        } | {
+            /** @enum {string} */
+            field: "favorite";
+            op: components["schemas"]["TrackEqualityOperator"];
+            value: boolean;
+        } | {
+            /** @enum {string} */
+            field: "artist";
+            op: components["schemas"]["TrackEqualityOperator"];
+            /** @description A local library artist ID. */
+            value: string;
+        } | {
+            /** @enum {string} */
+            field: "genre";
+            op: components["schemas"]["TrackGenreOperator"];
+            value: string;
+        };
+        TrackRuleGroup: {
+            match: components["schemas"]["TrackRuleMode"];
+            rules: components["schemas"]["TrackRule"][];
+        };
+        /** @enum {string} */
+        TrackRuleMode: "all" | "any";
         /** @description One track's stored sound. */
         TrackSoundView: {
             /** @description The 200 values the model gave the track, as stored. */
@@ -51224,6 +51306,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description A JSON-encoded `TrackRuleGroup`, combined with the other track filters. */
+                rules?: string;
                 /**
                  * @description Include the caller's play count and most recent play time for each
                  *     item on this page.
@@ -51315,6 +51399,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description A JSON-encoded `TrackRuleGroup`, combined with the other track filters. */
+                rules?: string;
             };
             header?: never;
             path?: never;
@@ -51750,6 +51836,52 @@ export interface operations {
             };
             /** @description SOUND_ANALYSIS_OFF: sound analysis is off; SOUND_ANALYSIS_UNREADABLE: its settings cannot be read */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_recording_tracks: {
+        parameters: {
+            query?: {
+                /** @description Page size. Defaults to 25 and is clamped to 1-100. */
+                limit?: number;
+                /** @description The last page's opaque `next_cursor`. */
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Local track ID */
+                track_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Local tracks that hold this recording */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_TrackView"];
+                };
+            };
+            /** @description Cursor does not belong to this track or recording */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -52905,6 +53037,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_recording_ratings_preference: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Recording rating preference */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingRatingPreference"];
+                };
+            };
+        };
+    };
+    put_recording_ratings_preference: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecordingRatingPreference"];
+            };
+        };
+        responses: {
+            /** @description Saved recording rating preference */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingRatingPreference"];
                 };
             };
         };

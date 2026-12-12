@@ -31,6 +31,7 @@ pub(crate) mod sql;
 pub mod sqlite;
 pub mod store;
 pub mod stores;
+pub mod track_rules;
 
 use std::sync::Arc;
 
@@ -74,6 +75,7 @@ pub fn routes() -> Routes<LibraryDeps> {
         .user(routes!(album_status))
         .user(routes!(membership))
         .user(routes!(resolve_tracks))
+        .user(routes!(list_recording_tracks))
         .user(routes!(list_album_tracks))
         .user(routes!(list_album_copies))
         .user(routes!(list_artists))

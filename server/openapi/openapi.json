@@ -26332,6 +26332,15 @@
             }
           },
           {
+            "name": "rules",
+            "in": "query",
+            "description": "A JSON-encoded `TrackRuleGroup`, combined with the other track filters.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "include_play_stats",
             "in": "query",
             "description": "Include the caller's play count and most recent play time for each\nitem on this page.",
@@ -26518,6 +26527,15 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "rules",
+            "in": "query",
+            "description": "A JSON-encoded `TrackRuleGroup`, combined with the other track filters.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -27105,6 +27123,85 @@
           },
           "409": {
             "description": "SOUND_ANALYSIS_OFF: sound analysis is off; SOUND_ANALYSIS_UNREADABLE: its settings cannot be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/library/tracks/{track_id}/recording-copies": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Find other playable copies of a local track’s verified MusicBrainz recording.",
+        "operationId": "list_recording_tracks",
+        "parameters": [
+          {
+            "name": "track_id",
+            "in": "path",
+            "description": "Local track ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size. Defaults to 25 and is clamped to 1-100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The last page's opaque `next_cursor`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Local tracks that hold this recording",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_TrackView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Cursor does not belong to this track or recording",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
             "content": {
               "application/json": {
                 "schema": {
@@ -28699,6 +28796,70 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/me/recording-ratings": {
+      "get": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "Read the signed-in listener's recording rating preference.",
+        "operationId": "get_recording_ratings_preference",
+        "responses": {
+          "200": {
+            "description": "Recording rating preference",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingRatingPreference"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "Change the signed-in listener's recording rating preference.",
+        "operationId": "put_recording_ratings_preference",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordingRatingPreference"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved recording rating preference",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingRatingPreference"
                 }
               }
             }
@@ -76675,6 +76836,13 @@
             "format": "int32",
             "description": "The caller's rating now, 0 when cleared.",
             "minimum": 0
+          },
+          "recording_copy_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Other local track IDs whose ratings were included in this change."
           }
         }
       },
@@ -76958,6 +77126,20 @@
             "minimum": 0
           }
         }
+      },
+      "RecordingRatingPreference": {
+        "type": "object",
+        "description": "The signed-in listener's recording rating preference.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Treat verified copies as one recording when reading or editing ratings."
+          }
+        },
+        "additionalProperties": false
       },
       "RecoveryCodeResponse": {
         "type": "object",
@@ -83787,6 +83969,13 @@
           "rating"
         ],
         "properties": {
+          "include_recording_copies": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Apply this change to the caller's ratings of all verified local copies.\nValid only for tracks. The default rates the selected copy."
+          },
           "rating": {
             "type": "integer",
             "format": "int32",
@@ -86865,6 +87054,12 @@
           }
         }
       },
+      "TrackEqualityOperator": {
+        "type": "string",
+        "enum": [
+          "is"
+        ]
+      },
       "TrackEvidenceView": {
         "type": "object",
         "description": "How one file fits a candidate release.",
@@ -86918,6 +87113,13 @@
             "description": "The file's title as the library shows it."
           }
         }
+      },
+      "TrackGenreOperator": {
+        "type": "string",
+        "enum": [
+          "is",
+          "isNot"
+        ]
       },
       "TrackIdentifier": {
         "type": "object",
@@ -87344,6 +87546,14 @@
           }
         }
       },
+      "TrackRatingOperator": {
+        "type": "string",
+        "enum": [
+          "is",
+          "atLeast",
+          "atMost"
+        ]
+      },
       "TrackRef": {
         "type": "object",
         "description": "One track inside a section.",
@@ -87420,6 +87630,129 @@
             "description": "Track title."
           }
         }
+      },
+      "TrackRule": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "rating"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/TrackRatingOperator"
+              },
+              "value": {
+                "type": "integer",
+                "format": "int32",
+                "maximum": 5,
+                "minimum": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "favorite"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/TrackEqualityOperator"
+              },
+              "value": {
+                "type": "boolean"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "artist"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/TrackEqualityOperator"
+              },
+              "value": {
+                "type": "string",
+                "description": "A local library artist ID."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "genre"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/TrackGenreOperator"
+              },
+              "value": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "TrackRuleGroup": {
+        "type": "object",
+        "required": [
+          "match",
+          "rules"
+        ],
+        "properties": {
+          "match": {
+            "$ref": "#/components/schemas/TrackRuleMode"
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackRule"
+            },
+            "maxItems": 8
+          }
+        },
+        "additionalProperties": false
+      },
+      "TrackRuleMode": {
+        "type": "string",
+        "enum": [
+          "all",
+          "any"
+        ]
       },
       "TrackSoundView": {
         "type": "object",

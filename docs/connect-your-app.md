@@ -72,6 +72,30 @@ Discover keeps playlists for you in your apps: "This week's set" (the albums of 
 
 Similar songs (Subsonic `getSimilarSongs`) and instant mixes (Jellyfin's Instant Mix and Similar) come from your library only. Once an admin turns on sound analysis (Settings > Library) and it has analysed nine in ten of your tracks, they are the tracks that sound like the song, album or artist; until then, and for a track it hasn't analysed yet, the album artist's own tracks. While it has, Subsonic apps that support the OpenSubsonic `sonicSimilarity` extension can also ask for tracks that sound alike and for a path of songs from one track to another. An artist's similar artists list the artists in your library that Discover found close to it. A track is transcoded only when the app asks for another format or a lower bitrate. A Jellyfin app gets at most 20,000 items per request, and apps that page through a list get the rest. The details, including sign-in limits, pictures and ids, are in [Music apps](discovery.md#music-apps).
 
+### Local copies of a recording
+
+Send the local file's track ID to `GET /api/v3/library/tracks/{track_id}/recording-copies`.
+DroppedNeedle resolves the selected track's recording and returns other playable
+files with the same verified MusicBrainz recording ID. Each result has a local
+track and album ID, so an app can offer the other editions and formats.
+
+Follow `next_cursor` as the next request's `cursor`. A track without verified
+recording evidence returns an empty page. Start from the first page if the
+track's recording changes while paging.
+
+Apps can offer an explicit choice to apply a rating to all verified local
+copies. Send `include_recording_copies: true` with the rating to
+`PUT /api/v3/ratings/track/{item_id}`. The response lists the other affected
+track IDs as `recording_copy_ids`. The change applies to the signed-in listener.
+Sending 0 clears the listener's rating on those same copies.
+
+Clients can read or set the listener's `enabled` preference at
+`/api/v3/me/recording-ratings`. When enabled, ordinary track ratings apply
+to the verified recording. The initial rating is the highest of the
+listener's saved ratings on its copies. After an edit or clear, that
+choice also applies to newly recognized copies. Turning the preference
+off brings back the ratings stored on individual files.
+
 ### Your queue on every device
 
 The web player and Subsonic apps that save their play queue share one saved queue. Start an album in an app, open DroppedNeedle in the browser, and the web player picks up from the same song and spot, paused, saying which app the queue came from, with Undo. It works the other way too: the web player saves its queue a moment after it changes, when you pause and when you leave the tab, so an app that loads its saved queue carries on from there.
@@ -83,6 +107,33 @@ The web player and Subsonic apps that save their play queue share one saved queu
 - Jellyfin apps don't save a play queue, so they don't share it.
 
 A client signed in to the native v3 API reads and replaces the same queue with `GET` and `PUT /api/v3/me/play-queue`. Every save, from an app or the web player, reaches the person's open tabs as `play_queue_changed` on `/api/v3/events/stream`.
+
+### Track smart filters
+
+Send a URL-encoded JSON `TrackRuleGroup` in the `rules` query parameter on
+`GET /api/v3/library/tracks` or `GET /api/v3/library/tracks/letters` to filter
+the library for the signed-in listener. For example, this group matches
+favourites and tracks rated four stars or higher.
+
+```json
+{
+  "match": "any",
+  "rules": [
+    { "field": "favorite", "op": "is", "value": true },
+    { "field": "rating", "op": "atLeast", "value": 4 }
+  ]
+}
+```
+
+Use `all` to require every rule. An empty group adds no filter. The server
+accepts up to eight rules in a single group. Ratings support `is`, `atLeast`
+and `atMost` for one to five stars, and exclude unrated tracks. Favourites
+use a boolean with `is`. Artist rules use `is` with a local library artist ID
+and match any track credit. Genre rules use `is` or `isNot` with a genre tag
+name. A track needs a genre tag to match `isNot`.
+
+Search and other track filters also apply. Use the same rules and filters on
+each page. Start from the first page when changing the group.
 
 ### Saved smart playlists
 

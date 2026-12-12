@@ -40,6 +40,7 @@
 		getAppPasswordsQuery
 	} from '$lib/features/profile/queries/connect-apps.svelte';
 	import AccountCard from '$lib/features/profile/components/AccountCard.svelte';
+	import RecordingRatingsPreference from '$lib/features/profile/components/RecordingRatingsPreference.svelte';
 	import ConnectedServicesGrid from '$lib/features/profile/components/ConnectedServicesGrid.svelte';
 	import LibraryStatsList from '$lib/features/profile/components/LibraryStatsList.svelte';
 	import MediaServerAccountsCard from '$lib/features/profile/components/MediaServerAccountsCard.svelte';
@@ -329,6 +330,7 @@
 						{#if profile.email}<span class="normal-case tracking-normal">{profile.email}</span>{/if}
 					{/snippet}
 					<AccountCard {profile} {hasLocalPassword} {passwordLogin} {minPasswordLength} />
+					<RecordingRatingsPreference />
 				</ProfileSection>
 
 				<ProfileSection

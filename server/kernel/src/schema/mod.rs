@@ -100,6 +100,7 @@ pub static MIGRATIONS: &[Migration<'static>] = &[
     migration!(212, "0212_server_play_counts.sql"),
     migration!(213, "0213_direct_track_order.sql"),
     migration!(214, "0214_compat_share_kind.sql"),
+    migration!(218, "0218_recording_ratings.sql"),
 ];
 
 /// The stamp of a database made by the migration chain the baseline

@@ -80,13 +80,13 @@ const followRatings = createSubscriber((update) =>
 
 // What the caller's cached lookups say of these tracks, from any page that
 // read them; where two disagree, the newer answer wins.
-function knownRatings(trackIds: readonly string[]): TrackRatings {
+function knownRatings(trackIds: readonly string[], freshOnly = true): TrackRatings {
 	const wanted = new Set(trackIds);
 	const known: [string, number][] = [];
 	const lookups = queryClient
 		.getQueryCache()
 		.findAll({ queryKey: RatingQueryKeyFactory.user(authStore.user?.id) })
-		.filter((query) => query.state.data !== undefined)
+		.filter((query) => query.state.data !== undefined && (!freshOnly || !query.state.isInvalidated))
 		.sort((a, b) => a.state.dataUpdatedAt - b.state.dataUpdatedAt);
 	for (const query of lookups) {
 		const ids = query.queryKey[KEY_POSITION.track];
@@ -117,11 +117,25 @@ function missingPieces(trackIds: readonly string[]) {
  */
 export function cachedTrackRatings(trackIds: readonly string[]): TrackRatings {
 	followRatings();
-	return knownRatings(trackIds);
+	return knownRatings(trackIds, false);
 }
+
+// Prefetched pages have no active query observer. Wake visible lists on
+// invalidation only, so a failed lookup cannot trigger a retry loop.
+const followInvalidation = createSubscriber((update) =>
+	queryClient.getQueryCache().subscribe((event) => {
+		if (
+			event.type === 'updated' &&
+			event.action.type === 'invalidate' &&
+			event.query.queryKey[1] === RatingQueryKeyFactory.feature
+		)
+			update();
+	})
+);
 
 /** Starts reading the ratings of the tracks no lookup holds yet. */
 export function warmTrackRatings(trackIds: readonly string[]): void {
+	followInvalidation();
 	for (const options of missingPieces(trackIds)) void queryClient.prefetchQuery(options);
 }
 
@@ -136,6 +150,8 @@ interface RateVars {
 	itemId: string;
 	/** 1 to 5, or 0 to clear. */
 	rating: number;
+	/** Account that asked to include all verified copies. */
+	includeCopiesFor?: string;
 }
 
 function lookupHolds(key: QueryKey, { kind, itemId }: RateVars): boolean {
@@ -162,13 +178,24 @@ export function createSetRatingMutation() {
 	return createAppMutation(() => ({
 		mutationKey: SET_RATING,
 		scope: { id: 'ratings' },
-		mutationFn: ({ kind, itemId, rating }: RateVars) =>
-			api.v3.PUT(v3('/api/v3/ratings/{kind}/{item_id}', { path: { kind, item_id: itemId } }), {
-				rating
-			}),
+		mutationFn: ({ kind, itemId, rating, includeCopiesFor }: RateVars) => {
+			if (includeCopiesFor && includeCopiesFor !== authStore.user?.id) {
+				throw new Error('The account changed before the rating could be saved.');
+			}
+			return api.v3.PUT(
+				v3('/api/v3/ratings/{kind}/{item_id}', { path: { kind, item_id: itemId } }),
+				{
+					rating,
+					include_recording_copies: includeCopiesFor ? true : undefined
+				}
+			);
+		},
 		onMutate: async (vars: RateVars) => {
-			const root = RatingQueryKeyFactory.user(authStore.user?.id);
+			if (vars.includeCopiesFor && vars.includeCopiesFor !== authStore.user?.id) return;
+			const user = authStore.user?.id;
+			const root = RatingQueryKeyFactory.user(user);
 			await queryClient.cancelQueries({ queryKey: root });
+			if (authStore.user?.id !== user) return;
 			const previous = queryClient
 				.getQueriesData<RatingLookup>({ queryKey: root })
 				.filter(([key, data]) => data && lookupHolds(key, vars));
