@@ -17,6 +17,9 @@ export function createNowPlayingReporter() {
 	let stopRoot: (() => void) | null = null;
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let cleared = true;
+	// A restored song this tab has not played says nothing: it would show the
+	// person as paused, and fight the beats of the tab that is playing.
+	let played = false;
 
 	function reportable(): boolean {
 		const np = playerStore.nowPlaying;
@@ -66,11 +69,13 @@ export function createNowPlayingReporter() {
 		}
 	}
 
+	// Sent as the page goes away too, so it has to outlive the page. A page the
+	// browser keeps and brings back goes on with its beats.
 	async function clear(): Promise<void> {
 		if (cleared) return;
 		cleared = true;
 		try {
-			await api.v3.DELETE(v3('/api/v3/now-playing'), undefined, LIMIT);
+			await api.v3.DELETE(v3('/api/v3/now-playing'), undefined, { ...LIMIT, keepalive: true });
 		} catch {
 			// best-effort
 		}
@@ -79,9 +84,13 @@ export function createNowPlayingReporter() {
 	function start(): void {
 		if (stopRoot) return;
 		cleared = true;
+		played = false;
+		window.addEventListener('pagehide', clear);
 		stopRoot = $effect.root(() => {
 			$effect(() => {
-				if (reportable()) {
+				const hasSong = reportable();
+				played ||= hasSong && playerStore.isPlaying;
+				if (hasSong && played) {
 					untrack(() => {
 						void report();
 						if (timer === undefined) {
@@ -106,6 +115,7 @@ export function createNowPlayingReporter() {
 	function stop(): void {
 		stopRoot?.();
 		stopRoot = null;
+		window.removeEventListener('pagehide', clear);
 		stopTimer();
 		if (!cleared) void clear();
 	}
