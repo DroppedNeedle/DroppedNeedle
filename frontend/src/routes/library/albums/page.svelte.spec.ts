@@ -225,6 +225,35 @@ describe('library albums page', () => {
 		expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
 	});
 
+	it('applies smart rules to the album list and its letter index', async () => {
+		testPage.url.searchParams.set('sort', 'title');
+		const api = fakeApi({
+			'GET /api/v3/library/albums': { items: [], total: 0, next: null },
+			'GET /api/v3/library/albums/formats': { items: [] },
+			'GET /api/v3/library/albums/letters': { letters: [] }
+		});
+		await renderWithQuery(AlbumsPage, {});
+		await page.getByRole('button', { name: 'All formats' }).click();
+		await page.getByRole('button', { name: 'Smart filters' }).click();
+		const dialog = page.getByRole('dialog', { name: 'Smart filters' });
+		await dialog.getByRole('button', { name: 'Add rule' }).click();
+		await userEvent.selectOptions(dialog.getByRole('combobox', { name: 'Field' }), 'year');
+		await userEvent.fill(dialog.getByRole('spinbutton', { name: 'Release year' }), '2000');
+		await dialog.getByRole('button', { name: 'Apply' }).click();
+
+		const rules = JSON.stringify({
+			match: 'all',
+			rules: [{ field: 'year', op: 'is', value: 2000 }]
+		});
+		await expect.poll(() => testPage.url.searchParams.get('rules')).toBe(rules);
+		await expect
+			.poll(() => api.calls('GET /api/v3/library/albums').at(-1)?.query.get('rules'))
+			.toBe(rules);
+		await expect
+			.poll(() => api.calls('GET /api/v3/library/albums/letters').at(-1)?.query.get('rules'))
+			.toBe(rules);
+	});
+
 	it('lists the sort options and switches to release date newest and oldest', async () => {
 		const api = fakeApi({
 			'GET /api/v3/library/albums': {

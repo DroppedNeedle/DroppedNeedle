@@ -12815,6 +12815,15 @@
             }
           },
           {
+            "name": "rules",
+            "in": "query",
+            "description": "A JSON-encoded rule group for album ratings, favourites, artists, genres and years.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "include_server_plays",
             "in": "query",
             "description": "Include this page's server play counts. Administrators only.",
@@ -13089,6 +13098,15 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "rules",
+            "in": "query",
+            "description": "A JSON-encoded rule group for album ratings, favourites, artists, genres and years.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -17166,6 +17184,15 @@
             }
           },
           {
+            "name": "rules",
+            "in": "query",
+            "description": "A URL-encoded TrackRuleGroup using artist ratings and favourites.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "include_play_stats",
             "in": "query",
             "description": "Include the caller's play count and most recent play time for each\nitem on this page.",
@@ -17671,6 +17698,15 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "rules",
+            "in": "query",
+            "description": "A URL-encoded TrackRuleGroup using artist ratings and favourites.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -26332,6 +26368,15 @@
             }
           },
           {
+            "name": "rules",
+            "in": "query",
+            "description": "A JSON-encoded `TrackRuleGroup`, combined with the other track filters.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "include_play_stats",
             "in": "query",
             "description": "Include the caller's play count and most recent play time for each\nitem on this page.",
@@ -26518,6 +26563,15 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "rules",
+            "in": "query",
+            "description": "A JSON-encoded `TrackRuleGroup`, combined with the other track filters.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -42355,6 +42409,16 @@
         ],
         "summary": "List the caller's private rules, ordered by name.",
         "operationId": "list_smart_playlists",
+        "parameters": [
+          {
+            "name": "include_rule_groups",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Owned smart playlists",
@@ -42398,13 +42462,23 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SmartPlaylistInput"
+                "$ref": "#/components/schemas/CreateSmartPlaylist"
               }
             }
           },
           "required": true
         },
         "responses": {
+          "200": {
+            "description": "Playlist from an equivalent earlier request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SmartPlaylist"
+                }
+              }
+            }
+          },
           "201": {
             "description": "Created playlist",
             "content": {
@@ -42434,6 +42508,44 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Key belongs to another request or a deleted playlist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/smart-playlists/capabilities": {
+      "get": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "Advertise the supported rule subset to playlist clients.",
+        "operationId": "capabilities",
+        "responses": {
+          "200": {
+            "description": "Supported portable rules",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Capabilities"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -42460,6 +42572,14 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "include_rule_groups",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -42518,6 +42638,17 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "if_revision",
+            "in": "query",
+            "description": "Apply the write only if this is still the current revision.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
           }
         ],
         "requestBody": {
@@ -42570,6 +42701,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Definition revision has changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -42595,6 +42736,17 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "if_revision",
+            "in": "query",
+            "description": "Apply the write only if this is still the current revision.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -42613,6 +42765,16 @@
           },
           "404": {
             "description": "No such owned playlist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Definition revision has changed",
             "content": {
               "application/json": {
                 "schema": {
@@ -50873,6 +51035,51 @@
           }
         }
       },
+      "Capabilities": {
+        "type": "object",
+        "required": [
+          "version",
+          "fields",
+          "sorts",
+          "max_nodes",
+          "max_depth",
+          "max_limit"
+        ],
+        "properties": {
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "max_depth": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "max_limit": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "max_nodes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "sorts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "CardAction": {
         "type": "string",
         "description": "Click-gated action a code card may request from the host bridge.",
@@ -53020,6 +53227,47 @@
             "description": "Import provenance (`<source>:<id>`), when the playlist was imported."
           }
         }
+      },
+      "CreateSmartPlaylist": {
+        "type": "object",
+        "description": "Create a playlist with an optional key for retrying the same request.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "definition": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SmartPlaylistDefinition"
+              }
+            ]
+          },
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A client-generated UUID scoped to this listener."
+          },
+          "min_rating": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Minimum rating, inclusive. Unrated tracks are excluded.",
+            "maximum": 5,
+            "minimum": 1
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name, up to 200 UTF-8 bytes after trimming."
+          }
+        },
+        "additionalProperties": false
       },
       "CssProblem": {
         "type": "object",
@@ -84401,9 +84649,8 @@
         "description": "A saved rule. Track membership is evaluated when a client requests a page.",
         "required": [
           "id",
+          "revision",
           "name",
-          "min_rating",
-          "track_count",
           "cover_urls"
         ],
         "properties": {
@@ -84414,12 +84661,26 @@
             },
             "description": "Up to 4 distinct cover URLs from matching tracks' albums."
           },
+          "definition": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SmartPlaylistDefinition"
+              }
+            ],
+            "description": "Present for rule groups. When present, this definition governs membership."
+          },
           "id": {
             "type": "string",
             "description": "Stable playlist id."
           },
           "min_rating": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "description": "Include tracks this listener rated at least this many stars.",
             "maximum": 5,
@@ -84429,24 +84690,80 @@
             "type": "string",
             "description": "Listener-chosen display name."
           },
-          "track_count": {
+          "revision": {
             "type": "integer",
             "format": "int64",
-            "description": "Current number of streamable library tracks matching this rule.",
+            "description": "Current definition revision for conditional edits and deletes.",
+            "minimum": 0
+          },
+          "track_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Current number of matching tracks. Rule groups omit this in list responses.",
             "minimum": 0
           }
         }
+      },
+      "SmartPlaylistDefinition": {
+        "type": "object",
+        "description": "A portable definition using the same rules as the Tracks library.",
+        "required": [
+          "version",
+          "rules",
+          "sort",
+          "order",
+          "limit"
+        ],
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 10000,
+            "minimum": 1
+          },
+          "order": {
+            "$ref": "#/components/schemas/ListOrder"
+          },
+          "rules": {
+            "$ref": "#/components/schemas/TrackRuleGroup"
+          },
+          "sort": {
+            "$ref": "#/components/schemas/TrackListSort"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Rule format version. Currently 1.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "SmartPlaylistInput": {
         "type": "object",
         "description": "Create or replace a private rule.",
         "required": [
-          "name",
-          "min_rating"
+          "name"
         ],
         "properties": {
+          "definition": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SmartPlaylistDefinition"
+              }
+            ]
+          },
           "min_rating": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
             "description": "Minimum rating, inclusive. Unrated tracks are excluded.",
             "maximum": 5,
@@ -86865,6 +87182,12 @@
           }
         }
       },
+      "TrackEqualityOperator": {
+        "type": "string",
+        "enum": [
+          "is"
+        ]
+      },
       "TrackEvidenceView": {
         "type": "object",
         "description": "How one file fits a candidate release.",
@@ -86918,6 +87241,13 @@
             "description": "The file's title as the library shows it."
           }
         }
+      },
+      "TrackGenreOperator": {
+        "type": "string",
+        "enum": [
+          "is",
+          "isNot"
+        ]
       },
       "TrackIdentifier": {
         "type": "object",
@@ -87263,6 +87593,14 @@
           }
         }
       },
+      "TrackNumberOperator": {
+        "type": "string",
+        "enum": [
+          "is",
+          "atLeast",
+          "atMost"
+        ]
+      },
       "TrackPage": {
         "type": "object",
         "description": "One page of catalog tracks.",
@@ -87420,6 +87758,155 @@
             "description": "Track title."
           }
         }
+      },
+      "TrackRule": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "rating"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/TrackNumberOperator"
+              },
+              "value": {
+                "type": "integer",
+                "format": "int32",
+                "maximum": 5,
+                "minimum": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "year"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/TrackNumberOperator"
+              },
+              "value": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Release year of the local edition.",
+                "maximum": 9999,
+                "minimum": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "favorite"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/TrackEqualityOperator"
+              },
+              "value": {
+                "type": "boolean"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "artist"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/TrackEqualityOperator"
+              },
+              "value": {
+                "type": "string",
+                "description": "A local library artist ID."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "genre"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/TrackGenreOperator"
+              },
+              "value": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "TrackRuleGroup": {
+        "type": "object",
+        "required": [
+          "match",
+          "rules"
+        ],
+        "properties": {
+          "match": {
+            "$ref": "#/components/schemas/TrackRuleMode"
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackRule"
+            },
+            "maxItems": 8
+          }
+        },
+        "additionalProperties": false
+      },
+      "TrackRuleMode": {
+        "type": "string",
+        "enum": [
+          "all",
+          "any"
+        ]
       },
       "TrackSoundView": {
         "type": "object",

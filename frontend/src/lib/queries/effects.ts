@@ -68,6 +68,7 @@ export type Sweep =
 			readonly dropSaved?: true;
 			readonly mark?: true;
 			readonly favoritesLists?: true;
+			readonly trackRule?: 'favorite' | 'rating';
 	  }
 	| { readonly everyScope: readonly [feature: string, ...parts: string[]] };
 
@@ -661,6 +662,7 @@ export const EFFECTS = {
 		{ key: PlaylistQueryKeyFactory.smartDetails(userId) },
 		{ key: PlaylistQueryKeyFactory.smartMatches(userId) },
 		{ key: LibraryQueryKeyFactory.catalog.root(userId), mark: true },
+		{ key: LibraryQueryKeyFactory.catalog.root(userId), trackRule: 'rating' },
 		...cardReads(userId, [...LIBRARY_LIST_CARD_READS, 'smart_playlists.tracks'])
 	],
 	/** Which copies the caller's media servers hold of each album. */
@@ -743,8 +745,14 @@ export const EFFECTS = {
 		{ key: LibraryQueryKeyFactory.catalog.root(userId), mark: true },
 		{ key: LibraryQueryKeyFactory.albumPrefix(userId), mark: true },
 		{ key: LibraryQueryKeyFactory.catalog.stats(userId), exact: true },
-		{ key: LibraryQueryKeyFactory.catalog.root(userId), favoritesLists: true },
-		...cardReads(userId, LIBRARY_LIST_CARD_READS)
+		{
+			key: LibraryQueryKeyFactory.catalog.root(userId),
+			favoritesLists: true,
+			trackRule: 'favorite'
+		},
+		{ key: PlaylistQueryKeyFactory.smartDetails(userId) },
+		{ key: PlaylistQueryKeyFactory.smartMatches(userId) },
+		...cardReads(userId, [...LIBRARY_LIST_CARD_READS, 'smart_playlists.tracks'])
 	],
 	/** The caller's task list itself, not the lists nested under it. */
 	downloadTaskListChanged: (userId: UserId): Sweep[] => [
@@ -928,7 +936,7 @@ export const playlistSourcesDropped = fact('playlistSourcesDropped');
 export const discoverRadioChanged = fact('discoverRadioChanged');
 export const yearReviewListensChanged = fact('yearReviewListensChanged');
 
-const FAVORITE_LIST_SEGMENTS = new Set([
+const LIBRARY_LIST_SEGMENTS = new Set([
 	'albums',
 	'tracks',
 	'album-block',
@@ -944,11 +952,33 @@ function isFavoritesListQuery(query: { queryKey: QueryKey }): boolean {
 	const params = query.queryKey[4];
 	return (
 		typeof segment === 'string' &&
-		FAVORITE_LIST_SEGMENTS.has(segment) &&
+		LIBRARY_LIST_SEGMENTS.has(segment) &&
 		typeof params === 'object' &&
 		params !== null &&
 		(params as { favorites?: unknown }).favorites === true
 	);
+}
+
+function usesTrackRule(query: { queryKey: QueryKey }, field: 'favorite' | 'rating'): boolean {
+	const segment = query.queryKey[3];
+	if (typeof segment !== 'string' || !LIBRARY_LIST_SEGMENTS.has(segment)) return false;
+	const params = query.queryKey[4];
+	if (
+		!params ||
+		typeof params !== 'object' ||
+		!('rules' in params) ||
+		typeof params.rules !== 'string'
+	)
+		return false;
+	try {
+		const group = JSON.parse(params.rules);
+		return (
+			Array.isArray(group?.rules) &&
+			group.rules.some((rule: { field?: unknown } | null) => rule?.field === field)
+		);
+	} catch {
+		return false;
+	}
 }
 
 export interface ApplyEffectsOptions {
@@ -964,7 +994,13 @@ function filterFor(sweep: Sweep, updatedBefore?: number) {
 					queryKey: sweep.key,
 					...(sweep.exact ? { exact: true } : {}),
 					...(sweep.mark ? { refetchType: 'none' as const } : {}),
-					...(sweep.favoritesLists ? { predicate: isFavoritesListQuery } : {})
+					...(sweep.favoritesLists || sweep.trackRule
+						? {
+								predicate: (query: Query) =>
+									(sweep.favoritesLists === true && isFavoritesListQuery(query)) ||
+									(sweep.trackRule !== undefined && usesTrackRule(query, sweep.trackRule))
+							}
+						: {})
 				};
 	if (updatedBefore === undefined) return base;
 	const prevPredicate = 'predicate' in base ? base.predicate : undefined;

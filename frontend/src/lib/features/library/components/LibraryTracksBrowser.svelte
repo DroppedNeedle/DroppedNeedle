@@ -62,6 +62,9 @@
 		keptFilter,
 		rememberFilters
 	} from '$lib/features/library/state/rememberedFilters.svelte';
+	import TrackSmartFiltersDialog, { activeRules } from './TrackSmartFiltersDialog.svelte';
+	import SmartPlaylistEditor from '$lib/features/playlists/components/SmartPlaylistEditor.svelte';
+	import type { SmartPlaylistDefinition } from '$lib/features/playlists/queries/smart.svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 
@@ -186,7 +189,8 @@
 				.filter(Boolean),
 			formatMode: (sp.get('format_mode') === 'without' ? 'without' : 'with') as FormatMode,
 			rating: Math.min(5, Math.max(0, Number(sp.get('rating')) || 0)),
-			ratingMode: (sp.get('rating_mode') === 'at_most' ? 'atMost' : 'atLeast') as RatingMode
+			ratingMode: (sp.get('rating_mode') === 'at_most' ? 'atMost' : 'atLeast') as RatingMode,
+			rules: activeRules(sp.get('rules'))
 		};
 	});
 	const filters = $derived<LibraryTrackFilters>({
@@ -196,9 +200,12 @@
 					rating: browse.rating,
 					ratingMode: browse.ratingMode === 'atMost' ? ('at_most' as const) : ('at_least' as const)
 				}
-			: {})
+			: {}),
+		...(browse.rules ? { rules: browse.rules } : {})
 	});
-	const filtered = $derived(browse.formats.length > 0 || browse.rating > 0);
+	const filtered = $derived(browse.formats.length > 0 || browse.rating > 0 || !!browse.rules);
+	let smartFiltersOpen = $state(false);
+	let savedRuleDraft = $state<SmartPlaylistDefinition>();
 
 	// Local edits win over the url term until back or forward re-syncs it.
 	let searchQuery = $derived(browse.q);
@@ -219,7 +226,8 @@
 		'format_mode',
 		'rating',
 		'rating_mode',
-		'columns'
+		'columns',
+		'rules'
 	]);
 	let searchTimeout: ReturnType<typeof setTimeout> | undefined;
 	$effect(() => () => clearTimeout(searchTimeout));
@@ -448,6 +456,7 @@
 			format_mode: null,
 			rating: null,
 			rating_mode: null,
+			rules: null,
 			...(mode === 'all' ? { favorites: null } : {}),
 			...(mode === 'all' && browse.favorites ? { sort: null } : {})
 		});
@@ -459,7 +468,7 @@
 	}
 
 	function playAll() {
-		const first = firstBlock?.data;
+		const first = firstBlock?.isPlaceholderData ? undefined : firstBlock?.data;
 		void queue.playAll(browse.sort, browse.q, first ?? null, browse.favorites, filters);
 	}
 
@@ -725,10 +734,37 @@
 				onFavoritesOnly={mode === 'all'
 					? (value) => setParams({ favorites: value ? '1' : null, sort: null })
 					: undefined}
+				smartFiltersActive={!!browse.rules}
+				onSmartFilters={() => (smartFiltersOpen = true)}
 				onReset={resetFilters}
 			/>
 		</div>
 	</div>
+
+	{#if smartFiltersOpen}
+		<TrackSmartFiltersDialog
+			bind:open={smartFiltersOpen}
+			rules={browse.rules}
+			onApply={(rules) => setParams({ rules })}
+			onSave={(rules) => {
+				const sort = params.sort;
+				const portableSort = sort === 'random' || sort === 'server_plays' ? undefined : sort;
+				savedRuleDraft = {
+					version: 1,
+					rules,
+					sort: portableSort ?? 'title',
+					order: portableSort ? (params.order ?? 'asc') : 'asc',
+					limit: 10000
+				};
+			}}
+		/>
+	{/if}
+	{#if savedRuleDraft}
+		<SmartPlaylistEditor
+			initialDefinition={savedRuleDraft}
+			onclose={() => (savedRuleDraft = undefined)}
+		/>
+	{/if}
 
 	<QueryBoundary query={firstBlock} what="your tracks" isEmpty={(data) => data.items.length === 0}>
 		{#snippet loading()}
