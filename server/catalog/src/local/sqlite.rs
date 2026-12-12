@@ -71,38 +71,21 @@ pub(crate) fn any_dash(pattern: &str) -> String {
     pattern.replace(DASHES, "_")
 }
 
-/// FTS5 trigram match expression for the words of 3 or more characters in
-/// a track search, or `None` when there is no such word or the query holds
-/// a NUL byte (which would truncate the bind). Each word becomes a quoted
-/// phrase and the phrases are AND-ed, so every word must appear, in any of
-/// the indexed columns. A word with a dash is any of its spellings with
-/// every dash one of [`DASHES`] or a space, so "t-pain" finds "T‐Pain" and
-/// "T Pain" and still needs the "t". A trigram phrase is exact substring,
-/// but only for 3 or more characters: shorter phrases silently match
-/// nothing, which is why [`TextSearch`] checks short words with LIKE
-/// instead.
-pub(crate) fn fts_match_phrase(raw: &str) -> Option<String> {
-    let folded = droppedneedle_kernel::db::fold_text(raw);
-    if folded.contains('\0') {
-        return None;
-    }
+/// One word of a track search as the trigram index looks for it: a quoted
+/// phrase, which is an exact substring. A word with a dash is any of its
+/// spellings with every dash one of [`DASHES`] or a space, so "t-pain"
+/// finds "T‐Pain" and "T Pain" and still needs the "t".
+fn fts_phrase(word: &str) -> String {
     let phrase = |word: &str| format!("\"{}\"", word.replace('"', "\"\""));
-    let phrases = folded
-        .split_whitespace()
-        .filter(|word| word.chars().count() >= 3)
-        .map(|word| {
-            if !word.contains(DASHES) {
-                return phrase(word);
-            }
-            let spellings: Vec<String> = DASHES
-                .iter()
-                .chain(&[' '])
-                .map(|dash| phrase(&word.replace(DASHES, &dash.to_string())))
-                .collect();
-            format!("({})", spellings.join(" OR "))
-        })
-        .collect::<Vec<_>>();
-    (!phrases.is_empty()).then(|| phrases.join(" AND "))
+    if !word.contains(DASHES) {
+        return phrase(word);
+    }
+    let spellings: Vec<String> = DASHES
+        .iter()
+        .chain(&[' '])
+        .map(|dash| phrase(&word.replace(DASHES, &dash.to_string())))
+        .collect();
+    format!("({})", spellings.join(" OR "))
 }
 
 /// Text with every dash a space, for comparing a title with a query the
@@ -111,15 +94,42 @@ pub(crate) fn dashes_as_spaces(text: &str) -> String {
     text.replace(DASHES, " ")
 }
 
+/// How much of a track search is looked for, in folded characters. Longer
+/// than nearly every title with its artist and album.
+const SEARCHED_CHARS: usize = 256;
+
+/// The words of a folded track search that are looked for. Each one costs a
+/// read of its own, so a text a person never types could keep a search
+/// running for minutes. Two things are left out:
+///
+/// - A word said before, or standing inside another ("lov" beside "love"):
+///   whatever holds the longer one holds it too, so no answer changes.
+/// - What lies past [`SEARCHED_CHARS`]. Fewer words only let more tracks
+///   match, so a longer title is still found, and a search that ranks does
+///   it on the whole text.
+fn searched_words(folded: &str) -> Vec<&str> {
+    let end = folded.char_indices().nth(SEARCHED_CHARS);
+    let searched = &folded[..end.map_or(folded.len(), |(at, _)| at)];
+    let mut words: Vec<&str> = Vec::new();
+    for word in searched.split_whitespace() {
+        if words.iter().all(|kept| !kept.contains(word)) {
+            words.retain(|kept| !word.contains(kept));
+            words.push(word);
+        }
+    }
+    words
+}
+
 /// A track text search on the FTS index. Every word must appear in the
 /// title, artist or album, in any order: words of 3+ characters through
-/// the trigram index, shorter ones ("the xx") with LIKE over those
-/// candidates. A query with no word of 3+ characters ("U2", "xx", one CJK
-/// character) is not a `TextSearch`; callers keep the LIKE substring match
-/// on the whole query for it.
+/// the trigram index, which silently finds nothing for a shorter one, and
+/// shorter ones ("the xx") with LIKE over those candidates. A query with no
+/// word of 3+ characters ("U2", "xx", one CJK character), or with a NUL
+/// byte, which would truncate the bind, is not a `TextSearch`; callers keep
+/// the LIKE substring match on the whole query for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TextSearch {
-    /// The FTS expression from [`fts_match_phrase`].
+    /// The FTS expression: the phrase of every long word.
     pub fts: String,
     /// Escaped LIKE patterns for the words under 3 characters.
     pub short_words: Vec<String>,
@@ -128,15 +138,24 @@ pub(crate) struct TextSearch {
 impl TextSearch {
     /// Split a query, or `None` when the LIKE path must run.
     pub(crate) fn parse(raw: &str) -> Option<Self> {
-        let fts = fts_match_phrase(raw)?;
-        let short_words = droppedneedle_kernel::db::fold_text(raw)
-            .split_whitespace()
-            .filter(|word| word.chars().count() < 3)
+        let folded = droppedneedle_kernel::db::fold_text(raw);
+        let (long, short): (Vec<_>, Vec<_>) = searched_words(&folded)
+            .into_iter()
+            .partition(|word| word.chars().count() >= 3);
+        if long.is_empty() || folded.contains('\0') {
+            return None;
+        }
+        let phrases: Vec<String> = long.into_iter().map(fts_phrase).collect();
+        let short_words = short
+            .into_iter()
             // A lone "-" or "&" between words is punctuation, not a word.
             .filter(|word| word.chars().any(char::is_alphanumeric))
             .map(like_pattern)
             .collect();
-        Some(Self { fts, short_words })
+        Some(Self {
+            fts: phrases.join(" AND "),
+            short_words,
+        })
     }
 
     /// The binds of the text match: the FTS expression, then each short
