@@ -606,8 +606,8 @@ droppedneedle_kernel::sql! {
             UNION ALL \
             SELECT rule_id, x.id FROM rules CROSS JOIN local_tracks x \
             WHERE field = 'genre' AND op = 'isNot' AND x.availability = 'indexed' AND x.genre_folded IS NOT argument \
-                AND (x.genre_folded IS NOT NULL OR EXISTS ( \
-                    SELECT 1 FROM local_track_genres g WHERE g.local_track_id = x.id \
+                AND (x.genre_folded <> '' OR EXISTS ( \
+                    SELECT 1 FROM local_track_genres g WHERE g.local_track_id = x.id AND g.folded_name <> '' \
                 )) AND NOT EXISTS ( \
                     SELECT 1 FROM local_track_genres g \
                     WHERE g.local_track_id = x.id AND g.folded_name = argument \

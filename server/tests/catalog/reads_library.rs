@@ -436,6 +436,12 @@ async fn recording_tracks_page_exact_copies_without_guessed_or_unavailable_track
     assert_eq!(other_listener_last["items"][0]["favorite"], false);
     let (status, _) = get(app.clone(), &format!("{other}?cursor={cursor}")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Removing the file match must not restore the tag on a flagged album.
+    seed(
+        &fixture,
+        "DELETE FROM local_track_external_identities WHERE local_track_id = 't6'",
+    )
+    .await;
     for track in ["t2", "t6", "tg4", "unknown"] {
         let (status, empty) = get(
             app.clone(),
@@ -2219,6 +2225,7 @@ async fn track_smart_filters_share_the_count_page_letters_and_shuffle_scope() {
          ('user-ada', 'track', 't1', 5, 1), ('user-ada', 'track', 't2', 2, 1), ('u1', 'track', 't4', 5, 1); \
          INSERT INTO catalog_user_favorites (user_id, item_kind, item_id, created_at) VALUES \
          ('user-ada', 'track', 't2', 1); \
+         UPDATE local_tracks SET genre_folded='' WHERE id='t6';
          UPDATE local_tracks SET genre='Rock', genre_folded='rock' WHERE id='t2';",
     )
     .await;

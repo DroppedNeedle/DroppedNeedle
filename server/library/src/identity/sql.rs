@@ -246,6 +246,10 @@ macro_rules! verified_recordings {
             "SELECT proof.track_id, proof.recording FROM (",
             $crate::holds_recording!($($key)+, "'musicbrainz'"),
             ") proof WHERE +proof.retired_into_album_id IS NULL \
+             AND NOT ",
+            $crate::match_flagged!("proof.album_id"),
+            " AND NOT EXISTS (SELECT 1 FROM library_custom_edition_active active \
+                 WHERE active.local_album_id = proof.album_id) \
              AND proof.recording GLOB '",
             $crate::mbid_shape!(),
             "'"

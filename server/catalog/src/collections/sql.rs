@@ -114,7 +114,7 @@ droppedneedle_kernel::sql! {
     pub(crate) ITEM_RATINGS = "WITH asked AS MATERIALIZED (SELECT q.value AS id, \
         CASE WHEN ?2 = 'track' AND EXISTS (SELECT 1 FROM catalog_recording_rating_modes) \
             THEN (SELECT recording FROM (" + (verified_recordings!(track "= +q.value"))
-        + ")) END AS recording FROM json_each(?3) q), \
+        + ")) END AS recording FROM (SELECT DISTINCT value FROM json_each(?3)) q), \
         recordings AS MATERIALIZED (SELECT DISTINCT recording FROM asked WHERE recording IS NOT NULL), \
         recording_fallbacks AS (SELECT a.recording, r.user_id, r.rating, r.rated_at \
             FROM recordings a CROSS JOIN local_tracks t ON t.id IN (SELECT track_id FROM ("

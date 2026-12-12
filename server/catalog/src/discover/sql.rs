@@ -597,7 +597,7 @@ droppedneedle_kernel::sql! {
            WHERE f.user_id = ?1 AND f.item_kind = 'album' \
          UNION ALL SELECT 'track', ta.local_artist_id FROM catalog_user_favorites f \
            JOIN local_track_artists ta ON ta.local_track_id = f.item_id AND ta.position = 0 \
-         ) \
+           WHERE f.user_id = ?1 AND f.item_kind = 'track') \
          SELECT lower(ai.provider_artist_id) AS mbid, MIN(r.display_name) AS name, \
          SUM(s.kind = 'artist') AS artists, SUM(s.kind = 'album') AS albums, \
          SUM(s.kind = 'track') AS tracks FROM s"

@@ -19,15 +19,18 @@ export function getRecordingRatingsQuery() {
 
 export function createRecordingRatingsMutation() {
 	const queryClient = useQueryClient();
-	return createAppMutation(() => ({
-		mutationFn: ({ enabled, user }: { enabled: boolean; user: string }) => {
-			if (authStore.user?.id !== user) throw new Error('The account changed before saving.');
-			return api.v3.PUT(path, { enabled });
-		},
-		onSuccess: (value, { user }) => {
-			if (authStore.user?.id === user)
-				return setQueryDataWithPersister(preferenceKey(user), value, undefined, queryClient);
-		},
-		effects: (_value, { user }) => [ratingsChanged(user)]
-	}));
+	return createAppMutation(
+		() => ({
+			mutationFn: ({ enabled, user }: { enabled: boolean; user: string }) => {
+				if (authStore.user?.id !== user) throw new Error('The account changed before saving.');
+				return api.v3.PUT(path, { enabled });
+			},
+			onSuccess: (value, { user }) => {
+				if (authStore.user?.id === user)
+					return setQueryDataWithPersister(preferenceKey(user), value, undefined, queryClient);
+			},
+			effects: (_value, { user }) => [ratingsChanged(user)]
+		}),
+		queryClient
+	);
 }

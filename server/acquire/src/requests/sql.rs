@@ -17,6 +17,8 @@ use droppedneedle_library::identity::asked_groups;
 use droppedneedle_library::{owned_album, owns_group, recording_mbid};
 
 droppedneedle_kernel::sql! {
+    fragment TRACK_RECORDING = (droppedneedle_library::verified_recordings!(track "= +t.id"));
+
     /// Settle the rows linked to one task (`?1`) as `?2`, stamping
     /// `completed_at` with `?3` unless it is NULL. Live rows always match;
     /// with `?4` set, failed, incomplete and mid-cancel rows match too (a
@@ -629,6 +631,14 @@ droppedneedle_kernel::sql! {
              OR (r.item_kind = 'track' AND r.item_id IN (SELECT t.id FROM local_tracks t \
                  JOIN local_album_external_identities e ON e.local_album_id = t.local_album_id \
                  WHERE lower(e.release_group_mbid) = ?1)))) \
+         OR EXISTS (SELECT 1 FROM local_album_external_identities e \
+             JOIN local_tracks t ON t.local_album_id = e.local_album_id \
+             WHERE lower(e.release_group_mbid) = ?1 AND EXISTS ( \
+                 SELECT 1 FROM catalog_recording_ratings rr \
+                 JOIN catalog_recording_rating_modes m ON m.user_id = rr.user_id \
+                 WHERE rr.recording_mbid = (SELECT recording FROM ("
+             + TRACK_RECORDING
+             + ")) AND rr.user_id != ?2 AND rr.rating > 0)) \
          OR EXISTS (SELECT 1 FROM catalog_user_play_marks k WHERE k.user_id != ?2 \
              AND k.local_track_id IN (SELECT t.id FROM local_tracks t \
                  JOIN local_album_external_identities e ON e.local_album_id = t.local_album_id \

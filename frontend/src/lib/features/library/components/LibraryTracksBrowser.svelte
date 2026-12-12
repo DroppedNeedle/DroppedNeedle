@@ -62,7 +62,7 @@
 		keptFilter,
 		rememberFilters
 	} from '$lib/features/library/state/rememberedFilters.svelte';
-	import TrackSmartFiltersDialog from './TrackSmartFiltersDialog.svelte';
+	import TrackSmartFiltersDialog, { activeRules } from './TrackSmartFiltersDialog.svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 
@@ -188,7 +188,7 @@
 			formatMode: (sp.get('format_mode') === 'without' ? 'without' : 'with') as FormatMode,
 			rating: Math.min(5, Math.max(0, Number(sp.get('rating')) || 0)),
 			ratingMode: (sp.get('rating_mode') === 'at_most' ? 'atMost' : 'atLeast') as RatingMode,
-			rules: sp.get('rules') ?? ''
+			rules: activeRules(sp.get('rules'))
 		};
 	});
 	const filters = $derived<LibraryTrackFilters>({

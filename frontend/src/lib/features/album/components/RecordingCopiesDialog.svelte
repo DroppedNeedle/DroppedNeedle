@@ -9,7 +9,8 @@
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import { localAlbumHref } from '$lib/utils/entityRoutes';
 
-	let { track, onclose }: { track: TrackView; onclose: () => void } = $props();
+	let { track, onclose }: { track: Pick<TrackView, 'id' | 'title'>; onclose: () => void } =
+		$props();
 	let open = $state(true);
 	let rating = $state('');
 	const rate = createSetRatingMutation();
@@ -39,7 +40,7 @@
 					<a
 						class="font-semibold hover:underline"
 						href={localAlbumHref(copy.album_id)}
-						onclick={() => (open = false)}
+						onclick={onclose}
 					>
 						{copy.album_title}
 					</a>
@@ -48,7 +49,11 @@
 			{/each}
 		</ul>
 		{#if copies.hasNextPage}
-			<Button disabled={copies.isFetchingNextPage} onclick={() => void copies.fetchNextPage()}>
+			<Button
+				disabled={copies.isFetchingNextPage}
+				onclick={() =>
+					copies.isFetchNextPageError ? void copies.refetch() : void copies.fetchNextPage()}
+			>
 				{copies.isFetchNextPageError ? 'Retry' : 'Show more'}
 			</Button>
 		{/if}
