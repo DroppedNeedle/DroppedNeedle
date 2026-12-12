@@ -4,6 +4,7 @@ import { changeItemSource, updateItemByPlaylistTrackId } from './playerPlaybackM
 import { reorderItems } from './playerQueueOps';
 import { showQueueMutationToast, stampOrigin } from './playerUtils';
 import { radioSession } from './radioSession.svelte';
+import type { SharedQueue } from './sharedQueue.svelte';
 
 export interface QueueState {
 	queue: QueueItem[];
@@ -14,6 +15,12 @@ export interface QueueState {
 
 /** The player whose queue these edit. */
 interface QueueHolder {
+	/** The queue that has the player and is not the person's own: it takes what is added. */
+	shared(): SharedQueue | null;
+	/** An edit that does nothing while a shared queue has the player. */
+	own<Args extends unknown[], Result>(
+		edit: (...args: Args) => Result
+	): (...args: Args) => Result | undefined;
 	read(): QueueState;
 	/** Takes what an edit changed. Nothing is stored until `persist`. */
 	set(next: Partial<QueueState>): void;
@@ -54,6 +61,8 @@ export function createQueueEdits(holder: QueueHolder) {
 
 	function addMultipleToQueue(items: QueueItem[]): void {
 		if (items.length === 0) return;
+		const shared = holder.shared();
+		if (shared) return shared.add(items, false);
 		if (holder.read().queue.length === 0) holder.start(items);
 		else append(items);
 		showQueueMutationToast('queue', items.length);
@@ -65,6 +74,8 @@ export function createQueueEdits(holder: QueueHolder) {
 
 	function playMultipleNext(items: QueueItem[]): void {
 		if (items.length === 0) return;
+		const shared = holder.shared();
+		if (shared) return shared.add(items, true);
 		const { queue, currentIndex, shuffleEnabled, shuffleOrder } = holder.read();
 		if (queue.length === 0) {
 			holder.start(items);
@@ -222,18 +233,19 @@ export function createQueueEdits(holder: QueueHolder) {
 		holder.persist();
 	}
 
+	const { own } = holder;
 	return {
 		addMultipleToQueue,
-		appendQueueSilent,
-		regenerateShuffleOrder,
 		playMultipleNext,
-		dropTracks,
-		removeFromQueue,
-		reorderQueue,
-		reorderShuffleOrder,
-		clearQueue,
-		changeTrackSource,
-		patchQueueItemByPlaylistTrackId,
-		updateQueueItemByPlaylistTrackId
+		appendQueueSilent: own(appendQueueSilent),
+		regenerateShuffleOrder: own(regenerateShuffleOrder),
+		dropTracks: own(dropTracks),
+		removeFromQueue: own(removeFromQueue),
+		reorderQueue: own(reorderQueue),
+		reorderShuffleOrder: own(reorderShuffleOrder),
+		clearQueue: own(clearQueue),
+		changeTrackSource: own(changeTrackSource),
+		patchQueueItemByPlaylistTrackId: own(patchQueueItemByPlaylistTrackId),
+		updateQueueItemByPlaylistTrackId: own(updateQueueItemByPlaylistTrackId)
 	};
 }

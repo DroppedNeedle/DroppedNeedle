@@ -25,7 +25,13 @@ function shuffleInPlace<T>(arr: T[]): T[] {
 export function createLibraryTrackLoader<T>(
 	config: LibraryTrackLoaderConfig<T>,
 	onQueueAppend: (items: QueueItem[]) => void,
-	onPlayQueue: (items: QueueItem[], startIndex: number, shuffle: boolean) => void,
+	/** `loader` is this list's own, aborted once the player has another queue. */
+	onPlayQueue: (
+		items: QueueItem[],
+		startIndex: number,
+		shuffle: boolean,
+		loader?: AbortController
+	) => void,
 	onShuffleRegenerate: () => void,
 	onToast: (message: string, type: 'info' | 'error') => void
 ) {
@@ -50,10 +56,9 @@ export function createLibraryTrackLoader<T>(
 			return;
 		}
 
-		onPlayQueue(queue, 0, false);
-
 		const ac = new AbortController();
 		controller = ac;
+		onPlayQueue(queue, 0, false, ac);
 		loading = true;
 		loaded = currentItems.length;
 		total = currentTotal;
@@ -123,7 +128,7 @@ export function createLibraryTrackLoader<T>(
 				const startIndex = config.resolveShuffleStartIndex
 					? config.resolveShuffleStartIndex(initialPage.items, requestedIndex, initialQueue)
 					: Math.min(requestedIndex, initialQueue.length - 1);
-				onPlayQueue(initialQueue, Math.max(startIndex, 0), true);
+				onPlayQueue(initialQueue, Math.max(startIndex, 0), true, ac);
 				loaded = initialPage.items.length;
 
 				const allOffsets: number[] = [];

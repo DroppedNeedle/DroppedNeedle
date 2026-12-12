@@ -387,9 +387,9 @@
 
 	const queue = createLibraryTrackQueue({
 		buildQueue: fromLibrary,
-		playQueue: (items, startIndex, shuffle) => playerStore.playQueue(items, startIndex, shuffle),
-		appendQueue: (items) => playerStore.appendQueueSilent(items),
-		reshuffle: () => playerStore.regenerateShuffleOrder(),
+		playQueue: playerStore.playQueue,
+		appendQueue: playerStore.appendQueueSilent,
+		reshuffle: playerStore.regenerateShuffleOrder,
 		toast: (message, type) => toastStore.show({ message, type })
 	});
 	$effect(() => () => queue.abort());

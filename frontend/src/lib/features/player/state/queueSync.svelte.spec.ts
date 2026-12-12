@@ -5,12 +5,12 @@ import { toAuthUser } from '$lib/features/auth/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import { fakeApi } from '$lib/test/api';
-import { restorePlayerSession } from '$lib/shell/playerSession';
 import { playerStore } from './player.svelte';
 import type { PlayQueue } from '../playback/playbackGateway';
 import type { PlaybackState, QueueItem } from '../playback/types';
 import { getStoredSession, storeSessionData, type StoredSession } from './playerUtils';
 import { followSavedQueue, queueChanged, startQueueSync } from './queueSync.svelte';
+import { restoreOwnQueue } from './restoreSession';
 
 const song = (id: string, sourceType: QueueItem['sourceType'] = 'local'): QueueItem => ({
 	trackSourceId: id,
@@ -128,6 +128,7 @@ describe('following the saved queue', () => {
 			get shuffleOrder() {
 				return holds()?.shuffleOrder ?? [];
 			},
+			shared: null,
 			resumeSession,
 			seekTo
 		};
@@ -248,11 +249,17 @@ describe('following the saved queue', () => {
 		expect(get(toastStore)?.message).toBe('Picked up your queue from the web player.');
 		expect(get(toastStore)?.action, 'nothing to go back to').toBeUndefined();
 
+		// A video on its own can't be resumed; one in a queue waits there for Play.
 		player.isPlayerVisible = true;
-		storeSessionData(session([song('v', 'youtube')], 0));
+		const video = session([song('v', 'youtube')], 0);
+		storeSessionData({ ...video, queue: [] });
 		server = saved(['w'], 0, 500);
 		await followSavedQueue(player, { changedAt: 500 });
-		expect(get(toastStore)?.action, 'a YouTube session can’t resume').toBeUndefined();
+		expect(get(toastStore)?.action, 'nothing to go back to').toBeUndefined();
+		storeSessionData(video);
+		server = saved(['u'], 0, 510);
+		await followSavedQueue(player, { changedAt: 510 });
+		expect(get(toastStore)?.action?.label).toBe('Undo');
 
 		// Another tab's queue is stored, but this open, paused tab holds an older
 		// one: the other tab's save is news here, Undo brings back this tab's own,
@@ -281,7 +288,7 @@ describe('following the saved queue', () => {
 			storeSessionData(session([song('tapped')], 0));
 			state.mockReturnValue('loading');
 		};
-		await restorePlayerSession();
+		await restoreOwnQueue(true);
 		expect(resume).not.toHaveBeenCalled();
 		expect(stored()).toEqual(['tapped']);
 		resume.mockRestore();

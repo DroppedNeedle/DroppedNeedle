@@ -80,7 +80,7 @@ export function createSmartQueue() {
 			toastStore.show({ message: 'No matching songs yet.', type: 'info' });
 			return;
 		}
-		playerStore.playQueue(queue, index, shuffle);
+		playerStore.playQueue(queue, index, shuffle, ac);
 		if (first.next) void walk(ac, id, first.next, shuffle);
 		else controller = null;
 	}

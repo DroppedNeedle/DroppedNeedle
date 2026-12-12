@@ -14,7 +14,13 @@ const BATCH_SIZE = 500;
 
 export interface LibraryTrackQueueHooks {
 	buildQueue(tracks: TrackView[]): QueueItem[];
-	playQueue(items: QueueItem[], startIndex: number, shuffle: boolean): void;
+	/** `loader` is this list's own, aborted once the player has another queue. */
+	playQueue(
+		items: QueueItem[],
+		startIndex: number,
+		shuffle: boolean,
+		loader: AbortController
+	): void;
 	appendQueue(items: QueueItem[]): void;
 	reshuffle(): void;
 	toast(message: string, type: 'info' | 'error'): void;
@@ -108,7 +114,7 @@ export function createLibraryTrackQueue(hooks: LibraryTrackQueueHooks) {
 			release(ac);
 			return 'empty';
 		}
-		hooks.playQueue(queue, 0, shuffle);
+		hooks.playQueue(queue, 0, shuffle, ac);
 		loaded = page.items.length;
 		total = Math.max(page.total - offset, loaded);
 		if (page.next) {

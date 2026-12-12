@@ -27,7 +27,7 @@ function buildLocalSessionBase(): NowPlayingSession | null {
 		album_name: np.albumName,
 		cover_url: np.coverUrl ?? '',
 		device_name: '',
-		is_paused: state === 'paused' || state === 'buffering' || state === 'loading',
+		is_paused: state !== 'playing',
 		source: src,
 		_isLocal: true
 	};

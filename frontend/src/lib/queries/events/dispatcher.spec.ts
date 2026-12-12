@@ -58,6 +58,8 @@ function fakeMux() {
 			connects.add(listener);
 			return () => connects.delete(listener);
 		},
+		hold: () => () => undefined,
+		lostAt: null,
 		isConnected: false
 	};
 	return {

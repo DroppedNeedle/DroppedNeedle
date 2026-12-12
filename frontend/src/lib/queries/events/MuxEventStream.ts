@@ -14,6 +14,10 @@ export interface MuxEventStream {
 	onConnect: (listener: MuxConnectListener) => MuxUnsubscribe;
 	/** Takes a now-playing heartbeat's answer: the newest event meant for this person. */
 	heartbeatAnswered: (newest: StreamHello) => void;
+	/** Keeps the stream open while the tab is hidden too, until the release it returns. */
+	hold: () => MuxUnsubscribe;
+	/** When the stream broke, unix ms; null while it is up. */
+	readonly lostAt: number | null;
 	readonly isConnected: boolean;
 }
 
@@ -83,9 +87,9 @@ function parseSeq(raw: string | undefined): number | null {
  * The tab's single multiplexed SSE connection (`GET /api/v3/events/stream`).
  * Consumers register named-event listeners; the connection itself is owned by
  * the app shell (connect on login, disconnect on logout) and hibernates while
- * the tab is hidden. Drops reconnect natively, paced by the server-sent
- * `retry:` frame. Two ends are not the browser's to mend, and are opened again
- * here: one HTTP error (a proxy's 502 during a restart) closes a stream for
+ * the tab is hidden, unless someone holds it. Drops reconnect natively, paced
+ * by the server-sent `retry:` frame. Two ends are not the browser's to mend,
+ * and are opened again here: one HTTP error (a proxy's 502 during a restart) closes a stream for
  * good, and a stream can die without a sign when a phone changes networks,
  * which the answers to the now-playing heartbeats give away.
  *
@@ -106,6 +110,8 @@ export function createMuxEventStream(
 	let reopenDelay = REOPEN_FIRST_MS;
 	let reopenedAt = 0;
 	let answered: StreamHello | null = null;
+	let holders = 0;
+	let lostAt: number | null = null;
 	const listeners = new Map<string, Set<MuxEventListener>>();
 	const wrappedListeners = new WeakMap<MuxEventListener, MuxEventListener>();
 	const connectListeners = new Set<MuxConnectListener>();
@@ -153,6 +159,7 @@ export function createMuxEventStream(
 	function handleHello(event: Event): void {
 		// A new stream: what was answered before it says nothing about it.
 		answered = null;
+		lostAt = null;
 		cancelReopen();
 		const connectStartedAt = pendingConnectStartedAt;
 		pendingConnectStartedAt = undefined;
@@ -208,25 +215,36 @@ export function createMuxEventStream(
 		source = null;
 	}
 
+	function asleep(): boolean {
+		return holders === 0 && typeof document !== 'undefined' && document.hidden;
+	}
+
 	function open(): void {
-		if (!active) return;
-		if (typeof document !== 'undefined' && document.hidden) return;
+		if (!active || asleep()) return;
 		closeSource();
 		pendingConnectStartedAt = Date.now();
 		const next = openEventStream(streamUrl);
 		attachAll(next);
 		next.addEventListener('error', () => {
-			if (source !== next || next.readyState !== next.CLOSED) return;
+			if (source !== next) return;
+			lostAt ??= Date.now();
+			if (next.readyState !== next.CLOSED) return;
 			source = null;
 			reopenLater();
 		});
 		source = next;
 	}
 
-	function handleVisibilityChange(): void {
-		if (!active) return;
-		if (document.hidden) closeSource();
-		else open();
+	/** Closes the stream on purpose: it is not lost. */
+	function hangUp(): void {
+		lostAt = null;
+		closeSource();
+	}
+
+	/** Hangs up while nobody is there to hear, and opens a closed stream once someone is. */
+	function settle(): void {
+		if (asleep()) hangUp();
+		else if (!source) open();
 	}
 
 	return {
@@ -247,7 +265,7 @@ export function createMuxEventStream(
 			}
 			open();
 			if (typeof document !== 'undefined') {
-				document.addEventListener('visibilitychange', handleVisibilityChange);
+				document.addEventListener('visibilitychange', settle);
 			}
 		},
 
@@ -257,9 +275,9 @@ export function createMuxEventStream(
 			lastEpoch = null;
 			lastSeq = null;
 			pendingConnectStartedAt = undefined;
-			closeSource();
+			hangUp();
 			if (typeof document !== 'undefined') {
-				document.removeEventListener('visibilitychange', handleVisibilityChange);
+				document.removeEventListener('visibilitychange', settle);
 			}
 		},
 
@@ -294,6 +312,22 @@ export function createMuxEventStream(
 			const due = answered;
 			answered = newest;
 			if (due && !heard(due)) reopenLater(due);
+		},
+
+		hold(): MuxUnsubscribe {
+			holders += 1;
+			settle();
+			let held = true;
+			return () => {
+				if (!held) return;
+				held = false;
+				holders -= 1;
+				settle();
+			};
+		},
+
+		get lostAt(): number | null {
+			return lostAt;
 		},
 
 		get isConnected(): boolean {

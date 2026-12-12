@@ -35,7 +35,7 @@ import {
 import { queryClient } from '$lib/queries/QueryClient';
 import { radioSession } from '$lib/features/player/state/radioSession.svelte';
 import { sayFailed, sayStopped, whyFailed, type Failure } from './failureNotes';
-import { getStoredVolume, storeVolume, type StoredSession } from './playerUtils';
+import { getStoredVolume, storeVolume } from './playerUtils';
 import { performCleanup, type Step } from './playerQueueOps';
 import { buildNowPlayingMetadata } from './playerSourceResolver';
 import { repeat } from './repeat.svelte';
@@ -43,12 +43,14 @@ import { createServerWait } from './serverWait.svelte';
 import { resumeAudioEngine } from '$lib/features/player/playback/audioElement';
 import { registerUserSessionReset } from '$lib/utils/userSessionCleanup';
 import {
-	persistSession as doPersistSession,
+	persistSession,
+	forgetSession,
 	restoreSessionData,
 	buildResumeState
 } from './playerSessionManager';
 import { createPlayOrder } from './playOrder.svelte';
-import { createQueueEdits } from './playerQueueMethods';
+import { createQueueEdits, type QueueState } from './playerQueueMethods';
+import { createSharing } from './sharedQueue.svelte';
 import { createSongLevels } from './songLevels';
 import {
 	buildPlayQueueState,
@@ -225,12 +227,13 @@ function createPlayerStore() {
 	}
 
 	function resumePlaying(): void {
-		listenerPaused = false;
 		void resumeAudioEngine();
+		if (sharing.resume()) return;
+		listenerPaused = false;
 		if (serverWait.held) serverWait.now();
-		else if (hasQueue && recovery.phase === 'failed' && !recovery.skipTimer) {
-			// Nothing skips on from this one, so it is tried again. A press starts the
-			// count over: three on one broken song are not three broken songs.
+		else if (hasQueue && !recovery.skipTimer && ['idle', 'failed'].includes(recovery.phase)) {
+			// Nothing is loaded yet, or nothing skips on from this one and it is tried again.
+			// A press starts the count over: three on one broken song are not three broken songs.
 			recovery.failed = [];
 			void loadQueueItem(currentIndex, 'resume');
 		} else currentSource?.play();
@@ -240,10 +243,67 @@ function createPlayerStore() {
 		listenerPaused = true;
 		if (serverWait.waiting) serverWait.rest();
 		currentSource?.pause();
+		// The browser says nothing when a song that ended is paused.
+		if (sharing.queue && playbackState === 'ended') playbackState = 'paused';
 		transition.interrupt();
 		session.paused(progress);
 		persist();
 	}
+
+	const readQueue = (): QueueState => ({ queue, currentIndex, shuffleEnabled, shuffleOrder });
+	function setQueue(next: Partial<QueueState>): void {
+		if (next.queue) queue = next.queue;
+		if (next.currentIndex !== undefined) currentIndex = next.currentIndex;
+		if (next.shuffleEnabled !== undefined) shuffleEnabled = next.shuffleEnabled;
+		if (next.shuffleOrder) shuffleOrder = next.shuffleOrder;
+	}
+
+	// Whoever still loads songs for the queue in the player. Aborted once it has another,
+	// so a long list's later pages never land in a queue they were not read for.
+	let queueLoader = new AbortController();
+	// The songs of a shared queue were kept while nobody listened: this browser stores them, and
+	// the person's other players hear of them once they play here.
+	let unheard = false;
+	function changeQueue(loader = new AbortController()): void {
+		queueLoader.abort();
+		queueLoader = loader;
+		unheard = false;
+	}
+
+	// The person is listening. A player that stands still was stored as it stopped, and since
+	// then another tab may have stored a newer queue, or their phone saved one.
+	const goingOn = () => isPlaying || (isBuffering && !listenerPaused);
+
+	// A keeper's list comes in the order it plays.
+	function setList(items: QueueItem[], index: number): void {
+		setQueue({ queue: items, currentIndex: index, shuffleEnabled: false, shuffleOrder: [] });
+		floorStopped = false;
+	}
+
+	const sharing = createSharing({
+		leaveOwn() {
+			if (goingOn() || !restoreSessionData()) persist(goingOn());
+			changeQueue();
+		},
+		keep() {
+			unheard = !goingOn();
+			persist();
+		},
+		close: closePlayer,
+		list: setList,
+		play(items, index, seconds = 0) {
+			// The load moves the index: the song before it is the one that played last.
+			setList(items, currentIndex);
+			isPlayerVisible = true;
+			recovery.failed = [];
+			void loadQueueItem(index, 'fresh', seconds);
+		},
+		show(items, index, seconds) {
+			setList(items, index);
+			hold(buildNowPlayingMetadata(items[index]), seconds);
+		},
+		spot: (seconds) => void (progress = seconds)
+	});
 
 	const order = createPlayOrder({
 		get queue() {
@@ -260,6 +320,9 @@ function createPlayerStore() {
 		},
 		get playId() {
 			return playId;
+		},
+		get shared() {
+			return sharing.queue !== null;
 		}
 	});
 	const isPlaying = $derived(playbackState === 'playing');
@@ -309,33 +372,33 @@ function createPlayerStore() {
 		if (lap) shuffleOrder = lap;
 	}
 
-	// A repeating queue keeps what it played, to come back to it.
+	// A repeating queue keeps what it played, to come back to it. A shared one is its keeper's.
 	function tidy(): void {
-		if (order.repeatMode !== 'queue') {
-			const c = performCleanup(
-				queue,
-				currentIndex,
-				shuffleEnabled,
-				shuffleOrder,
-				MAX_HISTORY_LENGTH
-			);
-			queue = c.newQueue;
-			currentIndex = c.newIndex;
-			shuffleOrder = c.newShuffleOrder;
-		}
+		if (sharing.queue) return;
+		if (order.repeatMode !== 'queue') setQueue(performCleanup(readQueue(), MAX_HISTORY_LENGTH));
 		persist();
 	}
 
 	/** Plays the track a forward step lands on. */
 	function advance(step: Step): void {
 		enterLap(step);
-		void loadQueueItem(step.index).then(tidy);
+		const loader = queueLoader;
+		// Not a queue that took this one's place meanwhile.
+		void loadQueueItem(step.index).then(() => loader === queueLoader && tidy());
 	}
-	function persist(): void {
-		doPersistSession(nowPlaying, queue, currentIndex, progress, shuffleEnabled, shuffleOrder);
+
+	/**
+	 * Stores the person's own queue: never a shared one, and nothing while the
+	 * player is empty (not restored yet). Only closing their own forgets it.
+	 * Their other players hear of it with `send`.
+	 */
+	function persist(send = !unheard): void {
+		if (sharing.queue || !nowPlaying) return;
+		persistSession({ ...readQueue(), nowPlaying, progress }, send);
 	}
 
 	function applyResetState(): void {
+		changeQueue();
 		// Whatever the last load still reports is no longer about this player.
 		recovery.generation++;
 		playEnd = playEndFrom(playbackState, 'stopped');
@@ -349,10 +412,7 @@ function createPlayerStore() {
 		isPlayerVisible = false;
 		progress = 0;
 		duration = 0;
-		queue = [];
-		currentIndex = 0;
-		shuffleOrder = [];
-		shuffleEnabled = false;
+		setQueue({ queue: [], currentIndex: 0, shuffleEnabled: false, shuffleOrder: [] });
 		cancelSkip();
 		serverWait.over();
 		recovery.phase = 'idle';
@@ -362,8 +422,12 @@ function createPlayerStore() {
 		floorStopped = false;
 		listenerPaused = false;
 		session.clear();
-		// Through the session manager, so a closed queue never saves.
-		persist();
+		if (!sharing.queue) forgetSession();
+	}
+
+	function closePlayer(): void {
+		void session.end(progress);
+		applyResetState();
 	}
 
 	/** Reads whether the server converts, from the cache while it is fresh unless `fresh`. */
@@ -455,9 +519,9 @@ function createPlayerStore() {
 	/**
 	 * Loads the queue's item at `index`. Played songs may be tidied away while
 	 * it waits, which moves every index, so past the first wait only `item` and
-	 * `currentIndex` name it.
+	 * `currentIndex` name it. A new play starts `at` that many seconds.
 	 */
-	async function loadQueueItem(index: number, kind: LoadKind = 'fresh'): Promise<void> {
+	async function loadQueueItem(index: number, kind: LoadKind = 'fresh', at = 0): Promise<void> {
 		const item = queue[index];
 		if (!item) return;
 		const gen = beginLoad(kind === 'rejoin' ? recovery.phase : LOAD_PHASE[kind]);
@@ -473,7 +537,7 @@ function createPlayerStore() {
 		if (kind === 'fresh') {
 			newPlay(playEndFrom(playbackState, 'skipped'));
 			listenerPaused = false;
-			progress = 0;
+			progress = at;
 			duration = 0;
 		}
 		// Any other load is of the same track: it picks up where the listener was.
@@ -627,14 +691,17 @@ function createPlayerStore() {
 		if (item && reason) unplayable = { ...unplayable, [itemKey(item)]: reason };
 		const why = whyFailed(item?.format, notConverting, refusal);
 		recovery.failed.push({ track: trackName, why });
-		if (recovery.failed.length >= MAX_CONSECUTIVE_ERRORS) {
+		// While the song can't be chosen here, its keeper moves on.
+		const { locked } = sharing;
+		if (recovery.failed.length >= MAX_CONSECUTIVE_ERRORS && !locked) {
 			sayStopped(recovery.failed, refusal);
-			applyResetState();
+			// A shared queue stays, on this song: Play tries it again.
+			if (!sharing.queue) applyResetState();
 			return;
 		}
 		const convertingOff = reason === 'converting_off';
 		// With a song paused, or restored and not played yet, nothing else starts by itself.
-		if (!listenerPaused && order.next() !== null) {
+		if (!listenerPaused && !locked && order.next() !== null) {
 			sayFailed(`Skipped "${trackName}": ${why}`, 'warning', convertingOff);
 			recovery.skipTimer = setTimeout(() => {
 				recovery.skipTimer = null;
@@ -757,6 +824,7 @@ function createPlayerStore() {
 			else if (!listenerPaused) playbackState = 'loading';
 			if (state === 'playing') {
 				serverWait.over();
+				unheard = false;
 				listenerPaused = false;
 				floorStopped = false;
 				recovery.failed = [];
@@ -778,7 +846,8 @@ function createPlayerStore() {
 					} else if (next.floorStopped) {
 						// The rest of the queue stays, for the floor to be lowered or a track picked.
 						floorStopped = true;
-					} else {
+					} else if (!sharing.queue) {
+						// A shared queue waits on its last song for the next to come in.
 						applyResetState();
 					}
 				});
@@ -824,17 +893,27 @@ function createPlayerStore() {
 		});
 	}
 
-	function playQueue(items: QueueItem[], startIndex: number = 0, shuffle: boolean = false): void {
+	/** Plays `items`. Whoever goes on loading songs for this queue hands over its `loader`. */
+	function playQueue(
+		items: QueueItem[],
+		startIndex = 0,
+		shuffle = false,
+		loader = new AbortController()
+	): void {
 		if (items.length === 0) return;
-		if (!items.some((item) => item.playlistTrackId?.startsWith('radio:'))) {
-			radioSession.end();
-		}
 		void resumeAudioEngine();
 		const s = buildPlayQueueState(items, startIndex, shuffle);
-		queue = s.queue;
-		shuffleEnabled = s.shuffleEnabled;
-		shuffleOrder = s.shuffleOrder;
-		isPlayerVisible = s.isPlayerVisible;
+		const taken = sharing.offer(
+			s.shuffleEnabled ? s.shuffleOrder.map((i) => s.queue[i]) : s.queue.slice(s.startIndex)
+		);
+		// A station that does not play here would ask for more songs for ever.
+		if (taken || !items.some((item) => item.playlistTrackId?.startsWith('radio:'))) {
+			radioSession.end();
+		}
+		if (taken) return loader.abort();
+		changeQueue(loader);
+		setQueue(s);
+		isPlayerVisible = true;
 		recovery.failed = [];
 		unplayable = {};
 		// So the queue can mark what will not play before it is reached.
@@ -843,18 +922,39 @@ function createPlayerStore() {
 	}
 
 	function stop(): void {
-		void session.end(progress);
-		applyResetState();
+		if (!sharing.close()) closePlayer();
 	}
 
+	/** Puts a song in the player at a spot, silent and with nothing loaded. */
+	function hold(shown: NowPlaying, seconds: number): void {
+		void session.end(progress);
+		beginLoad('idle');
+		transition.reset();
+		currentSource = null;
+		newPlay(playEndFrom(playbackState, 'stopped'));
+		applyBuilt({ format: null, seekable: true });
+		isPlayerVisible = true;
+		recovery.failed = [];
+		nowPlaying = shown;
+		progress = seconds;
+		duration = queue[currentIndex]?.duration ?? 0;
+		playbackState = 'paused';
+		// It waits for Play, as one the listener paused.
+		listenerPaused = true;
+	}
+
+	// The next person on this browser never resumes the last one's listening. Their
+	// own queue goes with them, so a shared one lets go first.
+	registerUserSessionReset(() => {
+		sharing.drop();
+		closePlayer();
+	});
+
 	const edits = createQueueEdits({
-		read: () => ({ queue, currentIndex, shuffleEnabled, shuffleOrder }),
-		set(next) {
-			if (next.queue) queue = next.queue;
-			if (next.currentIndex !== undefined) currentIndex = next.currentIndex;
-			if (next.shuffleEnabled !== undefined) shuffleEnabled = next.shuffleEnabled;
-			if (next.shuffleOrder) shuffleOrder = next.shuffleOrder;
-		},
+		read: readQueue,
+		set: setQueue,
+		shared: () => sharing.queue,
+		own: sharing.own,
 		persist,
 		load: (index) => void loadQueueItem(index),
 		start: playQueue,
@@ -968,12 +1068,23 @@ function createPlayerStore() {
 		get playEnd() {
 			return playEnd;
 		},
+		/** The queue that has the player and is not the person's own, or null. */
+		get shared() {
+			return sharing.queue;
+		},
+		share: sharing.take,
 
 		unplayableReasonFor,
 
-		playAlbum(source: PlaybackSource, metadata: NowPlaying): void {
+		/** Plays a video on its own. False when a shared queue has the player and keeps it. */
+		playAlbum(source: PlaybackSource, metadata: NowPlaying): boolean {
 			radioSession.end();
 			void resumeAudioEngine();
+			if (sharing.offer([])) {
+				source.destroy();
+				return false;
+			}
+			changeQueue();
 			void session.end(progress);
 			transition.reset();
 			const gen = beginLoad('loading');
@@ -987,52 +1098,54 @@ function createPlayerStore() {
 			playbackState = 'loading';
 			isSeekable = true;
 			isPlayerVisible = true;
-			queue = [];
-			currentIndex = 0;
-			shuffleOrder = [];
+			setQueue({ queue: [], currentIndex: 0, shuffleOrder: [] });
 			subscribeToSource(source, gen);
 			source.setVolume(volume);
 			persist();
+			return true;
 		},
 
 		playQueue,
 
 		nextTrack(): void {
+			if (sharing.locked) return;
 			order.pick('next', ({ step }) => {
 				if (step !== null) advance(step);
 			});
 		},
 
 		previousTrack(): void {
+			if (sharing.locked) return;
 			order.pick('previous', ({ step }) => {
 				if (step !== null) void loadQueueItem(step.index);
 			});
 		},
 
 		nextAlbum(): void {
+			if (sharing.locked) return;
 			const index = order.nextAlbum;
 			if (index !== null) advance({ index, lap: null });
 		},
 
 		previousAlbum(): void {
+			if (sharing.locked) return;
 			const index = order.previousAlbum;
 			if (index !== null) void loadQueueItem(index);
 		},
 
 		/** Off, then the whole queue, then this track. */
-		cycleRepeat(): void {
+		cycleRepeat: sharing.own(() => {
 			if (!radioSession.active) repeat.cycle();
-		},
+		}),
 
-		toggleShuffle(): void {
-			const r = computeToggleShuffle(queue.length, currentIndex, shuffleEnabled);
-			shuffleEnabled = r.shuffleEnabled;
-			shuffleOrder = r.shuffleOrder;
-		},
+		toggleShuffle: sharing.own(() => {
+			setQueue(computeToggleShuffle(queue.length, currentIndex, shuffleEnabled));
+			persist();
+		}),
 
-		jumpToTrack(index: number): void {
+		jumpToTrack: sharing.own((index: number) => {
 			if (index >= 0 && index < queue.length) void loadQueueItem(index);
-		},
+		}),
 
 		...edits,
 
@@ -1041,7 +1154,7 @@ function createPlayerStore() {
 		togglePlay: () => (isPlaying ? pausePlaying() : resumePlaying()),
 
 		seekTo(seconds: number): void {
-			if (!isSeekable) return;
+			if (!isSeekable || sharing.locked) return;
 			transition.interrupt();
 			if (landAt === null) currentSource?.seekTo(seconds);
 			else landAt = seconds;
@@ -1061,36 +1174,21 @@ function createPlayerStore() {
 
 		stop,
 
-		restoreSession(): StoredSession | null {
-			return restoreSessionData();
-		},
+		restoreSession: restoreSessionData,
 
-		resumeSession(): void {
+		/** Brings the stored queue back, paused. With the `sameSongs` a list that still loads goes on. */
+		resumeSession: sharing.own((sameSongs = false) => {
 			const stored = restoreSessionData();
-			if (!stored) return;
-			const resume = buildResumeState(stored);
+			const resume = stored && buildResumeState(stored);
 			if (!resume) return;
-
-			void session.end(progress);
-			newPlay('stopped');
-			queue = resume.queue;
-			currentIndex = resume.currentIndex;
-			shuffleEnabled = resume.shuffleEnabled;
-			shuffleOrder = resume.shuffleOrder;
-			isPlayerVisible = true;
-			recovery.failed = [];
-			currentSource = null;
-			nowPlaying = resume.nowPlaying;
-			progress = resume.progress;
-			duration = resume.currentItem.duration ?? 0;
-			// A restored song waits for play, as one the listener paused.
-			listenerPaused = true;
+			if (!sameSongs) changeQueue();
+			setQueue(resume);
+			hold(buildNowPlayingMetadata(resume.currentItem), resume.progress);
+			// A video starts by itself once it is loaded, so that waits for Play.
+			if (resume.currentItem.sourceType === 'youtube') return;
 			void loadQueueItem(resume.currentIndex, 'resume');
-		}
+		})
 	};
 }
 
 export const playerStore = createPlayerStore();
-
-// The next person on this browser never resumes the last one's listening.
-registerUserSessionReset(() => playerStore.stop());

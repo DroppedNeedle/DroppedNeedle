@@ -122,6 +122,8 @@ async function find(item: QueueItem): Promise<void> {
 }
 
 async function tick(): Promise<void> {
+	// The mix may come back once a shared queue lets the player go.
+	if (playerStore.shared) return;
 	const queue = playerStore.queue as QueueItem[];
 	if (!queue.some((item) => item.playlistTrackId?.startsWith(KEY))) {
 		stop();

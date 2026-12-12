@@ -104,21 +104,45 @@ describe('createMuxEventStream', () => {
 		mux.disconnect();
 	});
 
-	it('hibernates the stream while hidden and reopens when visible again', () => {
+	it('hibernates while hidden, unless held, and reopens when visible again', () => {
 		const doc = stubDocument(false);
 		const mux = createMuxEventStream();
 		mux.connect();
-		expect(FakeEventSource.instances).toHaveLength(1);
+		const streams = FakeEventSource.instances;
+		expect(streams).toHaveLength(1);
+		const setHidden = (hidden: boolean) => {
+			doc.hidden = hidden;
+			visibilityHandler(doc)();
+		};
 
-		doc.hidden = true;
-		visibilityHandler(doc)();
-		expect(FakeEventSource.instances[0].closed).toBe(true);
+		setHidden(true);
+		expect(streams[0].closed).toBe(true);
 		expect(mux.isConnected).toBe(false);
 
-		doc.hidden = false;
-		visibilityHandler(doc)();
-		expect(FakeEventSource.instances).toHaveLength(2);
+		setHidden(false);
+		expect(streams).toHaveLength(2);
 		expect(mux.isConnected).toBe(true);
+
+		// Held, the same stream stays through hiding and showing, until the last release.
+		const releases = [mux.hold(), mux.hold()];
+		setHidden(true);
+		setHidden(false);
+		expect(streams).toHaveLength(2);
+		expect(streams[1].closed).toBe(false);
+		setHidden(true);
+		releases[0]();
+		releases[0]();
+		expect(streams[1].closed).toBe(false);
+		releases[1]();
+		expect(streams[1].closed).toBe(true);
+		// Held while hidden, a closed stream opens. It is lost from its break to the next hello.
+		const release = mux.hold();
+		expect(streams).toHaveLength(3);
+		streams[2].emitError(FakeEventSource.CONNECTING);
+		expect(mux.lostAt).not.toBeNull();
+		streams[2].emit('stream.hello', { epoch: 'e1', seq: 1 }, '1');
+		expect(mux.lostAt).toBeNull();
+		release();
 		mux.disconnect();
 	});
 

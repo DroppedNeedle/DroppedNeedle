@@ -5,7 +5,6 @@ export interface PlayQueueResult {
 	queue: QueueItem[];
 	shuffleEnabled: boolean;
 	shuffleOrder: number[];
-	isPlayerVisible: boolean;
 	startIndex: number;
 }
 
@@ -21,7 +20,6 @@ export function buildPlayQueueState(
 		queue,
 		shuffleEnabled: shuffle,
 		shuffleOrder,
-		isPlayerVisible: true,
 		startIndex: actualStart
 	};
 }

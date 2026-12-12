@@ -57,7 +57,7 @@ export function createNowPlayingReporter() {
 					cover_url: np.coverUrl ?? '',
 					source: np.sourceType,
 					device: 'web',
-					is_paused: state === 'paused' || state === 'buffering' || state === 'loading',
+					is_paused: state !== 'playing',
 					progress_ms: Math.round(playerStore.progress * 1000),
 					duration_ms: Math.round(playerStore.duration * 1000)
 				},
@@ -88,6 +88,13 @@ export function createNowPlayingReporter() {
 		window.addEventListener('pagehide', clear);
 		stopRoot = $effect.root(() => {
 			$effect(() => {
+				if (playerStore.shared?.elsewhere) {
+					// All of a person's pages share one card, and the page that plays keeps it.
+					stopTimer();
+					cleared = true;
+					played = false;
+					return;
+				}
 				const hasSong = reportable();
 				played ||= hasSong && playerStore.isPlaying;
 				if (hasSong && played) {

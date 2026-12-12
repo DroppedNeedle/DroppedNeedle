@@ -154,6 +154,7 @@
 		"components/NowPlayingIndicator.svelte",
 		"components/NowPlayingWidget.svelte",
 		"components/PlayerTrackMarks.svelte",
+		"components/QueueRows.svelte",
 		"playback/audioElement.ts",
 		"playback/launchLocalPlayback.ts",
 		"playback/launchRadio.ts",
@@ -168,9 +169,12 @@
 		"state/eq.svelte.ts",
 		"state/nowPlayingMerged.svelte.ts",
 		"state/player.svelte.ts",
+		"state/playerDrawer.svelte.ts",
 		"state/queueMenu.ts",
 		"state/queueSync.svelte.ts",
-		"state/scrobble.svelte.ts"
+		"state/restoreSession.ts",
+		"state/scrobble.svelte.ts",
+		"state/sharedQueue.svelte.ts"
 	],
 	"playlists": [
 		"components/AddToPlaylistModal.svelte",

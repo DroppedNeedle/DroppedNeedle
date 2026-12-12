@@ -75,7 +75,13 @@ export interface ArtistTrackLoaderConfig {
 
 export function createArtistTrackLoader(
 	config: () => ArtistTrackLoaderConfig,
-	onPlayQueue: (items: QueueItem[], startIndex: number, shuffle: boolean) => void,
+	/** `loader` is this artist's own, aborted once the player has another queue. */
+	onPlayQueue: (
+		items: QueueItem[],
+		startIndex: number,
+		shuffle: boolean,
+		loader: AbortController
+	) => void,
 	onQueueAppend: (items: QueueItem[]) => void,
 	onShuffleRegenerate: () => void,
 	onToast: (message: string, type: 'info' | 'error') => void
@@ -135,7 +141,8 @@ export function createArtistTrackLoader(
 		return { tracks: ordered, matchedAlbums: matched, totalAlbums: inLibrary.length };
 	}
 
-	async function fetchTracksProgressive(signal: AbortSignal, shuffle: boolean): Promise<void> {
+	async function fetchTracksProgressive(loader: AbortController, shuffle: boolean): Promise<void> {
+		const { signal } = loader;
 		const { artistName, source } = config();
 		const inLibrary = getInLibraryReleases();
 		const sem = createSemaphore(CONCURRENCY);
@@ -161,7 +168,7 @@ export function createArtistTrackLoader(
 
 			if (earlyQueue.length > 0) {
 				playbackStarted = true;
-				onPlayQueue(earlyQueue, 0, shuffle);
+				onPlayQueue(earlyQueue, 0, shuffle, loader);
 			}
 		};
 
@@ -170,6 +177,7 @@ export function createArtistTrackLoader(
 				sem(async () => {
 					if (signal.aborted) return;
 					const items = await fetchAlbumTracksForSource(release, artistName, source, signal);
+					if (signal.aborted) return;
 					results.set(release.id, items);
 					resolvedCount++;
 					loadedAlbums = resolvedCount;
@@ -194,7 +202,7 @@ export function createArtistTrackLoader(
 				if (items?.length) allTracks.push(...items);
 			}
 			if (allTracks.length > 0) {
-				onPlayQueue(allTracks, 0, shuffle);
+				onPlayQueue(allTracks, 0, shuffle, loader);
 			}
 		}
 
@@ -221,7 +229,7 @@ export function createArtistTrackLoader(
 		controller = ac;
 		loading = true;
 
-		fetchTracksProgressive(ac.signal, false)
+		fetchTracksProgressive(ac, false)
 			.catch((e: unknown) => {
 				if (e instanceof DOMException && e.name === 'AbortError') return;
 				throw e;
@@ -243,7 +251,7 @@ export function createArtistTrackLoader(
 		controller = ac;
 		loading = true;
 
-		fetchTracksProgressive(ac.signal, true)
+		fetchTracksProgressive(ac, true)
 			.catch((e: unknown) => {
 				if (e instanceof DOMException && e.name === 'AbortError') return;
 				throw e;

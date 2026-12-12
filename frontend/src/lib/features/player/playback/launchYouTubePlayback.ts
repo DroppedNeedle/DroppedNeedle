@@ -26,7 +26,7 @@ export async function launchYouTubePlayback(
 	const normalizedCoverUrl = getCoverUrl(payload.coverUrl ?? null, payload.albumId);
 
 	const source = createPlaybackSource('youtube');
-	playerStore.playAlbum(source, {
+	const plays = playerStore.playAlbum(source, {
 		albumId: payload.albumId,
 		albumName: payload.albumName,
 		artistName: payload.artistName,
@@ -36,13 +36,15 @@ export async function launchYouTubePlayback(
 		embedUrl: payload.embedUrl ?? `https://www.youtube.com/embed/${payload.videoId}`,
 		artistId: payload.artistId
 	});
+	if (!plays) return;
 
 	await tick();
 
 	try {
 		await source.load({ trackSourceId: payload.videoId });
 	} catch (error) {
-		if (stopOnError) {
+		// Something else may have the player by now.
+		if (stopOnError && playerStore.currentSource === source) {
 			playerStore.stop();
 		}
 		onLoadError?.(error);

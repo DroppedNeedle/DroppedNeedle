@@ -25,6 +25,7 @@
 	} from '$lib/features/downloads/queries/downloadActivitySync';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import { startQueueSync } from '$lib/features/player/state/queueSync.svelte';
+	import { restoreOwnQueue } from '$lib/features/player/state/restoreSession';
 	import { toastStore } from '$lib/stores/toast';
 	import { scrobbleManager } from '$lib/features/player/state/scrobble.svelte';
 	import { serviceStatusStore } from '$lib/stores/serviceStatus';
@@ -74,7 +75,7 @@
 	import TopBar from '$lib/shell/TopBar.svelte';
 	import SidebarNav from '$lib/shell/SidebarNav.svelte';
 	import BottomNav from '$lib/shell/BottomNav.svelte';
-	import { handlePlayerShortcut, restorePlayerSession } from '$lib/shell/playerSession';
+	import { handlePlayerShortcut } from '$lib/shell/playerSession';
 
 	let { children }: { children: Snippet } = $props();
 	type PlaylistModalComponent = Component<Record<string, never>, PlaylistModalHandle>;
@@ -354,7 +355,7 @@
 		if (sessionUserId) {
 			const cancelDeferred = untrack(() => {
 				return deferInit(() => {
-					void restorePlayerSession();
+					void restoreOwnQueue(true);
 					void scrobbleManager.init();
 					syncStatus.connect();
 				});
