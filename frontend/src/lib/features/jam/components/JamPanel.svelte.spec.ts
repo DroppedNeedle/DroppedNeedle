@@ -16,7 +16,7 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import { apiError, fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
-import { currentJam, declineJam } from '../queries/jam.svelte';
+import { currentInvites, currentJam, declineJam } from '../queries/jam.svelte';
 import type { JamChanged, JamSong } from '../state/copy';
 import { jamDrawer } from '../state/jamDrawer.svelte';
 import { startJamFeed } from '../state/jamFeed.svelte';
@@ -248,6 +248,16 @@ describe('the Jam on screen', () => {
 		await declineJam('J');
 		await expect.poll(() => get(toastStore)).toBeNull();
 		expect(api.calls(JAM)).toHaveLength(5);
+
+		// Asked once more, and the host takes it back: the message and the number go, with
+		// nothing asked.
+		say('jam_notice', { ...ask, event_id: 'third' });
+		await expect.poll(() => get(toastStore)?.message).toBe(invited);
+		expect(currentInvites()).toHaveLength(1);
+		say('jam_notice', { ...ask, event_id: 'back', kind: 'out' });
+		await expect.poll(() => get(toastStore)).toBeNull();
+		expect(currentInvites()).toEqual([]);
+		expect(api.calls(JAM)).toHaveLength(6);
 
 		// Nothing of their own was touched.
 		expect(playerStore.queue).toEqual([]);

@@ -19837,7 +19837,10 @@ export interface components {
              */
             user_ids: string[];
         };
-        /** @description `jam_notice`: the user is invited to a Jam, or is no longer in one. */
+        /**
+         * @description `jam_notice`: the user is invited to a Jam, or is no longer in one or
+         *     asked to one.
+         */
         JamNotice: {
             /** @description Id for de-duplication. */
             event_id: string;

@@ -450,7 +450,7 @@ async fn a_jam_is_shared_with_the_people_invited_and_tells_each_change() {
     let heard = host.ear.heard().await;
     host.takes(&heard[0].1).await;
     assert_eq!(ids(&host.held, "people").len(), 2);
-    assert_eq!(alex_ear.heard().await, []);
+    assert_eq!(alex_ear.notices().await, ["out"], "their other pages");
     assert_eq!(mine(&app, &alex).await, nothing);
     let sam_page = Page::open(&app, &sam).await;
     let mut pages = Pages {
@@ -671,19 +671,19 @@ async fn a_jam_is_shared_with_the_people_invited_and_tells_each_change() {
         ["1", "593", "5", "gone", "11", "12"]
     );
 
-    // An invite taken back goes without a word, and leaves the other one.
+    // An invite taken back is told to whom it was for, and leaves the other one.
     let people = ids(&pages.host.held, "people");
     let asked = people.iter().find(|person| person["state"] == "invited");
     let out = done(&app, &ada, puts_out(&asked.expect("Sam")["id"])).await;
     pages.host.follows(&out).await;
-    assert_eq!(pages.sam.ear.notices().await, [""; 0]);
+    assert_eq!(pages.sam.ear.notices().await, ["out"]);
     let left = mine(&app, &sam).await["invites"].take();
     assert_eq!(
         left,
         json!([{"jam_id": other["id"], "name": "Kim's Jam", "host_name": "Kim"}])
     );
 
-    // Alex leaves. A host who leaves ends it, for everyone in it.
+    // Alex leaves. A host who leaves ends it, for everyone in it or asked to it.
     let leaves = || to("DELETE", "", Value::Null);
     alex_ear.heard().await;
     done(&app, &alex, leaves()).await;
@@ -692,8 +692,11 @@ async fn a_jam_is_shared_with_the_people_invited_and_tells_each_change() {
     pages.host.takes(&heard[0].1).await;
     done(&app, &sam, joins(&other)).await;
     pages.sam.ear.heard().await;
+    done(&app, &kim, asks(&[&alex])).await;
+    pages.sam.ear.heard().await;
     done(&app, &kim, leaves()).await;
     assert_eq!(pages.sam.ear.notices().await, ["ended"]);
+    assert_eq!(alex_ear.notices().await, ["invited", "ended"]);
     done(&app, &ada, leaves()).await;
     assert_eq!(pages.host.ear.notices().await, ["ended"], "the other pages");
     assert_eq!(mine(&app, &ada).await, nothing);

@@ -62731,7 +62731,7 @@
       },
       "JamNotice": {
         "type": "object",
-        "description": "`jam_notice`: the user is invited to a Jam, or is no longer in one.",
+        "description": "`jam_notice`: the user is invited to a Jam, or is no longer in one or\nasked to one.",
         "required": [
           "event_id",
           "kind",

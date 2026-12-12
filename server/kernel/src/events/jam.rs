@@ -171,13 +171,15 @@ pub struct JamChanged {
 pub enum JamNoticeKind {
     /// The host asked them to it.
     Invited,
-    /// They left, or the host took them out.
+    /// They left, or the host took them out. For someone only asked: they
+    /// turned it down, or the host took the invite back.
     Out,
     /// The host ended it.
     Ended,
 }
 
-/// `jam_notice`: the user is invited to a Jam, or is no longer in one.
+/// `jam_notice`: the user is invited to a Jam, or is no longer in one or
+/// asked to one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct JamNotice {
     /// Id for de-duplication.
