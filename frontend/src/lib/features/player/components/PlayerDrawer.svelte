@@ -16,6 +16,7 @@
 	import SideDrawer from '$lib/ui/SideDrawer.svelte';
 	import Tabs, { type TabItem } from '$lib/ui/Tabs.svelte';
 	import QueueList from '$lib/features/player/components/QueueList.svelte';
+	import JamBand from '$lib/features/jam/components/JamBand.svelte';
 	import LyricsView from '$lib/features/player/components/LyricsView.svelte';
 	import EqView from '$lib/features/player/components/EqView.svelte';
 
@@ -86,6 +87,7 @@
 			<IconButton size="sm" icon={X} label="Close {names[shown]}" class="ml-auto" onclick={close} />
 		{/snippet}
 		{#if shown === 'queue'}
+			<JamBand />
 			<QueueList oncleared={close} />
 		{:else if shown === 'lyrics'}
 			<LyricsView

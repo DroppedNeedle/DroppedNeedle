@@ -9,6 +9,7 @@ import { restorePlayerSession } from '$lib/shell/playerSession';
 import { playerStore } from './player.svelte';
 import type { PlayQueue } from '../playback/playbackGateway';
 import type { PlaybackState, QueueItem } from '../playback/types';
+import { jamSession, type JamView } from './jamSession.svelte';
 import { getStoredSession, storeSessionData, type StoredSession } from './playerUtils';
 import { followSavedQueue, queueChanged, startQueueSync } from './queueSync.svelte';
 
@@ -286,5 +287,46 @@ describe('following the saved queue', () => {
 		expect(stored()).toEqual(['tapped']);
 		resume.mockRestore();
 		state.mockRestore();
+	});
+
+	it('stands aside while the person is in a Jam', async () => {
+		const api = fakeApi({
+			'GET /api/v3/me/play-queue': saved(['x'], 0, 900),
+			'PUT /api/v3/me/play-queue': { changed_at: 800 }
+		});
+		const player = {
+			playbackState: 'paused' as PlaybackState,
+			isPlayerVisible: true,
+			nowPlaying: null,
+			queue: [],
+			currentIndex: 0,
+			progress: 0,
+			shuffleEnabled: false,
+			shuffleOrder: [],
+			resumeSession: vi.fn(),
+			seekTo: vi.fn()
+		};
+		stop = startQueueSync(player);
+		const hide = () => {
+			Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+			document.dispatchEvent(new Event('visibilitychange'));
+			Reflect.deleteProperty(document, 'visibilityState');
+		};
+		// Only whether there is a Jam matters here.
+		jamSession.apply({ id: 'jam-1' } as JamView);
+		try {
+			queueChanged(session([song('jam-song')], 0));
+			hide();
+			expect(await followSavedQueue(player, {})).toBe(false);
+			expect(api.calls('PUT /api/v3/me/play-queue')).toHaveLength(0);
+			expect(api.calls('GET /api/v3/me/play-queue')).toHaveLength(0);
+		} finally {
+			jamSession.apply(null);
+		}
+		// Out of the Jam, the same steps save and look again.
+		queueChanged(session([song('mine')], 0));
+		hide();
+		await vi.waitFor(() => expect(api.calls('PUT /api/v3/me/play-queue')).toHaveLength(1));
+		expect(await followSavedQueue(player, {})).toBe(true);
 	});
 });

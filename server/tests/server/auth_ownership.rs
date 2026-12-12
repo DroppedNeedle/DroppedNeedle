@@ -118,6 +118,9 @@ enum Owned {
     PlaylistFolder,
     /// A personal custom card and its per-user KV state.
     CustomCard,
+    /// A Jam: its host's, with a guest who joined and the guest's song
+    /// waiting for the host's OK.
+    Jam,
 }
 
 const ADMITTED: u16 = 0;
@@ -761,6 +764,76 @@ const PATH_ID_ROWS: &[(Owned, &str, &str, u16, u16)] = &[
         404,
         ADMITTED,
     ),
+    // Jams: nobody outside one sees or touches it, admins included.
+    (Owned::Jam, "GET", "/api/v3/jams/{jam_id}", 404, 404),
+    (
+        Owned::Jam,
+        "POST",
+        "/api/v3/jams/{jam_id}/invites",
+        404,
+        404,
+    ),
+    (Owned::Jam, "POST", "/api/v3/jams/{jam_id}/songs", 404, 404),
+    (
+        Owned::Jam,
+        "POST",
+        "/api/v3/jams/{jam_id}/songs/{item_id}/move",
+        404,
+        404,
+    ),
+    (
+        Owned::Jam,
+        "POST",
+        "/api/v3/jams/{jam_id}/songs/{item_id}/approve",
+        404,
+        404,
+    ),
+    (Owned::Jam, "PUT", "/api/v3/jams/{jam_id}/playing", 404, 404),
+    (
+        Owned::Jam,
+        "PUT",
+        "/api/v3/jams/{jam_id}/settings",
+        404,
+        404,
+    ),
+    (Owned::Jam, "POST", "/api/v3/jams/{jam_id}/leave", 404, 404),
+    (
+        Owned::Jam,
+        "DELETE",
+        "/api/v3/jams/{jam_id}/songs/{item_id}",
+        404,
+        404,
+    ),
+    (Owned::Jam, "POST", "/api/v3/jams/{jam_id}/clear", 404, 404),
+    (
+        Owned::Jam,
+        "DELETE",
+        "/api/v3/jams/{jam_id}/members/{user_id}",
+        404,
+        404,
+    ),
+    (
+        Owned::Jam,
+        "GET",
+        "/api/v3/jams/{jam_id}/guest-link",
+        404,
+        404,
+    ),
+    (
+        Owned::Jam,
+        "DELETE",
+        "/api/v3/jams/{jam_id}/guest-link",
+        404,
+        404,
+    ),
+    (
+        Owned::Jam,
+        "DELETE",
+        "/api/v3/jams/{jam_id}/guest-link/guests/{guest_id}",
+        404,
+        404,
+    ),
+    (Owned::Jam, "POST", "/api/v3/jams/{jam_id}/end", 404, 404),
 ];
 
 /// Caller-keyed operations with a path parameter that names no user: each
@@ -849,6 +922,17 @@ const PLUGIN_ROUTE: &str = "a plugin's own route: the plugin checks its caller";
 
 /// Writes under an exempt family that hold nothing one user owns.
 const EXACT_EXEMPTIONS: &[(&str, &str, &str)] = &[
+    (
+        "POST",
+        "/api/v3/jams/{jam_id}/join",
+        "only an invitee joins, never the host or a stranger (media_jams checks it)",
+    ),
+    (
+        "POST",
+        "/api/v3/jams/{jam_id}/guest-link",
+        "a curator's, so a plain owner is refused too: only the host makes one, which \
+         a_jam_guest_link_lets_people_without_an_account_suggest_songs checks",
+    ),
     (
         "DELETE",
         "/api/v3/playlists/{playlist_id}/members/me",
@@ -1198,6 +1282,15 @@ fn body(method: &str, template: &str, ids: &Ids) -> Option<Value> {
             Some(json!({"value": {"count": 2}}))
         }
         ("PUT", "/api/v3/playlists/{playlist_id}/sync") => Some(json!({"enabled": true})),
+        ("POST", "/api/v3/jams/{jam_id}/invites") => Some(json!({"user_ids": []})),
+        ("POST", "/api/v3/jams/{jam_id}/songs") => Some(json!({"track_ids": []})),
+        ("POST", "/api/v3/jams/{jam_id}/songs/{item_id}/move") => {
+            Some(json!({"after_item_id": null}))
+        }
+        ("PUT", "/api/v3/jams/{jam_id}/playing") => Some(json!({"item_id": null})),
+        ("PUT", "/api/v3/jams/{jam_id}/settings") => {
+            Some(json!({"name": "Renamed", "approval": "direct"}))
+        }
         ("PUT", "/api/v3/playlists/{playlist_id}/rotation") => Some(json!({"pinned": true})),
         ("PATCH", "/api/v3/playlists/{playlist_id}/visibility") => {
             Some(json!({"is_public": id("visibility") != "public"}))
@@ -1314,6 +1407,66 @@ async fn seed(app: &TestApp, kind: Owned, owner: &Who, n: u32) -> Ids {
                 "batch_id",
                 batch["id"].as_str().expect("batch id").to_owned(),
             );
+        }
+        Owned::Jam => {
+            app.seed(&format!(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+                 updated_at) VALUES ('jam-artist-{n}', 'Someone', 'someone', 'person', 0, 0); \
+                 INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+                 album_artist_id, grouping_source, created_at, updated_at) VALUES \
+                 ('jam-album-{n}', 'root-1', 'g-jam-{n}', 'Something', 'something', \
+                 'jam-artist-{n}', 'manual', 0, 0); \
+                 INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+                 path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+                 album_title, album_title_folded, file_format, ingest_source, imported_at, \
+                 membership_source, availability) VALUES ('jam-track-{n}', 'jam-album-{n}', \
+                 'root-1', '/music/J/{n}.flac', 'J/{n}.flac', 'h-jam-{n}', 4096, 0, 's', 'One', \
+                 'one', 'Something', 'something', 'flac', 'scan', 0, 'automatic', 'indexed');"
+            ))
+            .await;
+            let track = format!("jam-track-{n}");
+            let (status, jam) = call(
+                app,
+                owner,
+                "POST",
+                "/api/v3/jams",
+                Some(json!({"track_ids": [track], "playing_index": 0})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{jam}");
+            let jam_id = jam["id"].as_str().expect("jam id").to_owned();
+            let path = |rest: &str| format!("/api/v3/jams/{jam_id}{rest}");
+            let guest = user(app, &format!("jamguest{n}")).await;
+            let (status, body) = call(
+                app,
+                owner,
+                "POST",
+                &path("/invites"),
+                Some(json!({"user_ids": [guest.id]})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let (status, body) = call(app, &guest, "POST", &path("/join"), None).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let (status, jam) = call(
+                app,
+                &guest,
+                "POST",
+                &path("/songs"),
+                Some(json!({"track_ids": [track]})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{jam}");
+            let song = jam["songs"]
+                .as_array()
+                .and_then(|songs| songs.last())
+                .expect("the guest's song");
+            assert_eq!(song["state"], json!("suggested"), "{jam}");
+            ids.insert("item_id", song["item_id"].to_string());
+            ids.insert("user_id", guest.id);
+            ids.insert("jam_id", jam_id);
+            // Anyone but the host is refused before a guest is looked up.
+            ids.insert("guest_id", "1".to_owned());
         }
         Owned::PlaylistFolder => {
             let name = format!("Folder {n}");
@@ -1722,6 +1875,7 @@ async fn look(app: &TestApp, kind: Owned, owner: &Who, ids: &Ids) -> Value {
         Owned::AppPassword => read("/api/v3/me/app-passwords".to_owned()).await,
         Owned::Share => read("/api/v3/me/shares".to_owned()).await["shares"].clone(),
         Owned::PlaylistFolder => read("/api/v3/playlist-folders".to_owned()).await,
+        Owned::Jam => read(fill("/api/v3/jams/{jam_id}", ids)).await,
         Owned::CustomCard => json!([
             read(fill("/api/v3/custom-cards/{card_id}", ids)).await,
             read(fill("/api/v3/custom-cards/{card_id}/state", ids)).await,
@@ -1893,6 +2047,7 @@ async fn another_users_resources_stay_out_of_reach() {
         Owned::Share,
         Owned::PlaylistFolder,
         Owned::CustomCard,
+        Owned::Jam,
     ];
     let mut wrong = Vec::new();
     for (n, kind) in (0u32..).step_by(2).zip(families) {

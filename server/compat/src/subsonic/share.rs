@@ -484,7 +484,7 @@ fn still_open(row: &ShareRow, settings: &Settings, now_ms: i64) -> bool {
 
 /// The share address `id` with signature `sig` opens now, or `None`. The
 /// signature is checked before anything is read.
-async fn opened(
+pub(crate) async fn opened(
     store: &SubsonicStore,
     settings: &Settings,
     id: &str,
@@ -539,20 +539,15 @@ async fn song_at(
 /// again does not write each time.
 const VISIT_EVERY_MS: i64 = 60_000;
 
-/// The share's page. A GET counts as a visit.
+/// The page of share `row`, which [`opened`] opened. A GET counts as a
+/// visit.
 pub async fn page(
     store: &SubsonicStore,
-    settings: &Settings,
-    id: &str,
+    row: ShareRow,
     sig: &str,
     head_only: bool,
     share_base: Option<&str>,
 ) -> Opened {
-    let row = match opened(store, settings, id, sig).await {
-        Ok(Some(row)) => row,
-        Ok(None) => return Opened::Closed,
-        Err(()) => return Opened::Failed,
-    };
     let read = async {
         let songs = store
             .shares()

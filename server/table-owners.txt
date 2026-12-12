@@ -142,6 +142,7 @@ compat_bookmarks
 compat_jellyfin_ids
 compat_play_queue_items
 compat_play_queues
+compat_share_guests
 compat_share_tracks
 compat_shares
 compat_user_settings
@@ -150,6 +151,9 @@ compat_user_settings
 library_play_history
 media_history_imports
 media_imported_listens
+media_jam_items
+media_jam_members
+media_jams
 media_navidrome_folder_preferences
 media_playback_events
 media_scrobble_status

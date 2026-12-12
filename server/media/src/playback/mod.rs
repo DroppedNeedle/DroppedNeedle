@@ -48,6 +48,7 @@ pub mod error;
 pub mod events;
 pub mod forwarding;
 pub mod handlers;
+pub mod jam;
 pub mod listening;
 pub mod listening_routes;
 pub mod models;
@@ -100,4 +101,6 @@ pub struct PlaybackDeps {
     pub clock: Arc<dyn Clock>,
     /// Listeners for accepted plays (plugins).
     pub events: Arc<dyn PlayEvents>,
+    /// Jams, whose timelines a host device's reports move.
+    pub jams: jam::JamService,
 }

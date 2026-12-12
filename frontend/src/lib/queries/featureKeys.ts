@@ -35,6 +35,13 @@ export const GenreQueryKeyFactory = {
 		[...GenreQueryKeyFactory.detail(userId, genre), 'albums'] as const
 };
 
+// The caller's Jam and the Jams they are invited to.
+export const JamQueryKeyFactory = {
+	feature: 'jam',
+	mine: (userId: UserId) => key(userScope(userId), 'jam', 'mine'),
+	guestLink: (userId: UserId, jamId: string) => key(userScope(userId), 'jam', 'guest-link', jamId)
+};
+
 export const HomeQueryKeyFactory = {
 	feature: 'home',
 	home: (userId: UserId) => key(userScope(userId), 'home', 'page'),

@@ -81,6 +81,8 @@ pub struct MediaSetup {
     pub playback: PlaybackDeps,
     /// Listening-settings route deps.
     pub listening: ListeningDeps,
+    /// Jams: queues shared with invited people.
+    pub jams: crate::playback::jam::JamService,
     /// Each person's imported listening history.
     pub history: Arc<HistoryStore>,
     /// The scrobble job handlers, one per service.
@@ -284,6 +286,12 @@ impl MediaSetup {
             presence: presence.clone(),
             history: history.clone(),
         };
+        let jams = crate::playback::jam::JamService::new(
+            db.clone(),
+            platform.events.clone(),
+            platform.clock.clone(),
+            platform.ids.clone(),
+        );
         let playback = PlaybackDeps {
             store: store.clone(),
             sinks: Arc::new(now_playing),
@@ -294,6 +302,7 @@ impl MediaSetup {
             dedup: ScrobbleDedup::new(),
             clock: platform.clock.clone(),
             events: Arc::new(crate::playback::plugin_events::PluginPlayEvents(plugins)),
+            jams: jams.clone(),
         };
         let worker = MediaWorkers {
             reports: rx,
@@ -310,6 +319,7 @@ impl MediaSetup {
                 download,
                 playback,
                 listening,
+                jams,
                 history,
                 scrobble_jobs: ScrobbleJobs::handlers(&courier),
                 transcodes,
@@ -366,6 +376,7 @@ pub fn routes() -> Routes<MediaSetup> {
         .merge(stream::routes::routes())
         .merge(stream::download::routes())
         .merge(playback::routes())
+        .merge(playback::jam::routes())
         .merge(playback::listening_routes::routes())
         .merge(playback::listening_routes::history_routes())
 }
@@ -391,6 +402,12 @@ impl FromRef<MediaSetup> for DownloadState {
 impl FromRef<MediaSetup> for PlaybackDeps {
     fn from_ref(setup: &MediaSetup) -> Self {
         setup.playback.clone()
+    }
+}
+
+impl FromRef<MediaSetup> for crate::playback::jam::JamService {
+    fn from_ref(setup: &MediaSetup) -> Self {
+        setup.jams.clone()
     }
 }
 
