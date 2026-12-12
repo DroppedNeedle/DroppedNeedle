@@ -72777,7 +72777,7 @@
           },
           "format": {
             "type": "string",
-            "description": "Container label, lowercased."
+            "description": "Codec label, lowercased: `alac` for an ALAC file, else its container."
           },
           "id": {
             "type": "string",

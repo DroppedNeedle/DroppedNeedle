@@ -59,7 +59,7 @@ pub struct PlayQueueTrack {
     pub track_number: i64,
     /// Duration, seconds.
     pub duration_seconds: Option<f64>,
-    /// Container label, lowercased.
+    /// Codec label, lowercased: `alac` for an ALAC file, else its container.
     pub format: String,
     /// Bit rate, kbps.
     pub bit_rate: Option<i64>,
@@ -71,6 +71,7 @@ pub struct PlayQueueTrack {
 
 impl From<PlayerTrack> for PlayQueueTrack {
     fn from(track: PlayerTrack) -> Self {
+        let format = track.codec().to_owned();
         Self {
             id: track.id,
             title: track.title,
@@ -81,7 +82,7 @@ impl From<PlayerTrack> for PlayQueueTrack {
             disc_number: track.disc_number,
             track_number: track.track_number,
             duration_seconds: track.duration_seconds,
-            format: track.format,
+            format,
             bit_rate: track.bit_rate,
             sample_rate: track.sample_rate,
             channels: track.channels,
