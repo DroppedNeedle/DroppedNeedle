@@ -451,9 +451,17 @@ fn ffmpeg_argv_per_format() {
     assert_eq!(argv[seek + 1], "12.500", "flac");
     assert!(!argv.iter().any(|arg| arg == "-b:a"), "flac: {argv:?}");
     assert_eq!(
-        &argv[argv.len() - 5..],
-        &["-c:a", "flac", "-f", "flac", "pipe:1"],
-        "flac"
+        &argv[argv.len() - 7..],
+        &[
+            "-c:a",
+            "flac",
+            "-frame_size",
+            "4096",
+            "-f",
+            "flac",
+            "pipe:1"
+        ],
+        "flac: a block size of its own, not what the seek left of the source's"
     );
     assert_eq!(out_media_type(&OutFormat::Flac), "audio/flac");
 

@@ -153,13 +153,16 @@ check_output() {
 # One transcode with the argument shape of build_cmd: input, encoder, bitrate,
 # muxer, then optionally -ss and its value. Anything ffmpeg logs at this level
 # fails it too, since a stream it could not decode can still exit 0. An empty
-# bitrate sends none, as build_cmd does for FLAC.
+# bitrate sends none, as build_cmd does for FLAC, which gets a block size instead.
 transcode() {
   INPUT=$1 ENCODER=$2 RATE=$3 MUXER=$4
   shift 4
+  BLOCK=""
+  [ "$ENCODER" != flac ] || BLOCK="-frame_size 4096"
   LABEL="$INPUT to $MUXER${1:+ with $*}"
+  # shellcheck disable=SC2086
   docker exec "$FFMPEG" ffmpeg -hide_banner -loglevel error -nostdin "$@" -i "/fixtures/$INPUT" \
-    -vn -map 0:a:0 -c:a "$ENCODER" ${RATE:+-b:a "$RATE"} -f "$MUXER" pipe:1 >"$OUT/out" 2>"$OUT/err" \
+    -vn -map 0:a:0 -c:a "$ENCODER" ${RATE:+-b:a "$RATE"} $BLOCK -f "$MUXER" pipe:1 >"$OUT/out" 2>"$OUT/err" \
     || fail "$LABEL: ffmpeg failed: $(cat "$OUT/err")"
   [ ! -s "$OUT/err" ] || fail "$LABEL: ffmpeg logged: $(cat "$OUT/err")"
   check_output "$MUXER" "$OUT/out" "$LABEL"
@@ -220,6 +223,8 @@ check_ffmpeg() {
       || fail "no $FILE in /usr/share/doc/ffmpeg/lame"
   done
 
+  # 0.232 s into the AAC file leaves 9 samples of its block, too few for
+  # the FLAC encoder to take as its own block size.
   COUNT=0
   for INPUT in \
     management_full.flac \
@@ -231,7 +236,7 @@ check_ffmpeg() {
     alac_short.m4a \
     management_full.aac \
     management_full.wav; do
-    for SEEK in "" "-ss 0.200"; do
+    for SEEK in "" "-ss 0.232"; do
       # shellcheck disable=SC2086
       transcode "$INPUT" libmp3lame 192k mp3 $SEEK
       # shellcheck disable=SC2086
