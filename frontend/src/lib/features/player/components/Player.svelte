@@ -324,9 +324,6 @@
 			</Button>
 		</div>
 
-		<span class="dn-player__phone-progress" style:--progress="{progressPct}%" aria-hidden="true"
-		></span>
-
 		<div class="dn-player__grid">
 			<div class="dn-player__now" data-part={part('player-bar-now')}>
 				{#snippet cover()}
@@ -577,7 +574,7 @@
 					{/if}
 				</div>
 
-				<div class="hidden w-full items-center gap-2.5 sm:flex">
+				<div class="dn-player__seek flex items-center gap-2.5 sm:w-full">
 					<span class="dn-player__time text-right">{formatTime(shownProgress)}</span>
 					<input
 						type="range"
@@ -713,15 +710,16 @@
 		</div>
 	</div>
 
-	{#if isYouTube}
-		<YouTubePlayer />
-	{/if}
-
 	<PlayerDrawer
 		bind:open={playerDrawer.open}
 		bind:tab={playerDrawer.tab}
 		onclose={() => (playerDrawer.open = false)}
 	/>
+{/if}
+
+<!-- The Listening Room takes over the controls, but the iframe owns playback. -->
+{#if isYouTube}
+	<YouTubePlayer />
 {/if}
 
 <style>
@@ -922,20 +920,6 @@
 		white-space: nowrap;
 	}
 
-	/* phones show how far along the track is as a line on the bar's top edge */
-	.dn-player__phone-progress {
-		position: absolute;
-		top: -1px;
-		left: var(--radius-box);
-		right: var(--radius-box);
-		height: 2px;
-		background: linear-gradient(
-			to right,
-			var(--dn-title) var(--progress),
-			transparent var(--progress)
-		);
-	}
-
 	/* the seek and volume bars: a thin rail, filled to the value, with the action thumb */
 	.dn-range {
 		--fill: 0%;
@@ -997,6 +981,26 @@
 		color: var(--color-base-content);
 	}
 
+	@media (width < 640px) {
+		.dn-player__grid {
+			padding-top: 1.5rem;
+		}
+		.dn-player__now :global(.dn-player__cover) {
+			width: 2.5rem;
+			height: 2.5rem;
+		}
+		.dn-player__seek {
+			position: absolute;
+			inset: 0 0.75rem auto;
+		}
+		.dn-player__seek .dn-range {
+			height: 1.5rem;
+		}
+		.dn-player__time {
+			display: none;
+		}
+	}
+
 	@media (min-width: 640px) {
 		.dn-player__grid {
 			gap: 1.25rem;
@@ -1004,9 +1008,6 @@
 		}
 		.dn-player__transport {
 			width: clamp(15rem, 34vw, 30rem);
-		}
-		.dn-player__phone-progress {
-			display: none;
 		}
 	}
 
