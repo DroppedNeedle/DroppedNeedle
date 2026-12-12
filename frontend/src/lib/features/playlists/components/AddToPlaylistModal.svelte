@@ -92,9 +92,12 @@
 	}
 
 	async function loadPlaylists() {
+		const selection = pendingTracks;
 		try {
 			// Offer only playlists the user may add songs to.
-			playlists = toPageList(await fetchPlaylistListV3()).filter(
+			const result = await fetchPlaylistListV3();
+			if (selection !== pendingTracks || !shown) return;
+			playlists = toPageList(result).filter(
 				(p): p is PlaylistSummary => !isRedactedPlaylist(p) && p.can_edit
 			);
 			if (pendingTracks.length > 0) {
@@ -112,6 +115,7 @@
 					const checked = await checkTracksMutation.mutateAsync({
 						tracks: trackIdentifiers.slice(start, start + CHECK_CHUNK)
 					});
+					if (selection !== pendingTracks || !shown) return;
 					for (const [index, playlistIds] of Object.entries(checked.membership)) {
 						merged[String(start + Number(index))] = playlistIds;
 					}
@@ -123,9 +127,9 @@
 				recordingMembership = transposeMembership(recordings);
 			}
 		} catch {
-			fetchError = "Couldn't load your playlists.";
+			if (selection === pendingTracks) fetchError = "Couldn't load your playlists.";
 		} finally {
-			loading = false;
+			if (selection === pendingTracks) loading = false;
 		}
 	}
 
