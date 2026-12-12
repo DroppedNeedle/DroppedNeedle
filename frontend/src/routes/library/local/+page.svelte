@@ -50,7 +50,6 @@
 	let eraDecade = $state<number | undefined>(undefined);
 
 	const CRATE_REFRESH_MS = 35_000;
-	let crateCycle = $state(0);
 	let cratePaused = $state(browser ? document.hidden : false);
 	let crateDeadline = 0;
 	let crateRemainingMs = CRATE_REFRESH_MS;
@@ -78,18 +77,10 @@
 				crateRemainingMs = 0;
 				return;
 			}
-			if (!suggestionsQuery.isFetching) {
-				resetCrateCountdown();
-				void suggestionsQuery.refetch();
-			} else {
-				scheduleCrateRefresh(CRATE_REFRESH_MS);
-			}
+			// Set again first: an answer moves it on, and one that never comes still leaves a next.
+			scheduleCrateRefresh(CRATE_REFRESH_MS);
+			if (!suggestionsQuery.isFetching) void suggestionsQuery.refetch();
 		}, waitMs);
-	}
-
-	function resetCrateCountdown() {
-		crateCycle += 1;
-		scheduleCrateRefresh(CRATE_REFRESH_MS);
 	}
 
 	const recentQuery = getLocalRecentV3Query(() => 20);
@@ -99,6 +90,10 @@
 		order: 'asc'
 	}));
 	const suggestionsQuery = getLocalSuggestionsV3Query(() => eraDecade);
+	// When the crate was last answered, with a mix or an error: the countdown runs from there.
+	const crateAnsweredAt = $derived(
+		Math.max(suggestionsQuery.dataUpdatedAt, suggestionsQuery.errorUpdatedAt)
+	);
 	const decadesQuery = getLocalDecadesV3Query();
 	const statsQuery = getLocalStatsV3Query();
 
@@ -307,7 +302,6 @@
 			}
 		};
 		cratePaused = document.hidden;
-		resetCrateCountdown();
 		document.addEventListener('visibilitychange', onVisibility);
 
 		return () => {
@@ -316,9 +310,10 @@
 		};
 	});
 
-	// no self-mutating counter: that would loop the effect (keyed on dataUpdatedAt)
+	// Starts with the page, then over on each answer. It writes no state, so it can't run itself.
 	$effect(() => {
-		if (suggestionsQuery.dataUpdatedAt) resetCrateCountdown();
+		void crateAnsweredAt;
+		scheduleCrateRefresh(CRATE_REFRESH_MS);
 	});
 
 	onDestroy(() => {
@@ -359,7 +354,7 @@
 					isLoading={suggestionsQuery.isLoading || suggestionsQuery.isFetching}
 					{reducedMotion}
 					countdownPaused={cratePaused}
-					refreshNonce={crateCycle}
+					refreshNonce={crateAnsweredAt}
 					refreshIntervalMs={CRATE_REFRESH_MS}
 					{upcomingCount}
 					onRefresh={() => suggestionsQuery.refetch()}
