@@ -277,6 +277,7 @@ async fn serve<E: StreamEngine>(
                     estimate_content_length: query.estimate_content_length,
                     start_seconds: query.start_seconds,
                 },
+                head_checks_slots: true,
             },
             head_only,
         )

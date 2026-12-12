@@ -118,6 +118,14 @@ pub struct StreamOpen {
     pub user_id: String,
     /// Transcode hints from the query string.
     pub params: StreamParams,
+    /// Refuse a HEAD of a transcode with [`StreamFault::Capacity`] while no
+    /// ffmpeg slot is free. The web player sets it: it sends one after its
+    /// GET failed, to hear why, so the HEAD looks at the slots and does not
+    /// wait as a GET does (a slot that came free meanwhile would read as a
+    /// file that does not play). Music apps never set it: some send a HEAD
+    /// before the GET, often while their last stream is still closing, and
+    /// that GET waits for the slot and plays.
+    pub head_checks_slots: bool,
 }
 
 /// Body chunks of a streamed response.

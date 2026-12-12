@@ -13,7 +13,7 @@
 import { tryGetAudioEngine } from './audioElement';
 import { followsOnAlbum } from './albumOrder';
 import { earliestStart, fadeWindow, type Move, type SoundEdges } from './fadeWindow';
-import { NativeAudioSource } from './NativeAudioSource';
+import { AUTOPLAY_BLOCKED, NativeAudioSource } from './NativeAudioSource';
 import type { TranscodeFormat } from './transcodeTarget';
 import type { PlaybackSource, QueueItem } from './types';
 import { crossfade } from '../state/crossfade.svelte';
@@ -38,8 +38,6 @@ const TAIL_GRACE_MS = 250;
 const QUICK_GRACE_MS = 15;
 // A ready B that has not started within this plays again on A's deck.
 const JOIN_LIMIT_MS = 2000;
-// What a play() the browser refused reports (NativeAudioSource).
-const AUTOPLAY_BLOCKED = 'AUTOPLAY_BLOCKED';
 const DECKS = 2;
 
 /** The track playing now, as the player loaded it. */

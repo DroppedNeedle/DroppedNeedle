@@ -1,44 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 
-import { setAudioDecks } from '$lib/features/player/playback/audioElement';
 import { launchLocalPlayback } from '$lib/features/player/playback/launchLocalPlayback';
 import { launchRemotePlayback } from '$lib/features/player/playback/launchRemotePlayback';
 import type { PlaybackMeta, QueueItem } from '$lib/features/player/playback/types';
 import { queryClient } from '$lib/queries/QueryClient';
 import { toastStore } from '$lib/stores/toast';
-import { apiError, fakeApi, type FakeApi } from '$lib/test/api';
+import { apiError, fakeApi, textReply, type FakeApi } from '$lib/test/api';
+import { fakeAudio, playsOnly } from '$lib/test/audio';
 import { playerStore } from './player.svelte';
 
-const MEDIA_ERR_SRC_NOT_SUPPORTED = 4;
 const ALAC = 'audio/mp4; codecs="alac"';
 const OGG_VORBIS = 'audio/ogg; codecs="vorbis"';
 
 // The real store and source over an element that plays only what `plays` says.
-// In the browser's order: `play` first, then the load's own result, so a file
-// that cannot decode still looks asked-to-play before it fails.
-function fakeElement(plays: (url: string) => boolean) {
-	const element = new Audio();
-	let src = '';
-	let error: { code: number } | null = null;
-	const loads: string[] = [];
-	Object.defineProperty(element, 'src', { get: () => src, set: (url: string) => (src = url) });
-	Object.defineProperty(element, 'error', { get: () => error });
-	element.load = () => {
-		if (!src) return;
-		loads.push(src);
-		error = plays(src) ? null : { code: MEDIA_ERR_SRC_NOT_SUPPORTED };
-		setTimeout(() => {
-			element.dispatchEvent(new Event(error ? 'error' : 'canplay'));
-		}, 1);
-	};
-	element.play = async () => {
-		element.dispatchEvent(new Event('play'));
-		if (!error) setTimeout(() => element.dispatchEvent(new Event('playing')), 2);
-	};
-	setAudioDecks([element, new Audio()]);
-	return { element, loads };
-}
+const fakeElement = (plays: (url: string) => boolean) => fakeAudio(playsOnly(plays));
 
 const META: PlaybackMeta = {
 	albumId: 'album',
@@ -232,7 +208,6 @@ describe('a track the browser cannot play', () => {
 
 	it.each([
 		{ status: 502, code: 'REMOTE_UNAVAILABLE', says: "your media server isn't answering" },
-		{ status: 503, code: 'SERVER_BUSY', says: 'the server is busy, try again shortly' },
 		{ status: 404, code: 'STREAM_NOT_FOUND', says: "the file isn't there" }
 	])(
 		'says why the server refused a stream, and asks for no transcode ($status)',
@@ -250,12 +225,45 @@ describe('a track the browser cannot play', () => {
 		}
 	);
 
-	it('stops asking a server that does not answer, and says it cannot be reached', async () => {
+	it.each([
+		{ answer: 'every conversion slot is taken', reply: apiError(429, 'STREAM_CAPACITY_EXHAUSTED') },
+		{ answer: 'the server is busy', reply: apiError(503, 'SERVER_BUSY') },
+		{ answer: 'a proxy finds no server', reply: textReply(502, 'Bad Gateway') },
+		{ answer: 'a proxy has dropped its route', reply: textReply(404, '404 page not found') },
+		{ answer: 'a proxy hides who says it is busy', reply: textReply(429, ''), there: true }
+	])('holds the song and the queue while $answer', async ({ reply, there }) => {
+		let down = true;
+		let returning = false;
+		const { loads } = fakeElement(() => !down);
+		server.use({
+			'HEAD /api/v3/stream/{source}/{*key}': () => {
+				down &&= !returning;
+				return down ? reply : undefined;
+			},
+			'GET /api/v3/version': there ? { version: 'v3.1.0', build_date: null } : reply
+		});
+
+		playerStore.playQueue([item('held', 'alac'), item('next', 'mp3')]);
+		await expect.poll(() => playerStore.serverNote).toBe('Waiting for the server');
+		expect(loads).toEqual(['/api/v3/stream/local/held?format=flac']);
+
+		// The server is back just after the next try failed: that try says nothing of the song.
+		returning = true;
+		window.dispatchEvent(new Event('online'));
+		await expect.poll(() => playerStore.playbackState).toBe('playing');
+		expect(playerStore.serverNote).toBeNull();
+		expect(playerStore.queue.map((queued) => queued.trackSourceId)).toEqual(['held', 'next']);
+		expect(loads).toEqual(Array(3).fill('/api/v3/stream/local/held?format=flac'));
+		expect(toastStore.notify).not.toHaveBeenCalled();
+	});
+
+	it('passes over a song whose file hangs while the server answers everything else', async () => {
 		const { loads } = fakeElement(() => false);
 		// The asked limit passes in a millisecond.
 		const realTimeout = AbortSignal.timeout.bind(AbortSignal);
 		const limit = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => realTimeout(1));
 		server.use({
+			'GET /api/v3/version': { version: 'v3.1.0', build_date: null },
 			// Never answers: only the request's own abort ends it.
 			'HEAD /api/v3/stream/{source}/{*key}': ({ signal }) =>
 				new Promise<never>((_, reject) => {
@@ -267,9 +275,10 @@ describe('a track the browser cannot play', () => {
 		playerStore.playQueue([onJellyfin('silent')]);
 		await expect
 			.poll(() => vi.mocked(toastStore.notify).mock.calls)
-			.toEqual([[`Can't play "silent": the server can't be reached`, 'error']]);
+			.toEqual([[`Can't play "silent": the server couldn't send it`, 'error']]);
 
-		expect(limit).toHaveBeenCalledWith(5_000);
+		// Longer than the 5 s the server itself may wait for a free slot.
+		expect(limit).toHaveBeenCalledWith(8_000);
 		expect(loads).toEqual(['/api/v3/stream/jellyfin/silent', '/api/v3/stream/jellyfin/silent']);
 	});
 });

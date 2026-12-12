@@ -588,6 +588,7 @@ async fn a_dropped_transcode_stops_ffmpeg_and_frees_both_slots() {
                     format: Some("mp3".to_owned()),
                     ..StreamParams::default()
                 },
+                head_checks_slots: false,
             },
             false,
         )

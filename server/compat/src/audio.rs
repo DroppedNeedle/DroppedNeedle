@@ -39,6 +39,7 @@ async fn open<E: StreamEngine>(
         key: file_id.to_owned(),
         user_id: lease_user.to_owned(),
         params: params.clone(),
+        head_checks_slots: false,
     };
     match engine
         .open_stream(request(AudioSource::Local), head_only)

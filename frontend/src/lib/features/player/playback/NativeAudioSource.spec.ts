@@ -88,15 +88,25 @@ describe('NativeAudioSource', () => {
 		}
 
 		{
-			// Fails load when timeout is reached.
+			// Fails load when timeout is reached, with what the server says about it.
 			fresh();
 			vi.useFakeTimers();
-			const source = new NativeAudioSource('local', { deck, url: '/timeout.mp3', seekable: true });
+			const whyRefused = vi.fn(async () => 'unreachable' as const);
+			const source = new NativeAudioSource('local', {
+				deck,
+				url: '/timeout.mp3',
+				seekable: true,
+				whyRefused
+			});
+			const onError = vi.fn();
+			source.onError(onError);
 			const loadPromise = source.load();
 
 			vi.advanceTimersByTime(15_000);
 
 			await expect(loadPromise).rejects.toThrow('load timed out');
+			expect(whyRefused.mock.calls).toEqual([['/timeout.mp3']]);
+			expect(onError.mock.calls).toEqual([[{ code: 'STREAM_REFUSED', message: 'unreachable' }]]);
 		}
 
 		{
@@ -117,19 +127,38 @@ describe('NativeAudioSource', () => {
 		}
 
 		{
-			// Rejects load promise on media error event.
+			// Rejects load promise on media error event. The play() the browser rejects in
+			// the same moment adds no failure of its own while the server is asked.
 			fresh();
-			const source = new NativeAudioSource('local', { deck, url: '/bad.mp3', seekable: true });
+			let answer: (why: null) => void = () => {};
+			const source = new NativeAudioSource('local', {
+				deck,
+				url: '/bad.mp3',
+				seekable: true,
+				whyRefused: () => new Promise<null>((resolve) => (answer = resolve))
+			});
 			const onError = vi.fn();
 			source.onError(onError);
+			hoisted.audio.play.mockImplementationOnce(() =>
+				Promise.reject(new DOMException('no source', 'NotSupportedError'))
+			);
 
 			const loadPromise = source.load();
-
+			const states: string[] = [];
+			source.onStateChange((s) => states.push(s));
 			hoisted.audio.error = { code: 4 } as MediaError;
 			hoisted.dispatch('error');
+			// Chromium says it paused as well, though nobody paused it.
+			hoisted.dispatch('pause');
+			expect(states).toEqual(['error']);
+			source.play();
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(onError).not.toHaveBeenCalled();
 
+			answer(null);
 			await expect(loadPromise).rejects.toThrow('MEDIA_ERR_SRC_NOT_SUPPORTED');
-			expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: 'UNPLAYABLE' }));
+			expect(onError.mock.calls).toEqual([[expect.objectContaining({ code: 'UNPLAYABLE' })]]);
 		}
 
 		{
@@ -170,10 +199,16 @@ describe('NativeAudioSource', () => {
 		vi.unstubAllGlobals();
 	});
 
-	it('never counts a paused deck as stalled, so nothing plays it again', async () => {
+	it('never counts a paused deck as stalled, or one whose sound came back', async () => {
 		fresh();
 		vi.useFakeTimers();
-		const source = new NativeAudioSource('local', { deck, url: '/a.mp3', seekable: true });
+		let answer: (why: 'unreachable') => void = () => {};
+		const source = new NativeAudioSource('local', {
+			deck,
+			url: '/a.mp3',
+			seekable: true,
+			whyRefused: () => new Promise((resolve) => (answer = resolve))
+		});
 		const onError = vi.fn();
 		source.onError(onError);
 		const loadPromise = source.load();
@@ -193,12 +228,24 @@ describe('NativeAudioSource', () => {
 		expect(onError).not.toHaveBeenCalled();
 		expect(hoisted.audio.play).toHaveBeenCalledTimes(1);
 
-		// Playing again and starved of data for 15 seconds is a stall.
+		// Playing again and starved of data for 15 seconds is a stall, unless the sound
+		// comes back while the server is asked why.
+		const stall = async () => {
+			hoisted.dispatch('playing');
+			hoisted.dispatch('waiting');
+			await vi.advanceTimersByTimeAsync(15_000);
+		};
 		hoisted.audio.paused = false;
+		await stall();
 		hoisted.dispatch('playing');
-		hoisted.dispatch('waiting');
-		vi.advanceTimersByTime(15_000);
-		expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: 'NETWORK_STALL' }));
+		answer('unreachable');
+		await vi.advanceTimersByTimeAsync(0);
+		expect(onError).not.toHaveBeenCalled();
+
+		await stall();
+		answer('unreachable');
+		await vi.advanceTimersByTimeAsync(0);
+		expect(onError.mock.calls).toEqual([[{ code: 'STREAM_REFUSED', message: 'unreachable' }]]);
 		vi.useRealTimers();
 	});
 });

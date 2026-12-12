@@ -9,6 +9,8 @@ type ErrorCallback = (error: { code: string; message: string }) => void;
 let capturedStateCallbacks: StateCallback[] = [];
 let capturedProgressCallbacks: ProgressCallback[] = [];
 let capturedErrorCallbacks: ErrorCallback[] = [];
+// A load that nobody answers neither finishes nor fails by itself.
+let serverAnswers = true;
 
 vi.mock('$lib/features/player/playback/createSource', () => ({
 	createPlaybackSource: vi.fn(() => {
@@ -17,7 +19,7 @@ vi.mock('$lib/features/player/playback/createSource', () => ({
 		capturedErrorCallbacks = [];
 		return {
 			type: 'local' as const,
-			load: vi.fn().mockResolvedValue(undefined),
+			load: vi.fn(() => (serverAnswers ? Promise.resolve() : new Promise(() => {}))),
 			play: vi.fn(),
 			pause: vi.fn(),
 			seekTo: vi.fn(),
@@ -105,6 +107,7 @@ import {
 } from '$lib/features/player/playback/playbackGateway';
 import { streamUrlFor } from '$lib/features/player/playback/streamUrl';
 import { createPlaybackSource } from '$lib/features/player/playback/createSource';
+import { audioFocus } from './audioFocus.svelte';
 import { skipByRating } from './skipByRating.svelte';
 import { queryClient } from '$lib/queries/QueryClient';
 import { RatingQueryKeyFactory } from '$lib/queries/featureKeys';
@@ -628,11 +631,13 @@ describe('playerStore queue methods', () => {
 });
 
 describe('Jellyfin session lifecycle', () => {
-	beforeEach(() => {
+	beforeEach(async () => {
+		vi.useFakeTimers();
 		localStorage.clear();
 		playerStore.stop();
+		// The last test's stop report goes out before its call is forgotten.
+		await vi.advanceTimersByTimeAsync(0);
 		vi.clearAllMocks();
-		vi.useFakeTimers();
 
 		mockApiGet.mockResolvedValue({
 			url: 'http://jf/Audio/1/stream?static=true',
@@ -681,7 +686,7 @@ describe('Jellyfin session lifecycle', () => {
 		});
 	});
 
-	it('calls reportStop when switching tracks', async () => {
+	it('reports one play, stopped when switching tracks, through a server out of reach', async () => {
 		playerStore.playQueue([
 			makeJellyfinItem({ trackSourceId: 'jf-1' }),
 			makeItem({ trackSourceId: 'loc-2' })
@@ -690,16 +695,24 @@ describe('Jellyfin session lifecycle', () => {
 
 		capturedStateCallbacks.forEach((cb) => cb('playing'));
 		capturedProgressCallbacks.forEach((cb) => cb(30, 180));
+		capturedErrorCallbacks.forEach((cb) => cb({ code: 'STREAM_REFUSED', message: 'unreachable' }));
+		await vi.advanceTimersByTimeAsync(2000);
+		capturedStateCallbacks.forEach((cb) => cb('playing'));
 		await vi.advanceTimersByTimeAsync(0);
+		expect(createPlaybackSource).toHaveBeenCalledTimes(2);
+		expect(startPlaybackSession).toHaveBeenCalledTimes(1);
+		expect(stopPlaybackSession).not.toHaveBeenCalled();
 
 		playerStore.nextTrack();
 		await vi.advanceTimersByTimeAsync(0);
 
+		expect(stopPlaybackSession).toHaveBeenCalledTimes(1);
 		expect(stopPlaybackSession).toHaveBeenCalledWith({
 			source: 'jellyfin',
 			track_id: 'jf-1',
-			position_ms: expect.any(Number),
-			start_position_ms: 0
+			position_ms: 30_000,
+			start_position_ms: 0,
+			duration_ms: 180_000
 		});
 	});
 });
@@ -914,7 +927,7 @@ describe('track failure reporting', () => {
 		expect(playerStore.progress).toBe(95);
 	});
 
-	it('reloads a paused track that failed without playing it', async () => {
+	it('keeps a track paused that failed while paused, or that the browser will not play', async () => {
 		playerStore.playQueue(singleSourceItems(2));
 		await vi.advanceTimersByTimeAsync(0);
 		capturedStateCallbacks.forEach((cb) => cb('playing'));
@@ -936,6 +949,16 @@ describe('track failure reporting', () => {
 		// Play resumes it.
 		playerStore.play();
 		expect(reloaded.play).toHaveBeenCalledTimes(1);
+
+		// A phone that wants a press before it plays: loaded, paused and not skipped.
+		capturedStateCallbacks.forEach((cb) => cb('error'));
+		capturedErrorCallbacks.forEach((cb) => cb({ code: 'AUTOPLAY_BLOCKED', message: 'blocked' }));
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(playerStore.playbackState).toBe('paused');
+		expect(playerStore.nowPlaying?.trackName).toBe('Track 1');
+		expect(vi.mocked(createPlaybackSource)).toHaveBeenCalledTimes(2);
+		playerStore.play();
+		expect(reloaded.play).toHaveBeenCalledTimes(2);
 	});
 
 	function playFor(seconds: number): void {
@@ -979,6 +1002,206 @@ describe('track failure reporting', () => {
 			'Skipped "Plex Track": can\'t play it',
 			'warning'
 		);
+	});
+
+	describe('a server out of reach', () => {
+		const MINUTE = 60_000;
+		const STORED = 'droppedneedle_player_session_v3';
+
+		beforeEach(() => {
+			serverAnswers = true;
+			vi.stubGlobal('window', new EventTarget());
+			authStore.setUser({
+				id: 'user-1',
+				display_name: 'User',
+				role: 'user',
+				email: null,
+				avatar_url: null,
+				username: 'user',
+				username_display: 'User',
+				providers: ['local']
+			});
+		});
+
+		const loads = () => vi.mocked(createPlaybackSource).mock.results.map((result) => result.value);
+		const tracks = () => playerStore.queue.map((item) => item.trackName);
+		const storedQueue = () => JSON.parse(storage.get(STORED) ?? '{}').queue?.length;
+
+		function say(state: Parameters<StateCallback>[0]): void {
+			capturedStateCallbacks.forEach((cb) => cb(state));
+		}
+
+		async function outOfReach(message = 'unreachable'): Promise<void> {
+			// A try tells its own 0:00, and that it waits for data, before it fails.
+			if (playerStore.playbackState === 'loading') {
+				say('buffering');
+				capturedProgressCallbacks.forEach((cb) => cb(0, 600));
+			}
+			say('error');
+			capturedErrorCallbacks.forEach((cb) => cb({ code: 'STREAM_REFUSED', message }));
+			await vi.advanceTimersByTimeAsync(0);
+		}
+
+		async function playThree(): Promise<void> {
+			playerStore.playQueue(singleSourceItems(3));
+			await vi.advanceTimersByTimeAsync(0);
+			say('playing');
+		}
+
+		it('keeps the song, its spot and the queue, and plays on once it answers', async () => {
+			await playThree();
+			serverAnswers = false;
+			say('ended');
+			await vi.advanceTimersByTimeAsync(0);
+			expect(loads()).toHaveLength(2);
+
+			await outOfReach();
+			for (const [tried, seconds] of [2, 4, 8, 15, 30, 30].entries()) {
+				await vi.advanceTimersByTimeAsync(seconds * 1000 - 1);
+				expect(loads()).toHaveLength(2 + tried);
+				await vi.advanceTimersByTimeAsync(1);
+				expect(loads()).toHaveLength(3 + tried);
+				await outOfReach();
+			}
+			expect(playerStore.nowPlaying?.trackName).toBe('Track 2');
+			expect(tracks()).toEqual(['Track 1', 'Track 2', 'Track 3']);
+			expect(playerStore.serverNote).toBe('Waiting for the server');
+
+			// The browser is back online: at once, and nothing more once it plays.
+			serverAnswers = true;
+			window.dispatchEvent(new Event('online'));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(loads()).toHaveLength(9);
+			say('playing');
+			expect(playerStore.isPlaying).toBe(true);
+			expect(playerStore.serverNote).toBeNull();
+			await vi.advanceTimersByTimeAsync(20 * MINUTE);
+			expect(loads()).toHaveLength(9);
+
+			// Cut off in the middle, however many tries it takes: back at the same spot,
+			// or at the one the listener moved to during a try.
+			for (const spot of [95, 300]) {
+				serverAnswers = false;
+				capturedProgressCallbacks.forEach((cb) => cb(95, 600));
+				await outOfReach();
+				await vi.advanceTimersByTimeAsync(2000);
+				await outOfReach();
+				await vi.advanceTimersByTimeAsync(4000);
+				if (spot !== 95) playerStore.seekTo(spot);
+				await outOfReach();
+				serverAnswers = true;
+				await vi.advanceTimersByTimeAsync(8000);
+				expect(loads().at(-1).seekTo.mock.calls).toEqual([[spot]]);
+				say('playing');
+			}
+			await outOfReach();
+
+			// Next works all the while.
+			playerStore.nextTrack();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(playerStore.nowPlaying?.trackName).toBe('Track 3');
+			expect(playerStore.serverNote).toBeNull();
+			expect(toastStore.notify).not.toHaveBeenCalled();
+		});
+
+		it('rests paused after ten minutes with the queue whole, until Play', async () => {
+			await playThree();
+			await outOfReach();
+			let failed = 1;
+			const failEachTry = async (ms: number) => {
+				for (let passed = 0; passed < ms; passed += 1000) {
+					await vi.advanceTimersByTimeAsync(1000);
+					while (loads().length > failed) {
+						failed = loads().length;
+						await outOfReach();
+					}
+				}
+			};
+			await failEachTry(10 * MINUTE - 1000);
+			expect(tracks()).toEqual(['Track 1', 'Track 2', 'Track 3']);
+			expect(playerStore.serverNote).toBe('Waiting for the server');
+			await failEachTry(1000);
+
+			const rests = async () => {
+				const before = loads().length;
+				expect(playerStore.playbackState).toBe('paused');
+				expect(playerStore.serverNote).toBe('Stopped waiting for the server');
+				expect(tracks()).toEqual(['Track 1', 'Track 2', 'Track 3']);
+				expect(storedQueue()).toBe(3);
+				window.dispatchEvent(new Event('online'));
+				await vi.advanceTimersByTimeAsync(60 * MINUTE);
+				expect(loads()).toHaveLength(before);
+			};
+			await rests();
+
+			playerStore.play();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(loads().at(-1).play).toHaveBeenCalled();
+
+			// A laptop asleep for hours wakes with a try under way that then succeeds.
+			await outOfReach();
+			await vi.advanceTimersByTimeAsync(2000);
+			vi.setSystemTime(Date.now() + 180 * MINUTE);
+			say('playing');
+			await vi.advanceTimersByTimeAsync(0);
+			await rests();
+			expect(toastStore.notify).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			'restored',
+			'restored, and its file gone',
+			'paused',
+			'paused while it waits',
+			'waiting when a sample played'
+		])('never starts a song by itself that was %s', async (how) => {
+			const gone = how === 'restored, and its file gone';
+			if (how === 'restored' || gone) {
+				await playThree();
+				capturedProgressCallbacks.forEach((cb) => cb(95, 600));
+				playerStore.pause();
+				const kept = storage.get(STORED)!;
+				playerStore.stop();
+				storage.set(STORED, kept);
+				vi.mocked(createPlaybackSource).mockClear();
+				playerStore.resumeSession();
+				await vi.advanceTimersByTimeAsync(0);
+				if (gone) {
+					// Asked for once more, as any first failure is.
+					await outOfReach('missing');
+					await outOfReach('missing');
+				} else {
+					await outOfReach();
+					expect(storage.get(STORED)).toBe(kept);
+				}
+			} else {
+				await playThree();
+				capturedProgressCallbacks.forEach((cb) => cb(95, 600));
+				if (how === 'paused') playerStore.pause();
+				await outOfReach();
+				if (how === 'paused while it waits') playerStore.pause();
+				if (how === 'waiting when a sample played') audioFocus.claim('sample', () => {});
+			}
+
+			// The server is back, and stays back.
+			const before = loads().length;
+			window.dispatchEvent(new Event('online'));
+			await vi.advanceTimersByTimeAsync(60 * MINUTE);
+			expect(loads()).toHaveLength(before);
+			expect(playerStore.playbackState).toBe(gone ? 'error' : 'paused');
+			expect(playerStore.nowPlaying?.trackName).toBe('Track 1');
+			expect(storedQueue()).toBe(3);
+
+			// A press does, at the same spot: the server, or the file, is back.
+			playerStore.play();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(loads()).toHaveLength(before + 1);
+			expect(loads().at(-1).play).toHaveBeenCalled();
+			expect(loads().at(-1).seekTo).toHaveBeenCalledWith(95);
+			say('playing');
+			expect(playerStore.isPlaying).toBe(true);
+			expect(playerStore.nowPlaying?.trackName).toBe('Track 1');
+		});
 	});
 
 	it('takes the tracks a removal took out of the queue', async () => {

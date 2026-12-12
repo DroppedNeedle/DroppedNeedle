@@ -82,6 +82,39 @@ describe('playback session reporter', () => {
 		]);
 	});
 
+	it("sends the next track's start only once the last stop is through", async () => {
+		let stopped: () => void = () => {};
+		const api = fakeApi({
+			'POST /api/v3/playback/start': { accepted: true, session: 's' },
+			'POST /api/v3/playback/stop': async () => {
+				await new Promise<void>((resolve) => (stopped = resolve));
+				return { accepted: true, scrobbled: false };
+			}
+		});
+		const session = createPlaybackSession({
+			intervalMs: 10_000,
+			maxFailures: 3,
+			position: () => ({ seconds: 0, isPaused: false }),
+			duration: () => 300
+		});
+		const play = (id: string) => {
+			session.begin(sessionKeyFor(item({ sourceType: 'jellyfin', trackSourceId: id })));
+			session.playing();
+		};
+		const sent = () => api.calls().map((call) => Object(call.body).track_id);
+
+		play('a');
+		// As the player does at a track change: nothing waits for the stop.
+		void session.end(120);
+		play('b');
+		await vi.waitFor(() => expect(sent()).toEqual(['a', 'a']));
+		await new Promise((resolve) => setTimeout(resolve));
+		expect(sent()).toEqual(['a', 'a']);
+
+		stopped();
+		await vi.waitFor(() => expect(sent()).toEqual(['a', 'a', 'b']));
+	});
+
 	it('tells the stop where a resumed play started', async () => {
 		const api = fakeApi({
 			'POST /api/v3/playback/start': { accepted: true, session: 's' },
