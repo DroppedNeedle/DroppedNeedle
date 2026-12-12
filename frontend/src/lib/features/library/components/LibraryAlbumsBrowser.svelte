@@ -16,7 +16,7 @@
 		type RatingMode,
 		type TracksMode
 	} from '$lib/features/library/components/LibraryFilterMenu.svelte';
-	import TrackSmartFiltersDialog from './TrackSmartFiltersDialog.svelte';
+	import TrackSmartFiltersDialog, { activeRules } from './TrackSmartFiltersDialog.svelte';
 	import {
 		keepFilter,
 		keptFilter,
@@ -165,7 +165,7 @@
 			formatMode: (sp.get('format_mode') === 'without' ? 'without' : 'with') as FormatMode,
 			minTracks: Math.max(1, Number(sp.get('min_tracks')) || 1),
 			missingTracks: sp.get('missing_tracks') === '1',
-			rules: sp.get('rules') ?? '',
+			rules: activeRules(sp.get('rules')),
 			tracksMode: (sp.get('tracks_mode') === 'below' ? 'below' : 'atLeast') as TracksMode,
 			rating: Math.min(5, Math.max(0, Number(sp.get('rating')) || 0)),
 			ratingMode: (sp.get('rating_mode') === 'at_most' ? 'atMost' : 'atLeast') as RatingMode,

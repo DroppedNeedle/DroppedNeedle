@@ -38,7 +38,7 @@
 		<p class="text-sm text-error" role="status">Could not load library genres.</p>
 	{:else if genres.isPending}
 		<p class="text-sm text-muted" role="status">Loading genres…</p>
-	{:else if !matches.length}
+	{:else if !matches.some(({ name }) => searchText(name).includes(needle))}
 		<p class="text-sm text-muted" role="status">No genres found.</p>
 	{/if}
 </div>

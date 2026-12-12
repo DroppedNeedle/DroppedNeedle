@@ -12,7 +12,7 @@
 	import MediaTile from '$lib/media/MediaTile.svelte';
 	import ColumnHeading from '$lib/ui/ColumnHeading.svelte';
 	import LibraryColumns, { readColumns } from './LibraryColumns.svelte';
-	import TrackSmartFiltersDialog from './TrackSmartFiltersDialog.svelte';
+	import TrackSmartFiltersDialog, { activeRules } from './TrackSmartFiltersDialog.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Input from '$lib/ui/Input.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
@@ -123,7 +123,7 @@
 			scope,
 			favorites,
 			q: page.url.searchParams.get('q') ?? '',
-			rules: page.url.searchParams.get('rules') ?? '',
+			rules: activeRules(page.url.searchParams.get('rules')),
 			minTracks: Math.max(1, Number(page.url.searchParams.get('min_tracks')) || 1),
 			tracksMode: (page.url.searchParams.get('tracks_mode') === 'below'
 				? 'below'
@@ -168,6 +168,7 @@
 		includeServerPlays: tableLayout && canSeeServerPlays
 	});
 	rememberFilters(initialMode === 'favorites' ? 'favorite-artists' : 'artists', [
+		'rules',
 		'min_tracks',
 		'tracks_mode',
 		'rating',

@@ -30,7 +30,9 @@
 	}));
 	let name = $state(untrack(() => playlist?.name ?? ''));
 	let stars = $state(untrack(() => String(playlist?.min_rating ?? 5)));
-	let definition = $state(untrack(() => playlist?.definition ?? initialDefinition));
+	let definition = $state(
+		untrack(() => $state.snapshot(playlist?.definition ?? initialDefinition))
+	);
 	let editingRules = $state(false);
 	const playOrder = [
 		{ value: 'asc', label: 'Ascending' },

@@ -269,7 +269,9 @@
 								patch({ smart_playlist_ids: toggle(config.smart_playlist_ids, list.id, 12) })}
 						/>
 						<span class="min-w-0 flex-1 truncate">{list.name}</span>
-						<span class="dn-builder__count">{list.track_count}</span>
+						{#if list.track_count != null}<span class="dn-builder__count">
+								{list.track_count}
+							</span>{/if}
 					</label>
 				{:else}
 					<p class="text-sm text-muted">

@@ -936,7 +936,7 @@ export const playlistSourcesDropped = fact('playlistSourcesDropped');
 export const discoverRadioChanged = fact('discoverRadioChanged');
 export const yearReviewListensChanged = fact('yearReviewListensChanged');
 
-const FAVORITE_LIST_SEGMENTS = new Set([
+const LIBRARY_LIST_SEGMENTS = new Set([
 	'albums',
 	'tracks',
 	'album-block',
@@ -952,7 +952,7 @@ function isFavoritesListQuery(query: { queryKey: QueryKey }): boolean {
 	const params = query.queryKey[4];
 	return (
 		typeof segment === 'string' &&
-		FAVORITE_LIST_SEGMENTS.has(segment) &&
+		LIBRARY_LIST_SEGMENTS.has(segment) &&
 		typeof params === 'object' &&
 		params !== null &&
 		(params as { favorites?: unknown }).favorites === true
@@ -961,8 +961,7 @@ function isFavoritesListQuery(query: { queryKey: QueryKey }): boolean {
 
 function usesTrackRule(query: { queryKey: QueryKey }, field: 'favorite' | 'rating'): boolean {
 	const segment = query.queryKey[3];
-	if (segment !== 'track-block' && segment !== 'track-letters' && segment !== 'tracks')
-		return false;
+	if (typeof segment !== 'string' || !LIBRARY_LIST_SEGMENTS.has(segment)) return false;
 	const params = query.queryKey[4];
 	if (
 		!params ||
