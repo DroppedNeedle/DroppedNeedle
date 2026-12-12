@@ -29,6 +29,7 @@ use crate::subsonic::views::{
 use droppedneedle_auth::users::UsersDeps;
 use droppedneedle_catalog::collections::service::{SavedPlaylist, Visible};
 use droppedneedle_catalog::collections::store::ratings::{ItemRating, RatedKind};
+use droppedneedle_catalog::jam::JamService;
 use droppedneedle_catalog::local::player::{
     AlbumArtistCredit, AlbumIds, AlbumOrder, AlbumQuery, PlayerAlbum, PlayerIds, PlayerTrack,
     TrackOrder, TrackQuery,
@@ -69,7 +70,7 @@ fn rated_kind(kind: IdKind) -> Option<RatedKind> {
         IdKind::Artist => Some(RatedKind::Artist),
         IdKind::Album => Some(RatedKind::Album),
         IdKind::Track => Some(RatedKind::Track),
-        IdKind::Playlist | IdKind::Genre => None,
+        IdKind::Playlist | IdKind::Jam | IdKind::Genre => None,
     }
 }
 
@@ -79,6 +80,7 @@ fn kind_name(kind: IdKind) -> &'static str {
         IdKind::Album => "album",
         IdKind::Track => "track",
         IdKind::Playlist => "playlist",
+        IdKind::Jam => "jam",
         IdKind::Genre => "genre",
     }
 }
@@ -288,6 +290,11 @@ impl SubsonicStore {
             caller: None,
             revision_seen: Arc::new(std::sync::Mutex::new((-1, 0))),
         }
+    }
+
+    /// The Jams people are in.
+    pub fn jams(&self) -> &JamService {
+        &self.library.jams
     }
 
     /// Share links.
@@ -948,7 +955,7 @@ impl SubsonicStore {
             let present = match kind {
                 // Never a favourite or rating target: `setRating` refuses
                 // the kind whatever this answers.
-                IdKind::Playlist => false,
+                IdKind::Playlist | IdKind::Jam => false,
                 IdKind::Genre => true,
                 other => existing
                     .get(kind_name(*other))

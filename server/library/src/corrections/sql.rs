@@ -13,6 +13,26 @@ use crate::jobs::sql::live_job;
 use crate::publish::sql::HAS_BYTES_RECORD;
 use crate::scan::sqlite_store::sql::holds;
 
+/// The track a local id names now: the track itself while its file is
+/// indexed, else the track its alias names (a missing track that continued
+/// into another), else the id itself, so a read's own availability test
+/// answers for it as for any id. `$id` is a bind or a column.
+#[macro_export]
+macro_rules! current_track {
+    ($id:literal) => {
+        concat!(
+            "SELECT id FROM ( SELECT id, 0 AS rank FROM local_tracks WHERE id = ",
+            $id,
+            " AND availability = 'indexed' \
+             UNION ALL SELECT local_track_id, 1 FROM local_track_aliases WHERE alias = ",
+            $id,
+            " UNION ALL SELECT ",
+            $id,
+            ", 2) ORDER BY rank LIMIT 1"
+        )
+    };
+}
+
 droppedneedle_kernel::sql_choice! {
     /// A kind of reference to an artist, counted for a merge.
     pub(crate) enum ReferenceKind {
@@ -341,15 +361,8 @@ droppedneedle_kernel::sql! {
     pub(super) RETIRED_INTO = "SELECT retired_into_album_id FROM local_albums WHERE id = ?1";
     pub(super) SUCCESSOR = "SELECT COALESCE(retired_into_album_id, id) FROM local_albums WHERE id = ?1";
     pub(super) REPLAY = "SELECT after_json FROM library_catalog_actions WHERE idempotency_key = ?1";
-    /// The track a local id names now: the track itself while its file is
-    /// indexed, else the track its alias names (a missing track that
-    /// continued into another), else the id itself, so a read's own
-    /// availability test answers for it as for any id.
-    pub fragment CURRENT_TRACK = "SELECT id FROM ( \
-    SELECT id, 0 AS rank FROM local_tracks WHERE id = ?1 AND availability = 'indexed' \
-    UNION ALL SELECT local_track_id, 1 FROM local_track_aliases WHERE alias = ?1 \
-    UNION ALL SELECT ?1, 2) \
-    ORDER BY rank LIMIT 1";
+    /// [`current_track!`] for the id `?1`.
+    pub fragment CURRENT_TRACK = (current_track!("?1"));
     /// Albums with a missing, unaliased row mapped to a release track that an
     /// indexed row of the same album is also mapped to, over every missing
     /// row. Reads each album's indexed rows by album.
