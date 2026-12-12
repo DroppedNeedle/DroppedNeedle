@@ -43,15 +43,7 @@ import { withBasePath } from '$lib/utils/basePath';
 import { goto } from '$app/navigation';
 import { toastStore } from '$lib/stores/toast';
 import { radioSession } from '$lib/features/player/state/radioSession.svelte';
-import {
-	getStoredVolume,
-	storeVolume,
-	stampOrigin,
-	dealLap,
-	stampSingleOrigin,
-	showQueueMutationToast,
-	type StoredSession
-} from './playerUtils';
+import { getStoredVolume, storeVolume, dealLap, type StoredSession } from './playerUtils';
 import {
 	nextStep,
 	previousStep,
@@ -84,21 +76,11 @@ import {
 	restoreSessionData,
 	buildResumeState
 } from './playerSessionManager';
-import {
-	addItemToQueue,
-	addMultipleItems,
-	insertPlayNext,
-	insertMultipleNext,
-	removeAtIndex,
-	performReorder,
-	performShuffleReorder,
-	clearQueueKeepCurrent
-} from './playerQueueMethods';
+import { createQueueEdits } from './playerQueueMethods';
 import {
 	buildPlayQueueState,
 	computeToggleShuffle,
-	changeItemSource,
-	updateItemByPlaylistTrackId
+	changeItemSource
 } from './playerPlaybackMethods';
 
 export { REPEAT_LABELS } from './repeat.svelte';
@@ -1104,6 +1086,43 @@ function createPlayerStore() {
 		});
 	}
 
+	function playQueue(items: QueueItem[], startIndex: number = 0, shuffle: boolean = false): void {
+		if (items.length === 0) return;
+		if (!items.some((item) => item.playlistTrackId?.startsWith('radio:'))) {
+			radioSession.end();
+		}
+		void resumeAudioEngine();
+		const s = buildPlayQueueState(items, startIndex, shuffle);
+		queue = s.queue;
+		shuffleEnabled = s.shuffleEnabled;
+		shuffleOrder = s.shuffleOrder;
+		isPlayerVisible = s.isPlayerVisible;
+		recovery.failed = [];
+		unplayable = {};
+		// So the queue can mark what will not play before it is reached.
+		if (items.some(needsConversion)) void readConversion();
+		void loadQueueItem(s.startIndex);
+	}
+
+	function stop(): void {
+		void session.end(progress);
+		applyResetState();
+	}
+
+	const edits = createQueueEdits({
+		read: () => ({ queue, currentIndex, shuffleEnabled, shuffleOrder }),
+		set(next) {
+			if (next.queue) queue = next.queue;
+			if (next.currentIndex !== undefined) currentIndex = next.currentIndex;
+			if (next.shuffleEnabled !== undefined) shuffleEnabled = next.shuffleEnabled;
+			if (next.shuffleOrder) shuffleOrder = next.shuffleOrder;
+		},
+		persist,
+		load: (index) => void loadQueueItem(index),
+		start: playQueue,
+		stop
+	});
+
 	return {
 		get currentSource() {
 			return currentSource;
@@ -1238,23 +1257,7 @@ function createPlayerStore() {
 			persist();
 		},
 
-		playQueue(items: QueueItem[], startIndex: number = 0, shuffle: boolean = false): void {
-			if (items.length === 0) return;
-			if (!items.some((item) => item.playlistTrackId?.startsWith('radio:'))) {
-				radioSession.end();
-			}
-			void resumeAudioEngine();
-			const s = buildPlayQueueState(items, startIndex, shuffle);
-			queue = s.queue;
-			shuffleEnabled = s.shuffleEnabled;
-			shuffleOrder = s.shuffleOrder;
-			isPlayerVisible = s.isPlayerVisible;
-			recovery.failed = [];
-			unplayable = {};
-			// So the queue can mark what will not play before it is reached.
-			if (items.some(needsConversion)) void readConversion();
-			void loadQueueItem(s.startIndex);
-		},
+		playQueue,
 
 		nextTrack(): void {
 			pick('next', ({ step }) => {
@@ -1295,203 +1298,7 @@ function createPlayerStore() {
 			if (index >= 0 && index < queue.length) void loadQueueItem(index);
 		},
 
-		addToQueue(item: QueueItem): void {
-			if (queue.length === 0) {
-				this.playQueue([stampSingleOrigin(item, 'manual')], 0, false);
-				showQueueMutationToast('queue', 1);
-				return;
-			}
-			const r = addItemToQueue(queue, item, shuffleEnabled, shuffleOrder);
-			queue = r.newQueue;
-			shuffleOrder = r.newShuffleOrder;
-			persist();
-			showQueueMutationToast('queue', 1);
-		},
-
-		addMultipleToQueue(items: QueueItem[]): void {
-			if (items.length === 0) return;
-			if (queue.length === 0) {
-				this.playQueue(stampOrigin(items, 'manual'), 0, false);
-				showQueueMutationToast('queue', items.length);
-				return;
-			}
-			const r = addMultipleItems(queue, items, shuffleEnabled, shuffleOrder);
-			queue = r.newQueue;
-			shuffleOrder = r.newShuffleOrder;
-			persist();
-			showQueueMutationToast('queue', items.length);
-		},
-
-		appendQueueSilent(items: QueueItem[]): void {
-			if (items.length === 0) return;
-			const r = addMultipleItems(queue, items, shuffleEnabled, shuffleOrder);
-			queue = r.newQueue;
-			shuffleOrder = r.newShuffleOrder;
-			persist();
-		},
-
-		regenerateShuffleOrder(): void {
-			if (!shuffleEnabled || queue.length === 0) return;
-
-			// Find current position in shuffle order (not raw queue index)
-			const currentShufflePos = shuffleOrder.indexOf(currentIndex);
-
-			// Keep everything up to and including current position (played + now playing)
-			const kept =
-				currentShufflePos >= 0 ? shuffleOrder.slice(0, currentShufflePos + 1) : [currentIndex];
-			const keptSet = new Set(kept);
-
-			// Everything else (including newly-appended indices) gets reshuffled
-			const remaining = Array.from({ length: queue.length }, (_, i) => i).filter(
-				(i) => !keptSet.has(i)
-			);
-			for (let i = remaining.length - 1; i > 0; i--) {
-				const j = Math.floor(Math.random() * (i + 1));
-				[remaining[i], remaining[j]] = [remaining[j], remaining[i]];
-			}
-
-			shuffleOrder = [...kept, ...remaining];
-			persist();
-		},
-
-		playNext(item: QueueItem): void {
-			if (queue.length === 0) {
-				this.playQueue([stampSingleOrigin(item, 'manual')], 0, false);
-				showQueueMutationToast('next', 1);
-				return;
-			}
-			const r = insertPlayNext(queue, item, currentIndex, shuffleEnabled, shuffleOrder);
-			queue = r.newQueue;
-			shuffleOrder = r.newShuffleOrder;
-			persist();
-			showQueueMutationToast('next', 1);
-		},
-
-		playMultipleNext(items: QueueItem[]): void {
-			if (items.length === 0) return;
-			if (queue.length === 0) {
-				this.playQueue(stampOrigin(items, 'manual'), 0, false);
-				showQueueMutationToast('next', items.length);
-				return;
-			}
-			const r = insertMultipleNext(queue, items, currentIndex, shuffleEnabled, shuffleOrder);
-			queue = r.newQueue;
-			shuffleOrder = r.newShuffleOrder;
-			persist();
-			showQueueMutationToast('next', items.length);
-		},
-
-		/** Takes library tracks a removal took out of the library out of the queue. */
-		dropTracks(trackIds: readonly string[]): void {
-			const gone = new Set(trackIds);
-			const isGone = (item: QueueItem | undefined) =>
-				item?.sourceType === 'local' && gone.has(item.trackSourceId);
-			// From the end, so every index still names its item; the current one goes last.
-			for (let index = queue.length - 1; index >= 0; index--) {
-				if (index === currentIndex || !isGone(queue[index])) continue;
-				const r = removeAtIndex(queue, index, currentIndex, shuffleEnabled, shuffleOrder);
-				queue = r.newQueue;
-				currentIndex = r.newIndex;
-				shuffleOrder = r.newShuffleOrder;
-			}
-			if (isGone(queue[currentIndex])) {
-				this.removeFromQueue(currentIndex);
-			} else {
-				persist();
-			}
-		},
-
-		removeFromQueue(index: number): void {
-			if (index < 0 || index >= queue.length) return;
-			if (queue.length <= 1) {
-				this.stop();
-				return;
-			}
-			const r = removeAtIndex(queue, index, currentIndex, shuffleEnabled, shuffleOrder);
-			queue = r.newQueue;
-			currentIndex = r.newIndex;
-			shuffleOrder = r.newShuffleOrder;
-			if (r.wasPlaying) {
-				void loadQueueItem(r.newIndex);
-			} else {
-				persist();
-			}
-		},
-
-		reorderQueue(fromIndex: number, toIndex: number): void {
-			const r = performReorder(queue, fromIndex, toIndex, currentIndex);
-			queue = r.newQueue;
-			currentIndex = r.newCurrentIndex;
-			persist();
-		},
-
-		reorderShuffleOrder(fromPos: number, toPos: number): void {
-			shuffleOrder = performShuffleReorder(shuffleOrder, fromPos, toPos);
-			persist();
-		},
-
-		clearQueue(): void {
-			radioSession.end();
-			if (queue.length === 0 || !queue[currentIndex]) {
-				this.stop();
-				return;
-			}
-			const r = clearQueueKeepCurrent(queue, currentIndex);
-			queue = r.newQueue;
-			currentIndex = r.newIndex;
-			shuffleEnabled = false;
-			shuffleOrder = [];
-			persist();
-		},
-
-		changeTrackSource(index: number, newSourceType: SourceType): void {
-			if (index < 0 || index >= queue.length) return;
-			if (index === currentIndex) {
-				toastStore.notify('Cannot change source for the currently playing track', 'warning');
-				return;
-			}
-			const r = changeItemSource(queue, index, newSourceType);
-			if (r.error) {
-				toastStore.notify(r.error, 'warning');
-				return;
-			}
-			queue = r.newQueue;
-			persist();
-		},
-
-		/** Radio hydration: patch a not-yet-playing item (video id / preview URL)
-		 * without touching the current track. */
-		patchQueueItemByPlaylistTrackId(playlistTrackId: string, patch: Partial<QueueItem>): boolean {
-			const index = queue.findIndex((q) => q.playlistTrackId === playlistTrackId);
-			if (index < 0 || index === currentIndex) return false;
-			const uq = [...queue];
-			uq[index] = { ...uq[index], ...patch };
-			queue = uq;
-			persist();
-			return true;
-		},
-
-		updateQueueItemByPlaylistTrackId(
-			playlistTrackId: string,
-			newSourceType: SourceType,
-			newTrackSourceId: string,
-			newFormat?: string,
-			plexRatingKey?: string
-		): void {
-			const r = updateItemByPlaylistTrackId(
-				queue,
-				playlistTrackId,
-				currentIndex,
-				newSourceType,
-				newTrackSourceId,
-				newFormat,
-				plexRatingKey
-			);
-			if (r) {
-				queue = r;
-				persist();
-			}
-		},
+		...edits,
 
 		play: resumePlaying,
 		pause: pausePlaying,
@@ -1521,10 +1328,7 @@ function createPlayerStore() {
 			deckLevels.forEach((factor, deck) => engine?.setLevel(deck, on ? factor : 1, LEVEL_RAMP_S));
 		},
 
-		stop(): void {
-			void session.end(progress);
-			applyResetState();
-		},
+		stop,
 
 		restoreSession(): StoredSession | null {
 			return restoreSessionData();
