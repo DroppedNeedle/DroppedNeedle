@@ -2,14 +2,15 @@
  * The player's wait for a server that is out of reach or busy. That says
  * nothing about the song, so the song and the queue stay: the server is asked
  * again after a few seconds, then every half minute, and at once when the
- * browser comes online or the listener presses Play. Only once it answers does
- * the song load, as the browser may still have part of it, and would play that
- * with the server away. After ten minutes it rests, paused, until Play. A song
- * nobody is listening to (paused, or restored and not played yet) rests from
- * the start, so no music starts by itself once the server is back. Nothing
- * here runs while the server answers.
+ * browser comes online or the listener presses Play. Only once it answers,
+ * this or a heartbeat, does the song load, as the browser may still have part
+ * of it, and would play that with the server away. After ten minutes it rests,
+ * paused, until Play. A song nobody is listening to (paused, or restored and
+ * not played yet) rests from the start, so no music starts by itself once the
+ * server is back. Nothing here runs while the server answers.
  */
 import { serverAnswers } from '$lib/features/player/playback/streamRefusal';
+import { muxEventStream } from '$lib/queries/events/MuxEventStream';
 import { toastStore } from '$lib/stores/toast';
 import { deckFocus } from './deckFocus.svelte';
 
@@ -36,6 +37,7 @@ export function createServerWait({ unload, tryAgain }: Hooks) {
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	// The question to the server that is out, the newest one.
 	let asking: symbol | null = null;
+	let stopHearing: (() => void) | null = null;
 
 	function clearTimer(): void {
 		if (timer) clearTimeout(timer);
@@ -44,6 +46,8 @@ export function createServerWait({ unload, tryAgain }: Hooks) {
 
 	function enter(next: typeof state, says: string | null): void {
 		clearTimer();
+		stopHearing?.();
+		stopHearing = next === 'waiting' ? muxEventStream.onBack(answered) : null;
 		if (typeof window !== 'undefined') {
 			if (next === 'waiting') window.addEventListener('online', online);
 			else window.removeEventListener('online', online);
@@ -74,6 +78,15 @@ export function createServerWait({ unload, tryAgain }: Hooks) {
 		if (tries === 0 && deckFocus.inView) toastStore.notify(WAITING, 'warning');
 		const wait = WAITS_MS[Math.min(tries++, WAITS_MS.length - 1)];
 		timer = setTimeout(() => void due(), Math.min(wait, until - Date.now()));
+	}
+
+	function answered(): void {
+		// The song is loading already.
+		if (!timer && !asking) return;
+		clearTimer();
+		if (overdue()) return rest(STOPPED);
+		tries = 0;
+		tryAgain();
 	}
 
 	async function due(): Promise<void> {

@@ -51,6 +51,7 @@ function fakeMux() {
 		heartbeatAnswered: () => undefined,
 		onMissed: () => () => undefined,
 		serverBack: () => undefined,
+		onBack: () => () => undefined,
 		isRepeat: () => false,
 		on(name, listener) {
 			let set = listeners.get(name);
