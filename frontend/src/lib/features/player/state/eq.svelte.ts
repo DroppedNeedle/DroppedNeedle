@@ -1,3 +1,4 @@
+import { registerUserSessionReset } from '$lib/utils/userSessionCleanup';
 import {
 	EQ_BAND_COUNT,
 	EQ_MIN_GAIN,
@@ -174,3 +175,4 @@ function createEqStore() {
 }
 
 export const eqStore = createEqStore();
+registerUserSessionReset(() => eqStore.applyAdaptive(undefined, null));

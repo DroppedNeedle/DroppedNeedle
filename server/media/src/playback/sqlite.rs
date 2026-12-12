@@ -138,7 +138,7 @@ impl PlaybackStore {
                     let track = row?;
                     let mut genres: Vec<String> = serde_json::from_str(&track.genres)?;
                     if genres.is_empty() {
-                        genres.extend(track.genre.filter(|g| !g.is_empty()));
+                        genres.extend(track.genre.filter(|g| !g.trim().is_empty()));
                     }
                     matches.push(list.resolve(
                         track.requested,

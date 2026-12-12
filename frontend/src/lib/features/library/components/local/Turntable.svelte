@@ -183,6 +183,7 @@
 		if (playerStore.duration > 0) playerStore.seekTo(ratio * playerStore.duration);
 	}
 
+	const adaptiveTone = $derived(eqStore.adaptive);
 	// Tone knobs drive one band each of the player's equaliser and switch it on.
 	const BASS_BAND = 1;
 	const TREBLE_BAND = 8;
@@ -348,7 +349,7 @@
 						<Knob
 							size="sm"
 							label="Bass"
-							value={eqStore.gains[BASS_BAND] ?? 0}
+							value={eqStore.appliedGains[BASS_BAND] ?? 0}
 							onchange={(v) => setBand(BASS_BAND, v)}
 							min={-12}
 							max={12}
@@ -356,13 +357,15 @@
 							resetTo={0}
 							dots={9}
 							format={dB}
-							disabled={isYouTube}
-							disabledReason="EQ unavailable for YouTube"
+							disabled={isYouTube || adaptiveTone}
+							disabledReason={isYouTube
+								? 'EQ unavailable for YouTube'
+								: 'Switch to Manual EQ to adjust tone'}
 						/>
 						<Knob
 							size="sm"
 							label="Treble"
-							value={eqStore.gains[TREBLE_BAND] ?? 0}
+							value={eqStore.appliedGains[TREBLE_BAND] ?? 0}
 							onchange={(v) => setBand(TREBLE_BAND, v)}
 							min={-12}
 							max={12}
@@ -370,8 +373,10 @@
 							resetTo={0}
 							dots={9}
 							format={dB}
-							disabled={isYouTube}
-							disabledReason="EQ unavailable for YouTube"
+							disabled={isYouTube || adaptiveTone}
+							disabledReason={isYouTube
+								? 'EQ unavailable for YouTube'
+								: 'Switch to Manual EQ to adjust tone'}
 						/>
 						<div class="tooltip tooltip-top dn-deck__eq" data-tip={soundLabel ?? 'Sound'}>
 							<IconButton
