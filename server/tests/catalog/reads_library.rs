@@ -2155,6 +2155,7 @@ async fn track_smart_filters_share_the_count_page_letters_and_shuffle_scope() {
          ('user-ada', 'track', 't1', 5, 1), ('user-ada', 'track', 't2', 2, 1), ('u1', 'track', 't4', 5, 1); \
          INSERT INTO catalog_user_favorites (user_id, item_kind, item_id, created_at) VALUES \
          ('user-ada', 'track', 't2', 1); \
+         UPDATE local_tracks SET genre_folded='' WHERE id='t6';
          UPDATE local_tracks SET genre='Rock', genre_folded='rock' WHERE id='t2';",
     )
     .await;

@@ -1,3 +1,23 @@
+<script module lang="ts">
+	/** Hand-edited URLs can contain a valid empty group. Preserve invalid
+	 * links so the user can still inspect and replace them in the dialog. */
+	export function activeRules(raw: string | null): string {
+		if (!raw) return '';
+		try {
+			const group = JSON.parse(raw);
+			if (
+				(group?.match === 'all' || group?.match === 'any') &&
+				Array.isArray(group.rules) &&
+				group.rules.length === 0
+			)
+				return '';
+		} catch {
+			return raw;
+		}
+		return raw;
+	}
+</script>
+
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { Plus, Trash2 } from 'lucide-svelte';

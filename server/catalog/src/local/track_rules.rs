@@ -76,7 +76,7 @@ pub struct SmartTrackFilter {
 }
 
 impl SmartTrackFilter {
-    pub(super) fn parse(raw: &str, user_id: &str) -> Result<Option<Self>, &'static str> {
+    pub(crate) fn parse(raw: &str, user_id: &str) -> Result<Option<Self>, &'static str> {
         if raw.len() > MAX_RULE_BYTES {
             return Err("Track rules must fit in 4096 bytes.");
         }
