@@ -99,10 +99,26 @@ pub struct JamPlaying {
     pub song_id: i64,
     /// How far into it at `at_ms`, milliseconds.
     pub position_ms: i64,
-    /// When the host said so, unix milliseconds by the server's clock.
+    /// When that was so, unix milliseconds by the server's clock.
     pub at_ms: i64,
     /// False while paused.
     pub is_playing: bool,
+    /// The crossfade it plays with, when the page said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub fade: Option<JamFade>,
+}
+
+/// How the page that plays a Jam goes from one song to the next. Whoever
+/// plays along does it the same way, so both are at the next song together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct JamFade {
+    /// How long one song blends into the next, 0 to 12 seconds; 0 is off.
+    pub seconds: i64,
+    /// Whether it blends where a song fades out.
+    pub smart: bool,
+    /// Whether songs that follow each other on an album blend too.
+    pub inside_albums: bool,
 }
 
 impl ToSql for JamPlaying {

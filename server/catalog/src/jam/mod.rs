@@ -38,7 +38,7 @@ pub(crate) mod sql;
 pub use http::routes;
 pub use service::{JamError, JamService};
 
-use droppedneedle_kernel::events::JamChanged;
+use droppedneedle_kernel::events::{JamChanged, JamFade};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -68,6 +68,14 @@ pub struct JamWord {
     pub position_ms: i64,
     /// False while paused.
     pub is_playing: bool,
+    /// When that was so, unix milliseconds by the server's clock as the page
+    /// knows it. Absent, or over 10 seconds from the server's own time, it
+    /// is when the word arrived.
+    #[serde(default)]
+    pub at_ms: Option<i64>,
+    /// The crossfade it plays with.
+    #[serde(default)]
+    pub fade: Option<JamFade>,
 }
 
 /// A Jam that invites the caller. Nothing else of it shows before they join.

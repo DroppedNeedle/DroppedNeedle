@@ -155,7 +155,7 @@ describe('the page that plays a Jam', () => {
 					waiting: [],
 					queue: [],
 					songs: [],
-					playing: { ...start, song_id: 1, at_ms: time }
+					playing: { ...start, song_id: 1, at_ms: time, fade: start.fade ?? undefined }
 				};
 				jam.queue = start.track_ids.map(add);
 				return jam;
@@ -172,7 +172,8 @@ describe('the page that plays a Jam', () => {
 				if (!take && word.player !== jam.playing.player) {
 					return apiError(409, 'JAM_PLAYS_ELSEWHERE', 'Another page plays it');
 				}
-				return changed({ playing: { ...word, at_ms: time } });
+				const { at_ms, fade } = word;
+				return changed({ playing: { ...word, at_ms: at_ms ?? time, fade: fade ?? undefined } });
 			},
 			'GET /api/v3/me/play-queue': {
 				tracks: [],

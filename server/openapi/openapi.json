@@ -30301,7 +30301,7 @@
           "playback"
         ],
         "summary": "Record a native heartbeat (upsert presence).",
-        "description": "The answer says where the event stream has got to for the caller. A page\nthat has not heard that event by its next heartbeat has a dead stream.",
+        "description": "The answer says where the event stream has got to for the caller, and the\ntime. A page that has not heard that event by its next heartbeat has a\ndead stream.",
         "operationId": "heartbeat",
         "requestBody": {
           "content": {
@@ -30319,7 +30319,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/StreamHello"
+                  "$ref": "#/components/schemas/HeartbeatAnswer"
                 }
               }
             }
@@ -61088,6 +61088,28 @@
           "upgrade"
         ]
       },
+      "HeartbeatAnswer": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/StreamHello",
+            "description": "Where the event stream has got to for the caller."
+          },
+          {
+            "type": "object",
+            "required": [
+              "now_ms"
+            ],
+            "properties": {
+              "now_ms": {
+                "type": "integer",
+                "format": "int64",
+                "description": "The server's time as it answered, unix milliseconds, so a page that\nplays knows how far off its own clock is."
+              }
+            }
+          }
+        ],
+        "description": "The answer to a heartbeat."
+      },
       "HeldActionResponse": {
         "type": "object",
         "description": "What an action did.",
@@ -62690,6 +62712,30 @@
           }
         }
       },
+      "JamFade": {
+        "type": "object",
+        "description": "How the page that plays a Jam goes from one song to the next. Whoever\nplays along does it the same way, so both are at the next song together.",
+        "required": [
+          "seconds",
+          "smart",
+          "inside_albums"
+        ],
+        "properties": {
+          "inside_albums": {
+            "type": "boolean",
+            "description": "Whether songs that follow each other on an album blend too."
+          },
+          "seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long one song blends into the next, 0 to 12 seconds; 0 is off."
+          },
+          "smart": {
+            "type": "boolean",
+            "description": "Whether it blends where a song fades out."
+          }
+        }
+      },
       "JamInvite": {
         "type": "object",
         "description": "A Jam that invites the caller. Nothing else of it shows before they join.",
@@ -62827,7 +62873,11 @@
           "at_ms": {
             "type": "integer",
             "format": "int64",
-            "description": "When the host said so, unix milliseconds by the server's clock."
+            "description": "When that was so, unix milliseconds by the server's clock."
+          },
+          "fade": {
+            "$ref": "#/components/schemas/JamFade",
+            "description": "The crossfade it plays with, when the page said so."
           },
           "is_playing": {
             "type": "boolean",
@@ -63021,6 +63071,25 @@
           "is_playing"
         ],
         "properties": {
+          "at_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When that was so, unix milliseconds by the server's clock as the page\nknows it. Absent, or over 10 seconds from the server's own time, it\nis when the word arrived."
+          },
+          "fade": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/JamFade"
+              }
+            ],
+            "description": "The crossfade it plays with."
+          },
           "is_playing": {
             "type": "boolean",
             "description": "False while paused."

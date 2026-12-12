@@ -7541,8 +7541,9 @@ export interface paths {
         put?: never;
         /**
          * Record a native heartbeat (upsert presence).
-         * @description The answer says where the event stream has got to for the caller. A page
-         *     that has not heard that event by its next heartbeat has a dead stream.
+         * @description The answer says where the event stream has got to for the caller, and the
+         *     time. A page that has not heard that event by its next heartbeat has a
+         *     dead stream.
          */
         post: operations["heartbeat"];
         /** Clear one native device (stop presence). */
@@ -19134,6 +19135,15 @@ export interface components {
          * @enum {string}
          */
         HealthStatus: "ok" | "upgrade";
+        /** @description The answer to a heartbeat. */
+        HeartbeatAnswer: components["schemas"]["StreamHello"] & {
+            /**
+             * Format: int64
+             * @description The server's time as it answered, unix milliseconds, so a page that
+             *     plays knows how far off its own clock is.
+             */
+            now_ms: number;
+        };
         /** @description What an action did. */
         HeldActionResponse: {
             /** @description Files the library already held, so nothing was added. */
@@ -19820,6 +19830,21 @@ export interface components {
             /** @description The ids of the songs that wait for the host's OK, oldest first. */
             waiting?: number[];
         };
+        /**
+         * @description How the page that plays a Jam goes from one song to the next. Whoever
+         *     plays along does it the same way, so both are at the next song together.
+         */
+        JamFade: {
+            /** @description Whether songs that follow each other on an album blend too. */
+            inside_albums: boolean;
+            /**
+             * Format: int64
+             * @description How long one song blends into the next, 0 to 12 seconds; 0 is off.
+             */
+            seconds: number;
+            /** @description Whether it blends where a song fades out. */
+            smart: boolean;
+        };
         /** @description A Jam that invites the caller. Nothing else of it shows before they join. */
         JamInvite: {
             /** @description The display name its host chose, else "No display name". */
@@ -19887,9 +19912,11 @@ export interface components {
         JamPlaying: {
             /**
              * Format: int64
-             * @description When the host said so, unix milliseconds by the server's clock.
+             * @description When that was so, unix milliseconds by the server's clock.
              */
             at_ms: number;
+            /** @description The crossfade it plays with, when the page said so. */
+            fade?: components["schemas"]["JamFade"];
             /** @description False while paused. */
             is_playing: boolean;
             /** @description The host's page that plays, by the id it made up for itself. */
@@ -19972,6 +19999,15 @@ export interface components {
         };
         /** @description What a page of the host's says about the song it plays. */
         JamWord: {
+            /**
+             * Format: int64
+             * @description When that was so, unix milliseconds by the server's clock as the page
+             *     knows it. Absent, or over 10 seconds from the server's own time, it
+             *     is when the word arrived.
+             */
+            at_ms?: number | null;
+            /** @description The crossfade it plays with. */
+            fade?: null | components["schemas"]["JamFade"];
             /** @description False while paused. */
             is_playing: boolean;
             /**
@@ -54530,7 +54566,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["StreamHello"];
+                    "application/json": components["schemas"]["HeartbeatAnswer"];
                 };
             };
             /** @description Bad request body */
