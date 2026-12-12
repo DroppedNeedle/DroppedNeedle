@@ -2492,6 +2492,27 @@ async fn assert_filter_plans(db: &Db) {
         );
     }
 
+    // The rule predicate is composed at runtime. Prepare it with the FTS
+    // page, count and jump list so their aliases and bindings stay valid.
+    for text in [
+        sql::track_page_words(ListLen::new(1), TrackSort::Title, false, false),
+        sql::track_count_words(ListLen::new(1)),
+        sql::track_letters_words(ListLen::new(1), TrackSort::Title, false),
+    ] {
+        let plan = explain_unbound(db, &sql::track_rules_sql(text, true)).await;
+        assert!(!plan.is_empty());
+        for index in [
+            "idx_play_history_user_track",
+            "idx_target_history_user_played",
+        ] {
+            assert!(
+                plan.iter()
+                    .any(|step| step.starts_with("SEARCH h ") && step.contains(index)),
+                "history must seek {index}: {plan:?}"
+            );
+        }
+    }
+
     let artist_aliases = ["mla", "ml", "mlaa", "mlb", "mlae", "map", "ur"];
     for scope in [
         ArtistScope::All,

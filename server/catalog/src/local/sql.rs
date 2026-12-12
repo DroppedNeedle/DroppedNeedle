@@ -373,8 +373,8 @@ droppedneedle_kernel::sql! {
                     WHERE g.local_track_id = gt.id AND g.folded_name = argument))) \
                 AND (op = 'is' OR EXISTS (SELECT 1 FROM local_tracks gt \
                     WHERE gt.local_album_id = a.id AND +gt.availability = 'indexed' \
-                    AND (gt.genre_folded IS NOT NULL OR EXISTS (SELECT 1 FROM local_track_genres g \
-                        WHERE g.local_track_id = gt.id)))) \
+                    AND (gt.genre_folded <> '' OR EXISTS (SELECT 1 FROM local_track_genres g \
+                        WHERE g.local_track_id = gt.id AND g.folded_name <> '')))) \
          END) >= (SELECT required_matches FROM album_rule_account)";
     /// Owned copies whose edition is accepted (a release, no match flag,
     /// no custom edition), so a guess never counts tracks of a release the
@@ -655,8 +655,8 @@ droppedneedle_kernel::sql! {
             UNION ALL \
             SELECT rule_id, x.id FROM rules CROSS JOIN local_tracks x \
             WHERE field = 'genre' AND op = 'isNot' AND x.availability = 'indexed' AND x.genre_folded IS NOT argument \
-                AND (x.genre_folded IS NOT NULL OR EXISTS ( \
-                    SELECT 1 FROM local_track_genres g WHERE g.local_track_id = x.id \
+                AND (x.genre_folded <> '' OR EXISTS ( \
+                    SELECT 1 FROM local_track_genres g WHERE g.local_track_id = x.id AND g.folded_name <> '' \
                 )) AND NOT EXISTS ( \
                     SELECT 1 FROM local_track_genres g \
                     WHERE g.local_track_id = x.id AND g.folded_name = argument \

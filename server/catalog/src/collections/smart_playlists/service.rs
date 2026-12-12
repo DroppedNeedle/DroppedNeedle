@@ -80,11 +80,11 @@ impl<'a> SmartPlaylistsService<'a> {
                         "Unsupported smart playlist definition",
                     ));
                 }
-                definition
-                    .rules
-                    .clone()
-                    .checked(user_id)
-                    .map_err(CollectionsError::invalid)?;
+                crate::local::track_rules::SmartTrackFilter::parse(
+                    &encode(&definition.rules)?,
+                    user_id,
+                )
+                .map_err(CollectionsError::invalid)?;
                 Ok((name, 1, Some(encode(&definition)?)))
             }
             _ => Err(CollectionsError::invalid(
@@ -150,19 +150,22 @@ impl<'a> SmartPlaylistsService<'a> {
             .get(id, include_rule_groups)
             .await?
             .ok_or(CollectionsError::NotFound)?;
-        let missing = self.missing_cover_groups(&summary).await?;
-        self.summarize(user_id, def, &summary, &missing).await
+        self.summarize(user_id, def, summary).await
     }
 
     async fn summarize(
         &self,
         user_id: &str,
         def: SmartPlaylistDef,
-        ratings: &RatingSummary,
-        missing: &HashSet<String>,
+        ratings: Option<RatingSummary>,
     ) -> Result<SmartPlaylist, CollectionsError> {
         let Some(definition) = definition(&def)? else {
-            return Ok(ratings.apply(def, missing));
+            let ratings = match ratings {
+                Some(ratings) => ratings,
+                None => self.owned(user_id).rating_summary().await?,
+            };
+            let missing = self.missing_cover_groups(&ratings).await?;
+            return Ok(ratings.apply(def, &missing));
         };
         let page = ListPageQuery {
             limit: Some(i64::from(definition.limit.min(12))),
@@ -245,18 +248,18 @@ impl<'a> SmartPlaylistsService<'a> {
                         .to_owned(),
                 });
             }
+            CreateOutcome::KeyLimitReached => {
+                return Err(CollectionsError::invalid(
+                    "This account has reached the smart playlist create key limit.",
+                ));
+            }
             CreateOutcome::LimitReached => {
                 return Err(CollectionsError::invalid(&format!(
                     "You can save at most {MAX_SMART_PLAYLISTS} smart playlists"
                 )));
             }
         };
-        let summary = self.owned(user_id).rating_summary().await?;
-        let missing = self.missing_cover_groups(&summary).await?;
-        Ok((
-            self.summarize(user_id, def, &summary, &missing).await?,
-            reused,
-        ))
+        Ok((self.summarize(user_id, def, None).await?, reused))
     }
 
     pub async fn update(
@@ -271,9 +274,7 @@ impl<'a> SmartPlaylistsService<'a> {
             .owned(user_id)
             .update(id, name, min_rating, definition, if_revision)
             .await?;
-        let summary = self.owned(user_id).rating_summary().await?;
-        let missing = self.missing_cover_groups(&summary).await?;
-        self.summarize(user_id, def, &summary, &missing).await
+        self.summarize(user_id, def, None).await
     }
 
     pub async fn delete(

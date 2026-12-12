@@ -72,6 +72,23 @@ async fn phase_rated_tracks_paging_and_rating_changes(app: &TestApp) {
     let ada = app.login_user("page-ada").await;
     let bob = app.login_user("page-bob").await;
     phase_create_keys_are_account_scoped(app, &ada.authorization, &bob.authorization).await;
+    // Deleted playlists still protect their keys. Exhausting one listener's
+    // receipt budget cannot block another listener or unkeyed creates.
+    app.seed_with(
+        "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < 9999)
+         INSERT INTO catalog_smart_playlist_creates (user_id, idempotency_key) SELECT ?1, printf('key-%d',n) FROM seq",
+        [&bob.user_id],
+    ).await;
+    let body = json!({"name":"Too many","min_rating":4,"idempotency_key":"5bdf61c2-bbf0-4b34-a8c7-e56a363eb1f0"});
+    let (status, _) = app
+        .call(
+            "POST",
+            BASE,
+            &[("authorization", bob.authorization.as_str())],
+            Some(body),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     let auth = [("authorization", ada.authorization.as_str())];
     // Equal titles throughout exercise the file-id tie breaker at every boundary.
     app.seed(
@@ -236,6 +253,35 @@ async fn phase_rated_tracks_paging_and_rating_changes(app: &TestApp) {
         {"field":"plays","op":"is","value":0},
         {"field":"lastPlayed","op":"olderThan","value":90}
     ]},"sort":"title","order":"asc","limit":2});
+    // A group can fit the field limits but exceed the wire limit in UTF-8.
+    let mut oversized = definition.clone();
+    oversized["rules"]["rules"] = json!(vec![
+        json!({"field":"genre","op":"is","value":"音".repeat(160)});
+        8
+    ]);
+    let (status, _) = app
+        .call(
+            "POST",
+            BASE,
+            &auth,
+            Some(json!({"name":"Oversized", "definition": oversized})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, unchanged) = app
+        .call(
+            "GET",
+            &format!("{BASE}?include_rule_groups=true"),
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!(
+        unchanged.as_array().unwrap().len(),
+        1,
+        "invalid create committed"
+    );
+
     // A portable playlist cannot depend on an administrator's server totals.
     let mut restricted = definition.clone();
     restricted["sort"] = json!("server_plays");

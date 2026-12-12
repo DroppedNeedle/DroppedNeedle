@@ -100,7 +100,7 @@ pub struct SmartTrackFilter {
 }
 
 impl SmartTrackFilter {
-    pub(super) fn parse(raw: &str, user_id: &str) -> Result<Option<Self>, &'static str> {
+    pub(crate) fn parse(raw: &str, user_id: &str) -> Result<Option<Self>, &'static str> {
         Self::read_group(raw)?.checked(user_id)
     }
 

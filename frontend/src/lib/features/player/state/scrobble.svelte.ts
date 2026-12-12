@@ -22,6 +22,7 @@ import {
 	scrobbleRetryDelayMs,
 	formatServiceTooltip
 } from '$lib/features/player/state/scrobbleHelpers';
+import { applyEffects, playbackRecorded } from '$lib/queries/effects';
 import { registerUserSessionReset } from '$lib/utils/userSessionCleanup';
 
 export type NowPlayingSubmission = ScrobbleNowPlayingRequest;
@@ -189,12 +190,14 @@ function createScrobbleManager() {
 	): Promise<void> {
 		try {
 			const body = makeScrobbleSubmission(play, durationMs, timestamp);
+			const user = authStore.user?.id;
 			const data = await submitScrobble(body);
 			lastServiceDetail = Object.fromEntries(
 				Object.entries(data.services ?? {}).map(([k, v]) => [k, { queued: v.queued }])
 			);
 			if (data.accepted) {
 				status = 'scrobbled';
+				if (user && user === authStore.user?.id) void applyEffects(playbackRecorded(user));
 			} else {
 				status = 'error';
 				throw new Error('Scrobble not accepted');
