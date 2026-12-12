@@ -71,6 +71,7 @@ export class AudioEngine {
 	private context: AudioContext | null = null;
 	private decks: DeckNodes[] = [];
 	private filters: BiquadFilterNode[] = [];
+	private preamp: GainNode | null = null;
 	private analyser: AnalyserNode | null = null;
 	private freqData: Uint8Array<ArrayBuffer> | null = null;
 	private connected: readonly HTMLAudioElement[] = [];
@@ -119,8 +120,12 @@ export class AudioEngine {
 			});
 			source.connect(level);
 			level.connect(fade);
-			fade.connect(this.filters[0]);
 		}
+
+		const preamp = context.createGain();
+		this.preamp = preamp;
+		for (const { fade } of this.decks) fade.connect(preamp);
+		preamp.connect(this.filters[0]);
 
 		for (let i = 1; i < this.filters.length; i++) {
 			this.filters[i - 1].connect(this.filters[i]);
@@ -164,21 +169,45 @@ export class AudioEngine {
 		this.filters[index].gain.value = Math.max(EQ_MIN_GAIN, Math.min(EQ_MAX_GAIN, dB));
 	}
 
-	setAllGains(gains: readonly number[]): void {
+	setAllGains(gains: readonly number[], compensateBoost = false): void {
 		for (let i = 0; i < EQ_BAND_COUNT; i++) {
 			if (this.filters[i]) {
 				this.filters[i].gain.value = Math.max(EQ_MIN_GAIN, Math.min(EQ_MAX_GAIN, gains[i] ?? 0));
 			}
 		}
+		if (this.preamp && this.context) {
+			this.preamp.gain.value =
+				compensateBoost && gains.some((gain) => gain > 0)
+					? this.equalizerHeadroom(this.context.sampleRate)
+					: 1;
+		}
+	}
+
+	/** Allow for overlapping filters by measuring their combined response. */
+	private equalizerHeadroom(sampleRate: number): number {
+		const count = 256;
+		const frequencies = Float32Array.from(
+			{ length: count },
+			(_, i) => 15 * (sampleRate / 30) ** (i / count)
+		);
+		const magnitude = new Float32Array(count);
+		const phase = new Float32Array(count);
+		const combined = new Float32Array(count).fill(1);
+		for (const filter of this.filters) {
+			if (filter.gain.value === 0) continue;
+			filter.getFrequencyResponse(frequencies, magnitude, phase);
+			for (let i = 0; i < count; i++) combined[i] *= magnitude[i];
+		}
+		const peak = Math.max(1, ...combined);
+		// Half a dB of margin between sample points when the curve boosts.
+		return peak > 1 ? 10 ** (-0.5 / 20) / peak : 1;
 	}
 
 	setEnabled(enabled: boolean, storedGains: readonly number[]): void {
 		if (enabled) {
 			this.setAllGains(storedGains);
 		} else {
-			for (const filter of this.filters) {
-				filter.gain.value = 0;
-			}
+			this.setAllGains([]);
 		}
 	}
 
@@ -259,6 +288,8 @@ export class AudioEngine {
 			nodes.level.disconnect();
 			nodes.fade.disconnect();
 		}
+		this.preamp?.disconnect();
+		this.preamp = null;
 		this.analyser?.disconnect();
 		if (this.context && this.context.state !== 'closed') {
 			void this.context.close();
