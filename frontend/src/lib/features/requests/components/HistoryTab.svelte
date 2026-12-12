@@ -20,16 +20,17 @@
 
 	interface Props {
 		active: boolean;
+		requester?: HistoryRequester | '';
 		oncount?: (count: number) => void;
 	}
 
-	let { active, oncount }: Props = $props();
+	let { requester = $bindable(''), active, oncount }: Props = $props();
 
 	let historyPage = $state(1);
 	const historyPageSize = 20;
 	let historyFilter = $state<string | undefined>(undefined);
 	let historySort = $state<string | undefined>(undefined);
-	let requester = $state<HistoryRequester | ''>('');
+
 	const historyQuery = getRequestHistoryQuery(
 		() => ({
 			page: historyPage,
@@ -171,9 +172,11 @@
 			<RequestsEmpty
 				icon={Clock}
 				tone="muted"
-				title={requester || historyFilter ? 'No matching requests' : 'No history yet'}
+				title={(authStore.isAdmin && requester) || historyFilter
+					? 'No matching requests'
+					: 'No history yet'}
 			>
-				{requester || historyFilter
+				{(authStore.isAdmin && requester) || historyFilter
 					? 'No requests match these filters.'
 					: 'Completed and failed requests will appear here.'}
 			</RequestsEmpty>

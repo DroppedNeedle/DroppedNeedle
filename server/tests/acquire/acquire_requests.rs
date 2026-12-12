@@ -1872,6 +1872,16 @@ async fn admin_history_filters_by_owner_before_counting_and_paging() {
         dispatch.land(&task.id).await;
     }
 
+    let (invalid, _) = call(
+        &state,
+        Method::GET,
+        "/api/v3/requests/history?requester=unknown",
+        Some(ADMIN),
+        None,
+    )
+    .await;
+    assert_eq!(invalid, StatusCode::BAD_REQUEST);
+
     for (requester, total, owner) in [("mine", 1, ADMIN.0), ("others", 2, TRUSTED.0)] {
         let uri =
             format!("/api/v3/requests/history?requester={requester}&status=imported&page_size=1");
@@ -1886,6 +1896,18 @@ async fn admin_history_filters_by_owner_before_counting_and_paging() {
             StatusCode::FORBIDDEN
         );
     }
+
+    let (status, second) = call(
+        &state,
+        Method::GET,
+        "/api/v3/requests/history?requester=others&status=imported&page_size=1&page=2",
+        Some(ADMIN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(second["total"], 2);
+    assert_eq!(second["items"][0]["user_id"], TRUSTED.0);
 
     let (_, own) = call(
         &state,

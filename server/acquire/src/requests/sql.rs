@@ -13,6 +13,25 @@
 use droppedneedle_kernel::db::statement::ListLen;
 
 use super::sqlite::HistoryOrder;
+
+droppedneedle_kernel::sql_choice! {
+    /// Keep owner-only history indexable without broadening member access.
+    pub(crate) enum HistoryFilter {
+        Member,
+        Mine,
+        Others,
+    }
+}
+
+impl HistoryFilter {
+    fn predicate(self) -> &'static str {
+        match self {
+            Self::Member => MEMBER_FILTER,
+            Self::Mine => "rh.user_id = ?1",
+            Self::Others => "rh.user_id IS NOT ?1",
+        }
+    }
+}
 use droppedneedle_library::identity::asked_groups;
 use droppedneedle_library::{owned_album, owns_group, recording_mbid};
 
@@ -137,8 +156,7 @@ droppedneedle_kernel::sql! {
          request_history_requesters rr WHERE rr.musicbrainz_id_lower = rh.musicbrainz_id_lower \
          AND rr.user_id = ?1)) AND NOT EXISTS (SELECT 1 FROM request_history_dismissals d \
          WHERE d.musicbrainz_id_lower = rh.musicbrainz_id_lower AND d.user_id = ?1)))";
-    /// History filter: kind `?2` and status `?3` when set. Match member `?1`,
-    /// or compare the row's owner to that user when owner filter `?4` is set.
+    /// History filter: kind `?2` and status `?3`, followed by the caller's scope (`?1`).
     /// Status `reimportable` keeps the failed rows whose task passes the
     /// downloads reimport guard (`REIMPORTABLE` in the downloads SQL).
     fragment HISTORY_FILTER = " WHERE (?2 IS NULL OR rh.request_kind = ?2) \
@@ -148,8 +166,7 @@ droppedneedle_kernel::sql! {
              AND EXISTS (SELECT 1 FROM download_attempts a WHERE a.task_id = t.id \
                AND a.handle_json != '' \
                AND a.state IN ('preserved', 'cleanup_pending'))))) \
-         AND ((?4 IS NULL AND " + MEMBER_FILTER + ") \
-         OR (?4 IS NOT NULL AND (rh.user_id IS ?1) = ?4))";
+         AND ";
     /// One row by its key (`?1`).
     pub(crate) RECORD_BY_KEY = RECORD_SELECT + " WHERE rh.musicbrainz_id_lower = ?1";
     /// One row's listeners, the owner included.
@@ -303,7 +320,7 @@ droppedneedle_kernel::sql! {
         + MEMBER_FILTER
         + " ORDER BY rh.requested_at DESC, rh.musicbrainz_id_lower";
     /// How many history rows the filter passes.
-    pub(crate) HISTORY_COUNT = "SELECT COUNT(*) FROM request_history rh" + HISTORY_FILTER;
+    family HISTORY_COUNT = history_count;
     /// One history page, one statement per sort.
     family HISTORY_PAGE = history_page;
     /// Rows in status `?1`, oldest first.
@@ -670,17 +687,25 @@ pub(crate) fn request_states(keys: ListLen) -> String {
     )
 }
 
+pub(crate) fn history_count(filter: HistoryFilter) -> String {
+    format!(
+        "SELECT COUNT(*) FROM request_history rh{HISTORY_FILTER}{}",
+        filter.predicate()
+    )
+}
+
 /// One history page in `order`: caller `?1`, kind `?2`, status `?3`,
-/// owner filter `?4`, limit `?5`, offset `?6`.
-pub(crate) fn history_page(order: HistoryOrder) -> String {
+/// limit `?4`, offset `?5`.
+pub(crate) fn history_page(order: HistoryOrder, filter: HistoryFilter) -> String {
+    let predicate = filter.predicate();
     let order = match order {
         HistoryOrder::Oldest => "rh.requested_at ASC",
         HistoryOrder::Status => "rh.status ASC, rh.requested_at DESC",
         HistoryOrder::Newest => "rh.requested_at DESC",
     };
     format!(
-        "{RECORD_SELECT}{HISTORY_FILTER} ORDER BY {order}, rh.musicbrainz_id_lower \
-         LIMIT ?5 OFFSET ?6"
+        "{RECORD_SELECT}{HISTORY_FILTER}{predicate} ORDER BY {order}, rh.musicbrainz_id_lower \
+         LIMIT ?4 OFFSET ?5"
     )
 }
 

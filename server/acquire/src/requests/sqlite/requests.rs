@@ -1321,33 +1321,27 @@ impl RequestStore {
         offset: u32,
         limit: u32,
     ) -> Result<(Vec<RequestRecord>, u32), RequestsError> {
-        let page = sql::history_page(HistoryOrder::from_param(sort));
-        let (user, by_owner) = match scope {
-            HistoryScope::All => (None, None),
-            HistoryScope::Member(id) => (Some(id.to_owned()), None),
-            HistoryScope::Owner(id, requester) => (
-                Some(id.to_owned()),
-                Some(matches!(requester, HistoryRequester::Mine)),
-            ),
+        use sql::HistoryFilter;
+        let (user, filter) = match scope {
+            HistoryScope::All => (None, HistoryFilter::Member),
+            HistoryScope::Member(id) => (Some(id.to_owned()), HistoryFilter::Member),
+            HistoryScope::Owner(id, HistoryRequester::Mine) => {
+                (Some(id.to_owned()), HistoryFilter::Mine)
+            }
+            HistoryScope::Owner(id, HistoryRequester::Others) => {
+                (Some(id.to_owned()), HistoryFilter::Others)
+            }
         };
+        let page = sql::history_page(HistoryOrder::from_param(sort), filter);
+        let count = sql::history_count(filter);
         let status = status.map(str::to_owned);
         let (rows, total) = read(&self.db, "requests.history", move |conn| {
-            let total: i64 = conn.query_row(
-                sql::HISTORY_COUNT.text(),
-                params![user, kind, status, by_owner],
-                |row| row.get(0),
-            )?;
+            let total: i64 =
+                conn.query_row(&count, params![user, kind, status], |row| row.get(0))?;
             let rows = read_records(
                 conn,
                 &page,
-                params![
-                    user,
-                    kind,
-                    status,
-                    by_owner,
-                    i64::from(limit),
-                    i64::from(offset)
-                ],
+                params![user, kind, status, i64::from(limit), i64::from(offset)],
             )?;
             Ok((rows, total))
         })
