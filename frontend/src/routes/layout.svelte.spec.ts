@@ -1,5 +1,5 @@
 import { page } from 'vitest/browser';
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import { createRawSnippet, tick } from 'svelte';
 
@@ -665,6 +665,15 @@ describe('+layout.svelte auth-reactive session state (#155)', () => {
 		expect(serverEventsMock.start.mock.calls[0]).toEqual([
 			{ userId: testUser().id, isAdmin: true }
 		]);
+
+		// The first press lets every deck play before what was pressed claims one.
+		const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+		onTestFinished(() => play.mockRestore());
+		const unlocked: number[] = [];
+		const onPress = () => unlocked.push(play.mock.calls.length);
+		document.body.addEventListener('click', onPress, { once: true });
+		await page.getByTestId('page-content').click();
+		expect(unlocked).toEqual([2]);
 	});
 
 	it('starts session services after a warm in-app login without a remount', async () => {

@@ -614,6 +614,7 @@ describe('playerStore queue methods', () => {
 			playerStore.resumeSession();
 
 			expect(playerStore.queue[0].queueOrigin).toBe('context');
+			playerStore.play();
 			// The element starts at 0:00 while it loads; that is not the listener's spot.
 			await vi.waitFor(() => expect(capturedProgressCallbacks).not.toHaveLength(0));
 			capturedProgressCallbacks.forEach((cb) => cb(0, 180));
@@ -867,7 +868,8 @@ describe('track failure reporting', () => {
 				trackName: `Track ${i + 1}`,
 				trackNumber: i + 1,
 				availableSources: ['local'],
-				sourceIds: { local: id }
+				sourceIds: { local: id },
+				duration: 600
 			});
 		});
 	}
@@ -1189,13 +1191,23 @@ describe('track failure reporting', () => {
 				vi.mocked(createPlaybackSource).mockClear();
 				playerStore.resumeSession();
 				await vi.advanceTimersByTimeAsync(0);
+				// Shown at its spot, with nothing loaded: nobody listens yet.
+				expect(loads()).toHaveLength(0);
+				expect([playerStore.progress, playerStore.duration]).toEqual([95, 600]);
+				expect(storage.get(STORED)).toBe(kept);
 				if (gone) {
-					// Asked for once more, as any first failure is.
+					// Asked for once more, as any first failure is. The song they pressed Play on
+					// is gone, and nothing starts in its place.
+					serverAnswers = false;
+					playerStore.play();
+					await vi.advanceTimersByTimeAsync(0);
 					await outOfReach('missing');
 					await outOfReach('missing');
-				} else {
-					await outOfReach();
-					expect(storage.get(STORED)).toBe(kept);
+					serverAnswers = true;
+					expect(toastStore.notify).toHaveBeenLastCalledWith(
+						expect.stringMatching(/^Can't play "Track 1"/),
+						'error'
+					);
 				}
 			} else {
 				await playThree();
