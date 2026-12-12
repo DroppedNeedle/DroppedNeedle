@@ -150,6 +150,7 @@
 	"player": [
 		"components/AudioQualityBadge.svelte",
 		"components/EqPanel.svelte",
+		"components/EqualizerAssignmentDialog.svelte",
 		"components/LyricsPanel.svelte",
 		"components/NowPlayingIndicator.svelte",
 		"components/NowPlayingWidget.svelte",
@@ -163,6 +164,7 @@
 		"playback/queueHelpers.ts",
 		"playback/streamUrl.ts",
 		"playback/types.ts",
+		"queries/equalizer.svelte.ts",
 		"queries/lyrics.svelte.ts",
 		"state/audioFocus.svelte.ts",
 		"state/eq.svelte.ts",

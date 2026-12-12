@@ -33,10 +33,11 @@
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Knob from '$lib/ui/Knob.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
+	import SavedEqualizerPresets from './SavedEqualizerPresets.svelte';
 
 	const id = $props.id();
 	const isYouTube = $derived(playerStore.nowPlaying?.sourceType === 'youtube');
-	const locked = $derived(isYouTube || !eqStore.enabled);
+	const locked = $derived(isYouTube || !eqStore.enabled || eqStore.adaptive);
 
 	const TRACK_HEIGHT = 260;
 	const GAIN_RANGE = EQ_MAX_GAIN - EQ_MIN_GAIN;
@@ -175,6 +176,15 @@
 		</p>
 	{/if}
 
+	<ToggleRow
+		label="Adjust for my music"
+		description="Use the preset assigned to the current song, playlist, album or genre."
+		bind:checked={() => eqStore.adaptive, eqStore.setAdaptive}
+	/>
+	{#if eqStore.adaptive}
+		<p class="text-sm text-muted">{eqStore.adaptiveName ?? 'Flat'}</p>
+	{/if}
+
 	<div class="flex items-center gap-2" class:dn-eq-locked={locked}>
 		<span class="shrink-0 text-sm font-semibold" aria-hidden="true">Equalizer preset</span>
 		<select
@@ -200,6 +210,8 @@
 		/>
 	</div>
 
+	<SavedEqualizerPresets {locked} />
+
 	<div class="dn-eq-bands" class:dn-eq-locked={locked}>
 		<div class="dn-eq-scale" style:height="{TRACK_HEIGHT}px" aria-hidden="true">
 			{#each DB_TICKS as tick (tick)}
@@ -208,9 +220,9 @@
 		</div>
 
 		{#each { length: EQ_BAND_COUNT } as _, i (i)}
-			{@const band = fill(eqStore.gains[i])}
+			{@const band = fill(eqStore.appliedGains[i])}
 			<div class="dn-eq-band">
-				<span class="dn-eq-value" aria-hidden="true">{formatGain(eqStore.gains[i])}</span>
+				<span class="dn-eq-value" aria-hidden="true">{formatGain(eqStore.appliedGains[i])}</span>
 				<div
 					class="dn-eq-track"
 					class:dn-eq-track--dragging={draggingIndex === i}
@@ -228,13 +240,13 @@
 					aria-disabled={locked}
 					aria-valuemin={EQ_MIN_GAIN}
 					aria-valuemax={EQ_MAX_GAIN}
-					aria-valuenow={eqStore.gains[i]}
-					aria-valuetext="{eqStore.gains[i]} dB"
+					aria-valuenow={eqStore.appliedGains[i]}
+					aria-valuetext="{eqStore.appliedGains[i]} dB"
 				>
 					<span class="dn-eq-rail"></span>
 					<span class="dn-eq-zero" style:top="{gainToY(0)}px"></span>
 					<span class="dn-eq-fill" style:top={band.top} style:height={band.height}></span>
-					<span class="dn-eq-thumb" style:top="{gainToY(eqStore.gains[i]) - 8}px"></span>
+					<span class="dn-eq-thumb" style:top="{gainToY(eqStore.appliedGains[i]) - 8}px"></span>
 				</div>
 				<span class="dn-eq-hz" aria-hidden="true">{EQ_FREQUENCY_LABELS[i]}</span>
 			</div>

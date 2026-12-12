@@ -350,6 +350,11 @@ droppedneedle_kernel::sql! {
     UNION ALL SELECT local_track_id, 1 FROM local_track_aliases WHERE alias = ?1 \
     UNION ALL SELECT ?1, 2) \
     ORDER BY rank LIMIT 1";
+    /// The same precedence as CURRENT_TRACK for a JSON array of local ids.
+    pub fragment CURRENT_TRACKS = "SELECT q.key AS position, q.value AS requested, \
+        COALESCE(t.id, a.local_track_id, q.value) AS current_id FROM json_each(?1) q \
+        LEFT JOIN local_tracks t ON t.id = q.value AND t.availability = 'indexed' \
+        LEFT JOIN local_track_aliases a ON t.id IS NULL AND a.alias = q.value";
     /// Albums with a missing, unaliased row mapped to a release track that an
     /// indexed row of the same album is also mapped to, over every missing
     /// row. Reads each album's indexed rows by album.

@@ -23,6 +23,7 @@ import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQue
 import { LOCAL_KEYS } from '$lib/features/library/queries/LocalV3Keys';
 import { LyricsQueryKeyFactory } from '$lib/queries/featureKeys';
 import { RatingQueryKeyFactory } from '$lib/queries/featureKeys';
+import { EqualizerQueryKeyFactory } from '$lib/queries/featureKeys';
 import { RequestQueryKeyFactory } from '$lib/features/requests/queries/RequestQueryKeyFactory';
 import { SearchQueryKeyFactory } from '$lib/features/search/queries/SearchQueryKeyFactory';
 import { WantedQueryKeyFactory } from '$lib/queries/featureKeys';
@@ -394,6 +395,12 @@ export const EFFECTS = {
 	 * The caller toggled counting imported ListenBrainz listens in Your year:
 	 * their year list, every year review, and their scrobble preferences.
 	 */
+	equalizerAssignmentsChanged: (userId: UserId): Sweep[] => [
+		{ key: EqualizerQueryKeyFactory.resolve(userId) }
+	],
+	equalizerPresetsStale: (userId: UserId): Sweep[] => [
+		{ key: EqualizerQueryKeyFactory.presets(userId), exact: true }
+	],
 	yearReviewListensChanged: (userId: UserId): Sweep[] => [
 		{ key: YearReviewQueryKeyFactory.all(userId) },
 		{ key: ScrobblePreferencesQueryKeyFactory.get(userId) }
@@ -927,6 +934,8 @@ export const artistLinkChanged = fact('artistLinkChanged');
 export const playlistSourcesDropped = fact('playlistSourcesDropped');
 export const discoverRadioChanged = fact('discoverRadioChanged');
 export const yearReviewListensChanged = fact('yearReviewListensChanged');
+export const equalizerPresetsStale = fact('equalizerPresetsStale');
+export const equalizerAssignmentsChanged = fact('equalizerAssignmentsChanged');
 
 const FAVORITE_LIST_SEGMENTS = new Set([
 	'albums',
