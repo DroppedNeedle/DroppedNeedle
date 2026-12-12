@@ -3,7 +3,8 @@
 	import { SvelteSet } from 'svelte/reactivity';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { GitMerge } from 'lucide-svelte';
+	import RecordingCopiesDialog from './RecordingCopiesDialog.svelte';
+	import { Copy, GitMerge } from 'lucide-svelte';
 	import { createShareLink } from '$lib/features/profile/queries/shares.svelte';
 	import ShareLinkModal from '$lib/features/profile/components/ShareLinkModal.svelte';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
@@ -132,14 +133,15 @@
 		Boolean(localAlbumQuery.data && localAlbumQuery.data.track_count === 0)
 	);
 	const shareLink = createShareLink();
+	let copiesOf = $state<{ id: string; title: string }>();
 	const trackMenuItems: typeof albumState.getTrackContextMenuItems = (
 		track,
 		resolvedLocal,
 		resolvedJellyfin,
 		resolvedNavidrome = null,
 		resolvedPlex = null
-	) =>
-		albumState.getTrackContextMenuItems(
+	) => {
+		const items = albumState.getTrackContextMenuItems(
 			track,
 			resolvedLocal,
 			resolvedJellyfin,
@@ -149,6 +151,15 @@
 				? () => void shareLink.share('track', resolvedLocal.track_file_id)
 				: undefined
 		);
+		if (resolvedLocal?.recording_mbid) {
+			items.push({
+				label: 'Find other copies',
+				icon: Copy,
+				onclick: () => (copiesOf = { id: resolvedLocal.track_file_id, title: resolvedLocal.title })
+			});
+		}
+		return items;
+	};
 	const canForgetEmpty = $derived(
 		Boolean(authStore.isAdmin && openCopyEmpty && localAlbumQuery.data?.can_forget)
 	);
@@ -766,6 +777,9 @@
 	/>
 {/if}
 
+{#if copiesOf}
+	<RecordingCopiesDialog track={copiesOf} onclose={() => (copiesOf = undefined)} />
+{/if}
 {#if forgetDialogOpen && localAlbumQuery.data}
 	<ForgetAlbumModal
 		albumId={localAlbumQuery.data.id}
