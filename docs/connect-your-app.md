@@ -100,6 +100,16 @@ Follow `next_cursor` as the next request's `cursor` until it is null. A page hol
 500 tracks. The playlist can span any number of pages, and reads reflect current
 ratings and file availability. Start at the first page again after editing the rule.
 
+### Equalizer presets
+
+In the web player’s **Sound** panel, name and save the current curve, or choose a saved preset to apply it on this browser.
+
+Native v3 clients can save up to 32 named ten-band curves per account. Read the curve list and its revision at `GET /api/v3/me/equalizer-presets`. To save, use `PUT` with the complete list and the revision you read. If the server returns 409, reload before saving again.
+
+Each player applies its own equalizer. Output correction and the current equalizer mode are device preferences.
+
+Adaptive players can save preset assignments for tracks, playlists, albums and genres. Resolve up to 32 local tracks at once with `POST /api/v3/me/equalizer-presets/resolve` and a `track_ids` array. Match each response by `requested_track_id`. Include `playlist_id` only when playback started from that playlist. A matching track assignment wins first, followed by playlist, album, the highest-priority matching genre and the listener's default. Use the returned rule to show which curve is active. Combine the saved output correction with that curve on the player.
+
 ## Share links
 
 A share link is a link to songs that anyone can open, with no account. It opens a page that shows what was shared: one song in its sleeve, an album with its track list, or a playlist with each song's cover. Make one with **Share link** in the menu of a song, an album or a playlist in the web app, which shows the link with buttons to share or copy it, or with a Subsonic app's Share button (Arpeggi has one). The web app makes links, and links open, with the OpenSubsonic API off; a Subsonic app needs it on to make them. The page offers no download button, but it plays the original files, so whoever has the link can save them. **Open in** links, under a shared song or in each song's menu, search for it on Spotify, Apple Music, YouTube Music and Deezer, for a friend who listens there.
