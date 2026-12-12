@@ -185,6 +185,31 @@ describe('NativeAudioSource', () => {
 			hoisted.dispatch('playing');
 			expect(states.at(-1)).toBe('playing');
 		}
+
+		{
+			// A conversion is asked for at its spot, never at the very end, and counts from there.
+			fresh();
+			const convert = async (duration: number, start: number) => {
+				const urlAt = (seconds: number) => `/pipe?start_seconds=${seconds}`;
+				const source = new NativeAudioSource('local', {
+					deck,
+					url: '/pipe',
+					seekable: true,
+					transcode: { duration, start, urlAt }
+				});
+				const loadPromise = source.load();
+				hoisted.dispatch('canplay');
+				await loadPromise;
+				return source;
+			};
+			await convert(200, 250);
+			expect(hoisted.audio.src).toBe('/pipe?start_seconds=199');
+			expect((await convert(200, 95)).getCurrentTime()).toBe(95);
+
+			// With no known length, the element's own is what is left of the song.
+			hoisted.audio.duration = 60;
+			expect((await convert(0, 95)).getDuration()).toBe(155);
+		}
 	});
 
 	it('claims a playback audio session when a song starts', async () => {

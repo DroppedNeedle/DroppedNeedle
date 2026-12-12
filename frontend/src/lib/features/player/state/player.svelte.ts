@@ -204,6 +204,8 @@ interface BuiltSource {
 	url: string | undefined;
 	format: TranscodeFormat | null;
 	seekable: boolean;
+	/** Where it plays from without a seek, in seconds: only a conversion starts past 0. */
+	start: number;
 }
 
 function itemKey(item: QueueItem): string {
@@ -643,14 +645,21 @@ function createPlayerStore() {
 
 	/**
 	 * Builds the source for an item on a free deck, touching none of the
-	 * player's state: the load that plays it applies what it says.
+	 * player's state: the load that plays it applies what it says. A conversion
+	 * is asked for from `start` on.
 	 */
-	function buildSource(item: QueueItem, directFailed: boolean): BuiltSource {
+	function buildSource(item: QueueItem, directFailed: boolean, start = 0): BuiltSource {
 		const format =
 			item.sourceType === 'youtube' ? null : transcodeTarget(item.format, directFailed);
 		const url = streamUrlFor(item, format ? { format } : undefined);
 		if (item.sourceType === 'youtube') {
-			return { source: createPlaybackSource('youtube'), url, format: null, seekable: true };
+			return {
+				source: createPlaybackSource('youtube'),
+				url,
+				format: null,
+				seekable: true,
+				start: 0
+			};
 		}
 		const sourceType = item.sourceType;
 		const source = createPlaybackSource(item.sourceType, {
@@ -665,6 +674,7 @@ function createPlayerStore() {
 			transcode: format
 				? {
 						duration: item.duration ?? 0,
+						start,
 						urlAt: (seconds) =>
 							streamUrlFor(
 								{ sourceType, trackSourceId: item.trackSourceId },
@@ -673,7 +683,13 @@ function createPlayerStore() {
 					}
 				: undefined
 		});
-		return { source, url, format, seekable: source.isSeekable?.() ?? true };
+		return {
+			source,
+			url,
+			format,
+			seekable: source.isSeekable?.() ?? true,
+			start: format ? start : 0
+		};
 	}
 
 	/** What a built source says about the current track becomes the player's. */
@@ -738,7 +754,8 @@ function createPlayerStore() {
 		}
 		let built: BuiltSource;
 		try {
-			built = buildSource(item, recovery.directFailed);
+			// The spot as it is now: a seek made meanwhile moved it, and costs no second conversion.
+			built = buildSource(item, recovery.directFailed, landAt ?? 0);
 		} catch (e) {
 			handleTrackError(
 				gen,
@@ -775,12 +792,11 @@ function createPlayerStore() {
 			if (item.sourceType !== 'youtube' && !listenerPaused) source.play();
 			await loadPromise;
 			if (!isCurrent(gen)) return;
-			const spot = landAt;
+			const spot = landAt ?? built.start;
 			landAt = null;
-			if (spot) {
-				source.seekTo(spot);
-				progress = spot;
-			}
+			// A conversion was started there; anything else, or a later seek, goes there now.
+			if (spot !== built.start) source.seekTo(spot);
+			progress = spot;
 			if (listenerPaused) playbackState = 'paused';
 			else if (item.sourceType === 'youtube') source.play();
 		} catch (e) {

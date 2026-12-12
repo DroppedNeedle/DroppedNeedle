@@ -26,6 +26,8 @@ type NativeSourceType = 'jellyfin' | 'local' | 'navidrome' | 'plex';
 export interface LiveTranscode {
 	/** The track's length in seconds, 0 when it is not known. */
 	duration: number;
+	/** Where in the track the first pipe starts, in seconds. */
+	start: number;
 	urlAt(seconds: number): string;
 }
 
@@ -181,7 +183,9 @@ export class NativeAudioSource implements PlaybackSource {
 			});
 			this.registerListener('stalled', onStalled);
 
-			this.audio.src = this.url;
+			this.audio.src = this.transcode
+				? this.pipeFrom(this.transcode, this.transcode.start)
+				: this.url;
 			this.audio.volume = this.pendingVolume / 100;
 			this.audio.load();
 		});
@@ -216,13 +220,9 @@ export class NativeAudioSource implements PlaybackSource {
 		if (!this.seekable) {
 			return;
 		}
+		if (this.transcode) return this.restartPipe(this.transcode, seconds);
 		const clamped = Math.max(0, seconds);
 		const dur = this.getDuration();
-		if (this.transcode) {
-			// A pipe started at the very end would answer nothing and read as a failure.
-			this.restartPipe(this.transcode, dur > 1 ? Math.min(clamped, dur - 1) : clamped);
-			return;
-		}
 		this.audio.currentTime = dur > 0 ? Math.min(clamped, dur) : clamped;
 	}
 
@@ -242,7 +242,8 @@ export class NativeAudioSource implements PlaybackSource {
 	getDuration(): number {
 		if (this.transcode?.duration) return this.transcode.duration;
 		const total = this.audio.duration;
-		return Number.isFinite(total) ? total : 0;
+		// A pipe's own length is what was left of the track from where it started.
+		return Number.isFinite(total) ? this.pipeStart + total : 0;
 	}
 
 	destroy(): void {
@@ -298,11 +299,18 @@ export class NativeAudioSource implements PlaybackSource {
 		this.rejectLoad?.(new Error(message));
 	}
 
+	/** The address of a pipe that starts at `seconds`, which the position then counts from. */
+	private pipeFrom(transcode: LiveTranscode, seconds: number): string {
+		// A pipe started at the very end would answer nothing and read as a failure.
+		const last = transcode.duration > 1 ? transcode.duration - 1 : Infinity;
+		this.pipeStart = Math.min(Math.max(0, seconds), last);
+		return transcode.urlAt(this.pipeStart);
+	}
+
 	private restartPipe(transcode: LiveTranscode, seconds: number): void {
 		const wasPlaying = !this.audio.paused;
 		this.asking = null;
-		this.pipeStart = seconds;
-		this.audio.src = transcode.urlAt(seconds);
+		this.audio.src = this.pipeFrom(transcode, seconds);
 		this.audio.load();
 		if (wasPlaying) this.play();
 	}
