@@ -147,3 +147,49 @@ describe('local album artwork in the queue', () => {
 			.not.toBeInTheDocument();
 	});
 });
+
+describe('dragging a song in the queue', () => {
+	it('moves the one that was picked up, whatever happens to the list meanwhile', async () => {
+		fakeApi({
+			'GET /api/v3/library/tracks/{id}/loudness': {
+				track_gain_db: null,
+				track_peak: null,
+				album_gain_db: null,
+				album_peak: null
+			}
+		});
+		playerStore.playQueue(
+			[0, 1, 2, 3, 4, 5].map((n) => ({ ...item(n), playlistTrackId: `mix:${n}` })),
+			1
+		);
+		await renderWithQuery(QueueList, { oncleared: () => undefined }, { client: queryClient });
+		const row = (n: number) => page.getByRole('button', { name: new RegExp(`Song ${n}`) });
+		await expect.element(row(5)).toBeVisible();
+		const drag = (type: string, n: number) =>
+			row(n)
+				.element()
+				.dispatchEvent(
+					new DragEvent(type, {
+						bubbles: true,
+						cancelable: true,
+						dataTransfer: new DataTransfer()
+					})
+				);
+
+		// A played song leaves the front, and the video of the one picked up is found.
+		drag('dragstart', 3);
+		playerStore.patchQueueItemByPlaylistTrackId('mix:3', { trackSourceId: 'found' });
+		playerStore.removeFromQueue(0);
+		await expect.element(row(0)).not.toBeInTheDocument();
+		drag('dragover', 5);
+		drag('drop', 5);
+
+		expect(playerStore.queue.map((song) => song.trackName)).toEqual([
+			'Song 1',
+			'Song 2',
+			'Song 4',
+			'Song 5',
+			'Song 3'
+		]);
+	});
+});

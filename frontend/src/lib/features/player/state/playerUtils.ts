@@ -32,8 +32,15 @@ export function dealLap(length: number, lastPlayed: number | undefined): number[
 	return order;
 }
 
-export function stampOrigin(items: QueueItem[], origin: QueueOrigin): QueueItem[] {
-	return items.map((item) => ({ ...item, queueOrigin: origin }));
+let entries = 0;
+
+/** The items as entries of a queue, each put there by `origin`, else by what it says itself. */
+export function stampOrigin(items: QueueItem[], origin?: QueueOrigin): QueueItem[] {
+	return items.map((item) => ({
+		...item,
+		queueOrigin: origin ?? item.queueOrigin ?? 'context',
+		entry: ++entries
+	}));
 }
 
 // The listening room manages its queue inline, so its "added to queue" toasts are noise there.
