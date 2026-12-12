@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-unsafe-function-type */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import type { QueueItem } from '$lib/features/player/playback/types';
 
 type StateCallback = (state: import('$lib/features/player/playback/types').PlaybackState) => void;
@@ -513,6 +513,29 @@ describe('playerStore queue methods', () => {
 			await vi.waitFor(() => expect(playerStore.nowPlaying?.trackName).toBe('Track 1'));
 			expect(playerStore.currentIndex).toBe(0);
 			expect(playerStore.queue).toHaveLength(6);
+		});
+
+		it('plays a shuffled queue in a fresh order each time round', () => {
+			// What the three shuffles draw. Each ends on Track 4, as the orders of a short queue often do.
+			const draws = [0.9, 0.9, 0.9, 0.9, 0.9, 0, 0.9, 0, 0.9];
+			const random = vi.spyOn(Math, 'random').mockImplementation(() => draws.shift() ?? 0.9);
+			onTestFinished(() => random.mockRestore());
+			repeatAs('queue');
+			playerStore.playQueue(makeItems(4), 0, true);
+
+			const rounds = [[], [], []].map(() =>
+				Array.from({ length: 4 }, () => {
+					const playing = playerStore.currentQueueItem?.trackNumber;
+					playerStore.nextTrack();
+					return playing;
+				})
+			);
+
+			expect(rounds).toEqual([
+				[1, 2, 3, 4],
+				[2, 1, 3, 4],
+				[3, 2, 1, 4]
+			]);
 		});
 
 		it('plays this track again when it ends, while Next still moves on', async () => {
