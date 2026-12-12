@@ -209,15 +209,3 @@ export function reorderItems<T>(items: T[], fromIndex: number, toIndex: number):
 	newItems.splice(toIndex, 0, moved);
 	return newItems;
 }
-
-export function reorderShuffleItems(
-	shuffleOrder: number[],
-	fromPos: number,
-	toPos: number
-): number[] {
-	if (fromPos === toPos) return shuffleOrder;
-	const newOrder = [...shuffleOrder];
-	const [moved] = newOrder.splice(fromPos, 1);
-	newOrder.splice(toPos, 0, moved);
-	return newOrder;
-}

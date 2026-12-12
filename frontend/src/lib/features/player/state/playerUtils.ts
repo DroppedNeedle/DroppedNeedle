@@ -36,10 +36,6 @@ export function stampOrigin(items: QueueItem[], origin: QueueOrigin): QueueItem[
 	return items.map((item) => ({ ...item, queueOrigin: origin }));
 }
 
-export function stampSingleOrigin(item: QueueItem, origin: QueueOrigin): QueueItem {
-	return { ...item, queueOrigin: origin };
-}
-
 // The listening room manages its queue inline, so its "added to queue" toasts are noise there.
 let queueMutationToastsSuppressed = false;
 
