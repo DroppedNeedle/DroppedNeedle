@@ -10,9 +10,10 @@
 //! count that does not fit the album's tracklist, and an indexer may send
 //! none. The size step is what sets a pack that names the album without
 //! saying so in its title (a bundle of albums, a video) behind the release
-//! that is the album. Size only ranks: no release is left out for it (the
-//! download settings' size limit does that). Ties keep the indexer's order,
-//! so the list is the same on every failover.
+//! that is the album. Size only ranks here. A release larger than the album
+//! can be in any format ([`album_size_bound`]) is refused by the source, and
+//! the download settings' size limit refuses what is above it. Ties keep the
+//! indexer's order, so the list is the same on every failover.
 
 use super::{SearchTarget, TrackWant};
 use crate::downloads::plan::ExpectedTrack;
@@ -167,6 +168,18 @@ fn size_fit_for(release: &UsenetRelease, names: &[&str], seconds: f64) -> SizeFi
     } else {
         SizeFit::Plausible
     }
+}
+
+/// The most a release of the album can weigh in any format, in bytes: its
+/// playing time as 24-bit/192 kHz stereo PCM, with the same room for parity
+/// files and artwork (about 5.5 GB for 40 minutes). `None` unless every track
+/// has a length: an estimate may order releases, but not rule one out.
+pub fn album_size_bound(tracklist: &[ExpectedTrack]) -> Option<u64> {
+    let seconds: f64 = tracklist
+        .iter()
+        .map(|track| track.duration_seconds.filter(|seconds| *seconds > 0.0))
+        .sum::<Option<f64>>()?;
+    (seconds > 0.0).then_some((seconds * HI_RES_BYTE_RATE * ROOM) as u64)
 }
 
 /// Best album fit first; stable.
@@ -459,6 +472,17 @@ mod tests {
             release_fit(&pack, &partial, &policy).size,
             SizeFit::Over(2400 * MIB)
         );
+
+        // Whatever the format, the album's bound is its playing time as
+        // 24-bit/192 kHz stereo PCM with the same room. It rules a release
+        // out, so one unknown length (or one of zero) leaves no bound.
+        assert_eq!(
+            album_size_bound(&target(Some(240.0)).tracklist),
+            Some(5_529_600_000)
+        );
+        assert_eq!(album_size_bound(&partial.tracklist), None);
+        assert_eq!(album_size_bound(&target(Some(0.0)).tracklist), None);
+        assert_eq!(album_size_bound(&[]), None);
     }
 
     #[test]

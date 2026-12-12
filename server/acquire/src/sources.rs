@@ -33,6 +33,7 @@ use unicode_normalization::UnicodeNormalization as _;
 use super::client_error::ClientError;
 use super::downloads::TrackPosition;
 use super::downloads::journal::Journal;
+use super::downloads::plan::ExpectedTrack;
 use super::downloads::quarantine::Blocklist;
 use super::downloads::source_tag::SourceTag;
 use super::downloads::sources::{
@@ -48,7 +49,7 @@ use super::slskd::folders::{RankRequest, rank_listing};
 use super::slskd::query::LadderStage;
 use super::slskd::{EnqueueFile, ReqwestSlskdHttp, SlskdRepository};
 use super::target::reasons::TrackReason;
-use super::target::releases::{order_releases, order_track_releases};
+use super::target::releases::{album_size_bound, order_releases, order_track_releases};
 use super::target::soulseek::{self, SoulseekMiss};
 use super::target::{SearchTarget, TargetError, Targets};
 use super::usenet::indexer::{Indexer, IndexerQuery};
@@ -1396,22 +1397,13 @@ impl UsenetSource {
         .await
     }
 
-    /// How a release is outside the download settings: quality outside the
-    /// recipe/band, size over the cap, an ignored term, or a missing required
-    /// term. `names` is what was asked for, which the title's words never
-    /// count against for quality checks.
-    fn refusals(&self, hit: &IndexerResult, names: &[&str]) -> Vec<CandidateRefusal> {
-        usenet_refusals(&self.policy, hit, names)
-    }
-
     /// The best releases for a task that are neither blocklisted nor
     /// already tried, in preference order. Usenet has no folder search, so
     /// a single track is fetched as part of an album release; only when
     /// every album release is used up does the walk go on to releases
     /// found for the track alone, ordered by size against the track's
     /// length, with the reason recorded. Nothing to take answers why:
-    /// [`Reason::NothingAllowed`] when the settings refused what was
-    /// listed.
+    /// [`Reason::NothingAllowed`] when what was listed was refused.
     async fn pick(
         &self,
         task: &TaskRow,
@@ -1465,8 +1457,8 @@ impl UsenetSource {
     }
 
     /// A manual search: the album's releases from every indexer, ordered
-    /// as the automatic path orders them, with those outside the download
-    /// settings after the rest. Blocklisted releases are left out.
+    /// as the automatic path orders them, with the refused ones after the
+    /// rest. Blocklisted releases are left out.
     async fn search_album(&self, target: &SearchTarget) -> Result<Vec<Candidate>, SourceError> {
         if !self.clients.adds().is_configured() || !target.has_album() {
             return Ok(Vec::new());
@@ -1479,7 +1471,12 @@ impl UsenetSource {
             .iter()
             .filter(|hit| !self.not_an_upgrade(hit, &names, target.held_tier))
             .map(|hit| {
-                Candidate::from_release(hit, target, &self.policy, self.refusals(hit, &names))
+                Candidate::from_release(
+                    hit,
+                    target,
+                    &self.policy,
+                    usenet_refusals(&self.policy, hit, &names, &target.tracklist),
+                )
             })
             .partition(|candidate| !candidate.is_refused());
         listing.extend(refused);
@@ -1487,8 +1484,8 @@ impl UsenetSource {
         Ok(listing)
     }
 
-    /// The album's releases minus the blocklisted ones, including those
-    /// outside the download settings (a person may pick one).
+    /// The album's releases minus the blocklisted ones, including the
+    /// refused ones (a person may pick one).
     async fn unblocked_albums(
         &self,
         target: &SearchTarget,
@@ -2063,10 +2060,15 @@ fn usenet_not_an_upgrade(
     })
 }
 
+/// Why an automatic pick never takes a release: it is outside the download
+/// settings, or larger than the album of `tracklist` can be. `names` is what
+/// was asked for, which the title's words never count against for quality
+/// checks.
 fn usenet_refusals(
     policy: &UsenetPolicy,
     hit: &IndexerResult,
     names: &[&str],
+    tracklist: &[ExpectedTrack],
 ) -> Vec<CandidateRefusal> {
     let mut refusal = Vec::new();
     if !policy.accepts_release(&hit.usenet.category_ids, &hit.usenet.title, names) {
@@ -2074,6 +2076,9 @@ fn usenet_refusals(
     }
     if !policy.within_size_cap(hit.usenet.size_bytes) {
         refusal.push(CandidateRefusal::OverSizeCap);
+    }
+    if album_size_bound(tracklist).is_some_and(|bound| hit.usenet.size_bytes > bound) {
+        refusal.push(CandidateRefusal::TooLargeForAlbum);
     }
     if policy.has_ignored_term(&hit.usenet.title) {
         refusal.push(CandidateRefusal::IgnoredTerm);
@@ -2118,7 +2123,7 @@ async fn usenet_candidates(
     policy: &UsenetPolicy,
     now: f64,
     query: &IndexerQuery<'_>,
-    held_tier: Option<QualityTier>,
+    target: &SearchTarget,
 ) -> (Vec<IndexerResult>, Vec<IndexerResult>, Vec<IndexerResult>) {
     let names: Vec<&str> = match query {
         IndexerQuery::Album(target) => {
@@ -2151,10 +2156,10 @@ async fn usenet_candidates(
         IndexerQuery::Track { .. } => true,
     });
     let (upgrade_eligible, not_upgrade): (Vec<_>, Vec<_>) =
-        listed.partition(|hit| !usenet_not_an_upgrade(hit, &names, held_tier));
+        listed.partition(|hit| !usenet_not_an_upgrade(hit, &names, target.held_tier));
     let (allowed, refused): (Vec<_>, Vec<_>) = upgrade_eligible
         .into_iter()
-        .partition(|hit| usenet_refusals(policy, hit, &names).is_empty());
+        .partition(|hit| usenet_refusals(policy, hit, &names, &target.tracklist).is_empty());
     (allowed, refused, not_upgrade)
 }
 
@@ -2171,14 +2176,7 @@ async fn pick_usenet_releases(
         !blocked.blocks(&identity) && !tried.contains(&identity)
     };
     let (albums, mut refused, mut not_upgrade) = if target.has_album() {
-        usenet_candidates(
-            indexers,
-            policy,
-            now,
-            &IndexerQuery::Album(target),
-            target.held_tier,
-        )
-        .await
+        usenet_candidates(indexers, policy, now, &IndexerQuery::Album(target), target).await
     } else {
         (Vec::new(), Vec::new(), Vec::new())
     };
@@ -2207,7 +2205,7 @@ async fn pick_usenet_releases(
             artist: &track.artist,
             title: &track.title,
         },
-        target.held_tier,
+        target,
     )
     .await;
     refused.extend(more_refused);
@@ -2292,22 +2290,41 @@ mod tests {
         let blocked = Blocklist::default();
         let tried = HashSet::new();
 
+        // Ten four-minute tracks: the album can weigh 5,529,600,000 bytes.
+        let sized = |title: &str, bytes: u64| {
+            let mut hit = hit(title, &[3040]);
+            hit.usenet.size_bytes = bytes;
+            hit
+        };
+        let mut timed = base_target();
+        timed.tracklist = (1..=10)
+            .map(|number| ExpectedTrack {
+                track_number: number,
+                disc_number: 1,
+                duration_seconds: Some(240.0),
+                recording_mbid: None,
+                title: None,
+                release_track_mbid: None,
+                isrcs: Vec::new(),
+            })
+            .collect();
+
         // Single-track fallback records NoAlbumRelease (not AlbumReleasesExhausted)
-        // when only [Discography] / [Karaoke] album releases existed, and orders
-        // the track's own releases by size against its length: a discography
-        // listed first goes after the single.
-        let mut discography = hit("Portishead - Discography [FLAC]", &[3040]);
-        discography.usenet.size_bytes = 9_000_000_000;
-        let mut single = hit("Portishead - Sour Times [FLAC]", &[3040]);
-        single.usenet.size_bytes = 40_000_000;
+        // when only [Discography] / [Karaoke] album releases existed. Of the
+        // track's own releases the discography is larger than the album can be
+        // and goes; the rest are ordered by size against the track's length.
         let track_indexer: Arc<dyn Indexer> = Arc::new(StaticIndexer {
             album_hits: vec![
                 hit("Portishead - Dummy [Discography] [FLAC]", &[3040]),
                 hit("Portishead - Dummy [Karaoke] [FLAC]", &[3040]),
             ],
-            track_hits: vec![discography, single],
+            track_hits: vec![
+                sized("Portishead - Discography [FLAC]", 9_000_000_000),
+                sized("Portishead - Sour Times EP [FLAC]", 300_000_000),
+                sized("Portishead - Sour Times [FLAC]", 40_000_000),
+            ],
         });
-        let mut single_track = base_target();
+        let mut single_track = timed.clone();
         single_track.track = Some(TrackWant {
             artist: "Portishead".to_owned(),
             title: "Sour Times".to_owned(),
@@ -2324,9 +2341,48 @@ mod tests {
         )
         .await
         .expect("falls back to single track");
-        assert_eq!(picked.len(), 2);
-        assert_eq!(picked[0].usenet.title, "Portishead - Sour Times [FLAC]");
+        let titles: Vec<&str> = picked.iter().map(|hit| hit.usenet.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Portishead - Sour Times [FLAC]",
+                "Portishead - Sour Times EP [FLAC]",
+            ]
+        );
         assert_eq!(lone_reason, Some(TrackReason::NoAlbumRelease));
+
+        // One byte over the album's bound goes and one at it stays; alone, the
+        // one over leaves nothing allowed. With one length unknown there is no
+        // bound and it is taken.
+        let over = sized("Portishead - Dummy [WEB] [FLAC]", 5_529_600_001);
+        let at = sized("Portishead - Dummy (1994) [FLAC]", 5_529_600_000);
+        let mut gap = timed.clone();
+        gap.tracklist[0].duration_seconds = None;
+        for (listed, target, expected) in [
+            (
+                vec![over.clone(), at.clone()],
+                &timed,
+                Ok(vec![at.usenet.title]),
+            ),
+            (vec![over.clone()], &timed, Err(Reason::NothingAllowed)),
+            (vec![over.clone()], &gap, Ok(vec![over.usenet.title])),
+        ] {
+            let indexer: Arc<dyn Indexer> = Arc::new(StaticIndexer {
+                album_hits: listed,
+                track_hits: Vec::new(),
+            });
+            let picked = pick_usenet_releases(
+                &[indexer],
+                &policy,
+                1_700_000_000.0,
+                target,
+                &blocked,
+                &tried,
+            )
+            .await
+            .map(|(hits, _)| hits.into_iter().map(|hit| hit.usenet.title).collect());
+            assert_eq!(picked, expected);
+        }
 
         // [Discography] [OGG] is filtered by Hard marker before refusals,
         // returning Reason::NoSource (never Reason::NothingAllowed).

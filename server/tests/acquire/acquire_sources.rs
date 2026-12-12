@@ -833,10 +833,13 @@ async fn a_copy_turned_down_as_not_better_is_not_picked_again() {
 /// PAR2 files and RAR volumes), a count that fits no ten-track list, and the
 /// indexer sends none for the pack. The search lists the album before it,
 /// which is the order the automatic pick and the search review follow, and
-/// the pack is still there to pick.
+/// the pack is still there to pick. A release far larger than the album can
+/// be in any format is listed last, refused for that reason, for a person to
+/// pick.
 #[tokio::test]
 async fn a_pack_listed_first_comes_after_the_album_it_ties_with() {
     use droppedneedle_acquire::downloads::plan::ExpectedTrack;
+    use droppedneedle_acquire::search_jobs::candidates::{CandidateRefusal, CandidateTier};
 
     const MIB: u64 = 1024 * 1024;
     let mock = SabnzbdMock::new();
@@ -854,8 +857,9 @@ async fn a_pack_listed_first_comes_after_the_album_it_ties_with() {
     };
     let body = format!(
         r#"<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">
- <channel>{}{}</channel>
+ <channel>{}{}{}</channel>
 </rss>"#,
+        item("Portishead - Dummy [WEB] [FLAC]", 9000 * MIB, None),
         item(
             "Portishead - Dummy + Third + Portishead [FLAC]",
             1100 * MIB,
@@ -905,11 +909,18 @@ async fn a_pack_listed_first_comes_after_the_album_it_ties_with() {
         [
             "Portishead - Dummy (1994) [FLAC]",
             "Portishead - Dummy + Third + Portishead [FLAC]",
+            "Portishead - Dummy [WEB] [FLAC]",
         ]
     );
     assert!(
-        listed.iter().all(|candidate| !candidate.is_refused()),
-        "the size only orders: the download settings set no limit"
+        listed[..2].iter().all(|candidate| !candidate.is_refused()),
+        "the size only orders what the album can weigh: the download settings set no limit"
+    );
+    assert_eq!(listed[2].view.tier, CandidateTier::Refused);
+    assert_eq!(
+        listed[2].view.refusal,
+        vec![CandidateRefusal::TooLargeForAlbum],
+        "nothing weighs 9000 MiB at 40 minutes, in any format"
     );
 }
 

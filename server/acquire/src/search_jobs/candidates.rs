@@ -10,9 +10,10 @@
 //! no indexer key is ever written to the database.
 //!
 //! A candidate outside the download settings (quality band, size cap,
-//! terms, minimum score) is still listed, with every reason it is outside
-//! them and tier [`CandidateTier::Refused`], after every candidate that is
-//! not. Automatic picks never take one; a person may, after confirming.
+//! terms, minimum score), or a Usenet release larger than its album can be
+//! in any format, is still listed, with every reason it is refused and tier
+//! [`CandidateTier::Refused`], after every candidate that is not. Automatic
+//! picks never take one; a person may, after confirming.
 //! What cannot be fetched at all (blocklisted, password-protected, past
 //! retention, nothing importable) is never listed.
 
@@ -55,8 +56,9 @@ pub enum CandidateTier {
     Refused,
 }
 
-/// Why a candidate is outside the download settings. Declared in the order
-/// the page names them: the first that applies is shown.
+/// Why an automatic pick never takes a candidate: it is outside the download
+/// settings, or larger than its album can be. Declared in the order the page
+/// names them: the first that applies is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CandidateRefusal {
@@ -64,6 +66,8 @@ pub enum CandidateRefusal {
     QualityOutsideRange,
     /// It is bigger than the size cap.
     OverSizeCap,
+    /// It is larger than its album can be in any format (Usenet only).
+    TooLargeForAlbum,
     /// Its title holds an ignored term.
     IgnoredTerm,
     /// Its title lacks a required term.
@@ -78,6 +82,7 @@ impl CandidateRefusal {
         match self {
             Self::QualityOutsideRange => "its format or quality isn't in your settings",
             Self::OverSizeCap => "it is over your size limit",
+            Self::TooLargeForAlbum => "it is larger than the album can be in any format",
             Self::IgnoredTerm => "its title has a term you ignore",
             Self::RequiredTermMissing => "its title lacks a term you require",
             Self::BelowMinimumScore => "the source scores it below your minimum",
@@ -160,8 +165,8 @@ pub struct SearchCandidateView {
     pub tier: CandidateTier,
     /// Why, in one sentence.
     pub note: CandidateNote,
-    /// Every way it is outside the download settings, the one to show
-    /// first. Empty when it is inside them.
+    /// Every reason an automatic pick never takes it, the one to show
+    /// first. Empty when there is none.
     #[serde(default)]
     pub refusal: Vec<CandidateRefusal>,
     /// Soulseek peer or plugin account, when there is one.
@@ -310,7 +315,7 @@ pub fn mark_turned_down(candidates: &mut [Candidate], turned_down: &RejectedCopi
 }
 
 impl Candidate {
-    /// Outside the download settings: automatic picks never take it.
+    /// Automatic picks never take it.
     pub fn is_refused(&self) -> bool {
         !self.view.refusal.is_empty()
     }
