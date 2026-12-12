@@ -240,7 +240,8 @@ impl<'a> Page<'a> {
         let sent = |field: &str| message.get(field).is_some();
         let moved = |field: &str| self.held[field] != before[field];
         let lists = moved("queue") || moved("waiting");
-        assert_eq!(sent("people"), moved("people"), "{message}");
+        let song = self.held["playing"]["song_id"] != before["playing"]["song_id"];
+        assert_eq!(sent("people"), moved("people") || song, "{message}");
         assert_eq!(
             (sent("queue"), sent("waiting")),
             (lists, lists),
@@ -560,8 +561,14 @@ async fn a_jam_is_shared_with_the_people_invited_and_tells_each_change() {
     }
 
     // The host goes past Sam's song, and it comes next. Back and on again,
-    // it was heard and stays where it is.
+    // it was heard and stays where it is. Everyone also hears of the name
+    // Sam has saved meanwhile.
+    let auth = [("authorization", sam.authorization.as_str())];
+    let name = Some(json!({"display_name": "Samuel"}));
+    let (status, answer) = app.call("PATCH", "/api/v3/me", &auth, name).await;
+    assert_eq!(status.as_u16(), 200, "{answer}");
     pages.change(&ada, plays(&queue[1])).await;
+    assert_eq!(pages.host.held["people"][1]["name"], json!("Samuel"));
     assert_eq!(pages.titles("queue"), ["1", "2", "5", "3", "4"]);
     for song in [&five, &queue[0], &queue[2]] {
         pages.change(&ada, plays(song)).await;

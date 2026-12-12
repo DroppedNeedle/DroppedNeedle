@@ -19775,7 +19775,7 @@ export interface components {
          *     Two things change with no message and no new revision: a person whose
          *     account is deleted is gone, a host with the whole Jam, and one who chose
          *     another display name has it. Only a read, or the next message with
-         *     `people`, shows either.
+         *     `people`, shows either, and that comes with the next song at the latest.
          */
         JamChanged: {
             /**
@@ -19794,7 +19794,7 @@ export interface components {
             now_ms: number;
             /**
              * @description Everyone in it or asked to it. Absent when nobody came, went or
-             *     changed state.
+             *     changed state and the same song plays.
              */
             people?: components["schemas"]["JamPerson"][];
             /** @description What plays. */

@@ -128,7 +128,7 @@ impl FromSql for JamPlaying {
 /// Two things change with no message and no new revision: a person whose
 /// account is deleted is gone, a host with the whole Jam, and one who chose
 /// another display name has it. Only a read, or the next message with
-/// `people`, shows either.
+/// `people`, shows either, and that comes with the next song at the latest.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct JamChanged {
     /// The Jam.
@@ -146,7 +146,7 @@ pub struct JamChanged {
     /// What plays.
     pub playing: JamPlaying,
     /// Everyone in it or asked to it. Absent when nobody came, went or
-    /// changed state.
+    /// changed state and the same song plays.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub people: Option<Vec<JamPerson>>,

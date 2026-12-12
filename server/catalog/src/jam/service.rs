@@ -422,6 +422,9 @@ impl JamService {
                     return Err(JamError::Conflict(GONE));
                 }
                 list.name(song_id);
+                // A name saved meanwhile goes out with each new song: nothing
+                // tells a Jam of one.
+                jam.people_moved = true;
             }
             jam.row.playing = playing;
             Ok(())
