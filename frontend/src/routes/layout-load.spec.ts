@@ -29,6 +29,8 @@ vi.stubGlobal('localStorage', {
 	setItem: (key: string, value: string) => storage.set(key, value),
 	removeItem: (key: string) => storage.delete(key)
 });
+// browser is mocked true below, and the sign-in redirect reads the address's fragment
+vi.stubGlobal('window', { location: { hash: '' } });
 
 vi.mock('$app/environment', () => ({ browser: true }));
 // imported for its side effect (applying the theme), which needs a DOM
