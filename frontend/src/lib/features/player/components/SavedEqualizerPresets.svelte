@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { createUuid } from '$lib/utils/uuid';
 	import { useEqualizerPresets, type Preset } from '../queries/equalizer.svelte';
 	import { eqStore } from '../state/eq.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
@@ -37,7 +38,7 @@
 	}
 
 	function add() {
-		const id = crypto.randomUUID();
+		const id = createUuid();
 		void write([...presets, { id, name: name.trim(), gains_db: [...eqStore.gains] }], id);
 	}
 </script>
