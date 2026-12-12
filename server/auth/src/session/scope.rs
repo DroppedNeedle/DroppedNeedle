@@ -44,6 +44,8 @@ pub const GLOBAL_DENY_EXACT: &[&str] = &[
     "/api/v3/remotes/{source}/connection",
     "/api/v3/events/stream",
     "/api/v3/custom-cards/runtime",
+    "/api/v3/jams/{jam_id}/guest-link",
+    "/api/v3/jams/{jam_id}/guest-link/guests/{guest_id}",
 ];
 
 /// Strict `GET`/`HEAD` exact route template allowlist for `stats_health` keys.
@@ -163,6 +165,8 @@ mod tests {
             "/api/v3/me/connections/lastfm",
             "/api/v3/me/shares",
             "/api/v3/me/shares/{share_id}",
+            "/api/v3/jams/{jam_id}/guest-link",
+            "/api/v3/jams/{jam_id}/guest-link/guests/{guest_id}",
             "/api/v3/remotes/{source}/connection",
             "/api/v3/admin/users",
             "/api/v3/admin/users/{id}/role",

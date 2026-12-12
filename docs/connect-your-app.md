@@ -68,6 +68,10 @@ Administrators can look up server play counts with
 `artists`, `albums` and `tracks` arrays. The response has counts by ID
 and omits items with zero plays.
 
+While you host a Jam, a Subsonic app's play queue is the Jam, so you can play it from the app. When the app saves its queue, its changes reach the Jam: the order, the songs it added or took out, and the song playing. Songs other people added since the app last loaded the queue stay where they were, and the app shows them the next time it loads the queue: a Subsonic app can't be told about a change as it happens, so the web app is the only place the Jam updates live. When the app moves on to the next song, the Jam moves with it. Once the Jam ends, the app has the queue it last saved. After the server restarts, load the queue in the app once before you change it there.
+
+The Jam you're in is also one of your playlists in a Subsonic app, named as the Jam. Add songs to it there, and they join the Jam as if you'd added them on the web: while the host approves songs, they wait for the host's OK and show in the playlist once let in. You can take out the songs you added. Only the host renames or ends the Jam, and the playlist goes when you leave it or it ends.
+
 Discover keeps playlists for you in your apps: "This week's set" (the albums of your weekly set your library holds), "From your shelves" (your own albums played a lot but not lately, and the ones you asked for and never played) and one for each of your Daily Mixes (its tracks your library holds, named as the mix). The app makes them and changes them by itself; you can play them in your apps but not edit them, and the web UI doesn't list them, as Discover shows them there already. A list whose section you switched off on Discover is left out, and "Discover playlists in apps" under Profile > Scrobbling & Discovery turns them all off. "Forget my history" removes them.
 
 Similar songs (Subsonic `getSimilarSongs`) and instant mixes (Jellyfin's Instant Mix and Similar) come from your library only. Once an admin turns on sound analysis (Settings > Library) and it has analysed nine in ten of your tracks, they are the tracks that sound like the song, album or artist; until then, and for a track it hasn't analysed yet, the album artist's own tracks. While it has, Subsonic apps that support the OpenSubsonic `sonicSimilarity` extension can also ask for tracks that sound alike and for a path of songs from one track to another. An artist's similar artists list the artists in your library that Discover found close to it. A track is transcoded only when the app asks for another format or a lower bitrate. A Jellyfin app gets at most 20,000 items per request, and apps that page through a list get the rest. The details, including sign-in limits, pictures and ids, are in [Music apps](discovery.md#music-apps).
@@ -114,3 +118,15 @@ A share link is a link to songs that anyone can open, with no account. It opens 
 - **The address:** links use the first `https` address under Settings > Security > [Public address](reverse-proxy-and-security.md#public-address), else the address the app or browser used. For links that work outside your network, your reverse proxy only has to publish addresses that start with `/share/` (after any `BASE_PATH`); the rest of the server can stay private.
 
 The page counts its visits, at most one a minute, which the app can show; a chat app fetching its preview counts as one. Each address may open share pages at the rate limit for requests without sign-in.
+
+### Guest links
+
+A Jam's host can make a guest link, for people at the party without an account. It's a share link with a 6-digit code: the link asks for a name and the code, and a QR code of the link with `#code=` and the code after it fills the code in. A guest sees what the Jam plays and what's next, searches the library and suggests songs, which wait for the host's OK while the host approves songs, and takes out their own. Guests don't listen, and see nothing else on the server. The host sees each guest's name on their songs.
+
+- **The same rules as share links:** off until an admin turns share links on, and only admins and trusted users who may download make one. It shows in your share links, and in an app's, where deleting it turns it off.
+- **It lasts a day at most,** and stops when the Jam ends or the host turns it off. One Jam has one link: a new link replaces the old one and its guests.
+- **Ten wrong codes lock it** to new guests, and the host makes a new one. Guests already in carry on.
+- **Fair shares:** a guest has at most 10 songs still to play, and a link takes 50 guests.
+- **Cut off at once:** a guest the host takes off, or every guest of a link turned off, is turned away on their next step. Their songs the host let in stay in the Jam, and those still waiting go.
+
+Until the web app has a guest link screen, the host makes one through the API: `POST /api/v3/jams/{jam_id}/guest-link` answers the link's `path` and `code`, `GET` on the same address lists its guests, `DELETE` turns it off, and `DELETE .../guest-link/guests/{guest_id}` takes one guest off.

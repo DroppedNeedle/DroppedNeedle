@@ -22,7 +22,7 @@ use axum::extract::{ConnectInfo, MatchedPath, Path, RawQuery, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 
 use crate::jellyfin::QueryTokens;
 use crate::settings::LiveSettings;
@@ -39,7 +39,7 @@ use crate::subsonic::value::{
 use crate::subsonic::{
     Credentials, Ctx, Settings, classify, endpoint, failure, normalize_endpoint,
 };
-use crate::subsonic::{picture, share, share_page};
+use crate::subsonic::{guest, picture, share, share_page};
 use droppedneedle_auth::compat_auth::jellyfin::{MAX_AUTH_VALUE_LENGTH, extract_token};
 use droppedneedle_auth::compat_auth::prod::{CompatPasswords, SecretMatch};
 use droppedneedle_auth::compat_auth::subsonic::decode_subsonic_password;
@@ -542,6 +542,9 @@ pub fn subsonic_routes(state: SubsonicState) -> CompatRoutes {
         .at(picture::PATH, get(subsonic_picture).head(subsonic_picture))
         .at("/share/fonts/{file}", get(share_font).head(share_font))
         .at("/share/{token}", get(share_page).head(share_page))
+        .at("/share/{token}/join", post(share_join))
+        .at("/share/{token}/suggest", post(share_suggest))
+        .at("/share/{token}/remove", post(share_remove))
         .at("/share/{token}/{index}", get(share_song).head(share_song))
         .at(
             "/share/{token}/{index}/cover",
@@ -636,18 +639,129 @@ async fn share_page(
         return StatusCode::NOT_FOUND.into_response();
     };
     let settings = state.settings.subsonic();
-    share_response(
-        share::page(
-            &state.store,
-            &settings,
-            &id,
-            &sig,
-            head,
-            share_address(&state.settings, &state.listener, None).as_deref(),
-        )
-        .await,
-        head,
-    )
+    let opened = match share::opened(&state.store, &settings, &id, &sig).await {
+        Ok(Some(row)) if row.jam_id.is_some() => {
+            let ctx = guest_ctx(&state);
+            guest::page(&ctx, &row, &sig, raw_query.as_deref(), request.headers()).await
+        }
+        Ok(Some(row)) => {
+            let base = share_address(&state.settings, &state.listener, None);
+            share::page(&state.store, row, &sig, head, base.as_deref()).await
+        }
+        Ok(None) => share::Opened::Closed,
+        Err(()) => share::Opened::Failed,
+    };
+    share_response(opened, head)
+}
+
+fn guest_ctx(state: &SubsonicState) -> guest::GuestCtx<'_> {
+    guest::GuestCtx {
+        store: &state.store,
+        settings: &state.settings,
+        listener: &state.listener,
+    }
+}
+
+/// What a guest link's form asks for.
+#[derive(Clone, Copy)]
+enum GuestForm {
+    Join,
+    Suggest,
+    Remove,
+}
+
+/// A guest link's form, posted from its page. Every refusal is the same
+/// empty 404.
+async fn guest_form(
+    state: SubsonicState,
+    path: Result<Path<String>, axum::extract::rejection::PathRejection>,
+    raw_query: Option<String>,
+    request: Request,
+    form: GuestForm,
+) -> Response {
+    let closed = || StatusCode::NOT_FOUND.into_response();
+    let (Ok(Path(id)), Some(sig)) = (path, share::sig_of(raw_query.as_deref())) else {
+        return closed();
+    };
+    let settings = state.settings.subsonic();
+    let row = match share::opened(&state.store, &settings, &id, &sig).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return closed(),
+        Err(()) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    // A form from another site, a sibling subdomain included, is refused
+    // where the browser says where it came from; `SameSite=Strict` covers
+    // only other sites.
+    let cross_site = header(request.headers(), "sec-fetch-site")
+        .is_some_and(|site| !matches!(site, "same-origin" | "none"));
+    if cross_site {
+        return closed();
+    }
+    let is_form = header(request.headers(), "content-type")
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|mime| {
+            mime.trim()
+                .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+        });
+    if !is_form {
+        return closed();
+    }
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0);
+    let scheme = request.uri().scheme_str().unwrap_or("http").to_owned();
+    let (parts, body) = request.into_parts();
+    let Ok(body) = axum::body::to_bytes(body, guest::MAX_FORM_BYTES).await else {
+        return closed();
+    };
+    let Ok(fields) = crate::subsonic::params::decode_pairs(&body) else {
+        return closed();
+    };
+    let ctx = guest_ctx(&state);
+    let opened = match form {
+        GuestForm::Join => {
+            let arrival = guest::Arrival {
+                scheme: &scheme,
+                headers: &parts.headers,
+                peer,
+            };
+            guest::join(&ctx, &row, &sig, &fields, &arrival).await
+        }
+        GuestForm::Suggest => guest::change(&ctx, &row, &sig, &fields, &parts.headers, true).await,
+        GuestForm::Remove => guest::change(&ctx, &row, &sig, &fields, &parts.headers, false).await,
+    };
+    share_response(opened, false)
+}
+
+/// A guest gives a guest link's code and their name.
+async fn share_join(
+    State(state): State<SubsonicState>,
+    path: Result<Path<String>, axum::extract::rejection::PathRejection>,
+    RawQuery(raw_query): RawQuery,
+    request: Request,
+) -> Response {
+    guest_form(state, path, raw_query, request, GuestForm::Join).await
+}
+
+/// A guest suggests a song.
+async fn share_suggest(
+    State(state): State<SubsonicState>,
+    path: Result<Path<String>, axum::extract::rejection::PathRejection>,
+    RawQuery(raw_query): RawQuery,
+    request: Request,
+) -> Response {
+    guest_form(state, path, raw_query, request, GuestForm::Suggest).await
+}
+
+/// A guest takes one of their songs out.
+async fn share_remove(
+    State(state): State<SubsonicState>,
+    path: Result<Path<String>, axum::extract::rejection::PathRejection>,
+    RawQuery(raw_query): RawQuery,
+    request: Request,
+) -> Response {
+    guest_form(state, path, raw_query, request, GuestForm::Remove).await
 }
 
 /// A font the share pages use, so they need nothing outside `/share/`.

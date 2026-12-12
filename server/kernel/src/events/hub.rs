@@ -176,6 +176,7 @@ fn replayable(retained: &Retained, user_id: &str) -> VecDeque<Arc<Frame>> {
         .filter(|frame| match frame.replay {
             Replay::State => true,
             Replay::Notice => frame.at.elapsed() <= NOTICE_REPLAY_WINDOW,
+            Replay::Never => false,
         })
         .cloned()
         .collect();

@@ -17,6 +17,7 @@ import { NativeAudioSource } from './NativeAudioSource';
 import type { TranscodeFormat } from './transcodeTarget';
 import type { PlaybackSource, QueueItem } from './types';
 import { crossfade } from '../state/crossfade.svelte';
+import { jamSession } from '../state/jamSession.svelte';
 
 // B starts this long before A ends, so a start timer up to about 60 ms late
 // still comes before A's end: a short overlap rather than a gap.
@@ -175,6 +176,11 @@ export function createTransition(hooks: TransitionHooks) {
 		next = null;
 	}
 
+	/** The crossfade's length: none in a Jam, where devices play together and change songs at once. */
+	function crossfadeSeconds(): number {
+		return jamSession.active ? 0 : crossfade.seconds;
+	}
+
 	/** A's sound edges, while smart fades are on. */
 	function edgesFor(a: Playing): SoundEdges | null {
 		return crossfade.smart ? (a.edges ?? null) : null;
@@ -190,7 +196,8 @@ export function createTransition(hooks: TransitionHooks) {
 	 */
 	function plan(a: Playing, b: Preload, position: number, length: number): Move | null {
 		if (!a.item || !(a.source instanceof NativeAudioSource)) return null;
-		const { seconds, insideAlbums } = crossfade.settings;
+		const { insideAlbums } = crossfade.settings;
+		const seconds = crossfadeSeconds();
 		const onAlbum = followsOnAlbum(a.item, b.item);
 		if (seconds > 0 && (insideAlbums || !onAlbum)) {
 			const shorter = Math.min(length, b.item.duration || b.source.getDuration() || length);
@@ -308,7 +315,7 @@ export function createTransition(hooks: TransitionHooks) {
 		 */
 		earliestStart(length: number): number {
 			const edges = current ? edgesFor(current) : null;
-			return earliestStart(length, crossfade.seconds, edges);
+			return earliestStart(length, crossfadeSeconds(), edges);
 		},
 
 		/** The player loaded `playing` itself (not through a move): it plays at full. */

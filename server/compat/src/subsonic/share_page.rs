@@ -105,7 +105,7 @@ static POLICY: LazyLock<String> = LazyLock::new(|| {
 });
 
 /// `'sha256-<base64>'` of an inline block, for the page's content-security policy.
-fn hash(block: &str) -> String {
+pub(super) fn hash(block: &str) -> String {
     format!(
         "'sha256-{}'",
         base64::engine::general_purpose::STANDARD.encode(Sha256::digest(block.as_bytes()))
@@ -113,7 +113,7 @@ fn hash(block: &str) -> String {
 }
 
 /// HTML-escape text from the library or the share's owner.
-fn escape(text: &str) -> String {
+pub(super) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
@@ -130,7 +130,7 @@ fn escape(text: &str) -> String {
 
 /// `text` percent-encoded for a URL's path segment or query value: every
 /// byte but RFC 3986's unreserved characters is escaped.
-fn percent_encode(text: &str) -> String {
+pub(super) fn percent_encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
@@ -290,9 +290,10 @@ fn preview_tags(
     )
 }
 
-fn headers() -> Vec<(String, String)> {
+/// A share page's headers, under content-security policy `policy`.
+pub(super) fn headers(policy: String) -> Vec<(String, String)> {
     vec![
-        ("Content-Security-Policy".to_owned(), POLICY.clone()),
+        ("Content-Security-Policy".to_owned(), policy),
         ("X-Content-Type-Options".to_owned(), "nosniff".to_owned()),
         ("Referrer-Policy".to_owned(), "no-referrer".to_owned()),
         ("Cache-Control".to_owned(), "no-store".to_owned()),
@@ -556,7 +557,7 @@ pub(super) fn render(
     Rendered {
         status: 200,
         content_type: "text/html; charset=utf-8".to_owned(),
-        headers: headers(),
+        headers: headers(POLICY.clone()),
         body: html.into_bytes(),
         stream: None,
     }

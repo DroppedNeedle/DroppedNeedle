@@ -87,6 +87,7 @@
 	],
 	"health": ["components/problemText.ts", "queries/problems.svelte.ts"],
 	"home": ["queries/home.svelte.ts", "queries/layouts.svelte.ts", "queries/widgetData.svelte.ts"],
+	"jam": ["components/JamBand.svelte", "components/JamSync.svelte"],
 	"library": [
 		"components/AlbumHistory.svelte",
 		"components/ArtistAppearancesSection.svelte",
@@ -166,6 +167,8 @@
 		"queries/lyrics.svelte.ts",
 		"state/audioFocus.svelte.ts",
 		"state/eq.svelte.ts",
+		"state/jamSession.svelte.ts",
+		"state/nowPlayingReporter.svelte.ts",
 		"state/nowPlayingMerged.svelte.ts",
 		"state/player.svelte.ts",
 		"state/queueSync.svelte.ts",
