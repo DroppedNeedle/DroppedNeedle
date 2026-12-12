@@ -382,7 +382,8 @@ describe('+layout.svelte sidebar', () => {
 			'GET /api/v3/following/concerts/unseen-count': { count: 0 },
 			'GET /api/v3/following/new-releases/unseen-count': { count: 0 },
 			'GET /api/v3/me/section-prefs': { pages: {} },
-			'GET /api/v3/me/play-queue': NO_SAVED_QUEUE
+			'GET /api/v3/me/play-queue': NO_SAVED_QUEUE,
+			'GET /api/v3/jams/mine': { jam: null, invites: [] }
 		});
 		authStore.setUser({ ...testUser('user'), id: 'user-shell-sidebar' });
 		await renderLayout();
@@ -480,7 +481,8 @@ describe('+layout.svelte sidebar', () => {
 			'GET /api/v3/following/concerts/unseen-count': { count: 0 },
 			'GET /api/v3/following/new-releases/unseen-count': { count: 0 },
 			'GET /api/v3/me/section-prefs': { pages: {} },
-			'GET /api/v3/me/play-queue': NO_SAVED_QUEUE
+			'GET /api/v3/me/play-queue': NO_SAVED_QUEUE,
+			'GET /api/v3/jams/mine': { jam: null, invites: [] }
 		});
 		const prevPath = window.location.pathname;
 		window.history.replaceState({}, '', '/settings');
@@ -563,7 +565,8 @@ describe('+layout.svelte sidebar', () => {
 			'GET /api/v3/following/concerts/unseen-count': { count: 0 },
 			'GET /api/v3/following/new-releases/unseen-count': { count: 0 },
 			'GET /api/v3/me/section-prefs': { pages: {} },
-			'GET /api/v3/me/play-queue': NO_SAVED_QUEUE
+			'GET /api/v3/me/play-queue': NO_SAVED_QUEUE,
+			'GET /api/v3/jams/mine': { jam: null, invites: [] }
 		});
 		try {
 			await page.viewport(390, 844);

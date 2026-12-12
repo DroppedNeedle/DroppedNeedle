@@ -138,7 +138,7 @@ pub async fn get_play_queue(
 ) -> Result<Json<PlayQueue>, ApiError> {
     let saved = queue
         .store
-        .get_play_queue(caller.user_id())
+        .saved_play_queue(caller.user_id())
         .await
         .map_err(api_error)?;
     let found: HashMap<String, PlayerTrack> = queue

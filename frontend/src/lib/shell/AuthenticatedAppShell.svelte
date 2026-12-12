@@ -65,6 +65,7 @@
 	import { cancelPendingImages } from '$lib/media/lazyImage';
 	import { nowPlayingStore } from '$lib/features/player/state/nowPlayingSessions.svelte';
 	import { nowPlayingReporter } from '$lib/features/player/state/nowPlayingReporter.svelte';
+	import JamSync from '$lib/features/jam/components/JamSync.svelte';
 	import { startLockScreen } from '$lib/shell/lockScreen';
 	import { createNavigationProgressController } from '$lib/shell/navigationProgress';
 	import type { Component, Snippet } from 'svelte';
@@ -504,6 +505,7 @@
 	<audio bind:this={deckB} preload="auto"></audio>
 {/if}
 
+<JamSync />
 {#if Player}
 	<Player />
 {/if}

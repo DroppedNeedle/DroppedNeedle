@@ -180,6 +180,12 @@ fn rig() -> Rig {
         dedup: ScrobbleDedup::new(),
         clock: Arc::new(clock.clone()),
         events: Arc::new(playback::ports::NoPlayEvents),
+        jams: playback::jam::JamService::new(
+            db.clone(),
+            events.clone(),
+            Arc::new(clock.clone()),
+            Arc::new(droppedneedle_kernel::ids::UuidGenerator),
+        ),
     };
     let rig = Rig {
         deps,

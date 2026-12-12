@@ -5,6 +5,9 @@
 	sound carries sound's small plum trace. Rows the rating floor will
 	pass over are dimmed and marked Skips, and still play when picked. Clear
 	empties what is upcoming and calls `oncleared`, which shuts the drawer.
+	In a Jam each row names who added it, when someone else did, and shuffle
+	is off; a member moves nothing, clears nothing and removes only their
+	own songs.
 -->
 <script lang="ts">
 	import { formatDurationSec, isValidMbid } from '$lib/utils/formatting';
@@ -30,6 +33,7 @@
 	import NowPlayingIndicator from '$lib/features/player/components/NowPlayingIndicator.svelte';
 	import type { QueueItem } from '$lib/features/player/playback/types';
 	import { skipByRating, skippedRating } from '$lib/features/player/state/skipByRating.svelte';
+	import { jamItemId, jamSession } from '$lib/features/player/state/jamSession.svelte';
 
 	interface Props {
 		/** Called after Clear, which ends the reason to keep the queue open. */
@@ -64,6 +68,7 @@
 	const currentIndex = $derived(playerStore.currentIndex);
 	const upcomingCount = $derived(playerStore.upcomingQueueLength);
 	const floor = $derived(skipByRating.floor);
+	const remote = $derived(jamSession.remote);
 	const displayOrder = $derived(
 		playerStore.shuffleEnabled ? playerStore.shuffleOrder : queue.map((_, i) => i)
 	);
@@ -285,15 +290,21 @@
 	<div class="flex items-center gap-2 border-b border-line px-4 py-2.5">
 		<StatusChip size="sm">{upcomingCount} upcoming</StatusChip>
 		<span class="flex-1"></span>
-		<IconButton
-			size="sm"
-			icon={Shuffle}
-			label="Toggle shuffle"
-			active={playerStore.shuffleEnabled}
-			aria-pressed={playerStore.shuffleEnabled}
-			onclick={() => playerStore.toggleShuffle()}
-		/>
-		<Button variant="danger-ghost" size="sm" icon={Trash2} onclick={handleClearQueue}>Clear</Button>
+		{#if !jamSession.active}
+			<IconButton
+				size="sm"
+				icon={Shuffle}
+				label="Toggle shuffle"
+				active={playerStore.shuffleEnabled}
+				aria-pressed={playerStore.shuffleEnabled}
+				onclick={() => playerStore.toggleShuffle()}
+			/>
+		{/if}
+		{#if !remote}
+			<Button variant="danger-ghost" size="sm" icon={Trash2} onclick={handleClearQueue}>
+				Clear
+			</Button>
+		{/if}
 	</div>
 
 	<div
@@ -320,7 +331,8 @@
 				{@const item = queue[queueIndex]}
 				{@const isCurrent = queueIndex === currentIndex}
 				{@const isPlayed = displayPosition < currentDisplayPosition}
-				{@const isReorderable = displayPosition > currentDisplayPosition}
+				{@const isReorderable = displayPosition > currentDisplayPosition && !remote}
+				{@const addedBy = jamSession.addedBy(jamItemId(item))}
 				{@const unplayable = playerStore.unplayableReasonFor(item)}
 				{@const skipsAt = isReorderable
 					? skippedRating(floor, playerStore.floorRatings, item)
@@ -386,7 +398,9 @@
 								<AudioWaveform class="dn-queue-sound" role="img" aria-label="Found by sound" />
 							{/if}{item.trackName || item.albumName}
 						</p>
-						<p class="dn-queue-artist truncate text-xs text-muted">{item.artistName}</p>
+						<p class="dn-queue-artist truncate text-xs text-muted">
+							{item.artistName}{#if addedBy}<span class="dn-queue-by">{` · ${addedBy}`}</span>{/if}
+						</p>
 					</div>
 
 					{#if isCurrent && playerStore.isPlaying}
@@ -410,7 +424,7 @@
 					<StatusChip size="xs">{sourceLabels[item.sourceType]}</StatusChip>
 
 					<span class="w-6 shrink-0">
-						{#if !(isCurrent && playerStore.isPlaying)}
+						{#if !(isCurrent && playerStore.isPlaying) && jamSession.mayRemove(jamItemId(item))}
 							<IconButton
 								size="xs"
 								variant="danger-ghost"
@@ -523,6 +537,9 @@
 	}
 	.dn-queue-handle:active {
 		cursor: grabbing;
+	}
+	.dn-queue-by {
+		color: var(--dn-title);
 	}
 	.dn-queue-time {
 		flex-shrink: 0;

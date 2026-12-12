@@ -146,6 +146,9 @@ pub async fn playlists(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
             entry: None,
         });
     }
+    if let Some(jam) = super::jam::listed(ctx, &user_id).await? {
+        out.push(jam);
+    }
     Outcome::keyed("playlists", Wrap("playlist", out))
 }
 
@@ -153,6 +156,9 @@ pub async fn playlists(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
 pub async fn playlist(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
     let pid = decode_expect(&ctx.p("id")?.unwrap_or_default(), IdKind::Playlist)?;
     let user_id = ctx.user()?.user_id().to_owned();
+    if let Some(jam_id) = super::jam::id(&pid) {
+        return super::jam::detail(ctx, &user_id, jam_id).await;
+    }
     let detail = ctx
         .store
         .get_playlist_with_tracks(&pid, &user_id)
@@ -188,6 +194,12 @@ pub async fn create_playlist(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
     let record = match ctx.p("playlistId")? {
         Some(playlist_id) => {
             let pid = decode_expect(&playlist_id, IdKind::Playlist)?;
+            if super::jam::id(&pid).is_some() {
+                return Err(SubsonicError::new(
+                    NOT_AUTHORIZED,
+                    "Add or remove a Jam's songs instead of replacing them",
+                ));
+            }
             let name = ctx.p("name")?;
             other_owner = ctx
                 .store
@@ -263,6 +275,10 @@ pub async fn update_playlist(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
         }
         None => None,
     };
+    if let Some(jam_id) = super::jam::id(&pid) {
+        let remove = remove_indices.into_iter().flatten().collect();
+        return super::jam::update(ctx, jam_id, add_file_ids, remove, public).await;
+    }
     // Indexes are read against a playlist the caller may edit. On any other
     // the remove is still sent, so it answers the usual refusal whatever
     // the index and never hints at the playlist's length.
@@ -326,6 +342,12 @@ pub async fn update_playlist(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
 /// Delete a playlist.
 pub async fn delete_playlist(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
     let pid = decode_expect(&ctx.p("id")?.unwrap_or_default(), IdKind::Playlist)?;
+    if super::jam::id(&pid).is_some() {
+        return Err(SubsonicError::new(
+            NOT_AUTHORIZED,
+            "Only the host ends a Jam",
+        ));
+    }
     let user_id = ctx.user()?.user_id().to_owned();
     ctx.store
         .delete_playlist(&pid, &user_id)
@@ -706,7 +728,7 @@ pub async fn queue_entries(
     let user_id = ctx.user()?.user_id().to_owned();
     let mut queue = ctx
         .store
-        .get_play_queue(&user_id)
+        .get_play_queue(&user_id, &ctx.p("c")?.unwrap_or_default())
         .await
         .map_err(Ctx::store_err)?;
     let mapped = ctx

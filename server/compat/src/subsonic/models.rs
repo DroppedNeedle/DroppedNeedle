@@ -474,7 +474,7 @@ pub struct SPlaylist {
     /// Changed timestamp ISO.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changed: Option<String>,
-    /// Cover art id: the playlist's own id, on every playlist.
+    /// Cover art id: the playlist's own id, on every playlist but a Jam.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coverArt: Option<String>,
     /// Entries (detail only).
