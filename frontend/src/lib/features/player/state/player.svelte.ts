@@ -27,7 +27,6 @@ import {
 import { createTransition, type Preload } from '$lib/features/player/playback/transition';
 import { edgesOf } from '$lib/features/player/playback/fadeWindow';
 import { playEndFrom } from '$lib/features/player/playback/playEnd';
-import { crossfade } from './crossfade.svelte';
 import {
 	REFUSAL_SAYS,
 	askWhyRefused,
@@ -48,12 +47,7 @@ import { performCleanup, type Step } from './playerQueueOps';
 import { buildNowPlayingMetadata } from './playerSourceResolver';
 import { repeat } from './repeat.svelte';
 import { createServerWait } from './serverWait.svelte';
-import { resumeAudioEngine, tryGetAudioEngine } from '$lib/features/player/playback/audioElement';
-import { inAlbumOrder, levelFor } from '$lib/features/player/playback/levelling';
-import {
-	getTrackLoudnessQueryOptions,
-	type TrackLoudness
-} from '$lib/features/player/queries/loudness';
+import { resumeAudioEngine } from '$lib/features/player/playback/audioElement';
 import { registerUserSessionReset } from '$lib/utils/userSessionCleanup';
 import {
 	persistSession as doPersistSession,
@@ -62,6 +56,7 @@ import {
 } from './playerSessionManager';
 import { createPlayOrder } from './playOrder.svelte';
 import { createQueueEdits } from './playerQueueMethods';
+import { createSongLevels } from './songLevels';
 import {
 	buildPlayQueueState,
 	computeToggleShuffle,
@@ -83,14 +78,6 @@ const MAX_PROGRESS_STEP_S = 5;
 // The next track loads this long before the current one ends, or this long
 // before a crossfade that starts earlier.
 const PRELOAD_LEAD_S = 30;
-// A song loaded now waits this long for its loudness, a song loaded ahead
-// this long, else it plays unlevelled.
-const LOUDNESS_WAIT_MS = 1000;
-const PRELOAD_LOUDNESS_WAIT_MS = 5000;
-// How fast a switch of "Even out volume" moves the songs heard now.
-const LEVEL_RAMP_S = 0.25;
-
-const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const PRELOAD_BEFORE_FADE_S = 15;
 // Sought back this far past the preload's time, the preload is dropped.
 const PRELOAD_RELEASE_S = 15;
@@ -210,10 +197,6 @@ function createPlayerStore() {
 	// Where the load under way starts playing, until it is there; until then
 	// the source's own position is not the listener's.
 	let landAt: number | null = null;
-	// Each deck's level with "Even out volume" on, as set when its song loaded,
-	// and the level of the song playing, by its play, which a reload keeps.
-	const deckLevels: number[] = [];
-	let currentLevel: { playId: number; factor: number } | null = null;
 	const recovery: Recovery = {
 		phase: 'idle',
 		generation: 0,
@@ -306,6 +289,11 @@ function createPlayerStore() {
 		duration: () => duration
 	});
 
+	const levels = createSongLevels({
+		placeOf: (item) => (queue[currentIndex] === item ? currentIndex : queue.indexOf(item)),
+		after: order.after
+	});
+
 	const transition = createTransition({ handover, refused });
 	const serverWait = createServerWait({
 		tryAgain: () => void loadQueueItem(currentIndex, 'rejoin'),
@@ -328,46 +316,6 @@ function createPlayerStore() {
 			});
 		});
 	});
-
-	/**
-	 * A library song's loudness; null for any other, or when it cannot be read.
-	 * With no engine nothing is levelled or faded, so nothing is read.
-	 */
-	async function readLoudness(item: QueueItem): Promise<TrackLoudness | null> {
-		if (!tryGetAudioEngine() || item.sourceType !== 'local' || !item.trackSourceId) return null;
-		try {
-			return await queryClient.fetchQuery(getTrackLoudnessQueryOptions(item.trackSourceId));
-		} catch (e) {
-			console.warn('A track plays unlevelled: its loudness could not be read', e);
-			return null;
-		}
-	}
-
-	/**
-	 * The level `item` plays at, between `previous` (played before it) and what
-	 * follows it, from its loudness `read` when that answers before `wait`, with
-	 * that answer (null when none came).
-	 */
-	async function levelOf(
-		item: QueueItem,
-		previous: QueueItem | null,
-		read: Promise<TrackLoudness | null>,
-		wait?: Promise<void>
-	): Promise<{ factor: number; loudness: TrackLoudness | null }> {
-		const loudness = await (wait ? Promise.race([read, wait.then(() => null)]) : read);
-		// Found after the wait: played songs tidied away meanwhile move every index.
-		const at = queue[currentIndex] === item ? currentIndex : queue.indexOf(item);
-		const factor = levelFor(item, loudness, inAlbumOrder(previous, item, order.after(at)));
-		return { factor, loudness };
-	}
-
-	/** Sets a deck's level before its song plays, or ramps it while it plays. */
-	function levelDeck(source: PlaybackSource, factor: number, rampSeconds = 0): void {
-		if (!(source instanceof NativeAudioSource)) return;
-		const deck = source.lease.deck;
-		deckLevels[deck] = factor;
-		tryGetAudioEngine()?.setLevel(deck, crossfade.evenOutVolume ? factor : 1, rampSeconds);
-	}
 
 	/** A step past the end of a shuffled queue starts its next lap's order. */
 	function enterLap(step: Step): void {
@@ -547,11 +495,8 @@ function createPlayerStore() {
 		// A reload of the song playing (a retry, another source) keeps the level it
 		// started at; a new play waits for its loudness beside the stream, for a
 		// moment. Its sound edges are taken whenever the loudness answers.
-		const read = readLoudness(item);
-		const level =
-			kind !== 'fresh' && currentLevel?.playId === playId
-				? Promise.resolve(currentLevel.factor)
-				: levelOf(item, prevItem, read, delay(LOUDNESS_WAIT_MS)).then((l) => l.factor);
+		const read = levels.read(item);
+		const level = levels.forPlay(playId, item, prevItem, read);
 		currentIndex = index;
 		playbackState = 'loading';
 		if (recovery.directFailed || needsConversion(item)) {
@@ -605,8 +550,8 @@ function createPlayerStore() {
 			// The level is in place before anything is heard, and stays for the song.
 			const factor = await level;
 			if (!isCurrent(gen)) return;
-			currentLevel = { playId, factor };
-			levelDeck(source, factor);
+			levels.set(source, factor);
+			levels.started(playId, source);
 			// Read now, not when the load began: Play and Pause may be pressed meanwhile.
 			if (item.sourceType !== 'youtube' && !listenerPaused) source.play();
 			await loadPromise;
@@ -782,12 +727,7 @@ function createPlayerStore() {
 			if (state === 'off' || state === 'unavailable') return;
 			if (!isCurrent(gen) || preloadFor !== gen || order.upcoming !== item) return;
 		}
-		const { factor, loudness } = await levelOf(
-			item,
-			queue[currentIndex] ?? null,
-			readLoudness(item),
-			delay(PRELOAD_LOUDNESS_WAIT_MS)
-		);
+		const { factor, loudness } = await levels.ahead(item, queue[currentIndex] ?? null);
 		if (!isCurrent(gen) || preloadFor !== gen || order.upcoming !== item) return;
 		let built: BuiltSource;
 		try {
@@ -810,7 +750,7 @@ function createPlayerStore() {
 			edges: edgesOf(loudness)
 		});
 		// After prepare, which takes the deck: the level is in place before it plays.
-		levelDeck(source, factor);
+		levels.set(source, factor);
 		// A failure reaches the transition, which drops the preload.
 		source
 			.load({ trackSourceId: item.trackSourceId, url: built.url, format: item.format })
@@ -833,7 +773,7 @@ function createPlayerStore() {
 		progress = 0;
 		duration = next.source.getDuration();
 		newPlay('finished');
-		currentLevel = { playId, factor: deckLevels[next.source.lease.deck] ?? 1 };
+		levels.started(playId, next.source);
 		subscribeToSource(next.source, gen);
 		session.begin(sessionKeyFor(next.item));
 		enterLap(step);
@@ -1156,12 +1096,7 @@ function createPlayerStore() {
 			storeVolume(clamped);
 		},
 
-		/** Turns "Even out volume" on or off; the songs heard now move to it over a moment. */
-		setEvenOutVolume(on: boolean): void {
-			crossfade.setEvenOutVolume(on);
-			const engine = tryGetAudioEngine();
-			deckLevels.forEach((factor, deck) => engine?.setLevel(deck, on ? factor : 1, LEVEL_RAMP_S));
-		},
+		setEvenOutVolume: levels.evenOut,
 
 		stop,
 
