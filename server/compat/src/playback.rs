@@ -239,6 +239,7 @@ impl CompatPlayback {
                 is_paused: paused,
                 progress_ms: position_ms,
                 duration_ms: Some(track.duration_ms).filter(|duration| *duration > 0),
+                track_id: None,
             },
             &track.track_id,
             Self::hold_secs(reporter, track.duration_ms, position_ms, paused),
