@@ -14,9 +14,10 @@ use axum::{
 use super::{
     PlaybackDeps, events,
     models::{
-        NowPlayingDeleteQuery, NowPlayingHeartbeat, PlaybackEventRequest, PlaybackProgressRequest,
-        PlaybackProgressResponse, PlaybackStartRequest, PlaybackStartResponse, PlaybackStopRequest,
-        PlaybackStopResponse, ScrobbleNowPlayingRequest, ScrobbleResponse, ScrobbleSubmitRequest,
+        HeartbeatAnswer, NowPlayingDeleteQuery, NowPlayingHeartbeat, PlaybackEventRequest,
+        PlaybackProgressRequest, PlaybackProgressResponse, PlaybackStartRequest,
+        PlaybackStartResponse, PlaybackStopRequest, PlaybackStopResponse,
+        ScrobbleNowPlayingRequest, ScrobbleResponse, ScrobbleSubmitRequest,
     },
     presence, report,
     rules::ServiceError,
@@ -24,7 +25,7 @@ use super::{
 };
 use droppedneedle_auth::User;
 use droppedneedle_kernel::error::ApiError;
-use droppedneedle_kernel::events::{NowPlayingSnapshot, StreamHello};
+use droppedneedle_kernel::events::NowPlayingSnapshot;
 use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 use droppedneedle_kernel::mount::{Routes, routes};
 
@@ -202,15 +203,16 @@ pub async fn now_playing(
 
 /// Record a native heartbeat (upsert presence).
 ///
-/// The answer says where the event stream has got to for the caller. A page
-/// that has not heard that event by its next heartbeat has a dead stream.
+/// The answer says where the event stream has got to for the caller, and the
+/// time. A page that has not heard that event by its next heartbeat has a
+/// dead stream.
 #[utoipa::path(
     post,
     tag = "playback",
     path = "/api/v3/now-playing",
     request_body = NowPlayingHeartbeat,
     responses(
-        (status = 200, description = "Heartbeat recorded", body = StreamHello),
+        (status = 200, description = "Heartbeat recorded", body = HeartbeatAnswer),
         (status = 400, description = "Bad request body"),
         (status = 401, description = "Not authenticated"),
     )
@@ -219,8 +221,10 @@ pub async fn heartbeat(
     State(deps): State<PlaybackDeps>,
     User(user): User,
     ValidJson(body): ValidJson<NowPlayingHeartbeat>,
-) -> Json<StreamHello> {
-    Json(presence::heartbeat(&deps, user.user_id(), &body))
+) -> Json<HeartbeatAnswer> {
+    let newest = presence::heartbeat(&deps, user.user_id(), &body);
+    let now_ms = deps.clock.now_ms();
+    Json(HeartbeatAnswer { newest, now_ms })
 }
 
 /// Clear one native device (stop presence).

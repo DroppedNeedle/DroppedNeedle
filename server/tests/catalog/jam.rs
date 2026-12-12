@@ -525,6 +525,24 @@ async fn a_jam_is_shared_with_the_people_invited_and_tells_each_change() {
     assert!((at_ms(&jam)..=paused["now_ms"].as_i64().expect("a time")).contains(&at_ms(&paused)));
     pause.2["at_ms"] = json!(at_ms(&paused));
     assert_eq!(paused["playing"], pause.2);
+    // A page that says when it was so is believed, unless its clock is far
+    // off. Its crossfade goes along, and is gone with the next word.
+    let fade = json!({"seconds": 6, "smart": true, "inside_albums": false});
+    let stamp = |at_ms: i64| with(plays(&queue[0]), "at_ms", json!(at_ms));
+    let said_at = at_ms(&paused) - 400;
+    let stamped = with(stamp(said_at), "fade", fade.clone());
+    let stamped = pages.change(&ada, stamped).await;
+    assert_eq!(at_ms(&stamped), said_at);
+    assert_eq!(stamped["playing"]["fade"], fade);
+    let far_off = pages.change(&ada, stamp(said_at - 3_600_000)).await;
+    assert!(at_ms(&far_off) > said_at, "{far_off}");
+    assert_eq!(far_off["playing"].get("fade"), None);
+    for seconds in [-1, 13] {
+        let fade = json!({"seconds": seconds, "smart": true, "inside_albums": false});
+        let no_fade = (400, "A crossfade is 0 to 12 seconds");
+        let call = with(plays(&queue[0]), "fade", fade);
+        pages.refuse(&ada, call, no_fade).await;
+    }
     // Another page has to take it, and is the one that plays from then on.
     let phone = |take: bool| {
         let call = with(plays(&queue[0]), "player", json!("phone"));
@@ -835,6 +853,8 @@ async fn a_jam_goes_8_hours_after_its_last_change() {
         player: "desk".to_owned(),
         position_ms: 0,
         is_playing: true,
+        at_ms: None,
+        fade: None,
     };
     let start = |host: &'static str, range| {
         let (jams, tracks) = (&jams, tracks(range));

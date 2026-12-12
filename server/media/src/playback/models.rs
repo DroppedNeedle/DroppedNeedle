@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 
+use droppedneedle_kernel::events::StreamHello;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -344,6 +345,17 @@ pub struct NowPlayingHeartbeat {
     /// Track length in milliseconds, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
+}
+
+/// The answer to a heartbeat.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct HeartbeatAnswer {
+    /// Where the event stream has got to for the caller.
+    #[serde(flatten)]
+    pub newest: StreamHello,
+    /// The server's time as it answered, unix milliseconds, so a page that
+    /// plays knows how far off its own clock is.
+    pub now_ms: i64,
 }
 
 /// Query for clearing presence: which device stopped.

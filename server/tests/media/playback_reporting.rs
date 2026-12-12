@@ -601,7 +601,7 @@ async fn presence_visibility_redacts_and_omits() {
         rig.set_visibility("user-offline", "offline");
         rig.break_visibility("user-broken");
         for user in ["user-hidden", "user-offline", "user-broken"] {
-            let (status, _, _) = call(
+            let (status, answer, _) = call(
                 app(&rig, Some(user)),
                 "POST",
                 "/api/v3/now-playing",
@@ -613,6 +613,7 @@ async fn presence_visibility_redacts_and_omits() {
             )
             .await;
             assert_eq!(status, StatusCode::OK, "native: {user}");
+            assert_eq!(answer["now_ms"], rig.clock.now_ms(), "native: {user}");
         }
         let body = snapshot(&rig, "user-1").await;
         let sessions = body["sessions"].as_array().unwrap();

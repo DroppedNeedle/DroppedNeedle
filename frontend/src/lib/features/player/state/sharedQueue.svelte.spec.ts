@@ -613,7 +613,7 @@ describe('a queue the player plays and does not own', () => {
 
 	it("keeps quiet on the person's card while the song plays somewhere else", async () => {
 		server.use({
-			'POST /api/v3/now-playing': { epoch: 'e1', seq: 1 },
+			'POST /api/v3/now-playing': { epoch: 'e1', seq: 1, now_ms: 1 },
 			'DELETE /api/v3/now-playing': undefined
 		});
 		const beats = () => server.calls('POST /api/v3/now-playing').length;

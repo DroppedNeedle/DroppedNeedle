@@ -27,6 +27,12 @@ use crate::local::stores::StoreError;
 const MAX_NAME: usize = 80;
 /// Longest id a page makes up for itself.
 const MAX_PLAYER: usize = 64;
+/// How far from the server's time a page's own is still believed. Past it
+/// the page's clock is wrong, and what it says would put everybody who plays
+/// along that far off.
+const MAX_OFF_MS: i64 = 10_000;
+/// Longest crossfade the web player has, seconds.
+const MAX_FADE_S: i64 = 12;
 /// The furthest spot in a song, a week in milliseconds, as a saved play
 /// queue's is.
 const MAX_POSITION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -73,8 +79,8 @@ impl From<rusqlite::Error> for JamError {
 pub(super) type Result<T> = std::result::Result<T, JamError>;
 
 impl JamWord {
-    /// The line this word makes about `song_id`, heard at `at_ms`.
-    fn about(self, song_id: i64, at_ms: i64) -> Result<JamPlaying> {
+    /// The line this word makes about `song_id`, heard at `now`.
+    fn about(self, song_id: i64, now: i64) -> Result<JamPlaying> {
         let plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_';
         if !(1..=MAX_PLAYER).contains(&self.player.len()) || !self.player.bytes().all(plain) {
             return Err(JamError::Invalid(
@@ -84,12 +90,21 @@ impl JamWord {
         if !(0..=MAX_POSITION_MS).contains(&self.position_ms) {
             return Err(JamError::Invalid("A spot in a song is 0 to a week in"));
         }
+        let fade = self.fade.as_ref();
+        if fade.is_some_and(|fade| !(0..=MAX_FADE_S).contains(&fade.seconds)) {
+            return Err(JamError::Invalid("A crossfade is 0 to 12 seconds"));
+        }
+        let near = (now - MAX_OFF_MS)..=(now + MAX_OFF_MS);
         Ok(JamPlaying {
             player: self.player,
             song_id,
             position_ms: self.position_ms,
-            at_ms,
+            at_ms: self
+                .at_ms
+                .filter(|at_ms| near.contains(at_ms))
+                .unwrap_or(now),
             is_playing: self.is_playing,
+            fade: self.fade,
         })
     }
 }
@@ -450,7 +465,7 @@ impl JamService {
         word: JamWord,
         take: bool,
     ) -> Result<JamChanged> {
-        // Stamped as it arrives, not once the write gets its turn.
+        // Held against the time it arrives, not the one its write gets a turn.
         let playing = word.about(song_id, self.clock.now_ms())?;
         self.change(host, "jam.playing", move |jam| {
             jam.host_only()?;

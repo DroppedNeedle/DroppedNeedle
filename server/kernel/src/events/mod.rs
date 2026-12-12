@@ -40,7 +40,7 @@ pub(crate) mod sql;
 
 pub use hub::{EventHub, Subscription};
 pub use jam::{
-    JamChanged, JamNotice, JamNoticeKind, JamPerson, JamPersonState, JamPlaying, JamSong,
+    JamChanged, JamFade, JamNotice, JamNoticeKind, JamPerson, JamPersonState, JamPlaying, JamSong,
     PlayQueueTrack,
 };
 
