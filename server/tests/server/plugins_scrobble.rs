@@ -19,13 +19,13 @@ use droppedneedle_auth::Principal;
 use droppedneedle_auth::session::store::SessionKind;
 use droppedneedle_auth::users::roles::Role;
 use droppedneedle_kernel::db::{DbConfig, DbRuntime, Lane, open_runtime};
-use droppedneedle_kernel::events::EventHub;
+use droppedneedle_kernel::events::{EventHub, NowPlayingEntry};
 use droppedneedle_kernel::runtime_config::crypto::Crypto;
 use droppedneedle_media::playback::listening::{ListeningStore, PrefsPatch};
 use droppedneedle_media::playback::listening_routes::{ListeningDeps, MixGrants, routes};
 use droppedneedle_media::playback::models::MixGrantState;
 use droppedneedle_media::playback::ports::Visibility;
-use droppedneedle_media::playback::presence::{PresenceRegistry, PresenceUpdate};
+use droppedneedle_media::playback::presence::{PRESENCE_TTL_SECS, PresenceRegistry};
 use droppedneedle_providers::listenbrainz::{ListenBrainzVerifier, VerifyOutcome};
 use tower::ServiceExt as _;
 
@@ -121,7 +121,7 @@ async fn rig() -> Rig {
         store: store_over(&runtime),
         verifier: verifier.clone(),
         mix: grants.clone(),
-        presence: PresenceRegistry::new(EventHub::new()),
+        presence: PresenceRegistry::new(EventHub::new(), platform.clock.clone()),
         history: crate::common::history_store(&platform),
         saves: Arc::default(),
     };
@@ -363,9 +363,9 @@ async fn saved_visibility_reaches_the_live_presence_feed() {
     let rig = rig().await;
     let registry = rig.deps.presence.clone();
     registry.update(
-        PresenceUpdate {
-            key: "user-1:web".to_owned(),
-            user_id: Some("user-1".to_owned()),
+        "user-1",
+        NowPlayingEntry {
+            id: "user-1:web".to_owned(),
             user_name: "Melody".to_owned(),
             source: "local".to_owned(),
             device_name: "Web".to_owned(),
@@ -376,9 +376,10 @@ async fn saved_visibility_reaches_the_live_presence_feed() {
             is_paused: false,
             progress_ms: None,
             duration_ms: None,
-            track_file_id: None,
+            redacted: false,
         },
-        1_790_000_000,
+        None,
+        PRESENCE_TTL_SECS,
         |_| Ok("full".to_owned()),
     );
     assert_eq!(registry.snapshot().len(), 1);

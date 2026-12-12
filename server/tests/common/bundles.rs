@@ -634,10 +634,12 @@ impl droppedneedle_media::remotes::connections::PlexServerTokens for NoPlexToken
 /// presence registry over the platform's event hub and the app's resolver.
 pub fn media_jobs(platform: &Platform) -> droppedneedle_media::remotes::presence_feed::MediaJobs {
     droppedneedle_media::remotes::presence_feed::MediaJobs::new(
-        droppedneedle_media::playback::presence::PresenceRegistry::new(platform.events.clone()),
+        droppedneedle_media::playback::presence::PresenceRegistry::new(
+            platform.events.clone(),
+            platform.clock.clone(),
+        ),
         Arc::new(remotes_resolver(platform)),
         platform.http.shared().clone(),
-        platform.clock.clone(),
         droppedneedle_media::remotes::warmup::MbidIndex::default(),
     )
 }

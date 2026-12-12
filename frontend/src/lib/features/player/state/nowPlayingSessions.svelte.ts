@@ -48,7 +48,6 @@ function nowPlayingEntryToSession(entry: NowPlayingEntry): NowPlayingSession {
 // the progress bar between snapshots while an unpaused session exists - it never
 // invents sessions.
 const TICK_MS = 1_000;
-const STALE_PROGRESS_THRESHOLD_MS = 12_000; // no fresh progress -> show as paused
 const FROZEN_BASIS_MS = 15_000;
 const MAX_INTERPOLATION_ADVANCE_MS = 12_000;
 
@@ -59,6 +58,7 @@ export function createNowPlayingStore(events: EventDispatcher = serverEvents) {
 	let unsubSnapshot: MuxUnsubscribe | null = null;
 	let tickTimer: ReturnType<typeof setInterval> | undefined;
 	let running = false;
+	let snapshots = 0;
 
 	const interpBasis = new Map<string, InterpolationBasis>(); // eslint-disable-line svelte/prefer-svelte-reactivity -- non-reactive internal interpolation table
 
@@ -86,7 +86,7 @@ export function createNowPlayingStore(events: EventDispatcher = serverEvents) {
 			const prev = interpBasis.get(s.id);
 			// refresh the basis on every live (non-paused) snapshot, not only when the
 			// position advanced - so a momentarily-unchanged position on a playing track
-			// isn't read as stale and shown "Paused" to other viewers
+			// doesn't stop the bar
 			if (!prev || prev.serverProgress !== s.progress_ms || !s.is_paused) {
 				interpBasis.set(s.id, { serverProgress: s.progress_ms, updatedAt: now });
 			}
@@ -98,17 +98,7 @@ export function createNowPlayingStore(events: EventDispatcher = serverEvents) {
 			syncTickTimer();
 			return;
 		}
-		// if the live feed went quiet for a session (no snapshot in a while), show it as
-		// paused rather than a frozen scrubber. Produce new objects - never mutate the
-		// just-parsed SSE payload, which is also handed straight to `sessions`.
-		sessions = incoming.map((s) => {
-			if (s.is_paused) return s;
-			const basis = interpBasis.get(s.id);
-			if (basis && now - basis.updatedAt > STALE_PROGRESS_THRESHOLD_MS) {
-				return { ...s, is_paused: true };
-			}
-			return s;
-		});
+		sessions = incoming;
 		syncTickTimer();
 	}
 
@@ -142,12 +132,15 @@ export function createNowPlayingStore(events: EventDispatcher = serverEvents) {
 
 	// same entry shape as GET /now-playing: optional fields may be absent
 	function onSnapshot(data: { sessions?: NowPlayingEntry[] }): void {
+		snapshots += 1;
 		applySnapshot((data.sessions ?? []).map(nowPlayingEntryToSession));
 	}
 
 	async function hydrate(): Promise<void> {
+		const asked = snapshots;
 		try {
 			const data = await fetchNowPlayingSnapshot();
+			if (snapshots !== asked) return; // the stream has said something newer
 			applySnapshot((data.sessions ?? []).map(nowPlayingEntryToSession));
 		} catch {
 			// the SSE snapshot replayed on connect will populate us shortly

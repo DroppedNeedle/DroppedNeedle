@@ -13,7 +13,7 @@ use crate::runtime_config::sections::{CodeCardsPolicy, PersonalizationMode};
 
 /// One live session, already privacy-projected (same JSON as the
 /// `discover` now-playing shape, so clients see no difference).
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct NowPlayingEntry {
     /// Session key (`user_id:device`).
     pub id: String,
@@ -36,7 +36,7 @@ pub struct NowPlayingEntry {
     pub is_paused: bool,
     /// Playback source.
     pub source: String,
-    /// Position in milliseconds, when known.
+    /// Position in milliseconds when this was sent, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress_ms: Option<i64>,
     /// Track length in milliseconds, when known.

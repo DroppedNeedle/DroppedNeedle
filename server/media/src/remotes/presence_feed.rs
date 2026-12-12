@@ -13,8 +13,7 @@ use super::connections::{ConnectionResolver, Reads, ResolvedConnection};
 use super::models::{SessionView, SourceName};
 use super::source::RemoteHandle;
 use super::warmup::{MbidIndex, Warmups};
-use crate::playback::presence::{ExternalSession, PresenceRegistry};
-use droppedneedle_kernel::clock::Clock;
+use crate::playback::presence::PresenceRegistry;
 use droppedneedle_kernel::jobs::BoxFuture;
 use droppedneedle_kernel::jobs::presence::{
     PresenceSession, PresenceSources, PresenceStore, SourceStatus,
@@ -26,27 +25,23 @@ pub struct MediaJobs {
     presence: PresenceRegistry,
     resolver: Arc<ConnectionResolver>,
     http: reqwest::Client,
-    clock: Arc<dyn Clock>,
     index: MbidIndex,
 }
 
 impl MediaJobs {
     /// Inputs over the live presence registry the playback routes write,
     /// the shared connection resolver (admin servers and their shared
-    /// accounts), the outbound client, the clock the presence sweep
-    /// measures against and the MBID index the warmups fill.
+    /// accounts), the outbound client and the MBID index the warmups fill.
     pub fn new(
         presence: PresenceRegistry,
         resolver: Arc<ConnectionResolver>,
         http: reqwest::Client,
-        clock: Arc<dyn Clock>,
         index: MbidIndex,
     ) -> Self {
         Self {
             presence,
             resolver,
             http,
-            clock,
             index,
         }
     }
@@ -60,7 +55,6 @@ impl MediaJobs {
     pub fn feed(&self) -> RegistryFeed {
         RegistryFeed {
             registry: self.presence.clone(),
-            clock: self.clock.clone(),
         }
     }
 
@@ -82,40 +76,16 @@ impl MediaJobs {
 #[derive(Clone)]
 pub struct RegistryFeed {
     registry: PresenceRegistry,
-    clock: Arc<dyn Clock>,
-}
-
-impl RegistryFeed {
-    /// A feed over `registry` with an explicit clock.
-    pub fn new(registry: PresenceRegistry, clock: Arc<dyn Clock>) -> Self {
-        Self { registry, clock }
-    }
 }
 
 impl PresenceStore for RegistryFeed {
     fn sweep(&self) -> BoxFuture<'_, ()> {
-        self.registry.sweep(self.clock.now_unix());
+        self.registry.sweep();
         Box::pin(async {})
     }
 
     fn reconcile(&self, source: &str, sessions: Vec<PresenceSession>) -> BoxFuture<'_, ()> {
-        let sessions = sessions
-            .into_iter()
-            .map(|session| ExternalSession {
-                key: session.key,
-                user_name: session.user_name,
-                device_name: session.device_name,
-                track_name: session.track_name,
-                artist_name: session.artist_name,
-                album_name: session.album_name,
-                cover_url: session.cover_url,
-                is_paused: session.is_paused,
-                progress_ms: Some(session.progress_ms),
-                duration_ms: Some(session.duration_ms),
-            })
-            .collect();
-        self.registry
-            .reconcile_source(source, sessions, self.clock.now_unix());
+        self.registry.reconcile_source(source, sessions);
         Box::pin(async {})
     }
 

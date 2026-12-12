@@ -262,7 +262,6 @@ pub fn start_playback(
         source,
         false,
         None,
-        now,
     );
     Ok(PlaybackStartResponse {
         accepted: true,
@@ -311,7 +310,6 @@ pub fn report_progress(
         Some(request.source.as_str()),
         request.is_paused,
         request.position_ms,
-        now,
     );
     Ok(PlaybackProgressResponse { accepted: true })
 }

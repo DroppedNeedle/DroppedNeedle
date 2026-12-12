@@ -24,7 +24,7 @@
 //! - Native threshold (omitted position counts, past 90%, within the last
 //!   second)
 //! - Presence (45s TTL, owner-keyed visibility with fail-closed redaction,
-//!   silent idle reconciles, publish-if-removed sweeps)
+//!   the list sent when others would see a change; [`presence`])
 //! - Media-server session reports (per-source calls, logged and dropped,
 //!   own linked account only)
 //! - Playback events (how each playback ended, a side record that never
@@ -41,8 +41,7 @@
 //! The 4s presence poll loop lives in `jobs::presence`;
 //! `remotes::presence_feed` feeds it this registry and the
 //! Jellyfin/Navidrome/Plex session pollers. Scrobble jobs and now-playing
-//! reports to Last.fm and ListenBrainz are sent by `forwarding`. No SSE
-//! fan-out consumes the registry's generation yet.
+//! reports to Last.fm and ListenBrainz are sent by `forwarding`.
 
 pub mod error;
 pub mod events;

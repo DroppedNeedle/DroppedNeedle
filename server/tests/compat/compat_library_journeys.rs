@@ -237,7 +237,7 @@ async fn finamp_browse_stream_favorite_playlist_progress() {
     let finamp = [("X-Emby-Authorization", finamp_value.as_str())];
     for endpoint in ["Playing", "Playing/Progress"] {
         let uri = format!("/jellyfin/Sessions/{endpoint}");
-        let body = json!({ "ItemId": track_id, "PositionTicks": -10_000_000_i64 });
+        let body = json!({ "ItemId": track_id, "PositionTicks": -36_000_000_000_i64 });
         trace.call("POST", &uri, &finamp, Some(body)).await;
     }
     let admin = rig.app.login_admin().await;
@@ -254,7 +254,8 @@ async fn finamp_browse_stream_favorite_playlist_progress() {
     assert_eq!(feed["sessions"].as_array().map(Vec::len), Some(1), "{feed}");
     let entry = &feed["sessions"][0];
     assert_eq!(entry["source"], json!("finamp"), "{feed}");
-    assert_eq!(entry["progress_ms"], json!(0), "{feed}");
+    let position = entry["progress_ms"].as_i64().expect("a position");
+    assert!(position >= 0, "a negative position counts from 0: {feed}");
     let stopped = json!({
         "ItemId": track_id,
         "PositionTicks": 1_700_000_000_i64,
