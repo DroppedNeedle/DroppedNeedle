@@ -120,9 +120,11 @@ services:
 | YouTube API key | Settings > YouTube |
 | Spotify client ID and secret | Settings > Spotify |
 | Ticketmaster and Skiddle keys, sweep scope | Settings > Live Events |
+| Notifications: on or off, the ntfy server and its access token ([below](#notifications)) | Settings > Notifications |
 | ListenBrainz recommendations, on by default (admin) | Settings > ListenBrainz |
 | Buy links | Settings > Get it |
 | Scrobbling and discovery accounts | Profile > Scrobbling & Discovery |
+| Your ntfy topic, Discord webhook and which notifications you get | Profile > Notifications |
 | Release types | Settings > Release Types |
 | Your Home layout | Customise on Home ([Arranging Home](discovery.md#arranging-home)) |
 | Who arranges Home, and the house layout (admin) | Settings > Personalization |
@@ -167,6 +169,17 @@ Settings > Lidarr Import (admin) adds the artists your Lidarr monitors to your f
 2. Under Artist sync, every artist Lidarr monitors is listed, except any whose MusicBrainz id is not a valid one. If Lidarr sends an artist with no MusicBrainz id at all, the list does not load. Those you already follow are marked Following; the rest are ticked. Untick any you don't want and press Import.
 
 When Lidarr monitors every new album of an artist, the list marks it Auto-download, and the new follow gets auto-download turned on. An artist you already follow keeps its own auto-download setting. The follows go to the admin who runs the import. DroppedNeedle only reads Lidarr's status and artist list and changes nothing in Lidarr. It does not sync by itself: open the tab again and import to pick up artists added to Lidarr since.
+
+### Notifications
+
+DroppedNeedle can tell people on their phones when a request they made reaches the library or fails, through [ntfy](https://ntfy.sh) or a Discord webhook.
+
+1. An admin turns on **Send notifications** under Settings > Notifications. The ntfy server is `https://ntfy.sh` unless you run your own. Add an access token only if your server needs one to publish, and give that token write access only to topics with a prefix of their own (such as `dn-`), since people choose their own topic names.
+2. Each person opens Profile > Notifications and sets an ntfy topic, a Discord webhook, or both, then presses **Send a test**.
+   - **ntfy:** pick a hard-to-guess topic and subscribe to it on the same server in the ntfy app. Anyone who knows the topic's name can read it.
+   - **Discord:** in the channel's settings, open Integrations, then Webhooks, make one and copy its URL. Only Discord's own webhook addresses are taken.
+
+Everyone who asked for an album or song gets the note, not only the first person who asked. A followed artist's new release and a quality upgrade send nothing. A note that can't be delivered right away is tried again for about a day. ntfy.sh takes 250 messages a day from one server in all, so a large household may want its own ntfy server.
 
 ### Custom CSS
 

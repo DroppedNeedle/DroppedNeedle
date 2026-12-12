@@ -7180,6 +7180,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/me/notifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the caller's notice settings. */
+        get: operations["get_my_notifications"];
+        /**
+         * Save the caller's notice settings. A masked webhook keeps the stored
+         *     one.
+         */
+        put: operations["put_my_notifications"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/me/notifications/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send a test notice to each of the caller's targets now, even with the
+         *     notices themselves switched off.
+         */
+        post: operations["test_my_notifications"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/me/password": {
         parameters: {
             query?: never;
@@ -10986,6 +11027,30 @@ export interface paths {
          *     stored one).
          */
         post: operations["verify_navidrome"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/settings/notifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the notices switch and the ntfy server (token masked unless
+         *     unset).
+         */
+        get: operations["get_notifications"];
+        /**
+         * Save the notices switch and the ntfy server (a masked token keeps the
+         *     stored one).
+         */
+        put: operations["put_notifications"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -22792,6 +22857,60 @@ export interface components {
             success: boolean;
         };
         /**
+         * @description The admin's switch for notices, and the ntfy server people's topics
+         *     live on with its access token. Each person chooses their own topic,
+         *     Discord webhook and notices on their profile.
+         */
+        NotificationSettings: {
+            /**
+             * @description Master switch: while off, nothing is sent.
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * @description The ntfy server, `https://ntfy.sh` unless the admin runs their own.
+             * @default https://ntfy.sh
+             */
+            ntfy_server: string;
+            /**
+             * @description The ntfy access token (encrypted at rest); empty sends none.
+             * @default
+             */
+            ntfy_token: string;
+        };
+        /** @description A person's notice settings to save. */
+        NotificationTargetsUpdate: {
+            /**
+             * @description Their Discord webhook address; the mask keeps the stored one, empty
+             *     removes it.
+             */
+            discord_webhook: string;
+            /**
+             * @description Their ntfy topic: 1 to 64 letters, digits, `-` or `_`; empty
+             *     removes it.
+             */
+            ntfy_topic: string;
+            /** @description Tell them when a request fails. */
+            on_request_failed: boolean;
+            /** @description Tell them when a request reaches the library. */
+            on_request_ready: boolean;
+        };
+        /** @description A person's notice settings, as their profile shows them. */
+        NotificationTargetsView: {
+            /** @description Whether the admin switched notices on. */
+            available: boolean;
+            /** @description Their Discord webhook: the mask when one is set, else empty. */
+            discord_webhook: string;
+            /** @description The ntfy server topics live on, to subscribe to in the ntfy app. */
+            ntfy_server: string;
+            /** @description Their ntfy topic; empty when unset. */
+            ntfy_topic: string;
+            /** @description Tell them when a request fails. */
+            on_request_failed: boolean;
+            /** @description Tell them when a request reaches the library. */
+            on_request_ready: boolean;
+        };
+        /**
          * @description One live session, already privacy-projected (same JSON as the
          *     `discover` now-playing shape, so clients see no difference).
          */
@@ -30695,6 +30814,18 @@ export interface components {
             /** @description Server version, when known. */
             version?: string | null;
         };
+        /** @description What a test send did at each target. */
+        TestSendResponse: {
+            /** @description At the Discord webhook. */
+            discord: components["schemas"]["TestSendResult"];
+            /** @description At the ntfy topic. */
+            ntfy: components["schemas"]["TestSendResult"];
+        };
+        /**
+         * @description What a test send did at one target.
+         * @enum {string}
+         */
+        TestSendResult: "sent" | "not_set" | "refused" | "unavailable";
         /**
          * @description The theme a person chose.
          * @enum {string}
@@ -52785,6 +52916,142 @@ export interface operations {
             };
         };
     };
+    get_my_notifications: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Notice settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationTargetsView"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The server is busy; try again */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    put_my_notifications: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationTargetsUpdate"];
+            };
+        };
+        responses: {
+            /** @description Saved notice settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationTargetsView"];
+                };
+            };
+            /** @description The topic or the webhook address does not read */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The server is busy; try again */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    test_my_notifications: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What each target did */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestSendResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The admin has notices switched off */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The server is busy; try again */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     post_password: {
         parameters: {
             query?: never;
@@ -61368,6 +61635,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VerifyConnectionResponse"];
+                };
+            };
+        };
+    };
+    get_notifications: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Notification settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationSettings"];
+                };
+            };
+        };
+    };
+    put_notifications: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationSettings"];
+            };
+        };
+        responses: {
+            /** @description Saved settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationSettings"];
                 };
             };
         };

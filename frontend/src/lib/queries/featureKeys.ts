@@ -141,7 +141,10 @@ export const LidarrImportQueryKeyFactory = {
 };
 
 export const ProfileQueryKeyFactory = {
-	profile: (userId: string) => key(userScope(userId), 'profile')
+	profile: (userId: string) => key(userScope(userId), 'profile'),
+	// Where the caller's notices go and which ones they want.
+	notifications: (userId: string | null | undefined) =>
+		key(userScope(userId), 'me', 'notifications')
 };
 
 export const ScrobblePreferencesQueryKeyFactory = {

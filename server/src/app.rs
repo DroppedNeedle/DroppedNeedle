@@ -287,6 +287,10 @@ fn mount(m: Mount<'_>) -> Mount<'_> {
         .area(droppedneedle_acquire::follows::routes(), |state| {
             state.acquire.requests.follows.clone()
         })
+        .area(
+            droppedneedle_acquire::notifications::http::routes(),
+            |state| state.acquire.notifications.clone(),
+        )
         .area(droppedneedle_acquire::downloads::routes(), |state| {
             state.acquire.downloads_routes()
         })

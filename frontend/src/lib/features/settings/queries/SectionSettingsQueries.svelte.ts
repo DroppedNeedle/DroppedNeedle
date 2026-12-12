@@ -29,6 +29,7 @@ export type ImportFolderStatus = Schemas['ImportFolderStatusResponse'];
 export type LastFmSettings = Schemas['LastFmSettings'];
 export type LibraryWatcherSettings = Schemas['FilesystemWatcher'];
 export type NavidromeSettings = Schemas['NavidromeConnection'];
+export type NotificationSettings = Schemas['NotificationSettings'];
 export type OidcSettings = Schemas['OidcConnection'];
 export type PlexSettings = Schemas['PlexConnection'];
 export type PlexVerifyResult = Schemas['PlexVerifyResponse'];
@@ -121,6 +122,14 @@ const lastfm = section<LastFmSettings>(
 );
 export const getLastFmSettingsQuery = lastfm.query;
 export const createSaveLastFmSettingsMutation = lastfm.save;
+
+const notifications = section<NotificationSettings>(
+	'notifications',
+	(signal) => api.v3.GET(v3('/api/v3/settings/notifications'), { signal }),
+	(body) => api.v3.PUT(v3('/api/v3/settings/notifications'), body)
+);
+export const getNotificationSettingsQuery = notifications.query;
+export const createSaveNotificationSettingsMutation = notifications.save;
 
 // Read on the Library tab, which non-admins also open: pass `enabled`.
 const libraryWatcher = section<LibraryWatcherSettings>(

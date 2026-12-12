@@ -26,6 +26,8 @@
 //!   [`edition`] answering which edition the library has chosen.
 //! - [`search_jobs`] runs manual album searches: every source's ranked
 //!   candidates for one album, and the pick that starts a download.
+//! - [`notifications`] tells people, through ntfy and Discord, when a
+//!   request they made reaches the library or fails.
 //!
 //! The `db`, `dispatch`, `search`, `sources`, `clients`, `settings`, `probes`,
 //! `readiness`, and `wiring` modules unify the per-area seams onto one
@@ -56,6 +58,7 @@ pub mod intake;
 pub mod landing;
 pub mod library_ready;
 pub mod library_removal;
+pub mod notifications;
 pub mod playlist_requests;
 pub mod plugin_events;
 pub mod plugin_source;

@@ -6,9 +6,9 @@
 //! ListenBrainz, Last.fm, TheAudioDB, AcoustID, Discogs, iTunes, Deezer,
 //! LRCLIB, Wikidata, Ticketmaster, Skiddle, Open-Meteo, YouTube, GitHub,
 //! Spotify, plex.tv, Pwned Passwords, the configured OIDC provider, the
-//! user's Newznab indexers and the image hosts), the limiters, the provider
-//! answer cache and the service health registry. Each client sends through
-//! its own [`Executor`].
+//! user's Newznab indexers, ntfy, Discord webhooks and the image hosts),
+//! the limiters, the provider answer cache and the service health registry.
+//! Each client sends through its own [`Executor`].
 //!
 //! - [`executor`]: sends one request. It waits for a token at the caller's
 //!   priority, sends with a deadline, reads the body under a cap, types the
@@ -47,6 +47,7 @@ mod client;
 pub mod coverart;
 pub mod degradation;
 pub mod discogs;
+pub mod discord;
 pub mod error;
 pub mod executor;
 pub mod geocoding;
@@ -61,6 +62,7 @@ pub mod listenbrainz;
 pub mod lrclib;
 pub mod musicbrainz;
 pub mod newznab;
+pub mod ntfy;
 pub mod oidc;
 pub mod plextv;
 pub mod preview;
@@ -158,6 +160,8 @@ pub struct ProviderEndpoints {
     pub plex_tv: String,
     /// The Pwned Passwords range API, up to the hash prefix.
     pub pwned_passwords: String,
+    /// Discord's webhooks API, which every webhook is executed under.
+    pub discord_webhooks: String,
 }
 
 /// The shared provider dependencies, built once at boot and shared by
@@ -226,6 +230,10 @@ pub struct Providers {
     /// The OIDC provider an admin configured: discovery, signing keys,
     /// the token endpoint and userinfo, on one bucket.
     pub oidc: oidc::OidcClient,
+    /// The ntfy servers people's notices are published to.
+    pub ntfy: ntfy::NtfyClient,
+    /// The Discord webhooks people's notices are posted through.
+    pub discord: discord::DiscordClient,
 }
 
 impl Providers {
@@ -375,6 +383,11 @@ impl Providers {
             executor(&oidc::SPEC, oidc::SOURCE),
             executor(&oidc::TOKEN_SPEC, oidc::SOURCE),
         );
+        let ntfy = ntfy::NtfyClient::new(executor(&ntfy::SPEC, ntfy::SOURCE));
+        let discord = discord::DiscordClient::new(
+            executor(&discord::SPEC, discord::SOURCE),
+            &endpoints.discord_webhooks,
+        );
         Self {
             limiters,
             cache,
@@ -402,6 +415,8 @@ impl Providers {
             newznab,
             hibp,
             oidc,
+            ntfy,
+            discord,
         }
     }
 

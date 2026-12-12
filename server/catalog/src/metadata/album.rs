@@ -1817,6 +1817,7 @@ mod tests {
             spotify_cover_cdn: None,
             deezer_images: unused.clone(),
             plex_tv: unused.clone(),
+            discord_webhooks: unused.clone(),
             pwned_passwords: unused,
         }
     }

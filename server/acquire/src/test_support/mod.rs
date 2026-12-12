@@ -28,6 +28,7 @@ pub fn statement_files() -> Vec<StatementFile> {
         crate::held::sql::registered(),
         crate::imports::sql::registered(),
         crate::landing::sql::registered(),
+        crate::notifications::sql::registered(),
         crate::requests::sql::registered(),
         crate::search_jobs::sql::registered(),
         crate::spotify_sync::sql::registered(),

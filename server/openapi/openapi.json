@@ -28541,6 +28541,178 @@
         ]
       }
     },
+    "/api/v3/me/notifications": {
+      "get": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Read the caller's notice settings.",
+        "operationId": "get_my_notifications",
+        "responses": {
+          "200": {
+            "description": "Notice settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationTargetsView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server is busy; try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Save the caller's notice settings. A masked webhook keeps the stored\none.",
+        "operationId": "put_my_notifications",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationTargetsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved notice settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationTargetsView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The topic or the webhook address does not read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server is busy; try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/me/notifications/test": {
+      "post": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Send a test notice to each of the caller's targets now, even with the\nnotices themselves switched off.",
+        "operationId": "test_my_notifications",
+        "responses": {
+          "200": {
+            "description": "What each target did",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestSendResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The admin has notices switched off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server is busy; try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/me/password": {
       "post": {
         "tags": [
@@ -41477,6 +41649,70 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VerifyConnectionResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/settings/notifications": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Read the notices switch and the ntfy server (token masked unless\nunset).",
+        "operationId": "get_notifications",
+        "responses": {
+          "200": {
+            "description": "Notification settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationSettings"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Save the notices switch and the ntfy server (a masked token keeps the\nstored one).",
+        "operationId": "put_notifications",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationSettings"
                 }
               }
             }
@@ -68523,6 +68759,93 @@
           }
         }
       },
+      "NotificationSettings": {
+        "type": "object",
+        "description": "The admin's switch for notices, and the ntfy server people's topics\nlive on with its access token. Each person chooses their own topic,\nDiscord webhook and notices on their profile.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Master switch: while off, nothing is sent.",
+            "default": false
+          },
+          "ntfy_server": {
+            "type": "string",
+            "description": "The ntfy server, `https://ntfy.sh` unless the admin runs their own.",
+            "default": "https://ntfy.sh"
+          },
+          "ntfy_token": {
+            "type": "string",
+            "description": "The ntfy access token (encrypted at rest); empty sends none.",
+            "default": ""
+          }
+        }
+      },
+      "NotificationTargetsUpdate": {
+        "type": "object",
+        "description": "A person's notice settings to save.",
+        "required": [
+          "ntfy_topic",
+          "discord_webhook",
+          "on_request_ready",
+          "on_request_failed"
+        ],
+        "properties": {
+          "discord_webhook": {
+            "type": "string",
+            "description": "Their Discord webhook address; the mask keeps the stored one, empty\nremoves it."
+          },
+          "ntfy_topic": {
+            "type": "string",
+            "description": "Their ntfy topic: 1 to 64 letters, digits, `-` or `_`; empty\nremoves it."
+          },
+          "on_request_failed": {
+            "type": "boolean",
+            "description": "Tell them when a request fails."
+          },
+          "on_request_ready": {
+            "type": "boolean",
+            "description": "Tell them when a request reaches the library."
+          }
+        }
+      },
+      "NotificationTargetsView": {
+        "type": "object",
+        "description": "A person's notice settings, as their profile shows them.",
+        "required": [
+          "available",
+          "ntfy_server",
+          "ntfy_topic",
+          "discord_webhook",
+          "on_request_ready",
+          "on_request_failed"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "Whether the admin switched notices on."
+          },
+          "discord_webhook": {
+            "type": "string",
+            "description": "Their Discord webhook: the mask when one is set, else empty."
+          },
+          "ntfy_server": {
+            "type": "string",
+            "description": "The ntfy server topics live on, to subscribe to in the ntfy app."
+          },
+          "ntfy_topic": {
+            "type": "string",
+            "description": "Their ntfy topic; empty when unset."
+          },
+          "on_request_failed": {
+            "type": "boolean",
+            "description": "Tell them when a request fails."
+          },
+          "on_request_ready": {
+            "type": "boolean",
+            "description": "Tell them when a request reaches the library."
+          }
+        }
+      },
       "NowPlayingEntry": {
         "type": "object",
         "description": "One live session, already privacy-projected (same JSON as the\n`discover` now-playing shape, so clients see no difference).",
@@ -86583,6 +86906,34 @@
             "description": "Server version, when known."
           }
         }
+      },
+      "TestSendResponse": {
+        "type": "object",
+        "description": "What a test send did at each target.",
+        "required": [
+          "ntfy",
+          "discord"
+        ],
+        "properties": {
+          "discord": {
+            "$ref": "#/components/schemas/TestSendResult",
+            "description": "At the Discord webhook."
+          },
+          "ntfy": {
+            "$ref": "#/components/schemas/TestSendResult",
+            "description": "At the ntfy topic."
+          }
+        }
+      },
+      "TestSendResult": {
+        "type": "string",
+        "description": "What a test send did at one target.",
+        "enum": [
+          "sent",
+          "not_set",
+          "refused",
+          "unavailable"
+        ]
       },
       "ThemeChoice": {
         "type": "string",

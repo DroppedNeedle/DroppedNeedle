@@ -482,12 +482,14 @@ pub(crate) async fn build_on(
         artwork.clone(),
     ));
     // Flow outcomes (fulfilled requests among them) go to plugins and the
-    // event stream.
+    // event stream; people's notices about settled requests go on the jobs
+    // table.
     let acquire_stores = AcquireStores::open(
         p,
         Arc::new(droppedneedle_acquire::plugin_events::FlowTicks::new(
             plugin_host.clone(),
             p.events.clone(),
+            queues.queue().clone(),
         )),
     );
     let album_cleanup = Arc::new(AcquireAlbumCleanup::new(&acquire_stores));
@@ -760,6 +762,11 @@ fn build_job_handlers(
         .scrobble_jobs()
         .into_iter()
         .chain(media.history_jobs())
+        .chain(
+            droppedneedle_acquire::notifications::jobs::NoticeJobs::handlers(
+                &acquire.notice_courier,
+            ),
+        )
         .fold(Handlers::default(), |handlers, (spec, handler)| {
             handlers.with(spec, handler)
         })
