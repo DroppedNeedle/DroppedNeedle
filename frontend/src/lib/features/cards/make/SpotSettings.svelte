@@ -6,7 +6,7 @@
 -->
 <script lang="ts">
 	import { getPlaylistListV3Query } from '$lib/features/playlists/queries/PlaylistV3Queries.svelte';
-	import { getLibraryGenresQuery } from '$lib/features/home/queries/widgetData.svelte';
+	import { getLibraryGenresQuery } from '$lib/features/library/queries/LibraryQueries.svelte';
 	import NumberField from '$lib/ui/NumberField.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import TextField from '$lib/ui/TextField.svelte';

@@ -41,6 +41,8 @@ use droppedneedle_kernel::{
         droppedneedle_catalog::local::models::FormatMode,
         droppedneedle_catalog::local::models::TracksMode,
         droppedneedle_catalog::local::models::RatingMode,
+        // The track rules query parameter carries this group as JSON text.
+        droppedneedle_catalog::local::track_rules::TrackRuleGroup,
         // The playlist export's format: a query parameter names it, but
         // the path macro does not collect it.
         droppedneedle_catalog::collections::models::ExportFormat,

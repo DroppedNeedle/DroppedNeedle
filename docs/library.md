@@ -24,6 +24,8 @@ How DroppedNeedle scans your music, works out which album and edition each folde
 
 ## Browsing
 
+In the Tracks filter menu, open **Smart filters** to combine up to eight rules for your rating, favourites, credited artists, genres and release year. Match **All rules** or **Any rule**, then select **Apply**. The result also follows your search and other filters. Play All and Shuffle use the filtered list. Remove every rule and apply to clear just the smart filters.
+
 The Albums, Artists and Tracks lists are one long list each, however large the library: the page is as tall as the whole list, so the scroll bar shows where you are, and rows load as they come into view. Albums sort by recently added, release date (newest or oldest), title or artist. Each list keeps the order you last chose on it in this browser, unless a link names one, and signing out forgets it. On an order by name (title, artist or album), a letter rail beside the list jumps to the first row under a letter: `#` holds numbers and symbols, `…` other alphabets, and letters with nothing under them are greyed. Accents don't count, so "Élan" is under E. On a phone, a thumb shows at the right edge while you scroll; drag it to move through the list, with a bubble giving the letter and the position. Going back from an album or artist returns to the same place in the list. Pressing a track plays the list on from it, and Shuffle on the Tracks page plays every track once in a random order.
 
 Release Date sorting and decade shelves use the album's original release date, or its indexed year if the original date is unavailable. Album pages use that same date when MusicBrainz is unavailable. Albums with no known date sort last. The edition picker shows the date of the selected edition.
@@ -33,6 +35,12 @@ The list button beside the sort menu shows All Albums, and Favourites > Albums, 
 Artists sort by name, releases (appearances for contributors), date added, or your own plays ("Most played by me" counts only what you played). The list button beside the sort menu shows the Artists list, and Favourites > Artists, as a table, and **Columns** shows or hides releases, tracks, the date added, your plays and your last play; administrators can also enable **Server plays** under **Columns** and sort the full list by total plays across listeners while **My plays** stays the signed-in listener's count. Click a heading with arrows to sort the whole list by it, counts and dates most or newest first, and again to reverse it. On a phone each artist is a row: the name over a line of the chosen columns.
 
 Tracks, and Favourites > Tracks, sort by date added, title, artist (then album and track number) or album from the sort menu or by clicking a column heading with arrows (click a heading again to reverse the order). **Columns** shows or hides artist, album, format, duration, disc and track number, your rating, your plays, your last play and the date added, and remembers your choice in this browser; administrators can also enable **Server plays** under **Columns** and sort by total plays across listeners while **My plays** stays personal. On narrow screens, each track shows the artist and album under its title with the other chosen columns on a line below, keeping playback and the track menu in reach.
+
+Pick a genre from the library to use the tag as it appears on your tracks.
+
+Use **Smart filters** on Albums to combine rules for your album ratings and favourites, album artist, release year, and the genres tagged on its tracks. Choose whether all or any rules must match.
+
+On Artists, the same editor can combine your artist ratings and favourites, alongside the section’s existing track-count filter.
 
 To find incomplete albums, open the filter menu on the Albums list and turn on **Missing tracks**. It lists each copy whose confirmed edition has tracks you don't have, checked against the release details already on file, and each card says how many are missing, the same count the album page gives. A guessed edition is never listed, a video disc's tracks don't count, and a copy needs at least one file on the edition. A card opens that copy, where **Get the N missing tracks** requests them.
 

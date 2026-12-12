@@ -2134,6 +2134,265 @@ async fn lists_filter_by_your_rating_and_by_fewer_tracks() {
     }
 }
 
+fn smart_rules_query(mode: &str, rules: Value) -> String {
+    url::form_urlencoded::Serializer::new(String::new())
+        .append_pair(
+            "rules",
+            &serde_json::json!({ "match": mode, "rules": rules }).to_string(),
+        )
+        .finish()
+}
+
+#[tokio::test]
+async fn artist_smart_rules_apply_to_pages_scopes_and_letters() {
+    let fixture = sqlite_fixture().await;
+    seed(
+        &fixture,
+        "INSERT INTO catalog_user_ratings VALUES ('u1', 'artist', 'a1', 5, 1);",
+    )
+    .await;
+    let rig = AuthRig::new("artist-smart-rules").await;
+    let listener = || {
+        app(
+            deps(&rig, fixture.runtime.db(), None),
+            Some(("u1", Role::User)),
+        )
+    };
+    let rules = smart_rules_query(
+        "any",
+        serde_json::json!([
+            {"field": "rating", "op": "atLeast", "value": 4},
+            {"field": "favorite", "op": "is", "value": true}
+        ]),
+    );
+    for query in ["sort=name", "sort=album_count&scope=album_artists"] {
+        let (status, page) = get(
+            listener(),
+            &format!("/api/v3/library/artists?{query}&{rules}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["total"], 2);
+        assert_eq!(page["items"].as_array().unwrap().len(), 2);
+    }
+    let rated = smart_rules_query(
+        "all",
+        serde_json::json!([{"field": "rating", "op": "atLeast", "value": 4}]),
+    );
+    let (status, page) = get(
+        app(
+            deps(&rig, fixture.runtime.db(), None),
+            Some(("u1", Role::Admin)),
+        ),
+        &format!("/api/v3/library/artists?sort=server_plays&scope=album_artists&{rated}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["items"][0]["id"], "a1");
+    let (status, letters) = get(
+        listener(),
+        &format!("/api/v3/library/artists/letters?{rules}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{letters}");
+    assert_eq!(letters["letters"].as_array().unwrap().len(), 2);
+    let (status, other) = get(
+        app(deps(&rig, fixture.runtime.db(), None), Some(ADA)),
+        &format!("/api/v3/library/artists?{rules}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    assert_eq!(other["total"], 0);
+    let bad = smart_rules_query(
+        "all",
+        serde_json::json!([{"field": "year", "op": "is", "value": 2000}]),
+    );
+    let (status, _) = get(listener(), &format!("/api/v3/library/artists?{bad}")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn album_smart_rules_filter_counts_letters_and_items() {
+    let fixture = sqlite_fixture().await;
+    seed(
+        &fixture,
+        "UPDATE local_albums SET year = 2015, original_release_date = '1990-03-01' WHERE id = 'al1';
+        UPDATE local_albums SET year = 2005 WHERE id = 'al2';",
+    )
+    .await;
+    let rig = AuthRig::new("album-smart-rules").await;
+    let rules = smart_rules_query(
+        "all",
+        serde_json::json!([
+            {"field":"favorite","op":"is","value":true},
+            {"field":"year","op":"atMost","value":2000}
+        ]),
+    );
+    let listener = || {
+        app(
+            deps(&rig, fixture.runtime.db(), None),
+            Some(("u1", Role::User)),
+        )
+    };
+    let (status, page) = get(
+        listener(),
+        &format!("/api/v3/library/albums?sort=name&{rules}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["items"][0]["id"], "al1");
+    let (status, letters) = get(
+        listener(),
+        &format!("/api/v3/library/albums/letters?sort=name&{rules}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{letters}");
+    assert_eq!(letters["letters"][0]["count"], 1);
+    let (status, other) = get(
+        app(deps(&rig, fixture.runtime.db(), None), Some(ADA)),
+        &format!("/api/v3/library/albums?{rules}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    assert_eq!(other["total"], 0);
+}
+
+#[tokio::test]
+async fn track_smart_filters_share_the_count_page_letters_and_shuffle_scope() {
+    use serde_json::json;
+
+    let fixture = sqlite_fixture().await;
+    seed(
+        &fixture,
+        "INSERT INTO auth_users (id, display_name, role, created_at) VALUES ('user-ada', 'Ada', 'user', 1); \
+         INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, rated_at) VALUES \
+         ('user-ada', 'track', 't1', 5, 1), ('user-ada', 'track', 't2', 2, 1), ('u1', 'track', 't4', 5, 1); \
+         INSERT INTO catalog_user_favorites (user_id, item_kind, item_id, created_at) VALUES \
+         ('user-ada', 'track', 't2', 1); \
+         UPDATE local_tracks SET genre_folded='' WHERE id='t6';
+         UPDATE local_tracks SET genre='Rock', genre_folded='rock' WHERE id='t2';
+         UPDATE local_tracks SET year=NULL;
+         UPDATE local_tracks SET year=1980 WHERE id IN ('t1','t6');
+         UPDATE local_tracks SET year=1999 WHERE id='t2';",
+    )
+    .await;
+    let beside = AuthRig::new("reads-library-track-rules").await;
+    let as_user = |caller| app(deps(&beside, fixture.runtime.db(), None), Some(caller));
+    let any = smart_rules_query(
+        "any",
+        json!([
+            {"field":"rating","op":"atLeast","value":4},
+            {"field":"favorite","op":"is","value":true},
+            {"field":"artist","op":"is","value":"a3"}
+        ]),
+    );
+    let all = smart_rules_query(
+        "all",
+        json!([
+            {"field":"genre","op":"is","value":" Róck "},
+            {"field":"favorite","op":"is","value":false}
+        ]),
+    );
+
+    let (status, first) = get(
+        as_user(ADA),
+        &format!("/api/v3/library/tracks?sort=title&limit=1&{any}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["total"], 3);
+    assert_eq!(first["items"][0]["id"], "t2");
+    let cursor = first["next"].as_str().expect("three matches");
+
+    for position in [format!("after={cursor}"), "offset=1".to_owned()] {
+        let (status, body) = get(
+            as_user(ADA),
+            &format!("/api/v3/library/tracks?sort=title&limit=1&{position}&{any}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["items"][0]["id"], "t1");
+    }
+    let (status, letters) = get(
+        as_user(ADA),
+        &format!("/api/v3/library/tracks/letters?sort=title&{any}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{letters}");
+    assert_eq!(
+        letters["letters"],
+        json!([
+            {"key":"C","position":0,"count":1},
+            {"key":"O","position":1,"count":1},
+            {"key":"P","position":2,"count":1}
+        ])
+    );
+
+    for (user, query, want) in [
+        (
+            ADA,
+            format!("sort=random&seed=123&{any}"),
+            vec!["t1", "t2", "t6"],
+        ),
+        (ADA, format!("q=first&formats=flac&{any}"), vec!["t1", "t2"]),
+        (ADA, format!("favorites=true&{any}"), vec!["t2"]),
+        (ADA, format!("q=first&favorites=true&{any}"), vec!["t2"]),
+        (ADA, all.clone(), vec!["t1"]),
+        (("u1", Role::User), any.clone(), vec!["t4", "t6"]),
+        (
+            ADA,
+            smart_rules_query(
+                "all",
+                json!([{"field":"genre","op":"isNot","value":"rock"}]),
+            ),
+            vec!["t4"],
+        ),
+        (
+            ADA,
+            smart_rules_query("all", json!([{"field":"rating","op":"atMost","value":3}])),
+            vec!["t2"],
+        ),
+        (
+            ADA,
+            smart_rules_query("all", json!([{"field":"year","op":"atMost","value":1990}])),
+            vec!["t1", "t6"],
+        ),
+        (
+            ADA,
+            smart_rules_query("all", json!([{"field":"year","op":"atLeast","value":1990}])),
+            vec!["t2"],
+        ),
+    ] {
+        let (status, body) = get(as_user(user), &format!("/api/v3/library/tracks?{query}")).await;
+        assert_eq!(status, StatusCode::OK, "{query}: {body}");
+        assert_eq!(sorted_ids(&body["items"], "id"), want, "{query}");
+        assert_eq!(body["total"], want.len(), "{query}");
+    }
+
+    let invalid = [
+        format!("after={cursor}&sort=title&{all}"),
+        smart_rules_query("all", json!([{"match":"any","rules":[]}])),
+        smart_rules_query("any", json!([{"field":"rating","op":"isNot","value":5}])),
+        smart_rules_query("all", json!([{"field":"rating","op":"is","value":0}])),
+        smart_rules_query("all", json!([{"field":"year","op":"is","value":10001}])),
+        smart_rules_query(
+            "all",
+            json!([{"field":"favorite","op":"is","value":"true"}]),
+        ),
+        smart_rules_query(
+            "all",
+            json!(vec![json!({"field":"rating","op":"is","value":5}); 9]),
+        ),
+    ];
+    for query in invalid {
+        let (status, body) = get(as_user(ADA), &format!("/api/v3/library/tracks?{query}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+    }
+}
+
 async fn seed(fixture: &SqliteFixture, sql: &'static str) {
     fixture
         .runtime

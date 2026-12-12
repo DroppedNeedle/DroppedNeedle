@@ -233,6 +233,7 @@ catalog_playlist_tracks
 catalog_playlists
 catalog_rotation_lists
 catalog_rotation_prefs
+catalog_smart_playlist_creates
 catalog_smart_playlists
 catalog_stated_artists
 catalog_taste_artists

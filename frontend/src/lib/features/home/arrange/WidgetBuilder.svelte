@@ -33,7 +33,8 @@
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import { coversAcross, perRowFor, resolveLook, spanFor } from '$lib/ui/board/layout';
 	import CustomWidget from '../components/CustomWidget.svelte';
-	import { getArtistChoicesQuery, getLibraryGenresQuery } from '../queries/widgetData.svelte';
+	import { getLibraryGenresQuery } from '$lib/features/library/queries/LibraryQueries.svelte';
+	import { getArtistChoicesQuery } from '../queries/widgetData.svelte';
 	import { SHORTCUT_TARGETS, shortcutFor } from '../state/shortcuts';
 	import { STAT_METRICS } from '../state/stats';
 	import { CUSTOM_RULES } from '../state/widgets';
@@ -268,7 +269,9 @@
 								patch({ smart_playlist_ids: toggle(config.smart_playlist_ids, list.id, 12) })}
 						/>
 						<span class="min-w-0 flex-1 truncate">{list.name}</span>
-						<span class="dn-builder__count">{list.track_count}</span>
+						{#if list.track_count != null}<span class="dn-builder__count">
+								{list.track_count}
+							</span>{/if}
 					</label>
 				{:else}
 					<p class="text-sm text-muted">

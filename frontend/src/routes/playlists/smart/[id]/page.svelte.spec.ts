@@ -42,9 +42,11 @@ const props = () => ({
 // Two pages of matches: Side A, then Side B after the cursor. `rule.min`
 // stands for the saved rule, which another client may change.
 function routes(rule = { min: 5 }) {
+	let revision = 1;
 	const definition = () => ({
 		id: 'ratings',
 		name: 'Keepers',
+		revision,
 		min_rating: rule.min,
 		track_count: 2,
 		cover_urls: []
@@ -61,6 +63,7 @@ function routes(rule = { min: 5 }) {
 					},
 		'PUT /api/v3/smart-playlists/{playlist_id}': ({ body }) => {
 			rule.min = (body as { min_rating: number }).min_rating;
+			revision++;
 			return definition();
 		},
 		'DELETE /api/v3/smart-playlists/{playlist_id}': undefined,
@@ -108,6 +111,7 @@ it('stops reading on when a page fails, and reads it again on Retry', async () =
 		'GET /api/v3/smart-playlists/{playlist_id}': {
 			id: 'ratings',
 			name: 'Keepers',
+			revision: 1,
 			min_rating: 5,
 			track_count: 2,
 			cover_urls: []
@@ -150,6 +154,9 @@ it('starts again from the first match when the rule changes', async () => {
 		name: 'Keepers',
 		min_rating: 4
 	});
+	expect(api.calls('PUT /api/v3/smart-playlists/{playlist_id}')[0]?.query.get('if_revision')).toBe(
+		'1'
+	);
 
 	// Another signed-in client changes the rule while this page is closed.
 	await view.unmount();

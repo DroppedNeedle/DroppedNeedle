@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 /// Which way a list runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ListOrder {
     /// Smallest or earliest first.
@@ -65,7 +65,7 @@ pub enum ArtistListScope {
 }
 
 /// How the track list is sorted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TrackListSort {
     /// All listeners' plays. Administrators only.
@@ -280,6 +280,8 @@ pub struct AlbumQuery {
     /// Only the caller's favourites. Without `sort`, the newest favourite
     /// comes first, and `order=asc` puts the oldest first.
     pub favorites: Option<bool>,
+    /// A JSON-encoded rule group for album ratings, favourites, artists, genres and years.
+    pub rules: Option<String>,
 }
 
 /// Page query for an artist's albums and appearances.
@@ -351,6 +353,8 @@ pub struct ArtistQuery {
     /// Only the caller's favourites. Without `sort`, the newest favourite
     /// comes first, and `order=asc` puts the oldest first.
     pub favorites: Option<bool>,
+    /// A URL-encoded TrackRuleGroup using artist ratings and favourites.
+    pub rules: Option<String>,
 }
 
 /// Track list filters and order.
@@ -385,4 +389,6 @@ pub struct TrackQuery {
     /// Only the caller's favourites. Without `sort`, the newest favourite
     /// comes first, and `order=asc` puts the oldest first.
     pub favorites: Option<bool>,
+    /// A JSON-encoded `TrackRuleGroup`, combined with the other track filters.
+    pub rules: Option<String>,
 }

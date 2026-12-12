@@ -55,6 +55,7 @@ export function albumsQuery(params: LibraryV3AlbumsParams, after: string | null)
 	return {
 		...(params.includeServerPlays ? { include_server_plays: true } : {}),
 		...(params.missingTracks ? { missing_tracks: true } : {}),
+		...(params.rules ? { rules: params.rules } : {}),
 		limit: params.limit,
 		...(after ? { after } : {}),
 		...(params.sort ? { sort: params.sort } : {}),
@@ -75,6 +76,7 @@ export function albumsQuery(params: LibraryV3AlbumsParams, after: string | null)
 
 export function artistsQuery(params: LibraryV3ArtistsParams, after: string | null) {
 	return {
+		...(params.rules ? { rules: params.rules } : {}),
 		limit: params.limit,
 		...(after ? { after } : {}),
 		...(params.sort ? { sort: params.sort } : {}),
@@ -99,6 +101,7 @@ export function tracksQuery(params: LibraryV3TracksParams, after: string | null)
 		...(params.albumId ? { album_id: params.albumId } : {}),
 		...(params.artistId ? { artist_id: params.artistId } : {}),
 		...(params.genre ? { genre: params.genre } : {}),
+		...(params.rules ? { rules: params.rules } : {}),
 		...(params.formats?.length ? { formats: params.formats.join(',') } : {}),
 		...(params.formats?.length && params.formatMode === 'without'
 			? { format_mode: 'without' as const }
