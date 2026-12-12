@@ -4,7 +4,11 @@ import { clearStoredMuxCursor, createMuxEventStream } from './MuxEventStream';
 
 class FakeEventSource {
 	static instances: FakeEventSource[] = [];
+	static readonly CONNECTING = 0;
+	static readonly CLOSED = 2;
+	readonly CLOSED = 2;
 	readonly url: string;
+	readyState = 1;
 	onopen: ((event: Event) => void) | null = null;
 	readonly listeners = new Map<string, Set<(event: Event) => void>>();
 	closed = false;
@@ -31,6 +35,12 @@ class FakeEventSource {
 
 	emitOpen(): void {
 		this.onopen?.(new Event('open'));
+	}
+
+	/** The browser lost the connection: it retries, or has given up (`CLOSED`). */
+	emitError(readyState: number): void {
+		this.readyState = readyState;
+		this.emit('error', null);
 	}
 
 	emit(type: string, data: unknown, lastEventId = ''): void {
@@ -61,6 +71,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.useRealTimers();
 	vi.unstubAllGlobals();
 });
 
@@ -252,5 +263,115 @@ describe('createMuxEventStream', () => {
 		FakeEventSource.instances[4].emit('stream.hello', { epoch: 'e1', seq: 7 }, '7');
 		restricted.disconnect();
 		expect(restrictedCalls).toEqual([true]);
+	});
+
+	it('opens the stream again after a proxy error, waiting longer each time', () => {
+		vi.useFakeTimers();
+		const doc = stubDocument(false);
+		const streams = FakeEventSource.instances;
+		const hello = () => streams.at(-1)!.emit('stream.hello', { epoch: 'e1', seq: 5 }, '5');
+		const opensAfter = (seconds: number) => {
+			const open = streams.length;
+			vi.advanceTimersByTime(seconds * 1_000 - 1);
+			expect(streams).toHaveLength(open);
+			vi.advanceTimersByTime(1);
+			expect(streams).toHaveLength(open + 1);
+		};
+		const mux = createMuxEventStream();
+		mux.connect();
+		hello();
+
+		// A dropped connection is the browser's to retry.
+		streams[0].emitError(FakeEventSource.CONNECTING);
+		vi.advanceTimersByTime(600_000);
+		expect(streams).toHaveLength(1);
+
+		// One HTTP error closes it for good.
+		for (const wait of [5, 10, 20, 40, 80, 160, 300, 300]) {
+			streams.at(-1)!.emitError(FakeEventSource.CLOSED);
+			opensAfter(wait);
+		}
+		// A hello is not enough to start over; five minutes up is.
+		hello();
+		vi.advanceTimersByTime(299_000);
+		streams.at(-1)!.emitError(FakeEventSource.CLOSED);
+		opensAfter(300);
+		hello();
+		vi.advanceTimersByTime(300_000);
+		streams.at(-1)!.emitError(FakeEventSource.CLOSED);
+		opensAfter(5);
+
+		// Nothing while the tab is hidden. Showing it opens one stream at
+		// once, and only that one. Nothing once signed out.
+		const open = streams.length;
+		const setHidden = (hidden: boolean) => {
+			doc.hidden = hidden;
+			visibilityHandler(doc)();
+		};
+		streams.at(-1)!.emitError(FakeEventSource.CLOSED);
+		setHidden(true);
+		vi.advanceTimersByTime(600_000);
+		expect(streams).toHaveLength(open);
+		setHidden(false);
+		streams.at(-1)!.emitError(FakeEventSource.CLOSED);
+		setHidden(true);
+		setHidden(false);
+		vi.advanceTimersByTime(600_000);
+		expect(streams).toHaveLength(open + 2);
+		streams.at(-1)!.emitError(FakeEventSource.CLOSED);
+		mux.disconnect();
+		vi.advanceTimersByTime(600_000);
+		expect(streams).toHaveLength(open + 2);
+	});
+
+	it('opens a stream that died without a sign again, and never a healthy one', () => {
+		vi.useFakeTimers();
+		const doc = stubDocument(false);
+		const streams = FakeEventSource.instances;
+		const mux = createMuxEventStream();
+		mux.on('snapshot', () => undefined);
+		mux.connect();
+		const event = (seq: number) => streams.at(-1)!.emit('snapshot', {}, String(seq));
+		const beat = (epoch: string, seq: number) => {
+			mux.heartbeatAnswered({ epoch, seq });
+			vi.advanceTimersByTime(5_000);
+		};
+		streams[0].emit('stream.hello', { epoch: 'e1', seq: 5 }, '5');
+
+		// Healthy: an answer may land before the event it counts, and a song
+		// change sends two heartbeats at once.
+		beat('e1', 5);
+		mux.heartbeatAnswered({ epoch: 'e1', seq: 6 });
+		mux.heartbeatAnswered({ epoch: 'e1', seq: 6 });
+		vi.advanceTimersByTime(1_000);
+		event(6);
+		vi.advanceTimersByTime(5_000);
+		for (let seq = 7; seq < 20; seq += 1) {
+			beat('e1', seq);
+			event(seq);
+		}
+		// Healthy: the browser reconnected by itself after a restart.
+		streams[0].emit('stream.hello', { epoch: 'e2', seq: 2 }, '2');
+		for (let n = 0; n < 5; n += 1) beat('e2', 2);
+		expect(streams).toHaveLength(1);
+
+		// Dead: event 3 never came.
+		beat('e2', 3);
+		beat('e2', 3);
+		expect(streams).toHaveLength(2);
+		streams[1].emit('stream.hello', { epoch: 'e2', seq: 3 }, '3');
+		// Dead across a restart, whose numbers start over.
+		beat('e3', 1);
+		beat('e3', 1);
+		beat('e3', 1);
+		expect(streams).toHaveLength(3);
+		streams[2].emit('stream.hello', { epoch: 'e3', seq: 1 }, '1');
+
+		// A hidden tab has no stream to miss anything.
+		doc.hidden = true;
+		visibilityHandler(doc)();
+		for (let seq = 2; seq < 9; seq += 1) beat('e3', seq);
+		expect(streams).toHaveLength(3);
+		mux.disconnect();
 	});
 });

@@ -2,12 +2,16 @@ import { untrack } from 'svelte';
 import { api } from '$lib/api/client';
 import { v3 } from '$lib/api/v3/endpoint';
 import { playerStore } from '$lib/features/player/state/player.svelte';
+import { muxEventStream } from '$lib/queries/events/MuxEventStream';
 
 // The web player reports presence only for native content. jellyfin/navidrome/plex
 // playback is surfaced to other users by the server-side poll of those upstream
 // servers, so reporting it here too would show a duplicate card.
 const REPORTED_SOURCES = new Set(['local', 'youtube']);
 const HEARTBEAT_MS = 5_000;
+// A hung server must not be left holding a connection per beat: a browser
+// has six to a host over HTTP/1.1, and then nothing else gets out.
+const LIMIT = { timeoutMs: HEARTBEAT_MS };
 
 export function createNowPlayingReporter() {
 	let stopRoot: (() => void) | null = null;
@@ -38,19 +42,25 @@ export function createNowPlayingReporter() {
 		const np = playerStore.nowPlaying;
 		if (!np) return;
 		const state = playerStore.playbackState;
+		// Set first: a beat that runs out of time may still have been taken.
+		cleared = false;
 		try {
-			await api.v3.POST(v3('/api/v3/now-playing'), {
-				track_name: np.trackName ?? '',
-				artist_name: np.artistName ?? '',
-				album_name: np.albumName ?? null,
-				cover_url: np.coverUrl ?? '',
-				source: np.sourceType,
-				device: 'web',
-				is_paused: state === 'paused' || state === 'buffering' || state === 'loading',
-				progress_ms: Math.round(playerStore.progress * 1000),
-				duration_ms: Math.round(playerStore.duration * 1000)
-			});
-			cleared = false;
+			const newest = await api.v3.POST(
+				v3('/api/v3/now-playing'),
+				{
+					track_name: np.trackName ?? '',
+					artist_name: np.artistName ?? '',
+					album_name: np.albumName ?? null,
+					cover_url: np.coverUrl ?? '',
+					source: np.sourceType,
+					device: 'web',
+					is_paused: state === 'paused' || state === 'buffering' || state === 'loading',
+					progress_ms: Math.round(playerStore.progress * 1000),
+					duration_ms: Math.round(playerStore.duration * 1000)
+				},
+				LIMIT
+			);
+			muxEventStream.heartbeatAnswered(newest);
 		} catch {
 			// presence is best-effort; a dropped heartbeat just lets the entry TTL out
 		}
@@ -60,7 +70,7 @@ export function createNowPlayingReporter() {
 		if (cleared) return;
 		cleared = true;
 		try {
-			await api.v3.DELETE(v3('/api/v3/now-playing'));
+			await api.v3.DELETE(v3('/api/v3/now-playing'), undefined, LIMIT);
 		} catch {
 			// best-effort
 		}

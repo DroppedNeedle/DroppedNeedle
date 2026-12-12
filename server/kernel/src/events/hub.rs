@@ -143,6 +143,17 @@ impl EventHub {
         }
     }
 
+    /// This boot and the newest event meant for one user. The latest frame
+    /// of every event is retained per audience, so the newest is among them.
+    pub fn newest_for(&self, user_id: &str) -> StreamHello {
+        let state = self.lock_state();
+        let visible = state.retained.values().filter(|f| f.visible_to(user_id));
+        StreamHello {
+            epoch: self.inner.epoch.clone(),
+            seq: visible.map(|frame| frame.seq).max().unwrap_or(0),
+        }
+    }
+
     /// Number of currently open SSE subscriptions.
     pub fn subscriber_count(&self) -> usize {
         self.inner.sender.receiver_count()

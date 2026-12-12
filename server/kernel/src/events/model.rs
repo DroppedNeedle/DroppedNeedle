@@ -126,13 +126,16 @@ pub mod names {
     ];
 }
 
-/// `stream.hello`: sent once immediately when an SSE stream opens so a
-/// reconnecting tab can tell whether any events occurred while it was hidden.
+/// Where the event stream has got to. Sent as `stream.hello` when a stream
+/// opens, so a reconnecting tab can tell whether any events occurred while it
+/// was hidden, and as the answer to a now-playing heartbeat, so a tab can
+/// tell that its stream has died.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct StreamHello {
     /// Random identifier for this server boot (changes on restart).
     pub epoch: String,
-    /// Monotonic count of events published on this boot up to stream open.
+    /// Number of the newest event of this boot: of any event in
+    /// `stream.hello`, of those meant for the caller in a heartbeat's answer.
     pub seq: u64,
 }
 

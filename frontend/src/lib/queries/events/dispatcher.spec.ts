@@ -47,6 +47,7 @@ function fakeMux() {
 	const mux: MuxEventStream = {
 		connect: () => undefined,
 		disconnect: () => undefined,
+		heartbeatAnswered: () => undefined,
 		on(name, listener) {
 			let set = listeners.get(name);
 			if (!set) listeners.set(name, (set = new Set()));

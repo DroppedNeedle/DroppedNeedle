@@ -612,7 +612,7 @@ async fn presence_visibility_redacts_and_omits() {
                 })),
             )
             .await;
-            assert_eq!(status, StatusCode::NO_CONTENT, "native: {user}");
+            assert_eq!(status, StatusCode::OK, "native: {user}");
         }
         let body = snapshot(&rig, "user-1").await;
         let sessions = body["sessions"].as_array().unwrap();
@@ -667,7 +667,7 @@ async fn now_playing_heartbeat_covers_only_from_known_addresses() {
             })),
         )
         .await;
-        assert_eq!(status, StatusCode::NO_CONTENT, "{cover}");
+        assert_eq!(status, StatusCode::OK, "{cover}");
 
         let body = snapshot(&rig, "user-hidden").await;
         let sessions = body["sessions"].as_array().unwrap();
@@ -706,7 +706,7 @@ async fn now_playing_heartbeat_covers_only_from_known_addresses() {
             })),
         )
         .await;
-        assert_eq!(status, StatusCode::NO_CONTENT, "{cover}");
+        assert_eq!(status, StatusCode::OK, "{cover}");
         let body = snapshot(&rig, "user-hidden").await;
         let session = body["sessions"]
             .as_array()

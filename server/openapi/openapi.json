@@ -29445,6 +29445,7 @@
           "playback"
         ],
         "summary": "Record a native heartbeat (upsert presence).",
+        "description": "The answer says where the event stream has got to for the caller. A page\nthat has not heard that event by its next heartbeat has a dead stream.",
         "operationId": "heartbeat",
         "requestBody": {
           "content": {
@@ -29457,8 +29458,15 @@
           "required": true
         },
         "responses": {
-          "204": {
-            "description": "Heartbeat recorded"
+          "200": {
+            "description": "Heartbeat recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StreamHello"
+                }
+              }
+            }
           },
           "400": {
             "description": "Bad request body",
@@ -85714,7 +85722,7 @@
       },
       "StreamHello": {
         "type": "object",
-        "description": "`stream.hello`: sent once immediately when an SSE stream opens so a\nreconnecting tab can tell whether any events occurred while it was hidden.",
+        "description": "Where the event stream has got to. Sent as `stream.hello` when a stream\nopens, so a reconnecting tab can tell whether any events occurred while it\nwas hidden, and as the answer to a now-playing heartbeat, so a tab can\ntell that its stream has died.",
         "required": [
           "epoch",
           "seq"
@@ -85727,7 +85735,7 @@
           "seq": {
             "type": "integer",
             "format": "int64",
-            "description": "Monotonic count of events published on this boot up to stream open.",
+            "description": "Number of the newest event of this boot: of any event in\n`stream.hello`, of those meant for the caller in a heartbeat's answer.",
             "minimum": 0
           }
         }
