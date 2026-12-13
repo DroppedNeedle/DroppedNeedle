@@ -27,8 +27,11 @@ use super::value::Rendered;
 use super::views::ViewTrack;
 use crate::shares::{ShareKind, ShareRow};
 
-/// The page's whole stylesheet (mirrors `theme.css`).
-const STYLE: &str = include_str!("share_page.css");
+/// The page's whole stylesheet (shared tokens/fonts/header plus share rules).
+const STYLE: &str = concat!(
+    include_str!("share_base.css"),
+    include_str!("share_page.css")
+);
 
 /// The page's whole script.
 const SCRIPT: &str = include_str!("share_page.js");
@@ -94,15 +97,20 @@ pub fn font(name: &str) -> Option<&'static [u8]> {
 /// The page's content-security policy. Its one stylesheet and one script
 /// are allowed by their hashes; nothing may be fetched, and the script
 /// writes no HTML, so Trusted Types stay required.
-static POLICY: LazyLock<String> = LazyLock::new(|| {
+static POLICY: LazyLock<String> =
+    LazyLock::new(|| policy(STYLE, SCRIPT, "img-src 'self'; media-src 'self'"));
+
+/// Build a strict content-security policy for a public `/share/` page whose
+/// one inline stylesheet and one inline script are allowed by hash.
+fn policy(style: &str, script: &str, allow: &str) -> String {
     format!(
-        "default-src 'none'; style-src {}; script-src {}; img-src 'self'; media-src 'self'; \
+        "default-src 'none'; style-src {}; script-src {}; {allow}; \
          font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; \
          require-trusted-types-for 'script'",
-        hash(STYLE),
-        hash(SCRIPT),
+        hash(style),
+        hash(script),
     )
-});
+}
 
 /// `'sha256-<base64>'` of an inline block, for the page's content-security policy.
 fn hash(block: &str) -> String {

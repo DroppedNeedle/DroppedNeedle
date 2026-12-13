@@ -60,6 +60,23 @@ const MAX_DESCRIPTION: usize = 1024;
 
 const DAY_MS: i64 = 86_400_000;
 
+/// Lowercase hex of the first `bytes` of the data key's MAC of `message`
+/// under `purpose`.
+pub(crate) fn sign_mac(crypto: &Crypto, purpose: &str, message: &[u8], bytes: usize) -> String {
+    hex::encode(&crypto.mac(purpose, message)[..bytes.min(32)])
+}
+
+/// Whether `sig` matches [`sign_mac`] in constant time.
+pub(crate) fn verify_mac(
+    crypto: &Crypto,
+    purpose: &str,
+    message: &[u8],
+    bytes: usize,
+    sig: &str,
+) -> bool {
+    secret_eq(&sign_mac(crypto, purpose, message, bytes), sig)
+}
+
 /// Signs and checks share links with the data key.
 #[derive(Clone)]
 pub struct ShareSigner {
@@ -80,18 +97,14 @@ impl ShareSigner {
 
     /// The lowercase hex signature of share `id`.
     pub fn sign(&self, id: i64) -> String {
-        self.crypto
-            .mac(PURPOSE, id.to_string().as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        sign_mac(&self.crypto, PURPOSE, id.to_string().as_bytes(), 32)
     }
 
     /// The share a link names, when its signature is whole and right
     /// (compared in constant time).
     pub fn open(&self, id: &str, sig: &str) -> Option<i64> {
         let id = id.parse::<i64>().ok().filter(|id| *id > 0)?;
-        secret_eq(&self.sign(id), sig).then_some(id)
+        verify_mac(&self.crypto, PURPOSE, id.to_string().as_bytes(), 32, sig).then_some(id)
     }
 
     /// The link to share `id` under `base`. The signature is a query value,
@@ -109,15 +122,23 @@ pub(crate) fn role_may_share(settings: &Settings, role: &str) -> bool {
     matches!(role, "admin" | "trusted") && settings.download_access.admits(role)
 }
 
+/// Whether someone with `role` may make or keep open a share link or a
+/// Jam's guest link: share links are on, and they are an admin or trusted
+/// user whom the download setting admits. The OpenSubsonic API's switch
+/// plays no part.
+pub(crate) fn may_share(settings: &Settings, role: &str) -> bool {
+    settings.shares_enabled && role_may_share(settings, role)
+}
+
 /// Whether a Subsonic caller with `role` may make share links now, as
 /// `getUser`'s `shareRole` reports it.
 pub(crate) fn caller_may_share(settings: &Settings, role: &str) -> bool {
-    settings.enabled && settings.shares_enabled && role_may_share(settings, role)
+    settings.enabled && may_share(settings, role)
 }
 
 /// Refuses a caller who may not make or change shares: shares are off, or
 /// the caller is not an admin or trusted user allowed to download.
-fn may_share(ctx: &Ctx<'_>) -> Result<(), SubsonicError> {
+fn require_share(ctx: &Ctx<'_>) -> Result<(), SubsonicError> {
     if !ctx.settings.shares_enabled {
         return Err(SubsonicError::new(
             NOT_AUTHORIZED,
@@ -340,7 +361,7 @@ fn share_id(ctx: &Ctx<'_>) -> Result<i64, SubsonicError> {
 /// Make a share of the songs, albums or playlists named by `id` (repeated)
 /// and answer it with its link.
 pub async fn create_share(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
-    may_share(ctx)?;
+    require_share(ctx)?;
     let ids = ctx.plist("id")?;
     if ids.is_empty() {
         return Err(SubsonicError::missing("id"));
@@ -389,7 +410,7 @@ pub async fn get_shares(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
 
 /// Change a share's description or expiry. Its owner may, or an admin.
 pub async fn update_share(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
-    may_share(ctx)?;
+    require_share(ctx)?;
     let id = share_id(ctx)?;
     let user = ctx.user()?;
     let current = ctx
@@ -479,7 +500,7 @@ fn still_open(row: &ShareRow, settings: &Settings, now_ms: i64) -> bool {
     let longest = row
         .created_at
         .saturating_add(settings.share_max_days.saturating_mul(DAY_MS));
-    now_ms < row.expires_at.min(longest) && role_may_share(settings, &row.owner_role)
+    now_ms < row.expires_at.min(longest) && may_share(settings, &row.owner_role)
 }
 
 /// The share address `id` with signature `sig` opens now, or `None`. The
