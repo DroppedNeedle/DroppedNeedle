@@ -553,8 +553,8 @@ async fn jam_guest_links_keep_the_gate_origin_cookie_and_host_boundaries() {
     }
     let now_val: Value = serde_json::from_str(&now_text).unwrap();
     assert_eq!(
-        (&now_val["status"], &now_val["name"]),
-        (&json!("in"), &json!("Kim"))
+        (&now_val["status"], &now_val["name"], &now_val["is_playing"]),
+        (&json!("in"), &json!("Kim"), &json!(true))
     );
     let rev = now_val["revision"].as_i64().unwrap();
     let (st, _, body) = c
