@@ -11,6 +11,7 @@
   const SLOW = 'One moment, then try again.';
   const NO_COOKIE = "Your browser blocks this page's cookie. Open the link in another one.";
   const JOIN_GONE = "Couldn't join. Ask the host for the link again.";
+  const OVER = 'This Jam has ended.';
 
   const joinForm = $('join');
   const nameIn = joinForm.elements.name;
@@ -51,14 +52,25 @@
     $('title').hidden = false;
     $('loading').hidden = next !== 'loading';
     joinForm.hidden = next !== 'join';
-    $('door').hidden = next !== 'waiting';
+    $('door').hidden = next !== 'waiting' && next !== 'over';
     $('in').hidden = next !== 'in';
     $('who').hidden = next !== 'in';
-    if (next !== 'in') {
+    if (next !== 'in' && next !== 'over') {
       $('title').textContent = 'Join a Jam';
       document.title = 'Join a Jam';
     }
-    if (next === 'join') clearTimeout(pollTimer);
+    if (!polls()) clearTimeout(pollTimer);
+  }
+
+  const polls = () => view !== 'join' && view !== 'over';
+
+  // The guest is out. While the link works the page asks for the code again. Once it
+  // does not, the server tells nobody why, so the page they have open says it.
+  async function leave() {
+    if ((await api(sig)).kind !== 'gone') return location.reload();
+    showMsg('banner', '');
+    $('door').textContent = OVER;
+    showView('over');
   }
 
   function row(song, act) {
@@ -124,13 +136,13 @@
   function handleActionErr(res, fallback) {
     if (res.kind === 'conflict') showMsg('notice', res.message || fallback, 'oops');
     else if (res.kind === 'limited') showMsg('notice', SLOW, 'muted');
-    else if (res.kind === 'gone') location.reload();
+    else if (res.kind === 'gone') leave();
     else showMsg('banner', OFFLINE);
   }
 
   function schedulePoll(ms) {
     clearTimeout(pollTimer);
-    if (document.visibilityState === 'visible' && view !== 'join') {
+    if (document.visibilityState === 'visible' && polls()) {
       pollTimer = setTimeout(pollNow, ms || POLL_MS);
     }
   }
@@ -296,7 +308,7 @@
         showMsg('banner', '');
       } else if (res.data) applyState(res.data);
     } else if (res.kind === 'gone') {
-      return view === 'loading' ? showView('join') : location.reload();
+      return view === 'loading' ? showView('join') : leave();
     } else if (res.kind === 'limited') {
       delay = res.retryMs;
     } else {
@@ -326,7 +338,7 @@
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') clearTimeout(pollTimer);
-    else if (view !== 'join') pollNow();
+    else if (polls()) pollNow();
   });
 
   showView('loading');
