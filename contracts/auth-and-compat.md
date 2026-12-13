@@ -96,6 +96,11 @@ readiness/held-queue change. Read `AGENTS.md` first.
   work whenever share links are enabled (independent of OpenSubsonic toggle).
   Constant-time HMAC check runs BEFORE any DB read; every refusal returns the
   same empty 404.
+- A Jam's guest page (`/share/jam/`, `compat/src/jam_guests.rs`) is the only
+  public page that takes writes. Signature, then origin and JSON media type on
+  writes, then one read, then one payment from the guests' own locked budgets;
+  every refusal the same empty 404. A guest is a Jam person with no account:
+  never a `Principal`, every rule in `JamService`, no audio, no outside call.
 - App similar songs / instant mix (`getSimilarSongs`, `sonicSimilarity`,
   Jellyfin `Similar`/`InstantMix`) use library sound search (library tracks
   only, 0 provider calls, nothing marked wanted) once sound analysis covers

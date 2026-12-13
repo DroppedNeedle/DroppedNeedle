@@ -13,3 +13,4 @@ mod compat_shared;
 mod compat_shares;
 mod compat_subsonic_library;
 mod compat_wiring;
+mod jam_guests;

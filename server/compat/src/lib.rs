@@ -66,6 +66,7 @@
 pub mod audio;
 pub mod body;
 pub mod http;
+pub mod jam_guests;
 pub mod jellyfin;
 pub mod library;
 pub mod my_shares;

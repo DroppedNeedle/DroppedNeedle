@@ -13,8 +13,10 @@
 //! so they stay cheap without the lockout. Media, artwork, Subsonic
 //! lyrics and the share page's fonts skip the buckets (a cover grid is
 //! dozens of requests at once, a library sync one lyrics call per track);
-//! every 429 carries `Retry-After`. Buckets and the bounded TTL maps are
-//! the native limiter's ([`droppedneedle_auth::session::rate_limit`]).
+//! every 429 carries `Retry-After`. Jam guest pages (`/share/jam/`) skip
+//! this layer and hold their own locked tables inside `jam_guests`.
+//! Buckets and the bounded TTL maps are the native limiter's
+//! ([`droppedneedle_auth::session::rate_limit`]).
 //!
 //! Clients are keyed as the native limiter keys them ([`client_key`]), so
 //! an IPv6 client hopping addresses inside its /64 gets no fresh bucket
@@ -55,9 +57,9 @@ struct AuthFailureState {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct BucketSpec {
-    rate: f64,
-    capacity: u32,
+pub(crate) struct BucketSpec {
+    pub(crate) rate: f64,
+    pub(crate) capacity: u32,
 }
 
 const PUBLIC_SPEC: BucketSpec = BucketSpec {
@@ -74,7 +76,7 @@ const MUTATION_SPEC: BucketSpec = BucketSpec {
 };
 const REPEAT_SPEC: BucketSpec = PUBLIC_SPEC;
 
-fn acquire(
+pub(crate) fn acquire(
     table: &mut BoundedMap<TokenBucket>,
     key: &str,
     spec: BucketSpec,
@@ -101,7 +103,7 @@ pub fn client_key(ip: Option<IpAddr>) -> String {
     ip.map_or_else(|| "unknown".to_owned(), address_key)
 }
 
-/// The three bucket families plus auth-failure state.
+/// The bucket families plus auth-failure state.
 #[derive(Debug, Default)]
 pub struct CompatRateLimits {
     public_by_ip: BoundedMap<TokenBucket>,

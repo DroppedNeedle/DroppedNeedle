@@ -10,6 +10,7 @@ A Jam is a queue you share with the people you invite. Your player plays it. Eve
 - [Joining one](#joining-one)
 - [Adding songs](#adding-songs)
 - [Listen along](#listen-along)
+- [Guests](#guests)
 - [Your own queue](#your-own-queue)
 - [How it ends](#how-it-ends)
 - [Limits](#limits)
@@ -62,6 +63,16 @@ While you are in somebody's Jam, the **Listen along** switch at the top of it pl
 
 Each listener streams the songs for themselves. A song that has to be converted is converted for each of them, and the server converts as many at once as it has CPUs.
 
+## Guests
+
+If share links are on under Settings > Connect Apps and you are an admin or a trusted user who may download, you can make a guest link for your Jam. Anyone with the link and its 6-digit code joins without an account.
+
+- **What guests see:** what plays now, what is next, their own songs, and a search over every title and artist in the library. Guests never hear audio, see covers, or see other people's names. Guest searches stay in your library and call no outside service.
+- **Changing the code:** **New code**, or taking a joined guest out, picks a new 6-digit code and clears anyone waiting at the door. Guests who are already in stay in.
+- **After 100 wrong codes:** a right code waits at the door until you let that person in. **New code** starts the count again and clears the door.
+- **Limits:** up to 50 guests at once, 5 songs still to come or waiting each, and 100 across all guests. Their songs wait for your OK like anyone else's, and a guest joining or adding a song does not put off the 8-hour idle timer.
+- **Turn off:** clears the code and removes every guest along with their waiting songs. Songs already let in stay. You can still turn it off if you later lose the right to share.
+
 ## Your own queue
 
 - **In somebody's Jam,** nothing happens to it. Your player and your queue stay as they are, on this device and in your apps. While you listen along they wait, and nothing is saved over them.
@@ -75,3 +86,5 @@ The host can end a Jam or take someone out of it, and anyone else can leave when
 
 - 500 songs, counting the one playing, those after it and those waiting.
 - 20 people, with the host and those invited but not in yet.
+- 50 guests without an account, plus up to 10 waiting at the door after 100 wrong codes.
+- 5 songs still to come or waiting per guest, and 100 across all guests together.

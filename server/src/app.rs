@@ -267,6 +267,9 @@ fn mount(m: Mount<'_>) -> Mount<'_> {
         .area(droppedneedle_catalog::jam::routes(), |state| {
             state.catalog.jams.clone()
         })
+        .area(droppedneedle_compat::jam_guests::routes(), |state| {
+            state.compat.jam_guests()
+        })
         .area(search::routes(), |state| state.catalog.search.clone())
         .area(metadata::routes(), |state| state.catalog.metadata.clone())
         .area(

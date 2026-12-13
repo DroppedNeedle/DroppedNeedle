@@ -12778,6 +12778,176 @@
         ]
       }
     },
+    "/api/v3/jam/guests": {
+      "get": {
+        "tags": [
+          "jam"
+        ],
+        "summary": "Read the active guest link and 6-digit code for the Jam you host.",
+        "operationId": "get_guest_link",
+        "responses": {
+          "200": {
+            "description": "The guest link, or null when off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JamGuestDoorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the host, or may not share (FORBIDDEN)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not in a Jam (NOT_FOUND)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "jam"
+        ],
+        "summary": "Make the Jam's guest link, or pick a new 6-digit code and clear the door.",
+        "operationId": "open_guest_link",
+        "responses": {
+          "200": {
+            "description": "The active guest link and new code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JamGuestDoorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the host, or may not share (FORBIDDEN)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not in a Jam (NOT_FOUND)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "curator"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "jam"
+        ],
+        "summary": "Turn the Jam's guest link off, removing all guests and their waiting songs.",
+        "operationId": "close_guest_link",
+        "responses": {
+          "200": {
+            "description": "The updated Jam",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JamChanged"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the host (FORBIDDEN)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not in a Jam (NOT_FOUND)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/jam/invites": {
       "post": {
         "tags": [
@@ -62811,6 +62981,53 @@
           "smart": {
             "type": "boolean",
             "description": "Whether it blends where a song fades out."
+          }
+        }
+      },
+      "JamGuestDoorResponse": {
+        "type": "object",
+        "description": "The host's guest link state.",
+        "properties": {
+          "link": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/JamGuestLink"
+              }
+            ],
+            "description": "The active link, or null when turned off."
+          }
+        }
+      },
+      "JamGuestLink": {
+        "type": "object",
+        "description": "A Jam's active guest link, shown only to the host.",
+        "required": [
+          "path",
+          "code",
+          "guests_wait"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The current 6-digit join code."
+          },
+          "guests_wait": {
+            "type": "boolean",
+            "description": "True once wrong codes reached the limit and right codes wait at the door."
+          },
+          "path": {
+            "type": "string",
+            "description": "The link below the server's address: `/share/jam/<jam>?sig=<signature>`."
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The full link on the server's stated `https` public address; null\nwhen none is stated, and the web UI builds it from `path`."
           }
         }
       },

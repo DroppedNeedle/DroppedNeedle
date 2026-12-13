@@ -246,6 +246,9 @@ pub fn server_error_response(
             .headers_mut()
             .insert(axum::http::header::RETRY_AFTER, value);
     }
+    if low.starts_with("/share/jam/") {
+        crate::jam_guests::stamp_guest_headers(response.headers_mut());
+    }
     stamp_cors(&mut response);
     response
 }
@@ -254,9 +257,12 @@ pub fn server_error_response(
 /// auth-failure lockout pre-check (no `/share/` page takes a password, so
 /// wrong app passwords on the same address do not close them;
 /// `stream`/`download` still take it so they are not a brute-force bypass
-/// around backoff). Media and artwork then skip the token buckets. The
-/// public-IP bucket applies only to unauthenticated routes: the Subsonic public
-/// endpoint and the public rows of the Jellyfin route table. Signed-in
+/// around backoff). Media and artwork then skip the token buckets, and
+/// `/share/jam/` skips the layer's public-IP bucket because its own `gate`
+/// verifies the link signature first and then charges at most one bucket
+/// from the dedicated guest table. The public-IP bucket applies only to
+/// unauthenticated routes: the Subsonic public endpoint, share links under
+/// `/share/`, and the public rows of the Jellyfin route table. Signed-in
 /// Jellyfin callers take their principal bucket here (labeled by a token
 /// lookup with no use stamp), and a revoked app password takes a bucket of
 /// its own; Subsonic principal buckets run post-verify in the adapter.
@@ -283,6 +289,7 @@ pub async fn limits_layer(
     let ip = ratelimit::client_key(client);
     let now = state.now();
     let is_share = path_low.starts_with("/share/");
+    let is_jam_guest = path_low.starts_with("/share/jam/");
     if !is_share && let Some(retry_after) = auth::auth_locked_out(&mut state.lock(), &ip, now) {
         return limit_reject(
             &path_low,
@@ -305,6 +312,7 @@ pub async fn limits_layer(
         auth::subsonic_is_public(path_low.rsplit('/').next().unwrap_or(""))
     };
     if !exempt
+        && !is_jam_guest
         && anonymous
         && let Some(retry_after) = state.lock().public_retry_after(&ip, now)
     {

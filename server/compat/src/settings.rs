@@ -9,9 +9,10 @@
 
 use crate::jellyfin::settings::JellyfinSettings;
 use crate::subsonic::Settings;
+use droppedneedle_auth::session::stated::StatedAddresses;
 use droppedneedle_kernel::runtime_config::origin::Origin;
 use droppedneedle_kernel::runtime_config::sections::{
-    AudioFormat, ConnectApps, DownloadAccess, PublicAddress, SecuritySettings,
+    AudioFormat, ConnectApps, DownloadAccess, SecuritySettings,
 };
 use droppedneedle_kernel::runtime_config::{ConfigStore, Live};
 
@@ -25,7 +26,7 @@ pub const SUBSONIC_SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct LiveSettings {
     connect_apps: Live<ConnectApps>,
     security: Live<SecuritySettings>,
-    public_address: Live<PublicAddress>,
+    stated: StatedAddresses,
     ffmpeg_available: bool,
 }
 
@@ -37,7 +38,7 @@ impl LiveSettings {
         Self {
             connect_apps: config.live(),
             security: config.live(),
-            public_address: config.live(),
+            stated: StatedAddresses::new(config.live()),
             ffmpeg_available: can_transcode,
         }
     }
@@ -96,9 +97,12 @@ impl LiveSettings {
     /// The stated public addresses now. Empty when the list cannot be
     /// read: then every app gets the address it used, as with no list.
     pub fn public_addresses(&self) -> Vec<Origin> {
-        self.public_address
-            .read()
-            .map_or_else(Vec::new, |section| section.stated())
+        self.stated.origins()
+    }
+
+    /// The live handle on the stated public addresses, for cookie marking.
+    pub fn stated(&self) -> &StatedAddresses {
+        &self.stated
     }
 }
 
