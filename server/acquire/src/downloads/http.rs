@@ -1147,7 +1147,7 @@ impl From<SearchJobError> for ApiError {
             SearchJobError::Conflict(message) => RequestsError::Conflict { message },
             SearchJobError::PolicyBreak(refusal) => {
                 return ApiError::conflict(format!(
-                    "This candidate is outside your download settings: {}. Confirm to download it anyway.",
+                    "DroppedNeedle would not pick this candidate by itself: {}. Confirm to download it anyway.",
                     refusal.text()
                 ))
                 .with_details(serde_json::json!({ "refusal": refusal }));
