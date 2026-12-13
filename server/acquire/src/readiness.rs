@@ -51,9 +51,10 @@ impl SourceReadiness {
     pub fn now(&self) -> Readiness {
         let configured: Vec<SourceTag> = self
             .sources
-            .current()
-            .map(|sources| sources.iter().map(|source| source.tag()).collect())
-            .unwrap_or_default();
+            .sources()
+            .iter()
+            .map(|source| source.tag())
+            .collect();
         Readiness { configured }
     }
 

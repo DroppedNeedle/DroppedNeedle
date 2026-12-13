@@ -8,16 +8,23 @@
 //! parks the download on that search and waits for its owner to pick one
 //! or turn them all down. The setting can also park every album, or turn
 //! the look off so the worker grabs its best guess as before.
+//!
+//! [`look`] is the one judge of that: the wanted watcher asks it too, so a
+//! find it starts a download for is a copy that download would take.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use droppedneedle_providers::RequestPriority;
 
 use super::candidates::{Candidate, CandidateNoteCode, CandidateTier};
-use crate::downloads::plan::ExpectedTrack;
+use super::search_sources;
+use crate::downloads::plan::{ExpectedTrack, TaskPlan};
 use crate::downloads::source_tag::SourceTag;
+use crate::downloads::sources::DownloadSource;
 use crate::edition::EditionMode;
-use crate::target::Targets;
+use crate::landing::specs::{EditionMarkerSeverity, preflight_edition_marker};
+use crate::target::{SearchTarget, Targets};
 
 /// Cached edition tracklists checked before spending network budget.
 pub const MAX_CACHED_EDITION_CHECKS: usize = 12;
@@ -66,6 +73,55 @@ impl ReviewMode {
     }
 }
 
+/// What one search of every source came to.
+pub struct Look {
+    /// Everything listed, source by source.
+    pub candidates: Vec<Candidate>,
+    /// Sources that did not answer.
+    pub failed: usize,
+    /// The other edition a candidate holds whole, when none fits the target's.
+    pub fitted: Option<Fitted>,
+    /// What to do with the candidates.
+    pub verdict: Verdict,
+}
+
+/// Search `sources`, in their try order, for an album and judge what they
+/// list. When the edition is only a preference and no copy fits it, a copy
+/// that holds another edition of `group` whole proves that edition just as
+/// well. No other edition is tried without the task's `plan`, which names
+/// the one already judged.
+pub async fn look(
+    targets: &Targets,
+    sources: &[Arc<dyn DownloadSource>],
+    target: &SearchTarget,
+    group: &str,
+    plan: Option<&TaskPlan>,
+    mode: ReviewMode,
+    job_id: &str,
+) -> Look {
+    let (mut candidates, failed) = search_sources(sources, target, job_id).await;
+    let fitted = match plan {
+        Some(plan) if mode == ReviewMode::WhenUnsure && target.wanted.is_empty() => {
+            fit_other_edition(
+                targets,
+                group,
+                target.edition_mode,
+                |release| plan.is_for(release),
+                RequestPriority::BackgroundSync,
+                &mut candidates,
+            )
+            .await
+        }
+        _ => None,
+    };
+    Look {
+        verdict: verdict(mode, target, &candidates),
+        candidates,
+        failed,
+        fitted,
+    }
+}
+
 /// What to do with one search's candidates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
@@ -84,11 +140,16 @@ pub enum Verdict {
 /// download searches as usual rather than waiting for a person. So do folders
 /// that hold none of the release's tracks: a pick between copies of other
 /// albums is no choice worth asking for.
-pub fn verdict(mode: ReviewMode, candidates: &[Candidate]) -> Verdict {
-    if candidates
-        .iter()
-        .all(|candidate| candidate.is_refused() || candidate.holds_nothing())
-    {
+/// With the look off nothing waits: the first copy a source would grab as its
+/// best guess is taken.
+fn verdict(mode: ReviewMode, target: &SearchTarget, candidates: &[Candidate]) -> Verdict {
+    if mode == ReviewMode::Off {
+        return candidates
+            .iter()
+            .position(|candidate| best_guess(target, candidate))
+            .map_or(Verdict::Nothing, Verdict::Take);
+    }
+    if !candidates.iter().any(Candidate::is_copy) {
         return Verdict::Nothing;
     }
     if mode == ReviewMode::WhenUnsure
@@ -99,6 +160,20 @@ pub fn verdict(mode: ReviewMode, candidates: &[Candidate]) -> Verdict {
         return Verdict::Take(index);
     }
     Verdict::Park
+}
+
+/// Whether a source picking for itself would grab `candidate`: Soulseek and
+/// Usenet take any copy no edition marker rules out, the others only one they
+/// recommend.
+fn best_guess(target: &SearchTarget, candidate: &Candidate) -> bool {
+    let view = &candidate.view;
+    candidate.is_copy()
+        && (view.tier == CandidateTier::Recommended
+            || ((SourceTag::Soulseek == view.source || SourceTag::Usenet == view.source)
+                && !matches!(
+                    preflight_edition_marker(&view.title, &target.artist, &target.album_title),
+                    Some(EditionMarkerSeverity::Hard(_))
+                )))
 }
 
 struct BestEditionFit {
@@ -388,13 +463,45 @@ mod tests {
     }
 
     /// Folders that hold none of the release's tracks leave nothing to review,
-    /// whatever the review mode.
+    /// whatever the review mode. With the look off, what holds some of them is
+    /// taken as a source would take it, unless its name marks another product.
     #[test]
     fn folders_holding_no_track_do_not_wait_for_a_pick() {
+        let target = SearchTarget {
+            artist: "Artist".to_owned(),
+            album_title: "Album".to_owned(),
+            year: None,
+            tracklist: Vec::new(),
+            barcode: None,
+            wanted: Vec::new(),
+            track: None,
+            edition_mode: EditionMode::Pinned,
+            tracklist_unread: false,
+            is_upgrade: false,
+            held_tier: None,
+        };
         let only_strangers = candidates(&[hit("stranger", "Unrelated Song.flac", 500.0)]);
         assert!(only_strangers[0].holds_nothing());
         for mode in [ReviewMode::WhenUnsure, ReviewMode::Always, ReviewMode::Off] {
-            assert_eq!(verdict(mode, &only_strangers), Verdict::Nothing, "{mode:?}");
+            assert_eq!(
+                verdict(mode, &target, &only_strangers),
+                Verdict::Nothing,
+                "{mode:?}"
+            );
+        }
+
+        let partial = hit("partial", "01 Alpha.flac", 200.0);
+        let marked = SearchResult {
+            filename: "Music\\Album (Live)\\01 Alpha.flac".to_owned(),
+            ..partial.clone()
+        };
+        for (shared, taken) in [(partial, Verdict::Take(0)), (marked, Verdict::Nothing)] {
+            let listed = candidates(&[shared]);
+            assert_eq!(verdict(ReviewMode::Off, &target, &listed), taken);
+            assert_eq!(
+                verdict(ReviewMode::WhenUnsure, &target, &listed),
+                Verdict::Park
+            );
         }
     }
 }

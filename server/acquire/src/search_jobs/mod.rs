@@ -836,8 +836,7 @@ pub async fn job_candidates(
             .filter(|(i, candidate)| {
                 Some(*i) != skip_index
                     && *source == candidate.view.source
-                    && !candidate.is_refused()
-                    && !candidate.holds_nothing()
+                    && candidate.is_copy()
                     && candidate.view.note.code != CandidateNoteCode::TurnedDownBefore
             })
             .map(|(_, candidate)| candidate.clone())

@@ -51,13 +51,6 @@ impl WorkerSettings {
             .unwrap_or_default()
     }
 
-    /// The sources on now, for work outside the worker's passes (the
-    /// wanted watcher's search), or `None` while the download settings do
-    /// not read.
-    pub fn current(&self) -> Option<SourceSet> {
-        self.readable().then(|| self.sources())
-    }
-
     /// The stored revision of the download policy section.
     pub(crate) fn policy_revision(&self) -> i64 {
         self.policy.revision()

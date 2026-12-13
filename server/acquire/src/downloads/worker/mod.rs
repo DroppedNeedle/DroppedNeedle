@@ -183,7 +183,7 @@ impl Pass {
 
 /// Sources in the configured try order; any the order does not name
 /// come last.
-fn in_try_order<'a>(
+pub(crate) fn in_try_order<'a>(
     sources: &'a [Arc<dyn DownloadSource>],
     order: &[SourceTag],
 ) -> Vec<&'a Arc<dyn DownloadSource>> {
