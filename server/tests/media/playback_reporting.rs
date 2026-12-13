@@ -865,12 +865,26 @@ const LISTENBRAINZ_JOBS: droppedneedle_kernel::jobs::queue::JobKind =
 /// One scripted ListenBrainz answer.
 struct LbAnswer {
     status: u16,
+    kind: &'static str,
     body: &'static str,
 }
 
 impl LbAnswer {
     fn new(status: u16, body: &'static str) -> Self {
-        Self { status, body }
+        Self {
+            status,
+            kind: "application/json",
+            body,
+        }
+    }
+
+    /// The page ListenBrainz at times answers with in place of JSON.
+    fn browser_check() -> Self {
+        Self {
+            status: 200,
+            kind: "text/html; charset=utf-8",
+            body: "<!doctype html><title>Verifying your browser</title>",
+        }
     }
 }
 
@@ -934,7 +948,7 @@ async fn listen(
         .unwrap_or_else(|| LbAnswer::new(200, r#"{"status": "ok"}"#));
     axum::response::Response::builder()
         .status(answer.status)
-        .header("content-type", "application/json")
+        .header("content-type", answer.kind)
         .body(Body::from(answer.body))
         .expect("answer builds")
 }
@@ -1028,15 +1042,17 @@ async fn scrobble_job(
     .await
 }
 
-/// A listen ListenBrainz cannot take now (503) waits in the jobs table
-/// through a restart, and is sent again once it can: the same request,
-/// once, and then the job is done.
+/// A listen ListenBrainz answers with a web page was not taken: it waits in
+/// the jobs table through a restart and is sent again, as it is after a
+/// success that does not say it was taken. Every send is the same request,
+/// and the job is done once ListenBrainz says so.
 #[tokio::test]
 async fn an_undelivered_scrobble_survives_restart() {
     use droppedneedle_kernel::jobs::queue::State;
 
     let lb = ListenBrainz::default();
-    lb.script("lb-token", vec![LbAnswer::new(503, r#"{"code": 503}"#)]);
+    let unsaid = LbAnswer::new(200, r#"{"code": 200}"#);
+    lb.script("lb-token", vec![LbAnswer::browser_check(), unsaid]);
     let app = TestApp::start_hooked_with("scrobble-restart", lb.outbound().await).await;
     let user = listener(&app, "listener", "lb-token").await;
 
@@ -1049,7 +1065,7 @@ async fn an_undelivered_scrobble_survives_restart() {
         &queue,
         LISTENBRAINZ_JOBS,
         &play_id,
-        "the refused listen waits",
+        "the listen answered with a page waits",
         |row| row.state == State::Queued && row.attempts == 1,
     )
     .await;
@@ -1057,6 +1073,17 @@ async fn an_undelivered_scrobble_survives_restart() {
 
     let app = app.restart().await;
     let (queue, kit) = job_table(&app);
+    kit.clock().set(waiting.not_before_at);
+    queue.wake();
+    let waiting = scrobble_job(
+        &app,
+        &queue,
+        LISTENBRAINZ_JOBS,
+        &play_id,
+        "the listen nobody said was taken waits",
+        |row| row.state == State::Queued && row.attempts == 2,
+    )
+    .await;
     kit.clock().set(waiting.not_before_at);
     queue.wake();
     scrobble_job(
@@ -1070,8 +1097,9 @@ async fn an_undelivered_scrobble_survives_restart() {
     .await;
 
     let seen = lb.seen();
-    assert_eq!(seen.len(), 2, "one refused send and one that landed");
-    assert_eq!(seen[1], seen[0], "both sends are the same request");
+    assert_eq!(seen.len(), 3, "two sends not taken and one that landed");
+    assert_eq!(seen[1], seen[0], "every send is the same request");
+    assert_eq!(seen[2], seen[0], "every send is the same request");
     let (token, body) = &seen[1];
     assert_eq!(token, "lb-token");
     assert_eq!(body["listen_type"], "single");

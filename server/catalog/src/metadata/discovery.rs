@@ -401,8 +401,9 @@ impl Catalog {
     /// ListenBrainz only, with `user_id`'s own link, and fills in no track
     /// numbers, so it reads nothing else. Nothing is sent, and no songs
     /// come, while ListenBrainz reads are off or the person has no link,
-    /// and none is sent when the answer is not held fresh and `may_send` is
-    /// false.
+    /// and none is sent when the answer is not held fresh and either
+    /// `may_send` is false or ListenBrainz rests: the job asking reads many
+    /// artists and would wait out a rest for each.
     ///
     /// # Errors
     ///
@@ -424,7 +425,7 @@ impl Catalog {
         }
         let key = self.section_key(&mbid, count, Section::TopSongs);
         let cache = self.upstream().cache();
-        if !may_send && !cache.fresh(&key).await {
+        if (!may_send || client.resting()) && !cache.fresh(&key).await {
             return Ok((Vec::new(), 0));
         }
         let sent = Arc::new(AtomicU64::new(0));

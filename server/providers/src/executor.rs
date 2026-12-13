@@ -781,6 +781,26 @@ impl Budget {
     }
 }
 
+/// What one attempt saw besides its outcome, kept when it fails.
+#[derive(Default)]
+struct Seen {
+    /// Body bytes read.
+    body_bytes: u64,
+    /// Whether the last hop went to a foreign target.
+    foreign: bool,
+    /// The last answer's status; zero when none came.
+    status: u16,
+}
+
+impl Seen {
+    /// Whether a wait belongs to this row alone: a foreign target's is not
+    /// the provider's, and only a 429 or a 503 asks for one, so after any
+    /// other answer the wait is our own pick.
+    fn own_rest(&self) -> bool {
+        self.foreign || !matches!(self.status, 429 | 503)
+    }
+}
+
 /// Sends one rate row's requests. Built once inside the providers and
 /// shared by every caller of that row.
 #[derive(Clone)]
@@ -883,7 +903,7 @@ impl Executor {
                 }
             };
             let sent = *first_sent.get_or_insert_with(Instant::now);
-            let (outcome, foreign) = self.attempt(&request, priority).await;
+            let (outcome, seen) = self.attempt(&request, priority).await;
             // The slot and the token are never held through a sleep.
             drop(slot);
             let error = match outcome {
@@ -893,15 +913,9 @@ impl Executor {
                     return Ok(reply);
                 }
                 Err(error) => {
-                    off_host = foreign;
+                    off_host = seen.foreign;
                     let error = self.cap_wait(error);
-                    if let Some(delay) = self.cooldown_after(&error) {
-                        if foreign {
-                            self.limiter.cool_down(delay);
-                        } else {
-                            self.limiter.cool_down_shared(delay);
-                        }
-                    }
+                    self.rest_after(&error, seen.own_rest());
                     error
                 }
             };
@@ -972,12 +986,13 @@ impl Executor {
         .await
         .unwrap_or(Err(WireError::Transport(TransportKind::Timeout)));
         drop(slot);
-        let (outcome, bytes) = match fetched {
+        let mut seen = Seen::default();
+        let outcome = match fetched {
             Err(WireError::Write) => {
                 self.limiter.record_call(priority, CallOutcome::Failed, 0);
                 return Err(DownloadError::Write);
             }
-            Err(error) => (Err(wire_failure(provider, error, cap)), 0),
+            Err(error) => Err(wire_failure(provider, error, cap)),
             Ok(got) => {
                 let reply = Reply {
                     provider,
@@ -990,11 +1005,12 @@ impl Executor {
                     body: got.body,
                     peer_public: None,
                 };
-                let bytes = got.written.saturating_add(reply.body.len() as u64);
+                seen.body_bytes = got.written.saturating_add(reply.body.len() as u64);
+                seen.status = reply.status;
                 if let Some(wait) = cool_down(&reply) {
                     self.limiter.cool_down(wait.min(self.spec.retry_after_cap));
                 }
-                let outcome = if (300..400).contains(&reply.status) {
+                if (300..400).contains(&reply.status) {
                     Err(ProviderError::Redirect {
                         provider,
                         status: reply.status,
@@ -1016,12 +1032,11 @@ impl Executor {
                             .map(|()| got.written)
                         }
                     })
-                };
-                (outcome, bytes)
+                }
             }
         };
         self.limiter
-            .record_call(priority, CallOutcome::of(&outcome), bytes);
+            .record_call(priority, CallOutcome::of(&outcome), seen.body_bytes);
         match outcome {
             Ok(written) => {
                 self.limiter.clear_headerless_limits();
@@ -1030,9 +1045,7 @@ impl Executor {
             }
             Err(error) => {
                 let error = self.cap_wait(error);
-                if let Some(delay) = self.cooldown_after(&error) {
-                    self.limiter.cool_down_shared(delay);
-                }
+                self.rest_after(&error, seen.own_rest());
                 Err(DownloadError::Provider(self.finish(error)))
             }
         }
@@ -1056,32 +1069,23 @@ impl Executor {
         &self,
         request: &Request,
         priority: RequestPriority,
-    ) -> (Result<Reply, ProviderError>, bool) {
-        let mut body_bytes = 0;
-        let mut foreign = false;
+    ) -> (Result<Reply, ProviderError>, Seen) {
+        let mut seen = Seen::default();
         let deadline = request
             .large
             .map_or(self.spec.timeout, |(_, deadline)| deadline);
-        let outcome = tokio::time::timeout(
-            deadline,
-            self.exchange(request, &mut body_bytes, &mut foreign),
-        )
-        .await
-        .unwrap_or(Err(ProviderError::Transport {
-            provider: self.spec.source,
-            kind: TransportKind::Timeout,
-        }));
+        let outcome = tokio::time::timeout(deadline, self.exchange(request, &mut seen))
+            .await
+            .unwrap_or(Err(ProviderError::Transport {
+                provider: self.spec.source,
+                kind: TransportKind::Timeout,
+            }));
         self.limiter
-            .record_call(priority, CallOutcome::of(&outcome), body_bytes);
-        (outcome, foreign)
+            .record_call(priority, CallOutcome::of(&outcome), seen.body_bytes);
+        (outcome, seen)
     }
 
-    async fn exchange(
-        &self,
-        request: &Request,
-        body_bytes: &mut u64,
-        foreign: &mut bool,
-    ) -> Result<Reply, ProviderError> {
+    async fn exchange(&self, request: &Request, seen: &mut Seen) -> Result<Reply, ProviderError> {
         let provider = self.spec.source;
         let max_body = match (request.large, request.max_body) {
             (Some((cap, _)), _) => cap,
@@ -1109,7 +1113,7 @@ impl Executor {
                 })
                 .await;
             let raw = answer.map_err(|error| wire_failure(provider, error, max_body as u64))?;
-            *body_bytes = body_bytes.saturating_add(raw.body.len() as u64);
+            seen.body_bytes = seen.body_bytes.saturating_add(raw.body.len() as u64);
             if raw.peer_public == Some(true) {
                 public_only = true;
             }
@@ -1156,7 +1160,7 @@ impl Executor {
                             });
                         }
                         hops += 1;
-                        *foreign = (rule.foreign)(&request.url, &next);
+                        seen.foreign = (rule.foreign)(&request.url, &next);
                         url = next;
                         continue;
                     }
@@ -1166,6 +1170,7 @@ impl Executor {
                 reply: &reply,
                 now_unix: self.clock.now_unix(),
             });
+            seen.status = reply.status;
             return verdict.map(|()| reply);
         }
     }
@@ -1189,6 +1194,19 @@ impl Executor {
                 retry_after: cap(retry_after),
             },
             other => other,
+        }
+    }
+
+    /// Rest the row for the wait `error` carries, and the rows resting with
+    /// it unless the wait is this row's `own`.
+    fn rest_after(&self, error: &ProviderError, own: bool) {
+        let Some(delay) = self.cooldown_after(error) else {
+            return;
+        };
+        if own {
+            self.limiter.cool_down(delay);
+        } else {
+            self.limiter.cool_down_shared(delay);
         }
     }
 

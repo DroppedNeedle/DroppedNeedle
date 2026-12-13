@@ -46,6 +46,25 @@ pub struct RecordingRelease {
     pub release_group_mbid: String,
 }
 
+/// `POST /1/submit-listens`: the listens were taken.
+///
+/// Not recorded: submitting changes the account. ListenBrainz answers
+/// `{"status": "ok"}` to every kind of submission, or an error status
+/// (`listenbrainz/webserver/views/api.py`, `submit_listen`, read 2026-12-13).
+#[derive(Debug, Clone, Deserialize)]
+pub struct SubmitAnswer {
+    /// Required: an answer without it does not say the listens were taken.
+    pub status: SubmitStatus,
+}
+
+/// What a submission's answer says.
+#[derive(Debug, Clone, Deserialize)]
+pub enum SubmitStatus {
+    /// Taken.
+    #[serde(rename = "ok")]
+    Ok,
+}
+
 /// `GET /1/metadata/release_group/` with `inc=artist tag release`:
 /// release-group MBID to its metadata. An unknown MBID is left out, so an
 /// answer for only unknown ids is `{}`.
