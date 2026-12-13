@@ -327,6 +327,21 @@ impl Candidate {
         self.view.tracks_total.is_some_and(|total| total > 0) && self.view.tracks_matched == Some(0)
     }
 
+    /// Whether it holds at least half of the release's tracks, or its source
+    /// doesn't say: a compilation or a live album shares a song or two.
+    pub fn holds_half(&self) -> bool {
+        let view = &self.view;
+        view.tracks_matched
+            .zip(view.tracks_total)
+            .is_none_or(|(held, total)| held * 2 >= total)
+    }
+
+    /// A copy of the album that an automatic pick may take or a person may
+    /// be asked about: not refused, and holding some of it.
+    pub fn is_copy(&self) -> bool {
+        !self.is_refused() && !self.holds_nothing()
+    }
+
     /// The reason the page names first, when it is refused.
     pub fn first_refusal(&self) -> Option<CandidateRefusal> {
         self.view.refusal.first().copied()
@@ -350,12 +365,18 @@ impl Candidate {
         self
     }
 
-    /// The identity the wanted watcher remembers this candidate by.
+    /// The identity the wanted watcher remembers this candidate by. A
+    /// Soulseek copy goes by what is in its folder, not by who shares it:
+    /// peers come and go, and the same files from another are no new find.
     pub fn seen_identity(&self) -> String {
+        let view = &self.view;
         match &self.pin {
-            Pin::Soulseek {
-                username, folder, ..
-            } => format!("{username}/{folder}"),
+            Pin::Soulseek { .. } => format!(
+                "{}/{}/{}",
+                view.title.to_lowercase(),
+                view.file_count,
+                view.size_bytes
+            ),
             Pin::Release { identity } => identity.clone(),
         }
     }

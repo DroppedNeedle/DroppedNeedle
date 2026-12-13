@@ -140,3 +140,5 @@ readiness/held-queue change. Read `AGENTS.md` first.
   complete copy imports). A person may override behind a server-enforced
   confirm; ONLY that pinned attempt (`quality_waived` / `pinned`) skips the
   recipe, while every other landing check still runs.
+  `search_jobs::review::look` is the one judge of a search's copies for the
+  download worker and the wanted watcher.

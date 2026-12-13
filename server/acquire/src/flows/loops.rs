@@ -26,6 +26,7 @@ use crate::dispatch::{
 };
 use crate::downloads::journal::Journal;
 use crate::downloads::state::TaskStatus;
+use crate::downloads::worker::in_try_order;
 use crate::follows::cursors::{FeedRelease, FollowCursor, Follower, PendingRelease};
 use crate::follows::{Follows, PLACEHOLDER_ARTIST};
 use crate::requests::error::RequestsError;
@@ -34,6 +35,7 @@ use crate::requests::models::RequestKind;
 use crate::requests::service::{FollowIntake, FollowRelease, RequestsService};
 use crate::requests::settle::announce_fulfilled;
 use crate::requests::sqlite::{RequestStore, WantedStore, WatchCheck};
+use crate::search_jobs::review::{Verdict, look};
 use crate::search_jobs::store::JobStore;
 use crate::target::Targets;
 use droppedneedle_catalog::metadata::mapping::{should_include_release, type_set};
@@ -48,6 +50,8 @@ use droppedneedle_kernel::runtime_config::sections::{
 pub const WANTED_INTERVAL: Duration = Duration::from_secs(900);
 /// Wanted-watcher startup delay in seconds.
 pub const WANTED_INITIAL_DELAY: Duration = Duration::from_secs(240);
+/// How long a watch waits for MusicBrainz before it is tried again.
+const UNREAD_RETRY: Duration = Duration::from_secs(86_400);
 /// Follow poll wake-up cadence in seconds;
 /// each wake polls only the artists that are due.
 pub const FOLLOW_INTERVAL: Duration = Duration::from_secs(60);
@@ -95,8 +99,9 @@ pub struct WantedSettings {
     pub watch_partial_albums: bool,
     /// Due watches checked per sweep, at most.
     pub max_checks_per_sweep: usize,
-    /// Dispatch on find. Off means badge-only: candidates tick
-    /// `wanted.found` and wait for a hand dispatch instead.
+    /// Dispatch on a copy the download would take. Off means badge-only:
+    /// candidates tick `wanted.found` and wait for a hand dispatch instead,
+    /// as copies DroppedNeedle is unsure of always do.
     pub auto_download_on_find: bool,
 }
 
@@ -142,7 +147,8 @@ pub struct WantedDeps {
     pub downloads: Arc<DownloadDispatch>,
     /// Library presence for satisfaction checks.
     pub library: Arc<LibraryPresence>,
-    /// Release-group dates from MusicBrainz, for the recheck cadence.
+    /// What each watch's download would search for, and release-group dates
+    /// from MusicBrainz for the recheck cadence.
     pub targets: Arc<Targets>,
     /// Durable ticks.
     pub ticks: Arc<dyn TickSink>,
@@ -213,9 +219,11 @@ enum Checked {
     Held,
 }
 
-/// Check one due watch: satisfied from the library, dispatched on a find,
-/// badged on a find when auto-download is off, or rescheduled quietly. A
-/// watch whose album has files in `held` for its owner is only rescheduled.
+/// Check one due watch: satisfied from the library, dispatched on a copy
+/// the download would take, badged on one it is unsure of (or on any when
+/// auto-download is off), or rescheduled quietly. A watch whose album has
+/// files in `held` for its owner is only rescheduled, and so is one whose
+/// tracklist no download kept while MusicBrainz is down.
 async fn check_watch(
     now: i64,
     settings: &WantedSettings,
@@ -251,17 +259,36 @@ async fn check_watch(
         deps.watches.postpone(&watch.key, next, date.found).await?;
         return Ok(Checked::Held);
     }
-    let searched = match search_watch(deps, watch).await {
-        Ok(None) => {
-            // No source is on, or the download settings do not read: the
-            // watch stays due, unrecorded, and is checked once that
-            // changes.
-            tracing::debug!(key = %watch.key, "wanted check waits for a download source");
-            return Ok(Checked::Yes);
-        }
-        Ok(Some(found)) => Ok(found),
-        Err(cause) => Err(cause),
+    let sources = deps.sources.sources();
+    let Some(config) = deps.sources.config().filter(|_| !sources.is_empty()) else {
+        // No source is on, or the download settings do not read: the watch
+        // stays due, unrecorded, and is checked once that changes.
+        tracing::debug!(key = %watch.key, "wanted check waits for a download source");
+        return Ok(Checked::Yes);
     };
+    let request = deps.ledger.get(RequestKind::Album, &watch.key).await?;
+    let (target, plan) = deps.targets.watched(watch, request.as_ref()).await;
+    if target.tracklist_unread {
+        // No copy could be judged, so none is searched for.
+        tracing::debug!(key = %watch.key, "wanted check waits for MusicBrainz");
+        let next = at + UNREAD_RETRY.as_secs();
+        deps.watches.postpone(&watch.key, next, None).await?;
+        return Ok(Checked::Yes);
+    }
+    let ordered: Vec<_> = in_try_order(&sources, &config.source_order)
+        .into_iter()
+        .cloned()
+        .collect();
+    let found = look(
+        &deps.targets,
+        &ordered,
+        &target,
+        &watch.key,
+        Some(&plan),
+        config.review,
+        &watch.key,
+    )
+    .await;
     let date = watch_date(
         &deps.targets,
         &watch.key,
@@ -272,64 +299,28 @@ async fn check_watch(
     let next = |streak: u32| {
         at + u64::try_from(interval_seconds(date.schedule.as_deref(), streak, now)).unwrap_or(0)
     };
-    let found = date.found;
+    let first_release_date = date.found;
     let check = |quiet_streak: u32, outcome: WatchOutcome| WatchCheck {
         quiet_streak,
         next_check_at: next(quiet_streak),
         now: at,
         outcome,
-        first_release_date: found.clone(),
+        first_release_date: first_release_date.clone(),
         seen: Vec::new(),
         new_candidates: None,
     };
-    match searched {
-        Ok(WatchSearch { candidates, .. }) if !candidates.is_empty() => {
-            let seen: Vec<(String, String)> = candidates
-                .iter()
-                .map(|candidate| (candidate.view.source.clone(), candidate.seen_identity()))
-                .collect();
-            if !settings.auto_download_on_find {
-                // Only copies the watch has not seen before badge it and
-                // tell the owner.
-                let known = deps.watches.seen(&watch.key).await?;
-                let fresh = seen.iter().filter(|pair| !known.contains(*pair)).count();
-                if fresh == 0 {
-                    let streak = watch.quiet_streak.saturating_add(1);
-                    deps.watches
-                        .record_check(
-                            &watch.key,
-                            WatchCheck {
-                                seen,
-                                ..check(streak, WatchOutcome::Seen)
-                            },
-                        )
-                        .await?;
-                    return Ok(Checked::Yes);
-                }
-                let fresh = u32::try_from(fresh).unwrap_or(u32::MAX);
-                deps.watches
-                    .record_check(
-                        &watch.key,
-                        WatchCheck {
-                            seen,
-                            new_candidates: Some(fresh),
-                            ..check(0, WatchOutcome::Found)
-                        },
-                    )
-                    .await?;
-                deps.ticks.emit(
-                    "wanted.found",
-                    &format!(
-                        "wanted {} has {fresh} new candidate(s) (badge-only)",
-                        watch.key
-                    ),
-                    now,
-                );
-                notify_wanted(deps, watch, UserNotice::WantedNewCandidates, |notice| {
-                    notice.new_candidates = Some(fresh);
-                });
-                return Ok(Checked::Yes);
-            }
+    let take = matches!(found.verdict, Verdict::Take(_)) && settings.auto_download_on_find;
+    // What the owner may be told of, the same files from two peers once.
+    let mut seen: Vec<(String, String)> = found
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.is_copy() && candidate.holds_half())
+        .map(|candidate| (candidate.view.source.clone(), candidate.seen_identity()))
+        .collect();
+    seen.sort();
+    seen.dedup();
+    match found.verdict {
+        Verdict::Take(_) | Verdict::Park if take || !seen.is_empty() => {
             // A stop, a cancel or a re-ask waiting for approval may have
             // arrived while the sources were searched: a person decides
             // first. A stopped watch stays stopped; a waiting one is listed
@@ -349,6 +340,55 @@ async fn check_watch(
                     RequestStatus::AwaitingApproval | RequestStatus::Cancelling
                 )
             }) {
+                return Ok(Checked::Yes);
+            }
+            if !take {
+                // Only copies the watch has not seen before badge it and
+                // tell the owner.
+                let known = deps.watches.seen(&watch.key).await?;
+                let fresh = seen.iter().filter(|pair| !known.contains(*pair)).count();
+                if fresh == 0 {
+                    let streak = watch.quiet_streak.saturating_add(1);
+                    deps.watches
+                        .record_check(
+                            &watch.key,
+                            WatchCheck {
+                                seen,
+                                ..check(streak, WatchOutcome::Seen)
+                            },
+                        )
+                        .await?;
+                    return Ok(Checked::Yes);
+                }
+                let fresh = u32::try_from(fresh).unwrap_or(u32::MAX);
+                // With no tracklist any folder by the artist may be listed:
+                // that is no reason to look again sooner.
+                let streak = if found.verdict == Verdict::Park && target.tracklist.is_empty() {
+                    watch.quiet_streak.saturating_add(1)
+                } else {
+                    0
+                };
+                deps.watches
+                    .record_check(
+                        &watch.key,
+                        WatchCheck {
+                            seen,
+                            new_candidates: Some(fresh),
+                            ..check(streak, WatchOutcome::Found)
+                        },
+                    )
+                    .await?;
+                deps.ticks.emit(
+                    "wanted.found",
+                    &format!(
+                        "wanted {} has {fresh} new candidate(s) (badge-only)",
+                        watch.key
+                    ),
+                    now,
+                );
+                notify_wanted(deps, watch, UserNotice::WantedNewCandidates, |notice| {
+                    notice.new_candidates = Some(fresh);
+                });
                 return Ok(Checked::Yes);
             }
             // A cancel between this read and the link fails the link.
@@ -412,8 +452,22 @@ async fn check_watch(
                 }
             }
         }
-        Ok(WatchSearch { refused, .. }) => {
+        _ if found.candidates.is_empty() && found.failed == sources.len() => {
+            // A per-want failure reschedules normally with a reset streak:
+            // one bad want never kills the sweep.
+            tracing::warn!(key = %watch.key, "wanted search failed: every download source failed");
+            deps.watches
+                .record_check(&watch.key, check(0, WatchOutcome::Error))
+                .await?;
+            summary.errors += 1;
+        }
+        _ => {
             let streak = watch.quiet_streak.saturating_add(1);
+            // A refused folder of another album is no copy of this one.
+            let refused = found
+                .candidates
+                .iter()
+                .any(|candidate| candidate.is_refused() && candidate.holds_half());
             let outcome = if refused {
                 WatchOutcome::OutsideSettings
             } else {
@@ -422,15 +476,6 @@ async fn check_watch(
             deps.watches
                 .record_check(&watch.key, check(streak, outcome))
                 .await?;
-        }
-        Err(cause) => {
-            // A per-want failure reschedules normally with a reset streak:
-            // one bad want never kills the sweep.
-            tracing::warn!(key = %watch.key, %cause, "wanted search failed");
-            deps.watches
-                .record_check(&watch.key, check(0, WatchOutcome::Error))
-                .await?;
-            summary.errors += 1;
         }
     }
     Ok(Checked::Yes)
@@ -451,51 +496,6 @@ async fn cancelled_meanwhile(
                 RequestStatus::Cancelled | RequestStatus::Cancelling | RequestStatus::Rejected
             )
         }))
-}
-
-/// What one search for a watch's album turned up.
-struct WatchSearch {
-    /// The copies the download settings allow.
-    candidates: Vec<crate::search_jobs::candidates::Candidate>,
-    /// Some were found that the settings refuse.
-    refused: bool,
-}
-
-/// Ask every source that is on for the watch's album, through the same
-/// search (and gates) as a manual search. Candidates outside the download
-/// settings do not count as found. `None` when no source is on or the
-/// download settings do not read; an error when every source failed.
-async fn search_watch(
-    deps: &WantedDeps,
-    watch: &WantedWatch,
-) -> Result<Option<WatchSearch>, String> {
-    let Some(sources) = deps.sources.current().filter(|sources| !sources.is_empty()) else {
-        return Ok(None);
-    };
-    let target = crate::target::SearchTarget {
-        artist: watch.artist_name.clone(),
-        album_title: watch.album_title.clone(),
-        year: None,
-        tracklist: Vec::new(),
-        barcode: None,
-        wanted: Vec::new(),
-        track: None,
-        edition_mode: crate::edition::EditionMode::AnyOfGroup,
-        tracklist_unread: false,
-        is_upgrade: false,
-        held_tier: None,
-    };
-    let (mut candidates, failed) =
-        crate::search_jobs::search_sources(&sources, &target, &watch.key).await;
-    if candidates.is_empty() && failed > 0 && failed == sources.len() {
-        return Err("every download source failed".to_owned());
-    }
-    let listed = candidates.len();
-    candidates.retain(|candidate| !candidate.is_refused());
-    Ok(Some(WatchSearch {
-        refused: candidates.len() < listed,
-        candidates,
-    }))
 }
 
 /// Tell the watch's owner what the watcher did.

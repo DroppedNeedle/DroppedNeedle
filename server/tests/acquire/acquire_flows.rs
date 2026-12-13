@@ -19,9 +19,11 @@ use droppedneedle_acquire::dispatch::{
     DispatchOrigin, DispatchOutcome, DispatchRequest, DispatchTarget, DownloadDispatch,
 };
 use droppedneedle_acquire::downloads::journal::Journal;
+use droppedneedle_acquire::downloads::plan::{ExpectedTrack, TaskPlan};
 use droppedneedle_acquire::downloads::state::TaskStatus;
 use droppedneedle_acquire::downloads::store::{NewTask, TaskRow};
 use droppedneedle_acquire::downloads::worker::WorkerSettings;
+use droppedneedle_acquire::edition::EditionMode;
 use droppedneedle_acquire::flows::{
     loops::{
         FollowDeps, PruneDeps, SweepDeps, SyncDeps, WantedDeps, follow_tick, interval_seconds,
@@ -37,7 +39,7 @@ use droppedneedle_acquire::held::store::{
 use droppedneedle_acquire::plugin_events::FlowTicks;
 use droppedneedle_acquire::reason::Reason;
 use droppedneedle_acquire::requests::{
-    ledger::{BeginOutcome, RequestRecord, RequestStatus, WatchState},
+    ledger::{BeginOutcome, RequestRecord, RequestStatus, WatchOutcome, WatchState},
     models::{AlbumIntake, RequestKind, RequestOrigin, WaitingReason},
     quota::QuotaLedger,
     service::RequestsService,
@@ -60,6 +62,79 @@ use droppedneedle_providers::test_support::ScriptedWire;
 use droppedneedle_testkit::slskd::{MOCK_API_KEY, MockSlskd};
 
 const NOW: i64 = 1_700_000_000;
+
+/// The album's tracks and their lengths in seconds.
+const TRACKS: [(&str, f64); 4] = [
+    ("Safe From Harm", 331.0),
+    ("One Love", 288.0),
+    ("Blue Lines", 261.0),
+    ("Daydreaming", 249.0),
+];
+
+/// The failed download a watch follows, as [`seed_last_download`] makes it.
+const LAST_DOWNLOAD: &str = "t-last";
+
+/// `username` sharing `tracks` in `folder` as FLAC, or as 128 kbps MP3.
+fn peer(username: &str, folder: &str, lossless: bool, tracks: &[(&str, f64)]) -> serde_json::Value {
+    let files: Vec<serde_json::Value> = (1..)
+        .zip(tracks)
+        .map(|(number, (title, length))| {
+            let extension = if lossless { "flac" } else { "mp3" };
+            serde_json::json!({
+                "filename": format!("music\\{folder}\\{number:02} {title}.{extension}"),
+                "size": 30_000_000, "extension": extension, "length": length,
+                "bitRate": (!lossless).then_some(128), "bitDepth": lossless.then_some(16),
+                "sampleRate": 44_100})
+        })
+        .collect();
+    serde_json::json!({"username": username, "hasFreeUploadSlot": true, "uploadSpeed": 1_000_000,
+        "queueLength": 0, "fileCount": files.len(), "lockedFileCount": 0,
+        "files": files, "lockedFiles": [], "token": 1})
+}
+
+/// The whole album, as the watcher's download would take it.
+fn whole_album() -> serde_json::Value {
+    peer("whole", "Massive Attack - Blue Lines", true, &TRACKS)
+}
+
+/// Keep the album's tracklist on task `id`, as its search did: under
+/// `release` when it was asked for, else under a preferred edition.
+async fn keep_tracklist(db: &AcquireDb, id: &str, release: Option<&str>) {
+    let plan = TaskPlan {
+        release_mbid: Some(release.unwrap_or("preferred").to_owned()),
+        expected_tracks: (1..)
+            .zip(TRACKS)
+            .map(|(number, (title, length))| ExpectedTrack {
+                track_number: number,
+                disc_number: 1,
+                duration_seconds: Some(length),
+                recording_mbid: None,
+                title: Some(title.to_owned()),
+                release_track_mbid: None,
+                isrcs: Vec::new(),
+            })
+            .collect(),
+        release_preferred: release.is_none(),
+        edition_mode: Some(match release {
+            Some(_) => EditionMode::Pinned,
+            None => EditionMode::AnyOfGroup,
+        }),
+        ..TaskPlan::default()
+    };
+    let id = id.to_owned();
+    Journal::new(db.clone(), quiet_ticks())
+        .run("test.keep_tracklist", move |store| {
+            store.set_task_plan(&id, &plan, NOW as f64)
+        })
+        .await
+        .expect("plan keeps");
+}
+
+/// The album's last download, failed after it read the tracklist.
+async fn seed_last_download(db: &AcquireDb, rg_mbid: &str, release: Option<&str>) {
+    seed_task(db, LAST_DOWNLOAD, rg_mbid, TaskStatus::Failed).await;
+    keep_tracklist(db, LAST_DOWNLOAD, release).await;
+}
 
 /// One request row in `status`, owned by `user-1`.
 async fn seed_request(store: &RequestStore, key: &str, status: &str, task: Option<&str>) {
@@ -174,11 +249,11 @@ async fn behind(db: &AcquireDb, id: &str, status: TaskStatus) {
     .expect("task moves");
 }
 
-/// Every task in the journal, oldest first.
+/// Every task in the journal but [`LAST_DOWNLOAD`], oldest first.
 async fn tasks(db: &AcquireDb) -> Vec<TaskRow> {
     let ids: Vec<String> = db.db().column(
-        "SELECT id FROM download_tasks ORDER BY created_at, rowid",
-        [],
+        "SELECT id FROM download_tasks WHERE id <> ?1 ORDER BY created_at, rowid",
+        [LAST_DOWNLOAD],
     );
     let journal = Journal::new(db.clone(), quiet_ticks());
     let mut rows = Vec::new();
@@ -272,6 +347,7 @@ async fn wanted_with_slskd(db: &AcquireDb, slskd_on: bool) -> Wanted {
         })
         .expect("watcher settings save");
     let (sources, slskd) = sources_over(db, &settings, slskd_on).await;
+    slskd.script_responses(vec![whole_album()]);
     let library = Arc::new(LibraryPresence::over_catalog(db.db().clone()));
     let events = EventHub::new();
     Wanted {
@@ -295,16 +371,31 @@ async fn wanted_with_slskd(db: &AcquireDb, slskd_on: bool) -> Wanted {
     }
 }
 
-/// A failed request enrols a durable watch; once due with a candidate it
+/// A failed request enrols a durable watch. Due checks judge what they find
+/// against the tracklist its last download kept, as the download would:
+/// another album is nothing, a copy it is unsure of is listed once, one the
+/// settings refuse stays quiet, and only a copy it would take
 /// auto-dispatches, links the task, and reads imported once that download
 /// completes, announced once. A watch the library now holds is fulfilled
 /// without a download.
 #[tokio::test]
 async fn wanted_watch_lifecycle() {
-    let db = AcquireDb::scratch().unwrap();
+    let clock = droppedneedle_kernel::test_support::ManualClock::at(NOW * 1_000);
+    let db = AcquireDb::new(
+        droppedneedle_kernel::db::Db::scratch("acquire-db").unwrap(),
+        Arc::new(clock.clone()),
+    );
     let rig = wanted(&db).await;
     const RELEASE: &str = "44444444-4444-4444-8444-444444444444";
-    seed_request_with_release(&rig.deps.ledger, "rg-blue", "failed", None, Some(RELEASE)).await;
+    seed_last_download(&db, "rg-blue", Some(RELEASE)).await;
+    seed_request_with_release(
+        &rig.deps.ledger,
+        "rg-blue",
+        "failed",
+        Some(LAST_DOWNLOAD),
+        Some(RELEASE),
+    )
+    .await;
 
     let first = wanted_tick(NOW, &rig.deps).await;
     assert_eq!(first.enrolled, 1);
@@ -319,6 +410,75 @@ async fn wanted_watch_lifecycle() {
     let again = wanted_tick(NOW, &rig.deps).await;
     assert_eq!((again.enrolled, again.checked), (0, 0));
 
+    let other_album = [
+        ("Angel", 378.0),
+        ("Risingson", 298.0),
+        ("Teardrop", 329.0),
+        ("Inertia Creeps", 356.0),
+    ];
+    let unsure = |username| peer(username, "Massive Attack - Blue Lines", true, &TRACKS[..2]);
+    let collection = [("Angel", 378.0), ("Teardrop", 329.0), TRACKS[1]];
+    let refused = peer("lossy", "Massive Attack - Blue Lines", false, &TRACKS);
+    for (what, shared, outcome, streak, told) in [
+        (
+            "another album by the artist",
+            peer("other", "Massive Attack - Mezzanine", true, &other_album),
+            WatchOutcome::Quiet,
+            1,
+            0,
+        ),
+        (
+            "half of the album",
+            unsure("first"),
+            WatchOutcome::Found,
+            0,
+            1,
+        ),
+        (
+            "the same files from another peer",
+            unsure("second"),
+            WatchOutcome::Seen,
+            1,
+            1,
+        ),
+        (
+            "another album sharing one song",
+            peer("third", "Massive Attack - Singles", true, &collection),
+            WatchOutcome::Quiet,
+            2,
+            1,
+        ),
+        (
+            "the album in a format the settings do not list",
+            refused,
+            WatchOutcome::OutsideSettings,
+            3,
+            1,
+        ),
+    ] {
+        rig.slskd.script_responses(vec![shared]);
+        // Past the time slskd answers are kept for.
+        clock.advance(6 * 60 * 1_000);
+        let watch = rig.deps.watches.get("rg-blue").await.unwrap().unwrap();
+        let checked = wanted_tick(watch.next_check_at as i64, &rig.deps).await;
+        assert_eq!((checked.checked, checked.dispatched), (1, 0), "{what}");
+        assert!(tasks(&db).await.is_empty(), "{what} starts no download");
+        let watch = rig.deps.watches.get("rg-blue").await.unwrap().unwrap();
+        assert_eq!(
+            (watch.last_outcome, watch.quiet_streak),
+            (Some(outcome), streak),
+            "{what}"
+        );
+        assert_eq!(
+            notices(&rig.events, "user-1").await,
+            vec![names::WANTED_NEW_CANDIDATES; told],
+            "{what}"
+        );
+    }
+
+    rig.slskd.script_responses(vec![whole_album()]);
+    clock.advance(6 * 60 * 1_000);
+    let watch = rig.deps.watches.get("rg-blue").await.unwrap().unwrap();
     let due = watch.next_check_at as i64;
     let checked = wanted_tick(due, &rig.deps).await;
     assert_eq!((checked.checked, checked.dispatched), (1, 1));
@@ -348,7 +508,7 @@ async fn wanted_watch_lifecycle() {
     assert_eq!(row.task_id.as_deref(), Some(queued[0].id.as_str()));
     assert_eq!(
         notices(&rig.events, "user-1").await,
-        [names::WANTED_AUTO_DISPATCHED]
+        [names::WANTED_NEW_CANDIDATES, names::WANTED_AUTO_DISPATCHED]
     );
 
     // The download completes (reported twice): the request reads imported,
@@ -420,7 +580,11 @@ async fn a_new_album_is_rechecked_in_two_days() {
 
 // The watcher asks only the sources that are turned on. With slskd set up
 // but turned off there is no source to ask: the watch waits, still due,
-// neither rescheduled nor counted quiet, and nothing starts.
+// neither rescheduled nor counted quiet, and nothing starts. With it on but
+// no tracklist to judge by, as no download kept one and MusicBrainz is down,
+// nothing is searched either, and the watch is tried again the next day. An
+// edition MusicBrainz doesn't know is searched by name: what turns up can't be
+// compared, so it is listed but doesn't keep the watch from slowing down.
 #[tokio::test]
 async fn wanted_waits_while_no_source_is_turned_on() {
     let db = AcquireDb::scratch().unwrap();
@@ -449,6 +613,28 @@ async fn wanted_waits_while_no_source_is_turned_on() {
     assert_eq!(held.quiet_streak, 0, "not counted quiet");
     assert_eq!(held.check_count, before.check_count, "no check recorded");
     assert!(tasks(&db).await.is_empty(), "nothing is downloaded");
+
+    let db = AcquireDb::scratch().unwrap();
+    let rig = wanted(&db).await;
+    seed_request(&rig.deps.ledger, "rg-blue", "failed", None).await;
+    wanted_tick(NOW, &rig.deps).await;
+    wanted_tick(due, &rig.deps).await;
+    assert!(rig.slskd.search_texts().is_empty(), "nothing is searched");
+    let unread = rig.deps.watches.get("rg-blue").await.unwrap().unwrap();
+    assert_eq!(unread.next_check_at as i64, due + 86_400, "due in a day");
+    assert_eq!(unread.check_count, before.check_count, "no check recorded");
+
+    let db = AcquireDb::scratch().unwrap();
+    let rig = wanted(&db).await;
+    seed_request_with_release(&rig.deps.ledger, "rg-blue", "failed", None, Some("gone")).await;
+    wanted_tick(NOW, &rig.deps).await;
+    wanted_tick(due, &rig.deps).await;
+    let unknown = rig.deps.watches.get("rg-blue").await.unwrap().unwrap();
+    assert_eq!(
+        (unknown.new_candidate_count, unknown.quiet_streak),
+        (1, 1),
+        "listed, and counted quiet"
+    );
 }
 
 // A removed watch does not come back from the request's failed row. It comes
@@ -566,7 +752,8 @@ async fn a_request_with_a_held_file_is_not_watched() {
 async fn a_watch_waits_while_its_album_has_a_held_file() {
     let db = AcquireDb::scratch().unwrap();
     let rig = wanted(&db).await;
-    seed_request(&rig.deps.ledger, "rg-blue", "failed", None).await;
+    seed_last_download(&db, "rg-blue", None).await;
+    seed_request(&rig.deps.ledger, "rg-blue", "failed", Some(LAST_DOWNLOAD)).await;
     assert_eq!(wanted_tick(NOW, &rig.deps).await.enrolled, 1);
     let before = rig.deps.watches.get("rg-blue").await.unwrap().unwrap();
     let (entry, file) = hold_file(&db, "rg-blue", None).await;
@@ -1351,11 +1538,13 @@ async fn cancelling_a_wanted_download_stops_its_watch() {
         Arc::new(clock.clone()),
     );
     let rig = wanted(&db).await;
-    seed_request(&rig.deps.ledger, RG_WANTED, "failed", None).await;
+    seed_last_download(&db, RG_WANTED, None).await;
+    seed_request(&rig.deps.ledger, RG_WANTED, "failed", Some(LAST_DOWNLOAD)).await;
     wanted_tick(NOW, &rig.deps).await;
     let watch = rig.deps.watches.get(RG_WANTED).await.unwrap().unwrap();
     let checked = wanted_tick(watch.next_check_at as i64, &rig.deps).await;
     assert_eq!(checked.dispatched, 1);
+    keep_tracklist(&db, &tasks(&db).await[0].id, None).await;
 
     let requests = RequestsService::new(&RequestsState {
         quota: Arc::new(QuotaLedger::unlimited(db.clone()).expect("quota ledger")),

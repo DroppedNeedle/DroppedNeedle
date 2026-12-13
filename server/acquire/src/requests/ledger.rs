@@ -155,7 +155,8 @@ pub enum WatchOutcome {
     Dispatched,
     /// No copy anywhere.
     Quiet,
-    /// Copies exist, but none the download settings allow.
+    /// Copies exist, but none an automatic pick may take: outside the
+    /// download settings, or larger than the album can be.
     OutsideSettings,
     /// The search or the dispatch failed.
     Error,

@@ -46,11 +46,9 @@ use crate::dispatch::DispatchOrigin;
 use crate::downloads::store::TaskRow;
 use crate::edition::EditionMode;
 use crate::search_jobs::candidates::Pin;
-use crate::search_jobs::review::{ReviewMode, Verdict, fit_other_edition, verdict};
-use crate::search_jobs::search_sources;
+use crate::search_jobs::review::{Look, ReviewMode, Verdict, look};
 use crate::search_jobs::store::{JobPayload, JobStatus, JobStore, NewJob, ReviewOutcome};
 use droppedneedle_kernel::events::{SearchJobUpdated, UserNotice, new_event_id};
-use droppedneedle_providers::RequestPriority;
 
 /// Looks running at once.
 pub(super) const MAX_CONCURRENT_REVIEWS: usize = 2;
@@ -293,7 +291,6 @@ impl DownloadWorker {
         };
         let job_id = uuid::Uuid::new_v4().simple().to_string();
         let ordered: Vec<_> = in_try_order(sources, order).into_iter().cloned().collect();
-        let (mut candidates, failed) = search_sources(&ordered, &target, &job_id).await;
         let upgrade = task.origin == DispatchOrigin::Upgrade;
         // "Always wait for my pick" covers requests and wanted albums: an
         // upgrade that waits costs nothing but a growing queue.
@@ -302,28 +299,21 @@ impl DownloadWorker {
         } else {
             mode
         };
-        // The edition is only a preference and no copy fits it: a folder
-        // that holds another edition of the album whole proves that
-        // edition just as well.
-        let fitted = match &plan {
-            Some(plan)
-                if mode == ReviewMode::WhenUnsure
-                    && target.edition_mode == EditionMode::AnyOfGroup
-                    && target.wanted.is_empty() =>
-            {
-                fit_other_edition(
-                    &self.targets,
-                    &task.release_group_mbid,
-                    target.edition_mode,
-                    |release| plan.is_for(release),
-                    RequestPriority::BackgroundSync,
-                    &mut candidates,
-                )
-                .await
-            }
-            _ => None,
-        };
-        let judged = verdict(mode, &candidates);
+        let Look {
+            candidates,
+            failed,
+            fitted,
+            verdict: judged,
+        } = look(
+            &self.targets,
+            &ordered,
+            &target,
+            &task.release_group_mbid,
+            plan.as_ref(),
+            mode,
+            &job_id,
+        )
+        .await;
         // A source that did not answer may hold what the earlier list
         // showed: a look again that takes nothing keeps that list.
         if let Some(parked_on) = replaces

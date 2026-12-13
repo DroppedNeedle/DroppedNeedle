@@ -143,7 +143,7 @@
 			{/if}
 			<span>{checkedLabel}</span>
 			{#if item.last_outcome === 'outside_settings'}
-				<span>only copies your settings refuse</span>
+				<span>no copy to take automatically</span>
 			{/if}
 		{:else if item.state === 'stopped'}
 			<span>not being searched</span>
