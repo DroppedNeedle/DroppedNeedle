@@ -383,6 +383,17 @@ describe('the Jam on screen', () => {
 		// One who turns it down is gone from the sheet, not picked again.
 		say('jam_changed', change(15, { people: [...whole.people!, dana] }));
 		await expect.poll(() => [times('Dana'), times('Kim')]).toEqual([1, 0]);
+		await sheet.getByRole('button', { name: 'Close' }).first().click();
+
+		// Playing in an app shows the refresh hint under status; pausing hides it.
+		const appLine = { ...whole.playing, player: 'app:0123456789abcdef', is_playing: true };
+		say('jam_changed', change(16, { playing: appLine }));
+		const hint = panel.getByText('Open the playlist there again to hear new songs.');
+		await expect.element(panel.getByRole('status')).toHaveTextContent('Playing in your app');
+		await expect.element(hint).toBeVisible();
+		say('jam_changed', change(17, { playing: { ...appLine, is_playing: false } }));
+		await expect.element(panel.getByRole('status')).toHaveTextContent('Paused');
+		expect(hint.query()).toBeNull();
 		expect(api.calls(JAM)).toHaveLength(1);
 	});
 });

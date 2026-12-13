@@ -24,10 +24,11 @@
 		jam: Jam;
 		status: string;
 		bring: boolean;
+		appNote?: boolean;
 		onclose?: () => void;
 	}
 
-	let { jam, status, bring, onclose }: Props = $props();
+	let { jam, status, bring, appNote = false, onclose }: Props = $props();
 
 	const hosting = $derived(hosts(jam));
 	const shares = getMySharesQuery(() => hosting && authStore.isTrusted);
@@ -121,6 +122,9 @@
 			</Button>
 		{/if}
 	</div>
+	{#if appNote}
+		<p class="mt-0.5 text-xs text-muted">Open the playlist there again to hear new songs.</p>
+	{/if}
 	{#if hosting}
 		{@render names()}
 		<div class="-mx-2 flex items-center gap-1">

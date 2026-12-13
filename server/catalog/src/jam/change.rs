@@ -12,12 +12,12 @@ use serde_json::Value;
 
 use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_kernel::events::{
-    JamChanged, JamNotice, JamNoticeKind, JamPerson, JamPersonState, JamSong, PlayQueueTrack,
-    UserNotice, new_event_id,
+    JamChanged, JamNotice, JamNoticeKind, JamPerson, JamPersonState, JamPlaying, JamSong,
+    PlayQueueTrack, UserNotice, new_event_id,
 };
 
 use super::rules::{List, Song};
-use super::service::{CROWD, JamError, JamService, Result, Who};
+use super::service::{CROWD, GONE, JamError, JamService, Result, Who};
 use super::sql::{self, JamRow, PersonRow, SongRow};
 use super::{IDLE_MS, MAX_PEOPLE, MAX_SENT};
 
@@ -182,6 +182,24 @@ impl<'a> Change<'a> {
         } else {
             self.take_out_matching(|person| person.user_id.is_none())?;
         }
+        Ok(())
+    }
+
+    /// Apply a host word to the line: a new song must have a place, is marked
+    /// played (pulling passed requests right after it), and sends people along.
+    pub(super) fn word(&mut self, playing: JamPlaying) -> Result<()> {
+        // The same song, paused or at another spot, moves nothing.
+        if self.row.playing.song_id != playing.song_id {
+            let list = &mut self.songs()?.list;
+            if list.place_of(playing.song_id).is_none() {
+                return Err(JamError::Conflict(GONE));
+            }
+            list.name(playing.song_id);
+            // A name saved meanwhile goes out with each new song: nothing
+            // tells a Jam of one.
+            self.people_moved = true;
+        }
+        self.row.playing = playing;
         Ok(())
     }
 

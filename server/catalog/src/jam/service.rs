@@ -3,7 +3,7 @@
 //! [`Change::save`].
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusqlite::{Connection, OptionalExtension as _, params};
 
@@ -16,6 +16,7 @@ use droppedneedle_kernel::events::{
 use droppedneedle_kernel::ids::IdGenerator;
 use droppedneedle_kernel::platform::Platform;
 
+use super::app::{HostApps, player_id};
 use super::change::{Change, Lists, add_person, jam_of, message, people_of, songs_of};
 use super::guests::check_guest_song_caps;
 use super::rules::Spot;
@@ -45,11 +46,11 @@ const MAX_OFF_MS: i64 = 10_000;
 const MAX_FADE_S: i64 = 12;
 /// The furthest spot in a song, a week in milliseconds, as a saved play
 /// queue's is.
-const MAX_POSITION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+pub(super) const MAX_POSITION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 pub(super) const CROWD: &str = "A Jam takes 20 people";
 const FULL: &str = "The Jam is full (500 songs)";
-const GONE: &str = "That song isn't there any more";
+pub(super) const GONE: &str = "That song isn't there any more";
 const IN_ONE: &str = "Leave your Jam first";
 const PLAYING: &str = "That song is playing now";
 
@@ -127,6 +128,7 @@ pub struct JamService {
     catalog: LocalCatalog,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdGenerator>,
+    apps: Arc<Mutex<HashMap<String, HostApps>>>,
 }
 
 impl JamService {
@@ -139,6 +141,7 @@ impl JamService {
             catalog,
             clock: Arc::clone(&platform.clock),
             ids: Arc::clone(&platform.ids),
+            apps: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -221,18 +224,29 @@ impl JamService {
     }
 
     /// The tracks of the songs [`Self::as_playlist`] counts, in order.
-    pub async fn to_come(&self, user_id: &str) -> Result<Vec<String>> {
+    /// When the host reads the playlist from `app`, that app is marked open
+    /// so its playback reports can run the Jam.
+    pub async fn to_come(&self, user_id: &str, app: &str) -> Result<Vec<String>> {
         let (user, now) = (user_id.to_owned(), self.clock.now_ms());
-        self.db
+        let (jam_id, is_host, tracks) = self
+            .db
             .read("jam.to_come", move |conn| {
                 // One snapshot, as above.
                 let jam = jam_of(conn, &Who::Account(user), now)?.ok_or(JamError::NotFound)?;
                 let mut tracks = conn.prepare_cached(sql::TO_COME_TRACKS.text())?;
                 let tracks =
                     tracks.query_map(params![jam.id, jam.playing.song_id], |row| row.get(0))?;
-                Ok(tracks.collect::<rusqlite::Result<_>>()?)
+                Ok::<_, JamError>((
+                    jam.id,
+                    jam.me == jam.host,
+                    tracks.collect::<rusqlite::Result<_>>()?,
+                ))
             })
-            .await
+            .await?;
+        if is_host {
+            self.open_app(user_id, &jam_id, &player_id(app));
+        }
+        Ok(tracks)
     }
 
     /// Start a Jam with `track_ids`, the first of which plays as `word`
@@ -498,23 +512,18 @@ impl JamService {
     ) -> Result<JamChanged> {
         // Held against the time it arrives, not the one its write gets a turn.
         let playing = word.about(song_id, self.clock.now_ms())?;
+        let (jams, user) = (self.clone(), host.to_owned());
         self.change(Who::Account(host.to_owned()), "jam.playing", move |jam| {
             jam.host_only()?;
             if !take && jam.row.playing.player != playing.player {
                 return Err(JamError::PlaysElsewhere);
             }
-            // The same song, paused or at another spot, moves nothing.
-            if jam.row.playing.song_id != song_id {
-                let list = &mut jam.songs()?.list;
-                if list.place_of(song_id).is_none() {
-                    return Err(JamError::Conflict(GONE));
-                }
-                list.name(song_id);
-                // A name saved meanwhile goes out with each new song: nothing
-                // tells a Jam of one.
-                jam.people_moved = true;
+            let shut_apps = take || (!jam.row.playing.is_playing && playing.is_playing);
+            jam.word(playing)?;
+            if shut_apps {
+                let db = jams.db().clone();
+                db.on_commit(move || jams.shut_all_apps(&user));
             }
-            jam.row.playing = playing;
             Ok(())
         })
         .await
@@ -558,6 +567,10 @@ impl JamService {
 
     pub(super) fn ids(&self) -> &dyn IdGenerator {
         self.ids.as_ref()
+    }
+
+    pub(super) fn apps(&self) -> MutexGuard<'_, HashMap<String, HostApps>> {
+        self.apps.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Tell one person, once the write this is called in has committed.

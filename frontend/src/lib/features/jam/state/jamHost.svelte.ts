@@ -30,7 +30,7 @@ import {
 import { addToJam } from './addToJam';
 import { afterLine, listOf, type Jam, type JamSong } from './copy';
 import { itemOf, standIn } from './jamItems';
-import { placeOf, QUIET_MS } from './line';
+import { fromApp, placeOf, QUIET_MS } from './line';
 import { fadeNow, spotNow } from './spot';
 import { startSongs } from './startSongs';
 import { STALL_MS, wordDue, type Sounding, type Word } from './word';
@@ -344,7 +344,12 @@ function createJamHost() {
 		said = failed = null;
 		if (closed) return;
 		show(next);
-		if (sounded) toastStore.notify('Playing on another device or tab now', 'info');
+		if (sounded) {
+			toastStore.notify(
+				fromApp(next.playing) ? 'Playing in your app now' : 'Playing on another device or tab now',
+				'info'
+			);
+		}
 	}
 
 	/**
@@ -357,6 +362,8 @@ function createJamHost() {
 		void resumeAudioEngine();
 		const from = currentJam();
 		if (!from || taking) return;
+		const fromAppPlaying =
+			fromApp(from.playing) && from.playing.is_playing && lineNow(from).over === 0;
 		taking = true;
 		const place = song === undefined ? onwards(from) : { song, at: 0 };
 		const word: Word = { ...place, playing: true, when: Date.now(), fade: fadeNow() };
@@ -376,6 +383,7 @@ function createJamHost() {
 			closed = null;
 			apply();
 			playAt(index, word.at);
+			if (fromAppPlaying) toastStore.notify('Playing here. Stop it in your app too.', 'info');
 		}
 		taking = false;
 	}

@@ -27,7 +27,7 @@
 	import { jamHost } from '../state/jamHost.svelte';
 	import { hostOf, itemOf, whoAsked, type SongAsker } from '../state/jamItems';
 	import { jamListen } from '../state/jamListen.svelte';
-	import { placeOf, QUIET_MS, statusOf } from '../state/line';
+	import { fromApp, placeOf, QUIET_MS, statusOf } from '../state/line';
 	import JamHead from './JamHead.svelte';
 	// This panel again, as the player's own drawer shows it while they listen.
 	import JamTab from './JamTab.svelte';
@@ -83,6 +83,14 @@
 		if (lost) return 'Waiting for the server';
 		return here ? jamHost.status : statusOf(jam, place, hosting);
 	});
+	const appNote = $derived(
+		hosting &&
+			!here &&
+			fromApp(jam.playing) &&
+			place.playing &&
+			!lost &&
+			!(place.over > 0 && jam.queue.at(-1) === place.song)
+	);
 	const sounds = $derived(
 		here ? playerStore.isPlaying : place.playing && place.over === 0 && !lost
 	);
@@ -142,7 +150,7 @@
 	{/if}
 {/snippet}
 
-<JamHead {jam} {status} {onclose} bring={hosting && !here && !lost && songs.length > 0} />
+<JamHead {jam} {status} {onclose} {appNote} bring={hosting && !here && !lost && songs.length > 0} />
 
 {#if !hosting && songs.length}
 	<div class="listen border-t border-line px-4 py-2.5">

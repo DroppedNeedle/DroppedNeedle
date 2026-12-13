@@ -7,6 +7,7 @@ A Jam is a queue you share with the people you invite. Your player plays it. Eve
 - [Starting one](#starting-one)
 - [Hosting](#hosting)
 - [Which device plays](#which-device-plays)
+  - [Playing from a music app](#playing-from-a-music-app)
 - [Joining one](#joining-one)
 - [Adding songs](#adding-songs)
 - [Listen along](#listen-along)
@@ -35,6 +36,17 @@ The queue button and the Jam button in the top bar open the same list. You can p
 One of your tabs or devices plays the Jam. The others show it. Press **Play here**, or Play in the player bar, to move it.
 
 Closing the player pauses the Jam, and so does signing out, or reloading or closing the tab that plays it. Press Play to go on. If that device loses the server, it goes on with the song it has loaded, and everyone sees "Waiting for" you once that song is over.
+
+### Playing from a music app
+
+You can also play your Jam from a Subsonic app. Pause it in DroppedNeedle, open the Jam's playlist in the app and press Play: the Jam follows each song, pause and jump. **Play here**, or Play in the player, brings it back. Stop the app too, as DroppedNeedle can't.
+
+It works with apps that say when they pause: Symfonium 15 or newer, Feishin, Supersonic and Tempus, with scrobbling switched on. Other Subsonic apps play the songs, but the Jam doesn't follow.
+
+- **The app has its own copy of the list.** It doesn't hear of songs added, moved or taken out until you open the playlist again. Some apps keep the old list until you pull down to refresh. Opening it again starts the song from the beginning, for everyone. Songs people asked for that the app passes over play right after.
+- **Pause in the app, don't stop.** After a stop the Jam runs on to the end of that song.
+- **Your own listening can show.** Once you have opened the Jam in an app, songs you play there that are in the Jam count as the Jam, also from an album. Anything else pauses the Jam, and the app no longer plays it until you open the Jam's playlist again. Symfonium opens every playlist by itself.
+- **After the Jam** the app's own queue may be the one that comes back, with Undo.
 
 ## Joining one
 

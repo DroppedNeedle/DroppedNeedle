@@ -1,15 +1,29 @@
 import { describe, expect, it } from 'vitest';
-import { placeOf } from './line';
+import type { Jam } from './copy';
+import { placeOf, statusOf } from './line';
 
 // Song 7, from 10 s in, said at 1,000,000 by the server's clock.
-const line = (is_playing = true) => ({
-	player: 'page',
+const line = (is_playing = true, player = 'page') => ({
+	player,
 	song_id: 7,
 	position_ms: 10_000,
 	at_ms: 1_000_000,
 	is_playing
 });
 const at = (seconds: number) => 1_000_000 + seconds * 1000;
+const jamWith = (playing: Jam['playing']): Jam => ({
+	id: 'J',
+	revision: 1,
+	now_ms: at(0),
+	expires_at: at(3600),
+	name: "Harvey's Jam",
+	songs_wait: true,
+	playing,
+	people: [{ id: 1, user_id: 'harvey', name: 'Harvey', host: true, state: 'joined' }],
+	queue: [7, 8],
+	waiting: [],
+	songs: []
+});
 
 describe('where the line has the Jam', () => {
 	it.each([
@@ -21,5 +35,13 @@ describe('where the line has the Jam', () => {
 		['a clock a little behind', line(), 200, at(-2), { at: 10, left: 190, playing: true, over: 0 }]
 	])('%s', (_, said, length, now, place) => {
 		expect(placeOf(said, length, now)).toEqual({ song: 7, ...place });
+	});
+
+	it.each([
+		['app playing', line(true, 'app:0123456789abcdef'), at(50), 'Playing in your app'],
+		['app quiet', line(true, 'app:0123456789abcdef'), at(195), 'Your app went quiet'],
+		['app paused', line(false, 'app:0123456789abcdef'), at(50), 'Paused']
+	])('host status: %s', (_, said, now, text) => {
+		expect(statusOf(jamWith(said), placeOf(said, 200, now), true)).toBe(text);
 	});
 });
