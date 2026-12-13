@@ -107,6 +107,10 @@
 		wrap?: boolean;
 		/** Shows a spinner and blocks clicks. */
 		loading?: boolean;
+		/** Why it can't be pressed now. It is disabled, keeps its place, and says this in a tooltip. */
+		locked?: string | null;
+		/** Where that tooltip opens. */
+		lockedTip?: 'top' | 'bottom';
 		/** Shown in place of the label while loading, e.g. "Saving...". */
 		loadingLabel?: string;
 		icon?: KitIcon;
@@ -128,6 +132,8 @@
 		lamp,
 		wrap = false,
 		loading = false,
+		locked = null,
+		lockedTip = 'top',
 		loadingLabel,
 		icon: Icon,
 		iconPosition = 'start',
@@ -159,7 +165,8 @@
 	};
 
 	const tag = $derived(href !== undefined ? 'a' : (as ?? 'button'));
-	const blocked = $derived(Boolean(disabled) || loading);
+	const blocked = $derived(Boolean(disabled) || loading || Boolean(locked));
+	const whyId = $props.id();
 	// With no icon to swap for the spinner, the spinner sits over the label,
 	// which stays (unseen) so the button keeps its width and its name.
 	const overlay = $derived(loading && !Icon && !loadingLabel);
@@ -180,43 +187,58 @@
 	);
 </script>
 
-<svelte:element
-	this={tag}
-	bind:this={ref}
-	{...rest}
-	data-part={part('button')}
-	class={classes}
-	href={tag === 'a' && !blocked ? href : undefined}
-	type={tag === 'button' ? type : undefined}
-	disabled={tag === 'button' ? blocked : undefined}
-	aria-disabled={rest['aria-disabled'] ?? (tag !== 'button' && blocked ? true : undefined)}
-	aria-busy={rest['aria-busy'] ?? (loading || undefined)}
->
-	{#if overlay}
-		<span class="absolute inset-0 grid place-items-center" aria-hidden="true">
-			<span class={spinnerSizes[size]}></span>
-		</span>
-		<span class="contents text-transparent">{@render children?.()}</span>
-	{:else}
-		{#if lamp !== undefined}
-			<span class="dn-btn-lamp" class:is-lit={lamp} aria-hidden="true"></span>
-		{/if}
-		{#if loading && (iconPosition === 'start' || !Icon)}
-			<span class={spinnerSizes[size]} aria-hidden="true"></span>
-		{:else if Icon && iconPosition === 'start'}
-			<Icon class={iconSizes[size]} aria-hidden="true" />
-		{/if}
-		{#if loading && loadingLabel}
-			{loadingLabel}
+{#snippet button()}
+	<svelte:element
+		this={tag}
+		bind:this={ref}
+		aria-describedby={locked ? whyId : undefined}
+		{...rest}
+		data-part={part('button')}
+		class={classes}
+		href={tag === 'a' && !blocked ? href : undefined}
+		type={tag === 'button' ? type : undefined}
+		disabled={tag === 'button' ? blocked : undefined}
+		aria-disabled={rest['aria-disabled'] ?? (tag !== 'button' && blocked ? true : undefined)}
+		aria-busy={rest['aria-busy'] ?? (loading || undefined)}
+	>
+		{#if overlay}
+			<span class="absolute inset-0 grid place-items-center" aria-hidden="true">
+				<span class={spinnerSizes[size]}></span>
+			</span>
+			<span class="contents text-transparent">{@render children?.()}</span>
 		{:else}
-			{@render children?.()}
-		{/if}
-		{#if Icon && iconPosition === 'end'}
-			{#if loading}
+			{#if lamp !== undefined}
+				<span class="dn-btn-lamp" class:is-lit={lamp} aria-hidden="true"></span>
+			{/if}
+			{#if loading && (iconPosition === 'start' || !Icon)}
 				<span class={spinnerSizes[size]} aria-hidden="true"></span>
-			{:else}
+			{:else if Icon && iconPosition === 'start'}
 				<Icon class={iconSizes[size]} aria-hidden="true" />
 			{/if}
+			{#if loading && loadingLabel}
+				{loadingLabel}
+			{:else}
+				{@render children?.()}
+			{/if}
+			{#if Icon && iconPosition === 'end'}
+				{#if loading}
+					<span class={spinnerSizes[size]} aria-hidden="true"></span>
+				{:else}
+					<Icon class={iconSizes[size]} aria-hidden="true" />
+				{/if}
+			{/if}
 		{/if}
-	{/if}
-</svelte:element>
+	</svelte:element>
+{/snippet}
+
+{#if locked}
+	<span
+		class="tooltip inline-flex {lockedTip === 'top' ? 'tooltip-top' : 'tooltip-bottom'}"
+		data-tip={locked}
+	>
+		{@render button()}
+		<span id={whyId} class="sr-only">{locked}</span>
+	</span>
+{:else}
+	{@render button()}
+{/if}

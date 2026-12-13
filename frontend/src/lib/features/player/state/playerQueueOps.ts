@@ -1,4 +1,5 @@
 import type { QueueItem } from '$lib/features/player/playback/types';
+import type { QueueState } from './playerQueueMethods';
 
 /**
  * A move to another track: the queue index it lands on, and, when it went
@@ -147,25 +148,18 @@ export function computePreviousAlbumIndex(queue: QueueItem[], currentIndex: numb
 	return startOfPrev;
 }
 
-export function performCleanup(
-	queue: QueueItem[],
-	currentIndex: number,
-	shuffleEnabled: boolean,
-	shuffleOrder: number[],
-	maxHistory: number
-): { newQueue: QueueItem[]; newIndex: number; newShuffleOrder: number[] } {
-	if (queue.length <= 1)
-		return { newQueue: queue, newIndex: currentIndex, newShuffleOrder: shuffleOrder };
+/** The queue without the played songs added by hand, and at most `maxHistory` of the others. */
+export function performCleanup(state: QueueState, maxHistory: number): QueueState {
+	const { queue, currentIndex, shuffleEnabled, shuffleOrder } = state;
+	if (queue.length <= 1) return state;
 
 	let playedIndices: number[];
 	if (shuffleEnabled) {
 		const currentShufflePos = shuffleOrder.indexOf(currentIndex);
-		if (currentShufflePos <= 0)
-			return { newQueue: queue, newIndex: currentIndex, newShuffleOrder: shuffleOrder };
+		if (currentShufflePos <= 0) return state;
 		playedIndices = shuffleOrder.slice(0, currentShufflePos);
 	} else {
-		if (currentIndex <= 0)
-			return { newQueue: queue, newIndex: currentIndex, newShuffleOrder: shuffleOrder };
+		if (currentIndex <= 0) return state;
 		playedIndices = Array.from({ length: currentIndex }, (_, i) => i);
 	}
 
@@ -180,8 +174,7 @@ export function performCleanup(
 		for (let i = 0; i < excess; i++) toRemove.add(remainingPlayed[i]);
 	}
 
-	if (toRemove.size === 0)
-		return { newQueue: queue, newIndex: currentIndex, newShuffleOrder: shuffleOrder };
+	if (toRemove.size === 0) return state;
 
 	const indexMap = new Map<number, number>();
 	let shift = 0;
@@ -193,13 +186,14 @@ export function performCleanup(
 		}
 	}
 
-	const newQueue = queue.filter((_, i) => !toRemove.has(i));
-	const newIndex = indexMap.get(currentIndex) ?? 0;
-	const newShuffleOrder = shuffleEnabled
-		? shuffleOrder.filter((i) => !toRemove.has(i)).map((i) => indexMap.get(i)!)
-		: shuffleOrder;
-
-	return { newQueue, newIndex, newShuffleOrder };
+	return {
+		queue: queue.filter((_, i) => !toRemove.has(i)),
+		currentIndex: indexMap.get(currentIndex) ?? 0,
+		shuffleEnabled,
+		shuffleOrder: shuffleEnabled
+			? shuffleOrder.filter((i) => !toRemove.has(i)).map((i) => indexMap.get(i)!)
+			: shuffleOrder
+	};
 }
 
 export function reorderItems<T>(items: T[], fromIndex: number, toIndex: number): T[] {
@@ -208,16 +202,4 @@ export function reorderItems<T>(items: T[], fromIndex: number, toIndex: number):
 	const [moved] = newItems.splice(fromIndex, 1);
 	newItems.splice(toIndex, 0, moved);
 	return newItems;
-}
-
-export function reorderShuffleItems(
-	shuffleOrder: number[],
-	fromPos: number,
-	toPos: number
-): number[] {
-	if (fromPos === toPos) return shuffleOrder;
-	const newOrder = [...shuffleOrder];
-	const [moved] = newOrder.splice(fromPos, 1);
-	newOrder.splice(toPos, 0, moved);
-	return newOrder;
 }

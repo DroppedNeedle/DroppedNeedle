@@ -1,6 +1,7 @@
 import { page } from 'vitest/browser';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { cleanup, render } from 'vitest-browser-svelte';
+import { get } from 'svelte/store';
 
 import { toastStore } from '$lib/stores/toast';
 import Toaster from './Toaster.svelte';
@@ -27,6 +28,16 @@ it('shows an error ref to select, and Copy writes it when the page has a clipboa
 	await expect.element(page.getByText('4f1c2a9e', { exact: true })).toBeVisible();
 	await page.getByRole('button', { name: 'Copy' }).click();
 	expect(writeText).toHaveBeenCalledWith('4f1c2a9e');
+});
+
+it('leaves a message with a button up long enough to press it', () => {
+	vi.useFakeTimers();
+	onTestFinished(() => void vi.useRealTimers());
+	toastStore.show({ message: 'Picked up.', type: 'info', action: { label: 'Undo', run: vi.fn() } });
+	vi.advanceTimersByTime(9_900);
+	expect(get(toastStore)?.message).toBe('Picked up.');
+	vi.advanceTimersByTime(200);
+	expect(get(toastStore)).toBeNull();
 });
 
 it('shows the ref without a Copy button where the page has no clipboard', async () => {

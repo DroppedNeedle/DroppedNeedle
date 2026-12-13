@@ -121,8 +121,8 @@ const mockPlayNext = vi.fn();
 vi.mock('$lib/features/player/state/player.svelte', () => ({
 	playerStore: {
 		playQueue: (...args: unknown[]) => mockPlayQueue(...args),
-		addToQueue: (...args: unknown[]) => mockAddToQueue(...args),
-		playNext: (...args: unknown[]) => mockPlayNext(...args)
+		addMultipleToQueue: (...args: unknown[]) => mockAddToQueue(...args),
+		playMultipleNext: (...args: unknown[]) => mockPlayNext(...args)
 	}
 }));
 

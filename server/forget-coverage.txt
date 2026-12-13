@@ -62,6 +62,11 @@ catalog_new_release_seen_marks kept: when they last looked at new releases, for 
 catalog_event_seen_marks kept: when they last looked at concerts, for the unseen count
 catalog_event_cities kept: the cities they asked for concerts in
 
+# A Jam reads as gone 8 hours after its last change. Its rows go when the
+# next one starts or is joined.
+catalog_jam_people kept: the Jam they are in and the ones that invite them
+catalog_jams kept: the Jam they host
+
 # Requests and downloads.
 request_history kept: requests, which the library and the request list need
 request_history_requesters kept: who asked for each request, and from which page

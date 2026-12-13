@@ -2570,8 +2570,22 @@ async fn mutations_persist() {
     assert_eq!(status, StatusCode::OK, "{login}");
     let bearer = format!("Bearer {}", login["token"].as_str().expect("token"));
     let alice = [("authorization", bearer.as_str())];
+    // An ALAC file: the scan calls it m4a, and only ALAC has a bit depth.
+    rig.app
+        .seed("UPDATE local_tracks SET file_format = 'm4a', bit_depth = 16 WHERE title = 'Airbag'")
+        .await;
     let (status, queue) = rig.app.call_through_busy("GET", QUEUE, &alice, None).await;
     assert_eq!(status, StatusCode::OK, "{queue}");
+    assert_eq!(
+        queue["tracks"][1]["format"],
+        json!("alac"),
+        "the web player needs the codec: {queue}"
+    );
+    let text = client.get("getPlayQueue", &[]).await.text();
+    assert!(
+        text.contains("suffix=\"m4a\""),
+        "an app needs the file's suffix: {text}"
+    );
     assert_eq!(
         (
             &queue["tracks"][0]["title"],

@@ -18,6 +18,17 @@
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 
+	interface Props {
+		/** On a phone, the admin's mark is its icon alone: the bar has no room for its words. */
+		compact?: boolean;
+	}
+
+	let { compact = false }: Props = $props();
+
+	// A small square on a phone, with a finger's room round it.
+	const SMALL =
+		'max-sm:relative max-sm:mx-1.5 max-sm:w-6 max-sm:px-0 max-sm:after:absolute max-sm:after:-inset-2.5';
+
 	const query = getSystemHealthQuery();
 	// Admins see one mark for everything the Health tab lists; everyone
 	// else sees the outside services' dot.
@@ -110,9 +121,12 @@
 				size="xs"
 				icon={TriangleAlert}
 				aria-expanded={open}
+				class={compact ? SMALL : ''}
 				onclick={toggle}
 			>
-				{counts.broken ? `${counts.broken} need you` : `${lookAt} to look at`}
+				<span class={compact ? 'max-sm:sr-only' : ''}>
+					{counts.broken ? `${counts.broken} need you` : `${lookAt} to look at`}
+				</span>
 			</Button>
 			{#if open}
 				<!-- click-away scrim -->

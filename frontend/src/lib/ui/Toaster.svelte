@@ -49,7 +49,7 @@
 	{@const choices = $toastStore.choices}
 	{@const ref = $toastStore.ref}
 	<div
-		class="droppedneedle-toast fixed left-1/2 z-50 -translate-x-1/2"
+		class="droppedneedle-toast fixed left-1/2 z-80 -translate-x-1/2"
 		class:droppedneedle-toast--player={abovePlayer}
 	>
 		<div
@@ -109,3 +109,17 @@
 		</div>
 	</div>
 {/if}
+
+<style>
+	/* On touch its small buttons take a finger's room, and keep their look. */
+	@media (hover: none) {
+		.droppedneedle-toast :global(.btn) {
+			position: relative;
+		}
+		.droppedneedle-toast :global(.btn::after) {
+			position: absolute;
+			inset: -0.625rem;
+			content: '';
+		}
+	}
+</style>

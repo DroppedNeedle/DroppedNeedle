@@ -197,6 +197,8 @@ export function executePlayerControl(
 	op: 'toggle' | 'next' | 'previous' | 'seek',
 	seconds?: number
 ): void {
+	const locked = playerStore.shared?.locked;
+	if (locked && op !== 'toggle') throw new CardBridgeError('unavailable', locked);
 	switch (op) {
 		case 'toggle':
 			playerStore.togglePlay();

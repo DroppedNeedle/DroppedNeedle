@@ -10,6 +10,7 @@ use axum::extract::State;
 use droppedneedle_auth::User;
 use droppedneedle_catalog::local::player::PlayerTrack;
 use droppedneedle_kernel::error::ApiError;
+use droppedneedle_kernel::events::PlayQueueTrack;
 use droppedneedle_kernel::extract::ValidJson;
 use droppedneedle_kernel::mount::{Routes, routes};
 use serde::{Deserialize, Serialize};
@@ -35,57 +36,6 @@ impl PlayQueueRoutes {
     /// The routes over the Subsonic store and the library.
     pub fn new(store: SubsonicStore, library: CompatLibrary) -> Self {
         Self { store, library }
-    }
-}
-
-/// One queued song, as the web player shows and plays it.
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct PlayQueueTrack {
-    /// Library track id, the stream key.
-    pub id: String,
-    /// Title.
-    pub title: String,
-    /// Track artist display name.
-    pub artist_name: String,
-    /// Lead track artist id, when credited.
-    pub artist_id: Option<String>,
-    /// Owning library album id.
-    pub album_id: String,
-    /// Album title.
-    pub album_title: String,
-    /// Disc number.
-    pub disc_number: i64,
-    /// Track number.
-    pub track_number: i64,
-    /// Duration, seconds.
-    pub duration_seconds: Option<f64>,
-    /// Container label, lowercased.
-    pub format: String,
-    /// Bit rate, kbps.
-    pub bit_rate: Option<i64>,
-    /// Sample rate, Hz.
-    pub sample_rate: Option<i64>,
-    /// Channels.
-    pub channels: Option<i64>,
-}
-
-impl From<PlayerTrack> for PlayQueueTrack {
-    fn from(track: PlayerTrack) -> Self {
-        Self {
-            id: track.id,
-            title: track.title,
-            artist_name: track.artist_name,
-            artist_id: track.artist_id,
-            album_id: track.album_id,
-            album_title: track.album_title,
-            disc_number: track.disc_number,
-            track_number: track.track_number,
-            duration_seconds: track.duration_seconds,
-            format: track.format,
-            bit_rate: track.bit_rate,
-            sample_rate: track.sample_rate,
-            channels: track.channels,
-        }
     }
 }
 

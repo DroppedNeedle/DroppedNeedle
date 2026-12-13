@@ -1,0 +1,528 @@
+//! The Jam service: what each call may do and does. Every way into a Jam
+//! comes through here, which holds every right, and every change ends in
+//! [`Change::save`].
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use rusqlite::{Connection, OptionalExtension as _, params};
+
+use droppedneedle_kernel::clock::Clock;
+use droppedneedle_kernel::db::time::Millis;
+use droppedneedle_kernel::db::{Db, DbError, Lane};
+use droppedneedle_kernel::events::{
+    EventHub, JamChanged, JamPersonState, JamPlaying, JamSong, PlayQueueTrack, UserNotice,
+};
+use droppedneedle_kernel::ids::IdGenerator;
+use droppedneedle_kernel::platform::Platform;
+
+use super::change::{Change, Lists, add_person, jam_of, message, people_of, songs_of};
+use super::rules::Spot;
+use super::sql::{self, InviteRow, InvitedRow};
+use super::{IDLE_MS, JamInvite, JamWord, MAX_HELD, MAX_PEOPLE, MAX_SONGS, MyJam};
+use crate::local::store::LocalCatalog;
+use crate::local::stores::StoreError;
+
+/// Longest Jam name, in characters.
+const MAX_NAME: usize = 80;
+/// Longest id a page makes up for itself.
+const MAX_PLAYER: usize = 64;
+/// The furthest spot in a song, a week in milliseconds, as a saved play
+/// queue's is.
+const MAX_POSITION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+pub(super) const CROWD: &str = "A Jam takes 20 people";
+const FULL: &str = "The Jam is full (500 songs)";
+const GONE: &str = "That song isn't there any more";
+const IN_ONE: &str = "Leave your Jam first";
+const PLAYING: &str = "That song is playing now";
+
+/// Why a Jam call did not go through.
+#[derive(Debug, thiserror::Error)]
+pub enum JamError {
+    /// The caller is in no Jam, or not invited to this one. A Jam that is
+    /// over reads the same.
+    #[error("no such Jam")]
+    NotFound,
+    /// Only the host may do this, or the song is someone else's.
+    #[error("{0}")]
+    NotAllowed(&'static str),
+    /// Another page of the host's plays the Jam.
+    #[error("another page plays the Jam")]
+    PlaysElsewhere,
+    /// The Jam, or the caller, is in no state for it.
+    #[error("{0}")]
+    Conflict(&'static str),
+    /// The request itself is wrong.
+    #[error("{0}")]
+    Invalid(&'static str),
+    /// The database failed.
+    #[error(transparent)]
+    Db(#[from] DbError),
+    /// The library could not be read.
+    #[error(transparent)]
+    Library(#[from] StoreError),
+}
+
+impl From<rusqlite::Error> for JamError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Db(error.into())
+    }
+}
+
+pub(super) type Result<T> = std::result::Result<T, JamError>;
+
+impl JamWord {
+    /// The line this word makes about `song_id`, heard at `at_ms`.
+    fn about(self, song_id: i64, at_ms: i64) -> Result<JamPlaying> {
+        let plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_';
+        if !(1..=MAX_PLAYER).contains(&self.player.len()) || !self.player.bytes().all(plain) {
+            return Err(JamError::Invalid(
+                "A player's id is 1 to 64 letters, digits, dashes or underscores",
+            ));
+        }
+        if !(0..=MAX_POSITION_MS).contains(&self.position_ms) {
+            return Err(JamError::Invalid("A spot in a song is 0 to a week in"));
+        }
+        Ok(JamPlaying {
+            player: self.player,
+            song_id,
+            position_ms: self.position_ms,
+            at_ms,
+            is_playing: self.is_playing,
+        })
+    }
+}
+
+/// Jams over one database.
+#[derive(Clone)]
+pub struct JamService {
+    db: Db,
+    events: EventHub,
+    catalog: LocalCatalog,
+    clock: Arc<dyn Clock>,
+    ids: Arc<dyn IdGenerator>,
+}
+
+impl JamService {
+    /// Jams in the platform's database, told through its events, with songs
+    /// from `catalog`.
+    pub fn new(platform: &Platform, catalog: LocalCatalog) -> Self {
+        Self {
+            db: platform.db.clone(),
+            events: platform.events.clone(),
+            catalog,
+            clock: Arc::clone(&platform.clock),
+            ids: Arc::clone(&platform.ids),
+        }
+    }
+
+    /// The Jam `user_id` is in, whole, and the ones that invite them.
+    pub async fn mine(&self, user_id: &str) -> Result<MyJam> {
+        let (user, now) = (user_id.to_owned(), self.clock.now_ms());
+        // One snapshot for all four statements: the people and the songs
+        // must be those of the revision.
+        let (found, invites) = self
+            .db
+            .read("jam.mine", move |conn| {
+                let mut invites = conn.prepare_cached(sql::INVITES.text())?;
+                let invites = invites.query_map(params![user, now], |row| {
+                    let invite = InviteRow::read(row)?;
+                    Ok(JamInvite {
+                        jam_id: invite.jam_id,
+                        name: invite.name,
+                        host_name: invite.host_name,
+                    })
+                })?;
+                let invites = invites.collect::<rusqlite::Result<_>>()?;
+                let found = match jam_of(conn, &user, now)? {
+                    Some(jam) => Some((people_of(conn, &jam)?, songs_of(conn, &jam)?, jam)),
+                    None => None,
+                };
+                Ok::<_, JamError>((found, invites))
+            })
+            .await?;
+        let Some((people, songs, jam)) = found else {
+            return Ok(MyJam { jam: None, invites });
+        };
+        let ids: Vec<String> = songs.iter().map(|song| song.track_id.clone()).collect();
+        let tracks = self.tracks(&ids).await?;
+        let lists = Lists::stored(&songs);
+        let songs = songs.into_iter().zip(tracks).filter_map(|(song, track)| {
+            Some(JamSong {
+                id: song.id,
+                added_by: song.added_by,
+                track: track?,
+            })
+        });
+        let jam = JamChanged {
+            people: Some(people),
+            queue: Some(lists.queue),
+            waiting: Some(lists.waiting),
+            songs: songs.collect(),
+            ..message(jam, self.clock.now_ms())
+        };
+        Ok(MyJam {
+            jam: Some(jam),
+            invites,
+        })
+    }
+
+    /// Start a Jam with `track_ids`, the first of which plays as `word`
+    /// says, and ask `people` to it. Songs the library cannot play stay out.
+    pub async fn start(
+        &self,
+        host: &str,
+        track_ids: &[String],
+        word: JamWord,
+        people: Vec<String>,
+    ) -> Result<JamChanged> {
+        few_people(&people)?;
+        // The song gets its number in the write.
+        let mut playing = word.about(0, self.clock.now_ms())?;
+        let tracks = self.asked(track_ids).await?;
+        if !matches!(tracks.first(), Some(Some(_))) {
+            return Err(JamError::Invalid("Play a song from your library first"));
+        }
+        let tracks = tracks.into_iter().flatten().collect();
+        let (jams, user) = (self.clone(), host.to_owned());
+        self.write("jam.start", move |conn, now| {
+            conn.execute(sql::DROP_EXPIRED.text(), [now])?;
+            if jam_of(conn, &user, now)?.is_some() {
+                return Err(JamError::Conflict(IN_ONE));
+            }
+            let chosen: Option<String> = conn
+                .query_row(sql::CHOSEN_NAME.text(), [&user], |row| row.get(0))
+                .optional()?;
+            let name = chosen.map_or("Jam".to_owned(), |name| format!("{name}'s Jam"));
+            let (id, made, gone) = (jams.ids.new_id(), Millis(now), Millis(now + IDLE_MS));
+            conn.execute(
+                sql::ADD_JAM.text(),
+                params![id, user, name, playing, made, gone],
+            )?;
+            add_person(conn, &id, &user, JamPersonState::Joined)?;
+            let mut jam = Change::of(conn, &user, now)?;
+            jam.people_moved = true;
+            let songs = jam.insert(tracks)?;
+            playing.song_id = songs.first().map_or(0, |song| song.id);
+            let list = &mut jam.songs()?.list;
+            list.put(songs, Spot::End);
+            list.name(playing.song_id);
+            jam.row.playing = playing;
+            jam.invite(people)?;
+            jam.save(&jams)
+        })
+        .await?;
+        self.whole(host).await
+    }
+
+    /// Rename the host's Jam, and say whether songs wait for an OK. Songs
+    /// already waiting go on waiting.
+    pub async fn settings(
+        &self,
+        host: &str,
+        name: Option<&str>,
+        songs_wait: Option<bool>,
+    ) -> Result<JamChanged> {
+        let name = name.map(|name| name.trim().to_owned());
+        if name
+            .as_ref()
+            .is_some_and(|name| !(1..=MAX_NAME).contains(&name.chars().count()))
+        {
+            return Err(JamError::Invalid("A Jam's name is 1 to 80 letters"));
+        }
+        self.change(host, "jam.settings", move |jam| {
+            jam.host_only()?;
+            if let Some(name) = name {
+                jam.row.name = name;
+            }
+            if let Some(songs_wait) = songs_wait {
+                jam.row.songs_wait = songs_wait;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Leave the Jam. The host ends it, for everyone.
+    pub async fn leave(&self, user_id: &str) -> Result<()> {
+        let (jams, user) = (self.clone(), user_id.to_owned());
+        self.write("jam.leave", move |conn, now| {
+            let mut jam = Change::of(conn, &user, now)?;
+            if jam.is_host() {
+                return jam.end(&jams);
+            }
+            jam.take_out(jam.row.me)?;
+            jam.save(&jams).map(drop)
+        })
+        .await
+    }
+
+    /// Ask accounts to the host's Jam. Those already in it, or asked, are
+    /// passed over.
+    pub async fn invite(&self, host: &str, people: Vec<String>) -> Result<JamChanged> {
+        few_people(&people)?;
+        self.change(host, "jam.invite", move |jam| {
+            jam.host_only()?;
+            jam.invite(people)
+        })
+        .await
+    }
+
+    /// Join the Jam `jam_id`, which invited `user_id`.
+    pub async fn join(&self, user_id: &str, jam_id: &str) -> Result<JamChanged> {
+        let (jams, user, id) = (self.clone(), user_id.to_owned(), jam_id.to_owned());
+        self.write("jam.join", move |conn, now| {
+            // One that is over would still hold its people.
+            conn.execute(sql::DROP_EXPIRED.text(), [now])?;
+            let invite = invited(conn, &id, &user, now)?;
+            if jam_of(conn, &user, now)?.is_some() {
+                return Err(JamError::Conflict(IN_ONE));
+            }
+            conn.execute(sql::JOIN.text(), [invite.person])?;
+            let mut jam = Change::of(conn, &user, now)?;
+            jam.people_moved = true;
+            jam.save(&jams)
+        })
+        .await?;
+        self.whole(user_id).await
+    }
+
+    /// Turn down the Jam `jam_id`, which invited `user_id`.
+    pub async fn decline(&self, user_id: &str, jam_id: &str) -> Result<()> {
+        let (jams, user, id) = (self.clone(), user_id.to_owned(), jam_id.to_owned());
+        self.write("jam.decline", move |conn, now| {
+            let invite = invited(conn, &id, &user, now)?;
+            let mut jam = Change::of(conn, &invite.host_user_id, now)?;
+            jam.take_out(invite.person)?;
+            jam.save(&jams).map(drop)
+        })
+        .await
+    }
+
+    /// Take a person out of the host's Jam, or take their invite back.
+    pub async fn remove_person(&self, host: &str, person: i64) -> Result<JamChanged> {
+        self.change(host, "jam.remove_person", move |jam| {
+            jam.host_only()?;
+            if person == jam.row.host {
+                return Err(JamError::Conflict("End the Jam instead"));
+            }
+            jam.take_out(person)
+        })
+        .await
+    }
+
+    /// Add songs: the host's at the end, or right after the one playing
+    /// when `next`; anyone else's in their turn, or waiting for an OK.
+    pub async fn add(&self, user_id: &str, track_ids: &[String], next: bool) -> Result<JamChanged> {
+        let tracks: Vec<_> = self.asked(track_ids).await?.into_iter().flatten().collect();
+        if tracks.is_empty() {
+            return Err(JamError::Invalid(
+                "Only songs in your library can go in a Jam",
+            ));
+        }
+        self.change(user_id, "jam.add", move |jam| {
+            if next {
+                jam.host_only()?;
+            }
+            if jam.songs()?.list.room() < tracks.len() {
+                return Err(JamError::Conflict(FULL));
+            }
+            let (host, songs_wait) = (jam.is_host(), jam.row.songs_wait);
+            let songs = jam.insert(tracks)?;
+            let list = &mut jam.songs()?.list;
+            match (host, next) {
+                (true, true) => list.put(songs, Spot::Next),
+                (true, false) => list.put(songs, Spot::End),
+                (false, _) if songs_wait => list.waiting.extend(songs),
+                (false, _) => list.put(songs, Spot::Turn),
+            }
+            list.drop_old();
+            Ok(())
+        })
+        .await
+    }
+
+    /// Take songs out: the host any, anyone else their own. The one playing
+    /// stays, and one that is gone already is passed over.
+    pub async fn remove(&self, user_id: &str, song_ids: Vec<i64>) -> Result<JamChanged> {
+        few_songs(&song_ids)?;
+        self.change(user_id, "jam.remove", move |jam| {
+            let (host, me) = (jam.is_host(), jam.row.me);
+            let songs = jam.songs()?;
+            let wanted: HashSet<i64> = song_ids.iter().copied().collect();
+            let mut named = songs.rows.iter().filter(|song| wanted.contains(&song.id));
+            if !host && named.any(|song| song.added_by != Some(me)) {
+                return Err(JamError::NotAllowed(
+                    "You can only take out songs you added",
+                ));
+            }
+            if !songs.list.take(&song_ids).is_empty() {
+                return Ok(());
+            }
+            let playing = wanted.contains(&songs.list.line);
+            Err(JamError::Conflict(if playing { PLAYING } else { GONE }))
+        })
+        .await
+    }
+
+    /// Give songs a place after the song `after`, or their turn without
+    /// one. It moves songs, and lets in those that wait.
+    pub async fn place(
+        &self,
+        host: &str,
+        song_ids: Vec<i64>,
+        after: Option<i64>,
+    ) -> Result<JamChanged> {
+        few_songs(&song_ids)?;
+        if song_ids.is_empty() {
+            return Err(JamError::Invalid("Name at least one song"));
+        }
+        if after.is_some_and(|after| song_ids.contains(&after)) {
+            return Err(JamError::Invalid("A song can't go after itself"));
+        }
+        self.change(host, "jam.place", move |jam| {
+            jam.host_only()?;
+            let list = &mut jam.songs()?.list;
+            if song_ids.contains(&list.line) {
+                return Err(JamError::Conflict(PLAYING));
+            }
+            let held: HashSet<i64> = list.ids().collect();
+            if !song_ids.iter().all(|id| held.contains(id))
+                || after.is_some_and(|after| list.place_of(after).is_none())
+            {
+                return Err(JamError::Conflict(GONE));
+            }
+            list.place(&song_ids, after.map_or(Spot::Turn, Spot::After));
+            Ok(())
+        })
+        .await
+    }
+
+    /// The host's word: `song_id` plays as `word` says. Only the page that
+    /// plays gives it, unless another takes over with `take`.
+    pub async fn playing(
+        &self,
+        host: &str,
+        song_id: i64,
+        word: JamWord,
+        take: bool,
+    ) -> Result<JamChanged> {
+        // Stamped as it arrives, not once the write gets its turn.
+        let playing = word.about(song_id, self.clock.now_ms())?;
+        self.change(host, "jam.playing", move |jam| {
+            jam.host_only()?;
+            if !take && jam.row.playing.player != playing.player {
+                return Err(JamError::PlaysElsewhere);
+            }
+            // The same song, paused or at another spot, moves nothing.
+            if jam.row.playing.song_id != song_id {
+                let list = &mut jam.songs()?.list;
+                if list.place_of(song_id).is_none() {
+                    return Err(JamError::Conflict(GONE));
+                }
+                list.name(song_id);
+            }
+            jam.row.playing = playing;
+            Ok(())
+        })
+        .await
+    }
+
+    /// One change by `user_id` to the live Jam they are in: `op` changes it
+    /// in memory, then it is stored and sent. Answers the message.
+    async fn change<F>(&self, user_id: &str, name: &'static str, op: F) -> Result<JamChanged>
+    where
+        F: FnOnce(&mut Change<'_>) -> Result<()> + Send + 'static,
+    {
+        let (jams, user) = (self.clone(), user_id.to_owned());
+        self.write(name, move |conn, now| {
+            let mut jam = Change::of(conn, &user, now)?;
+            op(&mut jam)?;
+            jam.save(&jams)
+        })
+        .await
+    }
+
+    /// One write. `op` gets the time its turn came, so times rise with the
+    /// revision.
+    async fn write<R, F>(&self, name: &'static str, op: F) -> Result<R>
+    where
+        F: FnOnce(&Connection, i64) -> Result<R> + Send + 'static,
+        R: Send + 'static,
+    {
+        let clock = Arc::clone(&self.clock);
+        self.db
+            .write(Lane::Foreground, name, move |tx| op(tx, clock.now_ms()))
+            .await
+    }
+
+    /// Tell one person, once the write this is called in has committed.
+    pub(super) fn tell(&self, user_id: &str, notice: UserNotice) {
+        self.events.notify_on_commit(&self.db, user_id, notice);
+    }
+
+    /// The Jam `user_id` has just started or joined.
+    async fn whole(&self, user_id: &str) -> Result<JamChanged> {
+        self.mine(user_id).await?.jam.ok_or(JamError::NotFound)
+    }
+
+    /// [`Self::tracks`] for songs someone wants in, no more than a Jam takes.
+    async fn asked(&self, ids: &[String]) -> Result<Vec<Option<PlayQueueTrack>>> {
+        if ids.len() > MAX_SONGS {
+            return Err(JamError::Conflict(FULL));
+        }
+        self.tracks(ids).await
+    }
+
+    /// Each of `ids` as the library plays it now, in their order: an id
+    /// that was replaced answers the track that took its place, and one the
+    /// library cannot play answers none.
+    async fn tracks(&self, ids: &[String]) -> Result<Vec<Option<PlayQueueTrack>>> {
+        let mut tracks = self.by_id(ids).await?;
+        let missing = ids.iter().filter(|id| !tracks.contains_key(*id));
+        let missing: Vec<String> = missing.cloned().collect();
+        if !missing.is_empty() {
+            let current = self.catalog.current_ids("track", &missing).await?;
+            let wanted: Vec<String> = current.values().cloned().collect();
+            let replaced = self.by_id(&wanted).await?;
+            let found = current
+                .into_iter()
+                .filter_map(|(asked, id)| Some((asked, replaced.get(&id)?.clone())));
+            tracks.extend(found);
+        }
+        Ok(ids.iter().map(|id| tracks.get(id).cloned()).collect())
+    }
+
+    /// The tracks with one of `ids` that the library can play.
+    async fn by_id(&self, ids: &[String]) -> Result<HashMap<String, PlayQueueTrack>> {
+        let tracks = self.catalog.tracks_by_ids(ids).await?;
+        let tracks = tracks.into_iter().map(PlayQueueTrack::from);
+        Ok(tracks.map(|track| (track.id.clone(), track)).collect())
+    }
+}
+
+/// No more people are named than a Jam takes. A longer list is refused before
+/// the write, which would go through it while everybody else's writes wait.
+fn few_people(user_ids: &[String]) -> Result<()> {
+    if user_ids.len() > MAX_PEOPLE {
+        return Err(JamError::Conflict(CROWD));
+    }
+    Ok(())
+}
+
+/// [`few_people`], for the songs a Jam ever holds.
+fn few_songs(song_ids: &[i64]) -> Result<()> {
+    if song_ids.len() > MAX_HELD {
+        return Err(JamError::Invalid("A Jam holds 520 songs at most"));
+    }
+    Ok(())
+}
+
+/// The invite of `user_id` to the live Jam `jam_id`.
+fn invited(conn: &Connection, jam_id: &str, user_id: &str, now: i64) -> Result<InvitedRow> {
+    conn.prepare_cached(sql::INVITED.text())?
+        .query_row(params![jam_id, user_id, now], InvitedRow::read)
+        .optional()?
+        .ok_or(JamError::NotFound)
+}

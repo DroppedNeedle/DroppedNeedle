@@ -32,12 +32,15 @@ export function dealLap(length: number, lastPlayed: number | undefined): number[
 	return order;
 }
 
-export function stampOrigin(items: QueueItem[], origin: QueueOrigin): QueueItem[] {
-	return items.map((item) => ({ ...item, queueOrigin: origin }));
-}
+let entries = 0;
 
-export function stampSingleOrigin(item: QueueItem, origin: QueueOrigin): QueueItem {
-	return { ...item, queueOrigin: origin };
+/** The items as entries of a queue, each put there by `origin`, else by what it says itself. */
+export function stampOrigin(items: QueueItem[], origin?: QueueOrigin): QueueItem[] {
+	return items.map((item) => ({
+		...item,
+		queueOrigin: origin ?? item.queueOrigin ?? 'context',
+		entry: ++entries
+	}));
 }
 
 // The listening room manages its queue inline, so its "added to queue" toasts are noise there.
@@ -81,8 +84,13 @@ export function storeVolume(volume: number): void {
 	}
 }
 
+// The session the browser had no room for (a queue of some 10,000 songs) or would not
+// keep: it holds while the page lives, and what is stored is an older one.
+let unstored: StoredSession | null = null;
+
 /** The saved session, only when it belongs to `userId`. Any other save is removed. */
 export function getStoredSession(userId: string | undefined): StoredSession | null {
+	if (unstored && unstored.userId === userId) return unstored;
 	try {
 		localStorage.removeItem(LEGACY_SESSION_STORAGE_KEY);
 		if (!userId) return null;
@@ -98,6 +106,7 @@ export function getStoredSession(userId: string | undefined): StoredSession | nu
 }
 
 export function storeSessionData(data: StoredSession | null): void {
+	unstored = null;
 	try {
 		if (data) {
 			localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(data));
@@ -106,6 +115,6 @@ export function storeSessionData(data: StoredSession | null): void {
 			localStorage.removeItem(LEGACY_SESSION_STORAGE_KEY);
 		}
 	} catch {
-		/* empty */
+		unstored = data;
 	}
 }

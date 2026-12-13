@@ -1,0 +1,61 @@
+# Jams
+
+A Jam is a queue you share with the people you invite. Your player plays it. Everyone else sees what plays and what is next, and adds songs of their own.
+
+## Contents
+
+- [Starting one](#starting-one)
+- [Hosting](#hosting)
+- [Which device plays](#which-device-plays)
+- [Joining one](#joining-one)
+- [Adding songs](#adding-songs)
+- [Your own queue](#your-own-queue)
+- [How it ends](#how-it-ends)
+- [Limits](#limits)
+
+## Starting one
+
+Play a song from your library, open the queue and press **Jam**. Pick people now or invite them later. Only people with a display name saved under Profile can be found.
+
+The songs go in from the one playing on, in the order they would have played, and the music goes on without a break. Songs from YouTube or a media server stay out, and so do those Skip by rating would pass over.
+
+## Hosting
+
+The queue button and the Jam button in the top bar open the same list. You can pick a song, drag songs, take them out and clear what is next. If others added some of those, it asks first.
+
+- **Songs people add wait for your OK.** Let one in, let all in, or turn one down. "Approve songs first" in the Jam's settings turns that off. Songs already waiting go on waiting.
+- **What others ask for plays before the rest of your own songs,** in the order it was asked for. If you pick a song further down, the requests you passed play right after it.
+- **Add to Queue** puts your songs at the end, **Play Next** right after the one playing. **Play** on a song or an album puts it next and starts it.
+- Shuffle, Repeat and Skip by rating are off during a Jam, so no one's song is passed over.
+
+## Which device plays
+
+One of your tabs or devices plays the Jam. The others show it. Press **Play here**, or Play in the player bar, to move it.
+
+Closing the player pauses the Jam, and so does signing out, or reloading or closing the tab that plays it. Press Play to go on. If that device loses the server, it goes on with the song it has loaded, and everyone sees "Waiting for" you once that song is over.
+
+## Joining one
+
+An invite shows as a message with **Join**, and as a number on the Jam button in the top bar until you answer it. **Not now** turns it down, and the host can ask again.
+
+You can be in one Jam at a time. Joining another means leaving yours first.
+
+## Adding songs
+
+While you are in somebody's Jam, the menu of any song or album in the library has **Add to Jam**. It is not in the menus of YouTube, Jellyfin, Navidrome or Plex music: only songs in the library can go in, so everyone can hear them.
+
+Your songs may wait for the host's OK first. Those are at the top of the Jam, and you can take them back there. A name on a song says who asked for it. You can also take out a song of yours that has not started yet.
+
+## Your own queue
+
+- **In somebody's Jam,** nothing happens to it. Your player and your queue stay as they are, on this device and in your apps.
+- **In your own,** the queue you had waits, and nothing is saved over it while the Jam is on. If you end the Jam while one of your devices plays it, the Jam's songs become your queue there and play on, and the queue from before is gone, with any songs that could not go in. If no tab of yours was playing it, the queue from before is back and the Jam's list is gone.
+
+## How it ends
+
+The host can end a Jam or take someone out of it, and anyone else can leave whenever they like. A Jam nobody changes for 8 hours ends by itself. Songs you added stay in when you leave; those still waiting go.
+
+## Limits
+
+- 500 songs, counting the one playing, those after it and those waiting.
+- 20 people, with the host and those invited but not in yet.

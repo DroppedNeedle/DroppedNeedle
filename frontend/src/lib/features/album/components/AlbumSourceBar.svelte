@@ -1,6 +1,8 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { Shuffle, Play, ListPlus, ListStart, ListMusic, Download } from 'lucide-svelte';
+	import { Shuffle, Play, ListMusic, Download } from 'lucide-svelte';
+	import type { QueueItem } from '$lib/features/player/playback/types';
+	import { queueMenuItems } from '$lib/features/player/state/queueMenu';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
 	import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
 	import Button from '$lib/ui/Button.svelte';
@@ -13,8 +15,10 @@
 		extraBadge?: string | null;
 		onPlayAll: () => void;
 		onShuffle: () => void;
-		onAddAllToQueue?: () => void;
-		onPlayAllNext?: () => void;
+		/** The source's songs: with them the menu has the queue items. */
+		queueItems?: () => QueueItem[];
+		/** The source is this library. */
+		library?: boolean;
 		onAddAllToPlaylist?: () => void;
 		onDownload?: () => void;
 		icon: Snippet;
@@ -28,24 +32,19 @@
 		extraBadge = null,
 		onPlayAll,
 		onShuffle,
-		onAddAllToQueue,
-		onPlayAllNext,
+		queueItems,
+		library = false,
 		onAddAllToPlaylist,
 		onDownload,
 		icon
 	}: Props = $props();
 
 	const hasAnyTracks = $derived(trackCount > 0);
-	const hasBulkActions = $derived(Boolean(onAddAllToQueue || onPlayAllNext || onAddAllToPlaylist));
+	const hasBulkActions = $derived(Boolean(queueItems || onAddAllToPlaylist));
 
 	const menuItems = $derived.by<MenuItem[]>(() => {
 		const items: MenuItem[] = [];
-		if (onAddAllToQueue) {
-			items.push({ label: 'Add All to Queue', icon: ListPlus, onclick: onAddAllToQueue });
-		}
-		if (onPlayAllNext) {
-			items.push({ label: 'Play All Next', icon: ListStart, onclick: onPlayAllNext });
-		}
+		if (queueItems) items.push(...queueMenuItems(queueItems, { all: true, library }));
 		if (onAddAllToPlaylist) {
 			items.push({ label: 'Add All to Playlist', icon: ListMusic, onclick: onAddAllToPlaylist });
 		}

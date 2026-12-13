@@ -20,7 +20,12 @@ vi.mock('$lib/stores/authStore.svelte', () => ({
 	authStore: { clear: state.auth }
 }));
 
-import { clearUserSessionState, registerUserSessionReset } from './userSessionCleanup';
+import {
+	clearUserSessionState,
+	registerLastWord,
+	registerUserSessionReset,
+	sayLastWords
+} from './userSessionCleanup';
 
 const storage = new Map<string, string>();
 vi.stubGlobal('localStorage', {
@@ -55,4 +60,16 @@ it('attempts every synchronous leg before rethrowing persistent cleanup failure'
 
 	unregisterMusic();
 	unregisterScrobble();
+});
+
+it('sends the last words before a sign-out, and does not wait on one that hangs', async () => {
+	vi.useFakeTimers();
+	const says = vi.fn(() => new Promise(() => undefined));
+	const unregister = registerLastWord(says);
+	const said = sayLastWords();
+	expect(says).toHaveBeenCalledOnce();
+	await vi.advanceTimersByTimeAsync(1000);
+	await said;
+	unregister();
+	vi.useRealTimers();
 });

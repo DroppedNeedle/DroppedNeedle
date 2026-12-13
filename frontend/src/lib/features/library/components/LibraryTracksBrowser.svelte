@@ -19,6 +19,7 @@
 		withPlayedFrom
 	} from '$lib/features/player/playback/queueHelpers';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
+	import { queueMenuItems, songNamed } from '$lib/features/player/state/queueMenu';
 	import { toastStore } from '$lib/stores/toast';
 	import NowPlayingIndicator from '$lib/features/player/components/NowPlayingIndicator.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
@@ -40,17 +41,7 @@
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import ScrollRail from '$lib/ui/ScrollRail.svelte';
 	import VirtualRows, { type VirtualRange } from '$lib/ui/VirtualRows.svelte';
-	import {
-		Play,
-		Shuffle,
-		ListPlus,
-		ListStart,
-		Radio,
-		LoaderCircle,
-		Music2,
-		Search,
-		X
-	} from 'lucide-svelte';
+	import { Play, Shuffle, Radio, LoaderCircle, Music2, Search, X } from 'lucide-svelte';
 	import { startRadio } from '$lib/features/player/playback/launchRadio';
 	import type { PlayStatView, TrackView } from '$lib/features/library/queries/types';
 	import LibraryFilterMenu, {
@@ -396,9 +387,9 @@
 
 	const queue = createLibraryTrackQueue({
 		buildQueue: fromLibrary,
-		playQueue: (items, startIndex, shuffle) => playerStore.playQueue(items, startIndex, shuffle),
-		appendQueue: (items) => playerStore.appendQueueSilent(items),
-		reshuffle: () => playerStore.regenerateShuffleOrder(),
+		playQueue: playerStore.playQueue,
+		appendQueue: playerStore.appendQueueSilent,
+		reshuffle: playerStore.regenerateShuffleOrder,
 		toast: (message, type) => toastStore.show({ message, type })
 	});
 	$effect(() => () => queue.abort());
@@ -467,24 +458,12 @@
 		void queue.shuffleAll(browse.q, browse.favorites, filters);
 	}
 
-	function addTrackToQueue(track: TrackView) {
-		const items = fromLibrary([track]);
-		if (items.length === 0) return;
-		playerStore.addMultipleToQueue(items);
-		toastStore.show({ message: `"${track.title}" was added to the queue`, type: 'info' });
-	}
-
-	function playTrackNext(track: TrackView) {
-		const items = fromLibrary([track]);
-		if (items.length === 0) return;
-		playerStore.playMultipleNext(items);
-		toastStore.show({ message: `"${track.title}" will play next`, type: 'info' });
-	}
-
 	function getTrackMenuItems(track: TrackView): MenuItem[] {
 		return [
-			{ label: 'Add to Queue', icon: ListPlus, onclick: () => addTrackToQueue(track) },
-			{ label: 'Play Next', icon: ListStart, onclick: () => playTrackNext(track) },
+			...queueMenuItems(() => fromLibrary([track]), {
+				library: true,
+				say: songNamed(track.title)
+			}),
 			{
 				label: 'Start radio',
 				icon: Radio,

@@ -24,8 +24,6 @@ vi.mock('$lib/features/player/state/player.svelte', () => ({
 		isPlaying: false,
 		nowPlaying: null,
 		currentQueueItem: null,
-		addToQueue: vi.fn(),
-		playNext: vi.fn(),
 		playMultipleNext: vi.fn(),
 		addMultipleToQueue: vi.fn(),
 		dropTracks: vi.fn()

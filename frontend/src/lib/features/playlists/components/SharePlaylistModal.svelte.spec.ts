@@ -1,5 +1,7 @@
+import { QueryClient } from '@tanstack/svelte-query';
 import { page } from 'vitest/browser';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { cleanup } from 'vitest-browser-svelte';
 import { fakeApi, type FakeRoutes } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { authStore } from '$lib/stores/authStore.svelte';
@@ -58,13 +60,14 @@ function serve(
 	});
 }
 
-async function open(isPublic: boolean) {
+async function open(isPublic: boolean, client?: QueryClient) {
 	const saved: boolean[] = [];
-	const view = await renderWithQuery(SharePlaylistModal, {
+	const props = {
 		playlistId: 'p1',
 		isPublic,
 		onsaved: (nowPublic: boolean) => saved.push(nowPublic)
-	});
+	};
+	const view = await renderWithQuery(SharePlaylistModal, props, { client });
 	(view.component as unknown as { showModal: () => void }).showModal();
 	await expect.element(page.getByRole('dialog')).toBeVisible();
 	return saved;
@@ -87,7 +90,8 @@ describe('SharePlaylistModal.svelte', () => {
 
 	it('shares a private playlist with the people added by name, never the owner', async () => {
 		const api = serve([]);
-		const saved = await open(false);
+		const client = new QueryClient();
+		const saved = await open(false, client);
 		await page.getByText('Specific people').click();
 		await page.getByLabelText('Add people').fill('a');
 		await expect.element(page.getByRole('button', { name: 'Add Cara' })).toBeVisible();
@@ -101,6 +105,15 @@ describe('SharePlaylistModal.svelte', () => {
 			{ user_ids: ['u-cara'], editor_ids: [] }
 		]);
 		expect(api.calls(VISIBILITY)).toHaveLength(0);
+
+		// Someone who saved a name since is found the next time it opens.
+		cleanup();
+		const users = [{ id: 'u-dana', display_name: 'Dana' }];
+		api.use({ 'GET /api/v3/users/directory': { users } });
+		await open(false, client);
+		await page.getByText('Specific people').click();
+		await page.getByLabelText('Add people').fill('dana');
+		await expect.element(page.getByRole('button', { name: 'Add Dana' })).toBeVisible();
 	});
 
 	it('opens on whom it is shared with, and Only me unshares a public one', async () => {

@@ -20,6 +20,8 @@ export function createNowPlayingReporter() {
 	// A restored song this tab has not played says nothing: it would show the
 	// person as paused, and fight the beats of the tab that is playing.
 	let played = false;
+	// The last beat failed.
+	let away = false;
 
 	function reportable(): boolean {
 		const np = playerStore.nowPlaying;
@@ -57,15 +59,18 @@ export function createNowPlayingReporter() {
 					cover_url: np.coverUrl ?? '',
 					source: np.sourceType,
 					device: 'web',
-					is_paused: state === 'paused' || state === 'buffering' || state === 'loading',
+					is_paused: state !== 'playing',
 					progress_ms: Math.round(playerStore.progress * 1000),
 					duration_ms: Math.round(playerStore.duration * 1000)
 				},
 				LIMIT
 			);
 			muxEventStream.heartbeatAnswered(newest);
+			if (away) muxEventStream.serverBack();
+			away = false;
 		} catch {
 			// presence is best-effort; a dropped heartbeat just lets the entry TTL out
+			away = true;
 		}
 	}
 
@@ -88,6 +93,13 @@ export function createNowPlayingReporter() {
 		window.addEventListener('pagehide', clear);
 		stopRoot = $effect.root(() => {
 			$effect(() => {
+				if (playerStore.shared?.elsewhere) {
+					// All of a person's pages share one card, and the page that plays keeps it.
+					stopTimer();
+					cleared = true;
+					played = false;
+					return;
+				}
 				const hasSong = reportable();
 				played ||= hasSong && playerStore.isPlaying;
 				if (hasSong && played) {

@@ -7,7 +7,7 @@
 -->
 <script lang="ts">
 	import type { Attachment } from 'svelte/attachments';
-	import { ListPlus, ListStart, Play, Radio, RefreshCw } from 'lucide-svelte';
+	import { Play, Radio, RefreshCw } from 'lucide-svelte';
 	import type { TrackView } from '$lib/features/library/queries/types';
 	import {
 		cachedTrackRatings,
@@ -21,8 +21,8 @@
 		withPlayedFrom
 	} from '$lib/features/player/playback/queueHelpers';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
+	import { queueMenuItems, songNamed } from '$lib/features/player/state/queueMenu';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
-	import { toastStore } from '$lib/stores/toast';
 	import Button from '$lib/ui/Button.svelte';
 	import ContextMenu, { type MenuItem } from '$lib/ui/ContextMenu.svelte';
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
@@ -67,22 +67,7 @@
 
 	function menu(track: TrackView): MenuItem[] {
 		return [
-			{
-				label: 'Add to Queue',
-				icon: ListPlus,
-				onclick: () => {
-					playerStore.addMultipleToQueue(one(track));
-					toastStore.show({ message: `"${track.title}" was added to the queue`, type: 'info' });
-				}
-			},
-			{
-				label: 'Play Next',
-				icon: ListStart,
-				onclick: () => {
-					playerStore.playMultipleNext(one(track));
-					toastStore.show({ message: `"${track.title}" will play next`, type: 'info' });
-				}
-			},
+			...queueMenuItems(() => one(track), { library: true, say: songNamed(track.title) }),
 			{
 				label: 'Start radio',
 				icon: Radio,

@@ -68,6 +68,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	searchJobsChanged: [key(U, 'downloads', 'search')],
 	dropImportsChanged: [every('drop-import'), { key: [U, 'downloads', 'tasks', 'anon', 0, 'held'] }],
 	playlistsChanged: [key(U, 'playlists'), ...cardRead('playlists.list')],
+	jamChanged: [key(U, 'jam', 'mine')],
 	newReleasesChanged: [
 		key(U, 'following', 'new-releases-unseen'),
 		...cardRead('following.releases')

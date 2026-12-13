@@ -10,8 +10,8 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$lib/features/player/state/player.svelte', () => ({
 	playerStore: {
 		playQueue: vi.fn(),
-		addToQueue: vi.fn(),
-		playNext: vi.fn(),
+		addMultipleToQueue: vi.fn(),
+		playMultipleNext: vi.fn(),
 		dropTracks: vi.fn()
 	}
 }));

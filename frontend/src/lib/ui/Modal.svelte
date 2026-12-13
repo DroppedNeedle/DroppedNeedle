@@ -104,11 +104,14 @@
 	let dialog = $state<HTMLDialogElement>();
 
 	let opener: Element | null = null;
+	// The dialog or drawer it opened over, which may outlast the opener.
+	let under: Element | null = null;
 
 	$effect(() => {
 		if (!dialog) return;
 		if (open && !dialog.open) {
 			opener = document.activeElement;
+			under = opener?.closest('dialog, [role="dialog"]') ?? null;
 			dialog.showModal();
 			if (focusTitle) document.getElementById(titleId)?.focus();
 		} else if (!open && dialog.open) {
@@ -123,7 +126,8 @@
 		return () => {
 			if (!el?.open) return;
 			el.close();
-			if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+			const back = opener?.isConnected ? opener : under;
+			if (back instanceof HTMLElement && back.isConnected) back.focus();
 		};
 	});
 

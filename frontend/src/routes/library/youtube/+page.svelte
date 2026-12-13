@@ -8,17 +8,17 @@
 	import YouTubeDetailModal from '$lib/features/youtube/components/YouTubeDetailModal.svelte';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
 	import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
+	import { queueMenuItems } from '$lib/features/player/state/queueMenu';
 	import type { YouTubeLink } from '$lib/features/youtube/queries/types';
-	import { Plus, Info, Play, Shuffle, ListPlus, ListStart, ListMusic } from 'lucide-svelte';
+	import { Plus, Info, Play, Shuffle, ListMusic } from 'lucide-svelte';
 	import LibraryFilterBar from '$lib/features/remote-library/components/LibraryFilterBar.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import CardTitle from '$lib/ui/CardTitle.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import {
+		linkedItems,
 		ytCardQuickPlay,
 		ytCardQuickShuffle,
-		ytCardAddToQueue,
-		ytCardPlayNext,
 		ytCardAddToPlaylist
 	} from '$lib/features/youtube/components/youtubeCardPlayback';
 
@@ -96,16 +96,7 @@
 
 	function getCardMenuItems(link: YouTubeLink): MenuItem[] {
 		return [
-			{
-				label: 'Add to Queue',
-				icon: ListPlus,
-				onclick: () => void ytCardAddToQueue(link)
-			},
-			{
-				label: 'Play Next',
-				icon: ListStart,
-				onclick: () => void ytCardPlayNext(link)
-			},
+			...queueMenuItems(() => linkedItems(link)),
 			{
 				label: 'Add to Playlist',
 				icon: ListMusic,

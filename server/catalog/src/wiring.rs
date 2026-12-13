@@ -14,8 +14,8 @@ use std::sync::Arc;
 use droppedneedle_auth::users::UsersDeps;
 
 use crate::{
-    artwork as art, collections, discover, enrichment, local, lyrics, metadata, search, version,
-    wrapped, year, youtube,
+    artwork as art, collections, discover, enrichment, jam, local, lyrics, metadata, search,
+    version, wrapped, year, youtube,
 };
 
 /// Everything `create_app` needs to mount the catalog routes, built once.
@@ -44,6 +44,8 @@ pub struct CatalogSetup {
     pub youtube: youtube::YouTubeLinks,
     /// Each person's year in review.
     pub year: year::YearReviews,
+    /// Queues people share.
+    pub jams: jam::JamService,
 }
 
 /// What the catalog takes from the other areas, built before it.
@@ -197,6 +199,7 @@ impl CatalogSetup {
             server_zone(platform.config.timezone.as_deref()),
             local.clone(),
         );
+        let jams = jam::JamService::new(platform, catalog.local().clone());
         let search = search::SearchDeps::new(
             search::service::SearchService::new(db.clone(), catalog.clone()),
             enrichment.search,
@@ -213,6 +216,7 @@ impl CatalogSetup {
             wrapped,
             youtube,
             year,
+            jams,
         }
     }
 

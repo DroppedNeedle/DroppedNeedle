@@ -4,17 +4,16 @@
 	click, Enter or Space; the acid square only shows that.
 -->
 <script lang="ts">
-	import { ListPlus, ListStart, Play } from 'lucide-svelte';
+	import { Play } from 'lucide-svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
-	import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
 	import NowPlayingIndicator from '$lib/features/player/components/NowPlayingIndicator.svelte';
 	import {
 		searchSongQueueItem,
 		type SearchLibrarySong
 	} from '$lib/features/search/queries/SearchV3Adapters';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
-	import { toastStore } from '$lib/stores/toast';
+	import { queueMenuItems, songNamed } from '$lib/features/player/state/queueMenu';
 	import { localAlbumHref } from '$lib/utils/entityRoutes';
 	import { formatDurationSec } from '$lib/utils/formatting';
 	import './searchSong.css';
@@ -35,24 +34,12 @@
 		playerStore.playQueue([searchSongQueueItem(song)], 0, false);
 	}
 
-	const menuItems: MenuItem[] = [
-		{
-			label: 'Add to Queue',
-			icon: ListPlus,
-			onclick: () => {
-				playerStore.addMultipleToQueue([searchSongQueueItem(song)]);
-				toastStore.show({ message: `"${song.title}" was added to the queue`, type: 'info' });
-			}
-		},
-		{
-			label: 'Play Next',
-			icon: ListStart,
-			onclick: () => {
-				playerStore.playMultipleNext([searchSongQueueItem(song)]);
-				toastStore.show({ message: `"${song.title}" will play next`, type: 'info' });
-			}
-		}
-	];
+	const menuItems = $derived(
+		queueMenuItems(() => [searchSongQueueItem(song)], {
+			library: true,
+			say: songNamed(song.title)
+		})
+	);
 </script>
 
 <div class="search-song group" class:is-playing={playing}>

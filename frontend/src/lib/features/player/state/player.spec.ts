@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-unsafe-function-type */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import type { QueueItem } from '$lib/features/player/playback/types';
 
 type StateCallback = (state: import('$lib/features/player/playback/types').PlaybackState) => void;
@@ -152,7 +152,7 @@ describe('playerStore queue methods', () => {
 				resetPlayer();
 				playerStore.playQueue(makeItems(2));
 				const newItem = makeItem({ trackName: 'New Track' });
-				playerStore.addToQueue(newItem);
+				playerStore.addMultipleToQueue([newItem]);
 				expect(playerStore.queue).toHaveLength(3);
 				expect(playerStore.queue[2].trackName).toBe('New Track');
 			}
@@ -162,7 +162,7 @@ describe('playerStore queue methods', () => {
 				resetPlayer();
 				playerStore.playQueue(makeItems(3));
 				const newItem = makeItem({ trackName: 'Inserted' });
-				playerStore.playNext(newItem);
+				playerStore.playMultipleNext([newItem]);
 				expect(playerStore.queue[1].trackName).toBe('Inserted');
 				expect(playerStore.queue).toHaveLength(4);
 			}
@@ -189,7 +189,7 @@ describe('playerStore queue methods', () => {
 			{
 				// Stops playback when removing only item.
 				resetPlayer();
-				playerStore.addToQueue(makeItem());
+				playerStore.addMultipleToQueue([makeItem()]);
 				playerStore.removeFromQueue(0);
 				expect(playerStore.queue).toHaveLength(0);
 				expect(playerStore.isPlayerVisible).toBe(false);
@@ -353,7 +353,7 @@ describe('playerStore queue methods', () => {
 				// AddToQueue stamps item as manual.
 				resetPlayer();
 				playerStore.playQueue(makeItems(2));
-				playerStore.addToQueue(makeItem({ trackName: 'Manual' }));
+				playerStore.addMultipleToQueue([makeItem({ trackName: 'Manual' })]);
 				expect(playerStore.queue[2].queueOrigin).toBe('manual');
 			}
 
@@ -374,7 +374,7 @@ describe('playerStore queue methods', () => {
 				// Removes manual tracks after advancing past them.
 				resetPlayer();
 				playerStore.playQueue(makeItems(2));
-				playerStore.playNext(makeItem({ trackName: 'Manual Next' }));
+				playerStore.playMultipleNext([makeItem({ trackName: 'Manual Next' })]);
 				expect(playerStore.queue).toHaveLength(3);
 
 				playerStore.jumpToTrack(1);
@@ -515,6 +515,29 @@ describe('playerStore queue methods', () => {
 			expect(playerStore.queue).toHaveLength(6);
 		});
 
+		it('plays a shuffled queue in a fresh order each time round', () => {
+			// What the three shuffles draw. Each ends on Track 4, as the orders of a short queue often do.
+			const draws = [0.9, 0.9, 0.9, 0.9, 0.9, 0, 0.9, 0, 0.9];
+			const random = vi.spyOn(Math, 'random').mockImplementation(() => draws.shift() ?? 0.9);
+			onTestFinished(() => random.mockRestore());
+			repeatAs('queue');
+			playerStore.playQueue(makeItems(4), 0, true);
+
+			const rounds = [[], [], []].map(() =>
+				Array.from({ length: 4 }, () => {
+					const playing = playerStore.currentQueueItem?.trackNumber;
+					playerStore.nextTrack();
+					return playing;
+				})
+			);
+
+			expect(rounds).toEqual([
+				[1, 2, 3, 4],
+				[2, 1, 3, 4],
+				[3, 2, 1, 4]
+			]);
+		});
+
 		it('plays this track again when it ends, while Next still moves on', async () => {
 			repeatAs('one');
 			playerStore.playQueue(makeItems(3));
@@ -591,6 +614,7 @@ describe('playerStore queue methods', () => {
 			playerStore.resumeSession();
 
 			expect(playerStore.queue[0].queueOrigin).toBe('context');
+			playerStore.play();
 			// The element starts at 0:00 while it loads; that is not the listener's spot.
 			await vi.waitFor(() => expect(capturedProgressCallbacks).not.toHaveLength(0));
 			capturedProgressCallbacks.forEach((cb) => cb(0, 180));
@@ -844,7 +868,8 @@ describe('track failure reporting', () => {
 				trackName: `Track ${i + 1}`,
 				trackNumber: i + 1,
 				availableSources: ['local'],
-				sourceIds: { local: id }
+				sourceIds: { local: id },
+				duration: 600
 			});
 		});
 	}
@@ -1166,13 +1191,23 @@ describe('track failure reporting', () => {
 				vi.mocked(createPlaybackSource).mockClear();
 				playerStore.resumeSession();
 				await vi.advanceTimersByTimeAsync(0);
+				// Shown at its spot, with nothing loaded: nobody listens yet.
+				expect(loads()).toHaveLength(0);
+				expect([playerStore.progress, playerStore.duration]).toEqual([95, 600]);
+				expect(storage.get(STORED)).toBe(kept);
 				if (gone) {
-					// Asked for once more, as any first failure is.
+					// Asked for once more, as any first failure is. The song they pressed Play on
+					// is gone, and nothing starts in its place.
+					serverAnswers = false;
+					playerStore.play();
+					await vi.advanceTimersByTimeAsync(0);
 					await outOfReach('missing');
 					await outOfReach('missing');
-				} else {
-					await outOfReach();
-					expect(storage.get(STORED)).toBe(kept);
+					serverAnswers = true;
+					expect(toastStore.notify).toHaveBeenLastCalledWith(
+						expect.stringMatching(/^Can't play "Track 1"/),
+						'error'
+					);
 				}
 			} else {
 				await playThree();

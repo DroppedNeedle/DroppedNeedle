@@ -13,6 +13,7 @@ pub mod collections;
 pub mod concerts;
 pub mod discover;
 pub mod enrichment;
+pub mod jam;
 pub mod local;
 pub mod lyrics;
 pub mod metadata;

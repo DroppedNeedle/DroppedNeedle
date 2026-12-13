@@ -11,7 +11,6 @@
 		Clock,
 		Play,
 		ListPlus,
-		ListStart,
 		GripVertical,
 		RefreshCw,
 		ArrowDownToLine
@@ -20,7 +19,11 @@
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
-	import ContextMenu, { menuTrigger, type MenuPoint } from '$lib/ui/ContextMenu.svelte';
+	import ContextMenu, {
+		menuTrigger,
+		type MenuItem,
+		type MenuPoint
+	} from '$lib/ui/ContextMenu.svelte';
 
 	interface Props {
 		tracks: CrateTrack[];
@@ -36,7 +39,8 @@
 		onRefresh: () => void;
 		onPlay: (t: CrateTrack) => void;
 		onQueue: (t: CrateTrack) => void;
-		onPlayNext: (t: CrateTrack) => void;
+		/** A row's queue items, after Play in its menu. */
+		queueMenu: (t: CrateTrack) => MenuItem[];
 		onQueueAlbum?: (a: SpinAlbum) => void;
 	}
 
@@ -51,7 +55,7 @@
 		onRefresh,
 		onPlay,
 		onQueue,
-		onPlayNext,
+		queueMenu,
 		onQueueAlbum
 	}: Props = $props();
 
@@ -171,12 +175,8 @@
 		menu = { ...at, track };
 	}
 
-	function menuItems(t: CrateTrack) {
-		return [
-			{ label: 'Play', icon: Play, onclick: () => onPlay(t) },
-			{ label: 'Play Next', icon: ListStart, onclick: () => onPlayNext(t) },
-			{ label: 'Add to Queue', icon: ListPlus, onclick: () => onQueue(t) }
-		];
+	function menuItems(t: CrateTrack): MenuItem[] {
+		return [{ label: 'Play', icon: Play, onclick: () => onPlay(t) }, ...queueMenu(t)];
 	}
 
 	function onDragStart(e: DragEvent, t: CrateTrack) {

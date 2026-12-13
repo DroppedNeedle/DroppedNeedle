@@ -16,10 +16,10 @@
 	import AudioQualityBadge from '$lib/features/player/components/AudioQualityBadge.svelte';
 	import { formatDurationSec } from '$lib/utils/formatting';
 	import PlayerTrackMarks from '$lib/features/player/components/PlayerTrackMarks.svelte';
+	import DeckPlate from '$lib/features/library/components/local/DeckPlate.svelte';
 	import DeckVisualiser from '$lib/features/library/components/local/DeckVisualiser.svelte';
 	import { coverTint } from '$lib/features/library/components/local/coverTint';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
-	import BarcodeOrnament from '$lib/ui/BarcodeOrnament.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Knob from '$lib/ui/Knob.svelte';
@@ -48,8 +48,7 @@
 		SlidersHorizontal,
 		Music2,
 		Check,
-		CircleX,
-		Headphones
+		CircleX
 	} from 'lucide-svelte';
 
 	interface Props {
@@ -80,6 +79,10 @@
 	const np = $derived(playerStore.nowPlaying);
 	const isLocal = $derived(np?.sourceType === 'local');
 	const isPlaying = $derived(playerStore.isPlaying);
+	// The player bar's rules for a queue that is not the person's own.
+	const shared = $derived(playerStore.shared);
+	const locked = $derived(shared?.locked ?? null);
+	const queueCount = $derived(shared ? shared.count : playerStore.upcomingQueueLength);
 	const format = $derived(np?.format ?? null);
 	const bitRate = $derived(np?.bitRate ?? null);
 	const sampleRate = $derived(np?.sampleRate ?? null);
@@ -240,29 +243,7 @@
 >
 	<div class="dn-deck" style:--cover-tint={tint}>
 		<div class="dn-deck__grid">
-			<!-- the title plate -->
-			<div class="dn-deck__plate">
-				<Headphones class="dn-deck__plate-icon" aria-hidden="true" />
-				<h1 class="dn-deck__title">The Listening Room</h1>
-				<p class="dn-deck__stats">
-					{#if stats}
-						<span>{stats.tracks.toLocaleString()} tracks</span><span class="dn-deck__dot">
-							&middot;
-						</span><span>{stats.artists.toLocaleString()} artists</span><span class="dn-deck__dot">
-							&middot;
-						</span><span>{stats.size}</span>
-					{:else}
-						Your local music, ready to spin
-					{/if}
-				</p>
-				<div class="dn-deck__badge" aria-hidden="true">
-					<BarcodeOrnament class="h-7 text-base-content" />
-					<span>DN / CC 3.2</span>
-				</div>
-				<p class="dn-deck__model" aria-hidden="true">
-					DroppedNeedle<br />Listening component<br />Model LR-3.2
-				</p>
-			</div>
+			<DeckPlate {stats} />
 
 			<!-- the platter and its tonearm -->
 			<div class="dn-deck__stage">
@@ -436,7 +417,8 @@
 									onchange={onSeek}
 									onpointercancel={() => (scrubRatio = null)}
 									onblur={() => (scrubRatio = null)}
-									disabled={!playerStore.isSeekable}
+									disabled={!playerStore.isSeekable || !!locked}
+									title={locked}
 									aria-label="Seek"
 									class="range range-xs range-primary flex-1"
 								/>
@@ -449,12 +431,14 @@
 									icon={ChevronsLeft}
 									label="Previous album"
 									disabled={!playerStore.hasPreviousAlbum}
+									{locked}
 									onclick={() => playerStore.previousAlbum()}
 								/>
 								<IconButton
 									icon={SkipBack}
 									label="Previous"
 									disabled={!playerStore.hasPrevious}
+									{locked}
 									onclick={() => playerStore.previousTrack()}
 								/>
 								<IconButton
@@ -468,6 +452,7 @@
 									icon={SkipForward}
 									label="Next"
 									disabled={!playerStore.hasNext}
+									{locked}
 									onclick={() => playerStore.nextTrack()}
 								/>
 								<IconButton
@@ -475,32 +460,35 @@
 									icon={ChevronsRight}
 									label="Next album"
 									disabled={!playerStore.hasNextAlbum}
+									{locked}
 									onclick={() => playerStore.nextAlbum()}
 								/>
 							</div>
 
 							<div class="dn-deck__utility">
-								<IconButton
-									size="sm"
-									icon={Shuffle}
-									label="Shuffle"
-									active={playerStore.shuffleEnabled}
-									aria-pressed={playerStore.shuffleEnabled}
-									onclick={() => playerStore.toggleShuffle()}
-								/>
-								<IconButton
-									size="sm"
-									icon={playerStore.repeatMode === 'one' ? Repeat1 : Repeat}
-									label={REPEAT_LABELS[playerStore.repeatMode]}
-									active={playerStore.repeatMode !== 'off'}
-									aria-pressed={playerStore.repeatMode !== 'off'}
-									disabled={!playerStore.canRepeat}
-									onclick={() => playerStore.cycleRepeat()}
-								/>
+								{#if !shared}
+									<IconButton
+										size="sm"
+										icon={Shuffle}
+										label="Shuffle"
+										active={playerStore.shuffleEnabled}
+										aria-pressed={playerStore.shuffleEnabled}
+										onclick={() => playerStore.toggleShuffle()}
+									/>
+									<IconButton
+										size="sm"
+										icon={playerStore.repeatMode === 'one' ? Repeat1 : Repeat}
+										label={REPEAT_LABELS[playerStore.repeatMode]}
+										active={playerStore.repeatMode !== 'off'}
+										aria-pressed={playerStore.repeatMode !== 'off'}
+										disabled={!playerStore.canRepeat}
+										onclick={() => playerStore.cycleRepeat()}
+									/>
+								{/if}
 								<div class="indicator">
-									{#if playerStore.upcomingQueueLength > 0}
+									{#if queueCount > 0}
 										<span class="badge indicator-item badge-xs badge-primary">
-											{playerStore.upcomingQueueLength}
+											{queueCount}
 										</span>
 									{/if}
 									<IconButton size="sm" icon={ListMusic} label="Open queue" onclick={onOpenQueue} />
@@ -598,9 +586,6 @@
 		grid-template-areas: 'plate' 'stage' 'controls';
 		gap: 1.25rem;
 	}
-	.dn-deck__plate {
-		grid-area: plate;
-	}
 	.dn-deck__stage {
 		grid-area: stage;
 	}
@@ -614,99 +599,6 @@
 			grid-template-areas: 'plate stage controls';
 			align-items: stretch;
 			gap: 1.5rem;
-		}
-	}
-
-	/* ---- title plate ---- */
-	.dn-deck__plate {
-		display: grid;
-		grid-template-columns: auto minmax(0, 1fr);
-		column-gap: 0.75rem;
-		align-items: center;
-	}
-	.dn-deck__plate :global(.dn-deck__plate-icon) {
-		grid-row: span 2;
-		width: 2rem;
-		height: 2rem;
-		color: var(--dn-title);
-	}
-	.dn-deck__title {
-		font-family: var(--font-display);
-		font-weight: 400;
-		font-size: 2rem;
-		line-height: 0.95;
-		letter-spacing: 0.01em;
-		text-transform: uppercase;
-		font-synthesis: none;
-		color: var(--dn-title);
-	}
-	.dn-deck__stats {
-		margin-top: 0.375rem;
-		font-family: var(--font-mono);
-		font-size: 0.75rem;
-		letter-spacing: 0.06em;
-		text-transform: uppercase;
-		color: var(--color-muted);
-		font-variant-numeric: tabular-nums;
-	}
-	.dn-deck__dot {
-		margin-inline: 0.4em;
-	}
-	.dn-deck__badge,
-	.dn-deck__model {
-		display: none;
-	}
-
-	@container deck (min-width: 54rem) {
-		.dn-deck__plate {
-			display: flex;
-			flex-direction: column;
-			align-items: flex-start;
-			padding-top: 0.25rem;
-		}
-		.dn-deck__plate :global(.dn-deck__plate-icon) {
-			width: 2.25rem;
-			height: 2.25rem;
-			margin-bottom: 0.875rem;
-		}
-		.dn-deck__title {
-			font-size: 2.35rem;
-			line-height: 0.92;
-		}
-		.dn-deck__stats {
-			margin-top: 1rem;
-			display: flex;
-			flex-direction: column;
-			gap: 0.2rem;
-			line-height: 1.35;
-		}
-		.dn-deck__dot {
-			display: none;
-		}
-		.dn-deck__badge {
-			display: flex;
-			flex-direction: column;
-			gap: 0.375rem;
-			width: 100%;
-			margin-top: 1.25rem;
-			padding-top: 1.25rem;
-			border-top: 1px solid var(--dn-line);
-			font-family: var(--font-mono);
-			font-size: 0.6875rem;
-			font-weight: 600;
-			letter-spacing: 0.14em;
-			color: var(--color-base-content);
-		}
-		.dn-deck__model {
-			display: block;
-			margin-top: auto;
-			padding-top: 1.5rem;
-			font-family: var(--font-mono);
-			font-size: 0.625rem;
-			line-height: 1.6;
-			letter-spacing: 0.16em;
-			text-transform: uppercase;
-			color: var(--color-muted);
 		}
 	}
 

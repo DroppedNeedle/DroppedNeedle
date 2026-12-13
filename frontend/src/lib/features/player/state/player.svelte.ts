@@ -27,78 +27,35 @@ import {
 import { createTransition, type Preload } from '$lib/features/player/playback/transition';
 import { edgesOf } from '$lib/features/player/playback/fadeWindow';
 import { playEndFrom } from '$lib/features/player/playback/playEnd';
-import { crossfade } from './crossfade.svelte';
-import {
-	REFUSAL_SAYS,
-	askWhyRefused,
-	isSaidRefusal
-} from '$lib/features/player/playback/streamRefusal';
+import { askWhyRefused, isSaidRefusal } from '$lib/features/player/playback/streamRefusal';
 import {
 	getPlaybackConversionQueryOptions,
 	type Conversion
 } from '$lib/features/player/queries/conversion';
 import { queryClient } from '$lib/queries/QueryClient';
-import { authStore } from '$lib/stores/authStore.svelte';
-import { withBasePath } from '$lib/utils/basePath';
-import { goto } from '$app/navigation';
-import { toastStore } from '$lib/stores/toast';
 import { radioSession } from '$lib/features/player/state/radioSession.svelte';
-import {
-	getStoredVolume,
-	storeVolume,
-	stampOrigin,
-	dealLap,
-	stampSingleOrigin,
-	showQueueMutationToast,
-	type StoredSession
-} from './playerUtils';
-import {
-	nextStep,
-	previousStep,
-	upcomingIndexes,
-	type Step,
-	computeNextAlbumIndex,
-	computePreviousAlbumIndex,
-	queueHasAlbums,
-	performCleanup
-} from './playerQueueOps';
+import { sayFailed, sayStopped, whyFailed, type Failure } from './failureNotes';
+import { getStoredVolume, storeVolume } from './playerUtils';
+import { performCleanup, type Step } from './playerQueueOps';
 import { buildNowPlayingMetadata } from './playerSourceResolver';
-import { libraryTrackId, skipByRating, skippedRating } from './skipByRating.svelte';
-import { repeat, type RepeatMode } from './repeat.svelte';
+import { repeat } from './repeat.svelte';
 import { createServerWait } from './serverWait.svelte';
-import {
-	cachedTrackRatings,
-	readTrackRatings,
-	warmTrackRatings,
-	type TrackRatings
-} from '$lib/features/library/queries/ratings.svelte';
-import { resumeAudioEngine, tryGetAudioEngine } from '$lib/features/player/playback/audioElement';
-import { inAlbumOrder, levelFor } from '$lib/features/player/playback/levelling';
-import {
-	getTrackLoudnessQueryOptions,
-	type TrackLoudness
-} from '$lib/features/player/queries/loudness';
+import { resumeAudioEngine } from '$lib/features/player/playback/audioElement';
 import { registerUserSessionReset } from '$lib/utils/userSessionCleanup';
 import {
-	persistSession as doPersistSession,
+	persistSession,
+	forgetSession,
 	restoreSessionData,
 	buildResumeState
 } from './playerSessionManager';
-import {
-	addItemToQueue,
-	addMultipleItems,
-	insertPlayNext,
-	insertMultipleNext,
-	removeAtIndex,
-	performReorder,
-	performShuffleReorder,
-	clearQueueKeepCurrent
-} from './playerQueueMethods';
+import { createPlayOrder } from './playOrder.svelte';
+import { createQueueEdits, type QueueState } from './playerQueueMethods';
+import { createSharing } from './sharedQueue.svelte';
+import { createSongLevels } from './songLevels';
 import {
 	buildPlayQueueState,
 	computeToggleShuffle,
-	changeItemSource,
-	updateItemByPlaylistTrackId
+	changeItemSource
 } from './playerPlaybackMethods';
 
 export { REPEAT_LABELS } from './repeat.svelte';
@@ -113,19 +70,9 @@ const MAX_SESSION_REPORT_FAILURES = 3;
 const REARM_AFTER_PLAYED_S = 30;
 // Progress arrives a few times a second; a bigger jump is a seek, not listening.
 const MAX_PROGRESS_STEP_S = 5;
-// How long a pick waits for the queue's ratings before it plays on without them.
-const RATINGS_WAIT_MS = 5000;
 // The next track loads this long before the current one ends, or this long
 // before a crossfade that starts earlier.
 const PRELOAD_LEAD_S = 30;
-// A song loaded now waits this long for its loudness, a song loaded ahead
-// this long, else it plays unlevelled.
-const LOUDNESS_WAIT_MS = 1000;
-const PRELOAD_LOUDNESS_WAIT_MS = 5000;
-// How fast a switch of "Even out volume" moves the songs heard now.
-const LEVEL_RAMP_S = 0.25;
-
-const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const PRELOAD_BEFORE_FADE_S = 15;
 // Sought back this far past the preload's time, the preload is dropped.
 const PRELOAD_RELEASE_S = 15;
@@ -153,8 +100,8 @@ const PRELOAD_RELEASE_S = 15;
 type RecoveryPhase = 'idle' | 'loading' | 'retrying' | 'fallingBack' | 'failed';
 // A rejoin loads the same track again, after the browser refused it at a join
 // or the server could not send it: the same play goes on, so it spends no
-// recovery step and keeps what recovery knows. A resume loads a restored
-// track, or one that failed for good when Play is pressed on it.
+// recovery step and keeps what recovery knows. A resume loads the track Play
+// is pressed on, restored and not loaded yet, or failed for good.
 type LoadKind = 'fresh' | 'retry' | 'fallback' | 'rejoin' | 'resume';
 
 interface Recovery {
@@ -162,13 +109,15 @@ interface Recovery {
 	/** Bumped by every load: a callback from an older load is ignored. */
 	generation: number;
 	/** The tracks that failed in a row and why; its length is the error count. */
-	failed: { track: string; why: string }[];
+	failed: Failure[];
 	/** The current load asked the server for a transcode. */
 	transcoded: boolean;
 	/** The browser could not read this track's original, so its reloads stay transcodes. */
 	directFailed: boolean;
 	/** The item moved to another source once already. */
 	fellBack: boolean;
+	/** The track was brought back and not heard yet: if it fails, none starts in its place. */
+	restored: boolean;
 	/** Seconds heard since the last load, counted from the player's own progress. */
 	heard: number;
 	lastPosition: number;
@@ -188,16 +137,6 @@ export type UnplayableReason = 'converting_off' | 'cannot_convert' | 'conversion
 // The load error for a track the server would not convert; its message is the Conversion.
 const NOT_CONVERTING = 'NOT_CONVERTING';
 
-const CONNECT_APPS_SETTINGS = '/settings?tab=connect-apps';
-
-function withinTime<T>(promise: Promise<T>, ms: number): Promise<T> {
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const late = new Promise<never>((_, reject) => {
-		timer = setTimeout(() => reject(new Error('timed out')), ms);
-	});
-	return Promise.race([promise, late]).finally(() => clearTimeout(timer));
-}
-
 /** A track's source as built, before any of it is the player's. */
 interface BuiltSource {
 	source: PlaybackSource;
@@ -210,11 +149,6 @@ interface BuiltSource {
 
 function itemKey(item: QueueItem): string {
 	return `${item.sourceType}:${item.trackSourceId}`;
-}
-
-/** The format as a person reads it: `ALAC`, or "this format" when nobody named it. */
-export function formatLabel(format: string | undefined): string {
-	return format ? format.toUpperCase() : 'this format';
 }
 
 function createPlayerStore() {
@@ -238,8 +172,6 @@ function createPlayerStore() {
 	let converting = $state(false);
 	// Playback stopped at a track's end because the rating floor passes over the rest.
 	let floorStopped = $state(false);
-	// A failed ratings read was told once; the next good read clears it.
-	let ratingsReadFailed = false;
 	// Bumped by every new play of a track (a fresh load or a move to the next),
 	// so the same song twice in a row counts twice.
 	let playId = $state(0);
@@ -255,10 +187,6 @@ function createPlayerStore() {
 	// Where the load under way starts playing, until it is there; until then
 	// the source's own position is not the listener's.
 	let landAt: number | null = null;
-	// Each deck's level with "Even out volume" on, as set when its song loaded,
-	// and the level of the song playing, by its play, which a reload keeps.
-	const deckLevels: number[] = [];
-	let currentLevel: { playId: number; factor: number } | null = null;
 	const recovery: Recovery = {
 		phase: 'idle',
 		generation: 0,
@@ -266,14 +194,12 @@ function createPlayerStore() {
 		transcoded: false,
 		directFailed: false,
 		fellBack: false,
+		restored: false,
 		heard: 0,
 		lastPosition: 0,
 		skipTimer: null
 	};
 	let lastPersistTime = 0;
-	// A repeating shuffled queue's next lap, dealt once for the queue's length
-	// and last track, so what plays next holds still until the lap starts.
-	let lap: { key: string; order: number[] } | null = null;
 
 	function cancelSkip(): void {
 		if (recovery.skipTimer) clearTimeout(recovery.skipTimer);
@@ -304,12 +230,13 @@ function createPlayerStore() {
 	}
 
 	function resumePlaying(): void {
-		listenerPaused = false;
 		void resumeAudioEngine();
+		if (sharing.resume()) return;
+		listenerPaused = false;
 		if (serverWait.held) serverWait.now();
-		else if (hasQueue && recovery.phase === 'failed' && !recovery.skipTimer) {
-			// Nothing skips on from this one, so it is tried again. A press starts the
-			// count over: three on one broken song are not three broken songs.
+		else if (hasQueue && !recovery.skipTimer && ['idle', 'failed'].includes(recovery.phase)) {
+			// Nothing is loaded yet, or nothing skips on from this one and it is tried again.
+			// A press starts the count over: three on one broken song are not three broken songs.
 			recovery.failed = [];
 			void loadQueueItem(currentIndex, 'resume');
 		} else currentSource?.play();
@@ -319,62 +246,104 @@ function createPlayerStore() {
 		listenerPaused = true;
 		if (serverWait.waiting) serverWait.rest();
 		currentSource?.pause();
+		// The browser says nothing when a song that ended is paused.
+		if (sharing.queue && playbackState === 'ended') playbackState = 'paused';
 		transition.interrupt();
 		session.paused(progress);
 		persist();
 	}
 
-	// A station never runs out, so Repeat waits while one plays.
-	const repeatMode = $derived<RepeatMode>(radioSession.active ? 'off' : repeat.mode);
+	const readQueue = (): QueueState => ({ queue, currentIndex, shuffleEnabled, shuffleOrder });
+	function setQueue(next: Partial<QueueState>): void {
+		if (next.queue) queue = next.queue;
+		if (next.currentIndex !== undefined) currentIndex = next.currentIndex;
+		if (next.shuffleEnabled !== undefined) shuffleEnabled = next.shuffleEnabled;
+		if (next.shuffleOrder) shuffleOrder = next.shuffleOrder;
+	}
+
+	// Whoever still loads songs for the queue in the player. Aborted once it has another,
+	// so a long list's later pages never land in a queue they were not read for.
+	let queueLoader = new AbortController();
+	// The songs of a shared queue were kept while nobody listened: this browser stores them, and
+	// the person's other players hear of them once they play here.
+	let unheard = false;
+	function changeQueue(loader = new AbortController()): void {
+		queueLoader.abort();
+		queueLoader = loader;
+		unheard = false;
+	}
+
+	// The person is listening. A player that stands still was stored as it stopped, and since
+	// then another tab may have stored a newer queue, or their phone saved one.
+	const goingOn = () => isPlaying || (isBuffering && !listenerPaused);
+
+	// A keeper's list comes in the order it plays.
+	function setList(items: QueueItem[], index: number): void {
+		setQueue({ queue: items, currentIndex: index, shuffleEnabled: false, shuffleOrder: [] });
+		floorStopped = false;
+	}
+
+	const sharing = createSharing({
+		leaveOwn() {
+			if (goingOn() || !restoreSessionData()) persist(goingOn());
+			changeQueue();
+		},
+		keep() {
+			unheard = !goingOn();
+			persist();
+		},
+		close: closePlayer,
+		list: setList,
+		play(items, index, seconds = 0) {
+			// The load moves the index: the song before it is the one that played last.
+			setList(items, currentIndex);
+			isPlayerVisible = true;
+			recovery.failed = [];
+			void loadQueueItem(index, 'fresh', seconds);
+		},
+		show(items, index, seconds) {
+			setList(items, index);
+			hold(buildNowPlayingMetadata(items[index]), seconds);
+		},
+		spot: (seconds) => void (progress = seconds)
+	});
+
+	const order = createPlayOrder({
+		get queue() {
+			return queue;
+		},
+		get currentIndex() {
+			return currentIndex;
+		},
+		get shuffleEnabled() {
+			return shuffleEnabled;
+		},
+		get shuffleOrder() {
+			return shuffleOrder;
+		},
+		get playId() {
+			return playId;
+		},
+		get shared() {
+			return sharing.queue !== null;
+		}
+	});
 	const isPlaying = $derived(playbackState === 'playing');
 	const isBuffering = $derived(playbackState === 'buffering' || playbackState === 'loading');
 	const hasQueue = $derived(queue.length > 0);
-	// The library tracks the rating floor judges; none while it is off.
-	const floorTrackIds = $derived(
-		skipByRating.on ? queue.map(libraryTrackId).filter((id): id is string => id !== null) : []
-	);
-	// What the cache holds of their ratings, followed as it changes.
-	const cachedRatings = $derived(
-		floorTrackIds.length > 0 ? cachedTrackRatings(floorTrackIds) : null
-	);
-	const hasNext = $derived(getNextStep() !== null);
-	// The track that plays when this one ends, by what the cache holds of the ratings.
-	const upcoming = $derived.by(() => {
-		const step = getEndStep();
-		return step === null ? null : (queue[step.index] ?? null);
-	});
-	const hasPrevious = $derived(getPreviousStep() !== null);
-	const upcomingLength = $derived.by(() => {
-		const indexes = upcomingIndexes(
-			queue.length,
-			currentIndex,
-			shuffleEnabled,
-			shuffleOrder,
-			nextLap()
-		);
-		return cachedRatings === null ? indexes.length : indexes.filter(plays(cachedRatings)).length;
-	});
 	const currentQueueItem = $derived(queue.length > 0 ? queue[currentIndex] : null);
 	const queueLength = $derived(queue.length);
-	// Album-skip is disabled under shuffle, which has no album boundaries.
-	const hasAlbumsInQueue = $derived(queueHasAlbums(queue));
-	const hasNextAlbum = $derived(
-		!shuffleEnabled && hasAlbumsInQueue && computeNextAlbumIndex(queue, currentIndex) !== null
-	);
-	const hasPreviousAlbum = $derived(
-		!shuffleEnabled && hasAlbumsInQueue && computePreviousAlbumIndex(queue, currentIndex) !== null
-	);
-	const currentTrackNumber = $derived(
-		shuffleEnabled && shuffleOrder.length > 0
-			? shuffleOrder.indexOf(currentIndex) + 1 || currentIndex + 1
-			: currentIndex + 1
-	);
 
 	const session = createPlaybackSession({
 		intervalMs: SESSION_REPORT_INTERVAL_MS,
 		maxFailures: MAX_SESSION_REPORT_FAILURES,
 		position: () => ({ seconds: progress, isPaused: playbackState !== 'playing' }),
 		duration: () => duration
+	});
+
+	const levels = createSongLevels({
+		placeOf: (item) => (queue[currentIndex] === item ? currentIndex : queue.indexOf(item)),
+		after: order.after
 	});
 
 	const transition = createTransition({ handover, refused });
@@ -390,12 +359,8 @@ function createPlayerStore() {
 
 	$effect.root(() => {
 		$effect(() => {
-			// Reads only what no lookup holds, again after the cache lets one go.
-			if (cachedRatings !== null) warmTrackRatings(floorTrackIds);
-		});
-		$effect(() => {
 			// A queue edit, a source switch or the rating floor changed what plays next.
-			const next = upcoming;
+			const next = order.upcoming;
 			untrack(() => {
 				if (transition.preload?.item === next) return;
 				transition.drop();
@@ -404,185 +369,39 @@ function createPlayerStore() {
 		});
 	});
 
-	/** The song after the one at `index`, in play order. */
-	function nextAfter(index: number): QueueItem | null {
-		const next = nextStep(
-			index,
-			queue.length,
-			shuffleEnabled,
-			shuffleOrder,
-			nextLap(),
-			plays(cachedRatings)
-		);
-		return next === null ? null : (queue[next.index] ?? null);
-	}
-
-	/**
-	 * A library song's loudness; null for any other, or when it cannot be read.
-	 * With no engine nothing is levelled or faded, so nothing is read.
-	 */
-	async function readLoudness(item: QueueItem): Promise<TrackLoudness | null> {
-		if (!tryGetAudioEngine() || item.sourceType !== 'local' || !item.trackSourceId) return null;
-		try {
-			return await queryClient.fetchQuery(getTrackLoudnessQueryOptions(item.trackSourceId));
-		} catch (e) {
-			console.warn('A track plays unlevelled: its loudness could not be read', e);
-			return null;
-		}
-	}
-
-	/**
-	 * The level `item` plays at, between `previous` (played before it) and what
-	 * follows it, from its loudness `read` when that answers before `wait`, with
-	 * that answer (null when none came).
-	 */
-	async function levelOf(
-		item: QueueItem,
-		previous: QueueItem | null,
-		read: Promise<TrackLoudness | null>,
-		wait?: Promise<void>
-	): Promise<{ factor: number; loudness: TrackLoudness | null }> {
-		const loudness = await (wait ? Promise.race([read, wait.then(() => null)]) : read);
-		// Found after the wait: played songs tidied away meanwhile move every index.
-		const at = queue[currentIndex] === item ? currentIndex : queue.indexOf(item);
-		const factor = levelFor(item, loudness, inAlbumOrder(previous, item, nextAfter(at)));
-		return { factor, loudness };
-	}
-
-	/** Sets a deck's level before its song plays, or ramps it while it plays. */
-	function levelDeck(source: PlaybackSource, factor: number, rampSeconds = 0): void {
-		if (!(source instanceof NativeAudioSource)) return;
-		const deck = source.lease.deck;
-		deckLevels[deck] = factor;
-		tryGetAudioEngine()?.setLevel(deck, crossfade.evenOutVolume ? factor : 1, rampSeconds);
-	}
-
-	/** Whether the queue item at an index plays under the floor, given these ratings. */
-	function plays(ratings: TrackRatings | null): (index: number) => boolean {
-		const floor = skipByRating.floor;
-		return (index) => skippedRating(floor, ratings, queue[index]) === null;
-	}
-
-	/**
-	 * The order the queue plays in again once it runs out, or null when it
-	 * stops at its end. A shuffled queue deals a fresh order for each lap.
-	 */
-	function nextLap(): number[] | null {
-		if (repeatMode !== 'queue' || queue.length === 0) return null;
-		if (!shuffleEnabled) return Array.from({ length: queue.length }, (_, i) => i);
-		const last = shuffleOrder.at(-1);
-		const key = `${queue.length}:${last}`;
-		if (lap?.key !== key) lap = { key, order: dealLap(queue.length, last) };
-		return lap.order;
-	}
-
-	// Next and previous pass over the tracks the rating floor skips, by the
-	// ratings given, else by what the cache holds.
-	function getNextStep(ratings: TrackRatings | null = cachedRatings): Step | null {
-		return nextStep(
-			currentIndex,
-			queue.length,
-			shuffleEnabled,
-			shuffleOrder,
-			nextLap(),
-			plays(ratings)
-		);
-	}
-	function getPreviousStep(ratings: TrackRatings | null = cachedRatings): Step | null {
-		return previousStep(
-			currentIndex,
-			queue.length,
-			shuffleEnabled,
-			shuffleOrder,
-			repeatMode === 'queue',
-			plays(ratings)
-		);
-	}
-	/** What plays when the current track ends by itself: itself again under "Repeat: this track". */
-	function getEndStep(ratings: TrackRatings | null = cachedRatings): Step | null {
-		if (repeatMode === 'one' && queue[currentIndex]) return { index: currentIndex, lap: null };
-		return getNextStep(ratings);
-	}
-
 	/** A step past the end of a shuffled queue starts its next lap's order. */
 	function enterLap(step: Step): void {
-		if (!step.lap || !shuffleEnabled || step.lap.length !== queue.length) return;
-		shuffleOrder = [...step.lap];
-		lap = null;
+		const lap = order.lapOf(step);
+		if (lap) shuffleOrder = lap;
 	}
 
-	/**
-	 * The queue's ratings for a pick, waiting for a read the cache lacks. A
-	 * read that fails or is slow lets everything play, with one note.
-	 */
-	async function ratingsForPick(): Promise<TrackRatings | null> {
-		if (floorTrackIds.length === 0) return null;
-		try {
-			const ratings = await withinTime(readTrackRatings(floorTrackIds), RATINGS_WAIT_MS);
-			ratingsReadFailed = false;
-			return ratings;
-		} catch {
-			if (!ratingsReadFailed) {
-				toastStore.notify("Couldn't read your ratings, so nothing was skipped.", 'warning');
-			}
-			ratingsReadFailed = true;
-			return null;
-		}
-	}
-
-	interface Pick {
-		step: Step | null;
-		/** Tracks are left that the floor passes over. */
-		floorStopped: boolean;
-	}
-
-	/**
-	 * Hands `use` the next or previous track, or the one that follows the
-	 * current one's end: at once while the floor is off, else once the
-	 * ratings are read, and never when another play began meanwhile.
-	 */
-	function pick(move: 'next' | 'previous' | 'end', use: (picked: Pick) => void): void {
-		const find = { next: getNextStep, previous: getPreviousStep, end: getEndStep }[move];
-		const any = find(null);
-		if (any === null || floorTrackIds.length === 0) {
-			use({ step: any, floorStopped: false });
-			return;
-		}
-		const play = playId;
-		void ratingsForPick().then((ratings) => {
-			if (playId !== play) return;
-			const step = find(ratings);
-			use({ step, floorStopped: step === null });
-		});
-	}
-
-	// A repeating queue keeps what it played, to come back to it.
+	// A repeating queue keeps what it played, to come back to it. A shared one is its keeper's.
 	function tidy(): void {
-		if (repeatMode !== 'queue') {
-			const c = performCleanup(
-				queue,
-				currentIndex,
-				shuffleEnabled,
-				shuffleOrder,
-				MAX_HISTORY_LENGTH
-			);
-			queue = c.newQueue;
-			currentIndex = c.newIndex;
-			shuffleOrder = c.newShuffleOrder;
-		}
+		if (sharing.queue) return;
+		if (order.repeatMode !== 'queue') setQueue(performCleanup(readQueue(), MAX_HISTORY_LENGTH));
 		persist();
 	}
 
 	/** Plays the track a forward step lands on. */
 	function advance(step: Step): void {
 		enterLap(step);
-		void loadQueueItem(step.index).then(tidy);
+		const loader = queueLoader;
+		// Not a queue that took this one's place meanwhile.
+		void loadQueueItem(step.index).then(() => loader === queueLoader && tidy());
 	}
-	function persist(): void {
-		doPersistSession(nowPlaying, queue, currentIndex, progress, shuffleEnabled, shuffleOrder);
+
+	/**
+	 * Stores the person's own queue: never a shared one, and nothing while the
+	 * player is empty (not restored yet). Only closing their own forgets it.
+	 * Their other players hear of it with `send`.
+	 */
+	function persist(send = !unheard): void {
+		if (sharing.queue || !nowPlaying) return;
+		persistSession({ ...readQueue(), nowPlaying, progress }, send);
 	}
 
 	function applyResetState(): void {
+		changeQueue();
 		// Whatever the last load still reports is no longer about this player.
 		recovery.generation++;
 		playEnd = playEndFrom(playbackState, 'stopped');
@@ -596,10 +415,7 @@ function createPlayerStore() {
 		isPlayerVisible = false;
 		progress = 0;
 		duration = 0;
-		queue = [];
-		currentIndex = 0;
-		shuffleOrder = [];
-		shuffleEnabled = false;
+		setQueue({ queue: [], currentIndex: 0, shuffleEnabled: false, shuffleOrder: [] });
 		cancelSkip();
 		serverWait.over();
 		recovery.phase = 'idle';
@@ -609,8 +425,12 @@ function createPlayerStore() {
 		floorStopped = false;
 		listenerPaused = false;
 		session.clear();
-		// Through the session manager, so a closed queue never saves.
-		persist();
+		if (!sharing.queue) forgetSession();
+	}
+
+	function closePlayer(): void {
+		void session.end(progress);
+		applyResetState();
 	}
 
 	/** Reads whether the server converts, from the cache while it is fresh unless `fresh`. */
@@ -702,9 +522,9 @@ function createPlayerStore() {
 	/**
 	 * Loads the queue's item at `index`. Played songs may be tidied away while
 	 * it waits, which moves every index, so past the first wait only `item` and
-	 * `currentIndex` name it.
+	 * `currentIndex` name it. A new play starts `at` that many seconds.
 	 */
-	async function loadQueueItem(index: number, kind: LoadKind = 'fresh'): Promise<void> {
+	async function loadQueueItem(index: number, kind: LoadKind = 'fresh', at = 0): Promise<void> {
 		const item = queue[index];
 		if (!item) return;
 		const gen = beginLoad(kind === 'rejoin' ? recovery.phase : LOAD_PHASE[kind]);
@@ -719,8 +539,8 @@ function createPlayerStore() {
 		currentSource = null;
 		if (kind === 'fresh') {
 			newPlay(playEndFrom(playbackState, 'skipped'));
-			listenerPaused = false;
-			progress = 0;
+			listenerPaused = recovery.restored = false;
+			progress = at;
 			duration = 0;
 		}
 		// Any other load is of the same track: it picks up where the listener was.
@@ -728,11 +548,8 @@ function createPlayerStore() {
 		// A reload of the song playing (a retry, another source) keeps the level it
 		// started at; a new play waits for its loudness beside the stream, for a
 		// moment. Its sound edges are taken whenever the loudness answers.
-		const read = readLoudness(item);
-		const level =
-			kind !== 'fresh' && currentLevel?.playId === playId
-				? Promise.resolve(currentLevel.factor)
-				: levelOf(item, prevItem, read, delay(LOUDNESS_WAIT_MS)).then((l) => l.factor);
+		const read = levels.read(item);
+		const level = levels.forPlay(playId, item, prevItem, read);
 		currentIndex = index;
 		playbackState = 'loading';
 		if (recovery.directFailed || needsConversion(item)) {
@@ -786,8 +603,8 @@ function createPlayerStore() {
 			// The level is in place before anything is heard, and stays for the song.
 			const factor = await level;
 			if (!isCurrent(gen)) return;
-			currentLevel = { playId, factor };
-			levelDeck(source, factor);
+			levels.set(source, factor);
+			levels.started(playId, source);
 			// Read now, not when the load began: Play and Pause may be pressed meanwhile.
 			if (item.sourceType !== 'youtube' && !listenerPaused) source.play();
 			await loadPromise;
@@ -875,55 +692,33 @@ function createPlayerStore() {
 				? 'conversion_failed'
 				: null;
 		if (item && reason) unplayable = { ...unplayable, [itemKey(item)]: reason };
-		const why = notConverting
-			? `this browser can't play ${formatLabel(item?.format)}`
-			: refusal
-				? REFUSAL_SAYS[refusal]
-				: "can't play it";
+		const why = whyFailed(item?.format, notConverting, refusal);
 		recovery.failed.push({ track: trackName, why });
-		if (recovery.failed.length >= MAX_CONSECUTIVE_ERRORS) {
-			const named = recovery.failed.map((failure) => `"${failure.track}"`).join(', ');
-			const shared = recovery.failed.every((failure) => failure.why === why);
-			toastStore.notify(
-				!shared
-					? "Stopped after three tracks in a row couldn't play"
-					: refusal
-						? `Stopped: ${why}`
-						: `Stopped: can't play ${named}`,
-				'error'
-			);
-			applyResetState();
+		// While the song can't be chosen here, its keeper moves on.
+		const { locked } = sharing;
+		if (recovery.failed.length >= MAX_CONSECUTIVE_ERRORS && !locked) {
+			sayStopped(recovery.failed, refusal);
+			// A shared queue stays, on this song: Play tries it again.
+			if (!sharing.queue) applyResetState();
 			return;
 		}
-		// An admin can turn transcoding on; the note says where.
-		const action =
-			reason === 'converting_off' && authStore.isAdmin
-				? {
-						label: 'Turn on transcoding',
-						run: () => goto(withBasePath(CONNECT_APPS_SETTINGS))
-					}
-				: undefined;
-		const say = (message: string, type: 'warning' | 'error') =>
-			action ? toastStore.show({ message, type, action }) : toastStore.notify(message, type);
-		// With a song paused, or restored and not played yet, nothing else starts by itself.
-		if (!listenerPaused && getNextStep() !== null) {
-			say(`Skipped "${trackName}": ${why}`, 'warning');
+		const convertingOff = reason === 'converting_off';
+		// With a song paused, or restored and not heard yet, nothing else starts by itself.
+		if (!listenerPaused && !recovery.restored && !locked && order.next() !== null) {
+			sayFailed(`Skipped "${trackName}": ${why}`, 'warning', convertingOff);
 			recovery.skipTimer = setTimeout(() => {
 				recovery.skipTimer = null;
 				if (!isCurrent(gen) || listenerPaused) return;
 				// Found only now: played songs tidied away meanwhile move every index.
-				const next = getNextStep();
+				const next = order.next();
 				if (next === null) return;
 				enterLap(next);
 				void loadQueueItem(next.index);
 			}, ERROR_SKIP_DELAY_MS);
 		} else {
-			say(
-				notConverting || refusal
-					? `Can't play "${trackName}": ${why}`
-					: `Can't play "${trackName}"`,
-				'error'
-			);
+			const reasoned = notConverting || refusal;
+			const note = `Can't play "${trackName}"${reasoned ? `: ${why}` : ''}`;
+			sayFailed(note, 'error', convertingOff);
 		}
 	}
 
@@ -949,7 +744,7 @@ function createPlayerStore() {
 		if (preloadFor === gen || transition.hasTail()) return;
 		if (!(currentSource instanceof NativeAudioSource)) return;
 		preloadFor = gen;
-		pick('end', ({ step }) => {
+		order.pick('end', ({ step }) => {
 			if (!isCurrent(gen) || preloadFor !== gen || step === null) return;
 			const item = queue[step.index];
 			if (!item || item.sourceType === 'youtube' || unplayableReasonFor(item)) return;
@@ -961,15 +756,10 @@ function createPlayerStore() {
 		if (needsConversion(item)) {
 			const state = await readConversion();
 			if (state === 'off' || state === 'unavailable') return;
-			if (!isCurrent(gen) || preloadFor !== gen || upcoming !== item) return;
+			if (!isCurrent(gen) || preloadFor !== gen || order.upcoming !== item) return;
 		}
-		const { factor, loudness } = await levelOf(
-			item,
-			queue[currentIndex] ?? null,
-			readLoudness(item),
-			delay(PRELOAD_LOUDNESS_WAIT_MS)
-		);
-		if (!isCurrent(gen) || preloadFor !== gen || upcoming !== item) return;
+		const { factor, loudness } = await levels.ahead(item, queue[currentIndex] ?? null);
+		if (!isCurrent(gen) || preloadFor !== gen || order.upcoming !== item) return;
 		let built: BuiltSource;
 		try {
 			built = buildSource(item, false);
@@ -991,7 +781,7 @@ function createPlayerStore() {
 			edges: edgesOf(loudness)
 		});
 		// After prepare, which takes the deck: the level is in place before it plays.
-		levelDeck(source, factor);
+		levels.set(source, factor);
 		// A failure reaches the transition, which drops the preload.
 		source
 			.load({ trackSourceId: item.trackSourceId, url: built.url, format: item.format })
@@ -1000,7 +790,7 @@ function createPlayerStore() {
 
 	/** The preloaded track takes over, just before it plays: A's session ends, B's begins. */
 	function handover(next: Preload): boolean {
-		const step = getEndStep();
+		const step = order.atEnd();
 		if (step === null || queue[step.index] !== next.item) return false;
 		void session.end(duration || progress);
 		const gen = beginLoad('loading');
@@ -1014,7 +804,7 @@ function createPlayerStore() {
 		progress = 0;
 		duration = next.source.getDuration();
 		newPlay('finished');
-		currentLevel = { playId, factor: deckLevels[next.source.lease.deck] ?? 1 };
+		levels.started(playId, next.source);
 		subscribeToSource(next.source, gen);
 		session.begin(sessionKeyFor(next.item));
 		enterLap(step);
@@ -1037,7 +827,8 @@ function createPlayerStore() {
 			else if (!listenerPaused) playbackState = 'loading';
 			if (state === 'playing') {
 				serverWait.over();
-				listenerPaused = false;
+				unheard = false;
+				listenerPaused = recovery.restored = false;
 				floorStopped = false;
 				recovery.failed = [];
 				session.playing();
@@ -1051,14 +842,15 @@ function createPlayerStore() {
 			if (state === 'ended') {
 				if (transition.ended()) return;
 				void session.end(progress);
-				pick('end', (next) => {
+				order.pick('end', (next) => {
 					if (!isCurrent(gen)) return;
 					if (next.step !== null) {
 						advance(next.step);
 					} else if (next.floorStopped) {
 						// The rest of the queue stays, for the floor to be lowered or a track picked.
 						floorStopped = true;
-					} else {
+					} else if (!sharing.queue) {
+						// A shared queue waits on its last song for the next to come in.
 						applyResetState();
 					}
 				});
@@ -1091,8 +883,8 @@ function createPlayerStore() {
 				}
 			}
 			const now = Date.now();
-			// Only playing moves the spot: a load's own ticks start at 0:00, before a
-			// resume puts it back where it was.
+			// Only playing moves the spot: an original's own ticks start at 0:00, before
+			// a resume puts it back where it was.
 			if (playbackState === 'playing' && now - lastPersistTime >= SESSION_PERSIST_INTERVAL_MS) {
 				lastPersistTime = now;
 				persist();
@@ -1103,6 +895,74 @@ function createPlayerStore() {
 			handleTrackError(gen, error);
 		});
 	}
+
+	/** Plays `items`. Whoever goes on loading songs for this queue hands over its `loader`. */
+	function playQueue(
+		items: QueueItem[],
+		startIndex = 0,
+		shuffle = false,
+		loader = new AbortController()
+	): void {
+		if (items.length === 0) return;
+		void resumeAudioEngine();
+		const s = buildPlayQueueState(items, startIndex, shuffle);
+		const taken = sharing.offer(
+			s.shuffleEnabled ? s.shuffleOrder.map((i) => s.queue[i]) : s.queue.slice(s.startIndex)
+		);
+		// A station that does not play here would ask for more songs for ever.
+		if (taken || !items.some((item) => item.playlistTrackId?.startsWith('radio:'))) {
+			radioSession.end();
+		}
+		if (taken) return loader.abort();
+		changeQueue(loader);
+		setQueue(s);
+		isPlayerVisible = true;
+		recovery.failed = [];
+		unplayable = {};
+		// So the queue can mark what will not play before it is reached.
+		if (items.some(needsConversion)) void readConversion();
+		void loadQueueItem(s.startIndex);
+	}
+
+	function stop(): void {
+		if (!sharing.close()) closePlayer();
+	}
+
+	/** Puts a song in the player at a spot, silent and with nothing loaded. */
+	function hold(shown: NowPlaying, seconds: number): void {
+		void session.end(progress);
+		beginLoad('idle');
+		transition.reset();
+		currentSource = null;
+		newPlay(playEndFrom(playbackState, 'stopped'));
+		applyBuilt({ format: null, seekable: true });
+		isPlayerVisible = true;
+		recovery.failed = [];
+		nowPlaying = shown;
+		progress = seconds;
+		duration = queue[currentIndex]?.duration ?? 0;
+		playbackState = 'paused';
+		// It waits for Play, as one the listener paused.
+		listenerPaused = recovery.restored = true;
+	}
+
+	// The next person on this browser never resumes the last one's listening. Their
+	// own queue goes with them, so a shared one lets go first.
+	registerUserSessionReset(() => {
+		sharing.drop();
+		closePlayer();
+	});
+
+	const edits = createQueueEdits({
+		read: readQueue,
+		set: setQueue,
+		shared: () => sharing.queue,
+		own: sharing.own,
+		persist,
+		load: (index) => void loadQueueItem(index),
+		start: playQueue,
+		stop
+	});
 
 	return {
 		get currentSource() {
@@ -1139,23 +999,23 @@ function createPlayerStore() {
 			return hasQueue;
 		},
 		get hasNext() {
-			return hasNext;
+			return order.hasNext;
 		},
 		get hasPrevious() {
-			return hasPrevious;
+			return order.hasPrevious;
 		},
 		get hasNextAlbum() {
-			return hasNextAlbum;
+			return order.nextAlbum !== null;
 		},
 		get hasPreviousAlbum() {
-			return hasPreviousAlbum;
+			return order.previousAlbum !== null;
 		},
 		get shuffleEnabled() {
 			return shuffleEnabled;
 		},
 		/** What happens at the queue's end, or a track's; off while a station plays. */
 		get repeatMode() {
-			return repeatMode;
+			return order.repeatMode;
 		},
 		/** Repeat can be changed: not while a station plays. */
 		get canRepeat() {
@@ -1175,22 +1035,22 @@ function createPlayerStore() {
 		},
 		/** The tracks still to play, less those the rating floor passes over. */
 		get upcomingQueueLength() {
-			return upcomingLength;
+			return order.upcomingCount;
 		},
 		/** The library tracks the rating floor judges; empty while it is off. */
 		get floorTrackIds() {
-			return floorTrackIds;
+			return order.floorTrackIds;
 		},
 		/** What the cache holds of the queue's ratings while the floor is on, else null. */
 		get floorRatings() {
-			return cachedRatings;
+			return order.ratings;
 		},
 		/** Playback stopped because the rating floor passes over the rest of the queue. */
 		get floorStopped() {
 			return floorStopped;
 		},
 		get currentTrackNumber() {
-			return currentTrackNumber;
+			return order.trackNumber;
 		},
 		get shuffleOrder() {
 			return shuffleOrder;
@@ -1211,12 +1071,23 @@ function createPlayerStore() {
 		get playEnd() {
 			return playEnd;
 		},
+		/** The queue that has the player and is not the person's own, or null. */
+		get shared() {
+			return sharing.queue;
+		},
+		share: sharing.take,
 
 		unplayableReasonFor,
 
-		playAlbum(source: PlaybackSource, metadata: NowPlaying): void {
+		/** Plays a video on its own. False when a shared queue has the player and keeps it. */
+		playAlbum(source: PlaybackSource, metadata: NowPlaying): boolean {
 			radioSession.end();
 			void resumeAudioEngine();
+			if (sharing.offer([])) {
+				source.destroy();
+				return false;
+			}
+			changeQueue();
 			void session.end(progress);
 			transition.reset();
 			const gen = beginLoad('loading');
@@ -1230,275 +1101,63 @@ function createPlayerStore() {
 			playbackState = 'loading';
 			isSeekable = true;
 			isPlayerVisible = true;
-			queue = [];
-			currentIndex = 0;
-			shuffleOrder = [];
+			setQueue({ queue: [], currentIndex: 0, shuffleOrder: [] });
 			subscribeToSource(source, gen);
 			source.setVolume(volume);
 			persist();
+			return true;
 		},
 
-		playQueue(items: QueueItem[], startIndex: number = 0, shuffle: boolean = false): void {
-			if (items.length === 0) return;
-			if (!items.some((item) => item.playlistTrackId?.startsWith('radio:'))) {
-				radioSession.end();
-			}
-			void resumeAudioEngine();
-			const s = buildPlayQueueState(items, startIndex, shuffle);
-			queue = s.queue;
-			shuffleEnabled = s.shuffleEnabled;
-			shuffleOrder = s.shuffleOrder;
-			isPlayerVisible = s.isPlayerVisible;
-			recovery.failed = [];
-			unplayable = {};
-			// So the queue can mark what will not play before it is reached.
-			if (items.some(needsConversion)) void readConversion();
-			void loadQueueItem(s.startIndex);
-		},
+		playQueue,
 
 		nextTrack(): void {
-			pick('next', ({ step }) => {
+			if (sharing.locked) return;
+			order.pick('next', ({ step }) => {
 				if (step !== null) advance(step);
 			});
 		},
 
 		previousTrack(): void {
-			pick('previous', ({ step }) => {
+			if (sharing.locked) return;
+			order.pick('previous', ({ step }) => {
 				if (step !== null) void loadQueueItem(step.index);
 			});
 		},
 
 		nextAlbum(): void {
-			if (!hasNextAlbum) return;
-			const idx = computeNextAlbumIndex(queue, currentIndex);
-			if (idx !== null) advance({ index: idx, lap: null });
+			if (sharing.locked) return;
+			const index = order.nextAlbum;
+			if (index !== null) advance({ index, lap: null });
 		},
 
 		previousAlbum(): void {
-			if (!hasPreviousAlbum) return;
-			const idx = computePreviousAlbumIndex(queue, currentIndex);
-			if (idx !== null) void loadQueueItem(idx);
+			if (sharing.locked) return;
+			const index = order.previousAlbum;
+			if (index !== null) void loadQueueItem(index);
 		},
 
 		/** Off, then the whole queue, then this track. */
-		cycleRepeat(): void {
+		cycleRepeat: sharing.own(() => {
 			if (!radioSession.active) repeat.cycle();
-		},
+		}),
 
-		toggleShuffle(): void {
-			const r = computeToggleShuffle(queue.length, currentIndex, shuffleEnabled);
-			shuffleEnabled = r.shuffleEnabled;
-			shuffleOrder = r.shuffleOrder;
-		},
+		toggleShuffle: sharing.own(() => {
+			setQueue(computeToggleShuffle(queue.length, currentIndex, shuffleEnabled));
+			persist();
+		}),
 
-		jumpToTrack(index: number): void {
+		jumpToTrack: sharing.own((index: number) => {
 			if (index >= 0 && index < queue.length) void loadQueueItem(index);
-		},
+		}),
 
-		addToQueue(item: QueueItem): void {
-			if (queue.length === 0) {
-				this.playQueue([stampSingleOrigin(item, 'manual')], 0, false);
-				showQueueMutationToast('queue', 1);
-				return;
-			}
-			const r = addItemToQueue(queue, item, shuffleEnabled, shuffleOrder);
-			queue = r.newQueue;
-			shuffleOrder = r.newShuffleOrder;
-			persist();
-			showQueueMutationToast('queue', 1);
-		},
-
-		addMultipleToQueue(items: QueueItem[]): void {
-			if (items.length === 0) return;
-			if (queue.length === 0) {
-				this.playQueue(stampOrigin(items, 'manual'), 0, false);
-				showQueueMutationToast('queue', items.length);
-				return;
-			}
-			const r = addMultipleItems(queue, items, shuffleEnabled, shuffleOrder);
-			queue = r.newQueue;
-			shuffleOrder = r.newShuffleOrder;
-			persist();
-			showQueueMutationToast('queue', items.length);
-		},
-
-		appendQueueSilent(items: QueueItem[]): void {
-			if (items.length === 0) return;
-			const r = addMultipleItems(queue, items, shuffleEnabled, shuffleOrder);
-			queue = r.newQueue;
-			shuffleOrder = r.newShuffleOrder;
-			persist();
-		},
-
-		regenerateShuffleOrder(): void {
-			if (!shuffleEnabled || queue.length === 0) return;
-
-			// Find current position in shuffle order (not raw queue index)
-			const currentShufflePos = shuffleOrder.indexOf(currentIndex);
-
-			// Keep everything up to and including current position (played + now playing)
-			const kept =
-				currentShufflePos >= 0 ? shuffleOrder.slice(0, currentShufflePos + 1) : [currentIndex];
-			const keptSet = new Set(kept);
-
-			// Everything else (including newly-appended indices) gets reshuffled
-			const remaining = Array.from({ length: queue.length }, (_, i) => i).filter(
-				(i) => !keptSet.has(i)
-			);
-			for (let i = remaining.length - 1; i > 0; i--) {
-				const j = Math.floor(Math.random() * (i + 1));
-				[remaining[i], remaining[j]] = [remaining[j], remaining[i]];
-			}
-
-			shuffleOrder = [...kept, ...remaining];
-			persist();
-		},
-
-		playNext(item: QueueItem): void {
-			if (queue.length === 0) {
-				this.playQueue([stampSingleOrigin(item, 'manual')], 0, false);
-				showQueueMutationToast('next', 1);
-				return;
-			}
-			const r = insertPlayNext(queue, item, currentIndex, shuffleEnabled, shuffleOrder);
-			queue = r.newQueue;
-			shuffleOrder = r.newShuffleOrder;
-			persist();
-			showQueueMutationToast('next', 1);
-		},
-
-		playMultipleNext(items: QueueItem[]): void {
-			if (items.length === 0) return;
-			if (queue.length === 0) {
-				this.playQueue(stampOrigin(items, 'manual'), 0, false);
-				showQueueMutationToast('next', items.length);
-				return;
-			}
-			const r = insertMultipleNext(queue, items, currentIndex, shuffleEnabled, shuffleOrder);
-			queue = r.newQueue;
-			shuffleOrder = r.newShuffleOrder;
-			persist();
-			showQueueMutationToast('next', items.length);
-		},
-
-		/** Takes library tracks a removal took out of the library out of the queue. */
-		dropTracks(trackIds: readonly string[]): void {
-			const gone = new Set(trackIds);
-			const isGone = (item: QueueItem | undefined) =>
-				item?.sourceType === 'local' && gone.has(item.trackSourceId);
-			// From the end, so every index still names its item; the current one goes last.
-			for (let index = queue.length - 1; index >= 0; index--) {
-				if (index === currentIndex || !isGone(queue[index])) continue;
-				const r = removeAtIndex(queue, index, currentIndex, shuffleEnabled, shuffleOrder);
-				queue = r.newQueue;
-				currentIndex = r.newIndex;
-				shuffleOrder = r.newShuffleOrder;
-			}
-			if (isGone(queue[currentIndex])) {
-				this.removeFromQueue(currentIndex);
-			} else {
-				persist();
-			}
-		},
-
-		removeFromQueue(index: number): void {
-			if (index < 0 || index >= queue.length) return;
-			if (queue.length <= 1) {
-				this.stop();
-				return;
-			}
-			const r = removeAtIndex(queue, index, currentIndex, shuffleEnabled, shuffleOrder);
-			queue = r.newQueue;
-			currentIndex = r.newIndex;
-			shuffleOrder = r.newShuffleOrder;
-			if (r.wasPlaying) {
-				void loadQueueItem(r.newIndex);
-			} else {
-				persist();
-			}
-		},
-
-		reorderQueue(fromIndex: number, toIndex: number): void {
-			const r = performReorder(queue, fromIndex, toIndex, currentIndex);
-			queue = r.newQueue;
-			currentIndex = r.newCurrentIndex;
-			persist();
-		},
-
-		reorderShuffleOrder(fromPos: number, toPos: number): void {
-			shuffleOrder = performShuffleReorder(shuffleOrder, fromPos, toPos);
-			persist();
-		},
-
-		clearQueue(): void {
-			radioSession.end();
-			if (queue.length === 0 || !queue[currentIndex]) {
-				this.stop();
-				return;
-			}
-			const r = clearQueueKeepCurrent(queue, currentIndex);
-			queue = r.newQueue;
-			currentIndex = r.newIndex;
-			shuffleEnabled = false;
-			shuffleOrder = [];
-			persist();
-		},
-
-		changeTrackSource(index: number, newSourceType: SourceType): void {
-			if (index < 0 || index >= queue.length) return;
-			if (index === currentIndex) {
-				toastStore.notify('Cannot change source for the currently playing track', 'warning');
-				return;
-			}
-			const r = changeItemSource(queue, index, newSourceType);
-			if (r.error) {
-				toastStore.notify(r.error, 'warning');
-				return;
-			}
-			queue = r.newQueue;
-			persist();
-		},
-
-		/** Radio hydration: patch a not-yet-playing item (video id / preview URL)
-		 * without touching the current track. */
-		patchQueueItemByPlaylistTrackId(playlistTrackId: string, patch: Partial<QueueItem>): boolean {
-			const index = queue.findIndex((q) => q.playlistTrackId === playlistTrackId);
-			if (index < 0 || index === currentIndex) return false;
-			const uq = [...queue];
-			uq[index] = { ...uq[index], ...patch };
-			queue = uq;
-			persist();
-			return true;
-		},
-
-		updateQueueItemByPlaylistTrackId(
-			playlistTrackId: string,
-			newSourceType: SourceType,
-			newTrackSourceId: string,
-			newFormat?: string,
-			plexRatingKey?: string
-		): void {
-			const r = updateItemByPlaylistTrackId(
-				queue,
-				playlistTrackId,
-				currentIndex,
-				newSourceType,
-				newTrackSourceId,
-				newFormat,
-				plexRatingKey
-			);
-			if (r) {
-				queue = r;
-				persist();
-			}
-		},
+		...edits,
 
 		play: resumePlaying,
 		pause: pausePlaying,
 		togglePlay: () => (isPlaying ? pausePlaying() : resumePlaying()),
 
 		seekTo(seconds: number): void {
-			if (!isSeekable) return;
+			if (!isSeekable || sharing.locked) return;
 			transition.interrupt();
 			if (landAt === null) currentSource?.seekTo(seconds);
 			else landAt = seconds;
@@ -1514,48 +1173,25 @@ function createPlayerStore() {
 			storeVolume(clamped);
 		},
 
-		/** Turns "Even out volume" on or off; the songs heard now move to it over a moment. */
-		setEvenOutVolume(on: boolean): void {
-			crossfade.setEvenOutVolume(on);
-			const engine = tryGetAudioEngine();
-			deckLevels.forEach((factor, deck) => engine?.setLevel(deck, on ? factor : 1, LEVEL_RAMP_S));
-		},
+		setEvenOutVolume: levels.evenOut,
 
-		stop(): void {
-			void session.end(progress);
-			applyResetState();
-		},
+		stop,
 
-		restoreSession(): StoredSession | null {
-			return restoreSessionData();
-		},
+		restoreSession: restoreSessionData,
 
-		resumeSession(): void {
+		/** Brings the stored queue back, paused. With the `sameSongs` a list that still loads goes on. */
+		resumeSession: sharing.own((sameSongs = false) => {
 			const stored = restoreSessionData();
-			if (!stored) return;
-			const resume = buildResumeState(stored);
+			const resume = stored && buildResumeState(stored);
 			if (!resume) return;
-
-			void session.end(progress);
-			newPlay('stopped');
-			queue = resume.queue;
-			currentIndex = resume.currentIndex;
-			shuffleEnabled = resume.shuffleEnabled;
-			shuffleOrder = resume.shuffleOrder;
-			isPlayerVisible = true;
-			recovery.failed = [];
-			currentSource = null;
-			nowPlaying = resume.nowPlaying;
-			progress = resume.progress;
-			duration = resume.currentItem.duration ?? 0;
-			// A restored song waits for play, as one the listener paused.
-			listenerPaused = true;
-			void loadQueueItem(resume.currentIndex, 'resume');
-		}
+			if (!sameSongs) changeQueue();
+			setQueue(resume);
+			// It loads at Play: a tab nobody listens to holds no stream and no conversion.
+			hold(buildNowPlayingMetadata(resume.currentItem), resume.progress);
+			// Read now, so the queue can mark what will not play and Play need not wait to hear it.
+			if (queue.some(needsConversion)) void readConversion();
+		})
 	};
 }
 
 export const playerStore = createPlayerStore();
-
-// The next person on this browser never resumes the last one's listening.
-registerUserSessionReset(() => playerStore.stop());

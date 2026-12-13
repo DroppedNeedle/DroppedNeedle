@@ -1,14 +1,17 @@
 <!--
 	The player's drawer: Queue, Lyrics and Sound as tabs of one panel on
-	the right, full height above the player bar. The Lyrics tab is there
+	the right, full height above the player bar. While a shared queue has the
+	player, the first tab is that one's. The Lyrics tab is there
 	only while the track has lyrics; a drawer left on it shows the queue
 	until it has. One close button, named for the tab showing.
 -->
 <script lang="ts">
 	import { X } from 'lucide-svelte';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
-	import { deckFocus } from '$lib/features/player/state/deckFocus.svelte';
-	import type { PlayerDrawerTab } from '$lib/features/player/state/playerDrawer.svelte';
+	import {
+		clearOfPlayer,
+		type PlayerDrawerTab
+	} from '$lib/features/player/state/playerDrawer.svelte';
 	import { getLyricsQuery } from '$lib/features/player/queries/lyrics.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { navidromeFolderScope } from '$lib/features/remote-library/queries/RemoteQueries.svelte';
@@ -34,30 +37,16 @@
 	);
 	const hasLyrics = $derived(lyricsQuery.isSuccess && lyricsQuery.data !== null);
 
+	// A queue that is not the person's own brings its name and what the tab shows.
+	const shared = $derived(playerStore.shared);
 	const shown = $derived<PlayerDrawerTab>(tab === 'lyrics' && !hasLyrics ? 'queue' : tab);
 	const tabs = $derived<TabItem<PlayerDrawerTab>[]>([
-		{ id: 'queue', label: 'Queue', count: playerStore.upcomingQueueLength || null },
+		{ id: 'queue', label: shared?.name ?? 'Queue', count: playerStore.upcomingQueueLength || null },
 		...(hasLyrics ? [{ id: 'lyrics' as const, label: 'Lyrics' }] : []),
 		{ id: 'eq', label: 'Sound' }
 	]);
-	const names: Record<PlayerDrawerTab, string> = {
-		queue: 'queue',
-		lyrics: 'lyrics',
-		eq: 'sound'
-	};
-	const titles: Record<PlayerDrawerTab, string> = {
-		queue: 'Queue',
-		lyrics: 'Lyrics',
-		eq: 'Sound'
-	};
-
-	// Clear of the player bar while it shows; the Listening Room hides it behind its deck.
-	const barShowing = $derived(playerStore.isPlayerVisible && !deckFocus.inView);
-	const bottom = $derived(
-		barShowing
-			? 'calc(var(--ms-bottom-nav-offset) + var(--ms-player-clearance) + 0.5rem)'
-			: 'calc(var(--ms-bottom-nav-offset) + 0.75rem)'
-	);
+	const title = $derived({ queue: shared?.name ?? 'Queue', lyrics: 'Lyrics', eq: 'Sound' }[shown]);
+	const closeLabel = $derived(`Close ${shared && shown === 'queue' ? title : title.toLowerCase()}`);
 
 	function close(): void {
 		open = false;
@@ -65,13 +54,7 @@
 	}
 </script>
 
-<SideDrawer
-	bind:open
-	label={titles[shown]}
-	closeLabel="Close {names[shown]}"
-	{bottom}
-	onclose={() => onclose()}
->
+<SideDrawer bind:open label={title} {closeLabel} bottom={clearOfPlayer()} onclose={() => onclose()}>
 	<Tabs
 		{tabs}
 		selected={shown}
@@ -83,10 +66,10 @@
 		panelClass="flex min-h-0 flex-1 flex-col"
 	>
 		{#snippet aside()}
-			<IconButton size="sm" icon={X} label="Close {names[shown]}" class="ml-auto" onclick={close} />
+			<IconButton size="sm" icon={X} label={closeLabel} class="ml-auto" onclick={close} />
 		{/snippet}
 		{#if shown === 'queue'}
-			<QueueList oncleared={close} />
+			{#if shared}<shared.Panel />{:else}<QueueList oncleared={close} />{/if}
 		{:else if shown === 'lyrics'}
 			<LyricsView
 				lyricsText={lyricsQuery.data?.text ?? ''}

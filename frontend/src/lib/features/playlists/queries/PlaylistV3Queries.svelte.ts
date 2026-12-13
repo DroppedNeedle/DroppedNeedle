@@ -127,11 +127,14 @@ export const getPlaylistMembersV3Query = (getId: Getter<string>, getEnabled: Get
 			).members
 	}));
 
-/** Everyone a playlist can be shared with, by display name. */
+/**
+ * Everyone a playlist can be shared with, by display name. Read each time the
+ * list opens: people save a name to be found, and are looked up right after.
+ */
 export const getUserDirectoryV3Query = (getEnabled: Getter<boolean>) =>
 	createQuery(() => ({
 		enabled: getEnabled() && Boolean(authStore.user?.id),
-		staleTime: STALE_SLOW,
+		staleTime: STALE_LIVE,
 		queryKey: PlaylistQueryKeyFactory.people(authStore.user?.id),
 		queryFn: async ({ signal }: { signal?: AbortSignal } = {}) =>
 			(await api.v3.GET(v3('/api/v3/users/directory'), { signal })).users

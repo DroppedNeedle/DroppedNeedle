@@ -138,8 +138,7 @@
 			totalTracks={tracksInfo.total_tracks}
 			onPlayAll={jellyfinCallbacks.onPlayAll}
 			onShuffle={jellyfinCallbacks.onShuffle}
-			onAddAllToQueue={jellyfinCallbacks.onAddAllToQueue}
-			onPlayAllNext={jellyfinCallbacks.onPlayAllNext}
+			queueItems={jellyfinCallbacks.queueItems}
 			onAddAllToPlaylist={jellyfinCallbacks.onAddAllToPlaylist}
 		>
 			{#snippet icon()}
@@ -161,8 +160,8 @@
 			extraBadge={localMatch.primary_format?.toUpperCase() ?? null}
 			onPlayAll={localCallbacks.onPlayAll}
 			onShuffle={localCallbacks.onShuffle}
-			onAddAllToQueue={localCallbacks.onAddAllToQueue}
-			onPlayAllNext={localCallbacks.onPlayAllNext}
+			queueItems={localCallbacks.queueItems}
+			library
 			onAddAllToPlaylist={localCallbacks.onAddAllToPlaylist}
 			onDownload={localDownloadCallback?.callback}
 		>
@@ -184,8 +183,7 @@
 			totalTracks={tracksInfo.total_tracks}
 			onPlayAll={navidromeCallbacks.onPlayAll}
 			onShuffle={navidromeCallbacks.onShuffle}
-			onAddAllToQueue={navidromeCallbacks.onAddAllToQueue}
-			onPlayAllNext={navidromeCallbacks.onPlayAllNext}
+			queueItems={navidromeCallbacks.queueItems}
 			onAddAllToPlaylist={navidromeCallbacks.onAddAllToPlaylist}
 		>
 			{#snippet icon()}
@@ -206,8 +204,7 @@
 			totalTracks={tracksInfo.total_tracks}
 			onPlayAll={plexCallbacks.onPlayAll}
 			onShuffle={plexCallbacks.onShuffle}
-			onAddAllToQueue={plexCallbacks.onAddAllToQueue}
-			onPlayAllNext={plexCallbacks.onPlayAllNext}
+			queueItems={plexCallbacks.queueItems}
 			onAddAllToPlaylist={plexCallbacks.onAddAllToPlaylist}
 		>
 			{#snippet icon()}

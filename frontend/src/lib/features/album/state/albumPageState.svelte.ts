@@ -87,8 +87,8 @@ export interface FetchedEditionRow extends EditionTrackRow {
 export interface SourceCallbacks {
 	onPlayAll: () => void;
 	onShuffle: () => void;
-	onAddAllToQueue: () => void;
-	onPlayAllNext: () => void;
+	/** The source's songs, for its queue items. */
+	queueItems: () => QueueItem[];
 	onAddAllToPlaylist: () => void;
 }
 

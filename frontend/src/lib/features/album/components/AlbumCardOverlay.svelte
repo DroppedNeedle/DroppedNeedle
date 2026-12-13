@@ -1,17 +1,17 @@
 <script lang="ts">
 	import { v3 } from '$lib/api/v3/endpoint';
-	import { Play, Shuffle, ListPlus, ListStart, ListMusic, Download } from 'lucide-svelte';
+	import { Play, Shuffle, ListMusic, Download } from 'lucide-svelte';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
 	import {
 		cardQuickPlay,
 		cardQuickShuffle,
-		cardAddToQueue,
-		cardPlayNext,
+		cardQueueItems,
 		fetchAlbumQueueItems,
 		type AlbumCardMeta
 	} from '$lib/features/album/components/albumCardPlayback';
+	import { queueMenuItems } from '$lib/features/player/state/queueMenu';
 	import { openGlobalPlaylistModal } from '$lib/features/playlists/state/playlistModal.svelte';
 	import { downloadAlbumArchive } from '$lib/features/album/components/downloadActions';
 	import { getAlbumCardAccess } from '$lib/features/album/queries/albumCardAccess.svelte';
@@ -49,16 +49,7 @@
 
 	function getMenuItems(): MenuItem[] {
 		const items: MenuItem[] = [
-			{
-				label: 'Add to Queue',
-				icon: ListPlus,
-				onclick: () => void cardAddToQueue(getMeta())
-			},
-			{
-				label: 'Play Next',
-				icon: ListStart,
-				onclick: () => void cardPlayNext(getMeta())
-			},
+			...queueMenuItems(() => cardQueueItems(getMeta()), { library: true }),
 			{
 				label: 'Add to Playlist',
 				icon: ListMusic,

@@ -1,7 +1,7 @@
 import { v3 } from '$lib/api/v3/endpoint';
 import { api } from '$lib/api/client';
 import { loadPage } from '$lib/utils/fullPageLoad';
-import { clearUserSessionState } from '$lib/utils/userSessionCleanup';
+import { clearUserSessionState, sayLastWords } from '$lib/utils/userSessionCleanup';
 
 // Clears browser-wide cache before navigating so the next user on a shared browser
 // sees no prior personalized data; local state clears regardless of network success.
@@ -14,6 +14,7 @@ export async function leaveSignedOut(): Promise<void> {
 }
 
 export async function logout(): Promise<void> {
+	await sayLastWords();
 	try {
 		await api.v3.POST(v3('/api/v3/auth/logout'));
 	} catch {

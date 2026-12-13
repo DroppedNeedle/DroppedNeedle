@@ -10,6 +10,7 @@
 //! every database is a scratch file.
 
 use crate::local;
+use crate::search::service::song_hits;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_kernel::db::{Db, DbConfig, DbError, DbRuntime, Lane, fold_text, open_runtime};
 use local::sql;
-use local::sqlite::fts_match_phrase;
+use local::sqlite::TextSearch;
 use local::store::LocalCatalog;
 use local::stores::{
     After, AlbumFilter, AlbumRecord, AlbumSort, ArtistBounds, ArtistRecord, ArtistScope,
@@ -1178,11 +1179,23 @@ async fn player_short_words_need_a_column_that_holds_them() {
 async fn track_search_matches_the_fixture() {
     let fixture = seed_small().await;
     seed_server_plays(&fixture).await;
-    assert_eq!(fts_match_phrase("pe"), None);
-    assert_eq!(fts_match_phrase("perf"), Some("\"perf\"".to_owned()));
-    assert_eq!(fts_match_phrase("a\"b"), Some("\"a\"\"b\"".to_owned()));
-    assert_eq!(fts_match_phrase("ab\0cd"), None);
-    assert_eq!(fts_match_phrase("æø"), None);
+    let fts = |q: &str| TextSearch::parse(q).map(|search| search.fts);
+    assert_eq!(fts("pe"), None);
+    assert_eq!(fts("perf"), Some("\"perf\"".to_owned()));
+    assert_eq!(fts("a\"b"), Some("\"a\"\"b\"".to_owned()));
+    assert_eq!(fts("ab\0cd"), None);
+    assert_eq!(fts("æø"), None);
+    // A word said twice, or inside another, is not looked for again, and
+    // nothing past 256 characters is, so no text makes a search slow.
+    assert_eq!(
+        TextSearch::parse("perf tunes Perf erf un perf"),
+        TextSearch::parse("perf tunes")
+    );
+    let endless: String = (0..5_000).map(|n| format!("w{n} ")).collect();
+    assert_eq!(
+        TextSearch::parse(&endless),
+        TextSearch::parse(&endless[..256])
+    );
     let every = ["t2", "t1", "t9", "t6", "t4", "t8", "t7"];
     let every_newest = ["t4", "t9", "t8", "t7", "t6", "t2", "t1"];
     let pages: [(&str, &[&str], &[&str]); 25] = [
@@ -1295,6 +1308,22 @@ async fn track_search_matches_the_fixture() {
     let mut shuffled = walk_tracks(&fixture, TrackSort::Random, false, 3, 42).await;
     shuffled.sort_unstable();
     assert_eq!(shuffled, ["t1", "t2", "t4", "t6", "t7", "t8", "t9"]);
+
+    // Two titles alike for longer than is looked for: both are found, and
+    // the one typed whole leads.
+    let start: String = (100..170).map(|n| format!("w{n} ")).collect();
+    for (id, end) in [("long1", "again"), ("long2", "once")] {
+        let title = format!("{start}{end}");
+        let track = format!(
+            "{TRACK_INSERT}('{id}', 'al1', 'r1', '/m/{id}', '{id}', 'h-{id}', 1, 1, 's', \
+             '{title}', '{title}', 'Aurora', 'aurora', 'Greatest', 'greatest', 'Aurora', \
+             'aurora', 1, 9, 2001, 100.0, 'flac', 'indexed', 'scan', 0, 'automatic');"
+        );
+        write_batch(&fixture, "long title", track).await;
+    }
+    let hits = song_hits(fixture.db(), &format!("{start}once"), 24, 0).await;
+    let hits: Vec<_> = hits.expect("hits").into_iter().map(|hit| hit.id).collect();
+    assert_eq!(hits, [Some("long2".to_owned()), Some("long1".to_owned())]);
 }
 
 /// Maintained format totals track every mutation: inserts in each
@@ -5236,7 +5265,7 @@ async fn read_timed(
         return read_endpoint(catalog, name, deep).await;
     };
     let folded = droppedneedle_kernel::db::fold::fold_text(query);
-    let page = crate::search::service::song_hits(search, &folded, 24, offset)
+    let page = song_hits(search, &folded, 24, offset)
         .await
         .expect("song search reads");
     assert_eq!(page.is_empty(), name == "search_songs_miss", "{name}");

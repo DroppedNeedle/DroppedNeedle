@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 226);
+    assert_eq!(table_names(&connection).len(), 229);
     assert_eq!(
         scalar(
             &connection,
@@ -630,7 +630,55 @@ const SHIPPED: &[(&str, &str)] = &[
         "0214_compat_share_kind.sql",
         "d1ae36a02aafe7cac39271573e68432c37a39610bde3ac9fc3b8cc4b211ad144",
     ),
+    (
+        "0215_catalog_jams.sql",
+        "07c4bd3545a044c417903b8ddb209cdc1873075c06ade29230982ad4f4ce39bc",
+    ),
 ];
+
+/// 0215 adds the Jam's three tables, empty. Two rules a write relies on are
+/// in them: one Jam per host and one joined Jam per person, however many
+/// invites.
+#[test]
+fn jams_upgrade_adds_empty_tables_that_hold_their_rules() {
+    let at = MIGRATIONS.iter().position(|m| m.version == 215).unwrap();
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO auth_users (id, display_name, created_at) \
+         VALUES ('host', 'Host', 1), ('guest', 'Guest', 1);",
+    )
+    .unwrap();
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    for table in ["catalog_jams", "catalog_jam_people", "catalog_jam_songs"] {
+        let rows = scalar(&conn, &format!("SELECT COUNT(*) FROM {table}"));
+        assert_eq!(rows, 0, "{table}");
+    }
+    conn.execute_batch(
+        "INSERT INTO catalog_jams (id, host_user_id, name, playing_json, created_at, expires_at)
+             VALUES ('a', 'host', 'A', '{}', 1, 2), ('b', 'guest', 'B', '{}', 1, 2);
+         INSERT INTO catalog_jam_people (id, jam_id, user_id, state)
+             VALUES (1, 'a', 'host', 'joined'), (2, 'b', 'host', 'invited');",
+    )
+    .unwrap();
+    for (sql, rule) in [
+        (
+            "INSERT INTO catalog_jams (id, host_user_id, name, playing_json, created_at, \
+             expires_at) VALUES ('c', 'host', 'C', '{}', 1, 2)",
+            "one Jam per host",
+        ),
+        (
+            "UPDATE catalog_jam_people SET state = 'joined' WHERE id = 2",
+            "one joined Jam per person",
+        ),
+    ] {
+        let refused = conn.execute(sql, []).unwrap_err().to_string();
+        assert!(refused.contains("UNIQUE"), "{rule}: {refused}");
+    }
+}
 
 /// 0214 adds the kind of thing a share was made from: a share made before
 /// keeps its row and reads as songs picked in an app.
@@ -6042,6 +6090,11 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("catalog_event_cities", "user_id", "auth_users", "CASCADE"),
     ("catalog_event_seen_marks", "user_id", "auth_users", "CASCADE"),
     ("catalog_known_release_groups", "user_id", "auth_users", "CASCADE"),
+    ("catalog_jam_people", "jam_id", "catalog_jams", "CASCADE"),
+    ("catalog_jam_people", "user_id", "auth_users", "CASCADE"),
+    ("catalog_jam_songs", "added_by", "catalog_jam_people", "SET NULL"),
+    ("catalog_jam_songs", "jam_id", "catalog_jams", "CASCADE"),
+    ("catalog_jams", "host_user_id", "auth_users", "CASCADE"),
     ("catalog_later_albums", "user_id", "auth_users", "CASCADE"),
     ("catalog_mix_tracks", "mix_id", "catalog_mixes", "CASCADE"),
     ("catalog_mixes", "user_id", "auth_users", "CASCADE"),
@@ -6649,6 +6702,7 @@ fn state_columns() -> Vec<StateColumn> {
     use droppedneedle_catalog::discover::scheduler::Feature;
     use droppedneedle_compat::jellyfin::ids::IdKind;
     use droppedneedle_compat::shares::ShareKind;
+    use droppedneedle_kernel::events::JamPersonState;
     use droppedneedle_kernel::jobs::queue::State as QueueState;
     use droppedneedle_kernel::layouts::PageKey;
     use droppedneedle_kernel::runtime_config::ingest::IngestOutcome;
@@ -6754,6 +6808,7 @@ fn state_columns() -> Vec<StateColumn> {
         state("catalog_fact_fetches", "kind", &FactKind::ALL, FactKind::as_str),
         state("catalog_fact_fetches", "outcome", &Outcome::ALL, Outcome::as_str),
         state("catalog_fact_fetches", "source", &FactSource::ALL, FactSource::as_str),
+        state("catalog_jam_people", "state", &JamPersonState::ALL, JamPersonState::as_str),
         state("catalog_live_event_feed", "match_confidence", &Confidence::ALL, Confidence::as_str),
         state("catalog_live_event_feed", "source", &EventSource::ALL, EventSource::as_str),
         state("catalog_live_event_feed", "status", &ConcertStatus::ALL, ConcertStatus::as_str),

@@ -104,21 +104,45 @@ describe('createMuxEventStream', () => {
 		mux.disconnect();
 	});
 
-	it('hibernates the stream while hidden and reopens when visible again', () => {
+	it('hibernates while hidden, unless held, and reopens when visible again', () => {
 		const doc = stubDocument(false);
 		const mux = createMuxEventStream();
 		mux.connect();
-		expect(FakeEventSource.instances).toHaveLength(1);
+		const streams = FakeEventSource.instances;
+		expect(streams).toHaveLength(1);
+		const setHidden = (hidden: boolean) => {
+			doc.hidden = hidden;
+			visibilityHandler(doc)();
+		};
 
-		doc.hidden = true;
-		visibilityHandler(doc)();
-		expect(FakeEventSource.instances[0].closed).toBe(true);
+		setHidden(true);
+		expect(streams[0].closed).toBe(true);
 		expect(mux.isConnected).toBe(false);
 
-		doc.hidden = false;
-		visibilityHandler(doc)();
-		expect(FakeEventSource.instances).toHaveLength(2);
+		setHidden(false);
+		expect(streams).toHaveLength(2);
 		expect(mux.isConnected).toBe(true);
+
+		// Held, the same stream stays through hiding and showing, until the last release.
+		const releases = [mux.hold(), mux.hold()];
+		setHidden(true);
+		setHidden(false);
+		expect(streams).toHaveLength(2);
+		expect(streams[1].closed).toBe(false);
+		setHidden(true);
+		releases[0]();
+		releases[0]();
+		expect(streams[1].closed).toBe(false);
+		releases[1]();
+		expect(streams[1].closed).toBe(true);
+		// Held while hidden, a closed stream opens. It is lost from its break to the next hello.
+		const release = mux.hold();
+		expect(streams).toHaveLength(3);
+		streams[2].emitError(FakeEventSource.CONNECTING);
+		expect(mux.lostAt).not.toBeNull();
+		streams[2].emit('stream.hello', { epoch: 'e1', seq: 1 }, '1');
+		expect(mux.lostAt).toBeNull();
+		release();
 		mux.disconnect();
 	});
 
@@ -330,6 +354,8 @@ describe('createMuxEventStream', () => {
 		const streams = FakeEventSource.instances;
 		const mux = createMuxEventStream();
 		mux.on('snapshot', () => undefined);
+		const missed = vi.fn();
+		mux.onMissed(missed);
 		mux.connect();
 		const event = (seq: number) => streams.at(-1)!.emit('snapshot', {}, String(seq));
 		const beat = (epoch: string, seq: number) => {
@@ -355,9 +381,13 @@ describe('createMuxEventStream', () => {
 		for (let n = 0; n < 5; n += 1) beat('e2', 2);
 		expect(streams).toHaveLength(1);
 
-		// Dead: event 3 never came.
+		// Dead: event 3 never came. That is told at once, and once; the stream waits its turn.
+		missed.mockClear();
+		mux.heartbeatAnswered({ epoch: 'e2', seq: 3 });
+		expect(missed).toHaveBeenCalledOnce();
+		vi.advanceTimersByTime(5_000);
 		beat('e2', 3);
-		beat('e2', 3);
+		expect(missed).toHaveBeenCalledOnce();
 		expect(streams).toHaveLength(2);
 		streams[1].emit('stream.hello', { epoch: 'e2', seq: 3 }, '3');
 		// Dead across a restart, whose numbers start over.
@@ -367,11 +397,26 @@ describe('createMuxEventStream', () => {
 		expect(streams).toHaveLength(3);
 		streams[2].emit('stream.hello', { epoch: 'e3', seq: 1 }, '1');
 
+		// Refused out loud, it is closed until its turn. An event that goes past it is told all the
+		// same, and a server that was away and is back opens it now, once.
+		streams[2].readyState = 2;
+		streams[2].emit('error', null);
+		missed.mockClear();
+		mux.heartbeatAnswered({ epoch: 'e3', seq: 2 });
+		expect(missed).toHaveBeenCalledOnce();
+		expect(streams).toHaveLength(3);
+		mux.serverBack();
+		mux.serverBack();
+		expect(streams).toHaveLength(4);
+		streams[3].emit('stream.hello', { epoch: 'e3', seq: 2 }, '2');
+
 		// A hidden tab has no stream to miss anything.
 		doc.hidden = true;
 		visibilityHandler(doc)();
-		for (let seq = 2; seq < 9; seq += 1) beat('e3', seq);
-		expect(streams).toHaveLength(3);
+		missed.mockClear();
+		for (let seq = 3; seq < 9; seq += 1) beat('e3', seq);
+		mux.serverBack();
+		expect([streams.length, missed.mock.calls.length]).toEqual([4, 0]);
 		mux.disconnect();
 	});
 });

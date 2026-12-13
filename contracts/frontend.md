@@ -87,6 +87,12 @@ automatically.
   out only by `audioElement.ts`. Crossfades adjust engine gain, never
   `element.volume`. Claim `navigator.audioSession = "playback"` where supported
   so iOS continues with screen locked.
+- A queue the player does not own goes through
+  `player/state/sharedQueue.svelte.ts`. While one has the player, nothing of
+  the person's own queue is saved or taken up. Whoever adds songs to a queue
+  in pages hands `playQueue` its loader, and stops once that is aborted. A
+  page that must hear events while hidden holds the stream with
+  `muxEventStream.hold()`.
 
 ## CSP, links, custom CSS and `data-part`
 

@@ -202,8 +202,9 @@ pub fn sign_in_links(platform: &Platform) -> MediaLinks {
 pub struct Built {
     /// The app, ready to serve.
     pub router: Router,
-    /// The dependencies the router serves from.
-    pub state: AppState,
+    /// The dependencies the router serves from, boxed because they are over
+    /// 30 KB and every future holding a [`Built`] would carry them.
+    pub state: Box<AppState>,
     /// The background work, for [`serve`] to stop.
     pub background: Background,
 }
@@ -288,7 +289,9 @@ pub async fn run(
             }
         }
     };
-    let built = build_on(config, outbound, lock, code, recent).await?;
+    // Boxed: the wiring's future is over 40 KB, which this one and every
+    // future awaiting it would carry.
+    let built = Box::pin(build_on(config, outbound, lock, code, recent)).await?;
     Ok(serve(listener, built.router, built.background, signal).await)
 }
 
@@ -692,7 +695,7 @@ pub(crate) async fn build_on(
     let router = create_app_with_web(state.clone(), web);
     Ok(Built {
         router,
-        state,
+        state: Box::new(state),
         background: Background::new(
             grace,
             supervisor.clone(),
