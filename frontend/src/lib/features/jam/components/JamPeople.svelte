@@ -23,6 +23,7 @@
 	let chosen = $state<Invitee[]>([]);
 	const directory = getUserDirectoryV3Query(() => open && hosting);
 	const inJam = $derived(new Set(jam.people.flatMap((person) => person.user_id ?? [])));
+	const accounts = $derived(inJam.size);
 	// Whoever is in by now, or asked, is in the list above.
 	const picked = $derived(chosen.filter((person) => !inJam.has(person.id)));
 
@@ -62,9 +63,13 @@
 			<li class="flex min-h-9 items-center gap-2 text-sm font-medium max-md:min-h-11">
 				<span class="min-w-0 truncate">{nameOf(person)}</span>
 				{#if person.host}
-					<StatusChip size="xs">host</StatusChip>
+					<StatusChip size="xs" class="shrink-0">host</StatusChip>
 				{:else if person.state === 'invited'}
-					<StatusChip size="xs">invited</StatusChip>
+					<StatusChip size="xs" class="shrink-0">invited</StatusChip>
+				{:else if person.state === 'waiting'}
+					<StatusChip size="xs" class="shrink-0">at the door</StatusChip>
+				{:else if !person.user_id}
+					<span class="shrink-0 text-muted">(guest)</span>
 				{/if}
 				{#if hosting && !person.host}
 					<IconButton
@@ -87,7 +92,7 @@
 				placeholder="Find people"
 				noneText={NONE_TEXT}
 				exclude={inJam}
-				max={MOST_PEOPLE - jam.people.length}
+				max={Math.max(0, MOST_PEOPLE - accounts)}
 				maxText={CROWD_TEXT}
 			/>
 		</div>

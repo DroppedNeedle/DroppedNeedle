@@ -11,7 +11,7 @@ import { api } from '$lib/api/client';
 import { ApiError } from '$lib/api/errors';
 import { v3 } from '$lib/api/v3/endpoint';
 import type { components } from '$lib/api/v3/openapi';
-import { createAppMutation } from '$lib/queries/effects';
+import { applyEffects, createAppMutation, sharesChanged } from '$lib/queries/effects';
 import { JamQueryKeyFactory } from '$lib/queries/featureKeys';
 import { queryClient, setQueryDataWithPersister } from '$lib/queries/QueryClient';
 import { authStore } from '$lib/stores/authStore.svelte';
@@ -22,6 +22,8 @@ import { received, type Jam, type JamChanged, type JamPerson } from '../state/co
 export type JamInvite = components['schemas']['JamInvite'];
 /** What one of the host's pages says it plays. */
 export type JamWord = components['schemas']['JamPlays'];
+export type JamGuestLink = components['schemas']['JamGuestLink'];
+export type JamGuestDoorResponse = components['schemas']['JamGuestDoorResponse'];
 
 /** The caller's Jam, or null, and their invites, the newest first. */
 export interface MyJam {
@@ -89,9 +91,11 @@ export const jamQueryOptions = (userId: string | undefined) =>
 
 export const getJamQuery = () => createQuery(() => jamQueryOptions(authStore.user?.id));
 
-/** The caller among the Jam's people. */
-export const meIn = (jam: Jam): JamPerson | undefined =>
-	jam.people.find((person) => person.user_id === authStore.user?.id);
+/** The caller among the Jam's people. Requires a signed-in user so a guest never matches. */
+export const meIn = (jam: Jam): JamPerson | undefined => {
+	const id = authStore.user?.id;
+	return id ? jam.people.find((person) => person.user_id === id) : undefined;
+};
 
 /** Whether the caller hosts it. */
 export const hosts = (jam: Jam): boolean => !!meIn(jam)?.host;
@@ -103,7 +107,12 @@ const hold = (next: MyJam) => void setQueryDataWithPersister<MyJam>(mine(), next
 // The copy changed: for code outside a component that reads it.
 const followJam = createSubscriber((update) =>
 	queryClient.getQueryCache().subscribe((event) => {
-		if (event.query.queryKey[1] !== JamQueryKeyFactory.feature) return;
+		if (
+			event.query.queryKey[1] !== JamQueryKeyFactory.feature ||
+			event.query.queryKey[2] !== 'mine'
+		) {
+			return;
+		}
 		if (event.type === 'updated' ? event.action.type === 'success' : event.type === 'removed') {
 			update();
 		}
@@ -322,6 +331,76 @@ export const removeFromJam = (personId: number) =>
 			limit
 		)
 	);
+
+export const letGuestIn = (personId: number) =>
+	change((limit) =>
+		api.v3.POST(
+			v3('/api/v3/jam/people/{person_id}', { path: { person_id: personId } }),
+			undefined,
+			limit
+		)
+	);
+
+/** Keying the guest link by the guests' numbers reloads the code on any join, let-in, or removal. */
+export const guestStamp = (jam: Jam): string =>
+	`${jam.id}:${jam.people
+		.filter((person) => !person.user_id)
+		.map((person) => `${person.id}:${person.state}`)
+		.join(',')}`;
+
+const holdGuestLink = (stamp: string, data: JamGuestDoorResponse) =>
+	void setQueryDataWithPersister(JamQueryKeyFactory.guests(authStore.user?.id, stamp), data);
+
+/**
+ * The host's guest link and 6-digit code. Read only while the sheet is open,
+ * never kept in the browser's stored cache (no `PERSIST` meta), and refreshed
+ * whenever the guests move or the tab comes back. A 403 refreshes `can_share`.
+ */
+export const getJamGuestLinkQuery = (enabled: () => boolean, stamp: () => string) =>
+	createQuery(() => ({
+		queryKey: JamQueryKeyFactory.guests(authStore.user?.id, stamp()),
+		enabled: Boolean(authStore.user?.id) && enabled(),
+		staleTime: 0,
+		gcTime: 0,
+		refetchOnMount: 'always',
+		refetchOnWindowFocus: true,
+		queryFn: async ({ signal }) => {
+			try {
+				return await api.v3.GET(v3('/api/v3/jam/guests'), { ...LIMIT, signal });
+			} catch (error) {
+				if (error instanceof ApiError && error.status === 403) {
+					void applyEffects(sharesChanged(authStore.user?.id ?? ''));
+				}
+				throw error;
+			}
+		}
+	}));
+
+export const openGuestLink = (): Promise<JamGuestDoorResponse> =>
+	api.v3.POST(v3('/api/v3/jam/guests'), undefined, LIMIT);
+
+export async function closeGuestLink(): Promise<JamChanged> {
+	const answer = await change((limit) => api.v3.DELETE(v3('/api/v3/jam/guests'), undefined, limit));
+	const jam = currentJam();
+	if (jam) holdGuestLink(guestStamp(jam), { link: null });
+	return answer;
+}
+
+export const createOpenGuestLinkMutation = (stamp: () => string) =>
+	createAppMutation<JamGuestDoorResponse, Error, void>(() => ({
+		mutationFn: openGuestLink,
+		onSuccess: (data) => holdGuestLink(stamp(), data),
+		onError: () => toastStore.notify("Couldn't make the guest link", 'error'),
+		effects: () => []
+	}));
+
+export const createCloseGuestLinkMutation = (onDone?: () => void) =>
+	createAppMutation(() => ({
+		mutationFn: closeGuestLink,
+		onSuccess: () => onDone?.(),
+		onError: () => toastStore.notify("Couldn't turn off the guest link", 'error'),
+		effects: () => []
+	}));
 
 /** Says why a call on the Jam failed: the server's own sentence for a refusal, else `failed`. */
 export function sayJamFailed(error: unknown, failed: string): void {

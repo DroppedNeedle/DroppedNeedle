@@ -56,7 +56,7 @@ export function createDeleteShareMutation() {
 }
 
 /** A share's whole link: the server's stated address, else this page's. */
-export function shareUrl(share: MyShare): string {
+export function shareUrl(share: Pick<MyShare, 'url' | 'path'>): string {
 	return share.url ?? `${window.location.origin}${withBasePath(share.path)}`;
 }
 

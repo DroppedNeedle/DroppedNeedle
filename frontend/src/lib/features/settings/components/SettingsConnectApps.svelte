@@ -125,7 +125,7 @@
 
 					<ToggleRow
 						label="Share links"
-						description="Admins and trusted users can send a link anyone can play until it expires."
+						description="Admins and trusted users can send a link anyone can play until it expires, or let guests into their Jam."
 						reserveControl
 						bind:checked={draft.shares_enabled}
 					>

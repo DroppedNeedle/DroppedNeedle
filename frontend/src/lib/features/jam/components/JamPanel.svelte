@@ -25,7 +25,7 @@
 	} from '../queries/jam.svelte';
 	import { listOf, type Jam, type JamSong } from '../state/copy';
 	import { jamHost } from '../state/jamHost.svelte';
-	import { hostOf, itemOf, whoAsked } from '../state/jamItems';
+	import { hostOf, itemOf, whoAsked, type SongAsker } from '../state/jamItems';
 	import { jamListen } from '../state/jamListen.svelte';
 	import { placeOf, QUIET_MS, statusOf } from '../state/line';
 	import JamHead from './JamHead.svelte';
@@ -102,14 +102,25 @@
 	}
 
 	let clearing = $state(false);
-	// Songs the host did not add himself, whoever did.
-	const others = $derived(upcoming.filter((song) => song.added_by && !asked(song)).length);
+	// Songs the host did not add himself, including ones whose asker left.
+	const others = $derived(upcoming.filter((song) => !asked(song)).length);
 
 	async function clear(): Promise<void> {
 		const from = jam.queue.indexOf(playing) + 1;
 		await remove.mutateAsync(jam.queue.slice(from)).catch(() => undefined);
 	}
 </script>
+
+{#snippet asker(by: SongAsker | null)}
+	{#if by}
+		<span class="shrink-0" aria-hidden="true">&nbsp;·&nbsp;</span>
+		<b class="inline-flex max-w-3/4 min-w-0 shrink-0 font-semibold text-base-content">
+			<span class="truncate">{by.text}</span>{#if by.suffix}<span class="shrink-0 whitespace-pre">
+					{by.suffix}
+				</span>{/if}
+		</b>
+	{/if}
+{/snippet}
 
 {#snippet upNext()}
 	<div class="flex h-11 items-center justify-between pr-1 pl-2">
@@ -165,7 +176,6 @@
 		</div>
 		<ul class="mb-1.5 max-h-33 overflow-y-auto max-md:max-h-36">
 			{#each waiting as song (song.id)}
-				{@const by = hosting ? whoAsked(jam, song) : null}
 				<li
 					class="flex h-11 items-center gap-1 pr-2 pl-4 max-md:h-12"
 					transition:slide|local={{ duration: 180 }}
@@ -174,10 +184,7 @@
 						<p class="truncate text-sm leading-5 font-semibold">{song.track.title}</p>
 						<p class="flex text-xs text-muted">
 							<span class="truncate">{song.track.artist_name}</span>
-							{#if by}
-								<span class="shrink-0" aria-hidden="true">&nbsp;·&nbsp;</span>
-								<b class="max-w-3/4 shrink-0 truncate font-semibold text-base-content">{by}</b>
-							{/if}
+							{@render asker(hosting ? whoAsked(jam, song) : null)}
 						</p>
 					</div>
 					{#if hosting}
@@ -216,11 +223,14 @@
 			onremove={(at) => remove.mutate([songs[at].id])}
 			removable={(at) => at > current && (hosting || asked(songs[at]))}
 			removeLabel={(at) => `Remove ${songs[at].track.title}`}
-			note={(at) => whoAsked(jam, songs[at])}
 			next={upNext}
 			nextHeight={hint ? 72 : 44}
 			above={1}
-		/>
+		>
+			{#snippet note(at)}
+				{@render asker(whoAsked(jam, songs[at]))}
+			{/snippet}
+		</QueueRows>
 	{:else}
 		<p class="m-auto max-w-64 p-6 text-center text-sm text-muted">
 			{hosting ? 'No songs yet.' : "No songs yet. Use Add to Jam in any song's menu."}

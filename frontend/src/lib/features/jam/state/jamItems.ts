@@ -53,12 +53,19 @@ export const hostOf = (jam: Jam, start = false): string =>
 /** A person's name in a list. */
 export const nameOf = ({ host, name }: JamPerson): string => (host ? hostName(name, true) : name);
 
+export interface SongAsker {
+	text: string;
+	suffix?: string;
+}
+
 /**
- * Who asked for a song: "You" or a name. Null for the host's own, and for one
- * whose asker is no longer in the Jam.
+ * Who asked for a song: "You" or a name, with ` (guest)` kept separate so a
+ * long guest name truncates without cutting the label off. Null for the host's
+ * own, and for one whose asker is no longer in the Jam.
  */
-export function whoAsked(jam: Jam, song: JamSong): string | null {
+export function whoAsked(jam: Jam, song: JamSong): SongAsker | null {
 	const asker = jam.people.find((person) => person.id === song.added_by);
 	if (!asker || asker.host) return null;
-	return asker.user_id === authStore.user?.id ? 'You' : asker.name;
+	if (asker.user_id && asker.user_id === authStore.user?.id) return { text: 'You' };
+	return asker.user_id ? { text: asker.name } : { text: asker.name, suffix: ' (guest)' };
 }
