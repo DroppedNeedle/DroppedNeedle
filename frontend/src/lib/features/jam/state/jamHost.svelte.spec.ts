@@ -158,6 +158,7 @@ describe('the page that plays a Jam', () => {
 					expires_at: time + 8 * 3_600_000,
 					name: "Harvey's Jam",
 					songs_wait: true,
+					members_steer: false,
 					people: [{ id: 1, user_id: 'harvey', name: 'Harvey', host: true, state: 'joined' }],
 					waiting: [],
 					queue: [],

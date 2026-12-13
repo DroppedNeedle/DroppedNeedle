@@ -40,8 +40,8 @@ pub(crate) mod sql;
 
 pub use hub::{EventHub, Subscription};
 pub use jam::{
-    JamChanged, JamFade, JamNotice, JamNoticeKind, JamPerson, JamPersonState, JamPlaying, JamSong,
-    PlayQueueTrack,
+    JamAsk, JamChanged, JamFade, JamNotice, JamNoticeKind, JamPerson, JamPersonState, JamPlaying,
+    JamSong, JamSteerAction, PlayQueueTrack,
 };
 
 /// The event loops on the supervisor, always on from boot.

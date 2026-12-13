@@ -136,6 +136,7 @@ describe('listening along to a Jam', () => {
 			expires_at: time + 8 * 3_600_000,
 			name: "Harvey's Jam",
 			songs_wait: true,
+			members_steer: false,
 			people: [
 				{ id: 1, user_id: 'harvey', name: 'Harvey', host: true, state: 'joined' },
 				{ id: 2, user_id: 'sam', name: 'Sam', host: false, state: 'joined' }

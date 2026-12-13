@@ -816,6 +816,7 @@ const BODY_ID_OPERATIONS: &[(&str, &str)] = &[
     ("DELETE", "/api/v3/jam/songs"),
     ("POST", "/api/v3/jam/songs/place"),
     ("PUT", "/api/v3/jam/playing"),
+    ("POST", "/api/v3/jam/playing/ask"),
 ];
 
 /// Resource families whose reads (GET and HEAD) hold nothing one user
@@ -3226,6 +3227,24 @@ async fn body_ids_never_reach_another_users_resources() {
         let (status, answer) = call(&app, &bob, method, uri, Some(body)).await;
         assert_eq!(status, StatusCode::CONFLICT, "{method} {uri}: {answer}");
     }
+    let (status, answer) = call(
+        &app,
+        &bob,
+        "POST",
+        "/api/v3/jam/playing/ask",
+        Some(json!({"does": "next", "song_id": all[0]})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "POST /api/v3/jam/playing/ask: {answer}"
+    );
+    assert_eq!(
+        answer["playing"].get("asked"),
+        None,
+        "foreign song is a no-op"
+    );
     assert_eq!(
         look(&app, Owned::Jam, &ada, &theirs).await,
         before,

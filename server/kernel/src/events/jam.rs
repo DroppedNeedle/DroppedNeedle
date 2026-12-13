@@ -89,6 +89,33 @@ pub struct JamSong {
     pub track: PlayQueueTrack,
 }
 
+/// What a person in the Jam asked the host's playing device to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JamSteerAction {
+    /// Skip to the next song.
+    Next,
+    /// Go back to the previous song.
+    Previous,
+    /// Jump to `position_ms` in the song.
+    Seek,
+}
+
+/// A wish written beside the line for the host's playing device to carry out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct JamAsk {
+    /// What was asked for.
+    pub does: JamSteerAction,
+    /// The song on the line when the person pressed.
+    pub song_id: i64,
+    /// Where to seek, milliseconds; present only when `does` is `seek`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub position_ms: Option<i64>,
+    /// When the server took the wish, unix milliseconds.
+    pub at_ms: i64,
+}
+
 /// What plays: this song, from this spot, since this time, on this player.
 /// Only the host's word changes it. It is stored as it is sent, and a Jam
 /// outlives an update of the server, so a field added here needs a default.
@@ -109,6 +136,11 @@ pub struct JamPlaying {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub fade: Option<JamFade>,
+    /// A wish written beside the line for the host's playing device to carry
+    /// out; cleared once obeyed or moot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub asked: Option<JamAsk>,
 }
 
 /// How the page that plays a Jam goes from one song to the next. Whoever
@@ -161,6 +193,9 @@ pub struct JamChanged {
     pub name: String,
     /// Whether songs from anyone but the host wait for the host's OK.
     pub songs_wait: bool,
+    /// Whether everyone with an account in the Jam may skip, seek and move
+    /// songs. Guests never may.
+    pub members_steer: bool,
     /// What plays.
     pub playing: JamPlaying,
     /// Everyone in it or asked to it. Absent when nobody came, went or

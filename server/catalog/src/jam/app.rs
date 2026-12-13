@@ -48,12 +48,22 @@ pub(super) struct HostApps {
     apps: HashMap<String, bool>,
 }
 
+const APP_PREFIX: &str = "app:";
+
 /// Opaque 20-byte player id (`app:<16 lowercase hex>`) for Subsonic client `c`.
 /// Refused by `JamWord::about` (contains `:`) and never leaks raw client names.
 pub(super) fn player_id(client: &str) -> String {
     let norm = client.trim().to_lowercase();
     let key = if norm.is_empty() { "compat" } else { &norm };
-    format!("app:{}", hex::encode(&Sha256::digest(key.as_bytes())[..8]))
+    format!(
+        "{APP_PREFIX}{}",
+        hex::encode(&Sha256::digest(key.as_bytes())[..8])
+    )
+}
+
+/// Whether `player` is one of the host's music apps.
+pub(super) fn is_app_player(player: &str) -> bool {
+    player.starts_with(APP_PREFIX)
 }
 
 /// Where `line` stands at `now` (clamped to `duration_ms`) and ms left (`None`
@@ -101,6 +111,7 @@ fn heard(
         at_ms: now,
         is_playing,
         fade: None,
+        asked: None,
     };
     match (mine, report.playing, found) {
         (true, playing, Some(hit)) => {
@@ -245,7 +256,7 @@ impl JamService {
             let (word, note) = jams.evaluate(conn, &user, &jam.row, &me, &report, now)?;
             let jam_id = jam.row.id.clone();
             if let Some(word) = word {
-                jam.word(word)?;
+                jam.word(word, None)?;
                 jam.save(&jams)?;
             }
             if let Some(open) = note {
@@ -273,7 +284,8 @@ mod tests {
         let me = player_id("  Feishin ");
         assert_eq!(me, player_id("feishin"));
         assert_eq!(me.len(), 20);
-        assert!(me.starts_with("app:") && me[4..].bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(is_app_player(&me) && !is_app_player("desk"));
+        assert!(me[4..].bytes().all(|b| b.is_ascii_hexdigit()));
         assert_eq!(player_id(""), player_id("compat"));
         assert_ne!(me, player_id("Supersonic"));
 
@@ -286,6 +298,7 @@ mod tests {
             at_ms: 1_000_000,
             is_playing: on,
             fade: None,
+            asked: None,
         };
         let r = |playing, position_ms| AppReport {
             track_id: "t".to_owned(),
@@ -301,6 +314,7 @@ mod tests {
                 at_ms,
                 is_playing,
                 fade: None,
+                asked: None,
             })
         };
 

@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use droppedneedle_auth::User;
 use droppedneedle_kernel::db::DbError;
 use droppedneedle_kernel::error::{ApiError, Unavailable};
-use droppedneedle_kernel::events::JamChanged;
+use droppedneedle_kernel::events::{JamChanged, JamSteerAction};
 use droppedneedle_kernel::extract::ValidJson;
 use droppedneedle_kernel::mount::{Routes, routes};
 use serde::Deserialize;
@@ -30,6 +30,7 @@ pub fn routes() -> Routes<JamService> {
         .user(routes!(add_jam_songs, remove_jam_songs))
         .user(routes!(place_jam_songs))
         .user(routes!(set_jam_playing))
+        .user(routes!(ask_jam_playing))
 }
 
 /// A Jam to start from what the caller's page plays.
@@ -52,6 +53,9 @@ pub struct JamSettings {
     pub name: Option<String>,
     /// Whether songs from anyone but the host wait for the host's OK.
     pub songs_wait: Option<bool>,
+    /// Whether everyone with an account in the Jam may skip, seek and move
+    /// songs. Guests never may.
+    pub members_steer: Option<bool>,
 }
 
 /// Accounts to ask to a Jam.
@@ -101,6 +105,18 @@ pub struct JamPlays {
     pub word: JamWord,
 }
 
+/// What a person in the Jam asks the host's playing device to do.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct JamPlayingAsk {
+    /// What to do: skip forward, skip back, or seek.
+    pub does: JamSteerAction,
+    /// The song on the line when the person pressed.
+    pub song_id: i64,
+    /// Where to seek, milliseconds; required for `seek`, absent otherwise.
+    #[serde(default)]
+    pub position_ms: Option<i64>,
+}
+
 /// The Jam you are in, whole, and the ones that invite you.
 #[utoipa::path(get, tag = "jam", path = "/api/v3/jam",
     responses(
@@ -135,7 +151,8 @@ pub async fn start_jam(
     Ok((StatusCode::CREATED, Json(jam)))
 }
 
-/// Rename your Jam, or say whether songs wait for your OK. The host only.
+/// Rename your Jam, or change whether songs wait or members can skip and move
+/// songs. The host only.
 #[utoipa::path(patch, tag = "jam", path = "/api/v3/jam",
     request_body = JamSettings,
     responses(
@@ -151,7 +168,12 @@ pub async fn change_jam_settings(
     ValidJson(body): ValidJson<JamSettings>,
 ) -> Result<Json<JamChanged>, ApiError> {
     let jam = jams
-        .settings(caller.user_id(), body.name.as_deref(), body.songs_wait)
+        .settings(
+            caller.user_id(),
+            body.name.as_deref(),
+            body.songs_wait,
+            body.members_steer,
+        )
         .await?;
     Ok(Json(jam))
 }
@@ -311,15 +333,16 @@ pub async fn remove_jam_songs(
     ))
 }
 
-/// Move songs of your Jam, and let in those that wait. Nothing goes before
-/// the song playing. The host only.
+/// Move songs of a Jam, or (host only) let in those that wait. Nothing goes
+/// before the song playing. Members may move upcoming songs once the host
+/// turns it on.
 #[utoipa::path(post, tag = "jam", path = "/api/v3/jam/songs/place",
     request_body = JamSongsPlace,
     responses(
         (status = 200, description = "What changed", body = JamChanged),
         (status = 400, description = "No song, one after itself, or more than a Jam holds (INVALID_INPUT)"),
         (status = 401, description = "Not authenticated"),
-        (status = 403, description = "You do not host it"),
+        (status = 403, description = "Only the host can do that"),
         (status = 404, description = "You are in no Jam"),
         (status = 409, description = "One of them is gone or playing, and none moves (CONFLICT)"),
     ))]
@@ -329,7 +352,11 @@ pub async fn place_jam_songs(
     ValidJson(body): ValidJson<JamSongsPlace>,
 ) -> Result<Json<JamChanged>, ApiError> {
     let jam = jams
-        .place(caller.user_id(), body.song_ids, body.after)
+        .place(
+            Who::Account(caller.user_id().to_owned()),
+            body.song_ids,
+            body.after,
+        )
         .await?;
     Ok(Json(jam))
 }
@@ -353,6 +380,34 @@ pub async fn set_jam_playing(
 ) -> Result<Json<JamChanged>, ApiError> {
     let jam = jams
         .playing(caller.user_id(), body.song_id, body.word, body.take)
+        .await?;
+    Ok(Json(jam))
+}
+
+/// Ask the host's playing device to skip or seek. The host on any page, and
+/// accounts in the Jam once the host turns it on.
+#[utoipa::path(post, tag = "jam", path = "/api/v3/jam/playing/ask",
+    request_body = JamPlayingAsk,
+    responses(
+        (status = 200, description = "What changed, or the Jam as it is when another song plays or a wish is still waiting", body = JamChanged),
+        (status = 400, description = "A bad or unexpected position (INVALID_INPUT)"),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Only the host can do that"),
+        (status = 404, description = "You are in no Jam"),
+        (status = 409, description = "The Jam is paused or playing from an app (CONFLICT)"),
+    ))]
+pub async fn ask_jam_playing(
+    State(jams): State<JamService>,
+    User(caller): User,
+    ValidJson(body): ValidJson<JamPlayingAsk>,
+) -> Result<Json<JamChanged>, ApiError> {
+    let jam = jams
+        .ask(
+            Who::Account(caller.user_id().to_owned()),
+            body.does,
+            body.song_id,
+            body.position_ms,
+        )
         .await?;
     Ok(Json(jam))
 }
