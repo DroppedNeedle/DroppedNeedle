@@ -1407,12 +1407,7 @@ impl Catalog {
         let client = self.upstream().listenbrainz()?;
         let key = CacheKey::new(
             Source::ListenBrainz,
-            &[
-                "similar_albums_by_one_answer",
-                album,
-                artist,
-                &count.to_string(),
-            ],
+            &["similar_albums_dated", album, artist, &count.to_string()],
         );
         let (lb_album, lb_artist) = (album.to_owned(), artist.to_owned());
         let catalog = self.clone();
@@ -1462,20 +1457,20 @@ impl Catalog {
                                 continue;
                             }
                         };
-                        for group in groups.into_iter().map(|row| row.album) {
-                            if group.release_group_mbid.eq_ignore_ascii_case(&lb_album) {
+                        for group in groups {
+                            if group
+                                .album
+                                .release_group_mbid
+                                .eq_ignore_ascii_case(&lb_album)
+                            {
                                 continue;
                             }
-                            albums.push(AlbumRef {
-                                musicbrainz_id: Some(group.release_group_mbid),
-                                artist_name: Some(if group.artist_name.is_empty() {
-                                    similar_name.clone()
-                                } else {
-                                    group.artist_name
-                                }),
-                                artist_id: Some(similar_mbid.clone()),
-                                ..AlbumRef::titled(group.title)
-                            });
+                            let mut album = album_ref_from_ranked(group);
+                            album
+                                .artist_name
+                                .get_or_insert_with(|| similar_name.clone());
+                            album.artist_id = Some(similar_mbid.clone());
+                            albums.push(album);
                         }
                         if albums.len() >= count as usize {
                             break;
@@ -1578,7 +1573,7 @@ impl Catalog {
     }
 }
 
-/// Convert a kept [`RankedAlbum`] row to the artist page's [`AlbumRef`].
+/// Convert a kept [`RankedAlbum`] row to an [`AlbumRef`].
 fn album_ref_from_ranked(group: RankedAlbum) -> AlbumRef {
     let release_date = group
         .album
