@@ -5,7 +5,10 @@
 	`bring` offers the host to play it on this page.
 -->
 <script lang="ts">
-	import { LogOut, Settings, UserPlus, X } from 'lucide-svelte';
+	import type { Component } from 'svelte';
+	import { LogOut, QrCode, Settings, UserPlus, X } from 'lucide-svelte';
+	import { getMySharesQuery } from '$lib/features/profile/queries/shares.svelte';
+	import { authStore } from '$lib/stores/authStore.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
@@ -27,9 +30,20 @@
 	let { jam, status, bring, onclose }: Props = $props();
 
 	const hosting = $derived(hosts(jam));
+	const shares = getMySharesQuery(() => hosting && authStore.isTrusted);
+	const canShare = $derived(shares.data?.can_share === true);
+	const hasGuests = $derived(jam.people.some((person) => !person.user_id));
+	const showGuestLink = $derived(canShare || hasGuests);
 	let people = $state(false);
 	let settings = $state(false);
+	let guestSheet = $state(false);
+	let GuestLink = $state<Component<{ open: boolean; jam: Jam; canShare: boolean }> | null>(null);
 	let ending = $state(false);
+
+	async function openGuests(): Promise<void> {
+		guestSheet = true;
+		GuestLink ??= (await import('./GuestLink.svelte')).default;
+	}
 
 	// Two lines of names at most, then how many more: fewer fit on a phone.
 	const ALL = 7;
@@ -46,8 +60,13 @@
 			throw new Error("Couldn't end the Jam");
 		});
 
-	const roleOf = ({ host, state }: JamPerson): string =>
-		host ? ' · host' : state === 'invited' ? ' · invited' : '';
+	const roleOf = ({ host, state, user_id }: JamPerson): string => {
+		if (host) return ' · host';
+		if (state === 'invited') return ' · invited';
+		if (state === 'waiting') return ' · at the door';
+		if (!user_id) return ' (guest)';
+		return '';
+	};
 </script>
 
 {#snippet names()}
@@ -60,7 +79,9 @@
 		{#each shown as person, at (person.id)}
 			<StatusChip size="xs" class="max-w-full {some && at >= NARROW ? 'max-md:hidden' : ''}">
 				<span class="flex min-w-0 whitespace-pre">
-					<span class="truncate">{nameOf(person)}</span>{roleOf(person)}
+					<span class="truncate">{nameOf(person)}</span><span class="shrink-0">
+						{roleOf(person)}
+					</span>
 				</span>
 			</StatusChip>
 		{/each}
@@ -104,6 +125,9 @@
 		{@render names()}
 		<div class="-mx-2 flex items-center gap-1">
 			<IconButton icon={UserPlus} label="Invite people" onclick={() => (people = true)} />
+			{#if showGuestLink}
+				<IconButton icon={QrCode} label="Guest link" onclick={() => void openGuests()} />
+			{/if}
 			<IconButton icon={Settings} label="Jam settings" onclick={() => (settings = true)} />
 			<span class="flex-1"></span>
 			<Button variant="danger-ghost" size="sm" class="max-md:h-11" onclick={() => (ending = true)}>
@@ -130,6 +154,9 @@
 <JamPeople bind:open={people} {jam} />
 {#if hosting}
 	<JamSettings bind:open={settings} {jam} />
+	{#if GuestLink}
+		<GuestLink bind:open={guestSheet} {jam} {canShare} />
+	{/if}
 	<ConfirmDialog
 		bind:open={ending}
 		tone="danger"

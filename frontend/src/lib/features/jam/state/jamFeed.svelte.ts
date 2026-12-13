@@ -24,6 +24,8 @@ import {
 	forgetJam,
 	hosts,
 	jamQueryOptions,
+	letGuestIn,
+	sayJamFailed,
 	tellJam,
 	type MyJam
 } from '../queries/jam.svelte';
@@ -94,6 +96,8 @@ export function startJamFeed(userId: string): () => void {
 	let stopped = false;
 	let ends = 0;
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	let doorHadSomeone = false;
+	let doorToast: ToastAction | null = null;
 
 	function follow(copy: MyJam): void {
 		closeOffer(copy);
@@ -109,6 +113,26 @@ export function startJamFeed(userId: string): () => void {
 		if (last && !jam) {
 			jamDrawer.open = false;
 			sayOver(last, copy.parted, left === 'kept');
+		}
+		// One toast when the guest door goes from empty to somebody; never one per person.
+		const atDoor =
+			hosting && jam
+				? jam.people.filter((person) => !person.user_id && person.state === 'waiting')
+				: [];
+		const hadDoor = last?.id === jam?.id && doorHadSomeone;
+		doorHadSomeone = atDoor.length > 0;
+		if (atDoor.length > 0 && !hadDoor) {
+			const first = atDoor[0];
+			const action: ToastAction = {
+				label: 'Let in',
+				run: () =>
+					void letGuestIn(first.id).catch((err) => sayJamFailed(err, "Couldn't let them in"))
+			};
+			doorToast = action;
+			toastStore.show({ message: `${first.name} is at the door`, type: 'info', action });
+		} else if (atDoor.length === 0 && doorToast) {
+			if (get(toastStore)?.action === doorToast) toastStore.hide();
+			doorToast = null;
 		}
 		// Every change puts the end off. One that was asked about is not asked about again.
 		if (ends === (jam?.expires_at ?? 0)) return;

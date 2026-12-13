@@ -26,7 +26,8 @@ const KEPT_OFF = [
 	{ name: 'marked', mark: 'input parameter is undefined or null' },
 	{ name: 'dompurify', mark: 'SAFE_FOR_TEMPLATES' },
 	{ name: '@codemirror', mark: 'cm-editor' },
-	{ name: 'card-bridge-host', mark: 'dn:card-bridge-host' }
+	{ name: 'card-bridge-host', mark: 'dn:card-bridge-host' },
+	{ name: 'uqr', mark: 'Data too long' }
 ];
 
 const BUILD_DIR = 'build';

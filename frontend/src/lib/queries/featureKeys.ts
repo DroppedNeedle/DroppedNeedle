@@ -49,10 +49,11 @@ export const DropImportQueryKeyFactory = {
 		key(userScope(userId), 'drop-import', 'jobs', { all })
 };
 
-// The caller's Jam and the ones that invite them.
+// The caller's Jam, invites, and (only while the host's sheet is open) its guest link.
 export const JamQueryKeyFactory = {
 	feature: 'jam',
-	mine: (userId: UserId) => key(userScope(userId), 'jam', 'mine')
+	mine: (userId: UserId) => key(userScope(userId), 'jam', 'mine'),
+	guests: (userId: UserId, stamp: string) => key(userScope(userId), 'jam', 'guests', stamp)
 };
 
 export const LyricsQueryKeyFactory = {

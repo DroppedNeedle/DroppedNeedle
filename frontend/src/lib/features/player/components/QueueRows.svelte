@@ -36,7 +36,7 @@
 		onremove?: (position: number) => void;
 		removable?: (position: number) => boolean;
 		removeLabel?: (position: number) => string;
-		note?: (position: number) => string | null;
+		note?: Snippet<[number]>;
 		marks?: Snippet<[number]>;
 		source?: Snippet<[number]>;
 		/** Songs that will not play in their turn. */
@@ -257,7 +257,6 @@
 			{@const isPlayed = position < current}
 			{@const isNext = position > current}
 			{@const isDimmed = dimmed(position)}
-			{@const by = note?.(position)}
 			<!-- A row that plays is a button; any other holds its own controls and takes no focus. -->
 			<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 			<div
@@ -320,10 +319,7 @@
 					</p>
 					<p class="dn-queue-artist flex text-xs text-muted">
 						<span class="truncate">{item.artistName}</span>
-						{#if by}
-							<span class="shrink-0" aria-hidden="true">&nbsp;·&nbsp;</span>
-							<b class="max-w-3/4 shrink-0 truncate font-semibold text-base-content">{by}</b>
-						{/if}
+						{@render note?.(position)}
 					</p>
 				</div>
 
