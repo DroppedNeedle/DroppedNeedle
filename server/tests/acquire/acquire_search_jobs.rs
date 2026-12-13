@@ -4773,6 +4773,10 @@ async fn fit_other_edition_promotes_deezer_misfit_on_unpinned_download_and_skips
     );
     assert_eq!(payload.candidates[2].view.source, "deezer");
     assert_eq!(payload.candidates[2].view.tier, CandidateTier::Possible);
+    assert!(
+        payload.candidates[2].holds_nothing(),
+        "an album of other songs holds none of the edition"
+    );
     assert_eq!(
         payload.candidates[2].pin,
         Pin::Release {
