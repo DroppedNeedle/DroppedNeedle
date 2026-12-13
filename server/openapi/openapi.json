@@ -12705,7 +12705,7 @@
         "tags": [
           "jam"
         ],
-        "summary": "Rename your Jam, or say whether songs wait for your OK. The host only.",
+        "summary": "Rename your Jam, or change whether songs wait or members can skip and move\nsongs. The host only.",
         "operationId": "change_jam_settings",
         "requestBody": {
           "content": {
@@ -13401,6 +13401,94 @@
         ]
       }
     },
+    "/api/v3/jam/playing/ask": {
+      "post": {
+        "tags": [
+          "jam"
+        ],
+        "summary": "Ask the host's playing device to skip or seek. The host on any page, and\naccounts in the Jam once the host turns it on.",
+        "operationId": "ask_jam_playing",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JamPlayingAsk"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What changed, or the Jam as it is when another song plays or a wish is still waiting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JamChanged"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A bad or unexpected position (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the host can do that",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "You are in no Jam",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The Jam is paused or playing from an app (CONFLICT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/jam/songs": {
       "post": {
         "tags": [
@@ -13580,7 +13668,7 @@
         "tags": [
           "jam"
         ],
-        "summary": "Move songs of your Jam, and let in those that wait. Nothing goes before\nthe song playing. The host only.",
+        "summary": "Move songs of a Jam, or (host only) let in those that wait. Nothing goes\nbefore the song playing. Members may move upcoming songs once the host\nturns it on.",
         "operationId": "place_jam_songs",
         "requestBody": {
           "content": {
@@ -13624,7 +13712,7 @@
             }
           },
           "403": {
-            "description": "You do not host it",
+            "description": "Only the host can do that",
             "content": {
               "application/json": {
                 "schema": {
@@ -62883,6 +62971,36 @@
           }
         }
       },
+      "JamAsk": {
+        "type": "object",
+        "description": "A wish written beside the line for the host's playing device to carry out.",
+        "required": [
+          "does",
+          "song_id",
+          "at_ms"
+        ],
+        "properties": {
+          "at_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the server took the wish, unix milliseconds."
+          },
+          "does": {
+            "$ref": "#/components/schemas/JamSteerAction",
+            "description": "What was asked for."
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Where to seek, milliseconds; present only when `does` is `seek`."
+          },
+          "song_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The song on the line when the person pressed."
+          }
+        }
+      },
       "JamChanged": {
         "type": "object",
         "description": "`jam_changed`: what a Jam looks like after a change, sent to everyone in\nit. Every change raises `revision` by one, and messages leave in that\norder. What did not move is absent, so someone who holds the revision\nbefore this one takes it as it is, and anyone else reads the Jam again.\nReading a Jam answers the same shape with nothing left out.\n\nTwo things change with no message and no new revision: a person whose\naccount is deleted is gone, a host with the whole Jam, and one who chose\nanother display name has it. Only a read, or the next message with\n`people`, shows either, and that comes with the next song at the latest.",
@@ -62893,6 +63011,7 @@
           "expires_at",
           "name",
           "songs_wait",
+          "members_steer",
           "playing",
           "songs"
         ],
@@ -62905,6 +63024,10 @@
           "id": {
             "type": "string",
             "description": "The Jam."
+          },
+          "members_steer": {
+            "type": "boolean",
+            "description": "Whether everyone with an account in the Jam may skip, seek and move\nsongs. Guests never may."
           },
           "name": {
             "type": "string",
@@ -63165,6 +63288,10 @@
           "is_playing"
         ],
         "properties": {
+          "asked": {
+            "$ref": "#/components/schemas/JamAsk",
+            "description": "A wish written beside the line for the host's playing device to carry\nout; cleared once obeyed or moot."
+          },
           "at_ms": {
             "type": "integer",
             "format": "int64",
@@ -63191,6 +63318,33 @@
             "type": "integer",
             "format": "int64",
             "description": "The song."
+          }
+        }
+      },
+      "JamPlayingAsk": {
+        "type": "object",
+        "description": "What a person in the Jam asks the host's playing device to do.",
+        "required": [
+          "does",
+          "song_id"
+        ],
+        "properties": {
+          "does": {
+            "$ref": "#/components/schemas/JamSteerAction",
+            "description": "What to do: skip forward, skip back, or seek."
+          },
+          "position_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Where to seek, milliseconds; required for `seek`, absent otherwise."
+          },
+          "song_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The song on the line when the person pressed."
           }
         }
       },
@@ -63224,6 +63378,13 @@
         "type": "object",
         "description": "The host's settings. What is absent stays.",
         "properties": {
+          "members_steer": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether everyone with an account in the Jam may skip, seek and move\nsongs. Guests never may."
+          },
           "name": {
             "type": [
               "string",
@@ -63357,6 +63518,15 @@
         ],
         "description": "A Jam to start from what the caller's page plays."
       },
+      "JamSteerAction": {
+        "type": "string",
+        "description": "What a person in the Jam asked the host's playing device to do.",
+        "enum": [
+          "next",
+          "previous",
+          "seek"
+        ]
+      },
       "JamWord": {
         "type": "object",
         "description": "What a page of the host's says about the song it plays.",
@@ -63366,6 +63536,14 @@
           "is_playing"
         ],
         "properties": {
+          "answered_at_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The `at_ms` of a wish on the line that this word answers."
+          },
           "at_ms": {
             "type": [
               "integer",

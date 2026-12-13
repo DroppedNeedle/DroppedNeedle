@@ -117,7 +117,7 @@ impl List {
         songs.map(|song| song.id)
     }
 
-    fn line_at(&self) -> usize {
+    pub(super) fn line_at(&self) -> usize {
         self.place_of(self.line).unwrap_or(0)
     }
 }

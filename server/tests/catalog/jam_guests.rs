@@ -367,6 +367,7 @@ async fn guests_keep_the_jams_rules() {
         is_playing: true,
         at_ms: None,
         fade: None,
+        answered_at_ms: None,
     };
     let started = jams
         .start("user-ada", &tracks(1..=2), word, Vec::new())

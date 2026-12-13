@@ -14,8 +14,9 @@ use crate::local::sql::LIVE_TRACK;
 droppedneedle_kernel::sql! {
     /// Columns shared by [`MINE`] and [`MINE_GUEST`]. Never carries `guest_door`.
     fragment JAM_COLS = "SELECT j.id AS id, j.name AS name, j.songs_wait AS songs_wait, \
-         j.playing_json AS playing, j.revision AS revision, j.expires_at AS expires_at, \
-         p.id AS me, h.id AS host, p.user_id IS NULL AS guest, p.guest_name AS guest_name \
+         j.members_steer AS members_steer, j.playing_json AS playing, j.revision AS revision, \
+         j.expires_at AS expires_at, p.id AS me, h.id AS host, p.user_id IS NULL AS guest, \
+         p.guest_name AS guest_name \
          FROM catalog_jam_people p \
          JOIN catalog_jams j ON j.id = p.jam_id AND j.expires_at > ?2 \
          JOIN catalog_jam_people h ON h.jam_id = j.id AND h.user_id = j.host_user_id ";
@@ -29,6 +30,7 @@ droppedneedle_kernel::sql! {
         id: String,
         name: String,
         songs_wait: bool,
+        members_steer: bool,
         playing: JamPlaying,
         revision: i64,
         expires_at: Millis,
@@ -157,10 +159,12 @@ droppedneedle_kernel::sql! {
     pub(super) JOIN = "UPDATE catalog_jam_people SET state = 'joined' WHERE id = ?1";
     /// Person `?1` is out. Their songs stay, with no name.
     pub(super) DROP_PERSON = "DELETE FROM catalog_jam_people WHERE id = ?1";
-    /// Jam `?1` after a change: its name, whether songs wait, what plays,
-    /// when it goes, and the next revision, which this answers.
-    pub(super) SAVE = "UPDATE catalog_jams SET name = ?2, songs_wait = ?3, playing_json = ?4, \
-         expires_at = ?5, revision = revision + 1 WHERE id = ?1 RETURNING revision";
+    /// Jam `?1` after a change: its name, whether songs wait, whether
+    /// members may skip and move songs, what plays, when it goes, and the
+    /// next revision, which this answers.
+    pub(super) SAVE = "UPDATE catalog_jams SET name = ?2, songs_wait = ?3, \
+         members_steer = ?4, playing_json = ?5, expires_at = ?6, \
+         revision = revision + 1 WHERE id = ?1 RETURNING revision";
     /// Jam `?1` ends; its people and songs go with it.
     pub(super) END = "DELETE FROM catalog_jams WHERE id = ?1";
     /// Jams that were over at `?1` go. The one scan here, of a row per Jam.

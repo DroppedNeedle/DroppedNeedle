@@ -60,6 +60,7 @@ const change = (revision: number, what: Partial<JamChanged> = {}): JamChanged =>
 		expires_at: now + 8 * 3_600_000,
 		name: "Harvey's Jam",
 		songs_wait: true,
+		members_steer: false,
 		playing: { player: 'page', song_id: 2, position_ms: 0, at_ms: now, is_playing: true },
 		songs: [],
 		...what

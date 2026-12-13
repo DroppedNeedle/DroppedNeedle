@@ -19,7 +19,7 @@ use droppedneedle_kernel::events::{
 use super::rules::{List, Song};
 use super::service::{CROWD, GONE, JamError, JamService, Result, Who};
 use super::sql::{self, JamRow, PersonRow, SongRow};
-use super::{IDLE_MS, MAX_PEOPLE, MAX_SENT};
+use super::{IDLE_MS, MAX_PEOPLE, MAX_SENT, OBEY_MS};
 
 /// A live Jam as a change leaves it, and what there is to tell besides.
 pub(super) struct Change<'a> {
@@ -59,6 +59,16 @@ impl<'a> Change<'a> {
     /// The one right there is, besides a person's to their own songs.
     pub(super) fn host_only(&self) -> Result<()> {
         if self.is_host() {
+            Ok(())
+        } else {
+            Err(JamError::NotAllowed("Only the host can do that"))
+        }
+    }
+
+    /// Skipping, seeking and moving songs: the host's, and everyone's with an
+    /// account once the host lets them.
+    pub(super) fn steers(&self) -> Result<()> {
+        if self.is_host() || (self.row.members_steer && !self.row.guest) {
             Ok(())
         } else {
             Err(JamError::NotAllowed("Only the host can do that"))
@@ -187,9 +197,14 @@ impl<'a> Change<'a> {
 
     /// Apply a host word to the line: a new song must have a place, is marked
     /// played (pulling passed requests right after it), and sends people along.
-    pub(super) fn word(&mut self, playing: JamPlaying) -> Result<()> {
+    pub(super) fn word(
+        &mut self,
+        mut playing: JamPlaying,
+        answered_at_ms: Option<i64>,
+    ) -> Result<()> {
+        let same_song = self.row.playing.song_id == playing.song_id;
         // The same song, paused or at another spot, moves nothing.
-        if self.row.playing.song_id != playing.song_id {
+        if !same_song {
             let list = &mut self.songs()?.list;
             if list.place_of(playing.song_id).is_none() {
                 return Err(JamError::Conflict(GONE));
@@ -199,6 +214,14 @@ impl<'a> Change<'a> {
             // tells a Jam of one.
             self.people_moved = true;
         }
+        let same_player = self.row.playing.player == playing.player;
+        playing.asked = self.row.playing.asked.take().filter(|asked| {
+            same_song
+                && same_player
+                && playing.is_playing
+                && answered_at_ms != Some(asked.at_ms)
+                && self.now - asked.at_ms < OBEY_MS
+        });
         self.row.playing = playing;
         Ok(())
     }
@@ -219,6 +242,7 @@ impl<'a> Change<'a> {
                 row.id,
                 row.name,
                 row.songs_wait,
+                row.members_steer,
                 row.playing,
                 row.expires_at
             ],
@@ -350,6 +374,7 @@ pub(super) fn message(jam: JamRow, now_ms: i64) -> JamChanged {
         expires_at: jam.expires_at.0,
         name: jam.name,
         songs_wait: jam.songs_wait,
+        members_steer: jam.members_steer,
         playing: jam.playing,
         people: None,
         queue: None,

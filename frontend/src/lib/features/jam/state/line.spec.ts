@@ -18,6 +18,7 @@ const jamWith = (playing: Jam['playing']): Jam => ({
 	expires_at: at(3600),
 	name: "Harvey's Jam",
 	songs_wait: true,
+	members_steer: false,
 	playing,
 	people: [{ id: 1, user_id: 'harvey', name: 'Harvey', host: true, state: 'joined' }],
 	queue: [7, 8],

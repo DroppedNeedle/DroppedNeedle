@@ -7,11 +7,14 @@ use std::time::Duration;
 
 use droppedneedle_auth::users::roles::Role;
 use droppedneedle_catalog::jam::{
-    IDLE_MS, JamError, JamService, JamWord, KEPT_PLAYED, MAX_HELD, MAX_PEOPLE,
+    AppReport, IDLE_MS, JamError, JamService, JamWord, KEPT_PLAYED, LOCK_MS, MAX_HELD, MAX_PEOPLE,
+    OBEY_MS, Who,
 };
 use droppedneedle_catalog::local::store::LocalCatalog;
 use droppedneedle_kernel::db::{DbError, Lane};
-use droppedneedle_kernel::events::{PlayQueueChanged, Subscription, UserNotice, new_event_id};
+use droppedneedle_kernel::events::{
+    EventHub, JamSteerAction, PlayQueueChanged, Subscription, UserNotice, new_event_id,
+};
 use futures_util::future::join_all;
 use serde_json::{Value, json};
 
@@ -75,6 +78,15 @@ pub(super) fn takes(songs: &[&Value]) -> Call {
 pub(super) fn plays(song: &Value) -> Call {
     let body = json!({"player": "desk", "song_id": song, "position_ms": 0, "is_playing": true});
     to("PUT", "/playing", body)
+}
+
+/// Ask the host's playing device to skip or seek on `song`.
+pub(super) fn steers(does: &str, song: &Value, position_ms: Option<i64>) -> Call {
+    let mut body = json!({"does": does, "song_id": song});
+    if let Some(ms) = position_ms {
+        body["position_ms"] = json!(ms);
+    }
+    to("POST", "/playing/ask", body)
 }
 
 /// `call` with `field` of its body set to `value`.
@@ -372,7 +384,7 @@ async fn a_jam_is_shared_with_the_people_invited_and_tells_each_change() {
     };
     let expected = json!({
         "id": jam["id"], "revision": 1, "now_ms": jam["now_ms"], "expires_at": jam["expires_at"],
-        "name": "Ada's Jam", "songs_wait": true,
+        "name": "Ada's Jam", "songs_wait": true, "members_steer": false,
         "playing": {
             "player": "desk", "song_id": queue[0], "position_ms": 1500,
             "at_ms": jam["playing"]["at_ms"], "is_playing": true,
@@ -409,6 +421,7 @@ async fn a_jam_is_shared_with_the_people_invited_and_tells_each_change() {
             puts_out(person),
             places(&[song], None),
             plays(song),
+            steers("next", song, None),
             with(adds(&["t9"]), "next", json!(true)),
             takes(&[song]),
             adds(&["t9"]),
@@ -461,7 +474,7 @@ async fn a_jam_is_shared_with_the_people_invited_and_tells_each_change() {
 
     // Someone who joined reads all of it, adds, takes out their own and
     // leaves. The rest is the host's.
-    for call in everything(&queue[1], &people[0]["id"]).into_iter().take(6) {
+    for call in everything(&queue[1], &people[0]["id"]).into_iter().take(7) {
         pages.refuse(&sam, call, HOST_ONLY).await;
     }
     pages.refuse(&sam, takes(&[&queue[1]]), NOT_THEIRS).await;
@@ -616,6 +629,151 @@ async fn a_jam_is_shared_with_the_people_invited_and_tells_each_change() {
         pages.refuse(&ada, call, refusal).await;
     }
 
+    // Member steering: off at first (host's other device can still ask), then
+    // on: members move upcoming songs (never waiting or already-played) and
+    // write wishes that survive in-flight words until answered or moot.
+    let line_song = queue[2].clone();
+    let host_ask = pages.change(&ada, steers("next", &line_song, None)).await;
+    let host_asked_at = host_ask["playing"]["asked"]["at_ms"]
+        .as_i64()
+        .expect("asked at_ms");
+    let cleared = pages
+        .change(
+            &ada,
+            with(plays(&line_song), "answered_at_ms", json!(host_asked_at)),
+        )
+        .await;
+    assert_eq!(cleared["playing"].get("asked"), None);
+
+    // Waiting song of Sam's, while songs_wait is still on.
+    pages.change(&sam, adds(&["t15"])).await;
+    let waiting_15 = pages.song("15");
+    let seven = pages.song("7");
+    let settings = |body: Value| to("PATCH", "", body);
+    pages
+        .change(&ada, settings(json!({"members_steer": true})))
+        .await;
+    assert_eq!(pages.host.held["members_steer"], json!(true));
+
+    // Member can reorder upcoming songs, but never let in waiting songs
+    // (alone or mixed) or pull already-played songs before the line.
+    pages.change(&sam, places(&[&four], Some(&line_song))).await;
+    assert_eq!(
+        pages.titles("queue"),
+        ["1", "2", "5", "3", "4", "7", "592", "6", "6"]
+    );
+    pages
+        .change(&sam, places(&[&seven], Some(&line_song)))
+        .await;
+    assert_eq!(pages.titles("queue"), order);
+    for call in [
+        places(&[&waiting_15], None),
+        places(&[&four, &waiting_15], Some(&line_song)),
+        places(&[&queue[0]], Some(&line_song)),
+    ] {
+        pages.refuse(&sam, call, HOST_ONLY).await;
+    }
+
+    // Bad positions are refused before writing.
+    let no_spot = (400, "A spot in a song is 0 to a week in");
+    let seek_only = (400, "Only seek takes a position");
+    for (call, refusal) in [
+        (steers("seek", &line_song, None), no_spot),
+        (steers("seek", &line_song, Some(-1)), no_spot),
+        (
+            steers("seek", &line_song, Some(7 * 24 * 3600 * 1000 + 1)),
+            no_spot,
+        ),
+        (steers("next", &line_song, Some(0)), seek_only),
+        (steers("previous", &line_song, Some(1000)), seek_only),
+    ] {
+        pages.refuse(&sam, call, refusal).await;
+    }
+
+    // Wish survives an in-flight word without matching answered_at_ms, and
+    // clears on matching answered_at_ms, song change, pause, take, or switch-off.
+    let sought = pages
+        .change(&sam, steers("seek", &line_song, Some(12_000)))
+        .await;
+    let asked_at = sought["playing"]["asked"]["at_ms"].as_i64().expect("at_ms");
+    assert_eq!(
+        sought["playing"]["asked"],
+        json!({"does": "seek", "song_id": line_song, "position_ms": 12_000, "at_ms": asked_at})
+    );
+    let inflight = pages
+        .change(&ada, with(plays(&line_song), "position_ms", json!(5000)))
+        .await;
+    assert_eq!(
+        inflight["playing"]["asked"], sought["playing"]["asked"],
+        "in-flight word without answered_at_ms must keep wish"
+    );
+    let answered = pages
+        .change(
+            &ada,
+            with(
+                with(plays(&line_song), "position_ms", json!(12_000)),
+                "answered_at_ms",
+                json!(asked_at),
+            ),
+        )
+        .await;
+    assert_eq!(answered["playing"].get("asked"), None);
+
+    // Song change clears a wish without needing answered_at_ms.
+    pages.change(&sam, steers("next", &line_song, None)).await;
+    let moved = pages.change(&ada, plays(&seven)).await;
+    assert_eq!(moved["playing"].get("asked"), None);
+    pages.change(&ada, plays(&line_song)).await;
+
+    // Pause clears a wish, and asking while paused is 409.
+    pages
+        .change(&sam, steers("previous", &line_song, None))
+        .await;
+    let paused_line = pages
+        .change(&ada, with(plays(&line_song), "is_playing", json!(false)))
+        .await;
+    assert_eq!(paused_line["playing"].get("asked"), None);
+    pages
+        .refuse(
+            &sam,
+            steers("next", &line_song, None),
+            (409, "The Jam is paused"),
+        )
+        .await;
+    pages.change(&ada, plays(&line_song)).await;
+
+    // Taking over on another device clears a wish.
+    pages.change(&sam, steers("next", &line_song, None)).await;
+    let taken = pages
+        .change(
+            &ada,
+            with(
+                with(plays(&line_song), "player", json!("phone")),
+                "take",
+                json!(true),
+            ),
+        )
+        .await;
+    assert_eq!(taken["playing"].get("asked"), None);
+    pages
+        .change(&ada, with(plays(&line_song), "take", json!(true)))
+        .await;
+
+    // Turning members_steer off clears any waiting wish and revokes steering.
+    pages.change(&sam, steers("next", &line_song, None)).await;
+    let off = pages
+        .change(&ada, settings(json!({"members_steer": false})))
+        .await;
+    assert_eq!(off["members_steer"], json!(false));
+    assert_eq!(off["playing"].get("asked"), None);
+    pages
+        .refuse(&sam, steers("next", &line_song, None), HOST_ONLY)
+        .await;
+    pages
+        .refuse(&sam, places(&[&four], Some(&line_song)), HOST_ONLY)
+        .await;
+    pages.change(&sam, takes(&[&waiting_15])).await;
+
     // Taking out: Sam his own, nobody the one playing.
     pages.refuse(&sam, takes(&[&late, &four]), NOT_THEIRS).await;
     pages.change(&sam, takes(&[&late, &nobody])).await;
@@ -623,7 +781,6 @@ async fn a_jam_is_shared_with_the_people_invited_and_tells_each_change() {
     pages.refuse(&ada, takes(&[&nobody]), GONE).await;
 
     // Settings. Songs waiting already go on waiting, new ones do not.
-    let settings = |body: Value| to("PATCH", "", body);
     pages.change(&sam, adds(&["t8"])).await;
     let open = json!({"name": "  Road trip ", "songs_wait": false});
     pages.change(&ada, settings(open)).await;
@@ -855,6 +1012,7 @@ async fn a_jam_goes_8_hours_after_its_last_change() {
         is_playing: true,
         at_ms: None,
         fade: None,
+        answered_at_ms: None,
     };
     let start = |host: &'static str, range| {
         let (jams, tracks) = (&jams, tracks(range));
@@ -892,4 +1050,198 @@ async fn a_jam_goes_8_hours_after_its_last_change() {
     let late = jams.join("user-sam", &new.id).await;
     assert!(matches!(late, Err(JamError::NotFound)), "{late:?}");
     jams.join("user-sam", &again.id).await.expect("joins");
+}
+
+/// Steering windows (5 s lock, 8 s obey), overwritten wishes, guests never
+/// steering, and app-hosted refusal.
+#[tokio::test]
+async fn jam_steer_windows_guests_and_apps() {
+    let rig = AuthRig::new("jam-steer-clock").await;
+    let db = rig.platform.db.clone();
+    for name in ["ada", "sam"] {
+        rig.seed_user(name, Role::Admin).await;
+    }
+    db.write(Lane::Foreground, "test.seed", |tx| {
+        tx.execute_batch(LIBRARY)?;
+        tx.execute_batch("UPDATE auth_users SET display_name_chosen = 1")?;
+        Ok::<_, DbError>(())
+    })
+    .await
+    .expect("seeds");
+    let jams = JamService::new(&rig.platform, LocalCatalog::new(db.clone()));
+    let word = |answered_at_ms| JamWord {
+        player: "desk".to_owned(),
+        position_ms: 0,
+        is_playing: true,
+        at_ms: None,
+        fade: None,
+        answered_at_ms,
+    };
+    let started = jams
+        .start(
+            "user-ada",
+            &tracks(1..=3),
+            word(None),
+            vec!["user-sam".to_owned()],
+        )
+        .await
+        .expect("starts");
+    jams.join("user-sam", &started.id).await.expect("joins");
+    jams.settings("user-ada", None, None, Some(true))
+        .await
+        .expect("steer on");
+    let queue = started.queue.expect("queue");
+    let (s0, s1, s2) = (queue[0], queue[1], queue[2]);
+    let sam = Who::Account("user-sam".to_owned());
+
+    let mut host_stream = rig.platform.events.subscribe("user-ada");
+    async fn drain(events: &EventHub, stream: &mut Subscription) -> usize {
+        let mark = new_event_id();
+        events.notify(
+            "user-ada",
+            UserNotice::PlayQueueChanged(PlayQueueChanged {
+                changed_at: 0,
+                changed_by: mark.clone(),
+            }),
+        );
+        let mut count = 0;
+        loop {
+            let frame = stream.next().await.expect("open");
+            let data: Value = serde_json::from_str(frame.data()).expect("json");
+            if data["changed_by"] == mark.as_str() {
+                return count;
+            }
+            if frame.name() == "jam_changed" {
+                count += 1;
+            }
+        }
+    }
+    drain(&rig.platform.events, &mut host_stream).await;
+
+    // Another song on the line: no-op, same revision, no message, expires_at kept.
+    let before = jams.mine("user-ada").await.unwrap().jam.unwrap();
+    rig.clock().advance(1_000);
+    let noop = jams
+        .ask(sam.clone(), JamSteerAction::Next, s1, None)
+        .await
+        .expect("noop");
+    assert_eq!(noop.revision, before.revision);
+    assert_eq!(noop.expires_at, before.expires_at);
+    assert_eq!(noop.playing.asked, None);
+    assert_eq!(drain(&rig.platform.events, &mut host_stream).await, 0);
+
+    // First wish writes asked, advances revision and expires_at, sends 1 message.
+    let first = jams
+        .ask(sam.clone(), JamSteerAction::Next, s0, None)
+        .await
+        .expect("first");
+    let first_at = first.playing.asked.as_ref().expect("asked").at_ms;
+    assert_eq!(first.revision, before.revision + 1);
+    assert!(first.expires_at > before.expires_at);
+    assert_eq!(drain(&rig.platform.events, &mut host_stream).await, 1);
+
+    // Within 5 s (LOCK_MS - 1): no-op.
+    rig.clock().advance(LOCK_MS - 1);
+    let locked = jams
+        .ask(sam.clone(), JamSteerAction::Previous, s0, None)
+        .await
+        .expect("locked");
+    assert_eq!(locked.revision, first.revision);
+    assert_eq!(locked.expires_at, first.expires_at);
+    assert_eq!(locked.playing.asked, first.playing.asked);
+    assert_eq!(drain(&rig.platform.events, &mut host_stream).await, 0);
+
+    // At 5 s (LOCK_MS): overwrites with fresh at_ms and sends 1 message.
+    rig.clock().advance(1);
+    let second = jams
+        .ask(sam.clone(), JamSteerAction::Seek, s0, Some(30_000))
+        .await
+        .expect("second");
+    let second_at = second.playing.asked.as_ref().expect("asked").at_ms;
+    assert_eq!(second.revision, first.revision + 1);
+    assert_eq!(second_at, first_at + LOCK_MS);
+    assert_eq!(drain(&rig.platform.events, &mut host_stream).await, 1);
+
+    // Late word answering the first wish (old answered_at_ms) keeps the newer wish.
+    let stale_ack = jams
+        .playing("user-ada", s0, word(Some(first_at)), false)
+        .await
+        .expect("stale ack");
+    assert_eq!(stale_ack.playing.asked, second.playing.asked);
+
+    // Under 8 s (OBEY_MS - 1) from second_at: word without ack still keeps it.
+    rig.clock().advance(OBEY_MS - 1);
+    let kept = jams
+        .playing("user-ada", s0, word(None), false)
+        .await
+        .expect("kept");
+    assert_eq!(kept.playing.asked, second.playing.asked);
+
+    // At 8 s (OBEY_MS): word drops the expired wish.
+    rig.clock().advance(1);
+    let dropped = jams
+        .playing("user-ada", s0, word(None), false)
+        .await
+        .expect("dropped");
+    assert_eq!(dropped.playing.asked, None);
+
+    // Guests never steer, even with members_steer on.
+    let door = jams
+        .open_guest_door("user-ada")
+        .await
+        .expect("door")
+        .door
+        .expect("open");
+    let guest = jams
+        .knock(&started.id, &door, true, "Pat", "tok-steer")
+        .await
+        .expect("guest joins");
+    let guest_who = Who::Guest(guest.person_id);
+    for err in [
+        jams.ask(guest_who.clone(), JamSteerAction::Next, s0, None)
+            .await
+            .unwrap_err(),
+        jams.place(guest_who, vec![s2], Some(s0)).await.unwrap_err(),
+    ] {
+        assert!(
+            matches!(err, JamError::NotAllowed("Only the host can do that")),
+            "{err:?}"
+        );
+    }
+
+    // While an app plays the Jam, ask returns 409 Conflict.
+    jams.to_come("user-ada", "Feishin").await.expect("open app");
+    jams.playing(
+        "user-ada",
+        s0,
+        JamWord {
+            is_playing: false,
+            ..word(None)
+        },
+        false,
+    )
+    .await
+    .expect("pause web");
+    jams.app_plays(
+        "user-ada",
+        "Feishin",
+        AppReport {
+            track_id: "t1".to_owned(),
+            position_ms: Some(1_000),
+            playing: true,
+        },
+    )
+    .await
+    .expect("app takes");
+    let app_refused = jams
+        .ask(sam, JamSteerAction::Next, s0, None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            app_refused,
+            JamError::Conflict("The host is playing from an app")
+        ),
+        "{app_refused:?}"
+    );
 }

@@ -11,17 +11,20 @@ use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_kernel::db::{Db, DbError, Lane};
 use droppedneedle_kernel::events::{
-    EventHub, JamChanged, JamPersonState, JamPlaying, JamSong, PlayQueueTrack, UserNotice,
+    EventHub, JamAsk, JamChanged, JamPersonState, JamPlaying, JamSong, JamSteerAction,
+    PlayQueueTrack, UserNotice,
 };
 use droppedneedle_kernel::ids::IdGenerator;
 use droppedneedle_kernel::platform::Platform;
 
-use super::app::{HostApps, player_id};
+use super::app::{HostApps, is_app_player, player_id};
 use super::change::{Change, Lists, add_person, jam_of, message, people_of, songs_of};
 use super::guests::check_guest_song_caps;
 use super::rules::Spot;
 use super::sql::{self, InviteRow, InvitedRow, PlaylistRow};
-use super::{IDLE_MS, JamInvite, JamPlaylist, JamWord, MAX_HELD, MAX_PEOPLE, MAX_SONGS, MyJam};
+use super::{
+    IDLE_MS, JamInvite, JamPlaylist, JamWord, LOCK_MS, MAX_HELD, MAX_PEOPLE, MAX_SONGS, MyJam,
+};
 use crate::local::store::LocalCatalog;
 use crate::local::stores::StoreError;
 
@@ -116,6 +119,7 @@ impl JamWord {
                 .unwrap_or(now),
             is_playing: self.is_playing,
             fade: self.fade,
+            asked: None,
         })
     }
 }
@@ -298,13 +302,15 @@ impl JamService {
         self.whole(host).await
     }
 
-    /// Rename the host's Jam, and say whether songs wait for an OK. Songs
-    /// already waiting go on waiting.
+    /// Rename the host's Jam, and say whether songs wait for an OK or members
+    /// may skip, seek and move songs. Songs already waiting go on waiting;
+    /// turning `members_steer` off clears any waiting wish.
     pub async fn settings(
         &self,
         host: &str,
         name: Option<&str>,
         songs_wait: Option<bool>,
+        members_steer: Option<bool>,
     ) -> Result<JamChanged> {
         let name = name.map(|name| name.trim().to_owned());
         if name
@@ -320,6 +326,12 @@ impl JamService {
             }
             if let Some(songs_wait) = songs_wait {
                 jam.row.songs_wait = songs_wait;
+            }
+            if let Some(members_steer) = members_steer {
+                jam.row.members_steer = members_steer;
+                if !members_steer {
+                    jam.row.playing.asked = None;
+                }
             }
             Ok(())
         })
@@ -469,10 +481,10 @@ impl JamService {
     }
 
     /// Give songs a place after the song `after`, or their turn without
-    /// one. It moves songs, and lets in those that wait.
+    /// one. It moves songs, and (for the host) lets in those that wait.
     pub async fn place(
         &self,
-        host: &str,
+        who: Who,
         song_ids: Vec<i64>,
         after: Option<i64>,
     ) -> Result<JamChanged> {
@@ -483,8 +495,9 @@ impl JamService {
         if after.is_some_and(|after| song_ids.contains(&after)) {
             return Err(JamError::Invalid("A song can't go after itself"));
         }
-        self.change(Who::Account(host.to_owned()), "jam.place", move |jam| {
-            jam.host_only()?;
+        self.change(who, "jam.place", move |jam| {
+            jam.steers()?;
+            let host = jam.is_host();
             let list = &mut jam.songs()?.list;
             if song_ids.contains(&list.line) {
                 return Err(JamError::Conflict(PLAYING));
@@ -495,8 +508,67 @@ impl JamService {
             {
                 return Err(JamError::Conflict(GONE));
             }
+            if !host {
+                let line_at = list.line_at();
+                if !song_ids
+                    .iter()
+                    .all(|id| list.place_of(*id).is_some_and(|at| at > line_at))
+                {
+                    return Err(JamError::NotAllowed("Only the host can do that"));
+                }
+            }
             list.place(&song_ids, after.map_or(Spot::Turn, Spot::After));
             Ok(())
+        })
+        .await
+    }
+
+    /// Write a wish beside the line for the host's playing device to carry out.
+    /// Does nothing (same revision, no message) if another song is on the line
+    /// or a wish under [`LOCK_MS`] old is already waiting.
+    pub async fn ask(
+        &self,
+        who: Who,
+        does: JamSteerAction,
+        song_id: i64,
+        position_ms: Option<i64>,
+    ) -> Result<JamChanged> {
+        match (does, position_ms) {
+            (JamSteerAction::Seek, Some(ms)) if (0..=MAX_POSITION_MS).contains(&ms) => {}
+            (JamSteerAction::Seek, _) => {
+                return Err(JamError::Invalid("A spot in a song is 0 to a week in"));
+            }
+            (JamSteerAction::Next | JamSteerAction::Previous, None) => {}
+            (JamSteerAction::Next | JamSteerAction::Previous, Some(_)) => {
+                return Err(JamError::Invalid("Only seek takes a position"));
+            }
+        }
+        let jams = self.clone();
+        self.write("jam.ask", move |conn, now| {
+            let mut jam = Change::of(conn, &who, now)?;
+            jam.steers()?;
+            if !jam.row.playing.is_playing {
+                return Err(JamError::Conflict("The Jam is paused"));
+            }
+            if is_app_player(&jam.row.playing.player) {
+                return Err(JamError::Conflict("The host is playing from an app"));
+            }
+            let busy = jam
+                .row
+                .playing
+                .asked
+                .as_ref()
+                .is_some_and(|asked| now - asked.at_ms < LOCK_MS);
+            if jam.row.playing.song_id != song_id || busy {
+                return Ok(message(jam.row, now));
+            }
+            jam.row.playing.asked = Some(JamAsk {
+                does,
+                song_id,
+                position_ms,
+                at_ms: now,
+            });
+            jam.save(&jams)
         })
         .await
     }
@@ -510,6 +582,7 @@ impl JamService {
         word: JamWord,
         take: bool,
     ) -> Result<JamChanged> {
+        let answered = word.answered_at_ms;
         // Held against the time it arrives, not the one its write gets a turn.
         let playing = word.about(song_id, self.clock.now_ms())?;
         let (jams, user) = (self.clone(), host.to_owned());
@@ -519,7 +592,7 @@ impl JamService {
                 return Err(JamError::PlaysElsewhere);
             }
             let shut_apps = take || (!jam.row.playing.is_playing && playing.is_playing);
-            jam.word(playing)?;
+            jam.word(playing, answered)?;
             if shut_apps {
                 let db = jams.db().clone();
                 db.on_commit(move || jams.shut_all_apps(&user));

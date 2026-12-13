@@ -63,6 +63,7 @@ const makeJam = (
 		expires_at: now + 8 * 3_600_000,
 		name: "Harvey's Jam",
 		songs_wait: true,
+		members_steer: false,
 		playing: { player: 'page', song_id: 1, position_ms: 0, at_ms: now, is_playing: true },
 		people,
 		queue: [1, 2],

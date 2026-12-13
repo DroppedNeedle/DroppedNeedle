@@ -3835,7 +3835,10 @@ export interface paths {
         delete: operations["leave_jam"];
         options?: never;
         head?: never;
-        /** Rename your Jam, or say whether songs wait for your OK. The host only. */
+        /**
+         * Rename your Jam, or change whether songs wait or members can skip and move
+         *     songs. The host only.
+         */
         patch: operations["change_jam_settings"];
         trace?: never;
     };
@@ -3931,6 +3934,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/jam/playing/ask": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask the host's playing device to skip or seek. The host on any page, and
+         *     accounts in the Jam once the host turns it on.
+         */
+        post: operations["ask_jam_playing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/jam/songs": {
         parameters: {
             query?: never;
@@ -3966,8 +3989,9 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Move songs of your Jam, and let in those that wait. Nothing goes before
-         *     the song playing. The host only.
+         * Move songs of a Jam, or (host only) let in those that wait. Nothing goes
+         *     before the song playing. Members may move upcoming songs once the host
+         *     turns it on.
          */
         post: operations["place_jam_songs"];
         delete?: never;
@@ -19795,6 +19819,26 @@ export interface components {
             /** @description The YouTube data API (quota'd) is configured. */
             youtube_api: boolean;
         };
+        /** @description A wish written beside the line for the host's playing device to carry out. */
+        JamAsk: {
+            /**
+             * Format: int64
+             * @description When the server took the wish, unix milliseconds.
+             */
+            at_ms: number;
+            /** @description What was asked for. */
+            does: components["schemas"]["JamSteerAction"];
+            /**
+             * Format: int64
+             * @description Where to seek, milliseconds; present only when `does` is `seek`.
+             */
+            position_ms?: number;
+            /**
+             * Format: int64
+             * @description The song on the line when the person pressed.
+             */
+            song_id: number;
+        };
         /**
          * @description `jam_changed`: what a Jam looks like after a change, sent to everyone in
          *     it. Every change raises `revision` by one, and messages leave in that
@@ -19815,6 +19859,11 @@ export interface components {
             expires_at: number;
             /** @description The Jam. */
             id: string;
+            /**
+             * @description Whether everyone with an account in the Jam may skip, seek and move
+             *     songs. Guests never may.
+             */
+            members_steer: boolean;
             /** @description Its name. */
             name: string;
             /**
@@ -19950,6 +19999,11 @@ export interface components {
          */
         JamPlaying: {
             /**
+             * @description A wish written beside the line for the host's playing device to carry
+             *     out; cleared once obeyed or moot.
+             */
+            asked?: components["schemas"]["JamAsk"];
+            /**
              * Format: int64
              * @description When that was so, unix milliseconds by the server's clock.
              */
@@ -19974,6 +20028,21 @@ export interface components {
              */
             song_id: number;
         };
+        /** @description What a person in the Jam asks the host's playing device to do. */
+        JamPlayingAsk: {
+            /** @description What to do: skip forward, skip back, or seek. */
+            does: components["schemas"]["JamSteerAction"];
+            /**
+             * Format: int64
+             * @description Where to seek, milliseconds; required for `seek`, absent otherwise.
+             */
+            position_ms?: number | null;
+            /**
+             * Format: int64
+             * @description The song on the line when the person pressed.
+             */
+            song_id: number;
+        };
         /** @description What a page of the host's plays. */
         JamPlays: components["schemas"]["JamWord"] & {
             /**
@@ -19986,6 +20055,11 @@ export interface components {
         };
         /** @description The host's settings. What is absent stays. */
         JamSettings: {
+            /**
+             * @description Whether everyone with an account in the Jam may skip, seek and move
+             *     songs. Guests never may.
+             */
+            members_steer?: boolean | null;
             /** @description Its name, 1 to 80 letters. */
             name?: string | null;
             /** @description Whether songs from anyone but the host wait for the host's OK. */
@@ -20039,8 +20113,18 @@ export interface components {
             /** @description Accounts to ask to it, 20 at most. */
             user_ids?: string[];
         };
+        /**
+         * @description What a person in the Jam asked the host's playing device to do.
+         * @enum {string}
+         */
+        JamSteerAction: "next" | "previous" | "seek";
         /** @description What a page of the host's says about the song it plays. */
         JamWord: {
+            /**
+             * Format: int64
+             * @description The `at_ms` of a wish on the line that this word answers.
+             */
+            answered_at_ms?: number | null;
             /**
              * Format: int64
              * @description When that was so, unix milliseconds by the server's clock as the page
@@ -42923,6 +43007,75 @@ export interface operations {
             };
         };
     };
+    ask_jam_playing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JamPlayingAsk"];
+            };
+        };
+        responses: {
+            /** @description What changed, or the Jam as it is when another song plays or a wish is still waiting */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JamChanged"];
+                };
+            };
+            /** @description A bad or unexpected position (INVALID_INPUT) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Only the host can do that */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description You are in no Jam */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The Jam is paused or playing from an app (CONFLICT) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     add_jam_songs: {
         parameters: {
             query?: never;
@@ -43101,7 +43254,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description You do not host it */
+            /** @description Only the host can do that */
             403: {
                 headers: {
                     [name: string]: unknown;

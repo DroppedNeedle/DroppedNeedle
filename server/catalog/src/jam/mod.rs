@@ -9,13 +9,16 @@
 //!
 //! **Who may do what.** The host everything, including opening or closing
 //! the guest link and letting waiting guests in. Anyone who joined may read
-//! it, add songs, and take out their own; accounts may also leave. Someone
-//! invited sees the Jam's name and whose it is, and may join or turn it down.
-//! A guest (a person row with no account) joins through the link and code,
-//! uses the same add and remove functions under the guest song caps, never
-//! becomes a principal, and never extends the Jam's idle timer. To anyone
-//! else, an admin included, there is no such Jam. The rights are read in the
-//! write they guard, so someone taken out a moment ago can do nothing more.
+//! it, add songs, and take out their own; accounts may also leave, and once
+//! the host turns `members_steer` on they may ask the host's playing device
+//! to skip or seek and reorder upcoming songs. Someone invited sees the
+//! Jam's name and whose it is, and may join or turn it down. A guest (a
+//! person row with no account) joins through the link and code, uses the
+//! same add and remove functions under the guest song caps, never steers,
+//! never becomes a principal, and never extends the Jam's idle timer. To
+//! anyone else, an admin included, there is no such Jam. The rights are read
+//! in the write they guard, so someone taken out a moment ago can do nothing
+//! more.
 //!
 //! **Where songs go** is in [`rules`]: a request goes after the last one
 //! still to come, else right after the song playing, and is never passed
@@ -80,6 +83,10 @@ pub const MAX_HELD: usize = MAX_SONGS + KEPT_PLAYED;
 pub const MAX_SENT: usize = 50;
 /// How long a Jam lasts after its last change, milliseconds.
 pub const IDLE_MS: i64 = 8 * 60 * 60 * 1000;
+/// How long a wish locks out another press on the same song, milliseconds.
+pub const LOCK_MS: i64 = 5_000;
+/// How long the host's page may still obey a wish, milliseconds.
+pub const OBEY_MS: i64 = 8_000;
 
 /// What a page of the host's says about the song it plays.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -99,6 +106,9 @@ pub struct JamWord {
     /// The crossfade it plays with.
     #[serde(default)]
     pub fade: Option<JamFade>,
+    /// The `at_ms` of a wish on the line that this word answers.
+    #[serde(default)]
+    pub answered_at_ms: Option<i64>,
 }
 
 /// A Jam that invites the caller. Nothing else of it shows before they join.

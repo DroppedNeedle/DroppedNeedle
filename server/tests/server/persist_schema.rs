@@ -638,7 +638,61 @@ const SHIPPED: &[(&str, &str)] = &[
         "0216_catalog_jam_guests.sql",
         "51260741ec1274d11a285db9d6b6bf93791e4961ad73cbde8eaae76da2fe2a85",
     ),
+    (
+        "0217_jam_members_steer.sql",
+        "a1b6ffb2c54903e892e7a04c426f6ec800257cc1b67901fee87e83bcba64f155",
+    ),
 ];
+
+/// 0217 adds `members_steer`: a live Jam defaults to off (0) and any value
+/// outside 0..=1 is refused.
+#[test]
+fn jam_members_steer_upgrade_defaults_off_and_checks_bool() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 217)
+        .expect("migration 217");
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO auth_users (id, display_name, created_at) VALUES ('host', 'Host', 1);
+         INSERT INTO catalog_jams (id, host_user_id, name, playing_json, created_at, expires_at)
+             VALUES ('j1', 'host', 'Party', '{}', 1, 100);",
+    )
+    .unwrap();
+
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT members_steer FROM catalog_jams WHERE id = 'j1'"
+        ),
+        0
+    );
+    let refused = conn
+        .execute(
+            "UPDATE catalog_jams SET members_steer = 2 WHERE id = 'j1'",
+            [],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("CHECK"), "value 2 refused: {refused}");
+    conn.execute(
+        "UPDATE catalog_jams SET members_steer = 1 WHERE id = 'j1'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT members_steer FROM catalog_jams WHERE id = 'j1'"
+        ),
+        1
+    );
+}
 
 /// 0216 adds guest columns and the guest token index: a live Jam keeps its
 /// people and songs, a person is an account or a guest (never both or
