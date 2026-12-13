@@ -262,3 +262,74 @@ fn picture_signatures_are_bound_to_their_purpose_and_kind() {
     assert!(!signer.verifies(PictureKind::Album, "rg-1", &album[..32]));
     assert!(!signer.verifies(PictureKind::Album, "rg-1", &album.to_uppercase()));
 }
+
+/// Five wrong Subsonic passwords lock the address out of app sign-ins,
+/// while `/share/` pages stay open (none of them takes a password).
+#[tokio::test]
+async fn share_pages_stay_open_during_app_password_lockout() {
+    use axum::http::StatusCode;
+    use serde_json::{Value, json};
+
+    let app = crate::common::TestApp::start("share-lockout").await;
+    let admin = app.login_admin().await;
+    let (status, saved) = app
+        .call_through_busy(
+            "PUT",
+            "/api/v3/settings/connect-apps",
+            &[("authorization", admin.as_str())],
+            Some(json!({
+                "subsonic_enabled": true,
+                "shares_enabled": true,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+
+    let client = [("x-forwarded-for", "198.51.100.9")];
+    for attempt in 0..5 {
+        let uri = format!("/subsonic/rest/ping?u=alice&p=wrong-{attempt}&v=1.16.1&c=test&f=json");
+        let (status, _, body) = app.raw("GET", &uri, &client, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let parsed: Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(
+            parsed["subsonic-response"]["error"]["code"],
+            Value::from(40),
+            "attempt {attempt}: {parsed}"
+        );
+    }
+
+    // The 6th Subsonic call from the same address is locked out.
+    let (status, headers, body) = app
+        .raw(
+            "GET",
+            "/subsonic/rest/ping?u=alice&p=wrong-5&v=1.16.1&c=test&f=json",
+            &client,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let parsed: Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(
+        parsed["subsonic-response"]["error"]["code"],
+        Value::from(0),
+        "{parsed}"
+    );
+    assert!(headers.get("retry-after").is_some(), "locked out");
+
+    // `/share/` pages stay open from that same address.
+    let (status, headers, _) = app
+        .raw("GET", "/share/fonts/inter.woff2", &client, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "share font must not be locked out");
+    assert!(headers.get("retry-after").is_none());
+
+    let (status, headers, _) = app.raw("GET", "/share/1?sig=bad", &client, None).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "share page must reach handler, not 429 lockout"
+    );
+    assert!(headers.get("retry-after").is_none());
+
+    app.stop().await;
+}
