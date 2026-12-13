@@ -26,6 +26,7 @@
 	} from '$lib/features/player/state/playerDrawer.svelte';
 	import YouTubePlayer from '$lib/features/player/components/YouTubePlayer.svelte';
 	import JellyfinIcon from '$lib/media/icons/JellyfinIcon.svelte';
+	import LocalFilesIcon from '$lib/media/icons/LocalFilesIcon.svelte';
 	import NavidromeIcon from '$lib/media/icons/NavidromeIcon.svelte';
 	import PlexIcon from '$lib/media/icons/PlexIcon.svelte';
 	import YouTubeIcon from '$lib/media/icons/YouTubeIcon.svelte';
@@ -60,7 +61,6 @@
 	import { navidromeFolderScope } from '$lib/features/remote-library/queries/RemoteQueries.svelte';
 	import {
 		X,
-		Music,
 		Shuffle,
 		Repeat,
 		Repeat1,
@@ -719,7 +719,7 @@
 					</span>
 				{:else if np.sourceType === 'local'}
 					<span class="dn-player__source text-localfiles">
-						<Music class="size-4" aria-hidden="true" />
+						<LocalFilesIcon class="size-4" />
 						<span class="dn-player__source-name">Local</span>
 						{#if playerStore.currentQueueItem?.format}
 							<span class="dn-player__source-name" aria-hidden="true">·</span>

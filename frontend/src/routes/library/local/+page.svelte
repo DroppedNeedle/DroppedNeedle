@@ -40,7 +40,8 @@
 		suggestionToCrateTrack,
 		type SpinAlbum
 	} from '$lib/features/library/queries/LocalV3Adapters';
-	import { ChevronDown, Headphones, Play } from 'lucide-svelte';
+	import { ChevronDown, Play } from 'lucide-svelte';
+	import LocalFilesIcon from '$lib/media/icons/LocalFilesIcon.svelte';
 
 	const MBID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 	const isMbid = (id?: string | null): id is string => !!id && MBID_RE.test(id);
@@ -507,7 +508,7 @@
 
 		{#if !recentAlbums.length && !rediscoverAlbums.length && !decades.length && !recentQuery.isLoading}
 			<div class="flex flex-col items-center gap-3 py-16 text-center">
-				<Headphones class="size-12 text-muted" aria-hidden="true" />
+				<LocalFilesIcon class="size-12 text-muted" />
 				<div>
 					<p class="font-semibold">No local music yet</p>
 					<p class="text-sm text-muted">
