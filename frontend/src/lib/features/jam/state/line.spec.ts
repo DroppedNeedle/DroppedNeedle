@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Jam } from './copy';
-import { placeOf, statusOf } from './line';
+import { noAnswer, placeOf, statusOf } from './line';
 
 // Song 7, from 10 s in, said at 1,000,000 by the server's clock.
 const line = (is_playing = true, player = 'page') => ({
@@ -44,5 +44,17 @@ describe('where the line has the Jam', () => {
 		['app paused', line(false, 'app:0123456789abcdef'), at(50), 'Paused']
 	])('host status: %s', (_, said, now, text) => {
 		expect(statusOf(jamWith(said), placeOf(said, 200, now), true)).toBe(text);
+	});
+
+	it('names app playback for members only when steer is on, and formats noAnswer', () => {
+		const app = line(true, 'app:0123456789abcdef');
+		const place = placeOf(app, 200, at(50));
+		const off = jamWith(app);
+		expect(statusOf(off, place, false)).toBe('Harvey is playing');
+		expect(statusOf({ ...off, members_steer: true }, place, false)).toBe(
+			'Harvey is playing from an app'
+		);
+		expect(noAnswer(off, false)).toBe("Harvey's device didn't answer");
+		expect(noAnswer(off, true)).toBe("Your other device or tab didn't answer");
 	});
 });

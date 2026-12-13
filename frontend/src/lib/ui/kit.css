@@ -566,6 +566,52 @@
 		font-weight: 600;
 		letter-spacing: 0.02em;
 	}
+
+	/* seek and volume bars: thin rail, filled to the value, with the action thumb */
+	.dn-range {
+		--fill: 0%;
+		height: 1.25rem;
+		appearance: none;
+		background: transparent;
+		cursor: pointer;
+	}
+	.dn-range::-webkit-slider-runnable-track {
+		height: 4px;
+		border-radius: 2px;
+		background: linear-gradient(to right, var(--dn-title) var(--fill), var(--dn-line) var(--fill));
+	}
+	.dn-range::-moz-range-track {
+		height: 4px;
+		border-radius: 2px;
+		background: var(--dn-line);
+	}
+	.dn-range::-moz-range-progress {
+		height: 4px;
+		border-radius: 2px;
+		background: var(--dn-title);
+	}
+	.dn-range::-webkit-slider-thumb {
+		width: 14px;
+		height: 14px;
+		margin-top: -5px;
+		appearance: none;
+		border: 2px solid var(--dn-action-edge);
+		border-radius: 999px;
+		background: var(--dn-action);
+		box-shadow: 0 0 0 3px var(--color-base-200);
+	}
+	.dn-range::-moz-range-thumb {
+		width: 10px;
+		height: 10px;
+		border: 2px solid var(--dn-action-edge);
+		border-radius: 999px;
+		background: var(--dn-action);
+		box-shadow: 0 0 0 3px var(--color-base-200);
+	}
+	.dn-range:disabled {
+		cursor: not-allowed;
+		opacity: 0.5;
+	}
 }
 
 /* Touch screens get 44px controls */
@@ -584,5 +630,15 @@
 @media (forced-colors: active) {
 	.dn-decor {
 		display: none !important;
+	}
+	.dn-range {
+		forced-color-adjust: none;
+	}
+	.dn-range::-webkit-slider-runnable-track {
+		background: linear-gradient(to right, Highlight var(--fill), CanvasText var(--fill));
+	}
+	.dn-range::-webkit-slider-thumb {
+		border-color: Canvas;
+		background: Highlight;
 	}
 }

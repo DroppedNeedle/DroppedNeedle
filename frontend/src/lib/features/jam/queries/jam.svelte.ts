@@ -22,6 +22,7 @@ import { received, type Jam, type JamChanged, type JamPerson } from '../state/co
 export type JamInvite = components['schemas']['JamInvite'];
 /** What one of the host's pages says it plays. */
 export type JamWord = components['schemas']['JamPlays'];
+export type JamSteerAsk = components['schemas']['JamPlayingAsk'];
 export type JamGuestLink = components['schemas']['JamGuestLink'];
 export type JamGuestDoorResponse = components['schemas']['JamGuestDoorResponse'];
 
@@ -294,7 +295,10 @@ async function change(call: Call<JamChanged>): Promise<JamChanged> {
 		return answer;
 	} catch (error) {
 		// Refused for something this page did not know of.
-		if (error instanceof ApiError && (error.status === 404 || error.status === 409)) {
+		if (
+			error instanceof ApiError &&
+			(error.status === 403 || error.status === 404 || error.status === 409)
+		) {
 			void askJam();
 		}
 		throw error;
@@ -316,6 +320,10 @@ export const placeJamSongs = (songIds: number[], after?: number) =>
 /** `keepalive` sends it though the page goes away. */
 export const sayJamWord = (word: JamWord, keepalive = false) =>
 	change((limit) => api.v3.PUT(v3('/api/v3/jam/playing'), word, { ...limit, keepalive }));
+
+/** Writes a wish beside the line for the host's playing device to carry out. */
+export const askJamSteer = (ask: JamSteerAsk) =>
+	change((limit) => api.v3.POST(v3('/api/v3/jam/playing/ask'), ask, limit));
 
 export const setUpJam = (settings: components['schemas']['JamSettings']) =>
 	change((limit) => api.v3.PATCH(v3('/api/v3/jam'), settings, limit));
@@ -404,7 +412,9 @@ export const createCloseGuestLinkMutation = (onDone?: () => void) =>
 
 /** Says why a call on the Jam failed: the server's own sentence for a refusal, else `failed`. */
 export function sayJamFailed(error: unknown, failed: string): void {
-	const refused = error instanceof ApiError && (error.status === 400 || error.status === 409);
+	const refused =
+		error instanceof ApiError &&
+		(error.status === 400 || error.status === 403 || error.status === 409);
 	if (refused) toastStore.notify(error.message, 'info');
 	else toastStore.notify(failed, 'error');
 }

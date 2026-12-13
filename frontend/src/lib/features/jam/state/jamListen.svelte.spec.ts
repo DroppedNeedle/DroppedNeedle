@@ -520,4 +520,25 @@ describe('listening along to a Jam', () => {
 			expect.not.stringContaining('start_seconds')
 		]);
 	});
+
+	it('ignores a steer wish on the line and updates the bar lock text when steer is on', async () => {
+		await listen();
+		expect(playerStore.shared?.locked).toBe('Harvey picks the song');
+		// Exhaust the 3 drift moves for this word, then drift once more.
+		for (let i = 0; i < 3; i++) {
+			goOn(11, 2);
+			await tick();
+		}
+		goOn(11, 2);
+		await tick();
+		const drifted = spot()!;
+		// A member wish on playing must not reset tries or pull the deck back.
+		tell({
+			members_steer: true,
+			playing: { ...jam.playing, asked: { does: 'next', song_id: 2, at_ms: time } }
+		});
+		await tick();
+		expect(playerStore.shared?.locked).toBe("Skip in the Jam's panel");
+		expect(spot()).toBe(drifted);
+	});
 });

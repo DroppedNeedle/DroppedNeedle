@@ -63,7 +63,8 @@ const NOWHERE: Here = {
 	loaded: false
 };
 
-const isSame = (a: Jam['playing'], b: Jam['playing']) => JSON.stringify(a) === JSON.stringify(b);
+const isSame = ({ asked: _a, ...a }: Jam['playing'], { asked: _b, ...b }: Jam['playing']) =>
+	JSON.stringify(a) === JSON.stringify(b);
 
 /**
  * Seconds until a player goes on by itself. A smart fade ends with a song's
@@ -120,7 +121,8 @@ function createJamListen() {
 			return jam && afterLine(jam).length;
 		},
 		get locked() {
-			return jam && `${hostOf(jam, true)} picks the song`;
+			if (!jam) return null;
+			return jam.members_steer ? "Skip in the Jam's panel" : `${hostOf(jam, true)} picks the song`;
 		},
 		get playLocked() {
 			if (!jam || pausedHere()) return null;

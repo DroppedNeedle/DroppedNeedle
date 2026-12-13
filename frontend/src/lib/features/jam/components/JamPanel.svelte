@@ -27,8 +27,9 @@
 	import { jamHost } from '../state/jamHost.svelte';
 	import { hostOf, itemOf, whoAsked, type SongAsker } from '../state/jamItems';
 	import { jamListen } from '../state/jamListen.svelte';
-	import { fromApp, placeOf, QUIET_MS, statusOf } from '../state/line';
+	import { fromApp, noAnswer, placeOf, QUIET_MS, statusOf } from '../state/line';
 	import JamHead from './JamHead.svelte';
+	import JamSteer from './JamSteer.svelte';
 	// This panel again, as the player's own drawer shows it while they listen.
 	import JamTab from './JamTab.svelte';
 
@@ -79,8 +80,18 @@
 	});
 	const line = $derived(jam.songs.find((song) => song.id === jam.playing.song_id));
 	const place = $derived(placeOf(jam.playing, line?.track.duration_seconds, now));
+	let missed = $state(false);
+	const showSteer = $derived(songs.length > 0 && (hosting ? !here : jam.members_steer));
+	const steerLocked = $derived(
+		lost ||
+			!place.playing ||
+			fromApp(jam.playing) ||
+			place.over >= QUIET_MS ||
+			(place.over > 0 && jam.queue.at(-1) === place.song)
+	);
 	const status = $derived.by(() => {
 		if (lost) return 'Waiting for the server';
+		if (missed && !steerLocked) return noAnswer(jam, hosting);
 		return here ? jamHost.status : statusOf(jam, place, hosting);
 	});
 	const appNote = $derived(
@@ -152,8 +163,22 @@
 
 <JamHead {jam} {status} {onclose} {appNote} bring={hosting && !here && !lost && songs.length > 0} />
 
+{#if showSteer}
+	{#key jam.id}
+		<JamSteer
+			{jam}
+			{place}
+			duration={line?.track.duration_seconds}
+			locked={steerLocked}
+			hasPrevious={current > 0}
+			hasNext={current >= 0 && current + 1 < songs.length}
+			onnoanswer={(on) => (missed = on)}
+		/>
+	{/key}
+{/if}
+
 {#if !hosting && songs.length}
-	<div class="listen border-t border-line px-4 py-2.5">
+	<div class={['listen border-t border-line px-4 py-2.5', showSteer && 'max-md:py-1']}>
 		<ToggleRow
 			label="Listen along"
 			description={jamListen.line ?? `Play the Jam here, in time with ${hostOf(jam)}.`}
@@ -182,7 +207,12 @@
 				</Button>
 			{/if}
 		</div>
-		<ul class="mb-1.5 max-h-33 overflow-y-auto max-md:max-h-36">
+		<ul
+			class={[
+				'mb-1.5 max-h-33 overflow-y-auto',
+				showSteer ? 'steer-wait max-md:max-h-28' : 'max-md:max-h-36'
+			]}
+		>
 			{#each waiting as song (song.id)}
 				<li
 					class="flex h-11 items-center gap-1 pr-2 pl-4 max-md:h-12"
@@ -227,7 +257,7 @@
 			label={jam.name}
 			keyOf={(at) => songs[at].id}
 			onplay={hosting ? (at) => jamHost.play(songs[at].id) : undefined}
-			onmove={hosting ? move : undefined}
+			onmove={hosting || jam.members_steer ? move : undefined}
 			onremove={(at) => remove.mutate([songs[at].id])}
 			removable={(at) => at > current && (hosting || asked(songs[at]))}
 			removeLabel={(at) => `Remove ${songs[at].track.title}`}
@@ -260,6 +290,11 @@
 	@media (max-width: 767px) {
 		.listen :global(p) {
 			min-height: 2.5rem;
+		}
+	}
+	@media (max-width: 767px) and (max-height: 720px) {
+		.steer-wait {
+			max-height: 4rem;
 		}
 	}
 	.caps {

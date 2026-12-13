@@ -1,3 +1,4 @@
+import '../../../../app.css';
 import { page, userEvent } from 'vitest/browser';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tick } from 'svelte';
@@ -396,5 +397,334 @@ describe('the Jam on screen', () => {
 		await expect.element(panel.getByRole('status')).toHaveTextContent('Paused');
 		expect(hint.query()).toBeNull();
 		expect(api.calls(JAM)).toHaveLength(1);
+	});
+
+	it('lets members steer when allowed, locks when it cannot, and clears on 403', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		try {
+			let rev = 7;
+			let held: RouteData<typeof JAM> = { jam: whole, invites: [] };
+			let askReply: () => ReturnType<typeof change> | ReturnType<typeof apiError> = () =>
+				change(++rev, {
+					members_steer: true,
+					playing: {
+						...whole.playing,
+						asked: { does: 'next', song_id: 2, at_ms: 1_000_000 }
+					}
+				});
+			const placeReply = () => apiError(403, 'FORBIDDEN', 'Only the host can do that');
+
+			const api = fakeApi({
+				[JAM]: () => held,
+				'POST /api/v3/jam/playing/ask': () => askReply(),
+				'POST /api/v3/jam/songs/place': () => placeReply()
+			});
+
+			await open('sam');
+			const panel = page.getByRole('dialog', { name: "Harvey's Jam" });
+			const status = panel.getByRole('status');
+			const prev = panel.getByRole('button', { name: 'Previous' });
+			const next = panel.getByRole('button', { name: 'Next' });
+			const seek = panel.getByRole('slider', { name: 'Seek' });
+
+			// Off by default: no controls, no grips, app-hosted keeps the quiet line.
+			await expect.element(status).toHaveTextContent('Harvey is playing');
+			expect(prev.query()).toBeNull();
+			expect(next.query()).toBeNull();
+			expect(seek.query()).toBeNull();
+			expect(panel.getByRole('button', { name: 'Drag to reorder' }).elements()).toHaveLength(0);
+			say('jam_changed', change(++rev, { playing: { ...whole.playing, player: 'app:abc' } }));
+			await expect.element(status).toHaveTextContent('Harvey is playing');
+
+			// Switch turns on: controls and grips appear; app-hosted locks the row with its line.
+			const appSteer = { ...whole.playing, player: 'app:abc' };
+			say('jam_changed', change(++rev, { members_steer: true, playing: appSteer }));
+			await expect.element(status).toHaveTextContent('Harvey is playing from an app');
+			await expect.element(prev).toBeDisabled();
+			await expect.element(next).toBeDisabled();
+			await expect.element(seek).toBeDisabled();
+			expect(
+				panel.getByRole('button', { name: 'Drag to reorder' }).elements().length
+			).toBeGreaterThan(0);
+
+			// Paused, quiet (over >= 5 s) and last song ended lock the whole row; first/last disable only that end.
+			say(
+				'jam_changed',
+				change(++rev, { members_steer: true, playing: { ...whole.playing, is_playing: false } })
+			);
+			await expect.element(status).toHaveTextContent('Harvey paused');
+			await expect.element(next).toBeDisabled();
+
+			const quiet = change(++rev, {
+				members_steer: true,
+				playing: { ...whole.playing, song_id: 2, at_ms: Date.now() - 215_000 }
+			});
+			held = { jam: { ...whole, ...quiet, songs: whole.songs }, invites: [] };
+			say('jam_changed', quiet);
+			await expect.element(status).toHaveTextContent('Waiting for Harvey');
+			await expect.element(prev).toBeDisabled();
+			await expect.element(next).toBeDisabled();
+			await expect.element(seek).toBeDisabled();
+
+			say(
+				'jam_changed',
+				change(++rev, {
+					members_steer: true,
+					playing: { ...whole.playing, song_id: 5, at_ms: Date.now() - 205_000 }
+				})
+			);
+			await expect.element(status).toHaveTextContent('Nothing next. Add a song.');
+			await expect.element(prev).toBeDisabled();
+			await expect.element(next).toBeDisabled();
+			await expect.element(seek).toBeDisabled();
+
+			say(
+				'jam_changed',
+				change(++rev, {
+					members_steer: true,
+					playing: { ...whole.playing, song_id: 5, at_ms: Date.now() }
+				})
+			);
+			await expect.element(prev).toBeEnabled();
+			await expect.element(next).toBeDisabled();
+
+			say(
+				'jam_changed',
+				change(++rev, {
+					members_steer: true,
+					playing: { ...whole.playing, song_id: 1, at_ms: Date.now() }
+				})
+			);
+			await expect.element(prev).toBeDisabled();
+			await expect.element(next).toBeEnabled();
+
+			// Unknown duration disables only the seek bar.
+			const unknown = {
+				...song(9, 'Unknown', 2),
+				track: { ...song(9, 'Unknown', 2).track, duration_seconds: null }
+			};
+			say(
+				'jam_changed',
+				change(++rev, {
+					members_steer: true,
+					queue: [1, 2, 9, 3, 4, 5],
+					songs: [unknown],
+					playing: { ...whole.playing, song_id: 9 }
+				})
+			);
+			await expect.element(prev).toBeEnabled();
+			await expect.element(next).toBeEnabled();
+			await expect.element(seek).toBeDisabled();
+
+			// Back to normal song 2: pressing Next shows busy, keeps focus after answer.
+			say(
+				'jam_changed',
+				change(++rev, {
+					members_steer: true,
+					queue: whole.queue,
+					playing: { ...whole.playing, song_id: 2 }
+				})
+			);
+			await expect.element(seek).toBeEnabled();
+			const nextEl = next.element() as HTMLElement;
+			nextEl.focus();
+			await next.click();
+			await expect.element(next).toHaveAttribute('aria-busy', 'true');
+			await expect.element(prev).toBeDisabled();
+			await expect.element(seek).toBeDisabled();
+			expect(api.calls('POST /api/v3/jam/playing/ask')[0].body).toEqual({
+				does: 'next',
+				song_id: 2
+			});
+
+			// An unrelated word keeping the same wish does not clear busy; answering clears it and keeps focus.
+			say(
+				'jam_changed',
+				change(++rev, {
+					members_steer: true,
+					playing: {
+						...whole.playing,
+						position_ms: 1000,
+						asked: { does: 'next', song_id: 2, at_ms: 1_000_000 }
+					}
+				})
+			);
+			await tick();
+			await expect.element(next).toHaveAttribute('aria-busy', 'true');
+
+			say(
+				'jam_changed',
+				change(++rev, {
+					members_steer: true,
+					playing: { ...whole.playing, song_id: 3, position_ms: 0 }
+				})
+			);
+			await expect.element(next).toBeEnabled();
+			await tick();
+			expect(document.activeElement).toBe(nextEl);
+
+			// Seek holds dropped spot until host answers, then snaps to host's truth even if unchanged.
+			askReply = () =>
+				change(++rev, {
+					members_steer: true,
+					playing: {
+						...whole.playing,
+						song_id: 3,
+						position_ms: 10_000,
+						asked: { does: 'seek', song_id: 3, position_ms: 90_000, at_ms: 2_000_000 }
+					}
+				});
+			const range = seek.element() as HTMLInputElement;
+			range.value = '90';
+			range.dispatchEvent(new Event('input', { bubbles: true }));
+			range.dispatchEvent(new Event('change', { bubbles: true }));
+			await tick();
+			await expect.element(seek).toBeDisabled();
+			expect(Number(range.value)).toBe(90);
+			await expect.poll(() => currentJam()?.playing.asked?.at_ms).toBe(2_000_000);
+			expect(api.calls('POST /api/v3/jam/playing/ask')[1].body).toEqual({
+				does: 'seek',
+				song_id: 3,
+				position_ms: 90_000
+			});
+			say(
+				'jam_changed',
+				change(++rev, {
+					members_steer: true,
+					playing: { ...whole.playing, song_id: 3, position_ms: 12_000 }
+				})
+			);
+			await expect.element(seek).toBeEnabled();
+			expect(Number(range.value)).toBeLessThan(20);
+
+			// No answer in 5 s unlocks buttons, shows sentence to presser only, clears on late answer.
+			askReply = () =>
+				change(++rev, {
+					members_steer: true,
+					playing: {
+						...whole.playing,
+						song_id: 3,
+						asked: { does: 'next', song_id: 3, at_ms: 3_000_000 }
+					}
+				});
+			await next.click();
+			await expect.element(next).toHaveAttribute('aria-busy', 'true');
+			await vi.advanceTimersByTimeAsync(5_000);
+			await expect.element(next).toBeEnabled();
+			await expect.element(status).toHaveTextContent("Harvey's device didn't answer");
+			say(
+				'jam_changed',
+				change(++rev, {
+					members_steer: true,
+					playing: { ...whole.playing, song_id: 4, position_ms: 0 }
+				})
+			);
+			await expect.element(status).toHaveTextContent('Harvey is playing');
+
+			// Second timeout clears by itself after 10 s.
+			askReply = () =>
+				change(++rev, {
+					members_steer: true,
+					playing: {
+						...whole.playing,
+						song_id: 4,
+						asked: { does: 'previous', song_id: 4, at_ms: 4_000_000 }
+					}
+				});
+			await prev.click();
+			await vi.advanceTimersByTimeAsync(5_000);
+			await expect.element(status).toHaveTextContent("Harvey's device didn't answer");
+			await vi.advanceTimersByTimeAsync(10_000);
+			await expect.element(status).toHaveTextContent('Harvey is playing');
+
+			// Someone else's wish never shows a spinner or "didn't answer" here.
+			say(
+				'jam_changed',
+				change(++rev, {
+					members_steer: true,
+					playing: {
+						...whole.playing,
+						song_id: 4,
+						asked: { does: 'next', song_id: 4, at_ms: 4_500_000 }
+					}
+				})
+			);
+			await tick();
+			await expect.element(next).not.toHaveAttribute('aria-busy', 'true');
+			await expect.element(next).toBeEnabled();
+			await vi.advanceTimersByTimeAsync(5_000);
+			await expect.element(status).toHaveTextContent('Harvey is playing');
+
+			// Switch turned off mid-drag: 403 snaps row back, shows server message, refetches and hides controls.
+			say(
+				'jam_changed',
+				change(++rev, { members_steer: true, playing: { ...whole.playing, song_id: 2 } })
+			);
+			await tick();
+			held = { jam: { ...whole, revision: ++rev, members_steer: false }, invites: [] };
+			const titles = () =>
+				[...document.querySelectorAll<HTMLElement>('[data-display-pos]')]
+					.sort((a, b) => Number(a.dataset.displayPos) - Number(b.dataset.displayPos))
+					.map((r) => r.querySelector('.dn-queue-title')!.textContent!.trim());
+			const beforeDrag = titles();
+			const handle = panel.getByRole('button', { name: 'Drag to reorder', exact: true }).first();
+			(handle.element() as HTMLElement).focus();
+			await userEvent.keyboard('{ArrowDown}');
+			await tick();
+			await vi.advanceTimersByTimeAsync(50);
+			expect(titles()).toEqual(beforeDrag);
+			expect(get(toastStore)?.message).toBe('Only the host can do that');
+			expect(prev.query()).toBeNull();
+			expect(panel.getByRole('button', { name: 'Drag to reorder' }).elements()).toHaveLength(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('shows steer controls on host non-playing tab and saves the switch in settings', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		try {
+			const api = fakeApi({
+				[JAM]: { jam: whole, invites: [] },
+				'PATCH /api/v3/jam': () => change(9, { members_steer: true }),
+				'POST /api/v3/jam/playing/ask': () =>
+					change(8, {
+						playing: {
+							...whole.playing,
+							asked: { does: 'next', song_id: 2, at_ms: 5_000_000 }
+						}
+					})
+			});
+
+			await open('harvey');
+			const panel = page.getByRole('dialog', { name: "Harvey's Jam" });
+			// Non-playing host tab shows the row even with members_steer off, and uses host's timeout line.
+			const next = panel.getByRole('button', { name: 'Next' });
+			await expect.element(next).toBeEnabled();
+			await next.click();
+			await vi.advanceTimersByTimeAsync(5_000);
+			await expect
+				.element(panel.getByRole('status'))
+				.toHaveTextContent("Your other device or tab didn't answer");
+
+			// Settings switch saves members_steer.
+			await panel.getByRole('button', { name: 'Jam settings' }).click();
+			const sheet = page.getByRole('dialog', { name: 'Jam settings' });
+			const toggle = sheet.getByRole('checkbox', { name: 'Others can skip and move songs' });
+			await expect.element(toggle).not.toBeChecked();
+			await expect
+				.element(toggle)
+				.toHaveAccessibleDescription("It works on the device you're playing on.");
+			await toggle.click();
+			await sheet.getByRole('button', { name: 'Save' }).click();
+			await tick();
+			expect(api.calls('PATCH /api/v3/jam')[0].body).toEqual({
+				name: "Harvey's Jam",
+				songs_wait: true,
+				members_steer: true
+			});
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
