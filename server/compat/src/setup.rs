@@ -16,10 +16,11 @@
 use std::sync::Arc;
 
 use axum::Router;
-use axum::middleware::from_fn_with_state;
+use axum::middleware::{from_fn, from_fn_with_state};
 
 use crate::audio::GatewayAudio;
 use crate::http::{CompatLimits, SubsonicState, limits_layer, subsonic_routes};
+use crate::jam_guests::{JamGuests, guest_headers_layer, public_routes as jam_guest_routes};
 use crate::jellyfin::ids::{JellyfinIds, RESOLVE_WAIT};
 use crate::jellyfin::library::{CatalogIds, JellyfinLibrary};
 use crate::jellyfin::{JellyfinState, routes as jellyfin_routes};
@@ -118,6 +119,7 @@ pub struct CompatSetup {
     user_settings: UserSettings,
     share_links: ShareLinks,
     play_queue: PlayQueueRoutes,
+    jam_guests: JamGuests,
     router: Router,
     templates: Arc<[&'static str]>,
 }
@@ -152,12 +154,19 @@ impl CompatSetup {
         let limits = CompatLimits::new(passwords, deps.settings.clone())
             .with_trusted_proxies(deps.listener.trusted_proxies.clone());
         let audio = CompatAudio::new(deps.engine);
+        let jam_guests = JamGuests::new(
+            deps.library.jams.clone(),
+            Arc::clone(&deps.crypto),
+            deps.settings.clone(),
+            deps.listener.clone(),
+        );
         let (router, templates) = Self::assemble(
             &verifier,
             &store,
             &audio,
             &deps.settings,
             &jellyfin,
+            &jam_guests,
             &limits,
             &deps.listener,
         );
@@ -170,6 +179,7 @@ impl CompatSetup {
             user_settings,
             share_links,
             play_queue,
+            jam_guests,
             router,
             templates,
         }
@@ -194,6 +204,11 @@ impl CompatSetup {
     /// The web player's side of the saved play queue, for its routes.
     pub fn play_queue(&self) -> PlayQueueRoutes {
         self.play_queue.clone()
+    }
+
+    /// A Jam's guest link routes for the host.
+    pub fn jam_guests(&self) -> JamGuests {
+        self.jam_guests.clone()
     }
 
     /// The stored Jellyfin ids, for a caller that waits for the fill.
@@ -235,12 +250,14 @@ impl CompatSetup {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn assemble(
         verifier: &SubsonicVerifier,
         store: &SubsonicStore,
         audio: &CompatAudio,
         settings: &LiveSettings,
         jellyfin: &JellyfinState,
+        jam_guests: &JamGuests,
         limits: &CompatLimits,
         listener: &ListenerConfig,
     ) -> (Router, Arc<[&'static str]>) {
@@ -255,10 +272,13 @@ impl CompatSetup {
         ))
         .into_parts();
         let (jellyfin, jellyfin_templates) = jellyfin_routes(jellyfin.clone()).into_parts();
+        let (guests, guest_templates) = jam_guest_routes(jam_guests.clone()).into_parts();
         templates.extend(jellyfin_templates);
+        templates.extend(guest_templates);
         let router = Router::new()
             .merge(subsonic)
             .merge(jellyfin)
+            .merge(guests.layer(from_fn(guest_headers_layer)))
             .layer(from_fn_with_state(limits.clone(), limits_layer));
         (router, templates.into())
     }

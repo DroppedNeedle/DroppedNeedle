@@ -36,6 +36,13 @@ const STYLE: &str = concat!(
 /// The page's whole script.
 const SCRIPT: &str = include_str!("share_page.js");
 
+/// The Jam guest page's stylesheet (added to `share_base.css` with
+/// `../fonts/` paths, since it sits one folder deeper under `/share/jam/`).
+const JAM_STYLE: &str = include_str!("jam_page.css");
+
+/// The Jam guest page's script.
+const JAM_SCRIPT: &str = include_str!("jam_page.js");
+
 /// The fonts the page uses, served under `/share/fonts/` so a link works
 /// where only `/share/` is published: the Latin subsets of the web app's
 /// own (SIL OFL 1.1). Their licences sit beside them in
@@ -85,6 +92,8 @@ const NEXT: &str = "<svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\
 const QUEUE: &str = "<svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" aria-hidden=\"true\"><path d=\"M4 6h16M4 12h10M4 18h10M18 14v6M15 17h6\"/></svg>";
 const MORE: &str = "<svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"currentColor\" aria-hidden=\"true\"><circle cx=\"5\" cy=\"12\" r=\"1.8\"/><circle cx=\"12\" cy=\"12\" r=\"1.8\"/><circle cx=\"19\" cy=\"12\" r=\"1.8\"/></svg>";
 const CLOSE: &str = "<svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" aria-hidden=\"true\"><path d=\"M6 6l12 12M18 6 6 18\"/></svg>";
+const SEARCH: &str = "<svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"8\"/><path d=\"m21 21-4.3-4.3\"/></svg>";
+const PLUS: &str = "<svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" aria-hidden=\"true\"><path d=\"M12 5v14M5 12h14\"/></svg>";
 
 /// A font the page uses, by its name under `/share/fonts/`.
 pub fn font(name: &str) -> Option<&'static [u8]> {
@@ -99,6 +108,59 @@ pub fn font(name: &str) -> Option<&'static [u8]> {
 /// writes no HTML, so Trusted Types stay required.
 static POLICY: LazyLock<String> =
     LazyLock::new(|| policy(STYLE, SCRIPT, "img-src 'self'; media-src 'self'"));
+
+/// The fixed Jam guest page (CSP header and UTF-8 HTML body), built once.
+/// Its font paths step up one folder (`../fonts/`), and its script may ask
+/// only its own server (`connect-src 'self'`). It names neither the Jam
+/// nor the host.
+static JAM_PAGE: LazyLock<(String, Vec<u8>)> = LazyLock::new(|| {
+    let style = format!(
+        "{}{}",
+        include_str!("share_base.css").replace("url(fonts/", "url(../fonts/"),
+        JAM_STYLE,
+    );
+    let csp = policy(&style, JAM_SCRIPT, "connect-src 'self'");
+    let html = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <meta name=\"robots\" content=\"noindex\"><title>Join a Jam</title>\
+         <style>{style}</style></head><body>\
+         <header class=top><span class=brand>{LOGO}DroppedNeedle</span>\
+         <p id=who class=\"cap who\" hidden></p></header>\
+         <main><noscript><p class=\"say big\">This page needs JavaScript.</p></noscript>\
+         <h1 id=title hidden>Join a Jam</h1>\
+         <p id=banner class=banner role=status hidden></p>\
+         <p id=loading class=\"say big\" role=status hidden>Loading</p>\
+         <p id=door class=\"say big\" role=status hidden></p>\
+         <form id=join novalidate hidden>\
+         <label class=field>Your name<input name=name autocomplete=name maxlength=40></label>\
+         <label class=field>Code from the host\
+         <input name=code class=code inputmode=numeric autocomplete=one-time-code></label>\
+         <p id=form-err class=oops role=alert hidden></p>\
+         <button class=play type=submit>Join</button></form>\
+         <div id=in hidden>\
+         <p class=\"cap gap\">Playing now</p><div id=now></div>\
+         <p class=\"cap gap\">Suggest a song</p>\
+         <p id=cap-msg class=say role=status tabindex=-1 hidden></p>\
+         <div id=search-wrap><label class=find>{SEARCH}\
+         <input id=q type=search placeholder=\"Search library\" aria-label=\"Suggest a song\"></label></div>\
+         <p id=notice class=muted role=status hidden></p><div id=hits></div>\
+         <section id=wait-sec hidden><p class=\"cap gap\">Waiting for the host<b id=wait-n></b></p>\
+         <div id=wait-list></div></section>\
+         <section id=next-sec><p class=\"cap gap\">Up next<b id=next-n></b></p>\
+         <div id=next-list></div><p id=next-more class=muted hidden></p></section></div>\
+         <template id=row-tpl><div class=song><div><p class=tt></p><p class=ta></p></div>\
+         <button type=button class=small hidden></button></div></template>\
+         <template id=plus-tpl>{PLUS}</template>\
+         </main><script>{JAM_SCRIPT}</script></body></html>"
+    );
+    (csp, html.into_bytes())
+});
+
+/// The fixed Jam guest page's content-security policy and HTML bytes.
+pub(crate) fn jam_page() -> (&'static str, &'static [u8]) {
+    (&JAM_PAGE.0, &JAM_PAGE.1)
+}
 
 /// Build a strict content-security policy for a public `/share/` page whose
 /// one inline stylesheet and one inline script are allowed by hash.

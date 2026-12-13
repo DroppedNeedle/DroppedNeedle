@@ -45,6 +45,15 @@ pub const UPGRADE_COOKIE: CookieName = CookieName {
     same_site: SameSite::Strict,
 };
 
+/// A Jam guest's cookie, set by `POST /share/jam/{jam}/join`. It is
+/// `SameSite=Strict`, scoped to that Jam's guest path, and never becomes a
+/// session or principal.
+pub const JAM_GUEST_COOKIE: CookieName = CookieName {
+    plain: "droppedneedle_jam_guest",
+    secure: "__Secure-droppedneedle_jam_guest",
+    same_site: SameSite::Strict,
+};
+
 /// One of our cookies under its two names. A cookie marked `Secure` is set
 /// as `__Secure-<name>`, an unmarked one as `<name>`, so the http and https
 /// addresses on one host name each keep their own cookie in a browser.

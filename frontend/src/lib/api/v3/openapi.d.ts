@@ -3839,6 +3839,25 @@ export interface paths {
         patch: operations["change_jam_settings"];
         trace?: never;
     };
+    "/api/v3/jam/guests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the active guest link and 6-digit code for the Jam you host. */
+        get: operations["get_guest_link"];
+        put?: never;
+        /** Make the Jam's guest link, or pick a new 6-digit code and clear the door. */
+        post: operations["open_guest_link"];
+        /** Turn the Jam's guest link off, removing all guests and their waiting songs. */
+        delete: operations["close_guest_link"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/jam/invites": {
         parameters: {
             query?: never;
@@ -19845,6 +19864,25 @@ export interface components {
             seconds: number;
             /** @description Whether it blends where a song fades out. */
             smart: boolean;
+        };
+        /** @description The host's guest link state. */
+        JamGuestDoorResponse: {
+            /** @description The active link, or null when turned off. */
+            link?: null | components["schemas"]["JamGuestLink"];
+        };
+        /** @description A Jam's active guest link, shown only to the host. */
+        JamGuestLink: {
+            /** @description The current 6-digit join code. */
+            code: string;
+            /** @description True once wrong codes reached the limit and right codes wait at the door. */
+            guests_wait: boolean;
+            /** @description The link below the server's address: `/share/jam/<jam>?sig=<signature>`. */
+            path: string;
+            /**
+             * @description The full link on the server's stated `https` public address; null
+             *     when none is stated, and the web UI builds it from `path`.
+             */
+            url?: string | null;
         };
         /** @description A Jam that invites the caller. Nothing else of it shows before they join. */
         JamInvite: {
@@ -42389,6 +42427,147 @@ export interface operations {
                 };
             };
             /** @description You are in no Jam */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_guest_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The guest link, or null when off */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JamGuestDoorResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not the host, or may not share (FORBIDDEN) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not in a Jam (NOT_FOUND) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    open_guest_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The active guest link and new code */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JamGuestDoorResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not the host, or may not share (FORBIDDEN) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not in a Jam (NOT_FOUND) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    close_guest_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The updated Jam */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JamChanged"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not the host (FORBIDDEN) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not in a Jam (NOT_FOUND) */
             404: {
                 headers: {
                     [name: string]: unknown;

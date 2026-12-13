@@ -1,10 +1,13 @@
 //! Compat-scoped CORS: wildcard origin, credentials off.
 //!
-//! The compat CORS policy. `*` with creds off
-//! is safe here because compat auth is an explicit token or secret, never
-//! an ambient cookie. Applies to `/subsonic` + `/jellyfin` only, and
-//! OPTIONS preflights short-circuit 204 before auth (they carry no
-//! credentials and must not 401).
+//! The compat CORS policy. `*` with credentials off is safe here because
+//! Subsonic and Jellyfin auth use an explicit token or secret, and a Jam
+//! guest page under `/share/jam/` - which sets a cookie - relies on
+//! `Access-Control-Allow-Credentials` staying off so another origin cannot
+//! read credentialed responses while its writes enforce the session origin
+//! check and `application/json`. Applies to compat paths (`/subsonic`,
+//! `/jellyfin`, `/share/`), and OPTIONS preflights short-circuit 204 before
+//! auth (they carry no credentials and must not 401).
 
 use axum::http::{HeaderName, HeaderValue};
 

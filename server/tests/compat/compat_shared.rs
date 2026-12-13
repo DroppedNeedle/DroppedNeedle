@@ -331,5 +331,135 @@ async fn share_pages_stay_open_during_app_password_lockout() {
     );
     assert!(headers.get("retry-after").is_none());
 
+    // Start a Jam with a guest link on the same app to verify:
+    // (0) the locked-out address still opens the guest page;
+    // (1) wrong signatures pay nothing; (2) a stranger looping on join from
+    // the same address never refuses a joined guest; (3) no call pays twice.
+    let admin_auth = [("authorization", admin.as_str())];
+    app.seed(
+        "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) VALUES ('ar-l', 'Artist L', 'artist l', 'person', 0, 0); \
+         INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, album_artist_id, grouping_source, created_at, updated_at) VALUES ('al-l', 'r', 'g', 'Album L', 'album l', 'ar-l', 'manual', 0, 0); \
+         INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, album_title, album_title_folded, file_format, ingest_source, imported_at, membership_source, availability) \
+         VALUES ('tr-l', 'al-l', 'r', '/m/l', 'l.mp3', 'hl', 1, 0, 's', 'Lockout Song', 'lockout song', 'Album L', 'album l', 'mp3', 'scan', 0, 'automatic', 'indexed');",
+    )
+    .await;
+    let (status, jam) = app
+        .call(
+            "POST",
+            "/api/v3/jam",
+            &admin_auth,
+            Some(serde_json::json!({
+                "track_ids": ["tr-l"],
+                "player": "limit-tab",
+                "position_ms": 0,
+                "is_playing": true,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{jam}");
+    let jam_id = jam["id"].as_str().expect("jam id").to_owned();
+    let (status, opened) = app
+        .call("POST", "/api/v3/jam/guests", &admin_auth, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{opened}");
+    let path = opened["link"]["path"].as_str().expect("path").to_owned();
+    let code = opened["link"]["code"].as_str().expect("code").to_owned();
+    let sig = path.split_once("?sig=").expect("sig").1.to_owned();
+
+    let (status, headers, _) = app.raw("GET", &path, &client, None).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "guest page must stay open from the locked-out address"
+    );
+    assert!(headers.get("retry-after").is_none());
+    let join_url = format!("/share/jam/{jam_id}/join?sig={sig}");
+    let now_url = format!("/share/jam/{jam_id}/now?sig={sig}");
+    let bad_url = format!("/share/jam/{jam_id}/join?sig={}", "0".repeat(32));
+
+    let same_wifi = "198.51.100.77";
+    let origin = "http://test.local";
+    // Wrong-sig flood pays nothing (25 > 20 join burst, all 404).
+    for _ in 0..25 {
+        let (st, _, _) = app
+            .raw(
+                "POST",
+                &bad_url,
+                &[("x-forwarded-for", same_wifi), ("origin", origin)],
+                Some(serde_json::json!({ "name": "X", "code": "000000" })),
+            )
+            .await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "bad sig never pays a bucket");
+    }
+
+    // One guest joins from `same_wifi` (spends 1 of 20 stranger-join tokens).
+    let (st, hdrs, _) = app
+        .raw(
+            "POST",
+            &join_url,
+            &[("x-forwarded-for", same_wifi), ("origin", origin)],
+            Some(serde_json::json!({ "name": "Kim", "code": code })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "guest joins after bad-sig flood");
+    let cookie = hdrs
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find_map(|s| {
+            let pair = s.split(';').next()?.trim();
+            pair.starts_with("droppedneedle_jam_guest=")
+                .then(|| pair.to_owned())
+        })
+        .expect("guest cookie");
+
+    // Stranger loops on join from the same IP until refused with 429.
+    let mut saw_429 = false;
+    for _ in 0..25 {
+        let (st, hdrs, _) = app
+            .raw(
+                "POST",
+                &join_url,
+                &[("x-forwarded-for", same_wifi), ("origin", origin)],
+                Some(serde_json::json!({ "name": "Pest", "code": "000000" })),
+            )
+            .await;
+        if st == StatusCode::TOO_MANY_REQUESTS {
+            assert!(hdrs.get("retry-after").is_some());
+            saw_429 = true;
+            break;
+        }
+    }
+    assert!(saw_429, "stranger join loop must hit 429");
+
+    // The joined guest on the exact same IP gets their full 20-request read
+    // burst without any refusal (proving isolation AND single payment).
+    for i in 0..20 {
+        let (st, _, _) = app
+            .raw(
+                "GET",
+                &now_url,
+                &[("x-forwarded-for", same_wifi), ("cookie", &cookie)],
+                None,
+            )
+            .await;
+        assert_eq!(
+            st,
+            StatusCode::OK,
+            "guest read {i} must not be refused by stranger loop or double payment"
+        );
+    }
+    // 21st immediate read hits the guest's own read bucket (429 + Retry-After).
+    let (st, hdrs, _) = app
+        .raw(
+            "GET",
+            &now_url,
+            &[("x-forwarded-for", same_wifi), ("cookie", &cookie)],
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS, "21st read hits own cap");
+    assert!(hdrs.get("retry-after").is_some());
+
     app.stop().await;
 }

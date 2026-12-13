@@ -156,6 +156,11 @@ const RATE: Rule = Rule {
             why: LOCAL,
         },
         Allow {
+            path: "compat/src/jam_guests.rs",
+            shapes: &["semaphore"],
+            why: LOCAL,
+        },
+        Allow {
             path: "src/upgrade_mode/sign_in.rs",
             shapes: &["semaphore"],
             why: LOCAL,
