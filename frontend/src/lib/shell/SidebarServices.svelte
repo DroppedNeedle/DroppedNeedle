@@ -1,11 +1,12 @@
 <script lang="ts">
 	import '$lib/features/player/components/now-playing.css';
-	import { Headphones, Disc3 } from 'lucide-svelte';
+	import { Disc3 } from 'lucide-svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { nowPlayingMerged } from '$lib/features/player/state/nowPlayingMerged.svelte';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import YouTubeIcon from '$lib/media/icons/YouTubeIcon.svelte';
 	import JellyfinIcon from '$lib/media/icons/JellyfinIcon.svelte';
+	import LocalFilesIcon from '$lib/media/icons/LocalFilesIcon.svelte';
 	import NavidromeIcon from '$lib/media/icons/NavidromeIcon.svelte';
 	import PlexIcon from '$lib/media/icons/PlexIcon.svelte';
 	import SidebarServiceHint from '$lib/shell/SidebarServiceHint.svelte';
@@ -182,7 +183,7 @@
 				aria-current={onService('localfiles') ? 'page' : undefined}
 			>
 				<div class="relative inline-flex">
-					<Headphones class="h-5 w-5 text-accent" />
+					<LocalFilesIcon class="h-5 w-5 text-accent" />
 					{#if localPlaying}
 						<span class="absolute -top-1 -right-1" aria-label="Playing local files">
 							<Disc3 class="vinyl-spin h-3 w-3 text-accent" />
@@ -194,7 +195,7 @@
 		</li>
 	{:else if services.integrations.loaded && authStore.isAdmin}
 		<SidebarServiceHint label="Local Files" settingsTab="library">
-			{#snippet icon()}<Headphones class="h-5 w-5 text-accent" />{/snippet}
+			{#snippet icon()}<LocalFilesIcon class="h-5 w-5 text-accent" />{/snippet}
 		</SidebarServiceHint>
 	{/if}
 {/if}

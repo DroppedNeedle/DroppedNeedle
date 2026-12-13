@@ -21,7 +21,7 @@
 	<Button
 		size="xs"
 		icon={Play}
-		class="shrink-0 [&_svg]:fill-current"
+		class="shrink-0 [&_.lucide-play]:fill-current"
 		style="--btn-color: {sourceColor}; background-color: var(--btn-color); color: var(--color-base-100);"
 		{onclick}
 		aria-label={ariaLabel}

@@ -134,7 +134,7 @@
 					variant="accent"
 					size="xs"
 					icon={Play}
-					class="order-7 shrink-0 [&_svg]:fill-current"
+					class="order-7 shrink-0 [&_.lucide-play]:fill-current"
 					aria-label={`Play ${track.title}`}
 					onclick={() =>
 						playerStore.playQueue(
