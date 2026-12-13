@@ -250,10 +250,12 @@ pub fn server_error_response(
     response
 }
 
-/// Rate-limit layer. Every request first takes the auth-failure lockout
-/// pre-check (else `stream`/`download` would be a brute-force bypass around
-/// backoff). Media and artwork then skip the token buckets. The public-IP
-/// bucket applies only to unauthenticated routes: the Subsonic public
+/// Rate-limit layer. Every request except `/share/` pages first takes the
+/// auth-failure lockout pre-check (no `/share/` page takes a password, so
+/// wrong app passwords on the same address do not close them;
+/// `stream`/`download` still take it so they are not a brute-force bypass
+/// around backoff). Media and artwork then skip the token buckets. The
+/// public-IP bucket applies only to unauthenticated routes: the Subsonic public
 /// endpoint and the public rows of the Jellyfin route table. Signed-in
 /// Jellyfin callers take their principal bucket here (labeled by a token
 /// lookup with no use stamp), and a revoked app password takes a bucket of
@@ -280,7 +282,8 @@ pub async fn limits_layer(
     }
     let ip = ratelimit::client_key(client);
     let now = state.now();
-    if let Some(retry_after) = auth::auth_locked_out(&mut state.lock(), &ip, now) {
+    let is_share = path_low.starts_with("/share/");
+    if !is_share && let Some(retry_after) = auth::auth_locked_out(&mut state.lock(), &ip, now) {
         return limit_reject(
             &path_low,
             request.uri().query(),
@@ -296,7 +299,7 @@ pub async fn limits_layer(
             .extensions()
             .get::<MatchedPath>()
             .is_some_and(|matched| auth::jellyfin_is_anonymous(method.as_str(), matched.as_str()))
-    } else if path_low.starts_with("/share/") {
+    } else if is_share {
         true
     } else {
         auth::subsonic_is_public(path_low.rsplit('/').next().unwrap_or(""))
