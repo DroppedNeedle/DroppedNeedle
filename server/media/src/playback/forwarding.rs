@@ -10,10 +10,11 @@
 //! service off or unlinked it, when the service refuses the user's
 //! credential, and when it refuses the listen itself. Anything passing (no
 //! answer, 5xx, a rate limit, Last.fm's offline codes and daily limit,
-//! ListenBrainz's policy block, a service address that is not usable) is
-//! tried again, backing off to once an hour, after a longer wait the
-//! service named, while the play is inside the window. One user's failure
-//! goes back to wait its turn; other users' jobs go first.
+//! ListenBrainz's policy block or a web page in place of its answer, a
+//! service address that is not usable) is tried again, backing off to once
+//! an hour, after a longer wait the service named, while the play is inside
+//! the window. One user's failure goes back to wait its turn; other users'
+//! jobs go first.
 //!
 //! The window is Last.fm's: a scrobble older than about two weeks comes
 //! back "ignored, timestamp too old" (ignored code 3,
@@ -33,16 +34,16 @@
 //! never allowed to hold the rest back.
 //!
 //! Repeats: a send the service took but whose job was never marked done
-//! goes again. That happens three ways: a crash after the service answered;
+//! goes again. That happens four ways: a crash after the service answered;
 //! a graceful stop that drops a send in flight, which the next start runs
-//! again; and an answer that times out after the service already kept the
-//! play, which is retried like any lost answer. ListenBrainz drops the
-//! repeat: it stores listens with `ON CONFLICT (listened_at, user_id,
-//! recording_msid) DO NOTHING` (listenbrainz-server
-//! `listenstore/timescale_listenstore.py`, read 2026-10-21) and the body is
-//! the same. Last.fm documents nothing, so that one play may show twice.
-//! Each kind runs one job at a time, so each such event costs at most one
-//! play per service.
+//! again; an answer that times out after the service already kept the play,
+//! which is retried like any lost answer; and a ListenBrainz success that
+//! does not say the listen was taken. ListenBrainz drops the repeat: it
+//! stores listens with `ON CONFLICT (user_id, listened_at, recording_msid)
+//! DO NOTHING` (listenbrainz-server `listenbrainz/db/listens.py`, read
+//! 2026-12-13) and the body is the same. Last.fm documents nothing, so that
+//! one play may show twice. Each kind runs one job at a time, so each such
+//! event costs at most one play per service.
 //!
 //! **Now-playing** reports are not history: they stay in memory, one slot
 //! per user and service where the latest report wins, sent once by
@@ -363,6 +364,9 @@ impl Courier {
             // in a header, and will never be taken.
             Err(ProviderError::Invalid { .. }) => fail(CREDENTIAL_REFUSED),
             Err(ProviderError::Disabled { .. }) => retry(POLICY_BLOCKED, None),
+            // A success that does not say the listen was taken. If it was,
+            // ListenBrainz drops the repeat.
+            Err(ProviderError::Payload { .. }) => retry(SERVICE_UNAVAILABLE, None),
             Err(error) => self.answer(Service::ListenBrainz, &error, attempt),
         }
     }
@@ -649,10 +653,13 @@ async fn now_playing_lane(
 
 impl Courier {
     /// Send one now-playing report, once. A failure is only logged: a late
-    /// one would be wrong.
+    /// one would be wrong, so none waits for a resting ListenBrainz either.
     async fn now_playing(&self, service: Service, user_id: &str, track: &ReportTrack) {
         let sent = match service {
             Service::ListenBrainz => {
+                if self.listenbrainz.resting() {
+                    return;
+                }
                 let Some(token) = self.store.listenbrainz_token(user_id) else {
                     return;
                 };

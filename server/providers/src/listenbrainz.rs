@@ -34,7 +34,8 @@ use crate::cache::{CacheKey, Policy, ProviderCacheStore, Source};
 use crate::degradation::{IntegrationStatus, record_current};
 use crate::error::{PayloadKind, ProviderError, TransportKind, retry_delay_from_headers};
 use crate::executor::{
-    Answer, Backoff, DownloadError, Executor, Reply, Request, Spec, Url, standard_classify,
+    Answer, Backoff, DownloadError, Executor, Reply, Request, Spec, USER_COOLDOWN_WAIT, Url,
+    standard_classify,
 };
 
 use self::history::HistoryListen;
@@ -42,9 +43,9 @@ pub use self::models::ExportStatus;
 use self::models::{
     ArtistPopularityAnswer, ExportAnswer, ExportListAnswer, ListenCountAnswer, ListensPageAnswer,
     ListensPageItem, RecordingMetadataAnswer, RecordingPopularityAnswer, ReleaseGroupEntry,
-    ReleaseGroupMetadataAnswer, ReleaseGroupPopularityAnswer, ScoredSimilarArtistsAnswer, TagItem,
-    TopRecordingRow, TopRecordingsAnswer, TopReleaseGroupRow, TopReleaseGroupsAnswer,
-    ValidateTokenAnswer,
+    ReleaseGroupMetadataAnswer, ReleaseGroupPopularityAnswer, ScoredSimilarArtistsAnswer,
+    SubmitAnswer, SubmitStatus, TagItem, TopRecordingRow, TopRecordingsAnswer, TopReleaseGroupRow,
+    TopReleaseGroupsAnswer, ValidateTokenAnswer,
 };
 
 pub mod history;
@@ -94,6 +95,13 @@ pub const LABS_SOURCE: &str = "listenbrainz-labs";
 pub const LABS_REST: Duration = Duration::from_secs(10 * 60);
 /// How long they rest once labs says it no longer offers the dataset.
 pub const LABS_RETIRED_REST: Duration = Duration::from_secs(3_600);
+/// How long ListenBrainz rests after it answered with a web page. The page
+/// names no wait and came and went within minutes (seen 2026-12-13), so this
+/// is our own pick. A minute is past the 30 seconds one background call
+/// may take, so no call asks twice, and the row then sends at most one
+/// request a minute while the page is up; asking again soon after it clears
+/// works, since a background call waits the rest of the minute out.
+const WEB_PAGE_REST: Duration = Duration::from_secs(60);
 /// Largest labs answer read: a list holds at most 100 rows, 21 KB for
 /// Radiohead (recorded 2026-11-22).
 const MAX_LABS_BODY_BYTES: usize = 1024 * 1024;
@@ -119,6 +127,14 @@ pub const UNUSABLE_LABS_ADDRESS: &str = "the ListenBrainz labs address is not us
 /// `x-mb-gateway`, for every read from one address), which does not clear
 /// in seconds: it rests the bucket from a minute, doubling while they keep
 /// coming, up to fifteen minutes.
+///
+/// Since 2026-11 the service at times answers 200 with a web page that a
+/// browser must pass ("Verifying your browser") in place of JSON, with or
+/// without a token. Nothing was read or taken, so it is
+/// [`ProviderError::Unavailable`] for [`WEB_PAGE_REST`], never an answer. The
+/// API words its own refusals in JSON (listenbrainz-server
+/// `webserver/errors.py`, read 2026-12-13), so a 4xx that is a web page says
+/// nothing about the token or the listen and is read the same way.
 pub static SPEC: Spec = Spec {
     source: SOURCE,
     health_key: SOURCE,
@@ -181,6 +197,18 @@ fn classify_as(provider: &'static str, answer: &Answer<'_>) -> Result<(), Provid
     if export_pending(reply) {
         return Ok(());
     }
+    // Labs words its own 400 as a web page.
+    let refused = provider == SOURCE && (400..500).contains(&status) && status != 429;
+    if web_page(reply) && ((200..300).contains(&status) || refused) {
+        tracing::info!(
+            provider,
+            "ListenBrainz answered with a web page, not the API's answer"
+        );
+        return Err(ProviderError::Unavailable {
+            provider,
+            retry_after: Some(WEB_PAGE_REST),
+        });
+    }
     if status == 500 && String::from_utf8_lossy(reply.bytes()).contains("currently disabled") {
         return Err(ProviderError::Disabled {
             provider,
@@ -202,6 +230,17 @@ fn classify_as(provider: &'static str, answer: &Answer<'_>) -> Result<(), Provid
         return Ok(());
     }
     standard_classify(answer)
+}
+
+/// Whether an answer is a web page. The API answers JSON, and an export's
+/// file is a ZIP; a 204 has no body, whatever type it names.
+fn web_page(reply: &Reply) -> bool {
+    reply.status() != 204
+        && reply.content_type().is_some_and(|kind| {
+            let kind = kind.split(';').next().unwrap_or_default().trim();
+            kind.eq_ignore_ascii_case("text/html")
+                || kind.eq_ignore_ascii_case("application/xhtml+xml")
+        })
 }
 
 /// The wait an answer names when it says the rate window is spent
@@ -1147,6 +1186,13 @@ impl ListenBrainzClient {
         read
     }
 
+    /// Whether ListenBrainz rests for longer than a person would wait, so a
+    /// background call sent now would first wait the rest out.
+    #[must_use]
+    pub fn resting(&self) -> bool {
+        self.executor.limiter().cooling_for() > USER_COOLDOWN_WAIT
+    }
+
     /// How long labs reads still rest, if they do.
     pub fn labs_rest(&self) -> Option<Duration> {
         let until = (*self
@@ -1271,12 +1317,15 @@ impl ListenBrainzClient {
 
     /// Submit listens for the token's account (`POST /1/submit-listens`).
     /// `listens` is the JSON document. Sent once: a submission is never
-    /// repeated here, the caller's queue decides about another try.
+    /// repeated here, the caller's queue decides about another try. It
+    /// counts as taken only when the answer says so.
     ///
     /// # Errors
     ///
     /// [`ProviderError::Invalid`] for a token that cannot ride in a header
-    /// (nothing is sent), otherwise the typed failure of the call.
+    /// (nothing is sent), [`ProviderError::Payload`] for a success that does
+    /// not say the listens were taken, otherwise the typed failure of the
+    /// call.
     pub async fn submit_listens(
         &self,
         token: &str,
@@ -1289,7 +1338,11 @@ impl ListenBrainzClient {
             return Err(invalid("a submission needs a token"));
         }
         let request = with_headers(request.header("accept", "application/json"), Some(token))?;
-        self.send(request, priority).await.map(|_| ())
+        let reply = self.send(request, priority).await?;
+        let SubmitAnswer {
+            status: SubmitStatus::Ok,
+        } = decode(&reply)?;
+        Ok(())
     }
 
     /// Check one username and token pair: with a token, the token

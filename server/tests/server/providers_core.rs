@@ -8,7 +8,8 @@ use std::time::Duration;
 use droppedneedle_kernel::clock::SystemClock;
 use droppedneedle_providers::coverart::{self, DownloadSize, EntityKind};
 use droppedneedle_providers::executor::{
-    Backoff, Executor, Method, RedirectRule, Redirects, Request, Spec, Url, standard_classify,
+    Backoff, DownloadError, Executor, Method, RedirectRule, Redirects, Request, Spec, Url,
+    standard_classify,
 };
 use droppedneedle_providers::health::ServiceHealth;
 use droppedneedle_providers::musicbrainz::{self, Criticality, MbSource};
@@ -753,10 +754,13 @@ async fn cover_art_archive_hooks() {
 /// deliberate switch-off and the anti-scraper 401 an account the read
 /// needs, neither retried nor resting the bucket; a 429 rests it for
 /// `X-RateLimit-Reset-In`, else `Retry-After`, else from a minute (jittered
-/// down by at most half), without a second try; and an answer that says
-/// the window is spent rests it until the window resets.
+/// down by at most half), without a second try; an answer that says the
+/// window is spent rests it until the window resets; and a success or
+/// a refusal that is a web page is an outage resting ListenBrainz alone for
+/// a minute, for an export's file too, while a 204 and the ZIP itself pass.
 #[tokio::test(start_paused = true)]
 async fn listenbrainz_hooks() {
+    const PAGE: &[(&str, &str)] = &[("content-type", "text/html; charset=utf-8")];
     type Check = fn(&Result<Vec<listenbrainz::stats::ArtistStat>, ProviderError>) -> bool;
     let artists = format!(
         "{}/1/stats/sitewide/artists",
@@ -839,6 +843,27 @@ async fn listenbrainz_hooks() {
             1,
             Duration::from_secs(9),
         ),
+        (
+            "browser check page",
+            answer(200, PAGE, "<title>Verifying your browser</title>"),
+            |result| matches!(result, Err(ProviderError::Unavailable { retry_after: Some(wait), .. }) if *wait == Duration::from_secs(60)),
+            1,
+            Duration::from_secs(60),
+        ),
+        (
+            "browser check page as a 403",
+            answer(403, PAGE, "<title>Verifying your browser</title>"),
+            |result| matches!(result, Err(ProviderError::Unavailable { retry_after: Some(wait), .. }) if *wait == Duration::from_secs(60)),
+            1,
+            Duration::from_secs(60),
+        ),
+        (
+            "no content",
+            answer(204, PAGE, ""),
+            |result| matches!(result, Ok(rows) if rows.is_empty()),
+            1,
+            Duration::ZERO,
+        ),
     ];
     for (name, scripted, check, sends, rest) in rows {
         let wire = Arc::new(ScriptedWire::new());
@@ -860,7 +885,48 @@ async fn listenbrainz_hooks() {
             cooling <= rest && cooling + jitter >= rest,
             "{name}: rests {cooling:?}, expected {rest:?}"
         );
+        if name.contains("page") {
+            let shared = providers.limiter("musicbrainz").unwrap().cooling_for();
+            assert!(shared.is_zero(), "{name}: nobody asked MusicBrainz to wait");
+        }
     }
+
+    let file = format!("{}/1/export/7/download", listenbrainz::DEFAULT_BASE_URL);
+    let dir = crate::common::ScratchDir::new("listenbrainz-export-page");
+    let wire = Arc::new(ScriptedWire::new());
+    let zip = [("content-type", "application/zip")];
+    wire.answer(&file, 200, &zip, "PK");
+    wire.answer(&file, 200, PAGE, "<title>Verifying your browser</title>");
+    let providers = providers_over(&wire);
+    let creds = listenbrainz::ListenBrainzCredentials {
+        username: None,
+        user_token: Some("token".to_owned()),
+    };
+    let download = async || {
+        providers
+            .listenbrainz
+            .download_export(
+                7,
+                &creds,
+                RequestPriority::BackgroundSync,
+                &dir.join("export.zip"),
+                (1024, Duration::from_secs(60)),
+            )
+            .await
+    };
+    assert!(matches!(download().await, Ok(2)), "the ZIP passes");
+    let page = download().await;
+    assert!(
+        matches!(
+            page,
+            Err(DownloadError::Provider(ProviderError::Unavailable {
+                retry_after: Some(_),
+                ..
+            }))
+        ),
+        "got {page:?}"
+    );
+    assert!(providers.listenbrainz.resting());
 }
 
 /// An artist's top release groups and top recordings, which ListenBrainz
