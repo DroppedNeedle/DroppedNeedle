@@ -481,7 +481,7 @@ impl Reason {
                 "Every release of the album was tried and none delivered this track."
             }
             Self::NothingAllowed => {
-                "Copies were found, but none that your download settings allow."
+                "Copies were found, but all are outside your download settings or too large for the album."
             }
             Self::TrackNotFound => {
                 "Nobody shares this track, either as part of its album or on its own."

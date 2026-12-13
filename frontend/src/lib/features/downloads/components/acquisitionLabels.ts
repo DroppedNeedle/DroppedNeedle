@@ -116,8 +116,9 @@ export const EMPTY_STATE_COPY: Record<AcquisitionEmptyState, { title: string; de
 		detail: 'The downloaded file failed verification against the advertised quality.'
 	},
 	'outside-settings': {
-		title: 'No copy your settings allow',
-		detail: 'Copies exist, but none your download settings allow. Pick a source to take one.'
+		title: 'No copy to take automatically',
+		detail:
+			'Every copy is outside your settings or too large for the album. Pick a source to take one.'
 	},
 	'held-outside-settings': {
 		title: 'Held: not in your quality settings',
