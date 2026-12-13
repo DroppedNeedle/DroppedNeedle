@@ -766,6 +766,13 @@ const PATH_ID_ROWS: &[(Owned, &str, &str, u16, u16)] = &[
     // Nobody outside a Jam reaches it, admins included.
     (
         Owned::Jam,
+        "POST",
+        "/api/v3/jam/people/{person_id}",
+        404,
+        404,
+    ),
+    (
+        Owned::Jam,
         "DELETE",
         "/api/v3/jam/people/{person_id}",
         404,

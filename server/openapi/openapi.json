@@ -12986,6 +12986,84 @@
       }
     },
     "/api/v3/jam/people/{person_id}": {
+      "post": {
+        "tags": [
+          "jam"
+        ],
+        "summary": "Let a guest waiting at the door into your Jam. The host only.",
+        "operationId": "let_in_jam_person",
+        "parameters": [
+          {
+            "name": "person_id",
+            "in": "path",
+            "description": "The guest, by their number in the Jam",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JamChanged"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "You do not host it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "You are in no Jam",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "They are not waiting at the door, or 50 guests are in (CONFLICT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
       "delete": {
         "tags": [
           "jam"
@@ -62819,7 +62897,7 @@
       },
       "JamPerson": {
         "type": "object",
-        "description": "A person in a Jam, or asked to it.",
+        "description": "A person in a Jam, asked to it, or waiting at its door.",
         "required": [
           "id",
           "name",
@@ -62838,7 +62916,7 @@
           },
           "name": {
             "type": "string",
-            "description": "The display name they chose, else \"No display name\"."
+            "description": "The display name they chose, else \"No display name\"; for a guest, the\nname they typed."
           },
           "state": {
             "$ref": "#/components/schemas/JamPersonState",
@@ -62846,7 +62924,7 @@
           },
           "user_id": {
             "type": "string",
-            "description": "Their account."
+            "description": "Their account. Absent for a guest who joined without an account."
           }
         }
       },

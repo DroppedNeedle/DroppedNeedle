@@ -56,16 +56,17 @@ crate::spelled!(JamPersonState {
     Joined => "joined",
 });
 
-/// A person in a Jam, or asked to it.
+/// A person in a Jam, asked to it, or waiting at its door.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct JamPerson {
     /// Their number in this Jam, which songs name them by.
     pub id: i64,
-    /// Their account.
+    /// Their account. Absent for a guest who joined without an account.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub user_id: Option<String>,
-    /// The display name they chose, else "No display name".
+    /// The display name they chose, else "No display name"; for a guest, the
+    /// name they typed.
     pub name: String,
     /// Where they stand.
     pub state: JamPersonState,

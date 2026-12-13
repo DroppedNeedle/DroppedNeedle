@@ -13,7 +13,7 @@ use droppedneedle_kernel::mount::{Routes, routes};
 use serde::Deserialize;
 use utoipa::ToSchema;
 
-use super::service::{JamError, JamService};
+use super::service::{JamError, JamService, Who};
 use super::{JamWord, MyJam};
 use crate::local::stores::StoreError;
 
@@ -26,7 +26,7 @@ pub fn routes() -> Routes<JamService> {
         .user(routes!(my_jam, start_jam, change_jam_settings, leave_jam))
         .user(routes!(invite_to_jam))
         .user(routes!(join_jam, decline_jam))
-        .user(routes!(remove_jam_person))
+        .user(routes!(let_in_jam_person, remove_jam_person))
         .user(routes!(add_jam_songs, remove_jam_songs))
         .user(routes!(place_jam_songs))
         .user(routes!(set_jam_playing))
@@ -224,6 +224,24 @@ pub async fn decline_jam(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Let a guest waiting at the door into your Jam. The host only.
+#[utoipa::path(post, tag = "jam", path = "/api/v3/jam/people/{person_id}",
+    params(("person_id" = i64, Path, description = "The guest, by their number in the Jam")),
+    responses(
+        (status = 200, description = "What changed", body = JamChanged),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "You do not host it"),
+        (status = 404, description = "You are in no Jam"),
+        (status = 409, description = "They are not waiting at the door, or 50 guests are in (CONFLICT)"),
+    ))]
+pub async fn let_in_jam_person(
+    State(jams): State<JamService>,
+    User(caller): User,
+    Path(person_id): Path<i64>,
+) -> Result<Json<JamChanged>, ApiError> {
+    Ok(Json(jams.let_in(caller.user_id(), person_id).await?))
+}
+
 /// Take a person out of your Jam, or take their invite back. The host only.
 #[utoipa::path(delete, tag = "jam", path = "/api/v3/jam/people/{person_id}",
     params(("person_id" = i64, Path, description = "The person, by their number in the Jam")),
@@ -261,7 +279,11 @@ pub async fn add_jam_songs(
     ValidJson(body): ValidJson<JamSongsAdd>,
 ) -> Result<Json<JamChanged>, ApiError> {
     let jam = jams
-        .add(caller.user_id(), &body.track_ids, body.next)
+        .add(
+            Who::Account(caller.user_id().to_owned()),
+            &body.track_ids,
+            body.next,
+        )
         .await?;
     Ok(Json(jam))
 }
@@ -283,7 +305,10 @@ pub async fn remove_jam_songs(
     User(caller): User,
     ValidJson(body): ValidJson<JamSongsRemove>,
 ) -> Result<Json<JamChanged>, ApiError> {
-    Ok(Json(jams.remove(caller.user_id(), body.song_ids).await?))
+    Ok(Json(
+        jams.remove(Who::Account(caller.user_id().to_owned()), body.song_ids)
+            .await?,
+    ))
 }
 
 /// Move songs of your Jam, and let in those that wait. Nothing goes before

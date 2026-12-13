@@ -17,11 +17,21 @@ use droppedneedle_kernel::ids::IdGenerator;
 use droppedneedle_kernel::platform::Platform;
 
 use super::change::{Change, Lists, add_person, jam_of, message, people_of, songs_of};
+use super::guests::check_guest_song_caps;
 use super::rules::Spot;
 use super::sql::{self, InviteRow, InvitedRow, PlaylistRow};
 use super::{IDLE_MS, JamInvite, JamPlaylist, JamWord, MAX_HELD, MAX_PEOPLE, MAX_SONGS, MyJam};
 use crate::local::store::LocalCatalog;
 use crate::local::stores::StoreError;
+
+/// Who is acting on a Jam: a signed-in account or a joined guest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Who {
+    /// A signed-in user, by `auth_users.id`.
+    Account(String),
+    /// A joined guest, by `catalog_jam_people.id`.
+    Guest(i64),
+}
 
 /// Longest Jam name, in characters.
 const MAX_NAME: usize = 80;
@@ -150,7 +160,7 @@ impl JamService {
                     })
                 })?;
                 let invites = invites.collect::<rusqlite::Result<_>>()?;
-                let found = match jam_of(conn, &user, now)? {
+                let found = match jam_of(conn, &Who::Account(user), now)? {
                     Some(jam) => Some((people_of(conn, &jam)?, songs_of(conn, &jam)?, jam)),
                     None => None,
                 };
@@ -191,7 +201,7 @@ impl JamService {
         self.db
             .read("jam.as_playlist", move |conn| {
                 // One snapshot: the song that plays is where the list starts.
-                let Some(jam) = jam_of(conn, &user, now)? else {
+                let Some(jam) = jam_of(conn, &Who::Account(user), now)? else {
                     return Ok(None);
                 };
                 let list = conn
@@ -216,7 +226,7 @@ impl JamService {
         self.db
             .read("jam.to_come", move |conn| {
                 // One snapshot, as above.
-                let jam = jam_of(conn, &user, now)?.ok_or(JamError::NotFound)?;
+                let jam = jam_of(conn, &Who::Account(user), now)?.ok_or(JamError::NotFound)?;
                 let mut tracks = conn.prepare_cached(sql::TO_COME_TRACKS.text())?;
                 let tracks =
                     tracks.query_map(params![jam.id, jam.playing.song_id], |row| row.get(0))?;
@@ -245,7 +255,8 @@ impl JamService {
         let (jams, user) = (self.clone(), host.to_owned());
         self.write("jam.start", move |conn, now| {
             conn.execute(sql::DROP_EXPIRED.text(), [now])?;
-            if jam_of(conn, &user, now)?.is_some() {
+            let who = Who::Account(user.clone());
+            if jam_of(conn, &who, now)?.is_some() {
                 return Err(JamError::Conflict(IN_ONE));
             }
             let chosen: Option<String> = conn
@@ -258,7 +269,7 @@ impl JamService {
                 params![id, user, name, playing, made, gone],
             )?;
             add_person(conn, &id, &user, JamPersonState::Joined)?;
-            let mut jam = Change::of(conn, &user, now)?;
+            let mut jam = Change::of(conn, &who, now)?;
             jam.people_moved = true;
             let songs = jam.insert(tracks)?;
             playing.song_id = songs.first().map_or(0, |song| song.id);
@@ -288,7 +299,7 @@ impl JamService {
         {
             return Err(JamError::Invalid("A Jam's name is 1 to 80 letters"));
         }
-        self.change(host, "jam.settings", move |jam| {
+        self.change(Who::Account(host.to_owned()), "jam.settings", move |jam| {
             jam.host_only()?;
             if let Some(name) = name {
                 jam.row.name = name;
@@ -305,7 +316,7 @@ impl JamService {
     pub async fn leave(&self, user_id: &str) -> Result<()> {
         let (jams, user) = (self.clone(), user_id.to_owned());
         self.write("jam.leave", move |conn, now| {
-            let mut jam = Change::of(conn, &user, now)?;
+            let mut jam = Change::of(conn, &Who::Account(user), now)?;
             if jam.is_host() {
                 return jam.end(&jams);
             }
@@ -319,7 +330,7 @@ impl JamService {
     /// passed over.
     pub async fn invite(&self, host: &str, people: Vec<String>) -> Result<JamChanged> {
         few_people(&people)?;
-        self.change(host, "jam.invite", move |jam| {
+        self.change(Who::Account(host.to_owned()), "jam.invite", move |jam| {
             jam.host_only()?;
             jam.invite(people)
         })
@@ -333,11 +344,12 @@ impl JamService {
             // One that is over would still hold its people.
             conn.execute(sql::DROP_EXPIRED.text(), [now])?;
             let invite = invited(conn, &id, &user, now)?;
-            if jam_of(conn, &user, now)?.is_some() {
+            let who = Who::Account(user);
+            if jam_of(conn, &who, now)?.is_some() {
                 return Err(JamError::Conflict(IN_ONE));
             }
             conn.execute(sql::JOIN.text(), [invite.person])?;
-            let mut jam = Change::of(conn, &user, now)?;
+            let mut jam = Change::of(conn, &who, now)?;
             jam.people_moved = true;
             jam.save(&jams)
         })
@@ -350,7 +362,7 @@ impl JamService {
         let (jams, user, id) = (self.clone(), user_id.to_owned(), jam_id.to_owned());
         self.write("jam.decline", move |conn, now| {
             let invite = invited(conn, &id, &user, now)?;
-            let mut jam = Change::of(conn, &invite.host_user_id, now)?;
+            let mut jam = Change::of(conn, &Who::Account(invite.host_user_id), now)?;
             jam.take_out(invite.person)?;
             jam.save(&jams).map(drop)
         })
@@ -358,29 +370,48 @@ impl JamService {
     }
 
     /// Take a person out of the host's Jam, or take their invite back.
+    /// Removing a joined guest also rotates the guest code and clears the
+    /// door in the same write.
     pub async fn remove_person(&self, host: &str, person: i64) -> Result<JamChanged> {
-        self.change(host, "jam.remove_person", move |jam| {
-            jam.host_only()?;
-            if person == jam.row.host {
-                return Err(JamError::Conflict("End the Jam instead"));
-            }
-            jam.take_out(person)
-        })
+        let ids = Arc::clone(&self.ids);
+        self.change(
+            Who::Account(host.to_owned()),
+            "jam.remove_person",
+            move |jam| {
+                jam.host_only()?;
+                if person == jam.row.host {
+                    return Err(JamError::Conflict("End the Jam instead"));
+                }
+                let gone = jam.take_out(person)?;
+                if gone.user_id.is_none() && gone.state == JamPersonState::Joined {
+                    let next = ids.new_id();
+                    jam.rotate_door(Some(&next))?;
+                }
+                Ok(())
+            },
+        )
         .await
     }
 
     /// Add songs: the host's at the end, or right after the one playing
     /// when `next`; anyone else's in their turn, or waiting for an OK.
-    pub async fn add(&self, user_id: &str, track_ids: &[String], next: bool) -> Result<JamChanged> {
+    /// Guests share this path under the guest song caps.
+    pub async fn add(&self, who: Who, track_ids: &[String], next: bool) -> Result<JamChanged> {
         let tracks: Vec<_> = self.asked(track_ids).await?.into_iter().flatten().collect();
         if tracks.is_empty() {
             return Err(JamError::Invalid(
                 "Only songs in your library can go in a Jam",
             ));
         }
-        self.change(user_id, "jam.add", move |jam| {
+        self.change(who, "jam.add", move |jam| {
             if next {
                 jam.host_only()?;
+            }
+            if jam.row.guest {
+                let people = people_of(jam.conn, &jam.row)?;
+                let (me, playing_id) = (jam.row.me, jam.row.playing.song_id);
+                let songs = jam.songs()?;
+                check_guest_song_caps(&songs.rows, playing_id, &people, me, tracks.len())?;
             }
             if jam.songs()?.list.room() < tracks.len() {
                 return Err(JamError::Conflict(FULL));
@@ -402,9 +433,9 @@ impl JamService {
 
     /// Take songs out: the host any, anyone else their own. The one playing
     /// stays, and one that is gone already is passed over.
-    pub async fn remove(&self, user_id: &str, song_ids: Vec<i64>) -> Result<JamChanged> {
+    pub async fn remove(&self, who: Who, song_ids: Vec<i64>) -> Result<JamChanged> {
         few_songs(&song_ids)?;
-        self.change(user_id, "jam.remove", move |jam| {
+        self.change(who, "jam.remove", move |jam| {
             let (host, me) = (jam.is_host(), jam.row.me);
             let songs = jam.songs()?;
             let wanted: HashSet<i64> = song_ids.iter().copied().collect();
@@ -438,7 +469,7 @@ impl JamService {
         if after.is_some_and(|after| song_ids.contains(&after)) {
             return Err(JamError::Invalid("A song can't go after itself"));
         }
-        self.change(host, "jam.place", move |jam| {
+        self.change(Who::Account(host.to_owned()), "jam.place", move |jam| {
             jam.host_only()?;
             let list = &mut jam.songs()?.list;
             if song_ids.contains(&list.line) {
@@ -467,7 +498,7 @@ impl JamService {
     ) -> Result<JamChanged> {
         // Held against the time it arrives, not the one its write gets a turn.
         let playing = word.about(song_id, self.clock.now_ms())?;
-        self.change(host, "jam.playing", move |jam| {
+        self.change(Who::Account(host.to_owned()), "jam.playing", move |jam| {
             jam.host_only()?;
             if !take && jam.row.playing.player != playing.player {
                 return Err(JamError::PlaysElsewhere);
@@ -489,15 +520,15 @@ impl JamService {
         .await
     }
 
-    /// One change by `user_id` to the live Jam they are in: `op` changes it
+    /// One change by `who` to the live Jam they are in: `op` changes it
     /// in memory, then it is stored and sent. Answers the message.
-    async fn change<F>(&self, user_id: &str, name: &'static str, op: F) -> Result<JamChanged>
+    pub(super) async fn change<F>(&self, who: Who, name: &'static str, op: F) -> Result<JamChanged>
     where
         F: FnOnce(&mut Change<'_>) -> Result<()> + Send + 'static,
     {
-        let (jams, user) = (self.clone(), user_id.to_owned());
+        let jams = self.clone();
         self.write(name, move |conn, now| {
-            let mut jam = Change::of(conn, &user, now)?;
+            let mut jam = Change::of(conn, &who, now)?;
             op(&mut jam)?;
             jam.save(&jams)
         })
@@ -506,7 +537,7 @@ impl JamService {
 
     /// One write. `op` gets the time its turn came, so times rise with the
     /// revision.
-    async fn write<R, F>(&self, name: &'static str, op: F) -> Result<R>
+    pub(super) async fn write<R, F>(&self, name: &'static str, op: F) -> Result<R>
     where
         F: FnOnce(&Connection, i64) -> Result<R> + Send + 'static,
         R: Send + 'static,
@@ -515,6 +546,18 @@ impl JamService {
         self.db
             .write(Lane::Foreground, name, move |tx| op(tx, clock.now_ms()))
             .await
+    }
+
+    pub(super) fn db(&self) -> &Db {
+        &self.db
+    }
+
+    pub(super) fn clock(&self) -> &dyn Clock {
+        self.clock.as_ref()
+    }
+
+    pub(super) fn ids(&self) -> &dyn IdGenerator {
+        self.ids.as_ref()
     }
 
     /// Tell one person, once the write this is called in has committed.
@@ -538,7 +581,7 @@ impl JamService {
     /// Each of `ids` as the library plays it now, in their order: an id
     /// that was replaced answers the track that took its place, and one the
     /// library cannot play answers none.
-    async fn tracks(&self, ids: &[String]) -> Result<Vec<Option<PlayQueueTrack>>> {
+    pub(super) async fn tracks(&self, ids: &[String]) -> Result<Vec<Option<PlayQueueTrack>>> {
         let mut tracks = self.by_id(ids).await?;
         let missing = ids.iter().filter(|id| !tracks.contains_key(*id));
         let missing: Vec<String> = missing.cloned().collect();

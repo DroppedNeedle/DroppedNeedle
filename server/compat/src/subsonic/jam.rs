@@ -6,7 +6,7 @@
 //! whole and says where to do it instead. Who may see a Jam, where an added
 //! song goes and what can play is the Jam service's.
 
-use droppedneedle_catalog::jam::JamPlaylist;
+use droppedneedle_catalog::jam::{JamPlaylist, Who};
 
 use super::error::{NOT_AUTHORIZED, NOT_FOUND, SubsonicError};
 use super::ids::{IdKind, encode};
@@ -51,7 +51,10 @@ pub(super) async fn update(ctx: &Ctx<'_>, jam_id: &str) -> Result<Outcome, Subso
         return Err(refusal("Take songs out of the Jam in DroppedNeedle"));
     }
     if !add.is_empty() {
-        let added = ctx.store.jams().add(ctx.user()?.user_id(), &add, false);
+        let added =
+            ctx.store
+                .jams()
+                .add(Who::Account(ctx.user()?.user_id().to_owned()), &add, false);
         added.await.map_err(|error| Ctx::store_err(error.into()))?;
     }
     Ok(Outcome::ok())

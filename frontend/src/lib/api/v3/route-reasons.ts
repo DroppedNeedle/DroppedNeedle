@@ -88,4 +88,9 @@ export const ROUTE_REASONS: readonly { method: string; path: string; reason: str
 		path: '/api/v3/library/albums/{album_id}/undo-automatic-edition',
 		reason: 'kept while awaiting album-page undo UI so automatic scan editions stay undoable'
 	},
+	{
+		method: 'POST',
+		path: '/api/v3/jam/people/{person_id}',
+		reason: 'guest door sheet lands in a follow-up'
+	},
 ];

@@ -17,13 +17,13 @@ use droppedneedle_kernel::events::{
 };
 
 use super::rules::{List, Song};
-use super::service::{CROWD, JamError, JamService, Result};
+use super::service::{CROWD, JamError, JamService, Result, Who};
 use super::sql::{self, JamRow, PersonRow, SongRow};
 use super::{IDLE_MS, MAX_PEOPLE, MAX_SENT};
 
 /// A live Jam as a change leaves it, and what there is to tell besides.
 pub(super) struct Change<'a> {
-    conn: &'a Connection,
+    pub(super) conn: &'a Connection,
     now: i64,
     pub row: JamRow,
     /// Its songs, once something has asked for them.
@@ -38,12 +38,12 @@ pub(super) struct Change<'a> {
 }
 
 impl<'a> Change<'a> {
-    /// The live Jam `user_id` is in, not changed yet.
-    pub(super) fn of(conn: &'a Connection, user_id: &str, now: i64) -> Result<Self> {
+    /// The live Jam `who` is in, not changed yet.
+    pub(super) fn of(conn: &'a Connection, who: &Who, now: i64) -> Result<Self> {
         Ok(Self {
             conn,
             now,
-            row: jam_of(conn, user_id, now)?.ok_or(JamError::NotFound)?,
+            row: jam_of(conn, who, now)?.ok_or(JamError::NotFound)?,
             songs: None,
             added: Vec::new(),
             people_moved: false,
@@ -102,9 +102,10 @@ impl<'a> Change<'a> {
     pub(super) fn invite(&mut self, user_ids: Vec<String>) -> Result<()> {
         let people = people_of(self.conn, &self.row)?;
         let mut seen: HashSet<String> = people.iter().filter_map(|p| p.user_id.clone()).collect();
+        let accounts = seen.len();
         let mut new = user_ids;
         new.retain(|id| seen.insert(id.clone()));
-        if people.len() + new.len() > MAX_PEOPLE {
+        if accounts + new.len() > MAX_PEOPLE {
             return Err(JamError::Conflict(CROWD));
         }
         if listed(self.conn, &new)? != new.len() {
@@ -120,25 +121,67 @@ impl<'a> Change<'a> {
         Ok(())
     }
 
-    /// Person `id` is out, and their waiting songs with them. Those that
-    /// have a place stay.
-    pub(super) fn take_out(&mut self, id: i64) -> Result<()> {
-        let mut people = people_of(self.conn, &self.row)?.into_iter();
-        let Some(person) = people.find(|person| person.id == id) else {
-            return Err(JamError::Conflict("They aren't in the Jam any more"));
-        };
-        // Someone who was only asked has no songs.
-        if person.state == JamPersonState::Joined {
+    /// Take out every person matching `take`, and the waiting songs of those
+    /// who were in the Jam. Songs that already have a place stay.
+    pub(super) fn take_out_matching(
+        &mut self,
+        mut take: impl FnMut(&JamPerson) -> bool,
+    ) -> Result<Vec<JamPerson>> {
+        let gone: Vec<JamPerson> = people_of(self.conn, &self.row)?
+            .into_iter()
+            .filter(|person| take(person))
+            .collect();
+        if gone.is_empty() {
+            return Ok(gone);
+        }
+        let joined: HashSet<i64> = gone
+            .iter()
+            .filter(|person| person.state == JamPersonState::Joined)
+            .map(|person| person.id)
+            .collect();
+        if !joined.is_empty() {
             let songs = self.songs()?;
-            let waiting = songs.rows.iter().filter(|song| song.waits);
-            let theirs = waiting.filter(|song| song.added_by == Some(id));
-            let theirs: Vec<i64> = theirs.map(|song| song.id).collect();
+            let theirs: Vec<i64> = songs
+                .rows
+                .iter()
+                .filter(|song| song.waits && song.added_by.is_some_and(|by| joined.contains(&by)))
+                .map(|song| song.id)
+                .collect();
             songs.list.take(&theirs);
         }
-        let notice = person.user_id.map(|user_id| (user_id, JamNoticeKind::Out));
-        self.notices.extend(notice);
-        self.conn.execute(sql::DROP_PERSON.text(), [id])?;
+        let mut drop_person = self.conn.prepare_cached(sql::DROP_PERSON.text())?;
+        for person in &gone {
+            if let Some(user_id) = &person.user_id {
+                self.notices.push((user_id.clone(), JamNoticeKind::Out));
+            }
+            drop_person.execute([person.id])?;
+        }
         self.people_moved = true;
+        Ok(gone)
+    }
+
+    /// Person `id` is out, and their waiting songs with them. Those that
+    /// have a place stay. Answers the person removed.
+    pub(super) fn take_out(&mut self, id: i64) -> Result<JamPerson> {
+        self.take_out_matching(|person| person.id == id)?
+            .pop()
+            .ok_or(JamError::Conflict("They aren't in the Jam any more"))
+    }
+
+    /// Set a new guest door number (clearing anyone waiting at the door) or
+    /// clear the number (`None`, taking out all guests and their waiting
+    /// songs). Always resets the wrong-code counter to 0.
+    pub(super) fn rotate_door(&mut self, door: Option<&str>) -> Result<()> {
+        self.conn
+            .prepare_cached(sql::SET_DOOR.text())?
+            .execute(params![self.row.id, door])?;
+        if door.is_some() {
+            self.take_out_matching(|person| {
+                person.user_id.is_none() && person.state == JamPersonState::Waiting
+            })?;
+        } else {
+            self.take_out_matching(|person| person.user_id.is_none())?;
+        }
         Ok(())
     }
 
@@ -150,7 +193,9 @@ impl<'a> Change<'a> {
             None => None,
         };
         let row = &mut self.row;
-        row.expires_at = Millis(self.now + IDLE_MS);
+        if !row.guest {
+            row.expires_at = Millis(self.now + IDLE_MS);
+        }
         row.revision = self.conn.prepare_cached(sql::SAVE.text())?.query_row(
             params![
                 row.id,
@@ -317,22 +362,28 @@ fn joined(people: &[JamPerson]) -> Vec<String> {
     people.filter_map(|person| person.user_id.clone()).collect()
 }
 
-/// The live Jam `user_id` is in.
-pub(super) fn jam_of(conn: &Connection, user_id: &str, now: i64) -> Result<Option<JamRow>> {
-    Ok(conn
-        .prepare_cached(sql::MINE.text())?
-        .query_row(params![user_id, now], JamRow::read)
-        .optional()?)
+/// The live Jam `who` is in.
+pub(super) fn jam_of(conn: &Connection, who: &Who, now: i64) -> Result<Option<JamRow>> {
+    match who {
+        Who::Account(user_id) => Ok(conn
+            .prepare_cached(sql::MINE.text())?
+            .query_row(params![user_id, now], JamRow::read)
+            .optional()?),
+        Who::Guest(person_id) => Ok(conn
+            .prepare_cached(sql::MINE_GUEST.text())?
+            .query_row(params![person_id, now], JamRow::read)
+            .optional()?),
+    }
 }
 
-/// Everyone in the Jam or asked to it.
+/// Everyone in the Jam, asked to it, or waiting at its door.
 pub(super) fn people_of(conn: &Connection, jam: &JamRow) -> Result<Vec<JamPerson>> {
     let mut people = conn.prepare_cached(sql::PEOPLE.text())?;
     let people = people.query_map([&jam.id], |row| {
         let person = PersonRow::read(row)?;
         Ok(JamPerson {
             id: person.id,
-            user_id: Some(person.user_id),
+            user_id: person.user_id,
             name: person.name,
             state: person.state,
             host: person.id == jam.host,

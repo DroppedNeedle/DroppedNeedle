@@ -3883,7 +3883,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post?: never;
+        /** Let a guest waiting at the door into your Jam. The host only. */
+        post: operations["let_in_jam_person"];
         /** Take a person out of your Jam, or take their invite back. The host only. */
         delete: operations["remove_jam_person"];
         options?: never;
@@ -19883,7 +19884,7 @@ export interface components {
          * @enum {string}
          */
         JamNoticeKind: "invited" | "out" | "ended";
-        /** @description A person in a Jam, or asked to it. */
+        /** @description A person in a Jam, asked to it, or waiting at its door. */
         JamPerson: {
             /** @description Whether they host it. */
             host: boolean;
@@ -19892,11 +19893,14 @@ export interface components {
              * @description Their number in this Jam, which songs name them by.
              */
             id: number;
-            /** @description The display name they chose, else "No display name". */
+            /**
+             * @description The display name they chose, else "No display name"; for a guest, the
+             *     name they typed.
+             */
             name: string;
             /** @description Where they stand. */
             state: components["schemas"]["JamPersonState"];
-            /** @description Their account. */
+            /** @description Their account. Absent for a guest who joined without an account. */
             user_id?: string;
         };
         /**
@@ -42544,6 +42548,65 @@ export interface operations {
             };
             /** @description No such Jam invites you */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    let_in_jam_person: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The guest, by their number in the Jam */
+                person_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What changed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JamChanged"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description You do not host it */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description You are in no Jam */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description They are not waiting at the door, or 50 guests are in (CONFLICT) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

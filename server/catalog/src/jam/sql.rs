@@ -12,17 +12,20 @@ use droppedneedle_library::current_track;
 use crate::local::sql::LIVE_TRACK;
 
 droppedneedle_kernel::sql! {
-    /// The live Jam user `?1` is in at `?2`, with their number in it and the
-    /// host's. A person is in one at most.
-    pub(super) MINE = "SELECT j.id AS id, j.name AS name, j.songs_wait AS songs_wait, \
+    /// Columns shared by [`MINE`] and [`MINE_GUEST`]. Never carries `guest_door`.
+    fragment JAM_COLS = "SELECT j.id AS id, j.name AS name, j.songs_wait AS songs_wait, \
          j.playing_json AS playing, j.revision AS revision, j.expires_at AS expires_at, \
-         p.id AS me, h.id AS host \
+         p.id AS me, h.id AS host, p.user_id IS NULL AS guest, p.guest_name AS guest_name \
          FROM catalog_jam_people p \
          JOIN catalog_jams j ON j.id = p.jam_id AND j.expires_at > ?2 \
-         JOIN catalog_jam_people h ON h.jam_id = j.id AND h.user_id = j.host_user_id \
-         WHERE p.user_id = ?1 AND p.state = 'joined'";
+         JOIN catalog_jam_people h ON h.jam_id = j.id AND h.user_id = j.host_user_id ";
+    /// The live Jam user `?1` is in at `?2`, with their number in it and the
+    /// host's. A person is in one at most.
+    pub(super) MINE = JAM_COLS + "WHERE p.user_id = ?1 AND p.state = 'joined'";
+    /// The live Jam joined guest `?1` is in at `?2`.
+    pub(super) MINE_GUEST = JAM_COLS + "WHERE p.id = ?1 AND p.user_id IS NULL AND p.state = 'joined'";
     /// A live Jam as one of its people finds it.
-    pub(super) row JamRow for [MINE] {
+    pub(super) row JamRow for [MINE, MINE_GUEST] {
         id: String,
         name: String,
         songs_wait: bool,
@@ -31,15 +34,19 @@ droppedneedle_kernel::sql! {
         expires_at: Millis,
         me: i64,
         host: i64,
+        guest: bool,
+        guest_name: Option<String>,
     }
-    /// Everyone in Jam `?1` or asked to it, in the order they came.
-    pub(super) PEOPLE = "SELECT p.id AS id, p.user_id AS user_id, " + (shown_name!("u"))
-        + " AS name, p.state AS state FROM catalog_jam_people p \
-         JOIN auth_users u ON u.id = p.user_id WHERE p.jam_id = ?1 ORDER BY p.id";
+    /// Everyone in Jam `?1`, asked to it, or waiting at its door, in the
+    /// order they came.
+    pub(super) PEOPLE = "SELECT p.id AS id, p.user_id AS user_id, \
+         COALESCE(p.guest_name, " + (shown_name!("u"))
+        + ") AS name, p.state AS state FROM catalog_jam_people p \
+         LEFT JOIN auth_users u ON u.id = p.user_id WHERE p.jam_id = ?1 ORDER BY p.id";
     /// One person of a Jam.
     pub(super) row PersonRow for [PEOPLE] {
         id: i64,
-        user_id: String,
+        user_id: Option<String>,
         name: String,
         state: JamPersonState,
     }
@@ -139,4 +146,58 @@ droppedneedle_kernel::sql! {
     pub(super) END = "DELETE FROM catalog_jams WHERE id = ?1";
     /// Jams that were over at `?1` go. The one scan here, of a row per Jam.
     pub(super) DROP_EXPIRED = "DELETE FROM catalog_jams WHERE expires_at <= ?1";
+
+    /// Guest door state for the live Jam user `?1` is in at `?2`, plus whether
+    /// `?1` is the host.
+    pub(super) HOST_DOOR = "SELECT j.id AS jam_id, j.guest_door AS door, \
+         j.guest_misses AS misses, j.host_user_id = p.user_id AS is_host \
+         FROM catalog_jam_people p \
+         JOIN catalog_jams j ON j.id = p.jam_id AND j.expires_at > ?2 \
+         WHERE p.user_id = ?1 AND p.state = 'joined'";
+    /// A Jam's guest door number and wrong-code counter, for its host.
+    pub(super) row HostDoorRow for [HOST_DOOR] {
+        jam_id: String,
+        door: Option<String>,
+        misses: i64,
+        is_host: bool,
+    }
+    /// Set or clear Jam `?1`'s guest door number (`?2`) and reset misses to 0.
+    pub(super) SET_DOOR = "UPDATE catalog_jams SET guest_door = ?2, guest_misses = 0 \
+         WHERE id = ?1";
+    /// One-read guest gate for live Jam `?1` at `?2` with link on, plus the
+    /// guest matching cookie hash `?3` if any. Three index look-ups.
+    pub(super) DOOR = "SELECT j.guest_door AS door, j.guest_misses AS misses, \
+         j.revision AS revision, u.role AS host_role, " + (shown_name!("u")) + " AS host_name, \
+         g.id AS guest_id, g.state AS guest_state \
+         FROM catalog_jams j \
+         JOIN auth_users u ON u.id = j.host_user_id \
+         LEFT JOIN catalog_jam_people g ON g.guest_token = ?3 AND g.jam_id = j.id \
+         WHERE j.id = ?1 AND j.expires_at > ?2 AND j.guest_door IS NOT NULL";
+    /// What [`DOOR`] reads for one guest request.
+    pub(super) row DoorRow for [DOOR] {
+        door: String,
+        misses: i64,
+        revision: i64,
+        host_role: String,
+        host_name: String,
+        guest_id: Option<i64>,
+        guest_state: Option<JamPersonState>,
+    }
+    /// Live Jam `?1` at `?2` with its guest link on, for one [`knock`] write.
+    pub(super) KNOCK_JAM = "SELECT host_user_id, guest_door AS door, guest_misses AS misses \
+         FROM catalog_jams \
+         WHERE id = ?1 AND expires_at > ?2 AND guest_door IS NOT NULL";
+    /// What [`knock`] reads of the Jam inside its write.
+    pub(super) row KnockJamRow for [KNOCK_JAM] {
+        host_user_id: String,
+        door: String,
+        misses: i64,
+    }
+    /// Record one wrong code on Jam `?1` while below `?2`.
+    pub(super) MISS_GUEST = "UPDATE catalog_jams SET guest_misses = guest_misses + 1 \
+         WHERE id = ?1 AND guest_misses < ?2";
+    /// Add a guest (`user_id` NULL) to Jam `?1` in state `?2` with name `?3`
+    /// and token hash `?4`.
+    pub(super) ADD_GUEST = "INSERT INTO catalog_jam_people \
+         (jam_id, state, guest_name, guest_token) VALUES (?1, ?2, ?3, ?4)";
 }
