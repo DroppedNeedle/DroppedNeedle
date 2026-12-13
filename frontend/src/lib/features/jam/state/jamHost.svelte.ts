@@ -37,8 +37,10 @@ import { STALL_MS, wordDue, type Sounding, type Word } from './word';
 
 /** This page, to the server. Made up anew by every page and never stored. */
 const PAGE = createUuid();
-/** How long a word that failed waits before it is tried again. */
-const RETRY_MS = 5000;
+/** How long a word that failed waits before it is tried again, ms. */
+const RETRY_MS = [1000, 2000, 4000, 5000] as const;
+/** How long the host's page still obeys a wish, ms. */
+const OBEY_MS = 8000;
 /** A song paused this close to its end has run out, seconds. */
 const END_S = 0.5;
 /** A word is said again once the time it gave turns out this wrong, ms: this device's clock was set. */
@@ -58,12 +60,13 @@ const isMine = (jam: Jam | null) => jam?.playing.player === PAGE;
 const inMs = (seconds: number) => Math.round(seconds * 1000);
 
 /** What a word says: where the player was, when by the server's clock, and its crossfade. */
-const spell = ({ at, playing, when, fade }: Omit<Word, 'song'>) => ({
+const spell = ({ at, playing, when, fade }: Omit<Word, 'song'>, answered?: number | null) => ({
 	player: PAGE,
 	position_ms: inMs(at),
 	is_playing: playing,
 	at_ms: serverTimeAt(when),
-	fade
+	fade,
+	answered_at_ms: answered ?? undefined
 });
 
 const lineNow = (jam: Jam) => {
@@ -94,7 +97,10 @@ function createJamHost() {
 	// The last word the server took, the time it gave, and what it made the Jam's revision.
 	let said: (Word & { at_ms: number | null; revision: number }) | null = null;
 	let out = 0;
-	let failed: Word | null = null;
+	let failed: (Word & { answered: number | null }) | null = null;
+	let retries = 0;
+	let obeyed = 0;
+	let pendingAnswer: number | null = null;
 	let retry: ReturnType<typeof setTimeout> | undefined;
 	let stall: ReturnType<typeof setTimeout> | undefined;
 	let now: Pick<Sounding, 'song' | 'state' | 'since'> = { song: null, state: 'paused', since: 0 };
@@ -132,21 +138,31 @@ function createJamHost() {
 		const doing = sounding();
 		// A take says so itself, and the Jam may name this page before its song is loaded.
 		if (!isMine(jam) || taking || out > 0) return;
-		const word = wordDue(doing, isUndone() || isMistimed() ? null : said, Date.now());
+		const force = pendingAnswer !== null || isUndone() || isMistimed();
+		const word = wordDue(doing, force ? null : said, Date.now());
 		if (!word) return;
-		// One that failed is tried again in a while. Another song or a press does not wait.
-		if (failed?.song === word.song && failed.playing === word.playing) return;
+		// One that failed is tried again in a while. Another song, a press, or a wish does not wait.
+		if (
+			failed?.song === word.song &&
+			failed.playing === word.playing &&
+			failed.answered === pendingAnswer
+		) {
+			return;
+		}
 		void speak(word);
 	}
 
 	async function give(word: Word, take = false, keepalive = false): Promise<void> {
 		out += 1;
-		const spelled = spell(word);
+		const answered = take ? null : pendingAnswer;
+		const spelled = spell(word, answered);
 		try {
 			const { id, revision } = await sayJamWord(
 				{ ...spelled, song_id: word.song, take },
 				keepalive
 			);
+			retries = 0;
+			if (answered !== null && pendingAnswer === answered) pendingAnswer = null;
 			if (id === jam?.id && revision > (said?.revision ?? 0)) {
 				said = { ...word, at_ms: spelled.at_ms, revision };
 			}
@@ -157,17 +173,22 @@ function createJamHost() {
 
 	async function speak(word: Word): Promise<void> {
 		clearTimeout(retry);
+		const answered = pendingAnswer;
 		try {
 			await give(word);
 			failed = null;
 		} catch {
-			failed = word;
+			failed = { ...word, answered };
+			const delay = RETRY_MS[Math.min(retries++, RETRY_MS.length - 1)];
 			// One that hung has waited already.
 			const waited = Date.now() - word.when;
-			retry = setTimeout(() => {
-				failed = null;
-				check();
-			}, RETRY_MS - waited);
+			retry = setTimeout(
+				() => {
+					failed = null;
+					check();
+				},
+				Math.max(0, delay - waited)
+			);
 		}
 		check();
 	}
@@ -261,8 +282,9 @@ function createJamHost() {
 	/** Forgets the Jam, with the player wherever it is. */
 	function reset(): void {
 		detach?.();
-		detach = player = jam = closed = said = failed = shown = null;
+		detach = player = jam = closed = said = failed = pendingAnswer = shown = null;
 		ids = [];
+		retries = obeyed = 0;
 		taking = false;
 		now = { song: null, state: 'paused', since: 0 };
 	}
@@ -325,6 +347,23 @@ function createJamHost() {
 		else show(next);
 	}
 
+	/** Acts on a member's or other host tab's wish once, while this page sounds or loads it. */
+	function obey(next: Jam): void {
+		const { asked } = next.playing;
+		if (taking || closed || !asked || asked.at_ms === obeyed) return;
+		if (serverNow() - asked.at_ms >= OBEY_MS) return;
+		obeyed = asked.at_ms;
+		const doing = sounding();
+		if (doing.song !== asked.song_id) return;
+		if (doing.state !== 'playing' && doing.state !== 'stalled') return;
+		if (asked.does === 'next') playerStore.nextTrack();
+		else if (asked.does === 'previous') playerStore.previousTrack();
+		else if (asked.position_ms != null) playerStore.seekTo(asked.position_ms / 1000);
+		pendingAnswer = asked.at_ms;
+		failed = null;
+		clearTimeout(retry);
+	}
+
 	/** Takes what the Jam is now. Safe to run again. */
 	function apply(): void {
 		const next = currentJam();
@@ -336,12 +375,19 @@ function createJamHost() {
 		jam = next;
 		attach();
 		if (isMine(next)) {
+			if (pendingAnswer !== null && next.playing.asked?.at_ms !== pendingAnswer) {
+				pendingAnswer = null;
+			}
 			if (!wasMine && !taking) goOn(next);
-			else if (!closed) keepPlaying(next);
+			else if (!closed) {
+				keepPlaying(next);
+				obey(next);
+			}
 			shown = null;
 			return check();
 		}
-		said = failed = null;
+		said = failed = pendingAnswer = null;
+		retries = 0;
 		if (closed) return;
 		show(next);
 		if (sounded) {
@@ -378,14 +424,17 @@ function createJamHost() {
 		const now = currentJam();
 		const index = now && isMine(now) ? listOf(now).findIndex(({ id }) => id === word.song) : -1;
 		if (index < 0) {
+			taking = false;
 			sayJamFailed(refused, "Couldn't move the Jam here");
 		} else {
 			closed = null;
-			apply();
+			jam = now!;
+			attach();
 			playAt(index, word.at);
+			taking = false;
+			apply();
 			if (fromAppPlaying) toastStore.notify('Playing here. Stop it in your app too.', 'info');
 		}
-		taking = false;
 	}
 
 	/** Plays a song of the Jam, here. */

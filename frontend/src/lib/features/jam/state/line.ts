@@ -40,6 +40,10 @@ export function placeOf(
 /** Whether a Jam's line is driven by one of the host's music apps. */
 export const fromApp = (line: JamChanged['playing']): boolean => line.player.startsWith('app:');
 
+/** What the panel says when a skip or seek got no answer in 5 s. */
+export const noAnswer = (jam: Jam, own: boolean): string =>
+	own ? "Your other device or tab didn't answer" : `${hostOf(jam, true)}'s device didn't answer`;
+
 /**
  * The one line that says what the Jam does, on a page that does not play it:
  * a member's, or with `own` another of the host's.
@@ -54,5 +58,6 @@ export function statusOf(jam: Jam, { song, playing, over }: Place, own: boolean)
 		return `Waiting for ${hostOf(jam)}`;
 	}
 	if (own) return app ? 'Playing in your app' : 'Playing on another device or tab';
+	if (app && jam.members_steer) return `${hostOf(jam, true)} is playing from an app`;
 	return `${hostOf(jam, true)} is playing`;
 }

@@ -11,6 +11,7 @@ A Jam is a queue you share with the people you invite. Your player plays it. Eve
 - [Joining one](#joining-one)
 - [Adding songs](#adding-songs)
 - [Listen along](#listen-along)
+- [Let others skip and move songs](#let-others-skip-and-move-songs)
 - [Guests](#guests)
 - [Your own queue](#your-own-queue)
 - [How it ends](#how-it-ends)
@@ -74,6 +75,17 @@ While you are in somebody's Jam, the **Listen along** switch at the top of it pl
 - What you hear counts in your own history, like anything else you play.
 
 Each listener streams the songs for themselves. A song that has to be converted is converted for each of them, and the server converts as many at once as it has CPUs.
+
+## Let others skip and move songs
+
+By default only you control playback and the order of the songs. Turn on **Others can skip and move songs** in the Jam's settings, and everyone with an account in the Jam can too. Your own other tabs and devices always can.
+
+- **What others can do:** go to the previous or next song, seek in the song that plays, and drag the songs to come into another order.
+- **What stays yours:** letting songs in, taking out other people's songs, **Clear**, **Play Next**, picking a song from the list, and pause and play.
+- **Your device does the skipping.** A press goes to the device you're playing on, and the Jam follows it. If it doesn't answer within 5 seconds, the person who pressed is told so. While you're paused, the controls are locked.
+- **Not while you play from an app:** DroppedNeedle can't control a Subsonic app, so the skip and seek controls are locked.
+- **Not for guests:** they can only suggest songs and take back their own.
+- **Seeking in a converted song** starts a new conversion for everyone listening along, so they hear a short silence each time.
 
 ## Guests
 

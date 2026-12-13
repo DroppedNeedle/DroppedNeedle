@@ -17,12 +17,15 @@
 	const LONGEST = 80;
 	let name = $state('');
 	let wait = $state(true);
+	let steer = $state(false);
 
 	$effect.pre(() => {
-		if (!open) ({ name, songs_wait: wait } = jam);
+		if (!open) ({ name, songs_wait: wait, members_steer: steer } = jam);
 	});
 
-	const changed = $derived(name.trim() !== jam.name || wait !== jam.songs_wait);
+	const changed = $derived(
+		name.trim() !== jam.name || wait !== jam.songs_wait || steer !== jam.members_steer
+	);
 	const save = createJamMutation(setUpJam, "Couldn't save the settings");
 </script>
 
@@ -34,6 +37,11 @@
 			description="Songs from others wait for your OK."
 			bind:checked={wait}
 		/>
+		<ToggleRow
+			label="Others can skip and move songs"
+			description="It works on the device you're playing on."
+			bind:checked={steer}
+		/>
 	</div>
 	{#snippet actions()}
 		<Button variant="ghost" onclick={() => (open = false)}>Cancel</Button>
@@ -42,7 +50,10 @@
 			disabled={!changed || !name.trim()}
 			loading={save.isPending}
 			onclick={() =>
-				save.mutate({ name: name.trim(), songs_wait: wait }, { onSuccess: () => (open = false) })}
+				save.mutate(
+					{ name: name.trim(), songs_wait: wait, members_steer: steer },
+					{ onSuccess: () => (open = false) }
+				)}
 		>
 			Save
 		</Button>

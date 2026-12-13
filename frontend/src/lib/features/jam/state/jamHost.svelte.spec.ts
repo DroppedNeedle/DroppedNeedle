@@ -14,7 +14,7 @@ import { toastStore } from '$lib/stores/toast';
 import { apiError, fakeApi, type FakeApi } from '$lib/test/api';
 import { fakeDeck, type FakeDeck } from '$lib/test/audio';
 import { clearUserSessionState } from '$lib/utils/userSessionCleanup';
-import type { JamWord } from '../queries/jam.svelte';
+import { askJam, currentJam, type JamWord } from '../queries/jam.svelte';
 import type { JamChanged, JamSong } from './copy';
 import { startJamFeed } from './jamFeed.svelte';
 import { loadHost } from './loadHost';
@@ -135,6 +135,7 @@ describe('the page that plays a Jam', () => {
 		time = 1_000_000_000;
 		ahead = 0;
 		vi.spyOn(Date, 'now').mockImplementation(() => time);
+		jam = undefined as unknown as typeof jam;
 		down = hangs = false;
 		lastId = 0;
 		limits = [];
@@ -170,7 +171,7 @@ describe('the page that plays a Jam', () => {
 			},
 			'DELETE /api/v3/jam': undefined,
 			[WORD]: ({ body, signal }) => {
-				const { take, ...word } = body as JamWord;
+				const { take, answered_at_ms, ...word } = body as JamWord;
 				if (hangs) {
 					return new Promise((_, reject) => {
 						signal?.addEventListener('abort', () => reject(signal.reason));
@@ -180,8 +181,20 @@ describe('the page that plays a Jam', () => {
 				if (!take && word.player !== jam.playing.player) {
 					return apiError(409, 'JAM_PLAYS_ELSEWHERE', 'Another page plays it');
 				}
+				const prev = jam.playing;
 				const { at_ms, fade } = word;
-				return changed({ playing: { ...word, at_ms: at_ms ?? time, fade: fade ?? undefined } });
+				const asked =
+					prev.asked &&
+					prev.song_id === word.song_id &&
+					prev.player === word.player &&
+					word.is_playing &&
+					answered_at_ms !== prev.asked.at_ms &&
+					time + ahead - prev.asked.at_ms < 8_000
+						? prev.asked
+						: undefined;
+				return changed({
+					playing: { ...word, at_ms: at_ms ?? time, fade: fade ?? undefined, asked }
+				});
 			},
 			'GET /api/v3/me/play-queue': {
 				tracks: [],
@@ -365,5 +378,178 @@ describe('the page that plays a Jam', () => {
 		expect(stored.queue.map((item: QueueItem) => item.trackSourceId)).toEqual(
 			gone.queue.map((id) => jam.songs.find((song) => song.id === id)!.track.id)
 		);
+	});
+
+	it('obeys each wish once, answers even no-op presses, and ignores stale or quiet states', async () => {
+		playerStore.playQueue(['a', 'b', 'c'].map(own));
+		await isNow('a');
+		const jamHost = await loadHost();
+		await jamHost.start([]);
+		const wish = (
+			does: 'next' | 'previous' | 'seek',
+			song_id: number,
+			at_ms: number,
+			position_ms?: number
+		) => ({
+			does,
+			song_id,
+			at_ms,
+			...(position_ms !== undefined ? { position_ms } : {})
+		});
+
+		// A wish for Next skips once and answers with answered_at_ms; re-delivering the same wish
+		// (e.g. a duplicate message or read) never skips a second time.
+		const w1 = wish('next', 1, time);
+		tell({ playing: { ...jam.playing, asked: w1 } });
+		await isNow('b');
+		await expect.poll(() => words().at(-1)).toMatchObject({ song_id: 2, answered_at_ms: w1.at_ms });
+		const countAfterW1 = words().length;
+		// Even if a stale replay brings back the same wish at_ms on song 2, obeyed guards it.
+		tell({ playing: { ...jam.playing, asked: { ...w1, song_id: 2 } } });
+		await isNow('b');
+		expect(words()).toHaveLength(countAfterW1);
+
+		// A wish > 8 s old or for the wrong song is ignored.
+		tell({ playing: { ...jam.playing, asked: wish('next', 2, time - 8_000) } });
+		tell({ playing: { ...jam.playing, asked: wish('next', 1, time) } });
+		await isNow('b');
+		expect(words()).toHaveLength(countAfterW1);
+
+		// Seek within 0.3 s of current spot (no-op for wordDue normally) still sends answering word.
+		goOn(10);
+		const wSeekSame = wish('seek', 2, time, 10_100);
+		tell({ playing: { ...jam.playing, asked: wSeekSame } });
+		await expect
+			.poll(() => words().at(-1))
+			.toMatchObject({ song_id: 2, position_ms: 10_100, answered_at_ms: wSeekSame.at_ms });
+
+		// Next on the last song still sends an answering word so the presser unlocks.
+		const wToLast = wish('next', 2, time + 100);
+		tell({ playing: { ...jam.playing, asked: wToLast } });
+		await isNow('c');
+		await expect
+			.poll(() => words().at(-1))
+			.toMatchObject({ song_id: 3, answered_at_ms: wToLast.at_ms });
+		const wLastNext = wish('next', 3, time + 200);
+		tell({ playing: { ...jam.playing, asked: wLastNext } });
+		await expect
+			.poll(() => words().at(-1))
+			.toMatchObject({ song_id: 3, answered_at_ms: wLastNext.at_ms });
+
+		// Wish arriving while an earlier word is in flight (out > 0): once the earlier word lands
+		// (without clearing asked), the answering word goes out with answered_at_ms.
+		const inflightBefore = limits.length;
+		hangs = true;
+		goOn(5);
+		playerStore.seekTo(40);
+		await expect.poll(() => limits.length).toBeGreaterThan(inflightBefore);
+		const wInflight = wish('seek', 3, time, 40_100);
+		tell({ playing: { ...jam.playing, asked: wInflight } });
+		// Release the hung in-flight word (abort fails it), then clear hangs so retry/check succeeds.
+		hangs = false;
+		const firstLimit = limits.pop()!;
+		firstLimit.abort();
+		await expect
+			.poll(() => words().at(-1))
+			.toMatchObject({ song_id: 3, position_ms: 40_100, answered_at_ms: wInflight.at_ms });
+
+		// Wish arriving right after a failed word does not wait for retry.
+		down = true;
+		goOn(2);
+		playerStore.seekTo(60);
+		await expect.poll(() => words().at(-1)?.position_ms).toBe(60_000);
+		down = false;
+		const wAfterFail = wish('seek', 3, time, 80_000);
+		tell({ playing: { ...jam.playing, asked: wAfterFail } });
+		await expect
+			.poll(() => words().at(-1))
+			.toMatchObject({ song_id: 3, position_ms: 80_000, answered_at_ms: wAfterFail.at_ms });
+
+		// A lost word is tried again after 1 s (not 5 s), then backs off and resets on success.
+		down = true;
+		goOn(2);
+		playerStore.seekTo(70);
+		await expect.poll(() => words().at(-1)?.position_ms).toBe(70_000);
+		const failedCount = words().length;
+		down = false;
+		await expect.poll(() => words().length, { timeout: 2000 }).toBe(failedCount + 1);
+		expect(words().at(-1)).toMatchObject({ song_id: 3, position_ms: 70_000 });
+
+		// Overwritten wish while answering word failed: pendingAnswer updates to the newer wish
+		// and sends the newer answered_at_ms once the server recovers.
+		down = true;
+		const wOld = wish('seek', 3, time + 100, 90_000);
+		tell({ playing: { ...jam.playing, asked: wOld } });
+		await expect.poll(() => words().at(-1)?.answered_at_ms).toBe(wOld.at_ms);
+		down = false;
+		time += 5_000;
+		const wNew = wish('seek', 3, time, 110_000);
+		tell({ playing: { ...jam.playing, asked: wNew } });
+		await expect
+			.poll(() => words().at(-1))
+			.toMatchObject({ song_id: 3, position_ms: 110_000, answered_at_ms: wNew.at_ms });
+
+		// Wish arriving via askJam() read (heartbeat fallback when SSE is dead) is obeyed too.
+		const wRead = wish('previous', 3, time + 500);
+		changed({ playing: { ...jam.playing, asked: wRead } });
+		await askJam();
+		await isNow('b');
+		await expect
+			.poll(() => words().at(-1))
+			.toMatchObject({ song_id: 2, answered_at_ms: wRead.at_ms });
+
+		// Never wakes a paused, ended, or closed player.
+		playerStore.pause();
+		await isNow('b', 'paused');
+		await expect.poll(() => words().at(-1)?.is_playing).toBe(false);
+		const pausedWords = words().length;
+		tell({ playing: { ...jam.playing, is_playing: true, asked: wish('next', 2, time + 600) } });
+		await isNow('b', 'paused');
+		expect(words()).toHaveLength(pausedWords);
+
+		// Ended: resume, go to last song, run it out; a wish never wakes it.
+		playerStore.play();
+		await isNow('b');
+		playerStore.nextTrack();
+		await isNow('c');
+		await expect.poll(() => words().at(-1)?.song_id).toBe(3);
+		runOut();
+		await isNow('c', 'ended');
+		const endedWords = words().length;
+		tell({ playing: { ...jam.playing, asked: wish('previous', 3, time + 700) } });
+		await isNow('c', 'ended');
+		expect(words()).toHaveLength(endedWords);
+
+		// Closed: resume, close player; a wish never wakes it.
+		playerStore.play();
+		await isNow('c');
+		playerStore.stop();
+		await expect.poll(() => words().at(-1)?.is_playing).toBe(false);
+		await expect.poll(() => sounding()).toEqual([]);
+		const closedWords = words().length;
+		tell({ playing: { ...jam.playing, asked: wish('previous', 3, time + 800) } });
+		expect([jamHost.here, playerStore.nowPlaying]).toEqual([false, null]);
+		expect(words()).toHaveLength(closedWords);
+
+		// Taking: a wish arriving while take() is in flight is not dropped before take finishes;
+		// once take() completes, apply() obeys it.
+		tell({ playing: { ...jam.playing, player: 'another', is_playing: true, asked: undefined } });
+		await expect.poll(() => currentJam()?.playing.player).toBe('another');
+		const takeBefore = limits.length;
+		hangs = true;
+		const takingPromise = jamHost.take();
+		await expect.poll(() => limits.length).toBeGreaterThan(takeBefore);
+		const wDuringTake = wish('seek', 3, time + 900, 55_000);
+		// Let take's PUT fail so take() falls back to askJam() which returns the Jam owned by us with wDuringTake.
+		const takeLimit = limits.pop()!;
+		hangs = false;
+		changed({
+			playing: { ...jam.playing, player: words()[0].player, is_playing: true, asked: wDuringTake }
+		});
+		takeLimit.abort();
+		await takingPromise;
+		await expect
+			.poll(() => words().at(-1))
+			.toMatchObject({ song_id: 3, position_ms: 55_000, answered_at_ms: wDuringTake.at_ms });
 	});
 });
