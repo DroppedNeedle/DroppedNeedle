@@ -131,8 +131,8 @@ rate limit, MetaBrainz/ListenBrainz budget, or background loop change. Read
   Never resolve a shared media-server account (`source_gates.rs`).
 - **Feedback filter**: `catalog_discover_feedback` (`No`, `Know it already`,
   `Not this artist`, `Not now`) applied via `catalog/src/discover/feedback.rs`
-  on EVERY recommending surface (including Weekly Mix top-ups and
-  auto-requests, which fail closed if unreadable). Does not filter charts,
+  on EVERY recommending surface (including the whole Weekly Mix, whose
+  auto-requests fail closed if unreadable). Does not filter charts,
   library, history, search, or artist pages.
 - **Album gate**: `may_offer` (`catalog/src/discover/listening/gate.rs`) runs
   on every Discover album read (albums/EPs only, excluding Live, Demo,

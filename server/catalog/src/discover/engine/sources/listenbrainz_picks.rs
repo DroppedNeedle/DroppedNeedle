@@ -16,9 +16,7 @@ use crate::discover::facts::plan;
 use crate::discover::listening::{
     AlbumFacts, AlbumRow, Ask, ListeningData, RankedAlbum, UserMusic, gate,
 };
-
-/// How old a playlist may be and still count, ms: seven days.
-pub(crate) const PLAYLIST_MAX_AGE_MS: i64 = 7 * 86_400_000;
+use crate::discover::page::build::this_weeks;
 
 /// One album the playlist names.
 #[derive(Debug, Clone, PartialEq)]
@@ -83,10 +81,10 @@ pub(crate) async fn read(
             return Picked::Missing;
         }
     };
-    let made = made_at(&playlist.date);
-    if made.is_none_or(|made| now_ms - made > PLAYLIST_MAX_AGE_MS) {
+    if !this_weeks(&playlist.date, now_ms / 1000) {
         return Picked::Rows(Vec::new());
     }
+    let made = made_at(&playlist.date);
     let recordings: Vec<String> = playlist
         .tracks
         .iter()

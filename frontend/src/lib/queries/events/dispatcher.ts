@@ -186,6 +186,9 @@ function mixMessage(data: ServerEventData<'personal_mix_refreshed'>): string {
 		if (data.reason === 'listenbrainz_off') {
 			return 'ListenBrainz recommendations are turned off.';
 		}
+		if (data.reason === 'listenbrainz_unavailable') {
+			return "ListenBrainz isn't answering right now. Try again in a few minutes.";
+		}
 		return "Couldn't refresh Your Weekly Mix.";
 	}
 	const requested = data.requested_albums

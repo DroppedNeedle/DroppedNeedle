@@ -49,6 +49,7 @@ use crate::discover::facts::{FactKind, FactSource, Kept, Notes, WantOrder};
 use crate::discover::feedback::Feedback;
 use crate::discover::listening::ListeningData;
 use crate::discover::new_releases;
+use crate::discover::page::build::WEEKLY_MAX_AGE_SECS;
 use crate::discover::tunings;
 
 /// The pool job kind.
@@ -192,7 +193,7 @@ impl PoolJobs {
         user_id: &str,
         now_ms: i64,
     ) -> Result<(Vec<Candidate>, Vec<Candidate>), JobError> {
-        let since = now_ms - listenbrainz_picks::PLAYLIST_MAX_AGE_MS;
+        let since = now_ms - WEEKLY_MAX_AGE_SECS * 1000;
         let mut kept_new = Vec::new();
         let mut kept_picks = Vec::new();
         for candidate in pool_store::previous(&self.db, user_id).await? {

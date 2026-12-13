@@ -32,6 +32,8 @@ pub struct RecommendationPlaylist {
     pub source_patch: String,
     /// The playlist's full identifier URL on ListenBrainz.
     pub identifier: String,
+    /// Creation date as ListenBrainz sends it, empty when absent.
+    pub date: String,
 }
 
 /// One playlist with its header fields.
@@ -294,6 +296,7 @@ fn playlist_header(playlist: PlaylistHeader) -> Option<RecommendationPlaylist> {
         playlist_id,
         source_patch,
         identifier,
+        date: playlist.date.unwrap_or_default(),
     })
 }
 

@@ -692,6 +692,9 @@ pub struct PlaylistHeader {
     /// is skipped if it is null or blank.
     #[serde(deserialize_with = "loose_text")]
     pub identifier: Option<String>,
+    /// Creation date as ListenBrainz sends it.
+    #[serde(default, deserialize_with = "loose_text")]
+    pub date: Option<String>,
     /// JSPF extensions.
     #[serde(default)]
     pub extension: Option<PlaylistExtensions>,
