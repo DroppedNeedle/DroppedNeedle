@@ -563,6 +563,23 @@ async fn jam_guest_links_keep_the_gate_origin_cookie_and_host_boundaries() {
     assert_eq!(st, StatusCode::NO_CONTENT);
     assert!(body.is_empty());
 
+    // Pausing the Jam updates `is_playing` on the guest view.
+    for is_playing in [false, true] {
+        c.call_ok(
+            "PUT",
+            "/api/v3/jam/playing",
+            &host.authorization,
+            Some(json!({
+                "player": "host-tab", "song_id": playing_id,
+                "position_ms": 0, "is_playing": is_playing,
+            })),
+        )
+        .await;
+        let (st, _, body) = c.req("GET", &now_url, &kim_get, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(json_of(&body)["is_playing"], json!(is_playing));
+    }
+
     let q_word = track_b_title
         .split_whitespace()
         .find(|w| w.chars().count() >= 2)

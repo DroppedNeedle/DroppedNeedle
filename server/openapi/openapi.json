@@ -63180,7 +63180,7 @@
           },
           "player": {
             "type": "string",
-            "description": "The host's page that plays, by the id it made up for itself."
+            "description": "The host's page that plays, by the id it made up for itself, or\n`app:<hex>` when one of the host's music apps plays."
           },
           "position_ms": {
             "type": "integer",

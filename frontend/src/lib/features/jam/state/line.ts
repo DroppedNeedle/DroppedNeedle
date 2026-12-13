@@ -37,6 +37,9 @@ export function placeOf(
 	return { song, at, left: length - at, playing, over: playing ? past : 0 };
 }
 
+/** Whether a Jam's line is driven by one of the host's music apps. */
+export const fromApp = (line: JamChanged['playing']): boolean => line.player.startsWith('app:');
+
 /**
  * The one line that says what the Jam does, on a page that does not play it:
  * a member's, or with `own` another of the host's.
@@ -45,8 +48,11 @@ export function statusOf(jam: Jam, { song, playing, over }: Place, own: boolean)
 	const isLast = jam.queue.at(-1) === song;
 	if (!playing) return own ? 'Paused' : `${hostOf(jam, true)} paused`;
 	if (over > 0 && isLast) return own ? 'Nothing next' : 'Nothing next. Add a song.';
+	const app = fromApp(jam.playing);
 	if (over >= QUIET_MS) {
-		return own ? 'Your other device or tab went quiet' : `Waiting for ${hostOf(jam)}`;
+		if (own) return app ? 'Your app went quiet' : 'Your other device or tab went quiet';
+		return `Waiting for ${hostOf(jam)}`;
 	}
-	return own ? 'Playing on another device or tab' : `${hostOf(jam, true)} is playing`;
+	if (own) return app ? 'Playing in your app' : 'Playing on another device or tab';
+	return `${hostOf(jam, true)} is playing`;
 }

@@ -19958,7 +19958,10 @@ export interface components {
             fade?: components["schemas"]["JamFade"];
             /** @description False while paused. */
             is_playing: boolean;
-            /** @description The host's page that plays, by the id it made up for itself. */
+            /**
+             * @description The host's page that plays, by the id it made up for itself, or
+             *     `app:<hex>` when one of the host's music apps plays.
+             */
             player: string;
             /**
              * Format: int64

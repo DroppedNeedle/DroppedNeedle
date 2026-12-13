@@ -1188,6 +1188,313 @@ async fn a_jam_is_a_playlist_that_apps_add_to() {
     rig.stop().await;
 }
 
+/// The host can run a Jam from a Subsonic app that sends `reportPlayback`
+/// once that app opens the Jam's playlist; everything else (unopened app,
+/// member, playing page, Play here, scrobble, saved queue, `stopped`, ended
+/// Jam) leaves the Jam untouched while still answering `"ok"`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_runs_a_jam_from_a_subsonic_app() {
+    use droppedneedle_kernel::events::{PlayQueueChanged, UserNotice, new_event_id};
+
+    let rig = app("compat-catalog-jam-app").await;
+    rig.app
+        .seed(
+            ["trk-2", "trk-3", "trk-4", "trk-5", "trk-6"]
+                .map(|id| track_row(id, id, 2))
+                .concat(),
+        )
+        .await;
+    let ada_web = native(&rig, "ada").await;
+    let ada_secret = rig.app_password(&ada_web).await;
+    let ada = Person {
+        web: ada_web,
+        app: format!("u=ada&p={ada_secret}&v=1.16.1&c=Feishin&f=json"),
+    };
+    let ada_other = Person {
+        web: ada.web.clone(),
+        app: format!("u=ada&p={ada_secret}&v=1.16.1&c=OtherApp&f=json"),
+    };
+    let sam_login = rig.app.login_user("sam").await;
+    let sam = Person::new(&rig, "sam", sam_login.authorization).await;
+    rig.app
+        .seed(
+            "UPDATE auth_users SET display_name_chosen = 1 WHERE username IN ('ada', 'sam'); \
+             UPDATE local_tracks SET duration_seconds = 200.0 \
+             WHERE id IN ('trk-1', 'trk-2', 'trk-3', 'trk-4', 'trk-5', 'trk-6');",
+        )
+        .await;
+
+    let mut sub = rig.app.state().events.subscribe(&sam_login.user_id);
+    async fn drain(
+        rig: &CompatApp,
+        uid: &str,
+        sub: &mut droppedneedle_kernel::events::Subscription,
+    ) -> Vec<(&'static str, Value)> {
+        let mark = new_event_id();
+        rig.app.state().events.notify(
+            uid,
+            UserNotice::PlayQueueChanged(PlayQueueChanged {
+                changed_at: 0,
+                changed_by: mark.clone(),
+            }),
+        );
+        let mut heard = Vec::new();
+        loop {
+            let frame = sub.next().await.expect("stream stays open");
+            let data: Value = serde_json::from_str(frame.data()).expect("json");
+            if data["changed_by"] == mark.as_str() {
+                return heard;
+            }
+            if frame.name().starts_with("jam_") {
+                heard.push((frame.name(), data));
+            }
+        }
+    }
+    async fn report(rig: &CompatApp, who: &Person, track: &str, state: &str, pos: i64) {
+        let pos = pos.to_string();
+        let ans = who
+            .ask(
+                rig,
+                "reportPlayback",
+                &[
+                    ("mediaType", "song"),
+                    ("mediaId", track),
+                    ("state", state),
+                    ("positionMs", &pos),
+                ],
+            )
+            .await;
+        assert_eq!(ans["status"], json!("ok"), "{state} {track}: {ans}");
+    }
+    let uid = sam_login.user_id.as_str();
+    let read_jam = || async { ada.jam(&rig, "GET", "", Value::Null).await["jam"].take() };
+
+    // Start Jam on web player `desk`; Sam joins and adds a request (`trk-5`).
+    let start = json!({
+        "track_ids": ["trk-1", "trk-3", "trk-2", "trk-2", "trk-4"],
+        "player": "desk", "position_ms": 0, "is_playing": true,
+        "user_ids": [sam_login.user_id],
+    });
+    let jam = ada.jam(&rig, "POST", "", start).await;
+    let jam_id = jam["id"].as_str().expect("id").to_owned();
+    let pl_id = format!("jm-{jam_id}");
+    sam.jam(&rig, "POST", &format!("/invites/{jam_id}"), Value::Null)
+        .await;
+    sam.jam(
+        &rig,
+        "POST",
+        "/songs",
+        json!({"track_ids": ["trk-5"], "next": false}),
+    )
+    .await;
+    let waiting = read_jam().await["waiting"].take();
+    let req_id = waiting[0].as_i64().expect("req id");
+    ada.jam(&rig, "POST", "/songs/place", json!({"song_ids": [req_id]}))
+        .await;
+    let initial = read_jam().await;
+    let queue: Vec<i64> = initial["queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap())
+        .collect();
+    // [trk-1, trk-5(req), trk-3, trk-2(1), trk-2(2), trk-4]
+    let (s1, s_req, s3, s2a, s2b) = (queue[0], queue[1], queue[2], queue[3], queue[4]);
+    assert_eq!(s_req, req_id);
+    drain(&rig, uid, &mut sub).await;
+
+    // While a web page plays, reports do nothing; non-Jam music shuts an open app.
+    let rev = read_jam().await["revision"].as_i64().unwrap();
+    ada.ask(&rig, "getPlaylist", &[("id", &pl_id)]).await;
+    report(&rig, &ada, "tr-trk-1", "starting", 0).await;
+    report(&rig, &ada, "tr-trk-1", "playing", 500).await;
+    report(&rig, &ada, "tr-trk-6", "playing", 0).await;
+    assert_eq!(read_jam().await["revision"].as_i64().unwrap(), rev);
+    assert!(drain(&rig, uid, &mut sub).await.is_empty());
+
+    // Pause desk; the shut app, an unopened app, a member app, scrobbles and saved queue do nothing.
+    ada.jam(
+        &rig,
+        "PUT",
+        "/playing",
+        json!({"player": "desk", "song_id": s1, "position_ms": 10_000, "is_playing": false}),
+    )
+    .await;
+    drain(&rig, uid, &mut sub).await;
+    let rev = read_jam().await["revision"].as_i64().unwrap();
+    report(&rig, &ada, "tr-trk-1", "playing", 500).await;
+    report(&rig, &ada_other, "tr-trk-1", "playing", 0).await;
+    sam.ask(&rig, "getPlaylist", &[("id", &pl_id)]).await;
+    report(&rig, &sam, "tr-trk-1", "playing", 0).await;
+    for pairs in [
+        vec![("id", "tr-trk-1"), ("submission", "false")],
+        vec![("id", "tr-trk-1"), ("submission", "true")],
+        vec![
+            ("id", "tr-trk-1"),
+            ("id", "tr-trk-3"),
+            ("submission", "true"),
+        ],
+    ] {
+        let ans = ada.ask(&rig, "scrobble", &pairs).await;
+        assert_eq!(ans["status"], json!("ok"), "{ans}");
+    }
+    let saved = ada
+        .ask(
+            &rig,
+            "savePlayQueue",
+            &[("id", "tr-trk-1"), ("current", "tr-trk-1")],
+        )
+        .await;
+    assert_eq!(saved["status"], json!("ok"), "{saved}");
+    assert_eq!(read_jam().await["revision"].as_i64().unwrap(), rev);
+    assert!(drain(&rig, uid, &mut sub).await.is_empty());
+
+    // Reopen playlist; Feishin's three reports with `stopped` last: one message, spot 0, opaque `app:<16hex>`.
+    ada.ask(&rig, "getPlaylist", &[("id", &pl_id)]).await;
+    report(&rig, &ada, "tr-trk-1", "starting", 12_345).await;
+    report(&rig, &ada, "tr-trk-1", "playing", 500).await;
+    report(&rig, &ada, "tr-trk-1", "stopped", 500).await;
+    let msgs = drain(&rig, uid, &mut sub).await;
+    assert_eq!(msgs.len(), 1, "expected 1 message: {msgs:?}");
+    let line = &msgs[0].1["playing"];
+    let player = line["player"].as_str().expect("player");
+    assert!(
+        player.starts_with("app:")
+            && player.len() == 20
+            && player[4..]
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && !player.to_lowercase().contains("feishin"),
+        "opaque player id expected: {player}"
+    );
+    assert_eq!(
+        (
+            line["song_id"].as_i64(),
+            line["position_ms"].as_i64(),
+            line["is_playing"].as_bool()
+        ),
+        (Some(s1), Some(0), Some(true))
+    );
+
+    // Pause with spot, then resume.
+    report(&rig, &ada, "tr-trk-1", "paused", 42_000).await;
+    let msgs = drain(&rig, uid, &mut sub).await;
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(
+        (
+            msgs[0].1["playing"]["position_ms"].as_i64(),
+            msgs[0].1["playing"]["is_playing"].as_bool()
+        ),
+        (Some(42_000), Some(false))
+    );
+    report(&rig, &ada, "tr-trk-1", "playing", 42_500).await;
+    assert_eq!(drain(&rig, uid, &mut sub).await.len(), 1);
+
+    // Jumping past Sam's request keeps it right after the new song.
+    report(&rig, &ada, "tr-trk-3", "starting", 0).await;
+    let msgs = drain(&rig, uid, &mut sub).await;
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].1["playing"]["song_id"].as_i64(), Some(s3));
+    let moved_q: Vec<i64> = msgs[0].1["queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap())
+        .collect();
+    let s3_at = moved_q.iter().position(|id| *id == s3).unwrap();
+    assert_eq!(moved_q[s3_at + 1], s_req, "request stays next: {moved_q:?}");
+
+    // Previous song (`steps == -1`) is found in the real database.
+    report(&rig, &ada, "tr-trk-1", "playing", 5_000).await;
+    let msgs = drain(&rig, uid, &mut sub).await;
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].1["playing"]["song_id"].as_i64(), Some(s1));
+
+    // Play Sam's request, then duplicate `[trk-2, trk-2]` with `playing` before `starting`.
+    report(&rig, &ada, "tr-trk-5", "starting", 0).await;
+    report(&rig, &ada, "tr-trk-2", "starting", 0).await;
+    report(&rig, &ada, "tr-trk-2", "playing", 198_500).await;
+    drain(&rig, uid, &mut sub).await;
+    report(&rig, &ada, "tr-trk-2", "playing", 500).await;
+    report(&rig, &ada, "tr-trk-2", "starting", 0).await;
+    let msgs = drain(&rig, uid, &mut sub).await;
+    assert_eq!(
+        msgs.len(),
+        1,
+        "playing+starting on copy 2 sends 1 word: {msgs:?}"
+    );
+    assert_eq!(msgs[0].1["playing"]["song_id"].as_i64(), Some(s2b));
+    assert_ne!(s2a, s2b);
+
+    // Non-Jam song pauses and shuts; pausing a Jam song while shut stays shut until reopened.
+    report(&rig, &ada, "tr-trk-6", "playing", 0).await;
+    let msgs = drain(&rig, uid, &mut sub).await;
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].1["playing"]["is_playing"].as_bool(), Some(false));
+    let rev = read_jam().await["revision"].as_i64().unwrap();
+    report(&rig, &ada, "tr-trk-2", "paused", 10_000).await;
+    report(&rig, &ada, "tr-trk-2", "playing", 10_000).await;
+    assert_eq!(read_jam().await["revision"].as_i64().unwrap(), rev);
+    assert!(drain(&rig, uid, &mut sub).await.is_empty());
+
+    // Reopening the playlist lets the app take back over.
+    ada.ask(&rig, "getPlaylist", &[("id", &pl_id)]).await;
+    report(&rig, &ada, "tr-trk-2", "playing", 10_000).await;
+    let msgs = drain(&rig, uid, &mut sub).await;
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].1["playing"]["is_playing"].as_bool(), Some(true));
+
+    // Play here shuts the app; pausing the app right after Play here does not reopen it.
+    ada.jam(
+        &rig,
+        "PUT",
+        "/playing",
+        json!({"player": "desk", "song_id": s2b, "position_ms": 12_000, "is_playing": true, "take": true}),
+    )
+    .await;
+    drain(&rig, uid, &mut sub).await;
+    let rev = read_jam().await["revision"].as_i64().unwrap();
+    report(&rig, &ada, "tr-trk-2", "paused", 12_500).await;
+    assert_eq!(read_jam().await["revision"].as_i64().unwrap(), rev);
+    ada.jam(
+        &rig,
+        "PUT",
+        "/playing",
+        json!({"player": "desk", "song_id": s2b, "position_ms": 13_000, "is_playing": false}),
+    )
+    .await;
+    drain(&rig, uid, &mut sub).await;
+    let rev = read_jam().await["revision"].as_i64().unwrap();
+    report(&rig, &ada, "tr-trk-2", "playing", 13_000).await;
+    assert_eq!(read_jam().await["revision"].as_i64().unwrap(), rev);
+    assert!(drain(&rig, uid, &mut sub).await.is_empty());
+
+    // Play on a paused page (without `take`) also shuts open apps.
+    ada.ask(&rig, "getPlaylist", &[("id", &pl_id)]).await;
+    for is_playing in [true, false] {
+        ada.jam(
+            &rig,
+            "PUT",
+            "/playing",
+            json!({"player": "desk", "song_id": s2b, "position_ms": 13_500, "is_playing": is_playing}),
+        )
+        .await;
+    }
+    drain(&rig, uid, &mut sub).await;
+    let rev = read_jam().await["revision"].as_i64().unwrap();
+    report(&rig, &ada, "tr-trk-2", "playing", 13_500).await;
+    assert_eq!(read_jam().await["revision"].as_i64().unwrap(), rev);
+    assert!(drain(&rig, uid, &mut sub).await.is_empty());
+
+    // Ended Jam: report still answers "ok" with no messages.
+    ada.jam(&rig, "DELETE", "", Value::Null).await;
+    drain(&rig, uid, &mut sub).await;
+    report(&rig, &ada, "tr-trk-2", "playing", 20_000).await;
+    assert!(drain(&rig, uid, &mut sub).await.is_empty());
+
+    rig.stop().await;
+}
+
 /// The user the catalog rig seeds.
 const USER_ID: &str = "u1";
 

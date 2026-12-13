@@ -268,6 +268,15 @@ impl Db {
         self.lane.database()
     }
 
+    /// Register a callback to run on the writer thread right after the current
+    /// write transaction commits and before the next write starts. Used to
+    /// keep in-memory state in sync with committed rows; never runs when the
+    /// write fails, rolls back, times out or panics, and is a no-op outside a
+    /// write closure on this database.
+    pub fn on_commit(&self, hook: impl FnOnce() + 'static) {
+        super::scope::on_commit(self.lane_id(), hook);
+    }
+
     /// Shared post-commit topic wakeup channels for this database.
     pub fn topic_wakeups(
         &self,

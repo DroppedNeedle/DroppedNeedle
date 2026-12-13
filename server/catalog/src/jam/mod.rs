@@ -1,10 +1,11 @@
 //! Jams: a queue one person shares with the people they invite.
 //!
 //! A Jam is a list of songs and one line saying what plays: this song, from
-//! this spot, since this time, on this page of the host's. The host's pages
-//! give their word each time a song starts, pauses or jumps, and only a word
-//! moves the line. Everyone else looks and asks for songs, which wait for
-//! the host's OK until the host switches that off.
+//! this spot, since this time, on this page or music app of the host's. The
+//! host's pages and Subsonic apps give their word each time a song starts,
+//! pauses or jumps, and only a word moves the line. Everyone else looks and
+//! asks for songs, which wait for the host's OK until the host switches that
+//! off.
 //!
 //! **Who may do what.** The host everything, including opening or closing
 //! the guest link and letting waiting guests in. Anyone who joined may read
@@ -34,6 +35,7 @@
 //! foreign key, so a track that left the library keeps its place in the list
 //! and only has no details to show.
 
+mod app;
 mod change;
 mod guests;
 mod http;
@@ -41,6 +43,7 @@ mod rules;
 mod service;
 pub(crate) mod sql;
 
+pub use app::AppReport;
 pub use guests::{Door, DoorGuest, GuestDoor, GuestSong, GuestTrackHit, GuestView, Knocked};
 pub use http::routes;
 pub use service::{JamError, JamService, Who};

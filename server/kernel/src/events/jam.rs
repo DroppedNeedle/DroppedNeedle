@@ -94,7 +94,8 @@ pub struct JamSong {
 /// outlives an update of the server, so a field added here needs a default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct JamPlaying {
-    /// The host's page that plays, by the id it made up for itself.
+    /// The host's page that plays, by the id it made up for itself, or
+    /// `app:<hex>` when one of the host's music apps plays.
     pub player: String,
     /// The song.
     pub song_id: i64,

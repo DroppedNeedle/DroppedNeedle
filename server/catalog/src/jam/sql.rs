@@ -110,6 +110,25 @@ droppedneedle_kernel::sql! {
         songs: i64,
         seconds: i64,
     }
+    /// Track `?2` in the Jam of the line's song `?1`, at or after one place
+    /// before it: its song id and how many places from the line (`steps`).
+    /// `?3` is 1 when the line's own place comes after songs ahead of it.
+    /// Intentionally omits `LIVE_TRACK` so a cached copy of a missing track
+    /// still matches its Jam row rather than pausing the Jam.
+    pub(super) FIND = "SELECT s.id AS id, s.place - l.place AS steps \
+         FROM catalog_jam_songs l \
+         JOIN catalog_jam_songs s ON s.jam_id = l.jam_id AND s.place >= l.place - 1 \
+         WHERE l.id = ?1 AND (" + (current_track!("s.track_id"))
+        + ") = ?2 ORDER BY steps < ?3, abs(steps - ?3) LIMIT 1";
+    /// A song matched to an app's playback report.
+    pub(super) row FoundRow for [FIND] {
+        id: i64,
+        steps: i64,
+    }
+    /// Current duration in seconds of the line's song `?1`, when playable and known.
+    pub(super) LINE_SECONDS = "SELECT t.duration_seconds FROM catalog_jam_songs l \
+         JOIN local_tracks t ON t.id = (" + (current_track!("l.track_id")) + ") AND " + LIVE_TRACK
+        + " WHERE l.id = ?1";
 
     /// The display name user `?1` chose, if they chose one.
     pub(super) CHOSEN_NAME = "SELECT u.display_name FROM auth_users u WHERE u.id = ?1 AND "

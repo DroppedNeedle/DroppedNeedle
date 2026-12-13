@@ -1321,6 +1321,16 @@ impl SubsonicStore {
         ) {
             tracing::warn!(file_id, state, "compat playback report was refused");
         }
+        if state != "stopped" {
+            let report = droppedneedle_catalog::jam::AppReport {
+                track_id: file_id.to_owned(),
+                position_ms: (state != "starting").then_some(position_ms),
+                playing: state != "paused",
+            };
+            if let Err(error) = self.jams().app_plays(user_id, client, report).await {
+                tracing::warn!(%error, "jam could not take app playback report");
+            }
+        }
         Ok(())
     }
 

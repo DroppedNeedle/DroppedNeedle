@@ -328,6 +328,32 @@ describe('the page that plays a Jam', () => {
 		goOn(0.25);
 		await expect.poll(() => words().at(-1)?.at_ms).toBe(time + ahead);
 
+		// An app takes over: this page goes silent with the app toast; Play here warns to stop it
+		// there while the app was playing, and stays quiet when the app was already paused.
+		tell({
+			playing: { ...jam.playing, player: 'app:0123456789abcdef', position_ms: 10_000, at_ms: time }
+		});
+		await isNow('after', 'paused');
+		expect(get(toastStore)?.message).toBe('Playing in your app now');
+		toastStore.hide();
+		await jamHost.take();
+		await isNow('after');
+		expect(get(toastStore)?.message).toBe('Playing here. Stop it in your app too.');
+		tell({
+			playing: {
+				...jam.playing,
+				player: 'app:0123456789abcdef',
+				position_ms: 12_000,
+				at_ms: time,
+				is_playing: false
+			}
+		});
+		await isNow('after', 'paused');
+		toastStore.hide();
+		await jamHost.take();
+		await isNow('after');
+		expect(get(toastStore)).toBeNull();
+
 		// The end: the songs are their own queue now, stored, and play on.
 		const { leaveJam } = await import('../queries/jam.svelte');
 		await leaveJam();

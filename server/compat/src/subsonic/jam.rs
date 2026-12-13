@@ -30,7 +30,8 @@ pub(super) async fn listed(ctx: &Ctx<'_>) -> Result<Option<SPlaylist>, SubsonicE
 pub(super) async fn detail(ctx: &Ctx<'_>, jam_id: &str) -> Result<Outcome, SubsonicError> {
     let jam = named(ctx, jam_id).await?;
     let user_id = ctx.user()?.user_id();
-    let to_come = ctx.store.jams().to_come(user_id).await;
+    let client = ctx.p("c")?.unwrap_or_default();
+    let to_come = ctx.store.jams().to_come(user_id, &client).await;
     let to_come = to_come.map_err(|error| Ctx::store_err(error.into()))?;
     let tracks = served_tracks(ctx, &to_come).await?;
     Outcome::keyed("playlist", with_songs(ctx, row(ctx, jam)?, &tracks))
