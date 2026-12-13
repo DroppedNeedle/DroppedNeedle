@@ -104,7 +104,7 @@ If share links are on under Settings > Connect Apps and you are an admin or a tr
 
 ## How it ends
 
-The host can end a Jam or take someone out of it, and anyone else can leave whenever they like. A Jam nobody changes for 8 hours ends by itself. Songs you added stay in when you leave; those still waiting go.
+The host can end a Jam or take someone out of it, and anyone else can leave whenever they like. A Jam nobody changes for 8 hours ends by itself. A guest's open page says so. Songs you added stay in when you leave; those still waiting go.
 
 ## Limits
 
