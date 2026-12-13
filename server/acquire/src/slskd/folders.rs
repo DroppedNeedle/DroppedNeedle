@@ -26,9 +26,10 @@
 //! front of the download. A hard length miss never pairs. A numbered file
 //! whose name gives another title is the weakest pairing: it needs the
 //! number and the length to agree, and a file the title names, even at a
-//! shifted number, pairs first. For a single track, a folder holding little
-//! of the album is a lone-track share: it only ranks after every album
-//! folder.
+//! shifted number, pairs first. A folder paired only that way holds none of
+//! the release, unless it holds nearly all of it and little else. For a single
+//! track, a folder holding little of the album is a lone-track share: it only
+//! ranks after every album folder.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -518,6 +519,14 @@ fn judge(
     if audio.is_empty() {
         return None;
     }
+    let conflicts = |track: usize, file: usize| {
+        title_fit(
+            &audio[file],
+            request.tracklist[track].title.as_deref(),
+            request.artist_name,
+            request.album_title,
+        ) == TitleFit::Conflict
+    };
     let (
         coverage,
         total,
@@ -531,12 +540,25 @@ fn judge(
     ) = if request.tracklist.is_empty() {
         (audio.len(), 0, 0, 0, 0, 0, 0.0, 0.0, HashMap::new())
     } else {
-        let assigned = assign(
+        let mut assigned = assign(
             &audio,
             request.tracklist,
             request.artist_name,
             request.album_title,
         );
+        // Number and length alone fit some track of almost any other album.
+        // When no pair's title agrees, the folder is the album under other
+        // titles (another script, a translation) only if it holds all but
+        // one in eight tracks and little else; otherwise it holds none of it.
+        let missing = request.tracklist.len() - assigned.len();
+        let whole = missing <= request.tracklist.len() / 8 && assigned.len() * 2 >= audio.len();
+        if !whole
+            && assigned
+                .iter()
+                .all(|(track, file)| conflicts(*track, *file))
+        {
+            assigned.clear();
+        }
         let mut hard_misses = 0usize;
         let mut soft_drifts = 0usize;
         let mut tight_misses = 0usize;
@@ -597,13 +619,7 @@ fn judge(
                     expected.disc_number == i64::from(position.disc)
                         && expected.track_number == i64::from(position.track)
                 });
-            wanted
-                && title_fit(
-                    &audio[*file],
-                    expected.title.as_deref(),
-                    request.artist_name,
-                    request.album_title,
-                ) == TitleFit::Conflict
+            wanted && conflicts(*track, *file)
         })
         .collect();
     conflicted.sort_unstable();
@@ -1869,13 +1885,26 @@ mod tests {
     /// a title at a shifted number wins over number and length alone. A
     /// folder whose names fill tracks under other titles still ranks and can
     /// be picked, but after every folder holding as much whose names agree.
+    /// When no name agrees, the folder is the album only if it holds nearly
+    /// every track and little else: another album, whose numbers and lengths
+    /// always fit some track, holds nothing.
     #[test]
     fn title_conflicts_pair_last_and_rank_after_clean_folders() {
-        let tracklist = [
-            track(1, "Northern Lights", 210.0),
-            track(2, "Blue Sky", 213.0),
+        let titles = [
+            "Northern Lights",
+            "Blue Sky",
+            "Harbour",
+            "Long Road",
+            "Candle",
+            "Glass",
+            "Morning",
+            "Home",
         ];
-        let hits = [
+        let tracklist: Vec<ExpectedTrack> = (1..)
+            .zip(titles)
+            .map(|(number, title)| track(number, title, 207.0 + 3.0 * number as f64))
+            .collect();
+        let mut hits = vec![
             hit(
                 "a-conflict",
                 "Music\\Album\\01 Paper Boats.flac",
@@ -1892,7 +1921,27 @@ mod tests {
                 true,
             ),
             hit("shifted", "Music\\Album\\03 Blue Sky.flac", 213.0, true),
+            hit("stranger", "Music\\Other\\01 Paper Boats.flac", 210.0, true),
+            hit("stranger", "Music\\Other\\02 Tin Roof.flac", 420.0, true),
         ];
+        // All but the last track.
+        let translated = [
+            "Nordlys",
+            "Himmel",
+            "Havn",
+            "Landevei",
+            "Stearinlys",
+            "Rute",
+            "Gryning",
+        ];
+        for (track, title) in tracklist.iter().zip(translated) {
+            hits.push(hit(
+                "translated",
+                &format!("Music\\Album\\{:02} {title}.flac", track.track_number),
+                track.duration_seconds.expect("a length"),
+                true,
+            ));
+        }
         let no_cooldown = HashSet::new();
         let request = RankRequest {
             tracklist: &tracklist,
@@ -1917,13 +1966,34 @@ mod tests {
             .collect();
         assert_eq!(
             order,
-            [("generic", 2, 0), ("shifted", 2, 0), ("a-conflict", 2, 1)]
+            [
+                ("translated", 7, 7),
+                ("generic", 2, 0),
+                ("shifted", 2, 0),
+                ("a-conflict", 2, 1)
+            ]
         );
-        let conflict = &picks[2].title_conflicts[0];
+        let conflict = &picks[3].title_conflicts[0];
         assert_eq!(
             (conflict.file.as_str(), conflict.title.as_str()),
             ("01 Paper Boats.flac", "Northern Lights")
         );
+
+        // A single's one track fits by chance in an album of any size, so
+        // only a folder that is little else is asked about.
+        let single = RankRequest {
+            tracklist: &tracklist[..1],
+            ..request
+        };
+        let holding =
+            |hits: &[SearchResult]| rank_folders(hits, single, &DownloadPolicy::default()).len();
+        let mut shared = vec![hit("p", "Music\\Other\\01 Nordlys.flac", 210.0, true)];
+        assert_eq!(holding(&shared), 1, "a lone file under another title");
+        for number in 2..=9 {
+            let name = format!("Music\\Other\\{number:02} Song {number}.flac");
+            shared.push(hit("p", &name, 210.0, true));
+        }
+        assert_eq!(holding(&shared), 0, "the first song of another album");
     }
 
     #[test]
