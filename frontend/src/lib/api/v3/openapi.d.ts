@@ -19876,12 +19876,9 @@ export interface components {
             code: string;
             /** @description True once wrong codes reached the limit and right codes wait at the door. */
             guests_wait: boolean;
-            /** @description The link below the server's address: `/share/jam/<jam>?sig=<signature>`. */
+            /** @description Link below the server's address: `/share/jam/<jam>?sig=<signature>`. */
             path: string;
-            /**
-             * @description The full link on the server's stated `https` public address; null
-             *     when none is stated, and the web UI builds it from `path`.
-             */
+            /** @description Full link on the stated `https` public address; null when none is stated. */
             url?: string | null;
         };
         /** @description A Jam that invites the caller. Nothing else of it shows before they join. */
