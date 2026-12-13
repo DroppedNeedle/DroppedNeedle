@@ -157,6 +157,7 @@
     $('who').textContent = "You're " + data.name;
     $('title').textContent = data.jam_name;
     document.title = data.jam_name || 'Jam';
+    $('now-cap').textContent = data.is_playing ? 'Playing now' : 'Paused';
     $('now').replaceChildren(data.playing ? row(data.playing, 'now') : note('Nothing is playing'));
 
     const atLimit = data.used >= data.limit;
@@ -290,8 +291,10 @@
     polling = false;
     let delay = POLL_MS;
     if (res.ok) {
-      if (res.status === 204) showMsg('banner', '');
-      else if (res.data) applyState(res.data);
+      if (res.status === 204) {
+        if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+        showMsg('banner', '');
+      } else if (res.data) applyState(res.data);
     } else if (res.kind === 'gone') {
       return view === 'loading' ? showView('join') : location.reload();
     } else if (res.kind === 'limited') {

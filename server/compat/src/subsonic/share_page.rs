@@ -139,7 +139,7 @@ static JAM_PAGE: LazyLock<(String, Vec<u8>)> = LazyLock::new(|| {
          <p id=form-err class=oops role=alert hidden></p>\
          <button class=play type=submit>Join</button></form>\
          <div id=in hidden>\
-         <p class=\"cap gap\">Playing now</p><div id=now></div>\
+         <p id=now-cap class=\"cap gap\">Playing now</p><div id=now></div>\
          <p class=\"cap gap\">Suggest a song</p>\
          <p id=cap-msg class=say role=status tabindex=-1 hidden></p>\
          <div id=search-wrap><label class=find>{SEARCH}\

@@ -81,6 +81,7 @@ pub struct GuestView {
     pub revision: i64,
     pub jam_name: String,
     pub name: String,
+    pub is_playing: bool,
     pub playing: Option<GuestSong>,
     pub up_next: Vec<GuestSong>,
     pub up_next_total: usize,
@@ -367,6 +368,7 @@ impl JamService {
             revision: jam.revision,
             jam_name: jam.name,
             name: jam.guest_name.unwrap_or_default(),
+            is_playing: jam.playing.is_playing,
             playing: playing_row.and_then(|row| to_song(row, resolved.next().flatten())),
             up_next: up_next_rows
                 .into_iter()
