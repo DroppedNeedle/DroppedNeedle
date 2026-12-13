@@ -6,11 +6,15 @@
 //! moves the line. Everyone else looks and asks for songs, which wait for
 //! the host's OK until the host switches that off.
 //!
-//! **Who may do what.** The host everything. Anyone who joined may read it,
-//! add songs, take out their own and leave. Someone invited sees the Jam's
-//! name and whose it is, and may join or turn it down. To anyone else, an
-//! admin included, there is no such Jam. The rights are read in the write
-//! they guard, so someone taken out a moment ago can do nothing more.
+//! **Who may do what.** The host everything, including opening or closing
+//! the guest link and letting waiting guests in. Anyone who joined may read
+//! it, add songs, and take out their own; accounts may also leave. Someone
+//! invited sees the Jam's name and whose it is, and may join or turn it down.
+//! A guest (a person row with no account) joins through the link and code,
+//! uses the same add and remove functions under the guest song caps, never
+//! becomes a principal, and never extends the Jam's idle timer. To anyone
+//! else, an admin included, there is no such Jam. The rights are read in the
+//! write they guard, so someone taken out a moment ago can do nothing more.
 //!
 //! **Where songs go** is in [`rules`]: a request goes after the last one
 //! still to come, else right after the song playing, and is never passed
@@ -18,11 +22,12 @@
 //! [`KEPT_PLAYED`] of them.
 //!
 //! **How a change goes out.** Every change is one write, which raises the
-//! Jam's revision by one, puts its end off by [`IDLE_MS`] and hands one
-//! `jam_changed` per person in it to the hub, to be sent once the write has
-//! committed. So the messages leave in the order the changes landed: one for
-//! each that did, also when whoever asked has hung up, and none for one that
-//! did not. Whoever missed one reads the Jam again.
+//! Jam's revision by one, puts its end off by [`IDLE_MS`] (for accounts'
+//! changes, never for a guest's change or knock) and hands one `jam_changed`
+//! per account in it to the hub, to be sent once the write has committed. So
+//! the messages leave in the order the changes landed: one for each that did,
+//! also when whoever asked has hung up, and none for one that did not.
+//! Whoever missed one reads the Jam again.
 //!
 //! A Jam nobody changed for that long reads as gone, and its rows go when
 //! the next Jam starts or someone joins one. A song names its track with no
@@ -30,13 +35,15 @@
 //! and only has no details to show.
 
 mod change;
+mod guests;
 mod http;
 mod rules;
 mod service;
 pub(crate) mod sql;
 
+pub use guests::{Door, DoorGuest, GuestDoor, GuestSong, GuestTrackHit, GuestView, Knocked};
 pub use http::routes;
-pub use service::{JamError, JamService};
+pub use service::{JamError, JamService, Who};
 
 use droppedneedle_kernel::events::{JamChanged, JamFade};
 use serde::{Deserialize, Serialize};
@@ -45,9 +52,22 @@ use utoipa::ToSchema;
 /// Most songs in a Jam: the one playing, those after it and those waiting.
 /// The sentence that says it is full names the number.
 pub const MAX_SONGS: usize = 500;
-/// Most people in a Jam, the host and those invited included. A sentence
+/// Most accounts in a Jam, the host and those invited included. A sentence
 /// names it too.
 pub const MAX_PEOPLE: usize = 20;
+/// Most joined guests in a Jam. People waiting at the door do not count
+/// toward this cap.
+pub const MAX_GUESTS: usize = 50;
+/// Most guests waiting at the door for the host's OK at once.
+pub const MAX_DOOR: usize = 10;
+/// Most songs to come or waiting that one guest may hold at once.
+pub const MAX_GUEST_SONGS: usize = 5;
+/// Most songs to come or waiting that all guests together may hold at once.
+pub const MAX_ALL_GUEST_SONGS: usize = 100;
+/// Wrong codes after which a right code waits at the door for the host's OK.
+pub const MAX_GUEST_MISSES: i64 = 100;
+/// Most library search hits returned to a guest.
+pub const MAX_GUEST_SEARCH: usize = 20;
 /// Songs kept before the one playing, once another is added.
 pub const KEPT_PLAYED: usize = 20;
 /// Most songs a Jam ever holds, those played included, so no call names more.

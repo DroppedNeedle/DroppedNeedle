@@ -25,6 +25,7 @@ mod discover_week;
 mod discover_weeks;
 mod home_page;
 mod jam;
+mod jam_guests;
 mod kept_facts;
 mod listenbrainz_load;
 mod listenbrainz_reads;

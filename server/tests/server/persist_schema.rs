@@ -634,7 +634,109 @@ const SHIPPED: &[(&str, &str)] = &[
         "0215_catalog_jams.sql",
         "07c4bd3545a044c417903b8ddb209cdc1873075c06ade29230982ad4f4ce39bc",
     ),
+    (
+        "0216_catalog_jam_guests.sql",
+        "51260741ec1274d11a285db9d6b6bf93791e4961ad73cbde8eaae76da2fe2a85",
+    ),
 ];
+
+/// 0216 adds guest columns and the guest token index: a live Jam keeps its
+/// people and songs, a person is an account or a guest (never both or
+/// neither), a token is never used twice, and deleting the host leaves
+/// nothing in the three tables.
+#[test]
+fn jam_guests_upgrade_keeps_live_jams_and_holds_guest_rules() {
+    let at = MIGRATIONS.iter().position(|m| m.version == 216).unwrap();
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO auth_users (id, display_name, created_at)
+             VALUES ('host', 'Host', 1), ('member', 'Member', 1);
+         INSERT INTO catalog_jams (id, host_user_id, name, playing_json, created_at, expires_at)
+             VALUES ('j1', 'host', 'Party', '{}', 1, 100);
+         INSERT INTO catalog_jam_people (id, jam_id, user_id, state)
+             VALUES (1, 'j1', 'host', 'joined'), (2, 'j1', 'member', 'joined');
+         INSERT INTO catalog_jam_songs (jam_id, track_id, added_by, place)
+             VALUES ('j1', 't1', 1, 1), ('j1', 't2', 2, NULL);",
+    )
+    .unwrap();
+
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT COUNT(*) FROM catalog_jams \
+             WHERE id = 'j1' AND guest_door IS NULL AND guest_misses = 0"
+        ),
+        1
+    );
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT COUNT(*) FROM catalog_jam_people \
+             WHERE jam_id = 'j1' AND guest_name IS NULL AND guest_token IS NULL"
+        ),
+        2
+    );
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT COUNT(*) FROM catalog_jam_songs WHERE jam_id = 'j1'"
+        ),
+        2
+    );
+
+    // Many guests fit in one Jam, joined or waiting.
+    conn.execute_batch(
+        "INSERT INTO catalog_jam_people (jam_id, user_id, state, guest_name, guest_token)
+             VALUES ('j1', NULL, 'joined', 'Kim', 'tok-1'),
+                    ('j1', NULL, 'waiting', 'Pat', 'tok-2');",
+    )
+    .unwrap();
+
+    for (sql, rule, kind) in [
+        (
+            "INSERT INTO catalog_jam_people (jam_id, user_id, state, guest_name, guest_token)
+             VALUES ('j1', 'member', 'invited', 'Oops', 'tok-x')",
+            "account with guest name",
+            "CHECK",
+        ),
+        (
+            "INSERT INTO catalog_jam_people (jam_id, user_id, state, guest_name, guest_token)
+             VALUES ('j1', NULL, 'joined', NULL, NULL)",
+            "neither account nor guest",
+            "CHECK",
+        ),
+        (
+            "INSERT INTO catalog_jam_people (jam_id, user_id, state, guest_name, guest_token)
+             VALUES ('j1', NULL, 'joined', 'NoTok', NULL)",
+            "guest without token",
+            "CHECK",
+        ),
+        (
+            "INSERT INTO catalog_jam_people (jam_id, user_id, state, guest_name, guest_token)
+             VALUES ('j1', NULL, 'joined', 'Dup', 'tok-1')",
+            "token used twice",
+            "UNIQUE",
+        ),
+    ] {
+        let refused = conn.execute(sql, []).unwrap_err().to_string();
+        assert!(refused.contains(kind), "{rule}: {refused}");
+    }
+
+    conn.execute("DELETE FROM auth_users WHERE id = 'host'", [])
+        .unwrap();
+    for table in ["catalog_jams", "catalog_jam_people", "catalog_jam_songs"] {
+        assert_eq!(
+            scalar(&conn, &format!("SELECT COUNT(*) FROM {table}")),
+            0,
+            "deleting host clears {table}"
+        );
+    }
+}
 
 /// 0215 adds the Jam's three tables, empty. Two rules a write relies on are
 /// in them: one Jam per host and one joined Jam per person, however many

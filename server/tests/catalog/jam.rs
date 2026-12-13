@@ -19,7 +19,7 @@ use crate::common::auth::AuthRig;
 use crate::common::{Login, TestApp};
 
 /// 600 library songs, `t1` to `t600`, titled by their number.
-const LIBRARY: &str = "INSERT INTO local_artists (id, display_name, folded_name, kind, \
+pub(super) const LIBRARY: &str = "INSERT INTO local_artists (id, display_name, folded_name, kind, \
      created_at, updated_at) VALUES ('ar', 'Someone', 'someone', 'person', 0, 0); \
      INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, album_artist_id, \
      grouping_source, created_at, updated_at) VALUES ('al', 'r', 'g', 'Something', 'something', \
@@ -31,20 +31,20 @@ const LIBRARY: &str = "INSERT INTO local_artists (id, display_name, folded_name,
      SELECT 't' || i, 'al', 'r', '/m/' || i, i, 'h' || i, 1, 0, 's', i, i, \
      'Something', 'something', 'flac', 'scan', 0, 'automatic', 'indexed' FROM n;";
 
-const GONE: (u16, &str) = (409, "That song isn't there any more");
-const CROWD: (u16, &str) = (409, "A Jam takes 20 people");
-const PLAYING: (u16, &str) = (409, "That song is playing now");
-const HOST_ONLY: (u16, &str) = (403, "Only the host can do that");
-const NOT_THEIRS: (u16, &str) = (403, "You can only take out songs you added");
+pub(super) const GONE: (u16, &str) = (409, "That song isn't there any more");
+pub(super) const CROWD: (u16, &str) = (409, "A Jam takes 20 people");
+pub(super) const PLAYING: (u16, &str) = (409, "That song is playing now");
+pub(super) const HOST_ONLY: (u16, &str) = (403, "Only the host can do that");
+pub(super) const NOT_THEIRS: (u16, &str) = (403, "You can only take out songs you added");
 
 /// A request below `/api/v3/jam`.
-type Call = (&'static str, String, Value);
+pub(super) type Call = (&'static str, String, Value);
 
-fn to(method: &'static str, path: &str, body: Value) -> Call {
+pub(super) fn to(method: &'static str, path: &str, body: Value) -> Call {
     (method, path.to_owned(), body)
 }
 
-fn starts(tracks: &[String], people: &[&Login]) -> Call {
+pub(super) fn starts(tracks: &[String], people: &[&Login]) -> Call {
     let people: Vec<&str> = people.iter().map(|who| who.user_id.as_str()).collect();
     let body = json!({
         "track_ids": tracks, "player": "desk", "position_ms": 1500, "is_playing": true,
@@ -53,51 +53,51 @@ fn starts(tracks: &[String], people: &[&Login]) -> Call {
     to("POST", "", body)
 }
 
-fn asks(people: &[&Login]) -> Call {
+pub(super) fn asks(people: &[&Login]) -> Call {
     let people: Vec<&str> = people.iter().map(|who| who.user_id.as_str()).collect();
     to("POST", "/invites", json!({"user_ids": people}))
 }
 
-fn adds(tracks: &[&str]) -> Call {
+pub(super) fn adds(tracks: &[&str]) -> Call {
     to("POST", "/songs", json!({"track_ids": tracks}))
 }
 
-fn places(songs: &[&Value], after: Option<&Value>) -> Call {
+pub(super) fn places(songs: &[&Value], after: Option<&Value>) -> Call {
     let body = json!({"song_ids": songs, "after": after});
     to("POST", "/songs/place", body)
 }
 
-fn takes(songs: &[&Value]) -> Call {
+pub(super) fn takes(songs: &[&Value]) -> Call {
     to("DELETE", "/songs", json!({"song_ids": songs}))
 }
 
 /// The host's page `desk` plays `song`.
-fn plays(song: &Value) -> Call {
+pub(super) fn plays(song: &Value) -> Call {
     let body = json!({"player": "desk", "song_id": song, "position_ms": 0, "is_playing": true});
     to("PUT", "/playing", body)
 }
 
 /// `call` with `field` of its body set to `value`.
-fn with(mut call: Call, field: &str, value: Value) -> Call {
+pub(super) fn with(mut call: Call, field: &str, value: Value) -> Call {
     call.2[field] = value;
     call
 }
 
-fn puts_out(person: &Value) -> Call {
+pub(super) fn puts_out(person: &Value) -> Call {
     to("DELETE", &format!("/people/{person}"), Value::Null)
 }
 
-fn invite_of(jam: &Value) -> String {
+pub(super) fn invite_of(jam: &Value) -> String {
     format!("/invites/{}", jam["id"].as_str().expect("id"))
 }
 
-fn tracks(range: std::ops::RangeInclusive<u32>) -> Vec<String> {
+pub(super) fn tracks(range: std::ops::RangeInclusive<u32>) -> Vec<String> {
     range.map(|n| format!("t{n}")).collect()
 }
 
 /// One request as `who`. The limiter is emptied first: a journey makes far
 /// more calls than a person would.
-async fn ask(app: &TestApp, who: &Login, (method, path, body): Call) -> (u16, Value) {
+pub(super) async fn ask(app: &TestApp, who: &Login, (method, path, body): Call) -> (u16, Value) {
     app.state().auth.limits.reset();
     let auth = [("authorization", who.authorization.as_str())];
     let body = (!body.is_null()).then_some(body);
@@ -107,7 +107,7 @@ async fn ask(app: &TestApp, who: &Login, (method, path, body): Call) -> (u16, Va
 }
 
 /// A call that goes through, and its answer.
-async fn done(app: &TestApp, who: &Login, call: Call) -> Value {
+pub(super) async fn done(app: &TestApp, who: &Login, call: Call) -> Value {
     let said = format!("{call:?}");
     let (status, answer) = ask(app, who, call).await;
     assert!((200..300).contains(&status), "{said}: {status} {answer}");
@@ -115,20 +115,20 @@ async fn done(app: &TestApp, who: &Login, call: Call) -> Value {
 }
 
 /// A call that is refused: its status and message.
-async fn no(app: &TestApp, who: &Login, call: Call) -> (u16, String) {
+pub(super) async fn no(app: &TestApp, who: &Login, call: Call) -> (u16, String) {
     let (status, answer) = ask(app, who, call).await;
     let message = answer["error"]["message"].as_str().unwrap_or("");
     (status, message.to_owned())
 }
 
 /// What `who` reads.
-async fn mine(app: &TestApp, who: &Login) -> Value {
+pub(super) async fn mine(app: &TestApp, who: &Login) -> Value {
     done(app, who, to("GET", "", Value::Null)).await
 }
 
 /// An account whose person chose the display name `name`. A new one has
 /// not.
-async fn person(app: &TestApp, name: &str) -> Login {
+pub(super) async fn person(app: &TestApp, name: &str) -> Login {
     let login = app.login_user(&name.to_lowercase()).await;
     app.seed_with(
         "UPDATE auth_users SET display_name = ?2, display_name_chosen = 1 WHERE id = ?1",
@@ -138,7 +138,7 @@ async fn person(app: &TestApp, name: &str) -> Login {
     login
 }
 
-fn ids(jam: &Value, list: &str) -> Vec<Value> {
+pub(super) fn ids(jam: &Value, list: &str) -> Vec<Value> {
     jam[list].as_array().expect("a list").clone()
 }
 
@@ -157,14 +157,14 @@ fn shown(mut jam: Value) -> Value {
 }
 
 /// One person's event stream.
-struct Ear<'a> {
+pub(super) struct Ear<'a> {
     app: &'a TestApp,
     user_id: &'a str,
     stream: Subscription,
 }
 
 impl<'a> Ear<'a> {
-    fn of(app: &'a TestApp, who: &'a Login) -> Self {
+    pub(super) fn of(app: &'a TestApp, who: &'a Login) -> Self {
         Self {
             app,
             user_id: &who.user_id,
@@ -175,7 +175,7 @@ impl<'a> Ear<'a> {
     /// What Jams have sent since the last time, oldest first: all there is
     /// before a mark sent here. A change is sent before it is answered, so
     /// there is nothing to wait for.
-    async fn heard(&mut self) -> Vec<(&'static str, Value)> {
+    pub(super) async fn heard(&mut self) -> Vec<(&'static str, Value)> {
         let mark = new_event_id();
         let notice = UserNotice::PlayQueueChanged(PlayQueueChanged {
             changed_at: 0,
@@ -206,14 +206,14 @@ impl<'a> Ear<'a> {
 }
 
 /// A page that reads the Jam once and from then on follows its messages.
-struct Page<'a> {
-    who: &'a Login,
-    ear: Ear<'a>,
-    held: Value,
+pub(super) struct Page<'a> {
+    pub(super) who: &'a Login,
+    pub(super) ear: Ear<'a>,
+    pub(super) held: Value,
 }
 
 impl<'a> Page<'a> {
-    async fn open(app: &'a TestApp, who: &'a Login) -> Self {
+    pub(super) async fn open(app: &'a TestApp, who: &'a Login) -> Self {
         let mut ear = Ear::of(app, who);
         ear.heard().await;
         let held = shown(mine(app, who).await["jam"].take());
@@ -222,13 +222,13 @@ impl<'a> Page<'a> {
 
     /// The one message since the last is the change that was answered with
     /// `answer`, and taking it as the API says leaves what a read gives.
-    async fn follows(&mut self, answer: &Value) {
+    pub(super) async fn follows(&mut self, answer: &Value) {
         let heard = self.ear.heard().await;
         assert_eq!(heard, [("jam_changed", answer.clone())]);
         self.takes(answer).await;
     }
 
-    async fn takes(&mut self, message: &Value) {
+    pub(super) async fn takes(&mut self, message: &Value) {
         let before = self.held.clone();
         let revision = before["revision"].as_i64().expect("revision");
         assert_eq!(message["revision"], json!(revision + 1), "no gap");
@@ -274,14 +274,14 @@ impl<'a> Page<'a> {
 }
 
 /// The host's page and a member's, both following every change.
-struct Pages<'a> {
-    host: Page<'a>,
-    sam: Page<'a>,
+pub(super) struct Pages<'a> {
+    pub(super) host: Page<'a>,
+    pub(super) sam: Page<'a>,
 }
 
 impl Pages<'_> {
     /// A change that goes through. Both pages hear exactly its answer.
-    async fn change(&mut self, who: &Login, call: Call) -> Value {
+    pub(super) async fn change(&mut self, who: &Login, call: Call) -> Value {
         let answer = done(self.host.ear.app, who, call).await;
         self.host.follows(&answer).await;
         self.sam.follows(&answer).await;
@@ -289,7 +289,7 @@ impl Pages<'_> {
     }
 
     /// A call that is refused, changes nothing and tells nobody.
-    async fn refuse(&mut self, who: &Login, call: Call, (status, message): (u16, &str)) {
+    pub(super) async fn refuse(&mut self, who: &Login, call: Call, (status, message): (u16, &str)) {
         let said = format!("{call:?}");
         let app = self.host.ear.app;
         let answer = no(app, who, call).await;
@@ -300,7 +300,7 @@ impl Pages<'_> {
     }
 
     /// The titles in play order, or of those waiting.
-    fn titles(&self, list: &str) -> Vec<String> {
+    pub(super) fn titles(&self, list: &str) -> Vec<String> {
         let songs = ids(&self.host.held, "songs");
         let title = |id: &Value| {
             let song = songs.iter().find(|song| song["id"] == *id);
