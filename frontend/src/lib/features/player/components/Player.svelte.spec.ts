@@ -34,11 +34,13 @@ describe("the player bar's seek bar", () => {
 	afterEach(() => {
 		deckFocus.set(false);
 		playerStore.stop();
+		vi.unstubAllGlobals();
 		vi.restoreAllMocks();
 	});
 
 	it('keeps the YouTube player mounted through a Listening Room visit and seeks on a phone', async () => {
 		const seekTo = vi.fn();
+		let length = 0;
 		vi.stubGlobal('YT', {
 			Player: class {
 				constructor(_id: string, { events }: ConstructorParameters<typeof window.YT.Player>[1]) {
@@ -51,24 +53,23 @@ describe("the player bar's seek bar", () => {
 				seekTo = seekTo;
 				getPlayerState = () => 1;
 				getCurrentTime = () => 0;
-				getDuration = () => 200;
+				getDuration = () => length;
 				destroy = vi.fn();
 			}
 		});
 		await page.viewport(390, 844);
 		await renderWithQuery(Player, {});
-		playerStore.playQueue([
-			{
-				trackSourceId: 'video',
-				trackName: 'Track',
-				artistName: 'Artist',
-				trackNumber: 1,
-				albumId: 'album',
-				albumName: 'Album',
-				coverUrl: null,
-				sourceType: 'youtube'
-			}
-		]);
+		const video: QueueItem = {
+			trackSourceId: 'video',
+			trackName: 'Track',
+			artistName: 'Artist',
+			trackNumber: 1,
+			albumId: 'album',
+			albumName: 'Album',
+			coverUrl: null,
+			sourceType: 'youtube'
+		};
+		playerStore.playQueue([video, { ...video, trackSourceId: 'next' }]);
 		const mount = page.getByTestId('youtube-player-mount');
 		await expect.element(mount).toBeVisible();
 		await expect.poll(() => playerStore.isPlaying).toBe(true);
@@ -80,11 +81,24 @@ describe("the player bar's seek bar", () => {
 		expect(original.isConnected).toBe(true);
 		expect(playerStore.isPlaying).toBe(true);
 		deckFocus.set(false);
-		await expect.poll(() => playerStore.duration).toBe(200);
+		const slider = page.getByRole('slider', { name: 'Seek' });
+		await expect.element(slider).toBeDisabled();
+		length = 200;
+		await expect.element(slider).toBeEnabled();
 		await dragSeekBar(await seekBar(), 0.75);
 		expect(seekTo).toHaveBeenCalledTimes(1);
 		expect(Math.abs(seekTo.mock.calls[0][0] - 150)).toBeLessThan(15);
 		expect(mount.element()).toBe(original);
+
+		// The song ends under a held drag: the next one plays on from its own start.
+		const held = slider.element() as HTMLInputElement;
+		held.value = '120';
+		held.dispatchEvent(new Event('input', { bubbles: true }));
+		await expect.element(slider).toHaveAttribute('aria-valuetext', '2:00 of 3:20');
+		playerStore.nextTrack();
+		await expect.element(slider).toHaveAttribute('aria-valuetext', '0:00 of 3:20');
+		held.dispatchEvent(new Event('change', { bubbles: true }));
+		expect(seekTo).toHaveBeenCalledTimes(1);
 	});
 
 	it('seeks to where a drag lets go', async () => {

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { YOUTUBE_PLAYER_ELEMENT_ID } from '$lib/constants';
-	import { playerDrawer } from '$lib/features/player/state/playerDrawer.svelte';
+	import { clearOfPlayer } from '$lib/features/player/state/playerDrawer.svelte';
 
 	interface Props {
 		elementId?: string;
@@ -12,12 +12,12 @@
 <!--
 	YouTube's Developer Policies demand a player viewport of at least 200x200 and forbid hiding
 	or obscuring it: no `hidden` wrapper, no user-collapsible panel, nothing below the inline
-	floor. z-[60] keeps a transient toast (z-50) off it.
+	floor. z-[60] keeps it over the bar and any drawer.
 -->
 <div
 	data-testid="youtube-player"
 	class="droppedneedle-yt-popout fixed right-3 z-[60] overflow-hidden rounded-lg shadow-lg ring-1 ring-base-content/10 sm:right-4"
-	class:droppedneedle-yt-popout--beside-drawer={playerDrawer.open}
+	style:bottom="var(--dn-drawer-floor, {clearOfPlayer()})"
 	style:min-width="200px"
 	style:min-height="200px"
 >
@@ -26,19 +26,39 @@
 </div>
 
 <style>
-	/* Pops out above the bar so the bar keeps its height. YouTube's Developer Policies demand a
-	   200x200 viewport and forbid hiding the player, so never collapse or breakpoint-hide this.
+	/* Pops out above the bar so the bar keeps its height, or at the foot of the Listening Room,
+	   which has no bar. YouTube's Developer Policies demand a 200x200 viewport and forbid hiding
+	   the player, so never collapse or breakpoint-hide this.
 	   The floor is repeated inline on the element, so it survives this stylesheet changing. */
 	.droppedneedle-yt-popout {
-		bottom: calc(var(--ms-bottom-nav-offset) + var(--ms-player-clearance) + 0.5rem);
 		width: clamp(200px, calc(100vw - 1.5rem), 356px);
 		height: 200px;
 		animation: droppedneedle-yt-popout-in 200ms ease-out;
 	}
 
-	/* The drawer would cover it; the policy forbids that, so it moves to the drawer's left. */
-	.droppedneedle-yt-popout--beside-drawer {
-		right: calc(min(28rem, 100vw - 1.5rem) + 1.5rem);
+	/* A drawer may not cover the video, and the video may not cover the queue's end. From 35rem
+	   the two sit side by side, each narrower if it must be; below that the drawer ends above the
+	   video. SideDrawer reads the lengths set here. */
+	@media (width >= 35rem) {
+		:global(:root:has(.droppedneedle-yt-popout)) {
+			--dn-video-beside: calc(200px + 0.75rem);
+		}
+		:global(:root:has(.dn-side-drawer)) .droppedneedle-yt-popout {
+			right: min(29.5rem, 100vw - 200px - 0.75rem);
+			width: min(356px, 100vw - 30.25rem);
+		}
+	}
+	@media (width < 35rem) {
+		:global(:root:has(.droppedneedle-yt-popout)) {
+			--dn-video-above: calc(200px + 0.5rem);
+		}
+	}
+	/* Too short for a drawer, the video and the bar, as a phone's browser is with its own bars
+	   showing: while the drawer is open the video takes the bar's place. */
+	@media (width < 35rem) and (height < 48rem) {
+		:global(:root:has(.droppedneedle-yt-popout):has(.dn-side-drawer)) {
+			--dn-drawer-floor: 0.75rem;
+		}
 	}
 
 	/* YT.Player replaces the mount div with an iframe carrying its own width/height attributes.

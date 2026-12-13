@@ -10,7 +10,7 @@ export const playerDrawer = $state<{ open: boolean; tab: PlayerDrawerTab }>({
 });
 
 /**
- * Where a drawer's bottom edge goes: clear of the player bar while it shows.
+ * Where the bottom edge of a drawer or of the video goes: clear of the player bar while it shows.
  * The Listening Room hides the bar behind its deck.
  */
 export const clearOfPlayer = (): string =>

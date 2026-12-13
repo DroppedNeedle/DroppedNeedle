@@ -612,6 +612,55 @@
 		cursor: not-allowed;
 		opacity: 0.5;
 	}
+
+	/* A seek bar on a touch screen. iOS drags only the thumb itself, so the
+	   thumb is a 44px wide box with the dot painted in its middle. The rail
+	   stops half a box short at each end, where the dot does, and the box's
+	   clear part reaches over the times beside it. */
+	@media (pointer: coarse) {
+		.dn-range-seek {
+			--rail: linear-gradient(to right, var(--dn-title) var(--fill), var(--dn-line) var(--fill))
+				center / calc(100% - 2.75rem) 4px no-repeat;
+			--dot: radial-gradient(
+				circle,
+				var(--dn-action) 4.5px,
+				var(--dn-action-edge) 5.5px 6.5px,
+				var(--color-base-200) 7.5px 9.5px,
+				transparent 10.5px
+			);
+			position: relative;
+			height: 1.75rem;
+			margin-inline: -1rem;
+		}
+		.dn-range-seek::-webkit-slider-runnable-track {
+			height: 1.75rem;
+			background: var(--rail);
+		}
+		.dn-range-seek::-moz-range-track {
+			height: 1.75rem;
+			background: var(--rail);
+		}
+		.dn-range-seek::-moz-range-progress {
+			background: none;
+		}
+		.dn-range-seek::-webkit-slider-thumb {
+			width: 2.75rem;
+			height: 1.75rem;
+			margin-top: 0;
+			border: 0;
+			border-radius: 0;
+			background: var(--dot);
+			box-shadow: none;
+		}
+		.dn-range-seek::-moz-range-thumb {
+			width: 2.75rem;
+			height: 1.75rem;
+			border: 0;
+			border-radius: 0;
+			background: var(--dot);
+			box-shadow: none;
+		}
+	}
 }
 
 /* Touch screens get 44px controls */
@@ -632,13 +681,10 @@
 		display: none !important;
 	}
 	.dn-range {
+		--dn-title: Highlight;
+		--dn-line: CanvasText;
+		--dn-action: Highlight;
+		--dn-action-edge: Canvas;
 		forced-color-adjust: none;
-	}
-	.dn-range::-webkit-slider-runnable-track {
-		background: linear-gradient(to right, Highlight var(--fill), CanvasText var(--fill));
-	}
-	.dn-range::-webkit-slider-thumb {
-		border-color: Canvas;
-		background: Highlight;
 	}
 }

@@ -154,7 +154,7 @@
 		</span>
 		<input
 			type="range"
-			class="dn-range min-w-0 flex-1"
+			class="dn-range dn-range-seek min-w-0 flex-1"
 			style:--fill="{pct}%"
 			min="0"
 			{max}

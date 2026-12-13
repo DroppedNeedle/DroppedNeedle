@@ -5,10 +5,11 @@
 	repeat) and the seek bar; right (medium width and up), the buttons that
 	open the drawer on its Queue, Lyrics and Sound tabs, the volume and
 	where the track comes from. "Close player" is a tab on the bar's top
-	edge. Phones get the cover, the names, the heart and previous, play
-	and next, and a queue tab beside "Close player" that opens the drawer
-	(its own tabs hold the lyrics and the sound settings). While a station plays (not on a phone), the track's
-	reason, the "Found by sound" mark on a track found by sound, More like
+	edge. Phones get the seek bar along the top, the cover, the names, the
+	heart and previous, play and next, and a queue tab beside "Close player"
+	that opens the drawer (its own tabs hold the lyrics and the sound
+	settings). While a station plays (not on a phone), the track's reason,
+	the "Found by sound" mark on a track found by sound, More like
 	this and Not this for a library track, and Keep for one the library lacks,
 	which asks for its album at once.
 -->
@@ -137,16 +138,19 @@
 	// A drag moves only the thumb; the seek happens once, on release, so a
 	// conversion starts one new pipe per drag rather than one per step. The
 	// drag value stays until `change` reads it: pointerup comes first, and
-	// clearing it there put the old position back, so nothing seeked.
-	let scrub = $state<number | null>(null);
+	// clearing it there put the old position back, so nothing seeked. It counts
+	// only for the play it was made on: the song may end under a held drag.
+	let scrub = $state.raw<{ play: number; at: number } | null>(null);
+	const dragged = $derived(scrub?.play === playerStore.playId ? scrub.at : null);
 
 	function handleScrub(e: Event): void {
-		scrub = Number((e.target as HTMLInputElement).value);
+		scrub = { play: playerStore.playId, at: Number((e.target as HTMLInputElement).value) };
 	}
 
 	function handleSeek(e: Event): void {
+		const mine = dragged !== null;
 		scrub = null;
-		playerStore.seekTo(Number((e.target as HTMLInputElement).value));
+		if (mine) playerStore.seekTo(Number((e.target as HTMLInputElement).value));
 	}
 
 	function handleVolume(e: Event): void {
@@ -175,8 +179,6 @@
 	// Play tries a shared queue's song again. A queue of one's own that stopped is closed.
 	const closes = $derived(isError && !shared);
 	const serverNote = $derived(playerStore.serverNote);
-	// A phone has room for the title and a note. A shared queue's own line is one too many.
-	const noteAlone = $derived(!!serverNote || (isError && !!shared));
 	const unplayableReason = $derived(
 		isError && playerStore.currentQueueItem
 			? playerStore.unplayableReasonFor(playerStore.currentQueueItem)
@@ -195,13 +197,13 @@
 				return "This track isn't available right now.";
 		}
 	});
-	// What fits beside the cover on a phone; the full note is its accessible text.
+	// What fits in the seek bar's row on a phone; the full note is its accessible text.
 	const unplayableShort = $derived.by(() => {
 		if (!unplayableReason) return null;
 		if (unplayableReason === 'conversion_failed') return "Couldn't convert it";
 		return `Can't play ${formatLabel(playerStore.currentQueueItem?.format)} here`;
 	});
-	const shownProgress = $derived(scrub ?? playerStore.progress);
+	const shownProgress = $derived(dragged ?? playerStore.progress);
 	const progressPct = $derived(
 		playerStore.duration > 0 ? Math.min(100, (shownProgress / playerStore.duration) * 100) : 0
 	);
@@ -369,13 +371,7 @@
 							</a>
 						{:else if np.trackName}{np.trackName}{:else}{@render albumName()}{/if}
 					</p>
-					<!-- The note takes this line's place on a phone. -->
-					<p
-						class={[
-							'truncate text-xs text-muted md:text-[0.8125rem]',
-							noteAlone && 'max-sm:hidden'
-						]}
-					>
+					<p class="truncate text-xs text-muted md:text-[0.8125rem]">
 						{#if np.trackName}{@render albumName()}<span class="px-1" aria-hidden="true">
 								·
 							</span>{/if}{@render artistName()}
@@ -386,7 +382,7 @@
 							<span class="sr-only">No more tracks rated {floor.minStars} stars and up.</span>
 						</p>
 					{:else if shared}
-						<p class={['dn-player__mono mt-0.5 truncate', noteAlone && 'max-sm:hidden']}>
+						<p class="dn-player__mono mt-0.5 truncate">
 							{shared.line}{#if !locked}<span class="hidden sm:inline">
 									&nbsp;· {playerStore.currentTrackNumber} of {playerStore.queue.length}
 								</span>{/if}
@@ -442,7 +438,10 @@
 						</div>
 					{/if}
 					{#if isError}
-						<p class="line-clamp-2 text-xs font-semibold text-error" title={unplayableNote}>
+						<p
+							class="dn-player__note line-clamp-2 text-xs font-semibold text-error"
+							title={unplayableNote}
+						>
 							{#if unplayableShort}
 								<span class="sm:hidden" aria-hidden="true">{unplayableShort}</span>
 								<span class="sr-only sm:not-sr-only">{unplayableNote}</span>
@@ -450,13 +449,16 @@
 								{unplayableNote}
 							{/if}
 							{#if unplayableReason === 'converting_off' && authStore.isAdmin}
-								<a href={withBasePath('/settings?tab=connect-apps')} class="dn-player__link">
-									Turn on
+								<a
+									href={withBasePath('/settings?tab=connect-apps')}
+									class="dn-player__link max-sm:inline-flex max-sm:items-center max-sm:self-stretch max-sm:underline"
+								>
+									Turn on<span class="sm:hidden">&nbsp;transcoding</span>
 								</a>
 							{/if}
 						</p>
 					{:else if serverNote}
-						<p class="line-clamp-2 text-xs font-semibold text-muted" role="status">
+						<p class="dn-player__note line-clamp-2 text-xs font-semibold text-muted" role="status">
 							{serverNote}
 						</p>
 					{:else}
@@ -593,17 +595,22 @@
 					{/if}
 				</div>
 
-				<div class="dn-player__seek flex items-center gap-2.5 sm:w-full">
+				<div
+					class={[
+						'dn-player__seek flex items-center gap-2.5 sm:w-full',
+						(isError || serverNote) && 'max-sm:hidden'
+					]}
+				>
 					<span class="dn-player__time text-right">{formatTime(shownProgress)}</span>
 					<input
 						type="range"
-						class="dn-range min-w-0 flex-1"
+						class="dn-range dn-range-seek min-w-0 flex-1"
 						style:--fill="{progressPct}%"
 						min="0"
 						max={playerStore.duration || 1}
 						step="any"
-						value={shownProgress}
-						disabled={!playerStore.isSeekable || !!locked}
+						value={playerStore.duration ? shownProgress : 0}
+						disabled={!playerStore.isSeekable || !playerStore.duration || !!locked}
 						title={locked}
 						oninput={handleScrub}
 						onchange={handleSeek}
@@ -949,9 +956,19 @@
 		.dn-player__grid {
 			padding-top: 1.5rem;
 		}
-		.dn-player__seek {
+		/* The bar's top row: the seek bar, or a note in its place when nothing plays to seek in. */
+		.dn-player__seek,
+		.dn-player__note {
 			position: absolute;
 			inset: 0 0.75rem auto;
+			height: 1.75rem;
+		}
+		.dn-player__note {
+			display: flex;
+			align-items: center;
+			gap: 0.5rem;
+			overflow: visible;
+			white-space: nowrap;
 		}
 	}
 
