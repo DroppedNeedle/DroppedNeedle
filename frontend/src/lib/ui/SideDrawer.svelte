@@ -1,7 +1,8 @@
 <!--
 	A panel that slides in from the right over a dimmed page, full height
 	down to `bottom` (a bar it must not cover). It floats, inset and
-	bordered like the player bar. Opening moves focus to its first control;
+	bordered like the player bar, and gives up the room a video on screen
+	asks for (`YouTubePlayer.svelte`). Opening moves focus to its first control;
 	Escape, the page behind it or `onclose` shut it, and focus goes back to
 	where it was when the drawer had taken it. Keys pressed inside stay
 	inside, so the page's own shortcuts (Space plays, arrows seek) don't
@@ -88,7 +89,7 @@
 	<div
 		bind:this={panel}
 		class="dn-side-drawer"
-		style:bottom
+		style:bottom="calc(var(--dn-drawer-floor, {bottom}) + var(--dn-video-above, 0px))"
 		role="dialog"
 		aria-label={label}
 		tabindex="-1"
@@ -117,7 +118,7 @@
 		right: 0.75rem;
 		z-index: 55;
 		display: flex;
-		width: min(28rem, calc(100vw - 1.5rem));
+		width: min(28rem, 100vw - 1.5rem - var(--dn-video-beside, 0px));
 		flex-direction: column;
 		overflow: hidden;
 		border: 1px solid var(--dn-line);
