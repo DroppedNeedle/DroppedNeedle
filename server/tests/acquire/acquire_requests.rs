@@ -1323,7 +1323,7 @@ async fn standing_grants_wait_for_an_admin_and_follow_the_role() {
 
     // The weekly mix journey: the toggle queues an approval, the admin
     // grants it, a build writes the playlist and requests the missing albums
-    // without a per-request approval wait, never one the person told
+    // without a per-request approval wait, both without what the person told
     // Discover to hide, a reject turns the toggle off, and the refresh route
     // needs a ListenBrainz link.
     let case = "weekly mix";
@@ -1391,8 +1391,8 @@ async fn standing_grants_wait_for_an_admin_and_follow_the_role() {
     let built = builder.build_for_user("u-ada", false).await.unwrap();
     assert_eq!(
         (built.track_count, built.requested_albums, built.skipped),
-        (2, 1, None),
-        "{case}: the album by the artist Ada hid is not requested"
+        (1, 1, None),
+        "{case}: the song by the artist Ada hid is neither dealt nor requested"
     );
     assert_eq!(
         places(&db, "user_id = 'u-ada'").await,
@@ -1407,7 +1407,7 @@ async fn standing_grants_wait_for_an_admin_and_follow_the_role() {
             .await
             .unwrap()
             .len(),
-        2,
+        1,
         "{case}"
     );
     assert_eq!(
@@ -1528,7 +1528,14 @@ async fn standing_grants_wait_for_an_admin_and_follow_the_role() {
     );
 }
 
-/// ListenBrainz stand-in: one weekly-jams playlist with two tracks on two
+/// The time `days` days ago, as ListenBrainz writes one.
+fn days_ago(days: i64) -> String {
+    (time::OffsetDateTime::now_utc() - time::Duration::days(days))
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap()
+}
+
+/// ListenBrainz stand-in: one weekly-jams playlist made today with two tracks on two
 /// albums, the second by [`MIX_ARTIST`], no similar artists.
 struct FakeMix;
 
@@ -1560,6 +1567,7 @@ impl MixSources for FakeMix {
                 playlist_id: "jams".to_owned(),
                 source_patch: "weekly-jams".to_owned(),
                 identifier: "https://listenbrainz.org/playlist/jams".to_owned(),
+                date: days_ago(0),
             }])
         })
     }
@@ -1622,7 +1630,7 @@ impl MixSources for FakeMix {
         &'a self,
         _user_id: &'a str,
         _mbid: &'a str,
-    ) -> BoxFuture<'a, Result<Option<TopRecording>, String>> {
+    ) -> BoxFuture<'a, Result<Option<TopRecording>, droppedneedle_providers::ProviderError>> {
         Box::pin(async { Ok(None) })
     }
 }
@@ -1699,7 +1707,9 @@ async fn live_mix(
 /// earlier for an artist page with no one's token. ListenBrainz gives an
 /// artist's top songs only to a linked account, so those reads and the
 /// album lookup carry the person's own token; an artist's top albums are
-/// never asked for. An unlinked person gets no mix and nothing is sent.
+/// never asked for. ListenBrainz's browser check page ends a top-up at once:
+/// the mix is written with what was found so far. An unlinked person gets
+/// no mix and nothing is sent.
 #[tokio::test]
 async fn a_weekly_mix_tops_up_with_the_persons_own_link() {
     use droppedneedle_providers::listenbrainz::DEFAULT_BASE_URL;
@@ -1712,6 +1722,7 @@ async fn a_weekly_mix_tops_up_with_the_persons_own_link() {
     // answers are written to the models' shape.
     let playlists = json!({"playlists": [{"playlist": {
         "identifier": "https://listenbrainz.org/playlist/jams",
+        "date": days_ago(0),
         "extension": {"https://musicbrainz.org/doc/jspf#playlist": {"additional_metadata":
             {"algorithm_metadata": {"source_patch": "weekly-jams"}}}}}}]});
     let jams = json!({"playlist": {"title": "Weekly Jams", "track": [{
@@ -1779,16 +1790,15 @@ async fn a_weekly_mix_tops_up_with_the_persons_own_link() {
             body: Value::Array(counts).to_string().into_bytes(),
         },
     );
+    let top_songs = |artist: &str| lb(&format!("popularity/top-recordings-for-artist/{artist}"));
+    let page = [("content-type", "text/html")];
+    let check = "<title>Verifying your browser</title>";
+    wire.answer(&top_songs(SIMILAR_TOPS[0].0), 200, &page, check);
     for (artist, song, _, release) in SIMILAR_TOPS {
         let top = json!([{"recording_name": format!("Song on {release}"),
             "artist_name": "Someone", "total_listen_count": 900, "recording_mbid": song,
             "release_name": release}]);
-        wire.answer(
-            &lb(&format!("popularity/top-recordings-for-artist/{artist}")),
-            200,
-            &[],
-            top.to_string(),
-        );
+        wire.answer(&top_songs(artist), 200, &[], top.to_string());
         // ListenBrainz would answer the artist's top albums too; the mix
         // never asks for them.
         wire.answer(
@@ -1815,6 +1825,18 @@ async fn a_weekly_mix_tops_up_with_the_persons_own_link() {
     .await
     .expect("the artist page's similar artists");
     let counted = wire.sent().len();
+
+    let short = builder.build_for_user("u-ada", false).await.unwrap();
+    assert_eq!((short.track_count, short.skipped), (1, None));
+    let last = wire.sent().pop().expect("a read");
+    assert_eq!(
+        last.url.as_str(),
+        top_songs(SIMILAR_TOPS[0].0),
+        "nothing is asked after the page"
+    );
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(61)).await;
+    tokio::time::resume();
 
     let built = builder.build_for_user("u-ada", true).await.unwrap();
     assert_eq!(built.skipped, None);
@@ -1889,31 +1911,52 @@ async fn a_weekly_mix_tops_up_with_the_persons_own_link() {
     assert_eq!(wire.sent().len(), sent.len(), "nothing was sent for Bob");
 }
 
-/// With no weekly playlist listed, the Weekly Mix is dealt from the
-/// recordings ListenBrainz recommends: songs the person knows, then songs
-/// they never heard, which fill the mix when they know few, at most two by
-/// one artist. One heard in the last 60
-/// days, or at a time that does not read, is never even looked up.
+/// With no playlist of this week listed, only old ones, the Weekly Mix is
+/// dealt from the recordings ListenBrainz recommends: songs the person
+/// knows, then songs they never heard, which fill the mix when they know
+/// few, at most two by one artist and none by an artist they hid. One heard in the last 60 days, or at a time that
+/// does not read, is never even looked up. A failed read deals nothing and
+/// says ListenBrainz was not read, not that it has nothing; the last mix
+/// stays either way.
 #[tokio::test]
-async fn a_weekly_mix_without_weekly_playlists_deals_the_recommendations() {
+async fn a_weekly_mix_without_this_weeks_playlists_deals_the_recommendations() {
     use droppedneedle_providers::executor::{Body, Method as WireMethod};
     use droppedneedle_providers::listenbrainz::DEFAULT_BASE_URL;
     use droppedneedle_providers::test_support::{Scripted, ScriptedWire};
-    use time::format_description::well_known::Rfc3339;
 
     let (state, db, _) = setup().await;
     let lb = |path: &str| format!("{DEFAULT_BASE_URL}/1/{path}");
-    let days_ago = |days: i64| {
-        let at = time::OffsetDateTime::now_utc() - time::Duration::days(days);
-        at.format(&Rfc3339).unwrap()
-    };
     let wire = Arc::new(ScriptedWire::new());
-    wire.answer(
-        &lb("user/ada-lb/playlists/recommendations"),
-        200,
-        &[],
-        include_str!("../fixtures/listenbrainz/recommendation_playlists_account.json"),
-    );
+    // Four builds with last month's playlist still listed, the third with
+    // many recommended and the fourth with nothing; one with this week's, which does not read; and
+    // one whose list is ListenBrainz's browser check page.
+    let listed = |id: &str, days: i64| {
+        json!({"playlists": [{"playlist": {
+            "identifier": format!("https://listenbrainz.org/playlist/{id}"),
+            "date": days_ago(days),
+            "extension": {"https://musicbrainz.org/doc/jspf#playlist": {"additional_metadata":
+                {"algorithm_metadata": {"source_patch": "weekly-jams"}}}}}}]})
+        .to_string()
+    };
+    for (kind, list) in [
+        ("application/json", listed("old-jams", 30)),
+        ("application/json", listed("old-jams", 30)),
+        ("application/json", listed("old-jams", 30)),
+        ("application/json", listed("old-jams", 30)),
+        ("application/json", listed("jams", 1)),
+        (
+            "text/html",
+            "<title>Verifying your browser</title>".to_owned(),
+        ),
+    ] {
+        let path = "user/ada-lb/playlists/recommendations";
+        wire.answer(&lb(path), 200, &[("content-type", kind)], list);
+    }
+    let old_jams = json!({"playlist": {"title": "Weekly Jams", "track": [{
+        "title": "Level 5", "creator": "King Gizzard & the Lizard Wizard",
+        "identifier": ["https://musicbrainz.org/recording/d54fa3ef-0541-4587-9e1a-e83a53e12d7c"]}]}});
+    wire.answer(&lb("playlist/old-jams"), 200, &[], old_jams.to_string());
+    wire.answer(&lb("playlist/jams"), 403, &[], "");
     let mut recommended: Value = serde_json::from_str(include_str!(
         "../fixtures/listenbrainz/recording_recommendations_user.json"
     ))
@@ -1921,6 +1964,7 @@ async fn a_weekly_mix_without_weekly_playlists_deals_the_recommendations() {
     let rows = &mut recommended["payload"]["mbids"];
     rows[3]["latest_listened_at"] = json!(days_ago(1));
     rows[5]["latest_listened_at"] = json!("last spring");
+    let recommended = recommended.to_string();
     // Four known songs by two artists, then 400 never heard by 200 others.
     let id = |kind: u32, n: u32| format!("{kind:08x}-0000-4000-8000-{n:012x}");
     let (mut rows, mut songs_of_many) = (Vec::new(), serde_json::Map::new());
@@ -1934,13 +1978,18 @@ async fn a_weekly_mix_without_weekly_playlists_deals_the_recommendations() {
         });
         songs_of_many.insert(id(1, n), song);
     }
-    let many = json!({"payload": {"mbids": rows}});
-    for rows in [recommended, many] {
+    let many = json!({"payload": {"mbids": rows}}).to_string();
+    for (status, rows) in [
+        (200, &*recommended),
+        (200, &*recommended),
+        (200, &*many),
+        (204, ""),
+    ] {
         let path = "cf/recommendation/user/ada-lb/recording";
-        wire.answer(&lb(path), 200, &[], rows.to_string());
+        wire.answer(&lb(path), status, &[], rows);
     }
     let few = include_str!("../fixtures/listenbrainz/recording_metadata_artist_post.json");
-    for body in [few, &Value::Object(songs_of_many).to_string()] {
+    for body in [few, few, &Value::Object(songs_of_many).to_string()] {
         wire.on(
             WireMethod::Post,
             &lb("metadata/recording/"),
@@ -1965,6 +2014,7 @@ async fn a_weekly_mix_without_weekly_playlists_deals_the_recommendations() {
     let built = builder.build_for_user("u-ada", true).await.unwrap();
     assert_eq!(built.skipped, None);
     let dealt = songs().await;
+    assert_eq!(dealt.len(), 3, "{dealt:?}");
     let known: HashSet<&str> = dealt[..2].iter().map(String::as_str).collect();
     assert_eq!(known, HashSet::from(["Sarniezz", "Angor"]));
     assert_eq!(
@@ -1972,14 +2022,8 @@ async fn a_weekly_mix_without_weekly_playlists_deals_the_recommendations() {
         ["Sapience"],
         "the new song by the artist of the two known ones is a third"
     );
-    let sent = wire.sent();
-    let asked: Vec<_> = sent
-        .iter()
-        .filter(|sent| sent.url.path().contains("/cf/recommendation/"))
-        .map(|sent| sent.query("count"))
-        .collect();
-    assert_eq!(asked, [Some("1000".to_owned())]);
-    let lookups: Vec<Value> = sent
+    let lookups: Vec<Value> = wire
+        .sent()
         .iter()
         .filter_map(|sent| match &sent.body {
             Body::Json(body) => Some(serde_json::from_slice(body).unwrap()),
@@ -1999,10 +2043,24 @@ async fn a_weekly_mix_without_weekly_playlists_deals_the_recommendations() {
         })]
     );
 
+    db.write("test.mix_feedback", |tx| {
+        tx.execute_batch(
+            "INSERT INTO catalog_discover_feedback (user_id, target, target_mbid_lower, kind, \
+             created_at) VALUES ('u-ada', 'artist', '5fd29907-c3c5-4b1d-a799-7cf9bbd288fc', \
+             'not_artist', 1)",
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("feedback row");
+    builder.build_for_user("u-ada", true).await.unwrap();
+    assert_eq!(songs().await, ["Sapience"], "the hidden artist is left out");
+
+    let sent = wire.sent().len();
     builder.build_for_user("u-ada", true).await.unwrap();
     let dealt = songs().await;
     assert_eq!((dealt.len(), &*dealt[3], &*dealt[4]), (100, "known", "new"));
-    let sent = wire.sent().split_off(sent.len());
+    let sent = wire.sent().split_off(sent);
     let paths: Vec<&str> = sent.iter().map(|sent| sent.url.path()).collect();
     assert_eq!(
         paths,
@@ -2018,6 +2076,27 @@ async fn a_weekly_mix_without_weekly_playlists_deals_the_recommendations() {
     };
     let lookup: Value = serde_json::from_slice(lookup).unwrap();
     assert_eq!(lookup["recording_mbids"].as_array().unwrap().len(), 300);
+
+    for (case, reason) in [
+        ("nothing is recommended", SkipReason::NoTracks),
+        (
+            "this week's playlist fails",
+            SkipReason::ListenBrainzUnavailable,
+        ),
+        ("the list is a page", SkipReason::ListenBrainzUnavailable),
+    ] {
+        let failed = builder.build_for_user("u-ada", true).await.unwrap();
+        assert_eq!(failed.skipped, Some(reason), "{case}");
+        assert_eq!(songs().await, dealt, "{case}: the last mix stays");
+    }
+    let asked: Vec<_> = wire
+        .sent()
+        .iter()
+        .filter(|sent| sent.url.path().contains("/cf/recommendation/"))
+        .map(|sent| sent.query("count"))
+        .collect();
+    let once = Some("1000".to_owned());
+    assert_eq!(asked, vec![once; 4], "a failed read never starts a deal");
 }
 
 // History pages; a user hides a row from their own view while an admin

@@ -136,7 +136,7 @@ impl MixSources for LiveMixSources {
         &'a self,
         creds: &'a ListenBrainzCredentials,
     ) -> BoxFuture<'a, Result<Vec<RecommendedRecording>, String>> {
-        // Read only when ListenBrainz lists no weekly playlist, once a
+        // Read only when ListenBrainz lists no playlist of this week, once a
         // build: this GET and the one lookup POST below, two calls about
         // every six days per linked user, plus two per refresh by hand. A
         // build that comes out empty is tried again the next day, so it
@@ -212,7 +212,7 @@ impl MixSources for LiveMixSources {
         &'a self,
         user_id: &'a str,
         artist_mbid: &'a str,
-    ) -> BoxFuture<'a, Result<Option<TopRecording>, String>> {
+    ) -> BoxFuture<'a, Result<Option<TopRecording>, ProviderError>> {
         Box::pin(async move {
             let key = CacheKey::new(
                 Source::ListenBrainz,
@@ -223,8 +223,7 @@ impl MixSources for LiveMixSources {
                 artist_mbid.to_owned(),
                 self.lender(user_id),
             );
-            let found = self
-                .cache
+            self.cache
                 .get_or_fetch(
                     &key,
                     Policy::LISTENBRAINZ_ARTIST,
@@ -240,8 +239,7 @@ impl MixSources for LiveMixSources {
                             .map_or(Fetched::Missing, Fetched::Found))
                     },
                 )
-                .await;
-            settle(found)
+                .await
         })
     }
 }

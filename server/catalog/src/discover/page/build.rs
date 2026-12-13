@@ -768,15 +768,15 @@ fn listenbrainz_top_genres(shared: &Shared) -> Vec<String> {
         .collect()
 }
 
-/// How old a weekly exploration playlist may be and still show: a week,
+/// How old a ListenBrainz weekly playlist may be and still count: a week,
 /// since ListenBrainz makes a new one each Monday.
-const WEEKLY_MAX_AGE_SECS: i64 = 7 * 86_400;
+pub(crate) const WEEKLY_MAX_AGE_SECS: i64 = 7 * 86_400;
 
 /// Whether a playlist dated `date` is this week's at `now` (unix seconds).
 /// ListenBrainz dates a playlist in RFC 3339, as in
 /// `2026-09-14T00:21:44.054723+00:00` (a saved page, 2026-11-22); a date
 /// that does not parse is not this week's.
-fn this_weeks(date: &str, now: i64) -> bool {
+pub fn this_weeks(date: &str, now: i64) -> bool {
     use time::format_description::well_known::Rfc3339;
     time::OffsetDateTime::parse(date.trim(), &Rfc3339)
         .is_ok_and(|made| now - made.unix_timestamp() <= WEEKLY_MAX_AGE_SECS)
