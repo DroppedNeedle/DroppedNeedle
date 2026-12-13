@@ -31,11 +31,11 @@ use std::sync::Arc;
 
 use super::ids::{IdKind, encode};
 use super::media::library_picture;
+use super::share::{sign_mac, verify_mac};
 use super::stream::cover_bucket;
 use super::value::Rendered;
 use super::{Outcome, Settings};
 use crate::subsonic::store::SubsonicStore;
-use droppedneedle_auth::session::tokens::secret_eq;
 use droppedneedle_kernel::runtime_config::Crypto;
 
 /// The route, as registered.
@@ -104,17 +104,14 @@ impl PictureSigner {
     /// The lowercase hex signature of `kind` and `internal_id`.
     pub fn sign(&self, kind: PictureKind, internal_id: &str) -> String {
         let message = format!("{}\0{internal_id}", kind.id_kind().name());
-        self.crypto
-            .mac(PURPOSE, message.as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        sign_mac(&self.crypto, PURPOSE, message.as_bytes(), 32)
     }
 
     /// Whether `sig` is the whole signature of `kind` and `internal_id`,
     /// compared in constant time.
     pub fn verifies(&self, kind: PictureKind, internal_id: &str, sig: &str) -> bool {
-        secret_eq(&self.sign(kind, internal_id), sig)
+        let message = format!("{}\0{internal_id}", kind.id_kind().name());
+        verify_mac(&self.crypto, PURPOSE, message.as_bytes(), 32, sig)
     }
 }
 

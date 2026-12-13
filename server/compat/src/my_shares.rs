@@ -23,7 +23,7 @@ use crate::settings::LiveSettings;
 use crate::shared::address::{ListenerConfig, share_address};
 use crate::shares::{MAX_SHARE_TRACKS, ShareKind, ShareRow};
 use crate::subsonic::ids::IdKind;
-use crate::subsonic::share::{Unshareable, clamp_expiry, role_may_share, songs_for};
+use crate::subsonic::share::{Unshareable, clamp_expiry, may_share, songs_for};
 use crate::subsonic::store::SubsonicStore;
 
 /// A new share.
@@ -91,13 +91,6 @@ impl ShareLinks {
             settings,
             listener,
         }
-    }
-
-    /// Whether someone with `role` may make a share now. The OpenSubsonic
-    /// API's switch plays no part: web shares stand on their own.
-    fn may_share(&self, role: &str) -> bool {
-        let settings = self.settings.subsonic();
-        settings.shares_enabled && role_may_share(&settings, role)
     }
 
     /// Each share as the web app shows it, with the library's tracks read
@@ -170,9 +163,10 @@ pub async fn list_my_shares(
         .await
         .map_err(store)?;
     let shares = links.views(rows).await?;
+    let settings = links.settings.subsonic();
     Ok(Json(MyShares {
-        can_share: links.may_share(caller.role().as_str()),
-        max_days: links.settings.subsonic().share_max_days,
+        can_share: may_share(&settings, caller.role().as_str()),
+        max_days: settings.share_max_days,
         shares,
     }))
 }
@@ -197,7 +191,7 @@ pub async fn create_my_share(
     ValidJson(body): ValidJson<NewShare>,
 ) -> Result<(StatusCode, Json<MyShare>), ApiError> {
     let caller = caller.into_principal();
-    if !links.may_share(caller.role().as_str()) {
+    if !may_share(&links.settings.subsonic(), caller.role().as_str()) {
         return Err(ApiError::forbidden(
             "Share links are off, or only admins and trusted users who may download can share",
         ));
