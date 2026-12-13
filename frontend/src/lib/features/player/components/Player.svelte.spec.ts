@@ -11,6 +11,7 @@ vi.mock('$lib/media/lazyImage', () => ({
 
 import { launchRadio } from '$lib/features/player/playback/launchRadio';
 import type { QueueItem } from '$lib/features/player/playback/types';
+import { deckFocus } from '$lib/features/player/state/deckFocus.svelte';
 import { playerStore } from '$lib/features/player/state/player.svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
@@ -22,26 +23,79 @@ import { dragSeekBar, expectSeekNear, playSeekableTrack, seekBar } from '$lib/te
 import Player from './Player.svelte';
 
 describe("the player bar's seek bar", () => {
-	beforeEach(async () => {
-		await playSeekableTrack();
+	beforeEach(() => {
 		fakeApi({
+			'GET /api/v3/library/tracks/{id}/loudness': {},
 			'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' },
 			'GET /api/v3/me/section-prefs': { pages: {} }
 		});
 	});
 
 	afterEach(() => {
+		deckFocus.set(false);
 		playerStore.stop();
 		vi.restoreAllMocks();
 	});
 
+	it('keeps the YouTube player mounted through a Listening Room visit and seeks on a phone', async () => {
+		const seekTo = vi.fn();
+		vi.stubGlobal('YT', {
+			Player: class {
+				constructor(_id: string, { events }: ConstructorParameters<typeof window.YT.Player>[1]) {
+					this.playVideo = () => events?.onStateChange?.({ data: 1 });
+					queueMicrotask(() => events?.onReady?.({ target: this }));
+				}
+				playVideo: () => void;
+				pauseVideo = vi.fn();
+				setVolume = vi.fn();
+				seekTo = seekTo;
+				getPlayerState = () => 1;
+				getCurrentTime = () => 0;
+				getDuration = () => 200;
+				destroy = vi.fn();
+			}
+		});
+		await page.viewport(390, 844);
+		await renderWithQuery(Player, {});
+		playerStore.playQueue([
+			{
+				trackSourceId: 'video',
+				trackName: 'Track',
+				artistName: 'Artist',
+				trackNumber: 1,
+				albumId: 'album',
+				albumName: 'Album',
+				coverUrl: null,
+				sourceType: 'youtube'
+			}
+		]);
+		const mount = page.getByTestId('youtube-player-mount');
+		await expect.element(mount).toBeVisible();
+		await expect.poll(() => playerStore.isPlaying).toBe(true);
+		const original = mount.element();
+		deckFocus.set(true);
+		await expect
+			.element(page.getByRole('button', { name: 'Close player' }))
+			.not.toBeInTheDocument();
+		expect(original.isConnected).toBe(true);
+		expect(playerStore.isPlaying).toBe(true);
+		deckFocus.set(false);
+		await expect.poll(() => playerStore.duration).toBe(200);
+		await dragSeekBar(await seekBar(), 0.75);
+		expect(seekTo).toHaveBeenCalledTimes(1);
+		expect(Math.abs(seekTo.mock.calls[0][0] - 150)).toBeLessThan(15);
+		expect(mount.element()).toBe(original);
+	});
+
 	it('seeks to where a drag lets go', async () => {
+		await playSeekableTrack();
 		await renderWithQuery(Player, {});
 		await dragSeekBar(await seekBar(), 0.75);
 		await expectSeekNear(150);
 	});
 
 	it('seeks on a click and on the arrow keys', async () => {
+		await playSeekableTrack();
 		await renderWithQuery(Player, {});
 		const bar = await seekBar();
 		const { width, height } = bar.getBoundingClientRect();
@@ -49,6 +103,7 @@ describe("the player bar's seek bar", () => {
 		await expectSeekNear(100);
 
 		vi.mocked(playerStore.seekTo).mockClear();
+		bar.focus();
 		await userEvent.keyboard('{ArrowRight}');
 		await expect.poll(() => vi.mocked(playerStore.seekTo).mock.calls.length).toBe(1);
 		expect(vi.mocked(playerStore.seekTo).mock.calls[0][0]).toBeGreaterThan(100);
