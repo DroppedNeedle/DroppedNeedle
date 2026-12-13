@@ -173,13 +173,7 @@ pub fn fit(target: &SearchTarget, album: &Tracklist) -> Result<Score, Misfit> {
     if expected.is_empty() {
         return Err(Misfit::NoTargetTracks);
     }
-    let allow_flattened = mode != Mode::Pin && is_flattened_multidisc(expected, &album.tracks);
-    let pairs = pair(
-        &target.album_title,
-        expected,
-        &album.tracks,
-        allow_flattened,
-    );
+    let (pairs, allow_flattened) = pairs_of(target, album);
     if pairs.len() < expected.len() {
         if mode == Mode::Song {
             return fit_song_reissue(target, album, Misfit::TargetTrackUnpaired);
@@ -288,14 +282,7 @@ pub fn paired_track<'a>(
         .tracklist
         .iter()
         .position(|track| at(track, position))?;
-    let allow_flattened =
-        Mode::of(target) != Mode::Pin && is_flattened_multidisc(&target.tracklist, &album.tracks);
-    let pairs = pair(
-        &target.album_title,
-        &target.tracklist,
-        &album.tracks,
-        allow_flattened,
-    );
+    let (pairs, allow_flattened) = pairs_of(target, album);
     let full_edition = pairs.len() == target.tracklist.len()
         && (pairs.len() == album.tracks.len()
             || Mode::of(target) == Mode::Pin
@@ -337,6 +324,25 @@ pub fn best_fit<'a>(
         }
     }
     best
+}
+
+/// How many of `target`'s tracks `album` holds: those [`fit`] pairs.
+pub fn tracks_held(target: &SearchTarget, album: &Tracklist) -> usize {
+    pairs_of(target, album).0.len()
+}
+
+/// The pairs `target`'s tracks make on `album`, and whether an album listing
+/// every disc as one was let pair by running number.
+fn pairs_of(target: &SearchTarget, album: &Tracklist) -> (Vec<Pair>, bool) {
+    let allow_flattened =
+        Mode::of(target) != Mode::Pin && is_flattened_multidisc(&target.tracklist, &album.tracks);
+    let pairs = pair(
+        &target.album_title,
+        &target.tracklist,
+        &album.tracks,
+        allow_flattened,
+    );
+    (pairs, allow_flattened)
 }
 
 /// Pairs one to one: ISRC pairs at the same position for every target
@@ -816,7 +822,7 @@ fn names_agree(left: &str, right: &str) -> bool {
 /// Canonical 1-based ordinal of each track in `expected` ordered by
 /// `(disc_number, track_number)`, or `None` if `expected` has duplicate
 /// `(disc_number, track_number)` positions.
-pub(crate) fn canonical_ordinals(expected: &[ExpectedTrack]) -> Option<Vec<usize>> {
+fn canonical_ordinals(expected: &[ExpectedTrack]) -> Option<Vec<usize>> {
     let mut order: Vec<usize> = (0..expected.len()).collect();
     order.sort_by_key(|&i| (expected[i].disc_number, expected[i].track_number));
     if order.windows(2).any(|w| {
@@ -834,7 +840,7 @@ pub(crate) fn canonical_ordinals(expected: &[ExpectedTrack]) -> Option<Vec<usize
 
 /// Whether `expected` spans multiple discs while Deezer lists every track on
 /// a single disc with at least as many tracks.
-pub(crate) fn is_flattened_multidisc(expected: &[ExpectedTrack], tracks: &[Track]) -> bool {
+fn is_flattened_multidisc(expected: &[ExpectedTrack], tracks: &[Track]) -> bool {
     disc_count(expected.iter().map(|t| t.disc_number)) > 1
         && disc_count(tracks.iter().map(|t| i64::from(t.disk_number))) == 1
         && tracks.len() >= expected.len()
@@ -842,7 +848,7 @@ pub(crate) fn is_flattened_multidisc(expected: &[ExpectedTrack], tracks: &[Track
 
 /// Whether `deezer` sits at `expected[target_index]`'s position, either
 /// directly or at its flattened disc-1 ordinal when `ordinals` is given.
-pub(crate) fn matches_position(
+fn matches_position(
     expected: &[ExpectedTrack],
     target_index: usize,
     deezer: &Track,

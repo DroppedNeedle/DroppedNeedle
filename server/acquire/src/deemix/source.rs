@@ -58,7 +58,7 @@ use droppedneedle_kernel::beneath::{RootLinks, open_file_beneath};
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::sections::DownloadPolicy;
-use droppedneedle_library::matching::strings::{isrc_key, string_dist, strip_edition_words};
+use droppedneedle_library::matching::strings::{string_dist, strip_edition_words};
 use droppedneedle_providers::RequestPriority;
 use droppedneedle_providers::preview::PreviewClient;
 
@@ -366,36 +366,6 @@ fn queue_target(target: &SearchTarget, album: &Tracklist) -> Option<QueueTarget>
         [only] => QueueTarget::track(only.id).ok(),
         _ => QueueTarget::album(album.id).ok(),
     }
-}
-
-/// Target tracks that have a Deezer track at their position or one sharing
-/// an ISRC: what a misfit holds, for the search page.
-fn tracks_held(target: &SearchTarget, album: &Tracklist) -> usize {
-    let allow_flattened = Mode::of(target) != Mode::Pin
-        && pick::is_flattened_multidisc(&target.tracklist, &album.tracks);
-    let ordinals = allow_flattened
-        .then(|| pick::canonical_ordinals(&target.tracklist))
-        .flatten();
-    target
-        .tracklist
-        .iter()
-        .enumerate()
-        .filter(|(index, expected)| {
-            let keys: Vec<String> = expected
-                .isrcs
-                .iter()
-                .filter_map(|isrc| isrc_key(isrc))
-                .collect();
-            album.tracks.iter().any(|track| {
-                pick::matches_position(&target.tracklist, *index, track, ordinals.as_deref())
-                    || track
-                        .isrc
-                        .as_deref()
-                        .and_then(isrc_key)
-                        .is_some_and(|key| keys.contains(&key))
-            })
-        })
-        .count()
 }
 
 /// The downloads folder's real path, when it is there, writable and clear
@@ -1636,7 +1606,9 @@ impl DeemixSource {
         let mut listing: Vec<Candidate> = judged
             .into_iter()
             .map(|(album, fit)| {
-                let held = tracks_held(target, album);
+                let held = fit
+                    .as_ref()
+                    .map_or_else(|_| pick::tracks_held(target, album), |score| score.pairs);
                 Candidate::from_listed_deezer(
                     album,
                     fit,
