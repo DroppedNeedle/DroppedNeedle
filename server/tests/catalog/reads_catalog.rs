@@ -1640,6 +1640,7 @@ async fn a_passing_failure_is_not_cached_as_a_short_section() {
         headers: Vec::new(),
         body: json!({"release-group-count": 1, "release-group-offset": 0,
             "release-groups": [{"id": id, "title": name, "primary-type": "Album",
+                "first-release-date": "1994-08-22",
                 "secondary-types": [], "artist-credit": [{"name": artist,
                     "joinphrase": "", "artist": {"id": mbid, "name": artist}}]}]})
         .to_string()
@@ -1774,6 +1775,11 @@ async fn a_passing_failure_is_not_cached_as_a_short_section() {
         ids(&second.albums),
         [BORN_TO_DIE, DUMMY_GROUP],
         "both artists once MusicBrainz answers"
+    );
+    assert_eq!(
+        second.albums[0].year,
+        Some(1994),
+        "a card carries the year MusicBrainz gave"
     );
 }
 
