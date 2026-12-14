@@ -3,9 +3,12 @@
 
 use std::{
     future::Future,
-    net::SocketAddr,
+    net::{Ipv4Addr, SocketAddr},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -658,8 +661,11 @@ impl TestApp {
             .clone()
     }
 
-    /// Create a plain user as the owner and sign them in.
+    /// Create a plain user as the owner and sign them in, each from an
+    /// address of their own: the app limits how fast one client signs in.
     pub async fn login_user(&self, username: &str) -> Login {
+        static CLIENTS: AtomicU32 = AtomicU32::new(0x0a00_0001);
+        let client = Ipv4Addr::from(CLIENTS.fetch_add(1, Ordering::Relaxed)).to_string();
         let admin = self.login_admin().await;
         let password = format!("{username}-password-1234");
         let (status, body) = self
@@ -676,7 +682,7 @@ impl TestApp {
             .call_through_busy(
                 "POST",
                 "/api/v3/auth/login",
-                &[],
+                &[("x-forwarded-for", client.as_str())],
                 Some(json!({
                     "username": username,
                     "password": password,
