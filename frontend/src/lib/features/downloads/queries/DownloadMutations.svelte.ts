@@ -346,15 +346,36 @@ function pluralDownloads(n: number): string {
 export function createClearFinishedMutation() {
 	return createAppMutation(() => ({
 		effects: tasks,
-		mutationFn: () => api.v3.POST(v3('/api/v3/downloads/clear')),
-		onSuccess: (data: { cleared: number }) => {
-			toastStore.show({
-				message: data.cleared > 0 ? `Cleared ${pluralDownloads(data.cleared)}` : 'Nothing to clear',
-				type: 'info'
-			});
+		mutationFn: (releaseGroupMbid: string | void) =>
+			api.v3.POST(
+				v3('/api/v3/downloads/clear', {
+					query:
+						typeof releaseGroupMbid === 'string'
+							? { release_group_mbid: releaseGroupMbid }
+							: undefined
+				})
+			),
+		onSuccess: (data: { cleared: number }, releaseGroupMbid: string | void) => {
+			const message =
+				typeof releaseGroupMbid === 'string'
+					? data.cleared > 0
+						? 'Notice dismissed'
+						: "This download isn't finished yet, so its notice stays."
+					: data.cleared > 0
+						? `Cleared ${pluralDownloads(data.cleared)}`
+						: 'Nothing to clear';
+			toastStore.show({ message, type: 'info' });
 		},
-		onError: (err: unknown) =>
-			toastStore.show({ message: errorMessage(err, 'Failed to clear downloads'), type: 'error' })
+		onError: (err: unknown, releaseGroupMbid: string | void) =>
+			toastStore.show({
+				message: errorMessage(
+					err,
+					typeof releaseGroupMbid === 'string'
+						? 'Failed to dismiss notice'
+						: 'Failed to clear downloads'
+				),
+				type: 'error'
+			})
 	}));
 }
 

@@ -176,22 +176,29 @@ impl DownloadQueue {
     }
 
     /// Hide the viewer's settled tasks that will not run again from the
-    /// Downloads page (`DownloadStore::clear_history`); nothing is deleted.
-    /// While the download settings do not read, nothing is hidden: which
-    /// failures still retry cannot be told.
-    pub async fn clear(&self, viewer: &Viewer) -> Result<i64, QueueError> {
+    /// Downloads page (`DownloadStore::clear_history`), either for one album
+    /// when `release_group_mbid` is given or for the whole queue otherwise;
+    /// nothing is deleted. While the download settings do not read, nothing
+    /// is hidden: which failures still retry cannot be told.
+    pub async fn clear(
+        &self,
+        viewer: &Viewer,
+        release_group_mbid: Option<&str>,
+    ) -> Result<i64, QueueError> {
         let policy = self
             .worker
             .current_config()
             .ok_or_else(|| QueueError::Conflict(SETTINGS_UNREADABLE.to_owned()))?
             .retry;
         let owner = viewer.owner_filter().map(str::to_owned);
+        let release_group_mbid = release_group_mbid.map(str::to_owned);
         let clock = self.journal.db().clock().clone();
         let cleared = self
             .journal
             .run_foreground("downloads.clear", move |store| {
                 store.clear_history(
                     owner.as_deref(),
+                    release_group_mbid.as_deref(),
                     i64::from(policy.auto_retry_max()),
                     |task| will_auto_retry(&policy, task, false).is_some(),
                     crate::db::unix_secs_f64(clock.as_ref()),

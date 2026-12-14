@@ -675,6 +675,13 @@ droppedneedle_kernel::sql! {
     pub(super) SHOWN_SETTLED_TASK_IDS = "SELECT id FROM download_tasks \
              WHERE status IN ('completed', 'cancelled', 'partial', 'failed') \
                AND cleared_at IS NULL AND (?1 IS NULL OR user_id = ?1)";
+    /// The settled tasks of one album (`?1`) and one owner (`?2`, NULL for
+    /// everyone) that the Downloads page still shows. Kept separate from
+    /// `SHOWN_SETTLED_TASK_IDS` so SQLite starts from `idx_download_tasks_rgmbid`.
+    pub(super) SHOWN_SETTLED_TASK_IDS_FOR_ALBUM = "SELECT id FROM download_tasks \
+             WHERE release_group_mbid = ?1 \
+               AND status IN ('completed', 'cancelled', 'partial', 'failed') \
+               AND cleared_at IS NULL AND (?2 IS NULL OR user_id = ?2)";
     /// Hide one settled task (`?1`) from the Downloads page at `?2`.
     pub(super) HIDE_TASK = "UPDATE download_tasks SET cleared_at = ?2 \
              WHERE id = ?1 AND cleared_at IS NULL \

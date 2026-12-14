@@ -10228,8 +10228,19 @@
         "tags": [
           "downloads"
         ],
-        "summary": "Hide finished, stopped, partly imported and failed downloads that will\nnot run again from the queue. Downloads that will still retry and\ndownloads with files in Held files stay. Nothing is deleted, and Retry\nimport shows a hidden download again. Answers 409, hiding nothing, while\nthe download settings cannot be read. Admins clear every user's.\n`POST /api/v3/downloads/clear`.",
+        "summary": "Hide finished, stopped, partly imported and failed downloads that will\nnot run again from the queue, for one album when `release_group_mbid`\nis given or for the whole queue otherwise. Downloads that will still\nretry and downloads with files in Held files stay. Nothing is deleted,\nand Retry import shows a hidden download again. Answers 409, hiding\nnothing, while the download settings cannot be read. Admins clear every\nuser's. `POST /api/v3/downloads/clear`.",
         "operationId": "clear_handler",
+        "parameters": [
+          {
+            "name": "release_group_mbid",
+            "in": "query",
+            "description": "Hide only settled downloads for this release group. Omit to clear all.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "",
@@ -10237,6 +10248,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ClearDownloadsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Blank release_group_mbid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
