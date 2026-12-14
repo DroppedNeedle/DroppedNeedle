@@ -447,14 +447,10 @@ async fn a_blocklisted_source_says_which_check_failed() {
     assert_eq!(items.len(), 1, "{body}");
     assert_eq!(
         (
-            items[0]["reason"].as_str(),
-            items[0]["reason_code"].as_str(),
             items[0]["reason_text"].as_str(),
-            items[0]["detail"].as_str(),
+            items[0]["detail"].as_str()
         ),
         (
-            Some("verify_failed"),
-            Some("no_audio"),
             Some(Reason::NoAudio.message()),
             Some("the download holds no audio tracks"),
         ),

@@ -48,6 +48,7 @@
 	import DownloadSourceStatus from './DownloadSourceStatus.svelte';
 	import DownloadStatusBadge from './DownloadStatusBadge.svelte';
 	import ManualSearch from './ManualSearch.svelte';
+	import { formatSourceName } from './sourceName';
 	import VinylProgress from './VinylProgress.svelte';
 
 	interface Props {
@@ -214,21 +215,13 @@
 			</p>
 			<div class="row__chips">
 				<DownloadStatusBadge {task} />
-				{#if task.source === 'usenet'}
-					<StatusChip size="xs">Usenet</StatusChip>
+				{#if task.source && task.source !== 'soulseek'}
+					<StatusChip size="xs">{formatSourceName(task.source)}</StatusChip>
 				{/if}
 				{#if task.source === 'usenet' && task.download_type === 'track'}
 					<span title="A whole album NZB was fetched to extract this one track">
 						<StatusChip size="xs">via album NZB</StatusChip>
 					</span>
-				{/if}
-				{#if task.source === 'deezer'}
-					<StatusChip size="xs">Deezer</StatusChip>
-				{/if}
-				<!-- Plugin sources take the generic path: no client-specific badges or
-					remote-queue hints, just the source key. -->
-				{#if task.source && !['soulseek', 'usenet', 'deezer'].includes(task.source)}
-					<StatusChip size="xs">{task.source}</StatusChip>
 				{/if}
 				{#if task.edition_pinned}
 					<StatusChip tone="warning" size="xs">Pinned edition</StatusChip>

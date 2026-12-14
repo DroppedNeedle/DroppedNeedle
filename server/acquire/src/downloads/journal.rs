@@ -417,14 +417,17 @@ impl Journal {
         .await
     }
 
-    /// One page of quarantine entries, newest first.
+    /// One page of live quarantine groups, newest first, after keyset cursor
+    /// `(quarantined_at_ms, id)`, plus the total count of live groups (both
+    /// read on one WAL snapshot so page and total agree).
     pub async fn read_quarantine_page(
         &self,
-        page: i64,
-        page_size: i64,
-    ) -> Result<Vec<QuarantineRow>, StoreError> {
+        after: Option<(i64, i64)>,
+        limit: usize,
+    ) -> Result<(Vec<QuarantineRow>, u64), StoreError> {
+        let now = self.db.now_unix_f64();
         self.read("downloads.quarantine_page", move |store| {
-            store.quarantine_page(page, page_size)
+            store.quarantine_page(now, after, limit)
         })
         .await
     }

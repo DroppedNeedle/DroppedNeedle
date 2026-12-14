@@ -115,6 +115,15 @@ fn post(uri: &str, who: Who) -> (Request<Body>, Who) {
     (request, who)
 }
 
+fn delete(uri: &str, who: Who) -> (Request<Body>, Who) {
+    let request = Request::builder()
+        .method(Method::DELETE)
+        .uri(uri)
+        .body(Body::empty())
+        .unwrap();
+    (request, who)
+}
+
 /// The production worker over `journal`, its settings beside the scratch
 /// database, with no download client set up.
 async fn idle_worker(journal: &Arc<Journal>) -> Arc<DownloadWorker> {
@@ -640,7 +649,10 @@ async fn queue_journey_scopes_explains_retries_and_clears() {
     let (status, _) = send(&journal, get("/api/v3/downloads/quarantine", USER)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (_, body) = send(&journal, get("/api/v3/downloads/quarantine", ADMIN)).await;
+    assert_eq!(body["total"], 1, "{body}");
     assert_eq!(body["items"][0]["username"], "peer");
+    assert_eq!(body["items"][0]["album_title"], "album");
+    assert_eq!(body["items"][0]["artist_name"], "artist");
 
     let (status, body) = send(
         &journal,
@@ -651,6 +663,7 @@ async fn queue_journey_scopes_explains_retries_and_clears() {
     let successor = body["task_id"].as_str().unwrap().to_owned();
     let (_, body) = send(&journal, get("/api/v3/downloads/quarantine", ADMIN)).await;
     assert_eq!(body["items"].as_array().map(Vec::len), Some(0));
+    assert_eq!(body["total"], 0);
 
     journal
         .run("test.seed", |store| {
@@ -678,6 +691,7 @@ async fn queue_journey_scopes_explains_retries_and_clears() {
     assert_eq!(body["cleared"], 2, "every entry, whatever its album");
     let (_, body) = send(&journal, get("/api/v3/downloads/quarantine", ADMIN)).await;
     assert_eq!(body["items"].as_array().map(Vec::len), Some(0));
+    assert_eq!(body["total"], 0);
 
     let uri = format!("/api/v3/downloads/tasks/{successor}/cancel");
     let (status, _) = send(&journal, post(&uri, USER)).await;
@@ -692,6 +706,382 @@ async fn queue_journey_scopes_explains_retries_and_clears() {
     let (_, body) = send(&journal, get("/api/v3/downloads/activity-summary", USER)).await;
     assert_eq!(body["failed_count"], 0);
     assert_eq!(body["active_count"], 0);
+}
+
+// Quarantine grouping, opaque plugin identities, keyset paging and group
+// delete: Soulseek groups by (release_group, user) across timestamps and discs
+// or by (user, folder) with no release group; other sources never group; plugin
+// identities (even `<text>\x1f<digits>`) never leak; keyset paging neither
+// repeats nor skips when rows arrive between pages.
+#[tokio::test]
+async fn quarantine_list_groups_pages_and_hides_identities() {
+    use droppedneedle_acquire::downloads::QUARANTINE_TTL_SECONDS;
+
+    let db = AcquireDb::scratch().unwrap();
+    db.add_user("u-ada", "Ada", "user").await.unwrap();
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+    let now = now_f64();
+    let expired_ms = ((now - QUARANTINE_TTL_SECONDS - 3600.0) * 1000.0) as i64;
+    let json_payload = r#"{"url":"https://secret.example/tracks/86330326","track_count":13}"#;
+    let delim_payload = "opaque-plugin-token\u{1f}340";
+
+    journal
+        .run("test.seed", move |store| {
+            store.insert_task(
+                &NewTask {
+                    artist_name: "Old Artist".to_owned(),
+                    album_title: "Old Title".to_owned(),
+                    release_group_mbid: "rg-plugin".to_owned(),
+                    ..task("qp-old")
+                },
+                now - 600.0,
+            )?;
+            store.insert_task(
+                &NewTask {
+                    artist_name: "Halcyon Press".to_owned(),
+                    album_title: "Copper & Static".to_owned(),
+                    release_group_mbid: "rg-plugin".to_owned(),
+                    ..task("qp-new")
+                },
+                now - 5.0,
+            )?;
+            store.insert_task(&task("qs-album"), now - 10.0)?;
+            // 1. Plugin JSON payload with known release group.
+            store.record_quarantine(
+                "plugin:qobuz-dl",
+                json_payload,
+                "download_failed",
+                Some(TaskOutcome::new(
+                    Reason::DownloadFailed,
+                    "upstream stream link expired (HTTP 410)",
+                )),
+                Some("rg-plugin"),
+                now - 10.0,
+                QUARANTINE_TTL_SECONDS,
+            )?;
+            // 2. Plugin `<text>0x1F<digits>` identity with no release group.
+            store.record_quarantine(
+                "plugin:qobuz-dl",
+                delim_payload,
+                "download_failed",
+                Some(TaskOutcome::new(Reason::DownloadFailed, "plugin failed")),
+                None,
+                now - 15.0,
+                QUARANTINE_TTL_SECONDS,
+            )?;
+            // 3. Soulseek: 01.flac blocked earlier, then the whole multi-disc
+            // folder fails later (INSERT OR IGNORE keeps 01.flac's older row).
+            store.record_quarantine(
+                "soulseek",
+                "vinylhoarder/Music/CD1/01.flac",
+                "download_failed",
+                Some(TaskOutcome::new(Reason::Stalled, "stalled earlier")),
+                Some("rg-1"),
+                now - 3600.0,
+                QUARANTINE_TTL_SECONDS,
+            )?;
+            for path in [
+                "vinylhoarder/Music/CD1/01.flac",
+                "vinylhoarder/Music/CD1/02.flac",
+                "vinylhoarder/Music/CD2/03.flac",
+            ] {
+                store.record_quarantine(
+                    "soulseek",
+                    path,
+                    "download_failed",
+                    Some(TaskOutcome::new(Reason::Stalled, "stalled after 180s")),
+                    Some("rg-1"),
+                    now - 20.0,
+                    QUARANTINE_TTL_SECONDS,
+                )?;
+            }
+            // 4. Legacy 0x1F Soulseek row of another peer for rg-1.
+            store.record_quarantine(
+                "soulseek",
+                "oldpeer\u{1f}Music\\Saltwater Live\\01.flac",
+                "verify_failed",
+                Some(TaskOutcome::new(
+                    Reason::WrongAlbum,
+                    "the files' tags name a different album",
+                )),
+                Some("rg-1"),
+                now - 30.0,
+                QUARANTINE_TTL_SECONDS,
+            )?;
+            // 5 & 6. Two Usenet releases, same source, no release group, same timestamp.
+            store.record_quarantine(
+                "usenet",
+                "album.one.flac\u{1f}320",
+                "verify_failed",
+                Some(TaskOutcome::new(Reason::NoAudio, "no audio tracks")),
+                None,
+                now - 40.0,
+                QUARANTINE_TTL_SECONDS,
+            )?;
+            store.record_quarantine(
+                "usenet",
+                "album.two.flac\u{1f}410",
+                "verify_failed",
+                Some(TaskOutcome::new(Reason::NoAudio, "no audio tracks")),
+                None,
+                now - 40.0,
+                QUARANTINE_TTL_SECONDS,
+            )?;
+            // 7 & 8. Two Soulseek folders, same peer, no release group, same timestamp.
+            // Album A mixes NULL and '' (v2 carry-over) release_group_mbid and
+            // whitespace around the username: both belong to one group and must be
+            // deleted together.
+            for (path, rg) in [
+                ("folderpeer/Music/Album A/01.flac", None),
+                ("  folderpeer /Music/Album A/02.flac", Some("")),
+                ("folderpeer/Music/Album B/01.flac", None),
+            ] {
+                store.record_quarantine(
+                    "soulseek",
+                    path,
+                    "download_failed",
+                    None,
+                    rg,
+                    now - 50.0,
+                    QUARANTINE_TTL_SECONDS,
+                )?;
+            }
+            // 9. Deezer with no release group.
+            store.record_quarantine(
+                "deezer",
+                "deezer:album:999",
+                "download_failed",
+                Some(TaskOutcome::new(Reason::AccountRefused, "")),
+                None,
+                now - 60.0,
+                QUARANTINE_TTL_SECONDS,
+            )?;
+            // 10 & 11. Blank-user Soulseek rows stay ungrouped and delete by id.
+            for path in ["   /Music/Blank/01.flac", "   /Music/Blank/02.flac"] {
+                store.record_quarantine(
+                    "soulseek",
+                    path,
+                    "download_failed",
+                    None,
+                    None,
+                    now - 70.0,
+                    QUARANTINE_TTL_SECONDS,
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // Expired rows inserted directly: one standalone, one belonging to vinylhoarder/rg-1.
+    db.write("test.seed_expired", move |tx| {
+        tx.execute(
+            "INSERT INTO download_quarantine (source, identity, release_group_mbid, reason, quarantined_at) \
+             VALUES ('usenet', 'expired.release\u{1f}100', NULL, 'download_failed', ?1), \
+                    ('soulseek', 'vinylhoarder/Music/CD1/00.flac', 'rg-1', 'download_failed', ?1)",
+            rusqlite::params![expired_ms],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    let (status, body) = send(&journal, get("/api/v3/downloads/quarantine", ADMIN)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let body_text = body.to_string();
+    for secret in [
+        "secret.example",
+        "86330326",
+        "opaque-plugin-token",
+        "expired.release",
+    ] {
+        assert!(!body_text.contains(secret), "leaked {secret}: {body_text}");
+    }
+    assert_eq!(body["total"], 11, "eleven live groups: {body}");
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 11, "{body}");
+
+    // Plugin with JSON payload + known album; no removed wire fields.
+    assert_eq!(items[0]["album_title"], "Copper & Static");
+    assert_eq!(items[0]["artist_name"], "Halcyon Press");
+    assert_eq!(
+        items[0]["detail"],
+        "upstream stream link expired (HTTP 410)"
+    );
+    for removed in ["identity", "client_id", "filename", "reason", "reason_code"] {
+        assert!(
+            items[0].get(removed).is_none(),
+            "removed field {removed} present"
+        );
+    }
+    // Plugin with `<text>0x1F<digits>` identity never exposes its text.
+    assert_eq!(items[1]["album_title"], "Unknown album");
+    assert!(items[1]["release_name"].is_null());
+
+    // Multi-timestamp, multi-disc Soulseek group: 3 live files (expired 00.flac not counted).
+    assert_eq!(items[2]["username"], "vinylhoarder");
+    assert_eq!(items[2]["folder"], "CD2");
+    assert_eq!(items[2]["file_count"], 3);
+    assert!(items[2]["detail"].is_null(), "stalled detail dropped");
+    let slsk_group_id = items[2]["id"].as_i64().unwrap();
+
+    // Legacy 0x1F Soulseek row.
+    assert_eq!(items[3]["username"], "oldpeer");
+    assert_eq!(items[3]["folder"], "Saltwater Live");
+    assert_eq!(items[3]["detail"], "the files' tags name a different album");
+
+    // Two Usenet releases at identical timestamp stay separate.
+    let usenet_titles: Vec<&str> = items[4..6]
+        .iter()
+        .map(|row| row["album_title"].as_str().unwrap())
+        .collect();
+    assert!(usenet_titles.contains(&"album.one.flac") && usenet_titles.contains(&"album.two.flac"));
+    let usenet_one_id = items[4]["id"].as_i64().unwrap();
+    let usenet_two_title = items[5]["album_title"].as_str().unwrap().to_owned();
+
+    // Two Soulseek folders at identical timestamp with no release group stay separate.
+    let folder_a = items[6..8]
+        .iter()
+        .find(|r| r["folder"] == "Album A")
+        .expect("Album A");
+    let folder_b = items[6..8]
+        .iter()
+        .find(|r| r["folder"] == "Album B")
+        .expect("Album B");
+    assert_eq!(folder_a["file_count"], 2);
+    assert_eq!(folder_b["file_count"], 1);
+    let folder_a_id = folder_a["id"].as_i64().unwrap();
+    assert_eq!(items[8]["album_title"], "Unknown album");
+    // Blank-user Soulseek rows stay ungrouped (two separate 1-file rows).
+    assert_eq!(items[9]["file_count"], 1);
+    assert_eq!(items[10]["file_count"], 1);
+    let blank_one_id = items[9]["id"].as_i64().unwrap();
+
+    // Keyset paging: inserting a brand-new row between page 1 and page 2
+    // neither repeats nor skips any existing group.
+    let (_, p1) = send(&journal, get("/api/v3/downloads/quarantine?limit=3", ADMIN)).await;
+    assert_eq!(p1["total"], 11);
+    let mut seen_ids: Vec<i64> = p1["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_i64().unwrap())
+        .collect();
+    let mut cursor = p1["next_cursor"].as_str().map(str::to_owned);
+    assert!(cursor.is_some());
+    journal
+        .run("test.insert_between_pages", move |store| {
+            store.record_quarantine(
+                "usenet",
+                "arrived.mid.page\u{1f}200",
+                "download_failed",
+                None,
+                None,
+                now - 1.0,
+                QUARANTINE_TTL_SECONDS,
+            )
+        })
+        .await
+        .unwrap();
+    while let Some(next) = cursor {
+        let uri = format!("/api/v3/downloads/quarantine?limit=3&cursor={next}");
+        let (status, page) = send(&journal, get(&uri, ADMIN)).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["total"], 12, "total reflects newly added row");
+        for row in page["items"].as_array().unwrap() {
+            seen_ids.push(row["id"].as_i64().unwrap());
+        }
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+    }
+    let original_ids: Vec<i64> = items.iter().map(|r| r["id"].as_i64().unwrap()).collect();
+    assert_eq!(
+        seen_ids, original_ids,
+        "keyset paging repeats and skips nothing"
+    );
+    let (status, _) = send(
+        &journal,
+        get("/api/v3/downloads/quarantine?cursor=bad", ADMIN),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Deleting vinylhoarder's group removes ALL 4 rows (earlier, later, and expired).
+    let (status, _) = send(
+        &journal,
+        delete(
+            &format!("/api/v3/downloads/quarantine/{slsk_group_id}"),
+            ADMIN,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send(
+        &journal,
+        delete(
+            &format!("/api/v3/downloads/quarantine/{slsk_group_id}"),
+            ADMIN,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let vinyl_left: i64 = db.db().one(
+        "SELECT COUNT(*) FROM download_quarantine WHERE identity LIKE 'vinylhoarder%'",
+        [],
+    );
+    assert_eq!(
+        vinyl_left, 0,
+        "deleting a group removes older and expired rows too"
+    );
+
+    // Deleting one same-timestamp Usenet release leaves the other blocked.
+    let (status, _) = send(
+        &journal,
+        delete(
+            &format!("/api/v3/downloads/quarantine/{usenet_one_id}"),
+            ADMIN,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, after_usenet) = send(&journal, get("/api/v3/downloads/quarantine", ADMIN)).await;
+    assert!(after_usenet.to_string().contains(&usenet_two_title));
+
+    // Deleting Album A frees both its NULL and '' rows and leaves Album B blocked.
+    let (status, _) = send(
+        &journal,
+        delete(
+            &format!("/api/v3/downloads/quarantine/{folder_a_id}"),
+            ADMIN,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let album_a_left: i64 = db.db().one(
+        "SELECT COUNT(*) FROM download_quarantine WHERE identity LIKE '%/Music/Album A/%'",
+        [],
+    );
+    assert_eq!(
+        album_a_left, 0,
+        "deleting a no-RG group removes both NULL and empty-string rows"
+    );
+    let (_, after_folder) = send(&journal, get("/api/v3/downloads/quarantine", ADMIN)).await;
+    let text = after_folder.to_string();
+    assert!(!text.contains("Album A") && text.contains("Album B"));
+
+    // Deleting one blank-user Soulseek row removes only that row.
+    let (status, _) = send(
+        &journal,
+        delete(
+            &format!("/api/v3/downloads/quarantine/{blank_one_id}"),
+            ADMIN,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let blank_left: i64 = db.db().one(
+        "SELECT COUNT(*) FROM download_quarantine WHERE identity LIKE '   /Music/Blank/%'",
+        [],
+    );
+    assert_eq!(blank_left, 1, "blank-user row deletes only by id");
 }
 
 // Clear hides what History lists that won't run again: a failure out of
@@ -1255,15 +1645,17 @@ async fn queued_past_the_wait(
     worker.run_once(3).await;
     clock.advance(60 * 1000);
     worker.run_once(4).await;
-    let (attempts, quarantined) = journal
-        .read("test.read", |store| {
-            Ok((
-                store.list_attempts("t-slow")?,
-                store.list_quarantine()?.len(),
-            ))
-        })
+    let attempts = journal
+        .read("test.read", move |store| store.list_attempts("t-slow"))
         .await
         .unwrap();
+    let quarantined: usize = usize::try_from(
+        journal
+            .db()
+            .db()
+            .one::<i64>("SELECT COUNT(*) FROM download_quarantine", []),
+    )
+    .unwrap();
     let task = journal.read_task("t-slow").await.unwrap().unwrap();
     assert_eq!(task.status, TaskStatus::Downloading);
     let attempts = attempts
@@ -1364,10 +1756,13 @@ async fn a_restart_measures_a_copy_from_its_own_enqueue() {
     worker.run_once(1).await;
     let task = journal.read_task("t-old").await.unwrap().unwrap();
     assert_eq!(task.status, TaskStatus::Downloading);
-    let quarantined = journal
-        .read("test.read", |store| Ok(store.list_quarantine()?.len()))
-        .await
-        .unwrap();
+    let quarantined: usize = usize::try_from(
+        journal
+            .db()
+            .db()
+            .one::<i64>("SELECT COUNT(*) FROM download_quarantine", []),
+    )
+    .unwrap();
     assert_eq!(quarantined, 0, "a copy that is moving is not blocklisted");
 }
 

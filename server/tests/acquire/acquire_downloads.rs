@@ -573,9 +573,14 @@ fn quarantine_expires_and_holds_files_only_in_its_sandbox() {
             ttl,
         )
         .unwrap();
-    let rows = store.list_quarantine().unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].identity, "job-1");
+    let stored: Vec<String> = conn
+        .prepare("SELECT identity FROM download_quarantine ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(stored, vec!["job-1"]);
 
     // Manual retry clears the album scope so the release is reconsidered.
     store
@@ -2576,13 +2581,13 @@ async fn poll_memory_latches_ever_materialized_and_never_started_survives_cleanu
     worker.run_once(1).await;
 
     // 1. MaterializeTimeout must NOT quarantine peer-ghost in download_quarantine.
-    let quarantine = journal
-        .read("test.q", |store| store.list_quarantine())
-        .await
-        .expect("quarantine");
-    assert!(
-        quarantine.is_empty(),
-        "NeverStarted / MaterializeTimeout must not poison download_quarantine: {quarantine:?}"
+    let quarantine_rows: i64 = journal
+        .db()
+        .db()
+        .one("SELECT COUNT(*) FROM download_quarantine", []);
+    assert_eq!(
+        quarantine_rows, 0,
+        "NeverStarted / MaterializeTimeout must not poison download_quarantine"
     );
     // 2. The file on disk must NOT be deleted by NeverStarted cleanup!
     assert!(

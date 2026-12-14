@@ -457,31 +457,109 @@ describe('why a source was turned down', () => {
 		fakeApi({
 			'GET /api/v3/downloads/tasks': { items: [], page: 1, page_size: 100 },
 			'GET /api/v3/held': { entries: [] },
-			'GET /api/v3/downloads/quarantine': {
-				items: [
-					{
-						id: 1,
-						source: 'soulseek',
-						client_id: 'slskd',
-						username: 'peer',
-						filename: 'Drift/notes.txt',
-						identity: 'peer/Drift/notes.txt',
-						reason: 'verify_failed',
-						reason_code: 'no_audio',
-						reason_text: 'The download contains no music files.',
-						detail: finding,
-						quarantined_at: 1,
-						release_group_mbid: null
-					}
-				],
-				page: 1
-			}
+			'GET /api/v3/downloads/quarantine': ({ query }) =>
+				query.get('cursor') === 'page-2'
+					? {
+							items: [
+								{
+									id: 2,
+									source: 'plugin:qobuz-dl',
+									album_title: 'Copper & Static',
+									artist_name: 'Halcyon Press',
+									release_group_mbid: 'rg-copper',
+									release_name: null,
+									username: null,
+									folder: null,
+									file_count: 1,
+									reason_text: 'The download from this source failed.',
+									detail: 'upstream stream link expired',
+									quarantined_at: 1765497600
+								}
+							],
+							next_cursor: null,
+							total: 3
+						}
+					: {
+							items: [
+								{
+									id: 1,
+									source: 'soulseek',
+									album_title: 'Glass Harbor',
+									artist_name: 'Northbound Static',
+									release_group_mbid: 'rg-glass',
+									release_name: null,
+									username: 'vinylhoarder92',
+									folder: 'Glass Harbor (2024)',
+									file_count: 13,
+									reason_text: 'The download contains no music files.',
+									detail: finding,
+									quarantined_at: 1765584000
+								}
+							],
+							next_cursor: 'page-2',
+							total: 2
+						}
 		});
 		await renderWithQuery(DownloadQueue, {});
 
-		await page.getByRole('button', { name: /^Quarantine/ }).click();
-		await expect.element(page.getByText('The download contains no music files.')).toBeVisible();
-		await expect.element(page.getByText(finding)).toBeVisible();
+		const header = page.getByRole('button', { name: /^Quarantine/ });
+		await expect.element(header).toHaveTextContent('2');
+		await header.click();
+
+		const list = page.getByRole('list', { name: 'Quarantined sources' });
+		await expect.element(list).toBeVisible();
+		const firstRow = list.getByRole('listitem').first();
+		await expect
+			.element(firstRow.getByRole('link', { name: 'Glass Harbor' }))
+			.toHaveAttribute('href', '/album/rg-glass');
+		await expect.element(firstRow.getByText('Northbound Static')).toBeVisible();
+		await expect.element(firstRow.getByText('Soulseek', { exact: true })).toBeVisible();
+		await expect
+			.element(firstRow.getByText(/vinylhoarder92 \/ Glass Harbor \(2024\)/))
+			.toBeVisible();
+		await expect.element(firstRow.getByText('13 files', { exact: true })).toBeVisible();
+		await expect.element(firstRow.getByText('The download contains no music files.')).toBeVisible();
+		await expect.element(firstRow.getByText('The download holds no audio tracks')).toBeVisible();
+
+		// Screen-reader text keeps real spaces where aria-hidden dots sit, and
+		// visible spacing around each dot stays even on both sides.
+		const firstEl = firstRow.element();
+		const spokenText = (el: Element | null) =>
+			Array.from(el?.childNodes ?? [])
+				.filter((node) => !(node instanceof Element && node.getAttribute('aria-hidden') === 'true'))
+				.map((node) => node.textContent ?? '')
+				.join('')
+				.replace(/\s+/g, ' ')
+				.trim();
+		expect(spokenText(firstEl.querySelector('.q-title'))).toBe('Glass Harbor Northbound Static');
+		expect(spokenText(firstEl.querySelector('.q-meta'))).toContain(
+			'Soulseek vinylhoarder92 / Glass Harbor (2024) 13 files'
+		);
+		const titleLink = firstEl.querySelector('.q-album-link')!.getBoundingClientRect();
+		const titleDot = firstEl.querySelector('.q-title .q-dot')!.getBoundingClientRect();
+		const titleArtist = firstEl.querySelector('.q-artist')!.getBoundingClientRect();
+		expect(
+			Math.abs(titleDot.left - titleLink.right - (titleArtist.left - titleDot.right))
+		).toBeLessThan(1.5);
+
+		// Delete button carries an accessible name for its row in both states.
+		const delBtn = firstRow.getByRole('button', { name: 'Delete & allow retry: Glass Harbor' });
+		await expect.element(delBtn).toBeVisible();
+		await delBtn.click();
+		await expect
+			.element(
+				firstRow.getByRole('button', { name: 'Confirm - delete & allow retry: Glass Harbor' })
+			)
+			.toBeVisible();
+
+		await page.getByRole('button', { name: 'Show more' }).click();
+		await expect.element(header).toHaveTextContent('3');
+		await expect.element(list.getByRole('listitem')).toHaveLength(2);
+		await expect.element(page.getByRole('link', { name: 'Copper & Static' })).toBeVisible();
+		await expect.element(page.getByText('qobuz-dl', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('plugin:qobuz-dl')).not.toBeInTheDocument();
+		await expect.element(page.getByText('Upstream stream link expired')).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Show more' })).not.toBeInTheDocument();
 	});
 
 	it('clears the whole blocklist after one confirm', async () => {
@@ -507,23 +585,24 @@ describe('why a source was turned down', () => {
 							{
 								id: 1,
 								source: 'soulseek',
-								client_id: 'slskd',
+								album_title: 'Drift',
+								artist_name: 'Vela',
+								release_group_mbid: 'rg-drift',
+								release_name: null,
 								username: 'peer',
-								filename: 'Drift/01.flac',
-								identity: 'peer/Drift/01.flac',
-								reason: 'download_failed',
-								reason_code: null,
+								folder: 'Drift',
+								file_count: 1,
 								reason_text: 'The download failed.',
 								detail: null,
-								quarantined_at: 1,
-								release_group_mbid: null
+								quarantined_at: 1765584000
 							}
 						],
-				page: 1
+				next_cursor: null,
+				total: cleared ? 0 : 1
 			}),
 			'POST /api/v3/downloads/quarantine/clear': () => {
 				cleared = true;
-				return { cleared: 1 };
+				return { cleared: 3 };
 			}
 		});
 		onTestFinished(() => {
@@ -540,6 +619,7 @@ describe('why a source was turned down', () => {
 		await page.getByRole('dialog').getByRole('button', { name: 'Clear all' }).click();
 
 		await expect.poll(() => api.calls('POST /api/v3/downloads/quarantine/clear').length).toBe(1);
+		await expect.poll(() => get(toastStore)?.message).toBe('Quarantine cleared');
 		await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
 		await expect.element(page.getByRole('button', { name: /^Quarantine/ })).not.toBeInTheDocument();
 	});

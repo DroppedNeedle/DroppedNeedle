@@ -1,20 +1,32 @@
 import { v3 } from '$lib/api/v3/endpoint';
-import { createQuery, queryOptions } from '@tanstack/svelte-query';
+import { createInfiniteQuery } from '@tanstack/svelte-query';
 
 import { api } from '$lib/api/client';
+import type { components } from '$lib/api/v3/openapi';
 import { toastStore } from '$lib/stores/toast';
 
 import { DownloadQueryKeyFactory } from './DownloadQueryKeyFactory';
 import { createAppMutation, quarantineChanged } from '$lib/queries/effects';
 
-const getQuarantineQueryOptions = () =>
-	queryOptions({
-		queryKey: DownloadQueryKeyFactory.quarantine(),
-		queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/downloads/quarantine'), { signal })
-	});
+export type QuarantinePage = components['schemas']['Page_QuarantineEntry'];
+export type QuarantineEntry = QuarantinePage['items'][number];
+
+const PAGE_SIZE = 50;
 
 export const getQuarantineQuery = (enabled: () => boolean = () => true) =>
-	createQuery(() => ({ ...getQuarantineQueryOptions(), enabled: enabled() }));
+	createInfiniteQuery(() => ({
+		queryKey: DownloadQueryKeyFactory.quarantinePages(),
+		enabled: enabled(),
+		initialPageParam: null as string | null,
+		queryFn: ({ pageParam, signal }) =>
+			api.v3.GET(
+				v3('/api/v3/downloads/quarantine', {
+					query: { limit: PAGE_SIZE, ...(pageParam ? { cursor: pageParam } : {}) }
+				}),
+				{ signal }
+			),
+		getNextPageParam: (lastPage: QuarantinePage) => lastPage.next_cursor ?? undefined
+	}));
 
 export function createDeleteQuarantineEntryMutation() {
 	return createAppMutation(() => ({
@@ -39,10 +51,7 @@ export function createClearQuarantineMutation() {
 		mutationFn: () => api.v3.POST(v3('/api/v3/downloads/quarantine/clear')),
 		onSuccess: ({ cleared }) => {
 			toastStore.show({
-				message:
-					cleared > 0
-						? `Cleared ${cleared} ${cleared === 1 ? 'entry' : 'entries'}`
-						: 'Nothing to clear',
+				message: cleared > 0 ? 'Quarantine cleared' : 'Nothing to clear',
 				type: cleared > 0 ? 'success' : 'info'
 			});
 		},

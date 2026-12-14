@@ -38,6 +38,7 @@ export const DownloadQueryKeyFactory = {
 			}
 		] as const,
 	quarantine: () => key(ADMIN, 'downloads', 'quarantine'),
+	quarantinePages: () => [...DownloadQueryKeyFactory.quarantine(), 'pages'] as const,
 	indexers: () => key(ADMIN, 'downloads', 'indexers'),
 	searchBackend: () => [...DownloadQueryKeyFactory.indexers(), 'search-backend'] as const,
 	prowlarr: () => key(ADMIN, 'downloads', 'prowlarr'),

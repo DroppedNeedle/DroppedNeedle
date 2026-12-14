@@ -362,14 +362,108 @@ droppedneedle_kernel::sql! {
     /// Live quarantine pairs at or after a cutoff.
     pub(super) QUARANTINE_SET = "SELECT source, identity FROM download_quarantine \
              WHERE quarantined_at >= ?1";
-    /// Every quarantine column, for `QuarantineRow::from_row`.
-    pub(super) fragment QUARANTINE_ROW = "SELECT id, source, identity, release_group_mbid, \
-             reason, reason_code, detail, quarantined_at FROM download_quarantine";
-    /// Every quarantine row, newest first.
-    pub(super) QUARANTINE_ALL = QUARANTINE_ROW + " ORDER BY quarantined_at DESC";
-    /// One page of quarantine rows (`?1` rows from `?2`), newest first.
-    pub(super) QUARANTINE_PAGE = QUARANTINE_ROW + " ORDER BY quarantined_at DESC, id DESC \
-             LIMIT ?1 OFFSET ?2";
+    /// Stable group key for a quarantine row:
+    /// - Non-Soulseek sources write one row per release and never group.
+    /// - Soulseek rows without a non-blank user before `/` or 0x1F stay ungrouped.
+    /// - Soulseek with a release group groups by `(release_group_mbid, trimmed user)`.
+    /// - Soulseek without a release group (`NULL` or `''`) groups by `(trimmed user, folder)`.
+    pub(super) fragment QUARANTINE_GROUP_KEY_EXPR = "CASE \
+             WHEN source != 'soulseek' THEN 'row:' || id \
+             WHEN instr(replace(replace(identity, '\\', '/'), char(31), '/'), '/') <= 1 \
+               OR trim(substr( \
+                    replace(replace(identity, '\\', '/'), char(31), '/'), 1, \
+                    instr(replace(replace(identity, '\\', '/'), char(31), '/'), '/') - 1)) = '' \
+             THEN 'row:' || id \
+             WHEN COALESCE(release_group_mbid, '') != '' THEN \
+               'slsk:rg:' || release_group_mbid || char(31) || \
+               lower(trim(substr( \
+                 replace(replace(identity, '\\', '/'), char(31), '/'), 1, \
+                 instr(replace(replace(identity, '\\', '/'), char(31), '/'), '/') - 1))) \
+             ELSE \
+               'slsk:dir:' || \
+               lower(trim(substr( \
+                 replace(replace(identity, '\\', '/'), char(31), '/'), 1, \
+                 instr(replace(replace(identity, '\\', '/'), char(31), '/'), '/') - 1))) || \
+               char(31) || \
+               lower(rtrim( \
+                 substr( \
+                   replace(replace(identity, '\\', '/'), char(31), '/'), \
+                   instr(replace(replace(identity, '\\', '/'), char(31), '/'), '/') + 1), \
+                 replace( \
+                   substr( \
+                     replace(replace(identity, '\\', '/'), char(31), '/'), \
+                     instr(replace(replace(identity, '\\', '/'), char(31), '/'), '/') + 1), \
+                   '/', ''))) \
+           END";
+    /// One page of live quarantine groups at or after `?1`, newest first,
+    /// before keyset cursor (`?2` quarantined_at ms, `?3` id), at most `?4`
+    /// groups. Computes the group key once per live row, carries only
+    /// `(id, quarantined_at, group_key)` through the grouping and total count,
+    /// then joins `download_quarantine` back by primary key and the newest
+    /// `download_tasks` row of the release group for album and artist names.
+    pub(super) QUARANTINE_PAGE = "WITH live AS ( \
+               SELECT id, quarantined_at, (" + QUARANTINE_GROUP_KEY_EXPR + ") AS group_key \
+               FROM download_quarantine \
+               WHERE quarantined_at >= ?1 \
+             ), \
+             ranked AS ( \
+               SELECT id, quarantined_at, \
+                      COUNT(*) OVER (PARTITION BY group_key) AS file_count, \
+                      ROW_NUMBER() OVER ( \
+                        PARTITION BY group_key ORDER BY quarantined_at DESC, id DESC \
+                      ) AS rn \
+               FROM live \
+             ), \
+             heads AS ( \
+               SELECT id, quarantined_at, file_count, \
+                      COUNT(*) OVER () AS total_groups \
+               FROM ranked \
+               WHERE rn = 1 \
+             ), \
+             page AS ( \
+               SELECT id, quarantined_at, file_count, total_groups \
+               FROM heads \
+               WHERE quarantined_at < ?2 OR (quarantined_at = ?2 AND id < ?3) \
+               ORDER BY quarantined_at DESC, id DESC \
+               LIMIT ?4 \
+             ) \
+             SELECT q.id AS id, q.source AS source, q.identity AS identity, \
+                    q.release_group_mbid AS release_group_mbid, \
+                    q.reason AS reason, q.reason_code AS reason_code, \
+                    q.detail AS detail, q.quarantined_at AS quarantined_at, \
+                    p.file_count AS file_count, p.total_groups AS total_groups, \
+                    t.album_title AS album_title, t.artist_name AS artist_name \
+             FROM page p \
+             JOIN download_quarantine q ON q.id = p.id \
+             LEFT JOIN download_tasks t ON t.id = ( \
+               SELECT dt.id FROM download_tasks dt \
+               WHERE q.release_group_mbid IS NOT NULL \
+                 AND q.release_group_mbid != '' \
+                 AND dt.release_group_mbid = q.release_group_mbid \
+               ORDER BY dt.created_at DESC, dt.rowid DESC \
+               LIMIT 1 \
+             ) \
+             ORDER BY p.quarantined_at DESC, p.id DESC";
+    /// One grouped quarantine row `QUARANTINE_PAGE` reads.
+    pub(super) row QuarantinePageRow for [QUARANTINE_PAGE] {
+        id: i64,
+        source: String,
+        identity: String,
+        release_group_mbid: Option<String>,
+        reason: String,
+        reason_code: Option<String>,
+        detail: Option<String>,
+        quarantined_at: i64,
+        file_count: i64,
+        total_groups: i64,
+        album_title: Option<String>,
+        artist_name: Option<String>,
+    }
+    /// Total live quarantine groups at or after `?1`, used only when a
+    /// cursor-filtered page returns no rows.
+    pub(super) QUARANTINE_GROUP_COUNT = "SELECT COUNT(DISTINCT (" + QUARANTINE_GROUP_KEY_EXPR + ")) \
+             FROM download_quarantine \
+             WHERE quarantined_at >= ?1";
     /// Clear an album's (`?1`) blocklist.
     pub(super) DELETE_QUARANTINE_FOR_ALBUM = "DELETE FROM download_quarantine \
              WHERE release_group_mbid = ?1";
@@ -591,8 +685,28 @@ droppedneedle_kernel::sql! {
              WHERE state = 'complete' \
                AND NOT EXISTS (SELECT 1 FROM download_tasks t WHERE t.id = download_attempts.task_id) \
              LIMIT 500)";
-    /// Remove one quarantine entry (`?1`).
-    pub(super) DELETE_QUARANTINE = "DELETE FROM download_quarantine WHERE id = ?1";
+    /// Look up the release group and group key of one quarantine row (`?1`).
+    pub(super) QUARANTINE_GROUP_KEY = "SELECT release_group_mbid, (" + QUARANTINE_GROUP_KEY_EXPR + ") AS group_key \
+             FROM download_quarantine WHERE id = ?1";
+    /// The group key `QUARANTINE_GROUP_KEY` reads.
+    pub(super) row QuarantineGroupKey for [QUARANTINE_GROUP_KEY] {
+        release_group_mbid: Option<String>,
+        group_key: String,
+    }
+    /// Remove one never-grouped quarantine row by primary key (`?1`).
+    pub(super) DELETE_QUARANTINE_BY_ID = "DELETE FROM download_quarantine WHERE id = ?1";
+    /// Remove every quarantine row in a release-group-backed group (`?1`
+    /// non-empty release_group_mbid via `idx_download_quarantine_release_group`,
+    /// `?2` group key), older rows included.
+    pub(super) DELETE_QUARANTINE_GROUP_BY_RG = "DELETE FROM download_quarantine \
+             WHERE release_group_mbid = ?1 AND (" + QUARANTINE_GROUP_KEY_EXPR + ") = ?2";
+    /// Remove every quarantine row in a no-release-group folder group (`NULL`
+    /// and legacy `''` together via `MULTI-INDEX OR` on
+    /// `idx_download_quarantine_release_group`, `?1` group key), older rows
+    /// included.
+    pub(super) DELETE_QUARANTINE_GROUP_NO_RG = "DELETE FROM download_quarantine \
+             WHERE (release_group_mbid IS NULL OR release_group_mbid = '') \
+               AND (" + QUARANTINE_GROUP_KEY_EXPR + ") = ?1";
     /// Remove every quarantine entry.
     pub(super) CLEAR_QUARANTINE = "DELETE FROM download_quarantine";
 }

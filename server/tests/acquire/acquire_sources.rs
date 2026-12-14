@@ -1583,11 +1583,14 @@ async fn plugins_conform() {
     worker.poll_once().await;
 
     let mut blocked: Vec<String> = journal
-        .read("test.quarantine", |store| store.list_quarantine())
+        .read_quarantine_set(
+            journal.db().now_unix_f64(),
+            droppedneedle_acquire::downloads::QUARANTINE_TTL_SECONDS,
+        )
         .await
         .expect("blocklist reads")
         .into_iter()
-        .map(|row| row.identity)
+        .map(|(_, identity)| identity)
         .collect();
     blocked.sort();
     assert_eq!(blocked, ["release-source", "release-unknown"]);
