@@ -154,8 +154,8 @@ pub struct AlbumArtistCredit {
 pub struct PlayerAlbum {
     /// The catalog row.
     pub record: AlbumRecord,
-    /// Primary genre.
-    pub genre: Option<String>,
+    /// Genres from indexed tracks, most common first then by name.
+    pub genres: Vec<String>,
     /// Album sort name.
     pub sort_name: Option<String>,
     /// Original release date, `YYYY[-MM[-DD]]`.
@@ -847,7 +847,7 @@ fn track_filters(query: &TrackQuery, played: Option<&str>) -> Result<TrackFilter
         let artists = id_list(&query.artist_ids)?;
         values.extend([artists.clone(), artists]);
         let genre = maybe_text(query.genre.as_deref().map(|genre| fold_text(genre.trim())));
-        values.extend(std::iter::repeat_n(genre, 3));
+        values.extend([genre.clone(), genre]);
         let name = maybe_text(
             query
                 .artist_name
@@ -921,7 +921,7 @@ fn album_filters(
     }
     let genre = query.genre.as_deref().map(|genre| fold_text(genre.trim()));
     if let Some(genre) = &genre {
-        values.extend([text(genre), text(genre)]);
+        values.push(text(genre));
     }
     let played = played_filter(query.played, played, &mut values);
     Ok(Filters {
@@ -991,17 +991,17 @@ struct HistoryRead {
     filters: Vec<Value>,
 }
 
+/// Split a unit-separator-joined genre list from SQL.
+fn split_genres(value: Option<String>) -> Vec<String> {
+    match value {
+        Some(list) if !list.is_empty() => list.split('\u{1f}').map(str::to_owned).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The player track projection's row.
 fn track_row(row: &Row<'_>) -> rusqlite::Result<PlayerTrack> {
-    let genres: Option<String> = row.get("genres")?;
-    let tag_genre: Option<String> = row.get("tag_genre")?;
-    let genres = match genres.filter(|value| !value.is_empty()) {
-        Some(list) => list.split('\u{1f}').map(str::to_owned).collect(),
-        None => tag_genre
-            .into_iter()
-            .filter(|genre| !genre.trim().is_empty())
-            .collect(),
-    };
+    let genres = split_genres(row.get("genres")?);
     Ok(PlayerTrack {
         id: row.get("id")?,
         title: row.get("title")?,
@@ -1050,7 +1050,7 @@ fn player_album_row(row: &Row<'_>) -> rusqlite::Result<PlayerAlbum> {
             contribution_state: None,
             ..album_row(row)?
         },
-        genre: row.get("primary_genre")?,
+        genres: split_genres(row.get("genres")?),
         sort_name: row.get("album_sort_name")?,
         original_release_date: row.get("original_release_date")?,
         release_date: row.get("release_date")?,

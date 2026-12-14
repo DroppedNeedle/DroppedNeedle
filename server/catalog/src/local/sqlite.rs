@@ -211,7 +211,7 @@ fn album_filter_values(filter: &AlbumFilter) -> Vec<Value> {
         .map(|name| droppedneedle_kernel::db::fold_text(name.trim()))
         .filter(|name| !name.is_empty());
     let genre = text(genre.as_deref());
-    values.extend([genre.clone(), genre.clone(), genre]);
+    values.extend([genre.clone(), genre]);
     let year_from = int(filter.year_from);
     let year_to = int(filter.year_to);
     values.extend([year_from.clone(), year_from, year_to.clone(), year_to]);
@@ -295,7 +295,6 @@ fn track_filter_values(
         album,
         artist.clone(),
         artist,
-        genre.clone(),
         genre.clone(),
         genre,
         formats.clone(),

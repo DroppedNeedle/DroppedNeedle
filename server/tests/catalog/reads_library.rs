@@ -3138,9 +3138,10 @@ async fn multi_album_artist_ownership_lists_counts_and_displays_joint_albums() {
 async fn library_widget_filters_genres_gap_and_stats() {
     let fixture = sqlite_fixture().await;
     let db = fixture.runtime.db();
-    // Seed an ALAC album, a lossy AAC (.m4a without bit_depth) album, a genre_folded-only
-    // track, play history for Ada and u1, cached artist discography for m1 (with one owned
-    // group rg1 and three unowned groups), and an open request on one unowned group.
+    // Seed an ALAC album (with a two-genre track seeded as the scan writes it), a lossy AAC
+    // (.m4a without bit_depth) album, play history for Ada and u1, cached artist discography
+    // for m1 (with one owned group rg1 and three unowned groups), and an open request on one
+    // unowned group.
     db.write(droppedneedle_kernel::db::Lane::Foreground, "widget filters seed", |tx| {
         tx.execute_batch(
             "INSERT INTO auth_users (id, display_name, role, created_at) \
@@ -3158,13 +3159,16 @@ async fn library_widget_filters_genres_gap_and_stats() {
               availability, ingest_source, imported_at, membership_source) VALUES \
               ('t-alac', 'al-alac', 'r1', '/m/t-alac.m4a', 't-alac.m4a', 'h-alac', 5000000, 1, 's-alac', \
                'Glass', 'glass', 'Aurora', 'aurora', 'Glass Waves', 'glass waves', 'Aurora', 'aurora', \
-               1, 1, 2010, 200.0, 'm4a', 16, 'Ambient', 'ambient', 'indexed', 'scan', 3000.0, 'automatic'), \
+               1, 1, 2010, 200.0, 'm4a', 16, 'Ambient; Electronic', 'ambient; electronic', 'indexed', 'scan', 3000.0, 'automatic'), \
               ('t-aac', 'al-aac', 'r1', '/m/t-aac.m4a', 't-aac.m4a', 'h-aac', 2000000, 1, 's-aac', \
                'Lossy', 'lossy', 'Boreal', 'boreal', 'Compressed Air', 'compressed air', 'Boreal', 'boreal', \
                1, 1, 2018, 180.0, 'm4a', NULL, NULL, NULL, 'indexed', 'scan', 4000.0, 'automatic'), \
               ('t-noyear', 'al-noyear', 'r1', '/m/t-ny.wav', 't-ny.wav', 'h-ny', 6000000, 1, 's-ny', \
                'Drift', 'drift', 'Boreal', 'boreal', 'Timeless', 'timeless', 'Boreal', 'boreal', \
                1, 1, NULL, 240.0, 'wav', 24, NULL, NULL, 'indexed', 'scan', 5000.0, 'automatic'); \
+             INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source) VALUES \
+              ('t-alac', 0, 'Ambient', 'ambient', 'local'), \
+              ('t-alac', 1, 'Electronic', 'electronic', 'local'); \
              INSERT INTO library_play_history (id, user_id, local_track_id, local_album_id, local_artist_id, \
               track_name, artist_name, album_name, played_at) VALUES \
               ('p1', 'user-ada', 't1', 'al1', 'a1', 'Opener', 'Aurora', 'First Light', 1000), \
@@ -3210,18 +3214,23 @@ async fn library_widget_filters_genres_gap_and_stats() {
     assert_eq!(stats["lossless_tracks"], 5, "{stats}");
     assert_eq!(stats["your_plays"], 3, "{stats}");
 
-    // 2. AlbumQuery genre (case-folded, hits both local_track_genres and local_tracks.genre_folded),
-    //    year_from/year_to, lossless, and validation errors.
+    // 2. AlbumQuery genre (case-folded through local_track_genres, including the second genre
+    //    on a two-genre track), year_from/year_to, lossless, and validation errors.
     let (status, rock_albums) = get(router.clone(), "/api/v3/library/albums?genre=ROCK").await;
     assert_eq!(status, StatusCode::OK, "{rock_albums}");
     assert_eq!(rock_albums["total"], 1);
     assert_eq!(rock_albums["items"][0]["id"], "al1");
 
-    let (status, ambient_albums) =
-        get(router.clone(), "/api/v3/library/albums?genre=Ambient").await;
-    assert_eq!(status, StatusCode::OK, "{ambient_albums}");
-    assert_eq!(ambient_albums["total"], 1);
-    assert_eq!(ambient_albums["items"][0]["id"], "al-alac");
+    for genre in ["Ambient", "Electronic"] {
+        let (status, matched) = get(
+            router.clone(),
+            &format!("/api/v3/library/albums?genre={genre}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{genre}: {matched}");
+        assert_eq!(matched["total"], 1, "{genre}: {matched}");
+        assert_eq!(matched["items"][0]["id"], "al-alac", "{genre}: {matched}");
+    }
 
     let (status, range_albums) = get(
         router.clone(),
@@ -3322,7 +3331,12 @@ async fn library_widget_filters_genres_gap_and_stats() {
         .collect();
     assert_eq!(
         genre_rows,
-        [("Rock", 2, 1), ("Ambient", 1, 1), ("Jazz", 1, 1)]
+        [
+            ("Rock", 2, 1),
+            ("Ambient", 1, 1),
+            ("Electronic", 1, 1),
+            ("Jazz", 1, 1),
+        ]
     );
 
     // 5. GET /api/v3/library/artists/{id}/gap resolves via CURRENT_ARTIST (including retired ax -> a1),

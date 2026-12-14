@@ -365,7 +365,7 @@ impl<'a> Builder<'a> {
         dto.album_primary_image_tag = album_tag;
         dto.parent_id = album_id;
         dto.container = t.file_format.clone();
-        dto.genres = Some(t.genre.clone().map(|g| vec![g]).unwrap_or_default());
+        dto.genres = Some(t.genres.clone());
         dto.has_lyrics = Some(t.has_lyrics);
         let provider_ids: BTreeMap<String, String> = [
             ("MusicBrainzTrack", &t.recording_mbid),
@@ -429,7 +429,7 @@ impl<'a> Builder<'a> {
         dto.album_artists = Some(pairs.clone());
         dto.artist_items = Some(pairs);
         dto.artists = Some(names);
-        dto.genres = Some(a.genre.clone().map(|g| vec![g]).unwrap_or_default());
+        dto.genres = Some(a.genres.clone());
         if let Some(tag) = tag {
             dto.image_tags.insert("Primary".to_owned(), tag);
         }

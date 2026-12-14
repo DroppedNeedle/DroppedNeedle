@@ -17,7 +17,12 @@
           "displayArtist": "Portishead",
           "duration": 305,
           "explicitStatus": "",
-          "genres": [],
+          "genre": "Trip Hop",
+          "genres": [
+            {
+              "name": "Trip Hop"
+            }
+          ],
           "id": "al-alb-1",
           "isCompilation": false,
           "moods": [],
@@ -51,7 +56,12 @@
           "displayArtist": "Portishead",
           "duration": 380,
           "explicitStatus": "",
-          "genres": [],
+          "genre": "Trip Hop",
+          "genres": [
+            {
+              "name": "Trip Hop"
+            }
+          ],
           "id": "al-alb-3",
           "isCompilation": false,
           "moods": [],
@@ -84,7 +94,12 @@
           "displayArtist": "Portishead",
           "duration": 585,
           "explicitStatus": "",
-          "genres": [],
+          "genre": "Trip Hop",
+          "genres": [
+            {
+              "name": "Trip Hop"
+            }
+          ],
           "id": "al-alb-2",
           "isCompilation": false,
           "moods": [],

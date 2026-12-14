@@ -183,8 +183,8 @@ pub struct ViewAlbum {
     pub rating: Option<ViewRating>,
     /// Release year.
     pub year: Option<i64>,
-    /// Genre name.
-    pub genre: Option<String>,
+    /// Genre names, most common first then by name.
+    pub genres: Vec<String>,
     /// Compilation flag.
     pub is_compilation: Option<bool>,
     /// Projected MusicBrainz id: the release, or the release group of a
@@ -237,8 +237,8 @@ pub struct ViewTrack {
     pub disc_number: i64,
     /// Release year.
     pub year: Option<i64>,
-    /// Genre (`;`-separated for the genres list).
-    pub genre: Option<String>,
+    /// Genre names in tag position order.
+    pub genres: Vec<String>,
     /// File size bytes (0 sorts as missing).
     pub file_size_bytes: i64,
     /// File format suffix.
@@ -405,12 +405,10 @@ fn album_artists(view: &ViewAlbum) -> Option<Vec<SArtistID3>> {
     })
 }
 
-fn album_genres(view: &ViewAlbum) -> Vec<SItemGenre> {
-    view.genre
+fn item_genres(genres: &[String]) -> Vec<SItemGenre> {
+    genres
         .iter()
-        .map(|genre| SItemGenre {
-            name: genre.clone(),
-        })
+        .map(|name| SItemGenre { name: name.clone() })
         .collect()
 }
 
@@ -441,7 +439,7 @@ pub fn to_album_id3(view: &ViewAlbum) -> SAlbumID3 {
         created: iso(view.date_added),
         starred: iso(view.starred_at),
         year: view.year,
-        genre: view.genre.clone(),
+        genre: view.genres.first().cloned(),
         isCompilation: view.is_compilation,
         musicBrainzId: musicbrainz_id(
             view.musicbrainz_album_id.as_ref(),
@@ -449,7 +447,7 @@ pub fn to_album_id3(view: &ViewAlbum) -> SAlbumID3 {
             Some(&view.rg_mbid),
         ),
         played: played_iso(view.played_at.as_deref()),
-        genres: album_genres(view),
+        genres: item_genres(&view.genres),
         artists,
         displayArtist: view.artist_name.clone(),
         releaseTypes: Some(release_types),
@@ -517,18 +515,6 @@ pub fn to_child(view: &ViewTrack, transcode_hint: Option<(&str, &str)>) -> SChil
             }]
         })
     };
-    let genres: Vec<SItemGenre> = view
-        .genre
-        .as_deref()
-        .unwrap_or("")
-        .split(';')
-        .filter_map(|name| {
-            let trimmed = name.trim();
-            (!trimmed.is_empty()).then(|| SItemGenre {
-                name: trimmed.to_owned(),
-            })
-        })
-        .collect();
     SChild {
         id: encode(IdKind::Track, &view.file_id),
         isDir: false,
@@ -538,7 +524,7 @@ pub fn to_child(view: &ViewTrack, transcode_hint: Option<(&str, &str)>) -> SChil
         artist: Some(view.artist_name.clone()),
         track: (view.track_number != 0).then_some(view.track_number),
         year: view.year,
-        genre: view.genre.clone(),
+        genre: view.genres.first().cloned(),
         coverArt: view
             .rg_mbid
             .as_ref()
@@ -574,7 +560,7 @@ pub fn to_child(view: &ViewTrack, transcode_hint: Option<(&str, &str)>) -> SChil
         ),
         played: played_iso(view.played_at.as_deref()),
         sortName: Some(view.sort_name.clone().unwrap_or_else(|| view.title.clone())),
-        genres: Some(genres),
+        genres: Some(item_genres(&view.genres)),
         artists: track_artist.map(|artist| vec![artist]),
         displayArtist: (!view.artist_name.is_empty()).then(|| view.artist_name.clone()),
         albumArtists: album_artists,
@@ -612,7 +598,7 @@ pub fn to_album_child(view: &ViewAlbum) -> SChild {
         artistId: artist_id,
         coverArt: Some(cover_id(&view.rg_mbid, view.cover_version.as_deref())),
         year: view.year,
-        genre: view.genre.clone(),
+        genre: view.genres.first().cloned(),
         created: iso(view.date_added),
         starred: iso(view.starred_at),
         duration: view.total_duration_seconds.map(|d| d.round() as i64),
@@ -628,7 +614,7 @@ pub fn to_album_child(view: &ViewAlbum) -> SChild {
             Some(&view.rg_mbid),
         ),
         sortName: Some(view.sort_name.clone().unwrap_or_else(|| view.title.clone())),
-        genres: Some(album_genres(view)),
+        genres: Some(item_genres(&view.genres)),
         artists: artists.clone(),
         displayArtist: view.artist_name.clone(),
         albumArtists: artists,

@@ -1294,6 +1294,21 @@ async fn response_shapes() {
     .expect("lyrics file copies");
     rig.app.scan_library().await;
     rig.wait_for_lyrics_mark("Teardrop").await;
+    // Give One a second genre the way a scan writes a two-genre tag: two rows
+    // in local_track_genres plus the joined scalar text on track and album.
+    rig.app
+        .seed(
+            "INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source) \
+             SELECT id, 1, 'Shoegaze', 'shoegaze', 'local' FROM local_tracks \
+             WHERE relative_path = 'U2/Achtung Baby/03 One.mp3'; \
+             UPDATE local_tracks SET genre = 'Rock; Shoegaze', genre_folded = 'rock; shoegaze' \
+             WHERE relative_path = 'U2/Achtung Baby/03 One.mp3'; \
+             UPDATE local_albums SET primary_genre = 'Rock; Shoegaze' \
+             WHERE id = (SELECT local_album_id FROM local_tracks \
+             WHERE relative_path = 'U2/Achtung Baby/03 One.mp3'); \
+             UPDATE library_catalog_revision SET value = value + 1;",
+        )
+        .await;
     let client = Client::player(&rig);
     let ids = Ids::read(&client).await;
     let (one, airbag) = (ids.song("One"), ids.song("Airbag"));
@@ -1449,8 +1464,24 @@ async fn response_shapes() {
         (
             "getAlbumList2",
             vec![("type", "byGenre"), ("genre", "Rock")],
-            vec!["Achtung Baby"],
-            vec!["OK Computer"],
+            vec![
+                "Achtung Baby",
+                "genre=\"Rock\"",
+                "<genres name=\"Rock\"/>",
+                "<genres name=\"Shoegaze\"/>",
+            ],
+            vec!["OK Computer", "Rock; Shoegaze"],
+        ),
+        (
+            "getAlbumList2",
+            vec![("type", "byGenre"), ("genre", "Shoegaze")],
+            vec![
+                "Achtung Baby",
+                "genre=\"Rock\"",
+                "<genres name=\"Rock\"/>",
+                "<genres name=\"Shoegaze\"/>",
+            ],
+            vec!["OK Computer", "Rock; Shoegaze"],
         ),
         (
             "getAlbumList",
@@ -1691,14 +1722,33 @@ async fn response_shapes() {
         (
             "getGenres",
             vec![],
-            vec!["<genre songCount=\"1\" albumCount=\"1\">Rock</genre>"],
-            vec![],
+            vec![
+                "<genre songCount=\"1\" albumCount=\"1\">Rock</genre>",
+                "<genre songCount=\"1\" albumCount=\"1\">Shoegaze</genre>",
+            ],
+            vec!["Rock; Shoegaze"],
         ),
         (
             "getSongsByGenre",
             vec![("genre", "Rock"), ("count", "2")],
-            vec!["title=\"One\""],
-            vec!["title=\"Airbag\""],
+            vec![
+                "title=\"One\"",
+                "genre=\"Rock\"",
+                "<genres name=\"Rock\"/>",
+                "<genres name=\"Shoegaze\"/>",
+            ],
+            vec!["title=\"Airbag\"", "genre=\"Rock;Shoegaze\""],
+        ),
+        (
+            "getSongsByGenre",
+            vec![("genre", "Shoegaze"), ("count", "2")],
+            vec![
+                "title=\"One\"",
+                "genre=\"Rock\"",
+                "<genres name=\"Rock\"/>",
+                "<genres name=\"Shoegaze\"/>",
+            ],
+            vec!["title=\"Airbag\"", "genre=\"Rock;Shoegaze\""],
         ),
         // getUser always describes the caller.
         (
