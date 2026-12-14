@@ -624,6 +624,7 @@ pub(super) fn upgrade_to_v24(tag: &DeepId3) -> Result<Upgrade, Refusal> {
         minor: 0,
         frames: out,
         conflicting_text_keys: tag.conflicting_text_keys.clone(),
+        unsynchronised: tag.unsynchronised,
     };
     check_upgrade(tag, &upgraded, &moved, people.as_ref())?;
     Ok(Upgrade {

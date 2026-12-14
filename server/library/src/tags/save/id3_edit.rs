@@ -5,7 +5,7 @@ use lofty::TextEncoding;
 use lofty::config::WriteOptions;
 use lofty::file::TaggedFileExt as _;
 use lofty::id3::v2::{
-    ExtendedTextFrame, Frame, FrameId, Id3v2Tag, Id3v2Version, TextInformationFrame,
+    ExtendedTextFrame, Frame, FrameId, Id3v2Tag, Id3v2TagFlags, Id3v2Version, TextInformationFrame,
     UniqueFileIdentifierFrame, UnsynchronizedTextFrame,
 };
 use lofty::tag::{TagExt as _, TagType};
@@ -516,6 +516,13 @@ pub(super) fn apply(
             .map_err(save_failed)?;
         head
     };
+    // Every frame goes out as the bytes the truth holds, unsynchronisation
+    // undone, so the tag must not say it is unsynchronised: lofty keeps the
+    // flag it read and would write it over synchronised frames.
+    native.set_flags(Id3v2TagFlags {
+        unsynchronisation: false,
+        ..*native.flags()
+    });
     let options = WriteOptions::new()
         .use_id3v23(pin_v23)
         .parse_options(save_parse_options(truth.is_some(), &head));

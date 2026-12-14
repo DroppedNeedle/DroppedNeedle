@@ -5072,8 +5072,16 @@ fn frame_status_flags_do_not_block_a_save() {
     }
 
     // A format flag (compression 0x08/0x80) or a reserved bit changes or
-    // hides the payload, so the inventory refuses and leaves the file.
+    // hides the payload, and a data length indicator that does not match
+    // the data says the frame is not what it claims, so the inventory
+    // refuses and leaves the file.
     for (test, major, flags, refusal) in [
+        (
+            "length-v24",
+            4,
+            [0x00, 0x01],
+            "data length indicator does not match its data",
+        ),
         (
             "format-v24",
             4,
@@ -5140,6 +5148,134 @@ fn id3_frame_flags(path: &Path, id: &str) -> Option<[u8; 2]> {
         offset += 10 + size;
     }
     None
+}
+
+/// An unsynchronised tag no longer blocks a save: ID3v2.3 unsynchronised
+/// as a whole, ID3v2.4 with the header flag (every frame, as many encoders
+/// write it), and ID3v2.4 frames flagged one by one, one with a data
+/// length indicator. The save reads each frame with unsynchronisation
+/// undone and writes it without; the frames it leaves alone keep their
+/// bytes and status flags, and the audio stays as it was.
+#[test]
+fn unsynchronised_tags_save_without_unsynchronisation() {
+    // Bytes unsynchronisation escapes: 0xFF before a sync bit, before
+    // 0x00, and at the end of a frame.
+    let private = [&b"owner\0"[..], &[0xFF, 0xE0, 0x01, 0xFF, 0x00, 0x02, 0xFF]].concat();
+    let artist = vec![0, b'A', 0xFF];
+    for (test, major, header, artist_flags, private_flags) in [
+        ("unsync-v23", 3, true, [0, 0], [0, 0]),
+        ("unsync-v24-header", 4, true, [0, 0], [0, 0]),
+        ("unsync-v24-frames", 4, false, [0, 0x02], [0x20, 0x03]),
+    ] {
+        let frames: Vec<(&str, Vec<u8>, [u8; 2])> = vec![
+            ("TIT2", latin1(&["Probe"]), [0, 0]),
+            ("TPE1", artist.clone(), artist_flags),
+            ("PRIV", private.clone(), private_flags),
+        ];
+        let (_dir, path) = unsynchronised_id3_mp3(test, major, header, &frames);
+        let tail = after_id3v2(&path);
+        assert_eq!(
+            tags::save::tags_kept(track_file(&path), PicturesPlan::Untouched)
+                .unwrap()
+                .refusal,
+            None,
+            "{test}"
+        );
+
+        tags::save_tags(&path, &[TagEdit::set_title("New")]).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(bytes[5] & 0x80, 0, "{test}: the tag is saved synchronised");
+        let (after_major, after) = id3_view(&path);
+        assert_eq!(after_major, major, "{test}");
+        assert_eq!(
+            view_without(&after, &["TIT2"]),
+            vec![
+                ("PRIV".to_owned(), FrameBody::Raw(private.clone())),
+                ("TPE1".to_owned(), FrameBody::Text(texts(&["A\u{FF}"]))),
+            ],
+            "{test}"
+        );
+        assert_eq!(id3_text_values(&path, "TIT2"), texts(&["New"]), "{test}");
+        assert_eq!(
+            id3_frame_flags(&path, "PRIV"),
+            Some([private_flags[0], 0]),
+            "{test}: PRIV keeps its status flags, not its format flags"
+        );
+        assert_eq!(after_id3v2(&path), tail, "{test}");
+    }
+}
+
+/// An MP3 whose ID3v2 tag is unsynchronised: ID3v2.3 as a whole when
+/// `header` is set; ID3v2.4 every frame when `header` is set, else the
+/// frames whose second flag byte has 0x02 (0x01 puts a data length
+/// indicator first). Frame sizes count the bytes as stored, except in
+/// ID3v2.3, which counts them before.
+fn unsynchronised_id3_mp3(
+    test: &str,
+    major: u8,
+    header: bool,
+    frames: &[(&str, Vec<u8>, [u8; 2])],
+) -> (ScratchDir, PathBuf) {
+    let syncsafe = |size: usize| {
+        [
+            ((size >> 21) & 0x7F) as u8,
+            ((size >> 14) & 0x7F) as u8,
+            ((size >> 7) & 0x7F) as u8,
+            (size & 0x7F) as u8,
+        ]
+    };
+    let mut body = Vec::new();
+    for (id, payload, flags) in frames {
+        body.extend_from_slice(id.as_bytes());
+        if major == 4 {
+            let mut data = if header || flags[1] & 0x02 != 0 {
+                unsynchronise(payload)
+            } else {
+                payload.clone()
+            };
+            if flags[1] & 0x01 != 0 {
+                data.splice(0..0, syncsafe(payload.len()));
+            }
+            body.extend_from_slice(&syncsafe(data.len()));
+            body.extend_from_slice(flags);
+            body.extend_from_slice(&data);
+        } else {
+            body.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            body.extend_from_slice(flags);
+            body.extend_from_slice(payload);
+        }
+    }
+    if major == 3 && header {
+        body = unsynchronise(&body);
+    }
+    body.resize(body.len() + 256, 0);
+    let mut out = vec![b'I', b'D', b'3', major, 0, if header { 0x80 } else { 0 }];
+    out.extend_from_slice(&syncsafe(body.len()));
+    out.extend_from_slice(&body);
+    out.extend_from_slice(mp3_audio_tail(
+        &std::fs::read(fixture("management_full.mp3")).unwrap(),
+    ));
+    let dir = ScratchDir::new(&format!("tags-{test}"));
+    let path = dir.join("raw.mp3");
+    std::fs::write(&path, out).unwrap();
+    (dir, path)
+}
+
+/// `bytes` unsynchronised: a 0x00 after each 0xFF that a sync bit or a
+/// 0x00 follows, or that ends them.
+fn unsynchronise(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for (index, &byte) in bytes.iter().enumerate() {
+        out.push(byte);
+        if byte == 0xFF
+            && bytes
+                .get(index + 1)
+                .is_none_or(|next| *next == 0 || *next >= 0xE0)
+        {
+            out.push(0);
+        }
+    }
+    out
 }
 
 /// What the writer would merge is refused by the pictures plan. Two frames
