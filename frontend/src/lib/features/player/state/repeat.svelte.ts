@@ -1,7 +1,7 @@
 // The player's Repeat: off, the whole queue again from the top, or the
 // track playing again when it ends. Kept per user in this browser, so it
 // stays on for the next queue.
-import { authStore } from '$lib/stores/authStore.svelte';
+import { createUserChoice } from '$lib/stores/userChoice.svelte';
 
 export type RepeatMode = 'off' | 'queue' | 'one';
 
@@ -13,46 +13,20 @@ export const REPEAT_LABELS: Record<RepeatMode, string> = {
 	one: 'Repeat: this track'
 };
 
-const storageKey = (userId: string) => `droppedneedle_player_repeat:${userId}`;
+const choice = createUserChoice<RepeatMode>({
+	keyPrefix: 'droppedneedle_player_repeat',
+	fallback: 'off',
+	parse: (raw) => MODES.find((mode) => mode === raw) ?? 'off',
+	serialize: (mode) => mode
+});
 
-// Each user's stored mode, read once.
-const storedModes: Record<string, RepeatMode> = {};
-
-function readStored(userId: string): RepeatMode {
-	if (!(userId in storedModes)) {
-		let stored: string | null = null;
-		try {
-			stored = localStorage.getItem(storageKey(userId));
-		} catch {
-			/* nothing stored is off */
-		}
-		storedModes[userId] = MODES.find((mode) => mode === stored) ?? 'off';
-	}
-	return storedModes[userId];
-}
-
-class Repeat {
-	// What was set this visit, by user; the rest is read from storage.
-	#set = $state<Record<string, RepeatMode>>({});
-
+export const repeat = {
 	get mode(): RepeatMode {
-		const userId = authStore.user?.id;
-		if (!userId) return 'off';
-		return this.#set[userId] ?? readStored(userId);
-	}
+		return choice.value;
+	},
 
 	/** Off, then the queue, then this track, then off again. */
 	cycle(): void {
-		const userId = authStore.user?.id;
-		if (!userId) return;
-		const mode = MODES[(MODES.indexOf(this.mode) + 1) % MODES.length];
-		this.#set = { ...this.#set, [userId]: mode };
-		try {
-			localStorage.setItem(storageKey(userId), mode);
-		} catch {
-			/* the mode still holds for this visit */
-		}
+		choice.set(MODES[(MODES.indexOf(choice.value) + 1) % MODES.length]);
 	}
-}
-
-export const repeat = new Repeat();
+};
