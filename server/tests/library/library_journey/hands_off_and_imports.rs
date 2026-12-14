@@ -6227,6 +6227,21 @@ async fn organizing_pure_v23_with_trailer_and_normalize_tags_warns_and_refuses_l
         mixed_link_bytes,
         "blocked mixed-v2.3 LINK file must remain untouched on disk"
     );
+
+    // With Repair tags off, the mixed-v2.3 LINK file keeps main's FILE_UNREADABLE reason.
+    managed_mixed_link.edit_settings(|s| {
+        s.profiles
+            .iter_mut()
+            .for_each(|p| p.metadata.normalize_tags = false);
+    });
+    let (_, off_items) = managed_mixed_link
+        .preview(SelectionKind::Albums, &[&album4], "norm-mixed-link-off")
+        .await;
+    assert_eq!(off_items[0].eligibility, Eligibility::Blocked);
+    assert_eq!(
+        off_items[0].reason().expect("blocked reason").code,
+        "FILE_UNREADABLE"
+    );
 }
 
 /// Edit Tags setting multi-valued `album_artists` and `genre` on a pure ID3v2.3
@@ -6440,4 +6455,568 @@ async fn edit_tags_multi_value_on_pure_v23_warns_applies_and_refuses_link() {
         link_raw,
         "LINK file must stay untouched"
     );
+}
+
+fn solid_png(dim: u32, rgb: [u8; 3]) -> Vec<u8> {
+    let mut out = Vec::new();
+    image::RgbImage::from_pixel(dim, dim, image::Rgb(rgb))
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .expect("png");
+    out
+}
+
+fn write_fixture_at(root: &std::path::Path, rel: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().expect("p")).expect("mkdir");
+    std::fs::write(&p, bytes).expect("write");
+    p
+}
+
+async fn apply_album_ok(
+    managed: &ManagedLibrary,
+    album: &str,
+    key: &str,
+) -> (
+    droppedneedle_library::management::models::PreviewHandle,
+    Vec<droppedneedle_library::management::models::PlannedItem>,
+) {
+    use droppedneedle_library::management::models::SelectionKind;
+    let (h, items) = managed.preview(SelectionKind::Albums, &[album], key).await;
+    assert!(items.iter().all(|it| it.eligibility.writes()), "{items:?}");
+    let applied = management_apply(&managed.library, &h).await;
+    assert_eq!(applied.job.state.as_str(), "succeeded", "{:?}", applied.job);
+    (h, items)
+}
+
+/// Repair tags plans damaged files from their repaired bytes across organize,
+/// Restore originals, Undo, two-tag MP3s, layout-only restore, mixed-case FLAC,
+/// divergent APE-split MP3, unrepairable refusals, and imports.
+#[tokio::test(flavor = "multi_thread")]
+async fn repair_tags_plans_from_healed_header_for_organize_and_import() {
+    use crate::library_tags::{
+        comment_block, flac_blocks, flac_from_blocks, id3_syncsafe, id3v23_raw, mp3_audio_tail,
+    };
+    use droppedneedle_kernel::runtime_config::sections as cfg;
+    use droppedneedle_library::import::{DownloadImport, ImportOrigin, ImportSource};
+    use droppedneedle_library::management::enrich::{Cover, LyricsFound};
+    use droppedneedle_library::management::models::{Eligibility, SelectionKind};
+    use droppedneedle_library::tags::save::read_document;
+    use droppedneedle_library::tags::{TagField, TrackFile};
+    use droppedneedle_library::test_support::ScriptedEnrichment;
+
+    let cat = |p: &[&[u8]]| p.concat();
+    let front = solid_png(24, [10, 200, 10]);
+    let back = solid_png(8, [10, 10, 200]);
+    let small = solid_png(8, [200, 10, 10]);
+    let f24 = |id: &[u8; 4], p: &[u8]| cat(&[id, &id3_syncsafe(p.len()), &[0, 0], p]);
+    let u8f = |id: &[u8; 4], s: &str| f24(id, &cat(&[b"\x03", s.as_bytes()]));
+    let txxx = |d: &str, v: &str| f24(b"TXXX", &cat(&[b"\x03", d.as_bytes(), &[0], v.as_bytes()]));
+    let apic = |k: u8, d: &str, b: &[u8]| {
+        f24(
+            b"APIC",
+            &cat(&[b"\x00image/png\0", &[k], d.as_bytes(), &[0], b]),
+        )
+    };
+    let wrap =
+        |v: u8, fl: u8, b: &[u8]| cat(&[&[b'I', b'D', b'3', v, 0, fl], &id3_syncsafe(b.len()), b]);
+    let unsync = |raw: &[u8]| -> Vec<u8> {
+        let mut out = Vec::with_capacity(raw.len() + 32);
+        for (i, &b) in raw.iter().enumerate() {
+            out.push(b);
+            if b == 0xFF && raw.get(i + 1).copied().is_none_or(|n| n == 0 || n >= 0xE0) {
+                out.push(0);
+            }
+        }
+        out
+    };
+    let texts = |list: &str| -> Vec<u8> {
+        list.split(';')
+            .flat_map(|kv| {
+                let (id, v) = kv.split_once('=').unwrap();
+                u8f(id.as_bytes().try_into().unwrap(), v)
+            })
+            .collect()
+    };
+    let core = |title: &str, album: &str, trck: &str, pics: bool| -> Vec<u8> {
+        let mut out = texts(&format!(
+            "TIT2={title};TPE1=Orig Artist;TALB={album};TPE2=Orig Artist;TRCK={trck};TCON=File Genre;TPUB=Orig Label"
+        ));
+        out.extend(f24(b"USLT", b"\x03eng\0Orig Lyrics"));
+        out.extend(txxx("REPLAYGAIN_TRACK_GAIN", "-9.99 dB"));
+        out.extend(txxx("REPLAYGAIN_TRACK_PEAK", "0.999999"));
+        if pics {
+            out.extend(apic(3, "front", &front));
+            out.extend(apic(4, "back", &back));
+        }
+        out
+    };
+    let mp3_base = std::fs::read(fixtures_dir().join("management_full.mp3")).expect("read mp3");
+    let audio = mp3_audio_tail(&mp3_base);
+    let um = |t, a, n, pics| wrap(4, 0x80, &unsync(&core(t, a, n, pics)));
+    let mp3_unsync = cat(&[&um("Orig Title MP3", "Orig Album", "1/2", true), audio]);
+    let pad = vec![0u8; 65552];
+    let mp3_huge_pad = cat(&[
+        &um("Huge Pad Track", "Huge Pad Album", "1/1", true),
+        &pad,
+        audio,
+    ]);
+    let e2 = wrap(
+        4,
+        0,
+        &core("Orig Title Empty", "Two Tag Album", "1/2", true),
+    );
+    let mp3_empty_first = cat(&[&wrap(2, 0, &[]), &e2, audio]);
+    let s1 = um("Orig Title Cover2", "Two Tag Album", "2/2", false);
+    let mp3_second_cover = cat(&[&s1, &wrap(4, 0, &apic(3, "front", &front)), audio]);
+    let bad_hdr = wrap(4, 0, &[0xFF, 0xFE, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    let mp3_corrupt = cat(&[&bad_hdr, audio]);
+
+    let ape_t1 =
+        texts("TIT2=First Title;TPE1=Orig Artist;TALB=Ape Split;TPE2=Orig Artist;TRCK=1/1");
+    let (vlen, asize): (u32, u32) = (65536 - 76, 65536 - 32);
+    let mut aval = vec![0u8; vlen as usize];
+    aval[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+    let mut ape = b"APETAGEX".to_vec();
+    for w in [2000u32, asize, 1, 0x8000_0000, 0, 0, vlen, 2] {
+        ape.extend(w.to_le_bytes());
+    }
+    ape.extend(cat(&[b"PAD\0", &aval, &[0u8; 32]]));
+    let mut t2 = u8f(b"TCON", "Hidden Genre");
+    t2.resize(65 * 1024, 0);
+    let t1_wrap = wrap(4, 0x80, &unsync(&ape_t1));
+    let mp3_ape_split = cat(&[&t1_wrap, &ape, &wrap(4, 0, &t2), audio]);
+
+    let flac_raw = std::fs::read(fixtures_dir().join("management_full.flac")).expect("read flac");
+    let (blocks, flac_audio) = flac_blocks(&flac_raw);
+    let si = blocks.into_iter().find(|(k, _)| *k == 0).expect("si").1;
+    let pic = |k: u32, d: &str, dim: u32, b: &[u8]| {
+        let mut p = cat(&[&k.to_be_bytes(), &9u32.to_be_bytes(), b"image/png"]);
+        p.extend((d.len() as u32).to_be_bytes());
+        p.extend(d.as_bytes());
+        for w in [dim, dim, 24, 0, b.len() as u32] {
+            p.extend(w.to_be_bytes());
+        }
+        p.extend(b);
+        p
+    };
+    let vc = |v, list: &str| comment_block(v, &list.split(';').collect::<Vec<_>>());
+    let b1 = vc(
+        "v1",
+        "GENRE=File Genre;LYRICS=Orig Lyrics;LABEL=Orig Label;REPLAYGAIN_TRACK_GAIN=-9.99 dB;REPLAYGAIN_TRACK_PEAK=0.999999",
+    );
+    let flac_of = |album: &str| {
+        let b2 = vc(
+            "v2",
+            &format!(
+                "TITLE=Orig Title FLAC;ARTIST=Orig Artist;ALBUM={album};ALBUMARTIST=Orig Artist;TRACKNUMBER=2"
+            ),
+        );
+        flac_from_blocks(
+            &[
+                (0, si.clone()),
+                (4, b1.clone()),
+                (4, b2),
+                (6, pic(3, "front", 24, &front)),
+                (6, pic(4, "back", 8, &back)),
+            ],
+            &flac_audio,
+        )
+    };
+    let flac_two = flac_of("Orig Album");
+    let mixed = vc(
+        "v1",
+        "TITLE=Mixed Case;ARTIST=Orig Artist;ALBUM=Mixed Album;ALBUMARTIST=Orig Artist;TRACKNUMBER=1;GENRE=Rock;genre=Alt",
+    );
+    let flac_mixed_body = flac_from_blocks(&[(0, si.clone()), (4, mixed)], &flac_audio);
+    let flac_mixed_id3 = cat(&[&id3v23_raw(&[("TIT2", b"\x00Legacy")]), &flac_mixed_body]);
+
+    let mf = |f: &str, mode| cfg::ManagedField {
+        field: f.into(),
+        mode,
+        ..Default::default()
+    };
+    let enrich = Arc::new(ScriptedEnrichment {
+        lyrics: Some(LyricsFound {
+            plain: Some("Fetched Lyrics".into()),
+            synced: None,
+        }),
+        cover: Some(Cover {
+            bytes: small.clone(),
+            mime: "image/png".into(),
+        }),
+        ..Default::default()
+    });
+    let managed = ManagedLibrary::scripted(
+        "repair-tags-healed",
+        |p| {
+            p.metadata.enabled = true;
+            p.metadata.normalize_tags = true;
+            p.metadata.relationships.enabled = false;
+            p.metadata.fields = vec![
+                mf("title", cfg::FieldMode::FillMissing),
+                mf("label", cfg::FieldMode::Merge),
+                mf("date", cfg::FieldMode::Replace),
+            ];
+            (p.genres.enabled, p.genres.mode) = (true, cfg::GenreMode::FillMissing);
+            p.genres.sources = vec![cfg::GenreSource::Musicbrainz];
+            p.enrichment.lyrics.enabled = true;
+            (
+                p.enrichment.lyrics.write_plain,
+                p.enrichment.lyrics.write_synced,
+            ) = (true, false);
+            p.enrichment.lyrics.preserve_existing = true;
+            p.enrichment.replaygain.enabled = true;
+            p.enrichment.replaygain.mode = cfg::ReplayGainMode::FillMissing;
+            p.enrichment.replaygain.album_aware = false;
+            p.artwork.embedded_enabled = true;
+            p.artwork.never_replace_with_smaller = true;
+            p.artwork.external_enabled = false;
+            (p.organization.move_enabled, p.organization.rename_enabled) = (false, true);
+        },
+        enrich,
+    )
+    .await;
+    let doc_at = |p: &std::path::Path| read_document(TrackFile::new(&managed.music, p)).expect("d");
+    let canonical = |r: &mut droppedneedle_library::matching::Release| {
+        (r.labels, r.date) = (vec!["Canonical Label".into()], Some("2022".into()));
+        r.genres = vec![droppedneedle_library::matching::Genre {
+            name: "Rock".into(),
+            count: Some(5),
+        }];
+        for (i, tr) in r.tracks.iter_mut().enumerate() {
+            (tr.id, tr.title) = (
+                format!("{}-rt-{i}", r.id),
+                format!("Canonical {}", tr.title),
+            );
+        }
+    };
+
+    // 1. Organize + Apply + Restore originals preview + Undo on unsync MP3 + two-block FLAC.
+    let rg_pow = (100.0 * 10f64.powf((-23.0 + 0.691) / 10.0)).to_le_bytes();
+    let rg_blocks = cat(&[b"\x01\x2f", &100u32.to_le_bytes(), &rg_pow]);
+    let rels = ["org/01.mp3".to_owned(), "org/02.flac".to_owned()];
+    let disks = [
+        write_fixture_at(&managed.music, &rels[0], &mp3_unsync),
+        write_fixture_at(&managed.music, &rels[1], &flac_two),
+    ];
+    let (album, tracks) = managed.index_album(0, &rels, canonical).await;
+    for tid in &tracks {
+        managed.db().execute("INSERT INTO library_loudness_measurements (local_track_id, stat_revision, outcome, peak, blocks, measured_at, measure_version) SELECT id, stat_revision, 'measured', 0.25, ?2, 1000, 2 FROM local_tracks WHERE id = ?1", rusqlite::params![tid, rg_blocks]).expect("seed loudness");
+    }
+    let (h, _) = apply_album_ok(&managed, &album, "p-both").await;
+    for (tid, want) in tracks.iter().zip(["Orig Title MP3", "Orig Title FLAC"]) {
+        let after_path = managed.path(tid);
+        assert!(after_path.to_string_lossy().contains(want));
+        let after = doc_at(&after_path);
+        let val = |f| after.values.get(&f).cloned().unwrap_or_default();
+        assert_eq!(val(TagField::Title), [want]);
+        assert_eq!(val(TagField::Genre), ["File Genre"]);
+        assert_eq!(val(TagField::Label), ["Orig Label", "Canonical Label"]);
+        assert_eq!(val(TagField::Lyrics), ["Orig Lyrics"]);
+        assert_eq!(val(TagField::ReplayGainTrackGain), ["-9.99 dB"]);
+        assert_eq!(after.pictures.len(), 2);
+        assert_eq!(
+            (&after.pictures[0].data, &after.pictures[1].data),
+            (&front, &back)
+        );
+    }
+    let rprev = managed.restore_preview(&[&album], "r-both").await;
+    assert_eq!(rprev.len(), 2);
+    for item in &rprev {
+        let muts = &item.diff.field_mutations;
+        let lbl = muts.iter().find(|m| m.name == "label").expect("label");
+        assert_eq!(lbl.after, serde_json::json!("Orig Label"));
+        assert!(
+            muts.iter()
+                .all(|m| !(m.name == "genre" && m.after.is_null()))
+        );
+    }
+    managed.undo_run(&h.job_id, "u-both").await;
+    assert_eq!(std::fs::read(&disks[0]).expect("mp3"), mp3_unsync);
+    assert_eq!(std::fs::read(&disks[1]).expect("flac"), flac_two);
+    rescan(&managed.library).await;
+    managed.library.identification.identify_tick().await;
+
+    // 2. Empty first tag before second tag + first tag without cover and second tag with cover.
+    let two_rels = ["two/01.mp3".to_owned(), "two/02.mp3".to_owned()];
+    write_fixture_at(&managed.music, &two_rels[0], &mp3_empty_first);
+    write_fixture_at(&managed.music, &two_rels[1], &mp3_second_cover);
+    let (two_album, two_tracks) = managed.index_album(1, &two_rels, canonical).await;
+    apply_album_ok(&managed, &two_album, "p-two").await;
+    for (tid, want, npics) in [
+        (&two_tracks[0], "Orig Title Empty", 2),
+        (&two_tracks[1], "Orig Title Cover2", 1),
+    ] {
+        let d = doc_at(&managed.path(tid));
+        assert_eq!(d.values.get(&TagField::Title), Some(&vec![want.into()]));
+        assert_eq!(
+            d.values.get(&TagField::Genre),
+            Some(&vec!["File Genre".into()])
+        );
+        assert_eq!((d.pictures.len(), &d.pictures[0].data), (npics, &front));
+    }
+
+    // 3. Unhealable MP3 and >64 KiB padding MP3 are blocked in preview and untouched on disk.
+    for (idx, rel, bytes) in [
+        (2u32, "bad/corrupt.mp3", &mp3_corrupt),
+        (3u32, "bad/huge_pad.mp3", &mp3_huge_pad),
+    ] {
+        let disk = write_fixture_at(&managed.music, rel, bytes);
+        rescan(&managed.library).await;
+        managed.db().execute("UPDATE local_tracks SET title='Bad Track', artist_name='Bad Artist', album_title=?2, track_number=1, disc_number=1 WHERE relative_path=?1", rusqlite::params![rel, format!("Bad Album {idx}")]).expect("seed");
+        let (bad_album, _) = managed.index_album(idx, &[rel.to_owned()], |_| {}).await;
+        let (_, bad) = managed
+            .preview(
+                SelectionKind::Albums,
+                &[&bad_album],
+                &format!("p-bad-{idx}"),
+            )
+            .await;
+        assert_eq!(bad[0].eligibility, Eligibility::Blocked);
+        assert_eq!(bad[0].reason().expect("reason").code, "FILE_UNREADABLE");
+        assert_eq!(std::fs::read(&disk).expect("untouched"), *bytes);
+    }
+
+    // 4. Layout-only repair restores exact original bytes; second restore is a no-op.
+    managed.edit_settings(|s| {
+        for p in &mut s.profiles {
+            p.metadata.fields = vec![mf("title", cfg::FieldMode::FillMissing)];
+            (
+                p.genres.enabled,
+                p.enrichment.lyrics.enabled,
+                p.enrichment.replaygain.enabled,
+            ) = (false, false, false);
+            (
+                p.artwork.embedded_enabled,
+                p.artwork.external_enabled,
+                p.organization.rename_enabled,
+            ) = (false, false, false);
+        }
+    });
+    let l_mp3 = cat(&[&um("Orig Title MP3", "Layout Album", "1/2", true), audio]);
+    let l_flac = flac_of("Layout Album");
+    let lrels = ["layout/01.mp3".to_owned(), "layout/02.flac".to_owned()];
+    let ldisks = [
+        write_fixture_at(&managed.music, &lrels[0], &l_mp3),
+        write_fixture_at(&managed.music, &lrels[1], &l_flac),
+    ];
+    let (lalbum, _) = managed.index_album(4, &lrels, |_| {}).await;
+    let (_, litems) = apply_album_ok(&managed, &lalbum, "p-layout").await;
+    assert!(litems.iter().all(|it| it.diff.field_mutations.is_empty()));
+    assert_ne!(std::fs::read(&ldisks[0]).expect("mp3"), l_mp3);
+    assert_ne!(std::fs::read(&ldisks[1]).expect("flac"), l_flac);
+    managed.restore_album(&lalbum, "r-layout-1").await;
+    assert_eq!(std::fs::read(&ldisks[0]).expect("mp3"), l_mp3);
+    assert_eq!(std::fs::read(&ldisks[1]).expect("flac"), l_flac);
+    let r2 = managed.restore_preview(&[&lalbum], "r-layout-2").await;
+    assert_eq!(r2.len(), 2);
+    assert!(
+        r2.iter()
+            .all(|it| !it.diff.changes_anything() && it.desired.plan.is_none())
+    );
+    rescan(&managed.library).await;
+    managed.library.identification.identify_tick().await;
+
+    // 5. Leading-ID3 FLAC with mixed-case keys (GENRE, genre): no-edit repairs; edit blocks.
+    let frel = "mixed/01.flac".to_owned();
+    let fdisk = write_fixture_at(&managed.music, &frel, &flac_mixed_id3);
+    let (falbum, _) = managed
+        .index_album(5, std::slice::from_ref(&frel), |r| {
+            r.tracks[0].title = "Canonical Title".into();
+        })
+        .await;
+    let (fh, _) = apply_album_ok(&managed, &falbum, "p-mixed-no-edit").await;
+    assert_eq!(std::fs::read(&fdisk).expect("healed"), flac_mixed_body);
+    managed.undo_run(&fh.job_id, "u-mixed").await;
+    assert_eq!(std::fs::read(&fdisk).expect("undone"), flac_mixed_id3);
+    managed.edit_settings(|s| {
+        s.profiles
+            .iter_mut()
+            .for_each(|p| p.metadata.fields = vec![mf("title", cfg::FieldMode::Replace)]);
+    });
+    let (_, fitems) = managed
+        .preview(SelectionKind::Albums, &[&falbum], "p-mixed-edit")
+        .await;
+    assert_eq!(fitems[0].eligibility, Eligibility::Blocked);
+    let freason = fitems[0].reason().expect("reason");
+    assert_eq!(freason.code, "WRITE_FAILED");
+    assert!(freason.message.contains("GENRE"), "{freason:?}");
+    assert_eq!(std::fs::read(&fdisk).expect("untouched"), flac_mixed_id3);
+    rescan(&managed.library).await;
+    managed.library.identification.identify_tick().await;
+
+    // 6. Damaged ID3 + 64 KiB APE + second ID3 (> 64 KiB): refused in preview or run, untouched.
+    managed.edit_settings(|s| {
+        for p in &mut s.profiles {
+            p.metadata.fields = vec![mf("title", cfg::FieldMode::FillMissing)];
+            p.genres.enabled = true;
+        }
+    });
+    let arel = ["ape-split/01.mp3".to_owned()];
+    let adisk = write_fixture_at(&managed.music, &arel[0], &mp3_ape_split);
+    let (aalbum, _) = managed.index_album(6, &arel, canonical).await;
+    let (ah, aitems) = managed
+        .preview(SelectionKind::Albums, &[&aalbum], "p-ape")
+        .await;
+    if aitems[0].eligibility.writes() {
+        let applied = management_apply(&managed.library, &ah).await;
+        assert_ne!(applied.job.state.as_str(), "succeeded");
+    }
+    assert_eq!(std::fs::read(&adisk).expect("untouched"), mp3_ape_split);
+
+    // 7. Already-original unsync file at renamed path + generated cover still restores path and cover.
+    managed.edit_settings(|s| {
+        for p in &mut s.profiles {
+            p.genres.enabled = false;
+            p.artwork.external_enabled = true;
+            p.organization.rename_enabled = true;
+        }
+    });
+    let m_mp3 = cat(&[&um("Orig Title MP3", "Moved Album", "1/1", true), audio]);
+    let mrel = ["moved/01.mp3".to_owned()];
+    let orig_disk = write_fixture_at(&managed.music, &mrel[0], &m_mp3);
+    let (malbum, mtracks) = managed.index_album(7, &mrel, |_| {}).await;
+    apply_album_ok(&managed, &malbum, "p-move").await;
+    let renamed = managed.path(&mtracks[0]);
+    let cover_path = renamed.parent().expect("dir").join("cover.png");
+    assert!(renamed != orig_disk && cover_path.exists());
+    std::fs::write(&renamed, &m_mp3).expect("restore orig bytes at renamed path");
+    managed.restore_album(&malbum, "r-moved-orig").await;
+    assert_eq!(std::fs::read(&orig_disk).expect("restored"), m_mp3);
+    assert!(!renamed.exists() && !cover_path.exists());
+
+    // 8. Single-pass download import of unsynchronised MP3 keeps its genre under FillMissing.
+    managed.edit_settings(|s| {
+        for p in &mut s.profiles {
+            (p.genres.enabled, p.artwork.external_enabled) = (true, false);
+        }
+    });
+    managed.activate().await;
+    managed.edit_settings(|s| {
+        s.root_assignments.iter_mut().for_each(|a| {
+            if a.root_id == "music" {
+                a.automatic_acquisitions = true;
+            }
+        });
+    });
+    let mut rel = managed
+        .library
+        .identify_store
+        .release(REL_1, None)
+        .unwrap()
+        .expect("rel");
+    (rel.id, rel.release_group_id, rel.title) = (REL_1.into(), REL_2.into(), "Imported".into());
+    rel.tracks.truncate(1);
+    let src = write_fixture_at(&managed.scratch, "dl-unsync/01.mp3", &mp3_unsync);
+    let imports = managed.library.imports.clone();
+    let req = DownloadImport {
+        task_id: "task-unsync".into(),
+        origin: ImportOrigin::Download,
+        staging: None,
+        release: rel,
+        files: vec![ImportSource {
+            path: src,
+            track: 0,
+            replaces: vec![],
+            set_aside: false,
+        }],
+        extras: vec![],
+        actor: None,
+        require_tag_write: false,
+    };
+    let receipt = tokio::task::spawn_blocking(move || imports.import_download(&req))
+        .await
+        .unwrap()
+        .expect("import");
+    assert_eq!(
+        doc_at(&receipt.paths[0]).values.get(&TagField::Genre),
+        Some(&vec!["File Genre".into()])
+    );
+}
+
+/// Undo and Restore originals on a file with a raw-header restore plan ignore
+/// the live before-state, so an opaque field or tab-MIME picture never blocks
+/// restoring the exact original bytes.
+#[tokio::test]
+async fn raw_header_undo_and_restore_ignore_unreadable_live_tags() {
+    use crate::library_tags::{id3v23_raw, mp3_audio_tail};
+
+    let cat = |parts: &[&[u8]]| parts.concat();
+    let audio =
+        mp3_audio_tail(&std::fs::read(fixtures_dir().join("management_full.mp3")).expect("read"))
+            .to_vec();
+    let mut id3v1 = vec![0u8; 128];
+    id3v1[..3].copy_from_slice(b"TAG");
+    let png = solid_png(8, [10, 200, 10]);
+    let build = |title: &str, comms: &[&str], mime: &str, trailer: &[u8]| {
+        let mut owned: Vec<(&str, Vec<u8>)> = [
+            ("TIT2", title),
+            ("TPE1", "Orig Artist"),
+            ("TALB", "Orig Album"),
+            ("TPE2", "Orig Artist"),
+            ("TRCK", "1/1"),
+        ]
+        .into_iter()
+        .map(|(id, s)| (id, cat(&[b"\x00", s.as_bytes()])))
+        .collect();
+        let apic = cat(&[b"\x00", mime.as_bytes(), b"\x00\x03front\x00", &png]);
+        owned.push(("APIC", apic));
+        for c in comms {
+            owned.push(("COMM", cat(&[b"\x00eng\x00", c.as_bytes()])));
+        }
+        let refs: Vec<(&str, &[u8])> = owned.iter().map(|(id, p)| (*id, p.as_slice())).collect();
+        cat(&[&id3v23_raw(&refs), &audio, trailer])
+    };
+    let orig = build("Orig Title", &["Orig Comment"], "image/png", &id3v1);
+    let tab_mime = build("Edited Title", &["Orig Comment"], "image/png\t", &[]);
+    let opaque = build("Edited Title", &["One", "Two"], "image/png", &[]);
+
+    let managed = ManagedLibrary::start("raw-header-restore-unreadable-live", |p| {
+        (
+            p.metadata.enabled,
+            p.metadata.normalize_tags,
+            p.genres.enabled,
+        ) = (true, true, false);
+        (p.artwork.embedded_enabled, p.artwork.external_enabled) = (false, false);
+        (p.organization.move_enabled, p.organization.rename_enabled) = (false, false);
+    })
+    .await;
+    let rel = ["restore-live/01.mp3".to_owned()];
+    let disk = write_fixture_at(&managed.music, &rel[0], &orig);
+    let (album, tracks) = managed
+        .index_album(0, &rel, |r| r.tracks[0].title = "Canonical Title".into())
+        .await;
+
+    // 1. Restore originals (`publish_plans`) with a tab in the live picture's MIME type.
+    apply_album_ok(&managed, &album, "repair-1").await;
+    std::fs::write(&disk, &tab_mime).expect("tab mime");
+    managed.restore_album(&album, "restore-tab-mime").await;
+    assert_eq!(std::fs::read(&disk).expect("read"), orig);
+
+    // 2. Direct `baseline_restore` with an opaque live field (two `COMM` frames).
+    apply_album_ok(&managed, &album, "repair-2").await;
+    std::fs::write(&disk, &opaque).expect("opaque comm");
+    let (svc, ids) = (managed.library.publishing.clone(), tracks.clone());
+    tokio::task::spawn_blocking(move || svc.baseline_restore(&ids))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(std::fs::read(&disk).expect("read"), orig);
+
+    // 3. Direct `undo_bundle` when the repaired file holds an opaque `COMM` field.
+    apply_album_ok(&managed, &album, "repair-3").await;
+    let bid: String = managed.db().query_row("SELECT bundle_id FROM library_publish_snapshots WHERE track_id = ?1 ORDER BY rowid DESC LIMIT 1", [&tracks[0]], |r| r.get(0)).expect("bid");
+    std::fs::write(&disk, &opaque).expect("opaque comm undo");
+    let sha = file_sha256(&disk);
+    let q = "UPDATE library_publish_journal SET staged_sha256 = ?1 WHERE bundle_id = ?2";
+    managed
+        .db()
+        .execute(q, rusqlite::params![sha, bid])
+        .expect("sync sha");
+    let svc = managed.library.publishing.clone();
+    tokio::task::spawn_blocking(move || svc.undo_bundle(&bid, None))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(std::fs::read(&disk).expect("read"), orig);
 }

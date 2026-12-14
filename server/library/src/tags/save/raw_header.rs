@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::Refusal;
-use super::id3_bytes::{inspect_id3_bytes, mixed_v23_detail};
+use super::id3_bytes::{Id3ByteReport, inspect_id3_bytes, mixed_v23_detail};
 use super::vorbis::{flac_regions, ogg_packets, parse_vorbis_payload};
 use crate::tags::AudioFormat;
 
@@ -426,7 +426,7 @@ fn encode_vorbis_comment_block(
     Ok(out)
 }
 
-fn heal_flac(bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+pub(super) fn heal_flac(bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
     let (stream, audio_start) = flac_regions(bytes).map_err(no_inventory)?;
     let blocks = flac_block_list(bytes, stream)?;
     let comment_blocks: Vec<&[u8]> = blocks
@@ -597,6 +597,11 @@ fn reconstruct_mp3<W: Write>(
     Ok(())
 }
 
+/// True when `report` describes a leading ID3v2 header that [`heal_mp3`] rewrites.
+pub(super) fn mp3_header_needs_rewrite(report: &Id3ByteReport) -> bool {
+    report.version_major == 2 || report.unsynchronised || report.extended_header || report.truncated
+}
+
 fn mp3_needs_healing(bytes: &[u8]) -> bool {
     let Ok(v2_end) = id3v2_end_any(bytes) else {
         return false;
@@ -607,22 +612,14 @@ fn mp3_needs_healing(bytes: &[u8]) -> bool {
     let Some(report) = inspect_id3_bytes(bytes) else {
         return false;
     };
-    report.version_major == 2
-        || report.unsynchronised
-        || report.extended_header
-        || report.truncated
-        || mixed_v23_detail(&report).is_some()
+    mp3_header_needs_rewrite(&report) || mixed_v23_detail(&report).is_some()
 }
 
-fn heal_mp3(bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+pub(super) fn heal_mp3(bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
     let v2_end = id3v2_end_any(bytes)?;
     let trailer_start = mp3_trailer_start(bytes, v2_end);
-    let needs_header_rewrite = inspect_id3_bytes(bytes).is_some_and(|report| {
-        report.version_major == 2
-            || report.unsynchronised
-            || report.extended_header
-            || report.truncated
-    });
+    let needs_header_rewrite =
+        inspect_id3_bytes(bytes).is_some_and(|report| mp3_header_needs_rewrite(&report));
     if !needs_header_rewrite {
         // Strip any trailing ID3v1/APEv2 tags while keeping the byte-truth
         // ID3v2 header intact so the save wrapper handles any v2.3 -> v2.4
@@ -630,11 +627,10 @@ fn heal_mp3(bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
         return Ok(bytes[..trailer_start].to_vec());
     }
     let mut cursor = Cursor::new(bytes);
-    let mpeg = MpegFile::read_from(&mut cursor, ParseOptions::new()).map_err(|error| {
-        Refusal::SaveFailed {
+    let mpeg = MpegFile::read_from(&mut cursor, ParseOptions::new().read_properties(false))
+        .map_err(|error| Refusal::SaveFailed {
             reason: format!("MP3 could not be parsed for normalization: {error}"),
-        }
-    })?;
+        })?;
     let has_non_padding_body = v2_end > 10 && bytes[10..v2_end].iter().any(|&b| b != 0);
     let mut new_tag_bytes = Vec::new();
     match mpeg.id3v2() {
@@ -1720,5 +1716,113 @@ mod tests {
             layout.next_seqno, 2,
             "chained BOS must stop stream 0 first_audio_seqno capture"
         );
+    }
+
+    #[test]
+    fn preview_buffer_heal_matches_full_file_heal_for_every_damaged_shape() {
+        let ss = |n: usize| -> [u8; 4] { [21, 14, 7, 0].map(|s| ((n >> s) & 0x7F) as u8) };
+        let cat = |parts: &[&[u8]]| parts.concat();
+        let f24 = |id: &[u8; 4], fl: [u8; 2], b: &[u8]| cat(&[id, &ss(b.len()), &fl, b]);
+        let f22 = |id: &[u8; 3], b: &[u8]| cat(&[id, &(b.len() as u32).to_be_bytes()[1..4], b]);
+        let wrap = |v: u8, fl: u8, b: &[u8]| cat(&[&[b'I', b'D', b'3', v, 0, fl], &ss(b.len()), b]);
+        let unsync = |data: &[u8]| -> Vec<u8> {
+            let mut out = Vec::with_capacity(data.len() + 16);
+            for (i, &b) in data.iter().enumerate() {
+                out.push(b);
+                if b == 0xFF && data.get(i + 1).copied().is_none_or(|n| n == 0 || n >= 0xE0) {
+                    out.push(0);
+                }
+            }
+            out
+        };
+
+        let mut frame = vec![0u8; 417];
+        frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+        let audio = frame.repeat(170); // > 64 KiB so preview buffer stops short of EOF.
+        let pic = b"\x00image/png\x00\x03front\x00\x89PNG\r\n\x1a\n\xFF\xE0fake";
+        let base = cat(&[
+            &f24(b"TIT2", [0, 0], b"\x03Orig Title"),
+            &f24(b"APIC", [0, 0], pic),
+        ]);
+        let first = wrap(4, 0x80, &unsync(&f24(b"TIT2", [0, 0], b"\x03First Tag")));
+        let second = wrap(
+            4,
+            0,
+            &cat(&[
+                &f24(b"TIT2", [0, 0], b"\x03Second"),
+                &f24(b"APIC", [0, 0], pic),
+            ]),
+        );
+        let padded = wrap(4, 0x80, &cat(&[&unsync(&base), &[0u8; 256]]));
+        let ext_pad = cat(&[&[0u8; 512], &audio]);
+        let trunc = cat(&[b"TENC", &ss(50), &[0, 0], b"\x03trun"]);
+        let flag = f24(b"TENC", [0, 2], b"\x03Flag");
+        let v22 = cat(&[
+            &f22(b"TT2", b"\x00Orig Title"),
+            &f22(b"PIC", b"\x00PNG\x03front\x00\x89PNG\r\n\x1a\nfake"),
+        ]);
+        let tiny = b"ID3\x02\x00\x00\x00\x00\x00\x08TT2\x00\x00\x02\x00A".to_vec();
+        let win = super::super::id3_edit::MAX_PADDING_AFTER_TAG;
+
+        let cases = [
+            ("id3v22", wrap(2, 0, &v22), &[][..], audio.as_slice()),
+            ("unsync", wrap(4, 0x80, &unsync(&base)), &[], &audio),
+            (
+                "ext_header",
+                wrap(4, 0x40, &cat(&[&[0, 0, 0, 6, 1, 0], &base])),
+                &[],
+                &audio,
+            ),
+            (
+                "truncated_frame",
+                wrap(4, 0, &cat(&[&base, &trunc])),
+                &[],
+                &audio,
+            ),
+            (
+                "frame_format_flag",
+                wrap(4, 0, &cat(&[&base, &flag])),
+                &[],
+                &audio,
+            ),
+            ("tiny_tag", tiny, &[], &audio),
+            ("internal_padding", padded.clone(), &[], &audio),
+            ("external_padding", padded, &[], &ext_pad),
+            ("two_leading_tags", first, &second, &audio),
+            (
+                "empty_first_before_second",
+                wrap(2, 0, &[]),
+                &second,
+                &audio,
+            ),
+        ];
+        for (label, t1, t2, tail) in cases {
+            let lead = cat(&[&t1, t2]);
+            let full = cat(&[&lead, tail]);
+            let hp = heal_mp3(&cat(&[&lead, &tail[..tail.len().min(win)]])).expect(label);
+            let hf = heal_mp3(&full).expect(label);
+            let (pv2, fv2) = (id3v2_end_any(&hp).unwrap(), id3v2_end_any(&hf).unwrap());
+            assert_eq!(hp[..pv2], hf[..fv2], "{label}: leading tag mismatch");
+            assert_eq!(&hf[fv2..], &full[t1.len()..], "{label}: tail altered");
+        }
+        let corrupt = wrap(4, 0, &[0xFF, 0xFE, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        assert!(heal_mp3(&cat(&[&corrupt, &audio[..win]])).is_err());
+        assert!(heal_mp3(&cat(&[&corrupt, &audio])).is_err());
+
+        let flac_audio = b"FLAC_AUDIO_PAYLOAD_BYTES_1234567890";
+        let si = flac_block(0, false, &[0u8; 34]);
+        let v1 = flac_block(4, false, &vorbis_block("v1", &[("GENRE", "File Genre")]));
+        let v2 = flac_block(4, true, &vorbis_block("v2", &[("TITLE", "Orig Title")]));
+        let id3 = wrap(3, 0, &f24(b"TIT2", [0, 0], b"\x00Legacy"));
+        for (label, prefix) in [
+            ("flac_two_blocks", cat(&[b"fLaC", &si, &v1, &v2])),
+            ("flac_leading_id3", cat(&[&id3, b"fLaC", &si, &v2])),
+        ] {
+            let hp = heal_flac(&prefix).expect(label);
+            let hf = heal_flac(&cat(&[&prefix, flac_audio])).expect(label);
+            let (_, audio_start) = flac_regions(&hf).expect("regions");
+            assert_eq!(hp, hf[..audio_start], "{label}: header mismatch");
+            assert_eq!(&hf[audio_start..], flac_audio, "{label}: audio altered");
+        }
     }
 }

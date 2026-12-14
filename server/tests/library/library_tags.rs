@@ -5397,7 +5397,7 @@ fn scan_and_editor_agree_on_writable_fields() {
 
 /// The FLAC metadata blocks of `bytes` as `(type, body)`, and the audio
 /// after them.
-fn flac_blocks(bytes: &[u8]) -> (Vec<(u8, Vec<u8>)>, Vec<u8>) {
+pub(crate) fn flac_blocks(bytes: &[u8]) -> (Vec<(u8, Vec<u8>)>, Vec<u8>) {
     let mut blocks = Vec::new();
     let mut offset = 4;
     loop {
@@ -5413,7 +5413,7 @@ fn flac_blocks(bytes: &[u8]) -> (Vec<(u8, Vec<u8>)>, Vec<u8>) {
 }
 
 /// A FLAC stream holding `blocks` then `audio`.
-fn flac_from_blocks(blocks: &[(u8, Vec<u8>)], audio: &[u8]) -> Vec<u8> {
+pub(crate) fn flac_from_blocks(blocks: &[(u8, Vec<u8>)], audio: &[u8]) -> Vec<u8> {
     let mut out = b"fLaC".to_vec();
     for (index, (kind, body)) in blocks.iter().enumerate() {
         let last = if index + 1 == blocks.len() { 0x80 } else { 0 };
@@ -5426,7 +5426,7 @@ fn flac_from_blocks(blocks: &[(u8, Vec<u8>)], audio: &[u8]) -> Vec<u8> {
 }
 
 /// A Vorbis comment block body holding `vendor` and `pairs`.
-fn comment_block(vendor: &str, pairs: &[&str]) -> Vec<u8> {
+pub(crate) fn comment_block(vendor: &str, pairs: &[&str]) -> Vec<u8> {
     let mut out = (vendor.len() as u32).to_le_bytes().to_vec();
     out.extend_from_slice(vendor.as_bytes());
     out.extend_from_slice(&(pairs.len() as u32).to_le_bytes());
@@ -5487,7 +5487,7 @@ fn flac_with_two_comment_blocks_keeps_the_last() {
     assert_eq!(std::fs::read(&path).unwrap(), before, "file unchanged");
 }
 
-fn id3_syncsafe(len: usize) -> [u8; 4] {
+pub(crate) fn id3_syncsafe(len: usize) -> [u8; 4] {
     [
         ((len >> 21) & 0x7F) as u8,
         ((len >> 14) & 0x7F) as u8,
@@ -6852,4 +6852,35 @@ fn id3v2_recovers_joined_artist_lists_only_when_mbids_align() {
     );
     assert_eq!(wav_id3_tag.musicbrainz_artist_ids, texts(&[u1, u2]));
     assert_eq!(wav_id3_tag.musicbrainz_artist_id.as_deref(), Some(u1));
+}
+
+#[test]
+fn mp3_leading_tags_over_max_raw_header_bytes_refused_before_reading() {
+    use std::io::Write as _;
+
+    let scratch = ScratchDir::new("tags-mp3-raw-limit");
+    let cap = tags::save::raw_header::MAX_RAW_HEADER_BYTES;
+    let big = id3_syncsafe(cap);
+    let second = [
+        b"ID3\x04\x00\x80\x00\x00\x00\x0a".as_slice(),
+        &[0u8; 10],
+        b"ID3\x04\x00\x00",
+        &big,
+    ]
+    .concat();
+    let first = [b"ID3\x04\x00\x80".as_slice(), &big].concat();
+    for (name, head) in [
+        ("second_over_limit.mp3", second),
+        ("first_over_limit.mp3", first),
+    ] {
+        let path = scratch.join(name);
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.set_len(cap as u64 + 4096).unwrap();
+        file.write_all(&head).unwrap();
+        let err = tags::save::inspect_file(track_file(&path), true)
+            .unwrap()
+            .field_document()
+            .unwrap_err();
+        assert!(err.to_string().contains("exceeds"), "{name}: {err}");
+    }
 }

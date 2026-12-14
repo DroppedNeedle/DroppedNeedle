@@ -4595,7 +4595,6 @@ impl Management {
             naming: profile::seal_revision(&naming_rev),
             settings: profile::seal_revision(&snapshot.settings_revision),
         };
-        let commit_as_undone = snapshot.job_mode() == Some(JobMode::Undo);
         self.parts
             .publishing
             .publish_plans(
@@ -4604,7 +4603,7 @@ impl Management {
                 pins,
                 &override_of,
                 profile_run(snapshot),
-                commit_as_undone,
+                snapshot.job_mode(),
             )
             .map_err(|error| {
                 // The database refused a call, or no recycle bin is known:

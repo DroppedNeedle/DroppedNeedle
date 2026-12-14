@@ -234,7 +234,8 @@ impl Management {
                             after: profile::json_value(after),
                         });
                     }
-                    item.diff.tags_changed = !item.diff.field_mutations.is_empty();
+                    item.diff.tags_changed =
+                        !item.diff.field_mutations.is_empty() || plan.raw_header_restore.is_some();
                     item.diff.artwork_changed = plan.managed_updates.pictures().is_some();
                     item.diff.sidecars = plan
                         .sidecars

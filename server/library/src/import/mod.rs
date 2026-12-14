@@ -1955,18 +1955,12 @@ impl Imports {
                     Err(_) => return Ok((None, None)),
                 };
             let normalize_file = check_healing && inspected.needs_structural_healing();
-            let doc = match inspected.field_document() {
-                Ok(fields) => super::publish::staging::document_from_fields(fields),
-                Err(_) if normalize_file => super::publish::TagDocument::empty(),
-                Err(_) => return Ok((None, None)),
+            let Ok(fields) = inspected.field_document() else {
+                return Ok((None, None));
             };
-            let id3v23 = if normalize_file {
-                inspected.id3_lands_as_v23().unwrap_or(false)
-            } else {
-                match inspected.id3_lands_as_v23() {
-                    Ok(flag) => flag,
-                    Err(_) => return Ok((None, None)),
-                }
+            let doc = super::publish::staging::document_from_fields(fields);
+            let Ok(id3v23) = inspected.id3_lands_as_v23() else {
+                return Ok((None, None));
             };
             let track_lyrics = fetch_lyrics(
                 &*self.enrichment,

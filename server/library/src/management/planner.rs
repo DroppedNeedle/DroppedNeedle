@@ -1287,45 +1287,33 @@ fn plan_file(
     let check_healing = writable
         && ctx.pinned.profile.metadata.enabled
         && ctx.pinned.profile.metadata.normalize_tags;
-    let inspected_ok = inspections
+    let unreadable_tags = |error: &dyn std::fmt::Display| {
+        tracing::info!(%error, track = track.id, "tags unreadable at preview");
+        reasons::file_unreadable()
+    };
+    let doc_result = inspections
+        .document(&track.id, file, check_healing)
+        .cloned()
+        .map_err(str::to_owned);
+    let inspected = inspections
         .inspected(&track.id, file, check_healing)
-        .is_ok();
-    let normalize_file = check_healing
-        && inspections
-            .inspected(&track.id, file, check_healing)
-            .is_ok_and(tags::save::InspectedFile::needs_structural_healing);
-    let doc = match inspections.document(&track.id, file, check_healing) {
-        Ok(doc) => doc.clone(),
-        Err(_) if normalize_file => crate::publish::TagDocument::empty(),
+        .map_err(|error| unreadable_tags(&error))?;
+    let normalize_file = check_healing && inspected.needs_structural_healing();
+    let doc = match doc_result {
+        Ok(doc) => doc,
         Err(error) => {
-            tracing::info!(%error, track = track.id, "tags unreadable at preview");
-            return Err(reasons::file_unreadable());
-        }
-    };
-    let id3v23 = if !inspected_ok {
-        if normalize_file {
-            false
-        } else {
-            return Err(reasons::file_unreadable());
-        }
-    } else if normalize_file {
-        inspections
-            .inspected(&track.id, file, check_healing)
-            .ok()
-            .and_then(|inspected| inspected.id3_lands_as_v23().ok())
-            .unwrap_or(false)
-    } else {
-        match inspections.inspected(&track.id, file, check_healing) {
-            Ok(inspected) => inspected.id3_lands_as_v23().map_err(|error| {
-                tracing::info!(%error, track = track.id, "tags unreadable at preview");
-                reasons::file_unreadable()
-            })?,
-            Err(error) => {
-                tracing::info!(%error, track = track.id, "tags unreadable at preview");
-                return Err(reasons::file_unreadable());
+            if normalize_file
+                && let Ok(kept) = inspected.tags_kept(tags::save::PicturesPlan::Untouched)
+                && let Some(message) = kept.refusal
+            {
+                return Err(reasons::tags_not_kept(&message));
             }
+            return Err(unreadable_tags(&error));
         }
     };
+    let id3v23 = inspected
+        .id3_lands_as_v23()
+        .map_err(|error| unreadable_tags(&error))?;
     let lyrics = super::enrich::lyrics(
         &*ctx.parts.enrichment,
         &ctx.pinned.profile.enrichment.lyrics,
@@ -1451,35 +1439,22 @@ fn plan_file(
     item.diff.deferred_sources.dedup();
     item.diff.field_mutations = tag_plan.mutations;
     item.diff.tags_changed = !tag_plan.updates.is_empty() || normalize_file;
-    let has_tag_edits = !tag_plan.updates.is_empty();
-    let normalize_preserves_v23 = normalize_file
-        && inspections
-            .inspected(&track.id, file, check_healing)
-            .is_ok_and(|inspected| {
-                inspected.id3_v23_header_intact()
-                    && (has_tag_edits || inspected.id3_v23_has_v24_frames())
-            });
-    if ((item.diff.tags_changed || item.diff.artwork_changed) && !normalize_file)
-        || normalize_preserves_v23
-    {
+    // Matches `stage_normalized_tags` in `publish/staging.rs`: only check
+    // save-time rules when apply will call `save_in_place` (edits, pictures,
+    // or a repaired v2.3 header still carrying v2.4 frames).
+    let save_runs = !tag_plan.updates.is_empty()
+        || item.diff.artwork_changed
+        || (normalize_file && inspected.id3_v23_has_v24_frames());
+    if save_runs {
         let pictures = if tag_plan.updates.pictures().is_some() {
             tags::save::PicturesPlan::Written
         } else {
             tags::save::PicturesPlan::Untouched
         };
-        let inspected = inspections
-            .inspected(&track.id, file, check_healing)
-            .map_err(|error| {
-                tracing::info!(%error, track = track.id, "tags unreadable at preview");
-                reasons::file_unreadable()
-            })?;
         let edits = crate::publish::staging::tag_edits(&tag_plan.updates);
         let kept = inspected
             .tags_kept_for_edits(pictures, &edits)
-            .map_err(|error| {
-                tracing::info!(%error, track = track.id, "tags unreadable at preview");
-                reasons::file_unreadable()
-            })?;
+            .map_err(|error| unreadable_tags(&error))?;
         if let Some(message) = kept.refusal {
             return Err(reasons::tags_not_kept(&message));
         }

@@ -6,6 +6,7 @@
 //! packets + page headers) without loading audio payloads into heap buffers or
 //! hashing audio payloads.
 
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ use super::document::{
 use super::edit::{check_edit, resolve_edits};
 use super::id3::Id3;
 use super::id3_bytes::{DeepId3, id3v2_end, inspect_id3_bytes, mixed_v23_detail, syncsafe_u32};
-use super::id3_edit::DEFAULT_JUNK_WINDOW;
+use super::id3_edit::{DEFAULT_JUNK_WINDOW, MAX_PADDING_AFTER_TAG};
 use super::id3_upgrade::is_mixed_v23;
 use super::kept::{PicturesPlan, TagsKept};
 use super::mp4::{Mp4, Mp4AtomTruth, parse_mp4_atoms_from_moov};
@@ -98,15 +99,6 @@ impl InspectedFile {
             ParsedTruth::Id3(Some(tag)) => Ok(tag.major == 3 && !is_mixed_v23(tag)),
             _ => Ok(false),
         }
-    }
-
-    /// True when this file is an MP3 with readable container bounds and a
-    /// parseable ID3v2.3 header (pure or mixed).
-    #[must_use]
-    pub fn id3_v23_header_intact(&self) -> bool {
-        self.format == AudioFormat::Mp3
-            && self.audio_bounds.is_ok()
-            && matches!(&self.parsed, Ok(ParsedTruth::Id3(Some(tag))) if tag.major == 3)
     }
 
     /// True when this file is an MP3 with readable container bounds and a
@@ -329,8 +321,18 @@ fn inspect_flac(
         Ok(prefix) => {
             let needs_healing =
                 check_healing && raw_header::needs_structural_healing(AudioFormat::Flac, &prefix);
-            let parsed = Vorbis::parse(AudioFormat::Flac, &prefix).map(ParsedTruth::Vorbis);
-            let pictures = read_pictures_flac(&mut Cursor::new(&prefix));
+            let header = if needs_healing {
+                raw_header::heal_flac(&prefix)
+            } else {
+                Ok(prefix)
+            };
+            let (parsed, pictures) = match header {
+                Ok(bytes) => (
+                    Vorbis::parse(AudioFormat::Flac, &bytes).map(ParsedTruth::Vorbis),
+                    read_pictures_flac(&mut Cursor::new(&bytes)),
+                ),
+                Err(refusal) => (Err(refusal.clone()), Err(refusal)),
+            };
             Ok(InspectedFile {
                 path: path.to_path_buf(),
                 format: AudioFormat::Flac,
@@ -462,6 +464,31 @@ fn inspect_mp3(
         let flags = prefix[5];
         let size = u64::from(syncsafe_u32(&prefix[6..10]));
         let frames_end = 10u64.saturating_add(size);
+        let declared_end = frames_end.saturating_add(if major >= 3 && (flags & 0x10 != 0) {
+            10
+        } else {
+            0
+        });
+        if check_healing
+            && frames_end <= file_len
+            && declared_end > raw_header::MAX_RAW_HEADER_BYTES as u64
+            && (major == 2 || flags & 0x80 != 0 || flags & 0x40 != 0)
+        {
+            let refusal = Refusal::NoByteInventory {
+                detail: format!(
+                    "MP3 framing ({declared_end} bytes) exceeds {}-byte limit",
+                    raw_header::MAX_RAW_HEADER_BYTES
+                ),
+            };
+            return Ok(InspectedFile {
+                path: path.to_path_buf(),
+                format: AudioFormat::Mp3,
+                parsed: Err(refusal.clone()),
+                pictures: Err(refusal.clone()),
+                audio_bounds: Err(refusal),
+                needs_healing: false,
+            });
+        }
         if frames_end > file_len {
             v2_end_for_healing = None;
         } else {
@@ -498,30 +525,53 @@ fn inspect_mp3(
         }
     }
 
-    let parsed = Id3::parse(AudioFormat::Mp3, &prefix).map(ParsedTruth::Id3);
-    let audio_bounds = id3v2_end(&prefix).map(|_| ());
-    let needs_healing = if check_healing {
+    let (header_rewritten, needs_healing) = if check_healing {
         match v2_end_for_healing {
-            None => false,
+            None => (false, false),
             Some(v2_end) => {
-                let header_needs = inspect_id3_bytes(&prefix).is_some_and(|report| {
-                    report.version_major == 2
-                        || report.unsynchronised
-                        || report.extended_header
-                        || report.truncated
-                        || mixed_v23_detail(&report).is_some()
-                });
-                header_needs || mp3_has_eof_trailer(file, file_len, v2_end)?
+                let report = inspect_id3_bytes(&prefix);
+                let rewritten = report
+                    .as_ref()
+                    .is_some_and(raw_header::mp3_header_needs_rewrite);
+                let mixed = report
+                    .as_ref()
+                    .is_some_and(|report| mixed_v23_detail(report).is_some());
+                (
+                    rewritten,
+                    rewritten || mixed || mp3_has_eof_trailer(file, file_len, v2_end)?,
+                )
             }
         }
     } else {
-        false
+        (false, false)
     };
 
-    let tag_at_start = matches!(&parsed, Ok(ParsedTruth::Id3(Some(_))));
-    file.seek(SeekFrom::Start(0))?;
-    let mut reader = BufReader::new(file);
-    let pictures = read_pictures_mp3(&mut reader, tag_at_start, &prefix);
+    // The tags as a repair will leave them, from the file's own bytes.
+    let header = match v2_end_for_healing.filter(|_| header_rewritten) {
+        Some(v2_end) => match read_mp3_heal_buffer(file, file_len, &prefix, v2_end)? {
+            Ok(bytes) => raw_header::heal_mp3(&bytes).map(Cow::Owned),
+            Err(refusal) => Err(refusal),
+        },
+        None => Ok(Cow::Borrowed(prefix.as_slice())),
+    };
+    let (parsed, pictures, audio_bounds) = match header {
+        Ok(bytes) => {
+            let parsed = Id3::parse(AudioFormat::Mp3, &bytes).map(ParsedTruth::Id3);
+            let tag_at_start = matches!(&parsed, Ok(ParsedTruth::Id3(Some(_))));
+            let pictures = if header_rewritten {
+                read_pictures_mp3(&mut Cursor::new(&bytes), tag_at_start, &bytes)
+            } else {
+                file.seek(SeekFrom::Start(0))?;
+                read_pictures_mp3(&mut BufReader::new(file), tag_at_start, &bytes)
+            };
+            (parsed, pictures, id3v2_end(&bytes).map(|_| ()))
+        }
+        Err(refusal) => (
+            Err(refusal.clone()),
+            Err(refusal),
+            id3v2_end(&prefix).map(|_| ()),
+        ),
+    };
 
     Ok(InspectedFile {
         path: path.to_path_buf(),
@@ -531,6 +581,99 @@ fn inspect_mp3(
         audio_bounds,
         needs_healing,
     })
+}
+
+/// Read the first ID3v2 tag (`prefix[..v2_end]`), every consecutive leading
+/// ID3v2 tag starting immediately after the previous one, and up to
+/// [`MAX_PADDING_AFTER_TAG`] real bytes following them (or to EOF), bounding
+/// every declared tag size against `file_len`.
+fn read_mp3_heal_buffer(
+    file: &mut File,
+    file_len: u64,
+    prefix: &[u8],
+    v2_end: u64,
+) -> std::io::Result<Result<Vec<u8>, Refusal>> {
+    let first_end = usize::try_from(v2_end)
+        .unwrap_or(prefix.len())
+        .min(prefix.len());
+    if first_end > raw_header::MAX_RAW_HEADER_BYTES {
+        return Ok(Err(Refusal::NoByteInventory {
+            detail: format!(
+                "MP3 framing ({first_end} bytes) exceeds {}-byte limit",
+                raw_header::MAX_RAW_HEADER_BYTES
+            ),
+        }));
+    }
+    let tail_hint = file_len
+        .saturating_sub(first_end as u64)
+        .min(MAX_PADDING_AFTER_TAG as u64) as usize;
+    let mut buf = Vec::with_capacity(first_end.saturating_add(tail_hint));
+    buf.extend_from_slice(&prefix[..first_end]);
+
+    let mut pos = first_end as u64;
+    let mut header = [0u8; 10];
+    loop {
+        if pos.saturating_add(10) > file_len {
+            break;
+        }
+        file.seek(SeekFrom::Start(pos))?;
+        if file.read_exact(&mut header).is_err()
+            || &header[..3] != b"ID3"
+            || header[3] == 0xFF
+            || header[4] == 0xFF
+            || header[6..10].iter().any(|&b| b >= 0x80)
+        {
+            break;
+        }
+        let major = header[3];
+        let flags = header[5];
+        let size = u64::from(syncsafe_u32(&header[6..10]));
+        let body_end = pos.saturating_add(10).saturating_add(size);
+        if body_end > file_len {
+            break;
+        }
+        let declared_end = body_end.saturating_add(if major >= 3 && (flags & 0x10 != 0) {
+            10
+        } else {
+            0
+        });
+        if declared_end > raw_header::MAX_RAW_HEADER_BYTES as u64 {
+            return Ok(Err(Refusal::NoByteInventory {
+                detail: format!(
+                    "MP3 framing ({declared_end} bytes) exceeds {}-byte limit",
+                    raw_header::MAX_RAW_HEADER_BYTES
+                ),
+            }));
+        }
+        let Ok(body_len) = usize::try_from(size) else {
+            break;
+        };
+        let start_len = buf.len();
+        buf.extend_from_slice(&header);
+        if !read_exact_vec(file, &mut buf, body_len)? {
+            buf.truncate(start_len);
+            break;
+        }
+        let mut next_pos = body_end;
+        if major >= 3 && (flags & 0x10 != 0) {
+            if next_pos.saturating_add(10) > file_len || !read_exact_vec(file, &mut buf, 10)? {
+                buf.truncate(start_len);
+                break;
+            }
+            let footer_start = buf.len() - 10;
+            if &buf[footer_start..footer_start + 3] != b"3DI" {
+                buf.truncate(start_len);
+                break;
+            }
+            next_pos += 10;
+        }
+        pos = next_pos;
+    }
+
+    file.seek(SeekFrom::Start(pos))?;
+    let tail = read_up_to(file, MAX_PADDING_AFTER_TAG)?;
+    buf.extend_from_slice(&tail);
+    Ok(Ok(buf))
 }
 
 /// True when the MP3 file has a trailing ID3v1 and/or APEv2 tag at EOF.
@@ -695,11 +838,14 @@ fn inspect_ogg(
         .and_then(|payload| parse_vorbis_payload(&payload))
         .map(|truth| ParsedTruth::Vorbis(Some(without_empty_values(truth))))
         .map_err(no_inventory);
-    let audio_bounds = scan
-        .audio_bounds
-        .map_err(|detail| Refusal::NoByteInventory {
-            detail: format!("audio unreadable: {detail}"),
-        });
+    let audio_bounds = if scan.needs_healing {
+        Ok(())
+    } else {
+        scan.audio_bounds
+            .map_err(|detail| Refusal::NoByteInventory {
+                detail: format!("audio unreadable: {detail}"),
+            })
+    };
 
     file.seek(SeekFrom::Start(0))?;
     let mut reader = BufReader::new(file);

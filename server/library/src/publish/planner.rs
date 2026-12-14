@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use super::PublishError;
 use super::paths::{CollisionKey, FileStat, Sandbox, collision_key};
-use super::tags_seam::TagUpdates;
+use super::tags_seam::{TagDocument, TagUpdates};
 use crate::scan::models::Availability;
 use crate::tags::AudioFormat;
 
@@ -668,6 +668,26 @@ pub struct CommitSeal {
 }
 
 impl PlanItem {
+    /// The before-state to store for this item, from `read`, its file's tags
+    /// as they are now. An undo or a restore that writes no tags, or only
+    /// the stored header, goes on when they cannot be read: nothing depends
+    /// on them. Any other run stops: an empty first before-state would make
+    /// a later "Restore originals" clear the file's tags.
+    pub(crate) fn before_state<E>(
+        &self,
+        read: Result<TagDocument, E>,
+        restoring: bool,
+    ) -> Result<TagDocument, E> {
+        let unneeded = self.raw_header_restore.is_some() || self.managed_updates.is_empty();
+        read.or_else(|error| {
+            if restoring && unneeded {
+                Ok(TagDocument::empty())
+            } else {
+                Err(error)
+            }
+        })
+    }
+
     /// What the commit checks this item against; `None` for an adoption,
     /// or an item that was never sealed (which the check refuses).
     pub fn commit_seal(&self) -> Option<CommitSeal> {
@@ -1771,9 +1791,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn disk_preflight_aggregates_same_device_and_enforces_headroom() {
-        let mk_item = |id: &str, dest_root: &str, staged: u64, recycle: Option<&str>| PlanItem {
+    fn mk_item(id: &str, dest_root: &str, staged: u64, recycle: Option<&str>) -> PlanItem {
+        PlanItem {
             track_id: id.to_owned(),
             kind: PlanKind::Move,
             format: crate::tags::AudioFormat::Flac,
@@ -1810,7 +1829,46 @@ mod tests {
                 track_id: None,
                 recycle_to: path.to_owned(),
             }),
-        };
+        }
+    }
+
+    #[test]
+    fn only_a_restore_goes_on_without_readable_tags() {
+        let moved = mk_item("t1", "root-a", 1, None);
+        let mut header = moved.clone();
+        header.raw_header_restore = Some(RawHeaderRestore {
+            snapshot: crate::tags::save::RawHeaderSnapshot {
+                format: crate::tags::AudioFormat::Mp3,
+                blob_sha256: "header".to_owned(),
+                header_kind: crate::tags::save::RawHeaderKind::Mp3Envelope,
+                original_audio_digest: "audio".to_owned(),
+            },
+            expected_source_sha256: "original".to_owned(),
+        });
+        let mut edited = moved.clone();
+        edited.managed_updates.set_pictures(Vec::new());
+        for (what, item, restoring, goes_on) in [
+            ("an ordinary move", &moved, false, false),
+            ("a restore that only moves", &moved, true, true),
+            ("a restore of the stored header", &header, true, true),
+            ("a restore that writes tags", &edited, true, false),
+        ] {
+            let state = item.before_state(Err("unreadable"), restoring);
+            assert_eq!(state.is_ok(), goes_on, "{what}");
+            let held = TagDocument {
+                version: 7,
+                ..TagDocument::empty()
+            };
+            assert_eq!(
+                item.before_state::<()>(Ok(held.clone()), restoring),
+                Ok(held),
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
+    fn disk_preflight_aggregates_same_device_and_enforces_headroom() {
         let bundle = PlanBundle {
             id: "b1".to_owned(),
             items: vec![
