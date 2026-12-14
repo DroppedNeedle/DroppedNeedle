@@ -50,6 +50,7 @@ Everything user-editable lives in the web UI and is stored in the database, so a
 | `DROPPEDNEEDLE_STATIC_DIR` | `/app/static` | The web UI build shipped in the image |
 | `TMPDIR` | `/tmp` | Folder for plugin stream spools, up to 2 GB at once |
 | `COMMIT_TAG` | unset | Release version string shown in About and update checks on standalone builds (Docker images and packages set this at build time) |
+| `RELEASE_CHANNEL` | `stable` | Update channel (`stable` or `beta`). The `:beta` image sets `beta`; prerelease tags (`v3.5.0-beta.1`) also check beta updates automatically |
 
 </details>
 
@@ -201,9 +202,12 @@ docker compose up -d
 
 Before a new version changes the database schema, DroppedNeedle writes a verified backup of the database. If an update goes wrong, see [Going back after a failed update](backups-and-restore.md#going-back-after-a-failed-update).
 
-A `:dev` tag (`droppedneedle/droppedneedle:dev`) is built from `main` after CI passes on a push that changes the code, and may still break. Pin a commit with `:dev-<short-sha>`.
+Two moving tags cover the two update channels:
 
-Pre-releases are published to the same image under their own version tag, for example `droppedneedle/droppedneedle:v3.1.0-rc.1`. They never move `:latest`, so you only get one by asking for its tag. `:beta` always points at the newest pre-release, so testers can stay on `droppedneedle/droppedneedle:beta` and get each new one with a pull. A full release does not move it: once the version you were testing is released, switch back to `:latest`.
+- **`:latest`** (`droppedneedle/droppedneedle:latest`) tracks the newest stable release. Pre-releases never move it, and neither does a patch to an older line once a higher stable version is out.
+- **`:beta`** (`droppedneedle/droppedneedle:beta`) tracks the newest release overall, whether beta or stable. Stay on `:beta` to get each new pre-release as well as the stable release once it lands, with in-app update notifications for both.
+
+Every release is also published under its own immutable version tag, such as `droppedneedle/droppedneedle:v3.5.0` or `droppedneedle/droppedneedle:v3.5.0-beta.1`, for pinning.
 
 ## Running without Docker
 

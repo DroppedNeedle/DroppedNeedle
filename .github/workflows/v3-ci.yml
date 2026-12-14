@@ -355,7 +355,7 @@ jobs:
 
       # Each image keeps its layers in its own cache on ghcr.io, so a
       # source-only change rebuilds only our crates. The image also reads the
-      # dev image's amd64 cache, which shares the chef, ffmpeg and frontend
+      # release build's amd64 cache, which shares the chef, ffmpeg and frontend
       # layers. This image is built with the quicker ci-e2e profile; the
       # release workflow boots the shipping build before it publishes.
       - name: Build the image

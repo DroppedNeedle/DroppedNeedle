@@ -34,7 +34,12 @@
 		return m ? m[1] : null;
 	}
 
-	// Collect releases sharing the same minor version, up to and including the current version
+	function isPrereleaseTag(tag: string): boolean {
+		return /^v?\d+\.\d+\.\d+-/.test(tag);
+	}
+
+	// Collect releases sharing the same minor version, up to and including the current version.
+	// Prerelease builds show the exact notes for that beta tag rather than filtering prereleases out.
 	const minorReleases = $derived.by(() => {
 		const releases = releaseHistoryQuery.data;
 		if (!releases || releases.length === 0) return [];
@@ -46,6 +51,11 @@
 		}
 
 		if (!currentVersion) return [];
+
+		if (isPrereleaseTag(currentVersion)) {
+			const exact = releases.find((r) => r.tag_name === currentVersion);
+			return exact ? [exact] : [];
+		}
 
 		const prefix = getMinorPrefix(currentVersion);
 		if (!prefix) {
@@ -98,6 +108,7 @@
 	updateAvailable={updateCheckQuery.data?.update_available ?? false}
 	latestVersion={updateCheckQuery.data?.latest_version ?? null}
 	releaseUrl={updateCheckQuery.data?.latest_release?.html_url ?? null}
+	isPrerelease={updateCheckQuery.data?.latest_release?.prerelease ?? false}
 />
 {#if WhatsNewModal && hasNotes && dismissKey}
 	<WhatsNewModal {currentVersion} releases={minorReleases} {dismissKey} />

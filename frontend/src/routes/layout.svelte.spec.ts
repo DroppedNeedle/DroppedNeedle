@@ -347,7 +347,7 @@ describe('+layout.svelte sidebar', () => {
 			},
 			'GET /api/v3/admin/problems': { checked_at: 0, problems: [] },
 			'GET /api/v3/system/health': { degraded: [] },
-			'GET /api/v3/version': { version: '3.2.0', build_date: '' },
+			'GET /api/v3/version': { version: '3.2.0', build_date: '', channel: 'stable' },
 			'GET /api/v3/version/check-update': {
 				check_failed: false,
 				comparison_failed: false,
@@ -446,7 +446,7 @@ describe('+layout.svelte sidebar', () => {
 			'GET /api/v3/me/appearance': () => appearance,
 			'GET /api/v3/admin/problems': { checked_at: 0, problems: [] },
 			'GET /api/v3/system/health': { degraded: [] },
-			'GET /api/v3/version': { version: '3.2.0', build_date: '' },
+			'GET /api/v3/version': { version: '3.2.0', build_date: '', channel: 'stable' },
 			'GET /api/v3/version/check-update': {
 				check_failed: false,
 				comparison_failed: false,
@@ -530,7 +530,7 @@ describe('+layout.svelte sidebar', () => {
 			'PUT /api/v3/me/appearance': () => appearance,
 			'GET /api/v3/admin/problems': { checked_at: 0, problems: [] },
 			'GET /api/v3/system/health': { degraded: [] },
-			'GET /api/v3/version': { version: '3.2.0', build_date: '' },
+			'GET /api/v3/version': { version: '3.2.0', build_date: '', channel: 'stable' },
 			'GET /api/v3/version/check-update': {
 				check_failed: false,
 				comparison_failed: false,

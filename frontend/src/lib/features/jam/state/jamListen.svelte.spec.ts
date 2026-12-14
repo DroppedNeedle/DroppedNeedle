@@ -187,7 +187,9 @@ describe('listening along to a Jam', () => {
 			'HEAD /api/v3/stream/{source}/{*key}': () =>
 				away ? textReply(502, 'Bad Gateway') : undefined,
 			'GET /api/v3/version': () =>
-				away ? textReply(502, 'Bad Gateway') : { version: 'v3.1.0', build_date: null }
+				away
+					? textReply(502, 'Bad Gateway')
+					: { version: 'v3.1.0', build_date: null, channel: 'stable' }
 		});
 		loads = [];
 		const load = () => (away ? 2 : null);

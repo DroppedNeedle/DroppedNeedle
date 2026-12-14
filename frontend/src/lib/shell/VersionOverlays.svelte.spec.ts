@@ -24,13 +24,16 @@ const releases: RouteData<'GET /api/v3/version/releases'> = [
 	}
 ];
 
-afterEach(() => localStorage.removeItem('droppedneedle_whats_new_dismissed'));
+afterEach(() => {
+	localStorage.removeItem('droppedneedle_whats_new_dismissed');
+	localStorage.removeItem('droppedneedle_update_banner_dismissed');
+});
 
 describe("What's New", () => {
 	it('shows the notes for a release not yet closed', async () => {
 		dismissWhatsNew('v3.0.0');
 		fakeApi({
-			'GET /api/v3/version': { version: 'v3.1.0', build_date: null },
+			'GET /api/v3/version': { version: 'v3.1.0', build_date: null, channel: 'stable' },
 			'GET /api/v3/version/check-update': noUpdate,
 			'GET /api/v3/version/releases': releases
 		});
@@ -40,10 +43,52 @@ describe("What's New", () => {
 		await expect.element(page.getByText('Albums open faster.')).toBeVisible();
 	});
 
+	it('shows notes for a prerelease build and labels beta updates in the banner', async () => {
+		dismissWhatsNew('v3.5.0-beta.1');
+		fakeApi({
+			'GET /api/v3/version': { version: 'v3.5.0-beta.2', build_date: null, channel: 'beta' },
+			'GET /api/v3/version/check-update': {
+				check_failed: false,
+				comparison_failed: false,
+				current_version: 'v3.5.0-beta.2',
+				latest_version: 'v3.5.0-beta.3',
+				update_available: true,
+				latest_release: {
+					tag_name: 'v3.5.0-beta.3',
+					name: 'DroppedNeedle 3.5.0 Beta 3',
+					body: 'Beta 3 polish.',
+					prerelease: true,
+					published_at: '2026-11-22T00:00:00Z',
+					html_url: 'https://github.com/DroppedNeedle/DroppedNeedle/releases/tag/v3.5.0-beta.3'
+				}
+			},
+			'GET /api/v3/version/releases': [
+				{
+					tag_name: 'v3.5.0-beta.2',
+					name: 'DroppedNeedle 3.5.0 Beta 2',
+					body: 'Beta 2 fixes.',
+					prerelease: true,
+					published_at: '2026-11-21T00:00:00Z',
+					html_url: 'https://github.com/DroppedNeedle/DroppedNeedle/releases/tag/v3.5.0-beta.2'
+				},
+				...releases
+			]
+		});
+
+		await renderWithQuery(VersionOverlays, { updateAvailable: false });
+
+		await expect.element(page.getByText('Beta 2 fixes.')).toBeVisible();
+		await expect
+			.element(page.getByText('A new beta version of DroppedNeedle is available'))
+			.toBeVisible();
+		await page.getByRole('button', { name: 'Got it' }).click();
+		await expect.element(page.getByText('Beta 2 fixes.')).not.toBeInTheDocument();
+	});
+
 	it('reads no release history once this release was closed', async () => {
 		dismissWhatsNew('v3.1.0');
 		const api = fakeApi({
-			'GET /api/v3/version': { version: 'v3.1.0', build_date: null },
+			'GET /api/v3/version': { version: 'v3.1.0', build_date: null, channel: 'stable' },
 			'GET /api/v3/version/check-update': noUpdate
 		});
 

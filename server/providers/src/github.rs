@@ -201,10 +201,16 @@ impl GitHubClient {
             .find(|release| !release.prerelease))
     }
 
-    /// The release list from the memo, else fetched and remembered. A
-    /// failure is logged and never remembered. Holding the memo lock across
-    /// the check and fetch singleflights concurrent cold callers.
-    async fn releases(
+    /// All non-draft releases, newest first, from the memo else fetched and
+    /// remembered. A failure is logged, never remembered, and returned so the
+    /// update check can tell "no release" from "GitHub could not be asked".
+    /// Holding the memo lock across the check and fetch singleflights
+    /// concurrent cold callers.
+    ///
+    /// # Errors
+    ///
+    /// Any failure to read or decode the list.
+    pub async fn releases(
         &self,
         priority: RequestPriority,
     ) -> Result<Vec<GitHubRelease>, ProviderError> {

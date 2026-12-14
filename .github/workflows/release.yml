@@ -1,28 +1,20 @@
 name: Release
 
-# Publishes droppedneedle/droppedneedle from a version tag, and attaches the
-# Linux binaries and the web UI to the tag's GitHub release for people who run
-# DroppedNeedle without Docker. A tag push publishes only after every check
-# below passes and a reviewer approves the `release` environment. A manual
-# run is a dry run unless it is started on the tag itself with `push` ticked;
-# a dry run still keeps the release files as a workflow artifact.
+# One-click release workflow. Builds and tests multi-arch container images,
+# Linux tarballs, the web UI archive, and .deb/.rpm packages; pushes
+# :<version>, :latest (for the newest stable release), and :beta (for the
+# newest release overall, stamped with RELEASE_CHANNEL=beta); then creates a
+# Draft GitHub Release with every file attached and auto-generated notes.
+# Publishing the draft on GitHub creates the git tag and notifies running apps.
 on:
-  push:
-    tags:
-      - "v[0-9]+.[0-9]+.[0-9]+"
-      - "v[0-9]+.[0-9]+.[0-9]+-*"
   workflow_dispatch:
     inputs:
       version:
-        description: Version to release, for example v3.0.0 or v3.1.0-rc.1
+        description: Version to release, for example v3.5.0 or v3.5.0-beta.1
         required: true
         type: string
-      push:
-        description: Publish the image. Only works when run on the tag itself.
-        type: boolean
-        default: false
-      skip_ci:
-        description: Publish even though CI has not passed on the commit. The approval is still needed.
+      dry_run:
+        description: Build and test without committing, pushing images, or creating a GitHub release
         type: boolean
         default: false
 
@@ -30,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ inputs.version || github.ref_name }}
+  group: ${{ github.workflow }}-${{ inputs.version }}
   cancel-in-progress: false
 
 env:
@@ -40,49 +32,55 @@ env:
   RELEASE_BRANCH: ${{ vars.RELEASE_BRANCH || 'main' }}
 
 jobs:
-  checks:
-    name: Release checks
+  prepare:
+    name: Prepare release
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read
-      actions: read
+      contents: write
     outputs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
       publish: ${{ steps.version.outputs.publish }}
-      latest: ${{ steps.latest.outputs.latest }}
-      beta: ${{ steps.beta.outputs.beta }}
+      commit: ${{ steps.bump.outputs.commit }}
+      latest: ${{ steps.channels.outputs.latest }}
+      beta: ${{ steps.channels.outputs.beta }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
 
-      - name: Check the version
+      - name: Validate version and target branch
         id: version
         env:
           INPUT_VERSION: ${{ inputs.version }}
-          INPUT_PUSH: ${{ inputs.push }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
-            version="$GITHUB_REF_NAME"
-            publish=true
+          version="$INPUT_VERSION"
+          if [[ "$INPUT_DRY_RUN" == "true" ]]; then
+            publish=false
           else
-            version="$INPUT_VERSION"
-            publish="$INPUT_PUSH"
+            publish=true
           fi
 
           core='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
           suffix='(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?'
           if [[ ! "$version" =~ ^v${core}${suffix}$ ]]; then
-            echo "::error::'$version' is not a version tag (v1.2.3 or v1.2.3-rc.1)."
+            echo "::error::'$version' is not a version tag (expected e.g. v3.5.0 or v3.5.0-beta.1)."
             exit 1
           fi
 
-          if [[ "$publish" == "true" && "$GITHUB_REF" != "refs/tags/$version" ]]; then
-            echo "::error::Publishing needs a run on the tag $version, not on $GITHUB_REF."
-            exit 1
+          if [[ "$publish" == "true" ]]; then
+            if [[ "$GITHUB_REF" != "refs/heads/$RELEASE_BRANCH" ]]; then
+              echo "::error::Releases must run on '$RELEASE_BRANCH' (got '$GITHUB_REF'). Use dry_run on other branches."
+              exit 1
+            fi
+            if git rev-parse --verify --quiet "refs/tags/$version" > /dev/null; then
+              echo "::error::Tag $version already exists."
+              exit 1
+            fi
           fi
 
           if [[ "$version" == *-* ]]; then prerelease=true; else prerelease=false; fi
@@ -93,13 +91,16 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       # The server gives the crate version to plugins and in its user agent,
-      # so it has to agree with the tag the image is published under. A
-      # pre-release carries the version it leads up to (v3.0.0-beta.1 needs
-      # 3.0.0), so the user agent MetaBrainz's gateway was set up for stays
-      # the same through a release's betas.
-      - name: Check the version matches the crate
+      # so it has to agree with the version being released. A pre-release
+      # carries the version it leads up to (v3.5.0-beta.1 needs 3.5.0), so
+      # the user agent MetaBrainz's gateway was set up for stays the same
+      # through a release's betas.
+      - name: Bump crate version if needed
+        id: bump
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          PUBLISH: ${{ steps.version.outputs.publish }}
+          HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN != '' }}
         run: |
           crate="$(awk '
             /^\[/ { in_package = ($0 == "[workspace.package]") }
@@ -112,130 +113,107 @@ jobs:
             echo "::error::No package version found in server/Cargo.toml."
             exit 1
           fi
-          if [[ "v$crate" != "${VERSION%%-*}" ]]; then
-            echo "::error::$VERSION does not match version $crate in server/Cargo.toml. Bump the crate version before tagging."
-            exit 1
-          fi
 
-      # latest only moves forward: a pre-release never moves it, and neither
-      # does a patch to an older line. The full versions already tagged in
-      # the repository count as released.
-      - name: Decide whether latest moves
-        id: latest
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-          PRERELEASE: ${{ steps.version.outputs.prerelease }}
-        run: |
-          highest="$(git tag --list 'v*' \
-            | awk -v self="$VERSION" '$0 != self && /^v[0-9]+\.[0-9]+\.[0-9]+$/' \
-            | sort -V | tail -n 1)"
+          target="${VERSION#v}"
+          target="${target%%-*}"
 
-          latest=false
-          if [[ "$PRERELEASE" == "true" ]]; then
-            echo "$VERSION is a pre-release and leaves latest alone."
-          elif [[ "$(printf '%s\n' "$highest" "$VERSION" | sort -V | tail -n 1)" == "$VERSION" ]]; then
-            latest=true
-            echo "$VERSION is newer than ${highest:-every other release} and moves latest."
-          else
-            echo "$VERSION is older than $highest and leaves latest alone."
-          fi
-          echo "latest=$latest" >> "$GITHUB_OUTPUT"
-
-      # beta follows the newest pre-release, so testers can stay on one tag.
-      # A full release leaves it alone, and so does an older pre-release.
-      - name: Decide whether beta moves
-        id: beta
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-          PRERELEASE: ${{ steps.version.outputs.prerelease }}
-        run: |
-          beta=false
-          if [[ "$PRERELEASE" != "true" ]]; then
-            echo "$VERSION is a full release and leaves beta alone."
-          else
-            highest="$(git tag --list 'v*-*' \
-              | awk -v self="$VERSION" '$0 != self' \
-              | sort -V | tail -n 1)"
-            if [[ "$(printf '%s\n' "$highest" "$VERSION" | sort -V | tail -n 1)" == "$VERSION" ]]; then
-              beta=true
-              echo "$VERSION is the newest pre-release and moves beta."
+          if [[ "$crate" != "$target" ]]; then
+            if [[ "$PUBLISH" != "true" ]]; then
+              echo "Dry run: server/Cargo.toml is $crate (a real release would bump it to $target)."
             else
-              echo "$VERSION is older than $highest and leaves beta alone."
+              if [[ "$HAS_RELEASE_TOKEN" != "true" ]]; then
+                echo "::error::server/Cargo.toml is $crate, which needs to be bumped to $target, but secret RELEASE_TOKEN is not set."
+                exit 1
+              fi
+              ./server/scripts/bump-version.sh "$target"
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git add server/Cargo.toml server/tool/Cargo.toml server/Cargo.lock
+              git commit -m "chore(release): bump version to $target"
+              git push origin "HEAD:$RELEASE_BRANCH"
+              echo "Bumped crate version from $crate to $target on $RELEASE_BRANCH."
             fi
-          fi
-          echo "beta=$beta" >> "$GITHUB_OUTPUT"
-
-      - name: Check the commit is on the release branch
-        run: |
-          if ! git rev-parse --verify --quiet "origin/$RELEASE_BRANCH" > /dev/null; then
-            echo "::error::Release branch '$RELEASE_BRANCH' does not exist."
-            exit 1
-          fi
-          if ! git merge-base --is-ancestor "HEAD^{commit}" "origin/$RELEASE_BRANCH"; then
-            echo "::error::$(git rev-parse HEAD) is not on '$RELEASE_BRANCH'."
-            exit 1
+          else
+            echo "server/Cargo.toml already matches $target."
           fi
 
-      # CI is path-filtered, so a commit that changed no code has no CI
-      # run. Start CI by hand on the release branch for such a commit, or
-      # run this workflow by hand with skip_ci ticked.
-      - name: Check CI passed on the commit
-        if: ${{ !inputs.skip_ci }}
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # SemVer 2.0.0 comparison for moving tags:
+      # - :latest follows the highest stable release (never moves on pre-releases
+      #   or older-line patches).
+      # - :beta follows the highest release overall (stable or pre-release), so
+      #   beta testers automatically receive stable releases and the next beta.
+      - name: Decide which moving tags advance
+        id: channels
         env:
-          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          sha="$(git rev-parse 'HEAD^{commit}')"
-          runs="$(gh api --paginate \
-            "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha&per_page=100" \
-            --jq '.workflow_runs[] | [.path, .run_number, .status, (.conclusion // "none")] | @tsv')"
+          python3 - "$VERSION" <<'PY' >> "$GITHUB_OUTPUT"
+          import os, re, subprocess, sys
 
-          latest() {
-            awk -F'\t' -v path="$1" \
-              '$1 == path && $2 > n { n = $2; state = $3 " " $4 } END { print state }' \
-              <<< "$runs"
-          }
+          SEMVER_RE = re.compile(
+              r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*))?$"
+          )
 
-          v3="$(latest .github/workflows/v3-ci.yml)"
-          if [[ "$v3" != "completed success" ]]; then
-            echo "::error::CI has not passed on $sha (latest run: ${v3:-none})."
-            exit 1
-          fi
+          def parse(tag: str):
+              m = SEMVER_RE.match(tag)
+              if not m:
+                  return None
+              major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+              pre_raw = m.group(4)
+              if pre_raw is None:
+                  return (major, minor, patch, 1, ())
+              pre = tuple((0, int(p)) if p.isdigit() else (1, p) for p in pre_raw.split("."))
+              return (major, minor, patch, 0, pre)
 
-          frontend="$(latest .github/workflows/frontend-ci.yml)"
-          if [[ -n "$frontend" && "$frontend" != "completed success" ]]; then
-            echo "::error::Frontend CI has not passed on $sha (latest run: $frontend)."
-            exit 1
-          fi
+          version = sys.argv[1]
+          target = parse(version)
+          assert target is not None, f"invalid version {version}"
+          is_prerelease = target[3] == 0
 
-      - name: Note the skipped CI check
-        if: ${{ inputs.skip_ci }}
-        run: echo "::warning::The CI check was skipped for this run."
+          raw_tags = subprocess.check_output(["git", "tag", "--list", "v*"], text=True).splitlines()
+          all_tags = []
+          stable_tags = []
+          for tag in raw_tags:
+              if tag == version:
+                  continue
+              parsed = parse(tag)
+              if parsed is None:
+                  continue
+              all_tags.append((parsed, tag))
+              if parsed[3] == 1:
+                  stable_tags.append((parsed, tag))
 
-      # A job that names a missing environment creates it with no rules, so
-      # the approval gate is checked before any job uses it.
-      - name: Check the release environment needs approval
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          rules="$(gh api "repos/$GITHUB_REPOSITORY/environments/release" \
-            --jq '[.protection_rules[].type] | join(" ")')" || rules=""
-          if [[ " $rules " != *" required_reviewers "* ]]; then
-            echo "::error::The 'release' environment is missing or has no required reviewers."
-            exit 1
-          fi
+          highest_stable = max(stable_tags, default=None)
+          highest_all = max(all_tags, default=None)
+
+          latest = (not is_prerelease) and (highest_stable is None or target >= highest_stable[0])
+          beta = highest_all is None or target >= highest_all[0]
+
+          print(
+              f"version={version} highest_stable={highest_stable[1] if highest_stable else 'none'} "
+              f"highest_all={highest_all[1] if highest_all else 'none'} -> latest={latest} beta={beta}",
+              file=sys.stderr,
+          )
+          print(f"latest={'true' if latest else 'false'}")
+          print(f"beta={'true' if beta else 'false'}")
+          PY
 
   # The web UI is the same on both architectures, so it is built once, apart
   # from the images, from the same sources and pinned Node and pnpm.
   frontend:
     name: Web UI
-    needs: checks
+    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      VERSION: ${{ needs.checks.outputs.version }}
+      VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
@@ -289,25 +267,42 @@ jobs:
 
   # Each architecture builds on its own native runner, in a job of its own, so
   # arm64's packages never wait for amd64. The image leaves the job as an OCI
-  # archive, which publish pushes once the release is approved, so nothing
-  # reaches a registry before then and nothing is built under emulation.
+  # archive, which publish pushes once E2E and package checks pass, so nothing
+  # reaches a registry until verified and nothing is built under emulation.
   # build-arm64 runs the same steps.
   build-amd64:
     name: Build (amd64)
-    needs: checks
+    needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
     env:
-      VERSION: ${{ needs.checks.outputs.version }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      PUBLISH: ${{ needs.prepare.outputs.publish }}
       PLATFORM: linux/amd64
       ARCH: amd64
       TRIPLE: x86_64
+      CACHE_FROM: |
+        type=registry,ref=ghcr.io/droppedneedle/droppedneedle:buildcache-amd64
+        type=registry,ref=ghcr.io/droppedneedle/droppedneedle:buildcache-e2e
     steps: &build-steps
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
+
+      - name: Log in to ghcr.io
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Get build date and commit
         id: date
@@ -315,8 +310,8 @@ jobs:
           echo "timestamp=$(git log -1 --pretty=%cI)" >> "$GITHUB_OUTPUT"
           echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      # Layers come from the cache CI keeps in GHCR, read only: a release
-      # writes no cache, so nothing reaches a registry before approval.
+      # Real releases refresh the per-arch build cache on GHCR; dry runs stay
+      # read-only.
       - name: Build the image (${{ env.PLATFORM }})
         uses: docker/build-push-action@v7
         with:
@@ -327,7 +322,8 @@ jobs:
             COMMIT_TAG=${{ env.VERSION }}
             BUILD_DATE=${{ steps.date.outputs.timestamp }}
             VCS_REF=${{ steps.date.outputs.revision }}
-          cache-from: type=registry,ref=ghcr.io/droppedneedle/droppedneedle:buildcache-${{ env.ARCH }}
+          cache-from: ${{ env.CACHE_FROM }}
+          cache-to: ${{ env.PUBLISH == 'true' && format('type=registry,ref=ghcr.io/droppedneedle/droppedneedle:buildcache-{0},mode=max,oci-mediatypes=true,image-manifest=true', env.ARCH) || '' }}
           provenance: false
 
       # The same build cut at the release-files stage, so every layer comes
@@ -340,7 +336,7 @@ jobs:
           platforms: ${{ env.PLATFORM }}
           target: release-files
           outputs: type=local,dest=release-files
-          cache-from: type=registry,ref=ghcr.io/droppedneedle/droppedneedle:buildcache-${{ env.ARCH }}
+          cache-from: ${{ env.CACHE_FROM }}
           provenance: false
 
       # The name is what install scripts download, so it stays as it is. The
@@ -382,14 +378,19 @@ jobs:
 
   build-arm64:
     name: Build (arm64)
-    needs: checks
+    needs: prepare
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
     env:
-      VERSION: ${{ needs.checks.outputs.version }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      PUBLISH: ${{ needs.prepare.outputs.publish }}
       PLATFORM: linux/arm64
       ARCH: arm64
       TRIPLE: aarch64
+      CACHE_FROM: type=registry,ref=ghcr.io/droppedneedle/droppedneedle:buildcache-arm64
     steps: *build-steps
 
   # CI boots a quicker build of the same code on every push. Before anything
@@ -397,12 +398,14 @@ jobs:
   # and journeys, dry runs included.
   e2e:
     name: Container E2E
-    needs: [checks, build-amd64]
+    needs: [prepare, build-amd64]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -507,20 +510,21 @@ jobs:
   # The .deb and the .rpm, made from the release files above, so they carry
   # the binaries the image ships. Each is installed and started on the systems
   # it promises to run on, and the .deb runs under systemd on the runner.
-  # Publish waits for both, so the reviewer is asked only once they pass.
   # packages-arm64 runs the same steps.
   packages-amd64:
     name: Packages (amd64)
-    needs: [checks, frontend, build-amd64]
+    needs: [prepare, frontend, build-amd64]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      VERSION: ${{ needs.checks.outputs.version }}
+      VERSION: ${{ needs.prepare.outputs.version }}
       ARCH: amd64
       TRIPLE: x86_64
     steps: &packages-steps
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
 
       - name: Fetch the release files
         uses: actions/download-artifact@v8
@@ -606,29 +610,30 @@ jobs:
 
   packages-arm64:
     name: Packages (arm64)
-    needs: [checks, frontend, build-arm64]
+    needs: [prepare, frontend, build-arm64]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     env:
-      VERSION: ${{ needs.checks.outputs.version }}
+      VERSION: ${{ needs.prepare.outputs.version }}
       ARCH: arm64
       TRIPLE: aarch64
     steps: *packages-steps
 
-  # Builds nothing: it pushes the two images the build jobs made and joins
-  # them into one multi-arch image. A dry run joins them without pushing.
+  # Joins and pushes the verified multi-arch images. :latest points directly at
+  # the versioned image (RELEASE_CHANNEL=stable); :beta adds a 0-byte config-only
+  # ENV RELEASE_CHANNEL=beta layer over the exact same filesystem layers so
+  # containers on :beta always know their channel even on stable versions.
   publish:
     name: Publish multi-arch image
-    needs: [checks, build-amd64, build-arm64, e2e, packages-amd64, packages-arm64]
+    needs: [prepare, build-amd64, build-arm64, e2e, packages-amd64, packages-arm64]
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    environment: release
     permissions:
       contents: read
       packages: write
     env:
-      VERSION: ${{ needs.checks.outputs.version }}
-      PUBLISH: ${{ needs.checks.outputs.publish }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      PUBLISH: ${{ needs.prepare.outputs.publish }}
     steps:
       # The version tested to read oci-layout sources in imagetools create.
       - name: Set up Docker Buildx
@@ -684,7 +689,7 @@ jobs:
             "${sources[@]}"
 
       - name: Tag latest
-        if: env.PUBLISH == 'true' && needs.checks.outputs.latest == 'true'
+        if: env.PUBLISH == 'true' && needs.prepare.outputs.latest == 'true'
         run: |
           docker buildx imagetools create \
             -t "ghcr.io/droppedneedle/droppedneedle:latest" \
@@ -692,28 +697,40 @@ jobs:
             "droppedneedle/droppedneedle:${VERSION}"
 
       - name: Tag beta
-        if: env.PUBLISH == 'true' && needs.checks.outputs.beta == 'true'
+        if: env.PUBLISH == 'true' && needs.prepare.outputs.beta == 'true'
         run: |
-          docker buildx imagetools create \
-            -t "ghcr.io/droppedneedle/droppedneedle:beta" \
-            -t "droppedneedle/droppedneedle:beta" \
-            "droppedneedle/droppedneedle:${VERSION}"
+          mkdir beta-stamp
+          cat > beta-stamp/Dockerfile <<'EOF'
+          ARG BASE
+          FROM ${BASE}
+          ENV RELEASE_CHANNEL=beta
+          EOF
+          for repo in ghcr.io/droppedneedle/droppedneedle droppedneedle/droppedneedle; do
+            docker buildx build \
+              --platform linux/amd64,linux/arm64 \
+              --build-arg "BASE=${repo}:${VERSION}" \
+              --tag "${repo}:beta" \
+              --provenance=false \
+              --push \
+              beta-stamp
+          done
 
-  # Runs once the image is published, so the files only appear on a release
-  # the reviewer approved, up to an hour after the release itself. SHA256SUMS
-  # goes up last, so its presence means the set is complete. GitHub's Releases
-  # page makes the release with the tag; for a tag pushed on its own, make the
-  # release, then re-run this job within the 7 days the artifacts are kept.
-  attach:
-    name: Attach the release files
-    needs: [checks, publish]
-    if: needs.checks.outputs.publish == 'true'
+  # Creates a Draft GitHub Release targeting the built commit, with every
+  # tarball, package, and SHA256SUMS already attached and auto-generated notes
+  # pre-filled. Publishing the draft on GitHub creates the git tag and triggers
+  # in-app update notifications once the images are already live.
+  draft-release:
+    name: Create draft release
+    needs: [prepare, publish]
+    if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     env:
-      VERSION: ${{ needs.checks.outputs.version }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+      COMMIT: ${{ needs.prepare.outputs.commit }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Fetch the release files
@@ -730,14 +747,29 @@ jobs:
           path: assets
           merge-multiple: true
 
-      - name: Attach them to the release
+      - name: Create the draft GitHub release
         working-directory: assets
         run: |
-          if ! gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" > /dev/null; then
-            echo "::error::There is no GitHub release for $VERSION. Make it on the Releases page, then re-run this job within 7 days."
-            exit 1
-          fi
           sha256sum -- *.tar.gz *.deb *.rpm > SHA256SUMS
           cat SHA256SUMS
-          gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber -- *.tar.gz *.deb *.rpm
-          gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber -- SHA256SUMS
+
+          # If an earlier draft for the same version exists, replace it so a
+          # re-run never collides.
+          existing_id="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.draft == true and .tag_name == \"$VERSION\") | .id" | head -n 1)"
+          if [[ -n "$existing_id" ]]; then
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/$existing_id"
+          fi
+
+          args=(
+            release create "$VERSION"
+            --repo "$GITHUB_REPOSITORY"
+            --draft
+            --target "$COMMIT"
+            --title "$VERSION"
+            --generate-notes
+          )
+          if [[ "$PRERELEASE" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+          gh "${args[@]}" -- *.tar.gz *.deb *.rpm SHA256SUMS

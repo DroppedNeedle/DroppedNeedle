@@ -170,10 +170,11 @@ impl CatalogSetup {
         let covers = art::covers::CoversState::new(Arc::new(artwork.clone()));
         let version = version::VersionState::new(Arc::new(version::GitHubReleases::new(
             inputs.providers.github.clone(),
-            version::VersionInfo {
-                version: platform.config.commit_tag.clone(),
-                build_date: platform.config.build_date.clone(),
-            },
+            version::VersionInfo::new(
+                platform.config.commit_tag.clone(),
+                platform.config.build_date.clone(),
+                platform.config.release_channel,
+            ),
         )));
         let wrapped = wrapped_state(&users, settings, catalog.upstream().cache().clone(), inputs);
         let local = library_deps(

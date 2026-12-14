@@ -27387,6 +27387,11 @@ export interface components {
          * @enum {string}
          */
         RelationshipType: "composer" | "lyricist" | "conductor" | "performer" | "arranger" | "remixer" | "producer" | "other";
+        /**
+         * @description Update channel the running image tracks (`RELEASE_CHANNEL`).
+         * @enum {string}
+         */
+        ReleaseChannel: "stable" | "beta";
         ReleaseDraft: {
             artist_credit: components["schemas"]["ReleaseTextField"];
             barcode: components["schemas"]["ReleaseTextField"];
@@ -32360,6 +32365,8 @@ export interface components {
         VersionInfo: {
             /** @description Build timestamp when the image records one. */
             build_date?: string | null;
+            /** @description Effective update channel (`stable` or `beta`). */
+            channel: components["schemas"]["ReleaseChannel"];
             /** @description Release tag, or `dev` on a checkout build. */
             version: string;
         };
