@@ -11,7 +11,6 @@
 	import { playerStore, REPEAT_LABELS } from '$lib/features/player/state/player.svelte';
 	import { eqStore } from '$lib/features/player/state/eq.svelte';
 	import { scrobbleManager } from '$lib/features/player/state/scrobble.svelte';
-	import EqPanel from '$lib/features/player/components/EqPanel.svelte';
 	import LyricsPanel from '$lib/features/player/components/LyricsPanel.svelte';
 	import AudioQualityBadge from '$lib/features/player/components/AudioQualityBadge.svelte';
 	import { formatDurationSec } from '$lib/utils/formatting';
@@ -62,6 +61,7 @@
 		onShuffleAll: () => void;
 		onSurprise: () => void;
 		onOpenQueue: () => void;
+		onOpenSound: () => void;
 	}
 
 	let {
@@ -72,7 +72,8 @@
 		onPlayAll,
 		onShuffleAll,
 		onSurprise,
-		onOpenQueue
+		onOpenQueue,
+		onOpenSound
 	}: Props = $props();
 
 	const uid = $props.id();
@@ -93,7 +94,6 @@
 	const albumLink = $derived(playedAlbumHref(np?.albumId, isLocal));
 
 	let dragOver = $state(false);
-	let eqPanelOpen = $state(false);
 	let lyricsPanelOpen = $state(false);
 
 	const lyricsQuery = getLyricsQuery(
@@ -337,10 +337,9 @@
 							<IconButton
 								size="sm"
 								icon={SlidersHorizontal}
-								label="Toggle sound"
+								label="Open sound"
 								active={eqStore.enabled && !isYouTube}
-								aria-expanded={eqPanelOpen}
-								onclick={() => (eqPanelOpen = !eqPanelOpen)}
+								onclick={onOpenSound}
 							/>
 						</div>
 					</div>
@@ -538,7 +537,6 @@
 	</div>
 </Panel>
 
-<EqPanel bind:open={eqPanelOpen} onclose={() => (eqPanelOpen = false)} />
 <LyricsPanel
 	bind:open={lyricsPanelOpen}
 	lyricsText={lyricsQuery.data?.text ?? ''}

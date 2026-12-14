@@ -14,6 +14,7 @@
 	which asks for its album at once.
 -->
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { formatDurationSec, isValidMbid } from '$lib/utils/formatting';
 	import { part } from '$lib/ui/parts';
 	import { formatLabel } from '$lib/features/player/state/failureNotes';
@@ -113,9 +114,17 @@
 		playerDrawer.tab === 'lyrics' && !supportsLyrics ? 'queue' : playerDrawer.tab
 	);
 
-	// The drawer hangs off the bar, so it goes when the bar does.
+	// Claim the single PlayerDrawer instance while mounted so the Listening Room
+	// shares it instead of mounting a second one.
+	playerDrawer.hosted = true;
+	onDestroy(() => {
+		playerDrawer.hosted = false;
+	});
+
+	// The drawer hangs off the bar, so it goes when the bar does - except while
+	// the Listening Room is open, which drives the same drawer itself.
 	$effect(() => {
-		if (!barShowing) playerDrawer.open = false;
+		if (!barShowing && !playerDrawer.roomMounted) playerDrawer.open = false;
 	});
 
 	function isOpenOn(tab: PlayerDrawerTab): boolean {
@@ -711,13 +720,13 @@
 			</div>
 		</div>
 	</div>
-
-	<PlayerDrawer
-		bind:open={playerDrawer.open}
-		bind:tab={playerDrawer.tab}
-		onclose={() => (playerDrawer.open = false)}
-	/>
 {/if}
+
+<PlayerDrawer
+	bind:open={playerDrawer.open}
+	bind:tab={playerDrawer.tab}
+	onclose={() => (playerDrawer.open = false)}
+/>
 
 <!-- Keep the iframe mounted when the Listening Room takes over the controls.
      A video waiting for Play has no source yet. -->

@@ -10,10 +10,11 @@ const noop = () => {};
 
 describe("the deck's seek bar", () => {
 	beforeEach(async () => {
-		await playSeekableTrack();
 		fakeApi({
+			'GET /api/v3/library/tracks/{id}/loudness': {},
 			'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' }
 		});
+		await playSeekableTrack();
 	});
 
 	afterEach(() => {
@@ -30,9 +31,11 @@ describe("the deck's seek bar", () => {
 			onPlayAll: noop,
 			onShuffleAll: noop,
 			onSurprise: noop,
-			onOpenQueue: noop
+			onOpenQueue: noop,
+			onOpenSound: noop
 		});
-		await dragSeekBar(await seekBar(), 0.75);
+		const bar = await seekBar();
+		await dragSeekBar(bar, 0.75);
 		await expectSeekNear(150);
 	});
 });
