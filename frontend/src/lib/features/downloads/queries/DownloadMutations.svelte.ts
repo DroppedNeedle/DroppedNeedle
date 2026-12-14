@@ -19,6 +19,7 @@ import { DownloadQueryKeyFactory } from '$lib/features/downloads/queries/Downloa
 import {
 	albumStatusChanged,
 	anyDownloadChanged,
+	anyFollowChanged,
 	anyRequestChanged,
 	applyEffects,
 	createAppMutation,
@@ -129,7 +130,10 @@ export function createRequestAlbumMutation() {
 			});
 			return data;
 		},
-		effects: requestSurface
+		effects: (_result, input) => [
+			...requestSurface(),
+			...(input.monitor_artist || input.auto_download_artist ? [anyFollowChanged()] : [])
+		]
 	}));
 }
 
@@ -188,7 +192,13 @@ export function createRequestBatchMutation() {
 				return { success: false, requested: 0, skipped: 0, overflow: 0, error: detail };
 			}
 		},
-		effects: (result) => (result.error === undefined ? requestSurface() : [])
+		effects: (result, input) =>
+			result.error === undefined
+				? [
+						...requestSurface(),
+						...(input.monitorArtist || input.autoDownloadArtist ? [anyFollowChanged()] : [])
+					]
+				: []
 	}));
 }
 

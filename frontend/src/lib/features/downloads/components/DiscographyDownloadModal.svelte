@@ -1,31 +1,56 @@
 <script lang="ts">
-	import { Download, Disc3, Check, LoaderCircle, Library } from 'lucide-svelte';
+	import { Bell, Clock, Download, Disc3, Check, LoaderCircle, Library } from 'lucide-svelte';
 	import { discographyDownloadStore } from '$lib/features/downloads/state/discographyDownload.svelte';
 	import { batchDownloadStore } from '$lib/features/downloads/state/batchDownloadStatus.svelte';
 	import {
 		createRequestBatchMutation,
 		type BatchAlbumItem
 	} from '$lib/features/downloads/queries/DownloadMutations.svelte';
+	import { getFollowStatusQuery } from '$lib/features/following/queries/FollowQueries.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 
 	let submitting = $state(false);
 	let includeAlbums = $state(true);
 	let includeEPs = $state(true);
 	let includeSingles = $state(true);
-	let monitorArtist = $state(false);
+	let followArtist = $state(false);
 	let autoDownload = $state(false);
 
 	const batchRequest = createRequestBatchMutation();
+	const followStatusQuery = getFollowStatusQuery(
+		() => discographyDownloadStore.artistId,
+		() => discographyDownloadStore.open && !!discographyDownloadStore.artistId
+	);
+
+	const followStatusLoading = $derived(
+		!!discographyDownloadStore.artistId && followStatusQuery.isPending
+	);
+	const alreadyFollowing = $derived(followStatusQuery.data?.followed ?? false);
+	const alreadyAutoDownload = $derived(
+		alreadyFollowing && (followStatusQuery.data?.auto_download ?? false)
+	);
+	const autoDownloadPending = $derived(
+		alreadyAutoDownload && followStatusQuery.data?.auto_download_state === 'pending'
+	);
+	const autoDownloadDeclined = $derived(
+		alreadyFollowing &&
+			!alreadyAutoDownload &&
+			(followStatusQuery.data?.auto_download_state === 'rejected' ||
+				followStatusQuery.data?.auto_download_state === 'revoked')
+	);
+
 	$effect(() => {
 		if (discographyDownloadStore.open) {
 			includeAlbums = true;
 			includeEPs = true;
 			includeSingles = true;
-			monitorArtist = false;
+			followArtist = false;
 			autoDownload = false;
 			submitting = false;
 		}
@@ -76,11 +101,18 @@
 			artist_mbid: artistId
 		}));
 
+		// Batch intake only builds FollowAsk when monitor_artist is true, so enabling
+		// auto-download on an existing follow sends both flags.
+		const monitorArtist = alreadyFollowing ? !alreadyAutoDownload && autoDownload : followArtist;
+		const autoDownloadArtist = alreadyFollowing
+			? !alreadyAutoDownload && autoDownload
+			: followArtist && autoDownload;
+
 		const result = await batchRequest
 			.mutateAsync({
 				items,
 				monitorArtist,
-				autoDownloadArtist: autoDownload
+				autoDownloadArtist
 			})
 			.catch(() => null);
 		// an in-flight batch that resolves after an account switch belongs to the prior
@@ -98,15 +130,15 @@
 	}
 </script>
 
-{#if discographyDownloadStore.open}
-	<Modal
-		open
-		title="Download Discography"
-		description={discographyDownloadStore.artistName}
-		icon={Download}
-		closeButton
-		onclose={handleClose}
-	>
+<Modal
+	open={discographyDownloadStore.open}
+	title="Download Discography"
+	description={discographyDownloadStore.artistName}
+	icon={Download}
+	closeButton
+	onclose={handleClose}
+>
+	{#if discographyDownloadStore.open}
 		<div class="flex gap-2 flex-wrap mb-4">
 			<div class="badge badge-ghost gap-1">
 				<Disc3 class="h-3 w-3" />
@@ -200,42 +232,55 @@
 		{/if}
 
 		<Card padding="sm">
-			<p class="text-xs font-medium text-muted uppercase tracking-wider">Options</p>
-			<label class="label cursor-pointer justify-start gap-3 p-0">
-				<input
-					type="checkbox"
-					class="toggle toggle-sm toggle-primary"
-					bind:checked={monitorArtist}
-				/>
-				<span class="text-sm">Monitor artist for future releases</span>
-			</label>
-			{#if monitorArtist}
-				<label class="label cursor-pointer justify-start gap-3 p-0 pl-10">
-					<input
-						type="checkbox"
-						class="toggle toggle-sm toggle-primary"
-						bind:checked={autoDownload}
-					/>
-					<span class="text-sm">Auto-download new releases</span>
-				</label>
+			<p class="font-mono text-xs uppercase tracking-wider text-muted">Following</p>
+			{#if followStatusLoading}
+				<p class="text-sm text-muted" role="status">Checking follow status...</p>
+			{:else if alreadyFollowing}
+				<div class="flex flex-wrap items-center gap-2 text-sm">
+					<Bell class="h-3.5 w-3.5 shrink-0 text-primary" fill="currentColor" aria-hidden="true" />
+					<span>Following this artist</span>
+					{#if alreadyAutoDownload}
+						{#if autoDownloadPending}
+							<StatusChip tone="warning" icon={Clock}>Pending admin approval</StatusChip>
+						{:else}
+							<StatusChip tone="success">Auto-download on</StatusChip>
+						{/if}
+					{/if}
+				</div>
+				{#if !alreadyAutoDownload}
+					<div class="border-t border-line pt-2.5 pl-3">
+						<ToggleRow
+							label="Auto-download new releases"
+							description={autoDownloadDeclined ? 'Approval declined' : undefined}
+							bind:checked={autoDownload}
+						/>
+					</div>
+				{/if}
+			{:else}
+				<ToggleRow label="Follow artist for new releases" bind:checked={followArtist} />
+				{#if followArtist}
+					<div class="border-t border-line pt-2.5 pl-3">
+						<ToggleRow label="Auto-download new releases" bind:checked={autoDownload} />
+					</div>
+				{/if}
 			{/if}
 		</Card>
+	{/if}
 
-		{#snippet actions()}
-			<Button variant="ghost" onclick={handleClose} disabled={submitting}>Cancel</Button>
-			<Button
-				variant="accent"
-				icon={Download}
-				loading={submitting}
-				disabled={filteredReleases.length === 0}
-				onclick={handleDownload}
-			>
-				{#if submitting}
-					Requesting...
-				{:else}
-					Download {filteredReleases.length} Album{filteredReleases.length !== 1 ? 's' : ''}
-				{/if}
-			</Button>
-		{/snippet}
-	</Modal>
-{/if}
+	{#snippet actions()}
+		<Button variant="ghost" onclick={handleClose} disabled={submitting}>Cancel</Button>
+		<Button
+			variant="accent"
+			icon={Download}
+			loading={submitting}
+			disabled={filteredReleases.length === 0}
+			onclick={handleDownload}
+		>
+			{#if submitting}
+				Requesting...
+			{:else}
+				Download {filteredReleases.length} Album{filteredReleases.length !== 1 ? 's' : ''}
+			{/if}
+		</Button>
+	{/snippet}
+</Modal>

@@ -237,7 +237,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	libraryPlacementChanged: [key(U, 'library-management', 'placement')],
 	lidarrSettingsChanged: [key('admin', 'lidarr-import', 'config')],
 	lidarrCandidatesChanged: [key(U, 'lidarr-import', 'candidates')],
-	anyFollowChanged: [every('following'), ...everyCardRead('following.releases')],
+	anyFollowChanged: [every('following'), every('follow'), ...everyCardRead('following.releases')],
 	homeChanged: [every('home')],
 	layoutChanged: [key(U, 'layouts', 'job'), key('admin', 'layouts', 'house', 'job')],
 	personalizationChanged: [
