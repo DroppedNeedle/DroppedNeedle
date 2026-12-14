@@ -27,7 +27,7 @@ use crate::setup::SetupCandidates;
 use droppedneedle_acquire::imports::mount::MountRow;
 use droppedneedle_library::{contrib::ContribProviders, identify::providers::IdentifyProviders};
 use droppedneedle_providers::{
-    acoustid, audiodb, coverart, discogs, geocoding, github, hibp, images, itunes, lastfm,
+    acoustid, audiodb, coverart, discogs, geocoding, github, hibp, images, itunes, jambase, lastfm,
     listenbrainz, lrclib, musicbrainz, plextv::PLEX_TV_BASE, preview, skiddle, spotify,
     ticketmaster, wikidata, youtube,
 };
@@ -122,6 +122,8 @@ pub struct Outbound {
     pub ticketmaster: String,
     /// Skiddle API root: events and the key check.
     pub skiddle: String,
+    /// JamBase Data API root: events, the quota and the key check.
+    pub jambase: String,
     /// Open-Meteo geocoding search URL.
     pub geocoding: String,
     /// Official MusicBrainz API root.
@@ -172,6 +174,7 @@ impl Outbound {
             spotify_cover_cdn: None,
             ticketmaster: ticketmaster::TICKETMASTER_API_URL.to_owned(),
             skiddle: skiddle::SKIDDLE_API_URL.to_owned(),
+            jambase: jambase::JAMBASE_API_URL.to_owned(),
             geocoding: geocoding::GEOCODING_API_URL.to_owned(),
             musicbrainz: musicbrainz::MB_API_BASE.to_owned(),
             brainzmash: musicbrainz::BRAINZMASH_API_BASE.to_owned(),
@@ -204,6 +207,7 @@ impl Outbound {
             commons: self.commons.clone(),
             ticketmaster: self.ticketmaster.clone(),
             skiddle: self.skiddle.clone(),
+            jambase: self.jambase.clone(),
             geocoding: self.geocoding.clone(),
             youtube: self.youtube.clone(),
             youtube_oembed: self.youtube_oembed.clone(),

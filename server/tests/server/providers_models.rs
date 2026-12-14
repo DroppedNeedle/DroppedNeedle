@@ -53,6 +53,8 @@ enum Provider {
     AudioDbAlbumSearch,
     SkiddleArtists,
     SkiddleEvents,
+    JamBaseArtist,
+    JamBaseQuota,
     DiscogsRelease(&'static str),
     DiscogsSearch,
     MusicBrainzRelease(&'static str, &'static [&'static str]),
@@ -616,6 +618,48 @@ const ROWS: &[Row] = &[
         body: include_str!("../fixtures/skiddle/events_for_artist.json"),
         kind: PayloadKind::Decode,
         identity: "/results/0/id",
+    },
+    Row {
+        name: "jambase /artists/id/, artist id",
+        provider: Provider::JamBaseArtist,
+        body: include_str!("../fixtures/jambase/artist_with_events.json"),
+        kind: PayloadKind::Decode,
+        identity: "/artist/identifier",
+    },
+    Row {
+        name: "jambase /artists/id/, event id",
+        provider: Provider::JamBaseArtist,
+        body: include_str!("../fixtures/jambase/artist_with_events.json"),
+        kind: PayloadKind::Decode,
+        identity: "/artist/events/0/identifier",
+    },
+    Row {
+        name: "jambase /artists/id/, event start",
+        provider: Provider::JamBaseArtist,
+        body: include_str!("../fixtures/jambase/artist_with_events.json"),
+        kind: PayloadKind::Decode,
+        identity: "/artist/events/0/startDate",
+    },
+    Row {
+        name: "jambase /artists/id/, event type",
+        provider: Provider::JamBaseArtist,
+        body: include_str!("../fixtures/jambase/artist_with_events.json"),
+        kind: PayloadKind::Decode,
+        identity: "/artist/events/0/@type",
+    },
+    Row {
+        name: "jambase /quota, remaining calls",
+        provider: Provider::JamBaseQuota,
+        body: include_str!("../fixtures/jambase/quota.json"),
+        kind: PayloadKind::Decode,
+        identity: "/remainingCalls",
+    },
+    Row {
+        name: "jambase /quota, period end",
+        provider: Provider::JamBaseQuota,
+        body: include_str!("../fixtures/jambase/quota.json"),
+        kind: PayloadKind::Decode,
+        identity: "/periodEnd",
     },
     Row {
         name: "ticketmaster /attractions.json, act id",
@@ -1237,6 +1281,20 @@ async fn read(provider: Provider, body: &str) -> Result<bool, ProviderError> {
                 .await?;
             Ok(!events.is_empty())
         }
+        Provider::JamBaseArtist => {
+            let artist = jambase(JAMBASE_ARTIST_URL, body)
+                .jambase
+                .artist_with_events("k", JAMBASE_MBID, PRIORITY)
+                .await?;
+            Ok(artist.is_some_and(|artist| !artist.events.is_empty()))
+        }
+        Provider::JamBaseQuota => {
+            let quota = jambase("http://fake/jambase/quota", body)
+                .jambase
+                .quota("k", PRIORITY)
+                .await?;
+            Ok(quota.remaining_calls > 0)
+        }
         Provider::DiscogsRelease(release_id) => {
             let wire = Arc::new(ScriptedWire::new());
             wire.answer(
@@ -1704,6 +1762,23 @@ async fn listenbrainz(read: ListenBrainzRead, body: &str) -> Result<bool, Provid
 
 /// Serves `body` from TheAudioDB's free-key address for `endpoint` and returns
 /// the providers that read it.
+const JAMBASE_MBID: &str = "00000000-0000-4000-8000-000000000001";
+const JAMBASE_ARTIST_URL: &str =
+    "http://fake/jambase/artists/id/musicbrainz:00000000-0000-4000-8000-000000000001";
+
+/// The providers with JamBase answering `body` at `url`.
+fn jambase(url: &str, body: &str) -> Providers {
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer(url, 200, &[], body.as_bytes().to_vec());
+    Providers::unpaced_at(
+        wire,
+        ProviderEndpoints {
+            jambase: "http://fake/jambase".to_owned(),
+            ..ProviderEndpoints::closed()
+        },
+    )
+}
+
 fn audiodb(endpoint: &str, body: &str) -> Providers {
     let wire = Arc::new(ScriptedWire::new());
     wire.answer(

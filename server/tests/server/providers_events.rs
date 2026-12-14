@@ -1,4 +1,4 @@
-//! Geocoding, Skiddle, Ticketmaster, YouTube and GitHub clients over a
+//! Geocoding, Skiddle, JamBase, Ticketmaster, YouTube and GitHub clients over a
 //! scripted wire: the decode of each live wire shape, absence told from
 //! failure, Ticketmaster's page cap, and the YouTube quota file (reserved
 //! before HTTP, charged for dispatched calls, kept across restarts).
@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use droppedneedle_kernel::test_support::ManualClock;
 use droppedneedle_providers::geocoding::DEFAULT_CITY_COUNT;
+use droppedneedle_providers::jambase::{JbEventStatus, JbEventType, JbOfferCategory};
 use droppedneedle_providers::youtube::{SearchKind, YouTubeClient, YouTubeSettings, YoutubeError};
 use serde_json::json;
 
@@ -35,6 +36,17 @@ fn url(path: &str) -> String {
 
 fn json_answer(wire: &ScriptedWire, path: &str, body: serde_json::Value) {
     wire.answer(&url(path), 200, &[], body.to_string());
+}
+
+const JAMBASE_MBID: &str = "00000000-0000-4000-8000-000000000001";
+const JAMBASE_ARTIST: &str = "jambase/artists/id/musicbrainz:00000000-0000-4000-8000-000000000001";
+
+/// The `authorization` header a request carried.
+fn bearer(sent: &Sent) -> Option<&str> {
+    sent.headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+        .map(|(_, value)| value.as_str())
 }
 
 fn sent_to(wire: &ScriptedWire, path: &str) -> Vec<Sent> {
@@ -107,7 +119,7 @@ fn answer_search_found(wire: &ScriptedWire) {
 }
 
 // ---------------------------------------------------------------------------
-// Geocoding, Skiddle, Ticketmaster
+// Geocoding, Skiddle, JamBase, Ticketmaster
 // ---------------------------------------------------------------------------
 
 /// None means absence, never failure: an answer saying "no such" is empty, and
@@ -217,6 +229,76 @@ async fn event_answers_tell_absence_from_failure() {
         other => panic!("skiddle, error envelope on 200: expected a payload error, got {other:?}"),
     }
 
+    // A MusicBrainz id JamBase does not know is HTTP 400 `identifier_invalid`:
+    // no such artist. An artist without upcoming events is an empty list.
+    let (wire, providers) = scripted();
+    wire.answer(
+        &url(JAMBASE_ARTIST),
+        400,
+        &[],
+        include_str!("../fixtures/jambase/artist_unknown.json"),
+    );
+    let unknown = providers
+        .jambase
+        .artist_with_events("k", JAMBASE_MBID, USER)
+        .await;
+    assert!(
+        matches!(unknown, Ok(None)),
+        "jambase, unknown id: {unknown:?}"
+    );
+    let (wire, providers) = scripted();
+    wire.answer(
+        &url(JAMBASE_ARTIST),
+        200,
+        &[],
+        include_str!("../fixtures/jambase/artist_no_events.json"),
+    );
+    let quiet = providers
+        .jambase
+        .artist_with_events("k", JAMBASE_MBID, USER)
+        .await
+        .unwrap()
+        .expect("jambase, artist without events");
+    assert!(quiet.events.is_empty(), "jambase, artist without events");
+
+    // A refused key, any other 400 and an outage are failures, never absence.
+    for (status, body) in [
+        (
+            401,
+            json!({"success": false, "errors": [{"code": "unauthorized"}]}),
+        ),
+        (
+            400,
+            json!({"success": false, "errors": [{"code": "parameter_invalid"}]}),
+        ),
+        (500, json!({"success": false})),
+    ] {
+        let (wire, providers) = scripted();
+        wire.answer(&url(JAMBASE_ARTIST), status, &[], body.to_string());
+        let failed = providers
+            .jambase
+            .artist_with_events("k", JAMBASE_MBID, USER)
+            .await;
+        let typed = match status {
+            401 => matches!(failed, Err(ProviderError::Unauthorized { .. })),
+            400 => matches!(failed, Err(ProviderError::BadRequest { status: 400, .. })),
+            _ => matches!(failed, Err(ProviderError::Server { status: 500, .. })),
+        };
+        assert!(typed, "jambase, {status}: {failed:?}");
+    }
+
+    // A key that cannot ride in a header is refused before anything is sent.
+    let (wire, providers) = scripted();
+    let unsafe_key = providers
+        .jambase
+        .artist_with_events("k\r\nx: y", JAMBASE_MBID, USER)
+        .await;
+    assert!(
+        matches!(unsafe_key, Err(ProviderError::Invalid { .. })),
+        "jambase, unsafe key: {unsafe_key:?}"
+    );
+    assert!(wire.sent().is_empty(), "jambase, unsafe key sent");
+
     // Zero Ticketmaster results are empty answers: the attractions search
     // omits `_embedded`, and the events answer has no pages.
     let (wire, providers) = scripted();
@@ -318,6 +400,103 @@ async fn recorded_event_answers_read_as_answered() {
         .check_key("k", USER)
         .await
         .expect("skiddle key check");
+
+    // JamBase answers an artist and its events in one call, the key as a
+    // bearer token. A festival carries dates only.
+    let (wire, providers) = scripted();
+    wire.answer(
+        &url(JAMBASE_ARTIST),
+        200,
+        &[],
+        include_str!("../fixtures/jambase/artist_with_events.json"),
+    );
+    let artist = providers
+        .jambase
+        .artist_with_events("k", JAMBASE_MBID, USER)
+        .await
+        .unwrap()
+        .expect("jambase artist");
+    assert_eq!(artist.identifier, "jambase:900001", "jambase artist");
+    assert_eq!(artist.events.len(), 2, "jambase artist");
+    let (concert, festival) = (&artist.events[0], &artist.events[1]);
+    assert_eq!(concert.kind, JbEventType::Concert, "jambase concert");
+    assert_eq!(concert.start_date, "2027-03-14T20:00:00", "jambase concert");
+    assert_eq!(
+        concert.status,
+        Some(JbEventStatus::Scheduled),
+        "jambase concert"
+    );
+    assert_eq!(
+        concert.offers[0].category,
+        Some(JbOfferCategory::TicketingLinkPrimary),
+        "jambase concert"
+    );
+    assert_eq!(
+        concert
+            .location
+            .as_ref()
+            .and_then(|venue| venue.address.as_ref())
+            .and_then(|address| address.timezone.as_deref()),
+        Some("America/Los_Angeles"),
+        "jambase concert"
+    );
+    assert_eq!(festival.kind, JbEventType::Festival, "jambase festival");
+    assert_eq!(festival.start_date, "2027-07-02", "jambase festival");
+    assert_eq!(
+        festival.performer[1].performance_date.as_deref(),
+        Some("2027-07-03"),
+        "jambase festival"
+    );
+    let calls = sent_to(&wire, JAMBASE_ARTIST);
+    assert_eq!(calls.len(), 1, "jambase artist");
+    assert_eq!(
+        calls[0].query("expandUpcomingEvents").as_deref(),
+        Some("true"),
+        "jambase artist"
+    );
+    assert_eq!(bearer(&calls[0]), Some("Bearer k"), "jambase artist");
+
+    // An event type this client does not read still decodes, for the caller
+    // to skip.
+    let mut other: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/jambase/artist_with_events.json")).unwrap();
+    other["artist"]["events"][0]["@type"] = json!("Livestream");
+    let (wire, providers) = scripted();
+    json_answer(&wire, JAMBASE_ARTIST, other);
+    let artist = providers
+        .jambase
+        .artist_with_events("k", JAMBASE_MBID, USER)
+        .await
+        .unwrap()
+        .expect("jambase, other event type");
+    assert_eq!(
+        artist.events[0].kind,
+        JbEventType::Other,
+        "jambase, other type"
+    );
+
+    // The quota and the key check read the free quota route.
+    let (wire, providers) = scripted();
+    wire.answer(
+        &url("jambase/quota"),
+        200,
+        &[],
+        include_str!("../fixtures/jambase/quota.json"),
+    );
+    let quota = providers.jambase.quota("k", USER).await.unwrap();
+    assert_eq!(quota.remaining_calls, 963, "jambase quota");
+    assert_eq!(quota.period_end, "2027-01-01T00:00:00Z", "jambase quota");
+    providers
+        .jambase
+        .check_key("k", USER)
+        .await
+        .expect("jambase key check");
+    let calls = sent_to(&wire, "jambase/quota");
+    assert_eq!(calls.len(), 2, "jambase quota");
+    assert!(
+        calls.iter().all(|call| bearer(call) == Some("Bearer k")),
+        "jambase quota"
+    );
 
     // Ticketmaster events for an act with 56 upcoming events: local and
     // absolute start, sale status, a venue with string coordinates, and the

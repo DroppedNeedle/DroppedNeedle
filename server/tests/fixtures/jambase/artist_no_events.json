@@ -1,0 +1,18 @@
+{
+  "success": true,
+  "artist": {
+    "@type": "MusicGroup",
+    "name": "Quiet Placeholder",
+    "identifier": "jambase:900003",
+    "url": "https://www.jambase.com/band/quiet-placeholder",
+    "sameAs": [
+      {
+        "@type": "URL",
+        "identifier": "musicbrainz",
+        "url": "https://musicbrainz.org/artist/00000000-0000-4000-8000-000000000003"
+      }
+    ],
+    "x-numUpcomingEvents": 0,
+    "events": []
+  }
+}

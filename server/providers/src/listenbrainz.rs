@@ -31,6 +31,7 @@ use serde::de::DeserializeOwned;
 
 use crate::RequestPriority;
 use crate::cache::{CacheKey, Policy, ProviderCacheStore, Source};
+use crate::client::header_safe_token;
 use crate::degradation::{IntegrationStatus, record_current};
 use crate::error::{PayloadKind, ProviderError, TransportKind, retry_delay_from_headers};
 use crate::executor::{
@@ -83,8 +84,6 @@ pub const RELEASE_GROUP_BATCH: usize = 25;
 pub const RECORDING_BATCH: usize = 300;
 /// Local ceiling on ids per genre-batch call.
 pub const MAX_GENRE_IDS: usize = 500;
-/// Longest token accepted for a header.
-pub const MAX_TOKEN_LEN: usize = 1024;
 /// The provider name errors carry, and the ListenBrainz rate row.
 pub const SOURCE: &str = "listenbrainz";
 /// The provider name and health key of labs reads, so a labs failure never
@@ -1556,17 +1555,6 @@ fn labs_invalid(reason: &'static str) -> ProviderError {
         provider: LABS_SOURCE,
         reason,
     }
-}
-
-/// Whether a token may ride in a header: non-empty, at most 1024 chars, all
-/// printable ASCII.
-fn header_safe_token(token: &str) -> bool {
-    if token.is_empty() || token.len() > MAX_TOKEN_LEN {
-        return false;
-    }
-    token
-        .chars()
-        .all(|char| ('\u{21}'..='\u{7e}').contains(&char))
 }
 
 /// Non-blank trimmed text, or `None`.
