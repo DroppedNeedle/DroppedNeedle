@@ -13,7 +13,13 @@ use crate::common::TestApp;
 
 #[tokio::test]
 async fn the_list_names_each_broken_thing_once_and_only_to_an_admin() {
-    let app = TestApp::start("problems").await;
+    // slskd's downloads folder is there, so the list is the same before and
+    // after the first look at it.
+    let app = TestApp::start_configured("problems", |mut config| {
+        config.slskd_downloads_path.clone_from(&config.cache_dir);
+        config
+    })
+    .await;
     let admin = app.login_admin().await;
     let headers = [("authorization", admin.as_str())];
     // slskd is on and set up, at an address nothing answers.
