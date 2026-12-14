@@ -36,6 +36,7 @@
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
+	import SeekBar from '$lib/ui/SeekBar.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import Popover from '$lib/ui/Popover.svelte';
 	import RatingStars from '$lib/ui/RatingStars.svelte';
@@ -135,23 +136,8 @@
 		return formatDurationSec(seconds, '0:00');
 	}
 
-	// A drag moves only the thumb; the seek happens once, on release, so a
-	// conversion starts one new pipe per drag rather than one per step. The
-	// drag value stays until `change` reads it: pointerup comes first, and
-	// clearing it there put the old position back, so nothing seeked. It counts
-	// only for the play it was made on: the song may end under a held drag.
-	let scrub = $state.raw<{ play: number; at: number } | null>(null);
-	const dragged = $derived(scrub?.play === playerStore.playId ? scrub.at : null);
-
-	function handleScrub(e: Event): void {
-		scrub = { play: playerStore.playId, at: Number((e.target as HTMLInputElement).value) };
-	}
-
-	function handleSeek(e: Event): void {
-		const mine = dragged !== null;
-		scrub = null;
-		if (mine) playerStore.seekTo(Number((e.target as HTMLInputElement).value));
-	}
+	let seekBar = $state<SeekBar | undefined>(undefined);
+	const shownProgress = $derived(seekBar?.position() ?? playerStore.progress);
 
 	function handleVolume(e: Event): void {
 		playerStore.setVolume(Number((e.target as HTMLInputElement).value));
@@ -203,10 +189,6 @@
 		if (unplayableReason === 'conversion_failed') return "Couldn't convert it";
 		return `Can't play ${formatLabel(playerStore.currentQueueItem?.format)} here`;
 	});
-	const shownProgress = $derived(dragged ?? playerStore.progress);
-	const progressPct = $derived(
-		playerStore.duration > 0 ? Math.min(100, (shownProgress / playerStore.duration) * 100) : 0
-	);
 
 	// ---------- a station ----------
 
@@ -602,22 +584,15 @@
 					]}
 				>
 					<span class="dn-player__time text-right">{formatTime(shownProgress)}</span>
-					<input
-						type="range"
-						class="dn-range dn-range-seek min-w-0 flex-1"
-						style:--fill="{progressPct}%"
-						min="0"
-						max={playerStore.duration || 1}
-						step="any"
-						value={playerStore.duration ? shownProgress : 0}
-						disabled={!playerStore.isSeekable || !playerStore.duration || !!locked}
+					<SeekBar
+						bind:this={seekBar}
+						trackKey={playerStore.playId}
+						value={playerStore.progress}
+						duration={playerStore.duration}
+						disabled={!playerStore.isSeekable || !!locked}
 						title={locked}
-						oninput={handleScrub}
-						onchange={handleSeek}
-						onpointercancel={() => (scrub = null)}
-						onblur={() => (scrub = null)}
-						aria-label="Seek"
-						aria-valuetext="{formatTime(shownProgress)} of {formatTime(playerStore.duration)}"
+						class="min-w-0 flex-1"
+						onseek={(at) => playerStore.seekTo(at)}
 					/>
 					<span class="dn-player__time">{formatTime(playerStore.duration)}</span>
 				</div>

@@ -6,6 +6,7 @@
 	import { onDestroy, tick } from 'svelte';
 	import { SkipBack, SkipForward } from 'lucide-svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
+	import SeekBar from '$lib/ui/SeekBar.svelte';
 	import { formatDurationSec } from '$lib/utils/formatting';
 	import { askJamSteer, sayJamFailed, type JamSteerAsk } from '../queries/jam.svelte';
 	import type { Jam } from '../state/copy';
@@ -35,15 +36,14 @@
 	};
 
 	let press = $state.raw<Press | null>(null);
-	let scrub = $state.raw<{ song: number; at: number } | null>(null);
 	let focused: HTMLElement | null = null;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 
 	const max = $derived(duration && duration > 0 ? duration : 0);
 	const busy = $derived(!!press && !press.missed);
-	const dragging = $derived(!locked && scrub?.song === jam.playing.song_id ? scrub.at : null);
-	const shown = $derived(dragging ?? (busy ? press?.spot : null) ?? place.at);
-	const pct = $derived(max > 0 ? Math.min(100, Math.max(0, (shown / max) * 100)) : 0);
+	const seekValue = $derived((busy ? press?.spot : null) ?? place.at);
+	let seekBar = $state<SeekBar | undefined>(undefined);
+	const shown = $derived(seekBar?.position() ?? seekValue);
 
 	function restoreFocus() {
 		const target = focused;
@@ -152,30 +152,15 @@
 		<span class="w-10 shrink-0 text-right font-mono text-xs text-muted tabular-nums">
 			{formatDurationSec(shown, '0:00')}
 		</span>
-		<input
-			type="range"
-			class="dn-range dn-range-seek min-w-0 flex-1"
-			style:--fill="{pct}%"
-			min="0"
-			{max}
-			step="1"
-			value={shown}
-			disabled={locked || busy || !max}
-			aria-label="Seek"
-			aria-valuetext={max
-				? `${formatDurationSec(shown, '0:00')} of ${formatDurationSec(max, '0:00')}`
-				: undefined}
-			oninput={(e) => (scrub = { song: jam.playing.song_id, at: Number(e.currentTarget.value) })}
-			onpointercancel={() => (scrub = null)}
-			onblur={() => (scrub = null)}
-			onchange={(e) => {
-				const was = scrub;
-				const at = Number(e.currentTarget.value);
-				scrub = null;
-				if (!locked && !busy && max && (!was || was.song === jam.playing.song_id)) {
-					send('seek', e.currentTarget, at);
-				}
-			}}
+		<SeekBar
+			bind:this={seekBar}
+			trackKey={jam.playing.song_id}
+			value={seekValue}
+			duration={max}
+			step={1}
+			disabled={locked || busy}
+			class="min-w-0 flex-1"
+			onseek={(at, el) => send('seek', el, at)}
 		/>
 		<span class="w-10 shrink-0 font-mono text-xs text-muted tabular-nums">
 			{max ? formatDurationSec(max, '0:00') : '--:--'}

@@ -214,6 +214,7 @@
 
 	/* an inset tray set into the panel */
 	.dn-panel[data-look='tray'] {
+		--dn-range-surface: color-mix(in oklab, var(--color-base-100) 70%, var(--panel-metal));
 		border-radius: 0.875rem;
 		background: color-mix(in oklab, var(--color-base-100) 70%, transparent);
 		box-shadow:
@@ -222,7 +223,8 @@
 			0 1px 0 var(--panel-bevel-hi);
 	}
 	:global([data-theme='light']) .dn-panel[data-look='tray'] {
-		background: color-mix(in oklab, var(--color-base-100) 80%, var(--color-base-300));
+		--dn-range-surface: color-mix(in oklab, var(--color-base-100) 80%, var(--color-base-300));
+		background: var(--dn-range-surface);
 		box-shadow:
 			inset 0 2px 5px rgb(0 0 0 / 0.1),
 			inset 0 0 0 1px rgb(0 0 0 / 0.08),
