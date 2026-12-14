@@ -30,11 +30,9 @@ droppedneedle_kernel::sql! {
     pub(super) NEW_PLAYLISTS = "SELECT p.id FROM catalog_playlists p \
         WHERE NOT EXISTS (SELECT 1 FROM compat_jellyfin_ids j \
         WHERE j.kind = 'playlist' AND j.internal_id = p.id AND j.current = 1)";
-    /// Every genre name an answer can carry: the genre rows, the tags and
-    /// the albums' own genre, which an album keeps after its tracks lose it.
-    pub(super) GENRE_NAMES = "SELECT name FROM local_track_genres \
-        UNION SELECT genre FROM local_tracks WHERE genre IS NOT NULL \
-        UNION SELECT primary_genre FROM local_albums WHERE primary_genre IS NOT NULL";
+    /// Every genre name an answer can carry: tracks, albums, and the genre
+    /// lists all read `local_track_genres` alone.
+    pub(super) GENRE_NAMES = "SELECT DISTINCT name FROM local_track_genres";
     /// Album ids a merge retired, as rows and as merge aliases.
     pub(super) RETIRED_ALBUMS = "SELECT id FROM local_albums \
         WHERE retired_into_album_id IS NOT NULL \

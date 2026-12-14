@@ -103,7 +103,7 @@ pub struct TrackView {
     pub album_artist_id: Option<String>,
     /// All credited live album artists in tag position order.
     pub album_artists: Vec<AlbumArtistCredit>,
-    pub genre: Option<String>,
+    pub genres: Vec<String>,
     pub file_format: Option<String>,
     /// Source bitrate in kbps.
     pub bitrate: Option<u32>,
@@ -197,7 +197,7 @@ pub struct AlbumView {
     pub year: Option<i32>,
     /// Original release date, `YYYY[-MM[-DD]]`, when the catalog has one.
     pub release_date: Option<String>,
-    pub genre: Option<String>,
+    pub genres: Vec<String>,
     pub track_count: usize,
     pub total_duration_seconds: Option<f64>,
     /// Unix seconds added.

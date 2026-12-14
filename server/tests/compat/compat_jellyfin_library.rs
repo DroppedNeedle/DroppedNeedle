@@ -501,6 +501,20 @@ async fn login_echoes_the_app_password_and_users_me_matches() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn browse_query_dialects() {
     let rig = CompatApp::start("jf-browse").await;
+    // Give One a second genre the way a scan writes a two-genre tag.
+    rig.app
+        .seed(
+            "INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source) \
+             SELECT id, 1, 'Shoegaze', 'shoegaze', 'local' FROM local_tracks \
+             WHERE relative_path = 'U2/Achtung Baby/03 One.mp3'; \
+             UPDATE local_tracks SET genre = 'Rock; Shoegaze', genre_folded = 'rock; shoegaze' \
+             WHERE relative_path = 'U2/Achtung Baby/03 One.mp3'; \
+             UPDATE local_albums SET primary_genre = 'Rock; Shoegaze' \
+             WHERE id = (SELECT local_album_id FROM local_tracks \
+             WHERE relative_path = 'U2/Achtung Baby/03 One.mp3'); \
+             UPDATE library_catalog_revision SET value = value + 1;",
+        )
+        .await;
     let auth = finamp(&rig.secret);
     let names = |page: &Value| -> Vec<String> {
         let items = page.get("Items").unwrap_or(page);
@@ -512,7 +526,9 @@ async fn browse_query_dialects() {
             .collect()
     };
     let airbag = track_id(&rig, &auth, "Airbag").await;
+    let one_song = track_id(&rig, &auth, "One").await;
     let ok_computer = album_id(&rig, &auth, "OK Computer").await;
+    let achtung_baby = album_id(&rig, &auth, "Achtung Baby").await;
     let guest = artist_id(&rig, &auth, "Artist One").await;
     let radiohead = artist_id(&rig, &auth, "Radiohead").await;
     let views = json(&rig, "/jellyfin/UserViews", &auth).await;
@@ -606,8 +622,14 @@ async fn browse_query_dialects() {
             "/jellyfin/Artists/AlbumArtists".to_owned(),
             vec!["Massive Attack", "Radiohead", "U2", "Various Artists", "ユキ"],
         ),
-        ("/jellyfin/Genres".to_owned(), vec!["Alternative Rock", "Rock"]),
-        ("/jellyfin/MusicGenres".to_owned(), vec!["Alternative Rock", "Rock"]),
+        (
+            "/jellyfin/Genres".to_owned(),
+            vec!["Alternative Rock", "Rock", "Shoegaze"],
+        ),
+        (
+            "/jellyfin/MusicGenres".to_owned(),
+            vec!["Alternative Rock", "Rock", "Shoegaze"],
+        ),
         // Similar and InstantMix resolve through the artist; unknown is empty.
         (
             format!("/jellyfin/Items/{airbag}/Similar"),
@@ -682,12 +704,28 @@ async fn browse_query_dialects() {
     assert_eq!(
         filters,
         json!({
-            "Genres": ["Alternative Rock", "Rock"],
+            "Genres": ["Alternative Rock", "Rock", "Shoegaze"],
             "Tags": [],
             "OfficialRatings": [],
             "Years": [1991, 1997, 1998, 2001, 2015],
         })
     );
+    // Multi-genre album and track both carry all split genres in Genres and GenreItems.
+    for (label, id) in [("album", &achtung_baby), ("track", &one_song)] {
+        let item = json(&rig, &format!("/jellyfin/Items/{id}"), &auth).await;
+        assert_eq!(
+            item["Genres"],
+            json!(["Rock", "Shoegaze"]),
+            "{label}: {item}"
+        );
+        let item_genres: Vec<&str> = item["GenreItems"]
+            .as_array()
+            .expect("GenreItems")
+            .iter()
+            .map(|g| g["Name"].as_str().expect("genre name"))
+            .collect();
+        assert_eq!(item_genres, ["Rock", "Shoegaze"], "{label}: {item}");
+    }
     // .NET "O" dates keep seven fractional digits even on whole seconds.
     let album = json(&rig, &format!("/jellyfin/Items/{ok_computer}"), &auth).await;
     let created = album["DateCreated"].as_str().expect("DateCreated");

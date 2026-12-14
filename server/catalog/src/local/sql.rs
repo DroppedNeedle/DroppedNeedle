@@ -322,7 +322,7 @@ droppedneedle_kernel::sql! {
     /// must have one of them (1) or none (0), the track bound as
     /// [`album_min_tracks!`] binds it, the user whose stars it keeps (or NULL)
     /// and [`rated_within!`]'s binds, the optional album-id JSON array twice,
-    /// the optional folded genre three times, `year_from` twice, `year_to`
+    /// the optional folded genre twice, `year_from` twice, `year_to`
     /// twice, then the lossless format filter (`? IS NULL`, the comma-wrapped
     /// lossless format list, and `1` for lossless or `0` for lossy).
     pub(crate) fragment ALBUM_FILTER = (owned_album!("a"))
@@ -342,10 +342,6 @@ droppedneedle_kernel::sql! {
              FROM local_track_genres g \
              CROSS JOIN local_tracks tg ON tg.id = g.local_track_id AND tg.availability = 'indexed' \
              WHERE g.folded_name = ? \
-             UNION ALL \
-             SELECT tg2.local_album_id \
-             FROM local_tracks tg2 \
-             WHERE tg2.genre_folded = ? AND tg2.availability = 'indexed' \
          )) \
          AND (? IS NULL OR " + ALBUM_RELEASE_YEAR + " >= ?) \
          AND (? IS NULL OR " + ALBUM_RELEASE_YEAR + " <= ?) \
@@ -531,8 +527,8 @@ droppedneedle_kernel::sql! {
         " AS recording_mbid, tgi.release_group_mbid AS release_group_mbid, \
          tai.provider_artist_id AS artist_mbid, tbi.provider_artist_id AS album_artist_mbid, \
          t.disc_number AS disc_number, t.track_number AS track_number, t.year AS year, \
-         COALESCE((SELECT g.name FROM local_track_genres g \
-         WHERE g.local_track_id = t.id ORDER BY g.position LIMIT 1), t.genre) AS genre, \
+         (SELECT g.name FROM local_track_genres g \
+         WHERE g.local_track_id = t.id ORDER BY g.position LIMIT 1) AS genre, \
          t.duration_seconds AS duration_seconds, ",
         track_codec!("t"),
         " AS format, \
@@ -564,7 +560,7 @@ droppedneedle_kernel::sql! {
             ON tbi.local_artist_id = tal.album_artist_id AND tbi.provider = 'musicbrainz'";
     /// The album, artist, genre, format, rating and lossless filters of the
     /// track list, after its text filter: the album twice, the artist twice,
-    /// the genre three times, the formats (`,flac,alac,`, as [`track_codec!`]
+    /// the genre twice, the formats (`,flac,alac,`, as [`track_codec!`]
     /// names them) twice and whether the track must be in one of them (1)
     /// or none (0), the user whose stars it keeps (or NULL) and
     /// [`rated_within!`]'s binds, then the lossless codec filter (`? IS NULL`,
@@ -574,8 +570,7 @@ droppedneedle_kernel::sql! {
         AND (? IS NULL OR EXISTS (SELECT 1 FROM local_track_artists x \
         WHERE x.local_track_id = t.id AND x.local_artist_id = ?)) \
         AND (? IS NULL OR EXISTS (SELECT 1 FROM local_track_genres g \
-        WHERE g.local_track_id = t.id AND g.folded_name = ?) \
-        OR t.genre_folded = ?) \
+        WHERE g.local_track_id = t.id AND g.folded_name = ?)) \
         AND (? IS NULL OR (instr(?, ',' || LOWER(" + (track_codec!("t")) + ") || ',') > 0) = ?) \
         AND (? IS NULL OR " + (rated_within!("track", "t.id")) + ") \
         AND (? IS NULL OR (instr(?, ',' || LOWER(" + (track_codec!("t")) + ") || ',') > 0) = ?)";
@@ -686,18 +681,11 @@ droppedneedle_kernel::sql! {
     /// indexed tracks and art of its own.
     family ARTIST_ART_IN = artist_art_in;
     /// Genres by track count, name tiebreak.
-    pub(crate) GENRES = "WITH tagged(track_id, album_id, folded, name) AS ( \
-        SELECT g.local_track_id, t.local_album_id, g.folded_name, g.name \
+    pub(crate) GENRES = "SELECT g.folded_name AS folded_name, MIN(g.name) AS name, \
+        COUNT(*) AS track_count, COUNT(DISTINCT t.local_album_id) AS album_count \
         FROM local_track_genres g \
         JOIN local_tracks t ON t.id = g.local_track_id AND " + LIVE_TRACK + " \
-        UNION \
-        SELECT t.id, t.local_album_id, t.genre_folded, t.genre FROM local_tracks t \
-        WHERE " + LIVE_TRACK + " AND t.genre_folded IS NOT NULL AND t.genre_folded != '') \
-        SELECT g.folded AS folded_name, MIN(g.name) AS name, \
-        COUNT(DISTINCT g.track_id) AS track_count, \
-        COUNT(DISTINCT g.album_id) AS album_count \
-        FROM tagged g \
-        GROUP BY g.folded ORDER BY track_count DESC, name ASC";
+        GROUP BY g.folded_name ORDER BY track_count DESC, name ASC";
     /// The track projection for picked ids.
     family TRACKS_IN = tracks_in;
 
@@ -1171,7 +1159,7 @@ droppedneedle_kernel::sql! {
          t.disc_number AS disc_number, t.track_number AS track_number, t.year AS year, \
          (SELECT group_concat(name, char(31)) FROM (SELECT g.name AS name FROM local_track_genres g \
          WHERE g.local_track_id = t.id ORDER BY g.position)) AS genres, \
-         t.genre AS tag_genre, t.duration_seconds AS duration_seconds, \
+         t.duration_seconds AS duration_seconds, \
          LOWER(t.file_format) AS format, t.bit_rate AS bit_rate, t.sample_rate AS sample_rate, \
          t.bit_depth AS bit_depth, t.channels AS channels, t.file_size_bytes AS file_size_bytes, \
          t.relative_path AS relative_path, \
@@ -1208,12 +1196,12 @@ droppedneedle_kernel::sql! {
     family PLAYER_TRACKS_IN = player_tracks_in;
     /// The player projection for the streamable tracks of some recordings.
     family PLAYER_TRACKS_OF_RECORDINGS = player_tracks_of_recordings;
-    /// One genre on track `t`, folded: the genre twice.
-    pub(crate) fragment TRACK_GENRE_MATCH = "(EXISTS (SELECT 1 FROM local_track_genres g \
-        WHERE g.local_track_id = t.id AND g.folded_name = ?) OR t.genre_folded = ?)";
+    /// One genre on track `t`, folded: the genre once.
+    pub(crate) fragment TRACK_GENRE_MATCH = "EXISTS (SELECT 1 FROM local_track_genres g \
+        WHERE g.local_track_id = t.id AND g.folded_name = ?)";
     /// The player track filters that never steer a plan, written only when
     /// one of them is set, each skipped when its first bind is NULL: the
-    /// credited artists as a JSON list twice, the genre three times, the
+    /// credited artists as a JSON list twice, the genre twice, the
     /// exact artist name three times.
     pub(crate) fragment PLAYER_TRACK_SCOPE = " AND (? IS NULL OR EXISTS (SELECT 1 \
         FROM local_track_artists x WHERE x.local_track_id = t.id \
@@ -1361,11 +1349,16 @@ droppedneedle_kernel::sql! {
         WHERE user_id = ? AND local_track_id IS NULL AND local_album_id IS NOT NULL \
         GROUP BY local_album_id) GROUP BY id";
 
-    /// Album extras appended to the shared album columns. The release date
-    /// is kept only when every indexed track has the same one, as Navidrome
-    /// does. The release type is the one most indexed tracks carry, trimmed
-    /// and lowercased, the first by name on a tie, and NULL when none has one.
-    pub(crate) fragment ALBUM_EXTRAS = "a.primary_genre AS primary_genre, \
+    /// Album extras appended to the shared album columns. Genres come from the
+    /// album's indexed tracks, most common first then by name, unit-separated.
+    /// The release date is kept only when every indexed track has the same one,
+    /// as Navidrome does. The release type is the one most indexed tracks carry,
+    /// trimmed and lowercased, the first by name on a tie, and NULL when none has one.
+    pub(crate) fragment ALBUM_EXTRAS = "(SELECT group_concat(name, char(31)) FROM ( \
+         SELECT MIN(g.name) AS name FROM local_tracks gt INDEXED BY idx_local_tracks_album_availability \
+         CROSS JOIN local_track_genres g ON g.local_track_id = gt.id \
+         WHERE " + (album_track!("gt", "a.id")) + " \
+         GROUP BY g.folded_name ORDER BY COUNT(*) DESC, name ASC)) AS genres, \
         a.album_artist_sort_name AS album_sort_name, \
         a.original_release_date AS original_release_date, \
         CASE WHEN COUNT(h.release_date) = COUNT(t.id) \
@@ -1398,10 +1391,12 @@ droppedneedle_kernel::sql! {
         JOIN local_track_artists x ON x.local_track_id = t.id \
         WHERE t.local_album_id = a.id AND t.availability = 'indexed' \
         AND x.local_artist_id IN (SELECT value FROM json_each(?)))";
-    /// Albums with a streamable track of one genre (bound twice).
-    pub(crate) fragment PLAYER_ALBUM_GENRE = " AND EXISTS (SELECT 1 FROM local_tracks t \
-        WHERE t.local_album_id = a.id AND t.availability = 'indexed' AND "
-        + TRACK_GENRE_MATCH + ")";
+    /// Albums with a streamable track of one genre (bound once).
+    pub(crate) fragment PLAYER_ALBUM_GENRE = " AND a.id IN ( \
+        SELECT tg.local_album_id \
+        FROM local_track_genres g \
+        CROSS JOIN local_tracks tg ON tg.id = g.local_track_id AND tg.availability = 'indexed' \
+        WHERE g.folded_name = ?)";
     /// One page of player album ids in a catalog order.
     family PLAYER_ALBUM_PAGE = player_album_page;
     /// How many albums pass the player filters.
@@ -3194,7 +3189,7 @@ pub(crate) fn player_keyed_tracks_unplayed_count(shape: TrackShape, key: KeyedBy
 /// leaves few albums, which with statistics turns the id walk of an
 /// unplayed page into a sort. Binds, in order: the album artist twice, the album
 /// artists as a JSON list twice, the [`PLAYER_ALBUM_SCOPE`] binds when scoped,
-/// the appears-on artists three times, the genre twice, the played ids as a JSON
+/// the appears-on artists three times, the genre once, the played ids as a JSON
 /// list.
 fn player_album_filter(shape: AlbumShape) -> String {
     let mut text = owned_album!("a").to_owned();

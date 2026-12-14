@@ -50,7 +50,9 @@ pub(crate) const LIBRARY: &str = "INSERT INTO local_artists (id, display_name, f
     'r1', 'Mysterons', 'mysterons', 'Portishead', 'portishead', 'Dummy', 'dummy', 'Portishead', \
     'portishead', 1, 'Trip Hop', 'trip hop', 305.0, 'flac', 'scan', 1, 'automatic'); \
     INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role) \
-    VALUES ('trk-1', 0, 'art-1', 'main');";
+    VALUES ('trk-1', 0, 'art-1', 'main'); \
+    INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source) \
+    VALUES ('trk-1', 0, 'Trip Hop', 'trip hop', 'local');";
 
 /// The whole app with both protocols on, over the seeded catalog.
 async fn app(tag: &str) -> CompatApp {
@@ -193,6 +195,10 @@ const RELEASE_COUNTS: &str = "INSERT INTO local_album_external_identities \
     INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role) \
     VALUES ('trk-2', 0, 'art-1', 'main'), ('trk-3', 0, 'art-1', 'main'), \
     ('trk-4', 0, 'art-1', 'main'); \
+    INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source) \
+    VALUES ('trk-2', 0, 'Trip Hop', 'trip hop', 'local'), \
+    ('trk-3', 0, 'Trip Hop', 'trip hop', 'local'), \
+    ('trk-4', 0, 'Trip Hop', 'trip hop', 'local'); \
     INSERT INTO local_track_edition_tags (local_track_id, total_discs, total_tracks) VALUES \
     ('trk-1', NULL, 10), ('trk-2', 2, 3), ('trk-3', 2, 4), ('trk-4', NULL, NULL);";
 
