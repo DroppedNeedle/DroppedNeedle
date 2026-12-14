@@ -446,22 +446,102 @@ describe('PreviewReviewWorkspace', () => {
 		expect(h.onDiscard).toHaveBeenCalled();
 	});
 
-	it('surfaces real cover replacement chip from ArtworkChoice output_kind', async () => {
+	it('names a cover, a tag repair and a lyrics file instead of saying nothing changes', async () => {
 		const coverAlbum = {
 			...worthAlbum,
 			items: [
 				{
 					...worthAlbum.items[0],
-					diff: { artwork_changed: true, generated: true, field_mutations: [] },
+					ordinal: 0,
+					will_fetch_on_apply: [],
+					diff: {
+						tags_changed: true,
+						artwork_changed: true,
+						generated: true,
+						field_mutations: []
+					},
 					artwork_choices: [{ output_kind: 'external_art', destination_relative_path: 'cover.jpg' }]
 				}
 			]
 		};
+		const layoutAlbum = {
+			...worthAlbum,
+			bundle_ordinal: 2,
+			local_album_id: 'album-layout',
+			title: 'OK Computer',
+			has_cover: false,
+			items: [
+				{
+					...routineAlbum.items[0],
+					ordinal: 0,
+					item_id: 'item-layout',
+					local_album_id: 'album-layout',
+					source_relative_path: 'Radiohead/OK Computer/01 Airbag.flac',
+					destination_relative_path: 'Radiohead/OK Computer/01 Airbag.flac',
+					desired_document: { fields: [{ name: 'title', value: 'Airbag' }] },
+					diff: {
+						tags_changed: true,
+						path_changed: false,
+						field_mutations: []
+					},
+					will_fetch_on_apply: []
+				}
+			]
+		};
+		const lyricsAlbum = {
+			...worthAlbum,
+			bundle_ordinal: 3,
+			local_album_id: 'album-lyrics',
+			title: 'Amnesiac',
+			has_cover: false,
+			items: [
+				{
+					...routineAlbum.items[0],
+					ordinal: 0,
+					item_id: 'item-lyrics',
+					local_album_id: 'album-lyrics',
+					source_relative_path: 'Radiohead/Amnesiac/01 Packt.flac',
+					destination_relative_path: 'Radiohead/Amnesiac/01 Packt.flac',
+					desired_document: { fields: [{ name: 'title', value: 'Packt' }] },
+					diff: {
+						tags_changed: false,
+						path_changed: false,
+						field_mutations: [],
+						generated: [
+							{ kind: 'lyrics', destination_relative_path: 'Radiohead/Amnesiac/01 Packt.lrc' }
+						]
+					},
+					will_fetch_on_apply: []
+				}
+			]
+		};
 		h.albumsPages.data = {
-			pages: [{ items: [coverAlbum], total: 1, next_cursor: null }]
+			pages: [
+				{
+					items: [coverAlbum, layoutAlbum, lyricsAlbum],
+					total: 3,
+					next_cursor: null
+				}
+			]
 		};
 		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
 		await expect.element(page.getByText('Replaces cover')).toBeVisible();
+		await expect.element(page.getByText('TAG LAYOUT 1', { exact: true })).toBeVisible();
+		// An embedded cover is sent as a tag change too, and is not a repair.
+		await expect.element(page.getByText(/TAG LAYOUT 1 ·/)).not.toBeInTheDocument();
+		await expect.element(page.getByText('LYRICS 1', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('NO FILE CHANGES')).not.toBeInTheDocument();
+
+		await page.getByRole('button', { name: 'Toggle OK Computer tracks' }).click();
+		await expect.element(page.getByText('Layout', { exact: true })).toBeVisible();
+		await page.getByRole('button', { name: 'Inspect file changes for 01 Airbag.flac' }).click();
+		await expect
+			.element(page.getByRole('heading', { name: 'Tag changes', exact: true }))
+			.toBeVisible();
+		await expect
+			.element(page.getByText('Only how the tags are stored changes. Every value stays the same.'))
+			.toBeVisible();
+		await expect.element(page.getByText('No tag changes for this file.')).not.toBeInTheDocument();
 	});
 
 	it('skips BUNDLE_BLOCKED and triggers override_external_edit replan for TAKEN_OVER needs_call albums', async () => {

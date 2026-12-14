@@ -13,6 +13,8 @@
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import {
 		albumWarnings,
+		isRecord,
+		isTagLayoutOnlyChange,
 		managementAudioFormat,
 		managementPlanTitle,
 		managementReasonLabel
@@ -114,6 +116,8 @@
 	const summaryStats = $derived.by(() => {
 		let renames = 0;
 		let tagMutations = 0;
+		let tagLayouts = 0;
+		let lyricsFiles = 0;
 		let embeddedArtCount = 0;
 		let hasExternalArt = false;
 		let replacesCover = false;
@@ -121,6 +125,14 @@
 			if (item.diff?.path_changed) renames += 1;
 			const muts = Array.isArray(item.diff?.field_mutations) ? item.diff.field_mutations.length : 0;
 			tagMutations += muts;
+			if (isTagLayoutOnlyChange(item)) tagLayouts += 1;
+			if (
+				[item.diff?.generated, item.diff?.removed_generated]
+					.flat()
+					.some((file) => isRecord(file) && file.kind === 'lyrics')
+			) {
+				lyricsFiles += 1;
+			}
 			const art = itemArtworkSummary(item);
 			if (art.hasEmbed) embeddedArtCount += 1;
 			if (art.hasExternal) hasExternalArt = true;
@@ -133,8 +145,10 @@
 		if (folderChanged) ops.push('MOVE');
 		if (renames > 0) ops.push(`RENAME ${renames}`);
 		if (tagMutations > 0) ops.push(`TAGS ${tagMutations}`);
+		if (tagLayouts > 0) ops.push(`TAG LAYOUT ${tagLayouts}`);
 		if (embeddedArtCount > 0) ops.push(`ART ${embeddedArtCount}`);
 		else if (hasExternalArt && !replacesCover) ops.push('COVER');
+		if (lyricsFiles > 0) ops.push(`LYRICS ${lyricsFiles}`);
 		return {
 			ops: ops.join(' · ') || (replacesCover ? '' : 'NO FILE CHANGES'),
 			warnings,
@@ -460,7 +474,7 @@
 											{/each}
 										</div>
 									{:else}
-										<span class="text-muted">-</span>
+										<span class="text-muted">{isTagLayoutOnlyChange(item) ? 'Layout' : '-'}</span>
 									{/if}
 								</td>
 								<td class="whitespace-nowrap px-3 py-2 text-muted">

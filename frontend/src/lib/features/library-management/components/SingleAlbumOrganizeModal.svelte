@@ -64,6 +64,7 @@
 		firstDeferredSource,
 		formatManagementValue,
 		isRecord,
+		isTagLayoutOnlyChange,
 		managementAudioFormat,
 		managementCustomTagDiffs,
 		managementFieldDiffs,
@@ -78,6 +79,7 @@
 		managementStaleBannerDetail,
 		managementStringList,
 		qualifiedManagementReasonLabel,
+		TAG_LAYOUT_ONLY_NOTE,
 		titleManagementValue
 	} from './LibraryManagementDisplay';
 
@@ -1085,6 +1087,10 @@
 										</div>
 									{:else}
 										<p class="mt-1 text-xs text-muted">Path unchanged</p>
+									{/if}
+
+									{#if isTagLayoutOnlyChange(item)}
+										<p class="mt-1 text-xs text-muted">{TAG_LAYOUT_ONLY_NOTE}</p>
 									{/if}
 
 									{#if hasDetails}
