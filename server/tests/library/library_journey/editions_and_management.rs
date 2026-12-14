@@ -4660,16 +4660,33 @@ async fn library_management_custom_edition_journey() {
     use droppedneedle_library::management::models::{Selection, SelectionKind};
     use droppedneedle_library::management::service::{Management, PreviewRequest};
     use droppedneedle_library::management::settings as lm;
-    use droppedneedle_library::tags::{TagField, read_fields};
+    use droppedneedle_library::tags::{TagEdit, TagField, read_fields, save_tags};
 
     let (scratch, library, music) = bare_library("lib-management-custom").await;
     let file = plant(&music, "custom/sealed track.flac", "management_full.flac");
+    let file2 = plant(&music, "custom/sealed track 2.flac", "management_full.flac");
+    save_tags(
+        &file2,
+        &[
+            TagEdit::new(TagField::Title, vec!["Second Track".to_owned()]),
+            TagEdit::new(TagField::TrackNumber, vec!["2".to_owned()]),
+            TagEdit::new(TagField::Genre, vec!["Jazz".to_owned()]),
+            TagEdit::new(TagField::MusicBrainzReleaseTrackId, Vec::new()),
+            TagEdit::new(TagField::MusicBrainzRecordingId, Vec::new()),
+        ],
+    )
+    .expect("second track tagged");
     add_music_root(&library, &music).await;
     let track = library
         .scan_store
         .track_at("music", "custom/sealed track.flac")
         .unwrap()
         .expect("track indexed");
+    let track2 = library
+        .scan_store
+        .track_at("music", "custom/sealed track 2.flac")
+        .unwrap()
+        .expect("second track indexed");
     let album = library
         .scan_store
         .album_for_track(&track)
@@ -4714,16 +4731,19 @@ async fn library_management_custom_edition_journey() {
         "UPDATE local_album_external_identities SET release_mbid = NULL, \
          row_revision = row_revision + 1 WHERE local_album_id = '{album}'; \
          UPDATE local_track_external_identities SET release_mbid = NULL, \
-         release_track_mbid = NULL WHERE local_track_id = '{track}'; \
+         release_track_mbid = NULL WHERE local_track_id IN ('{track}', '{track2}'); \
          INSERT INTO library_custom_edition_manifests (id, local_album_id, version, \
          release_group_mbid, album_title, album_artist_name, artist_mbid, album_metadata_json, \
          source_album_revision, input_revision, content_hash, sealed_by_user_id, sealed_at) \
          VALUES ('manifest-1', '{album}', 1, 'group-1', 'Sealed Album', 'Sealed Artist', NULL, \
-         '{{\"year\": 2001}}', 1, 'input', 'hash', 'admin', 0); \
+         '{{\"year\": 2001, \"primary_genre\": \"Electronic; Ambient\"}}', 1, 'input', 'hash', 'admin', 0); \
          INSERT INTO library_custom_edition_tracks (manifest_id, ordinal, local_track_id, \
          source_track_revision, stat_revision, tag_revision, title, artist_name, album_title, \
-         album_artist_name, disc_number, track_number) VALUES ('manifest-1', 0, '{track}', 1, \
-         's', 't', 'Sealed Title', 'Sealed Artist', 'Sealed Album', 'Sealed Artist', 1, 1); \
+         album_artist_name, disc_number, track_number, metadata_json) VALUES \
+         ('manifest-1', 0, '{track}', 1, 's', 't', 'Sealed Title', 'Sealed Artist', 'Sealed Album', \
+         'Sealed Artist', 1, 1, '{{\"genre\": \"Electronic; Ambient\"}}'), \
+         ('manifest-1', 1, '{track2}', 1, 's2', 't2', 'Sealed Second', 'Sealed Artist', 'Sealed Album', \
+         'Sealed Artist', 1, 2, '{{\"genre\": \"Jazz\"}}'); \
          INSERT INTO library_custom_edition_active (local_album_id, manifest_id, activated_at) \
          VALUES ('{album}', 'manifest-1', 0);"
     ))
@@ -4771,7 +4791,7 @@ async fn library_management_custom_edition_journey() {
         .items;
     assert_eq!(
         filtered_items.len(),
-        1,
+        2,
         "organizer genre filter must find the album by its second track genre in local_track_genres"
     );
     // An accented genre query must fold via fold_text just like local_track_genres.folded_name.
@@ -4814,7 +4834,7 @@ async fn library_management_custom_edition_journey() {
         .items;
     assert_eq!(
         accented_items.len(),
-        1,
+        2,
         "organizer genre filter must fold accented queries like 'Électro' against folded_name"
     );
     let preview = |key: &str| PreviewRequest {
@@ -4851,13 +4871,31 @@ async fn library_management_custom_edition_journey() {
             |row| row.get(0),
         )
         .expect("managed path");
+    let rel2: String = db()
+        .query_row(
+            "SELECT relative_path FROM local_tracks WHERE id = ?1",
+            [&track2],
+            |row| row.get(0),
+        )
+        .expect("second managed path");
     let fields = read_fields(track_file(&music.join(&rel))).expect("managed tags");
+    let fields2 = read_fields(track_file(&music.join(&rel2))).expect("second managed tags");
     assert_eq!(fields[&TagField::Title], vec!["Sealed Title".to_owned()]);
     assert_eq!(fields[&TagField::Album], vec!["Sealed Album".to_owned()]);
     assert_eq!(
         fields[&TagField::MusicBrainzReleaseId],
         release_id_before,
         "no release id is written for a custom edition"
+    );
+    assert_eq!(
+        fields[&TagField::Genre],
+        ["Electronic", "Ambient"],
+        "first file keeps its own genres verbatim"
+    );
+    assert_eq!(
+        fields2[&TagField::Genre],
+        ["Jazz"],
+        "second file keeps its own genre without pooling its neighbour's"
     );
 
     // A file added since the seal: the album waits for a new seal.

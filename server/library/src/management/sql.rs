@@ -187,9 +187,9 @@ droppedneedle_kernel::sql! {
     pub(super) ALBUM_INDEXED_TRACK_IDS = "SELECT id FROM local_tracks WHERE local_album_id = ?1 AND +availability = 'indexed' \
          ORDER BY id";
     pub(super) LOCAL_ALBUM_FACTS = "SELECT title, album_artist_name, album_artist_sort_name, year, \
-         original_release_date, primary_genre, is_compilation FROM local_albums WHERE id = ?1";
+         original_release_date, is_compilation FROM local_albums WHERE id = ?1";
     pub(super) LOCAL_ALBUM_TRACKS = "SELECT id, title, artist_name, artist_sort, disc_number, \
-         track_number, duration_seconds, genre, disc_subtitle FROM local_tracks \
+         track_number, duration_seconds, disc_subtitle FROM local_tracks \
          WHERE local_album_id = ?1 AND availability = 'indexed' \
          ORDER BY disc_number, track_number, id";
     pub(super) LOCAL_ALBUM_TAG_REVISIONS = "SELECT id, COALESCE(tag_revision, '') AS tag_revision \
@@ -1492,7 +1492,6 @@ droppedneedle_kernel::sql! {
         album_artist_sort_name: Option<String>,
         year: Option<i64>,
         original_release_date: Option<String>,
-        primary_genre: Option<String>,
         is_compilation: bool,
     }
     pub(super) row LocalAlbumTrack for [LOCAL_ALBUM_TRACKS] {
@@ -1503,7 +1502,6 @@ droppedneedle_kernel::sql! {
         disc_number: i64,
         track_number: i64,
         duration_seconds: Option<f64>,
-        genre: Option<String>,
         disc_subtitle: Option<String>,
     }
     pub(super) row LocalTrackTagRevision for [LOCAL_ALBUM_TAG_REVISIONS] {
