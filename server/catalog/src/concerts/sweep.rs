@@ -12,7 +12,8 @@
 //! A failing artist is logged and marked on its cursor, then waits for the
 //! next sweep; the sweep itself never stops for one artist. Each source has
 //! a daily budget of artist checks, less the checks it made in the last 24
-//! hours, so a sweep kicked again the same day never spends a day twice.
+//! hours, and catch-up and kicked sweeps skip artists checked recently, so
+//! neither a restart nor a settings save spends a day twice.
 //! Ticketmaster's free tier allows 5,000 calls a day and a steady-state
 //! artist costs about 1.14 calls, hence [`MAX_ARTISTS_PER_DAY`]; JamBase's
 //! comes from its monthly quota. The least recently checked go first and
@@ -252,9 +253,8 @@ impl ConcertsSweep {
     }
 
     /// The artists `source` checks this run: least recently checked first,
-    /// up to what is left of its daily `budget`. `skip_recent_hours` drops artists checked within the window
-    /// (the boot catch-up uses it so a restart does not spend the day's
-    /// quota twice).
+    /// up to what is left of its daily `budget`. `skip_recent_hours` drops
+    /// artists checked within the window (catch-up and kicked sweeps).
     async fn sweep_set(
         &self,
         source: EventSource,

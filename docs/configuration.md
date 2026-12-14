@@ -119,7 +119,7 @@ services:
 | Last.fm scrobbling switch and app key (admin, once per instance; existing keys scrobble free, new keys require Last.fm Pro once) | Settings > Last.fm |
 | YouTube API key | Settings > YouTube |
 | Spotify client ID and secret | Settings > Spotify |
-| Ticketmaster, JamBase and Skiddle keys, sweep scope, which source wins when two list the same gig. A JamBase key is personal and non-commercial; its 1,000 calls a month are spread over the month, so with many followed artists each is checked about once a month | Settings > Live Events |
+| Ticketmaster, JamBase and Skiddle keys, sweep scope, which source wins when two list the same gig. A JamBase key is personal and non-commercial; its 1,000 calls a month are spread over the month, so with many followed artists each is checked about once a month. Saving starts a sweep of the artists not checked in the last 20 hours; the rest wait for the daily one | Settings > Live Events |
 | ListenBrainz recommendations, on by default (admin) | Settings > ListenBrainz |
 | Buy links | Settings > Get it |
 | Scrobbling and discovery accounts | Profile > Scrobbling & Discovery |

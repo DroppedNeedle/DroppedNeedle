@@ -1,5 +1,5 @@
-//! The events watcher: one catch-up run with a skip window, and the poll
-//! time re-read on every tick.
+//! The events watcher: one catch-up run and every settings kick with a
+//! skip window, and the poll time re-read on every tick.
 
 use std::sync::{
     Arc, Mutex,
@@ -8,6 +8,7 @@ use std::sync::{
 use std::time::Duration;
 
 use droppedneedle_kernel::db::DbRuntime;
+use droppedneedle_kernel::jobs::events_kick;
 use droppedneedle_kernel::jobs::events_watcher::{self, EventsWatcher, PollTimeSource, SweepEnd};
 use droppedneedle_kernel::jobs::{BoxFuture, CancellationToken, Schedule, Supervisor};
 use droppedneedle_kernel::test_support::ManualClock;
@@ -92,7 +93,7 @@ async fn stop(supervisor: Supervisor, runtime: DbRuntime) {
 }
 
 #[tokio::test]
-async fn watcher_catch_up_runs_once_with_skip_window() {
+async fn catch_up_and_kicks_skip_recent_artists() {
     let watcher = FakeWatcher::default();
     let clock = ManualClock::at(at(10, 0));
     let (supervisor, runtime, _dir) = start_watcher(
@@ -108,9 +109,18 @@ async fn watcher_catch_up_runs_once_with_skip_window() {
     tokio::time::sleep(Duration::from_secs(421)).await;
     assert_eq!(watcher.sweeps.load(Ordering::SeqCst), 1);
     tokio::time::sleep(Duration::from_secs(60)).await;
+
+    // A settings save kicks a sweep with the same window, so saving again
+    // never re-spends a source's quota on artists checked today.
+    assert_eq!(
+        events_kick::kick(&supervisor, watcher.clone()),
+        events_kick::KickOutcome::Started
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let window = Some(events_watcher::SKIP_RECENT_HOURS);
     assert_eq!(
         watcher.windows.lock().unwrap().as_slice(),
-        &[Some(events_watcher::CATCHUP_SKIP_RECENT_HOURS)]
+        &[window, window]
     );
     stop(supervisor, runtime).await;
 }

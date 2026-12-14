@@ -3,7 +3,7 @@
 //! The watcher walks every distinct followed artist through the live-event
 //! sources once a day at the configured `poll_time`, plus one catch-up sweep
 //! shortly after boot that skips artists swept in the last
-//! [`CATCHUP_SKIP_RECENT_HOURS`] so restarts do not re-spend the day's
+//! [`SKIP_RECENT_HOURS`] so restarts do not re-spend the day's
 //! provider quota. The scheduler ticks every [`SCHEDULER_TICK`], re-reading
 //! both the watcher and the poll time each tick, so a settings save takes
 //! effect within a minute without a restart. A failing sweep still waits for
@@ -38,8 +38,9 @@ pub const INITIAL_DELAY: Duration = Duration::from_secs(420);
 pub const SCHEDULER_TICK: Duration = Duration::from_secs(60);
 /// Default spread on the scheduler tick.
 pub const DEFAULT_JITTER: Duration = Duration::from_secs(5);
-/// Catch-up sweeps skip artists swept within this window, from v2.
-pub const CATCHUP_SKIP_RECENT_HOURS: f64 = 20.0;
+/// Catch-up and kicked sweeps skip artists swept within this window, from
+/// v2. Short of a day so the daily slot still re-checks everyone.
+pub const SKIP_RECENT_HOURS: f64 = 20.0;
 
 /// Fallback poll time when the saved value is garbage, from v2.
 const FALLBACK_POLL_MINUTES: u16 = 6 * 60;
@@ -55,8 +56,9 @@ pub enum SweepEnd {
 
 /// Sweep the live-event sources behind a seam.
 pub trait EventsWatcher: Send + Sync + 'static {
-    /// Run one full sweep. `skip_recent_hours` narrows the catch-up sweep to
-    /// artists not swept within the window; daily sweeps pass nothing. A
+    /// Run one full sweep. `skip_recent_hours` narrows catch-up and kicked
+    /// sweeps to artists not swept within the window; daily sweeps pass
+    /// nothing. A
     /// sweep walks artists for up to an hour, so it watches `stop` between
     /// artists and returns [`SweepEnd::Stopped`] once it is cancelled.
     fn run_sweep(
@@ -145,7 +147,7 @@ impl<W: EventsWatcher, P: PollTimeSource> Tick for WatcherTick<W, P> {
     async fn tick(&mut self, ctx: &TickCtx) -> TickResult {
         let now = WallTime::from_unix_ms(self.clock.now_ms());
         let due = match self.last_sweep {
-            None => Some(Some(CATCHUP_SKIP_RECENT_HOURS)),
+            None => Some(Some(SKIP_RECENT_HOURS)),
             Some(previous) => (now
                 >= next_daily_occurrence(&self.poll_source.poll_time(), previous))
             .then_some(None),
