@@ -1,7 +1,7 @@
 //! The enqueue pass: queued tasks below the concurrency cap search and
 //! enqueue through the source order, journaling each attempt.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
@@ -23,6 +23,20 @@ const MAX_TRACK_LOOKUPS: usize = 3;
 
 /// Enqueue backoff after a pass where no source could serve a task.
 const ENQUEUE_BACKOFF_SECONDS: f64 = 15.0 * 60.0;
+
+/// How long a source's refusal stands while another source is away, so a
+/// waiting download keeps trying the away source every 15 minutes without
+/// asking sources that already answered nothing 96 times a day. A blocklist
+/// removal is seen at the latest after this wait.
+const REFUSAL_COOLDOWN_SECONDS: f64 = 6.0 * 3_600.0;
+
+/// One queued task's next try and fresh per-source refusals.
+#[derive(Debug, Default)]
+pub(super) struct Waiting {
+    until: f64,
+    asked_under: (f64, i64),
+    refused: HashMap<SourceTag, (Reason, f64)>,
+}
 
 /// What a copy that gave way to the next one logs as the task's outcome.
 const GAVE_WAY_NOTE: &str = "queued at the peer past the preferred-quality wait";
@@ -51,6 +65,12 @@ fn rejection_precedence(reason: Reason) -> u8 {
         0
     } else {
         1
+    }
+}
+
+fn fold_rejection(reason: &mut Option<Reason>, refused: Reason) {
+    if reason.is_none_or(|current| rejection_precedence(refused) > rejection_precedence(current)) {
+        *reason = Some(refused);
     }
 }
 
@@ -144,8 +164,8 @@ impl DownloadWorker {
     /// Forget backoff and warning marks for tasks that left the queue.
     fn prune_queue_memory(&self, queued: &[TaskRow]) {
         let ids: HashSet<&str> = queued.iter().map(|task| task.id.as_str()).collect();
-        if let Ok(mut backoff) = self.enqueue_not_before.lock() {
-            backoff.retain(|task_id, _| ids.contains(task_id.as_str()));
+        if let Ok(mut waits) = self.enqueue_wait.lock() {
+            waits.retain(|task_id, _| ids.contains(task_id.as_str()));
         }
         if let Ok(mut warned) = self.unsearchable_warned.lock() {
             warned.retain(|task_id| ids.contains(task_id.as_str()));
@@ -191,12 +211,12 @@ impl DownloadWorker {
             }
             return false;
         }
-        if let Some(not_before) = self
-            .enqueue_not_before
+        if let Some(until) = self
+            .enqueue_wait
             .lock()
             .ok()
-            .and_then(|backoff| backoff.get(&task.id).copied())
-            && now < not_before
+            .and_then(|waits| waits.get(&task.id).map(|wait| wait.until))
+            && now < until
         {
             return false;
         }
@@ -253,6 +273,19 @@ impl DownloadWorker {
         if !fresh {
             tracing::info!(task_id = %task.id, attempt = handled, "resuming an interrupted enqueue");
         }
+        let stamp = (task.updated_at, pass.settings_stamp);
+        let prior = self
+            .enqueue_wait
+            .lock()
+            .ok()
+            .and_then(|waits| {
+                waits
+                    .get(&task.id)
+                    .filter(|wait| wait.asked_under == stamp)
+                    .map(|wait| wait.refused.clone())
+            })
+            .unwrap_or_default();
+        let mut refused = HashMap::new();
         let mut every_source_refused = true;
         // The soonest retry a source asked for, timed from its answer: a
         // paced or unavailable source sets it, and the task's next try waits
@@ -274,6 +307,15 @@ impl DownloadWorker {
             sources.insert(0, picked);
         }
         for source in sources {
+            let tag = source.tag();
+            if let Some(&(why, at)) = prior.get(&tag)
+                && now >= at
+                && now - at < REFUSAL_COOLDOWN_SECONDS
+            {
+                fold_rejection(&mut reason, why);
+                refused.insert(tag, (why, at));
+                continue;
+            }
             // Re-check task status before calling the download client: a task
             // cancelled while waiting in this pass must never start a new job.
             match self.journal.read_task(&task.id).await {
@@ -290,7 +332,7 @@ impl DownloadWorker {
             }
             // Each source walks its own candidate list: the index is the
             // number of attempts this source already handled.
-            let source_index = handled_count(&attempts, Some(&source.tag()));
+            let source_index = handled_count(&attempts, Some(&tag));
             match source.enqueue(&task.id, source_index).await {
                 Ok(handle) => {
                     return self
@@ -313,13 +355,12 @@ impl DownloadWorker {
                 }
                 Err(error) => {
                     match &error {
-                        SourceError::Rejected {
-                            reason: refused, ..
-                        } => {
-                            if reason.is_none_or(|current| {
-                                rejection_precedence(*refused) > rejection_precedence(current)
-                            }) {
-                                reason = Some(*refused);
+                        SourceError::Rejected { reason: why, .. } => {
+                            fold_rejection(&mut reason, *why);
+                            // A search nobody answered says nothing about
+                            // the release: ask again at the next try.
+                            if *why != Reason::SourceUnanswered {
+                                refused.insert(tag, (*why, self.now_unix_f64()));
                             }
                         }
                         // A paced source named how long to wait; one that
@@ -359,9 +400,16 @@ impl DownloadWorker {
             self.fail_unserved(task, &attempts, now, reason).await;
             return false;
         }
-        match retry_at {
-            Some(at) => self.wait_until(&task.id, at),
-            None => self.backoff(&task.id, self.now_unix_f64()),
+        let until = retry_at.unwrap_or_else(|| self.now_unix_f64() + ENQUEUE_BACKOFF_SECONDS);
+        if let Ok(mut waits) = self.enqueue_wait.lock() {
+            waits.insert(
+                task.id.clone(),
+                Waiting {
+                    until,
+                    asked_under: stamp,
+                    refused,
+                },
+            );
         }
         false
     }
@@ -642,8 +690,8 @@ impl DownloadWorker {
 
     /// Leave one task alone until `at` (unix seconds).
     pub(super) fn wait_until(&self, task_id: &str, at: f64) {
-        if let Ok(mut backoff) = self.enqueue_not_before.lock() {
-            backoff.insert(task_id.to_owned(), at);
+        if let Ok(mut waits) = self.enqueue_wait.lock() {
+            waits.entry(task_id.to_owned()).or_default().until = at;
         }
     }
 }

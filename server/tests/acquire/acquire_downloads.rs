@@ -3525,3 +3525,135 @@ async fn cancelled_task_during_enqueue_skips_client_and_emits_no_warn() {
         worker_warns_b.join("\n")
     );
 }
+
+#[tokio::test]
+async fn away_source_keeps_trying_while_refused_source_waits_six_hours() {
+    use crate::common::{TestPlatform, acquire, library, plugin_fakes};
+    use droppedneedle_kernel::runtime_config::secret_sections::SlskdConnection;
+    use droppedneedle_kernel::{db::Db, test_support::ManualClock};
+    use droppedneedle_plugins::{
+        host::PluginHost, protocol::methods, runtime::CallError, wiring::tick_store,
+    };
+    use droppedneedle_testkit::slskd::{MOCK_API_KEY, MockSlskd};
+    use serde_json::json;
+
+    const NOW: i64 = 1_700_000_000;
+    const STEP_MS: i64 = 15 * 60 * 1000;
+    let clock = Arc::new(ManualClock::at(NOW * 1000));
+    let db = AcquireDb::new(Db::scratch("away-source-waits").unwrap(), clock.clone());
+    db.add_user("u1", "brief", "user").await.unwrap();
+    let dir = db.path().parent().unwrap().to_path_buf();
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+    let platform = TestPlatform::on(db.db(), &dir)
+        .clock(clock.clone())
+        .build()
+        .await;
+    let settings = platform.settings.clone();
+
+    let folder = platform.config.plugins_dir().join("other");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("plugin.toml"),
+        "[plugin]\nname=\"other\"\nversion=\"1.0.0\"\napi_version=2\nentrypoint=\"plugin:Other\"\n\
+         capabilities=[\"download_client\",\"indexer\"]\n[[capability]]\nid=\"download_client\"\n\
+         source=\"other\"\ndisplay_name=\"Other\"\n[[capability]]\nid=\"indexer\"\n",
+    )
+    .unwrap();
+    let conn = Arc::new(plugin_fakes::FakeConnection::new());
+    conn.answer(methods::SEARCH_ALBUM, Ok(json!([])));
+    let plugins = PluginHost::new(
+        platform.config.plugins_dir(),
+        settings.clone(),
+        Arc::new(plugin_fakes::SingleLauncher(conn.clone())),
+        tick_store(&platform),
+        library::library_at(&platform).0.core,
+    );
+    plugins.load_all();
+    plugins
+        .update_settings("other", true, Default::default())
+        .unwrap();
+
+    let mock = MockSlskd::start().await.unwrap();
+    mock.refuse_while(Some("Disconnected"));
+    settings
+        .save_secret_blocking(SlskdConnection {
+            enabled: true,
+            url: mock.base_url(),
+            api_key: MOCK_API_KEY.into(),
+            ..Default::default()
+        })
+        .unwrap();
+    acquire::review_off_in(&settings);
+    let (worker, _) = acquire::worker_over(
+        &db,
+        journal.clone(),
+        &settings,
+        dir.join("slskd"),
+        Arc::new(acquire::FixedAlbums::default()),
+        Some(plugins),
+        platform.events.clone(),
+    )
+    .await;
+    let searches = || conn.calls_to(methods::SEARCH_ALBUM).len();
+
+    // 1. Over 7 hours (29 passes, 15m apart): slskd tried every time, plugin only at 0h and 6h.
+    journal
+        .run("test.seed", |s| {
+            s.insert_task(&new_task("t-away"), NOW as f64)
+        })
+        .await
+        .unwrap();
+    for pass in 0u64..=28 {
+        if pass > 0 {
+            clock.advance(STEP_MS);
+        }
+        worker.work_once(pass + 1).await;
+    }
+    let waiting = journal.read_task("t-away").await.unwrap().unwrap();
+    assert_eq!(waiting.status, TaskStatus::Queued);
+    assert_eq!((mock.statuses().requests(), searches()), (29, 2));
+
+    // 2. Saving download policy re-asks the refused plugin at the next try; slskd returning starts it.
+    acquire::save_policy(&settings, |p| p.ignored_terms = vec!["promo".into()]);
+    clock.advance(STEP_MS);
+    worker.work_once(30).await;
+    assert_eq!(searches(), 3);
+    mock.refuse_while(None);
+    mock.script_responses(vec![acquire::soulseek_peer(1)]);
+    mock.queue_enqueued(true);
+    clock.advance(STEP_MS);
+    worker.work_once(31).await;
+    let started = journal.read_task("t-away").await.unwrap().unwrap();
+    assert_eq!((started.status, searches()), (TaskStatus::Downloading, 3));
+
+    // 3. A search that failed is asked again at the next try. When the away source returns with
+    // nothing, a remembered refusal keeps its precedence.
+    conn.answer(methods::SEARCH_ALBUM, Err(CallError::Timeout));
+    mock.refuse_while(Some("Disconnected"));
+    let second = NewTask {
+        release_group_mbid: "rg-2".into(),
+        ..new_task("t-prec")
+    };
+    journal
+        .run("test.seed", move |s| s.insert_task(&second, NOW as f64))
+        .await
+        .unwrap();
+    worker.work_once(32).await;
+    conn.answer(
+        methods::SEARCH_ALBUM,
+        Ok(json!([{"title": "artist - album promo", "size_bytes": 1, "score": 1.0, "payload": "p1"}])),
+    );
+    clock.advance(STEP_MS);
+    worker.work_once(33).await;
+    assert_eq!(searches(), 5);
+    mock.refuse_while(None);
+    mock.script_responses(vec![]);
+    clock.advance(STEP_MS);
+    worker.work_once(34).await;
+    let settled = journal.read_task("t-prec").await.unwrap().unwrap();
+    assert_eq!(
+        (settled.status, settled.outcome_code),
+        (TaskStatus::Failed, Some(Reason::NothingAllowed))
+    );
+    assert_eq!(searches(), 5);
+}

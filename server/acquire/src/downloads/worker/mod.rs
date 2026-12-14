@@ -165,6 +165,8 @@ struct Pass {
     config: WorkerConfig,
     sources: SourceSet,
     policy_revision: i64,
+    /// Sum of the watched settings revisions and plugin generation.
+    settings_stamp: i64,
     watchdog: Watchdog,
     now: f64,
 }
@@ -234,7 +236,9 @@ pub struct DownloadWorker {
     /// Clients that stopped answering, polled again only once their
     /// backoff lapses.
     poll_backoff: Mutex<HashMap<PollLane, PollBackoff>>,
-    enqueue_not_before: Mutex<HashMap<String, f64>>,
+    /// Per-task enqueue wait and fresh refusals from sources that already
+    /// answered nothing while another source was away.
+    enqueue_wait: Mutex<HashMap<String, enqueue::Waiting>>,
     unsearchable_warned: Mutex<HashSet<String>>,
     /// Download starts, completions and failures go to `subscriber`
     /// plugins through this host.
@@ -346,7 +350,7 @@ impl DownloadWorker {
             poll_cache: Mutex::new(HashMap::new()),
             poll_wake: tokio::sync::watch::Sender::new(0),
             poll_backoff: Mutex::new(HashMap::new()),
-            enqueue_not_before: Mutex::new(HashMap::new()),
+            enqueue_wait: Mutex::new(HashMap::new()),
             unsearchable_warned: Mutex::new(HashSet::new()),
             plugins: ports.plugins,
             landing: ports.landing,
@@ -478,16 +482,24 @@ impl DownloadWorker {
             .send_modify(|count| *count = count.wrapping_add(1));
     }
 
-    /// One pass's or poll round's view of the settings. The policy
-    /// revision is read before the sources, so a concurrent save cannot
-    /// stamp a newer revision onto candidates gathered under older sources.
+    /// One pass's or poll round's view of the settings. The revisions and
+    /// plugin generation are read before the sources, so a concurrent save
+    /// cannot stamp a newer value onto answers gathered under older ones.
     fn pass(&self, config: WorkerConfig, library: Option<LibraryWait>) -> Pass {
         let policy_revision = self.policy_revision();
+        let settings_stamp = self
+            .settings
+            .notices()
+            .into_iter()
+            .fold(self.plugins.generation() as i64, |sum, notice| {
+                sum.wrapping_add(*notice.borrow())
+            });
         Pass {
             library,
             watchdog: Watchdog::new(config.watchdog.clone()),
             sources: self.settings.sources(),
             policy_revision,
+            settings_stamp,
             config,
             now: self.now_unix_f64(),
         }
