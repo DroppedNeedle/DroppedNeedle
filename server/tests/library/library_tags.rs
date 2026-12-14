@@ -5109,11 +5109,13 @@ fn scan_and_editor_agree_on_writable_fields() {
                 differences.push(format!("{name} {label}: scan {scanned}, editor {edited}"));
             }
         };
-        // Scan splits values on NUL, trims them and drops repeats.
+        // Scan splits values on NUL, and genres on `;` too, trims them and
+        // drops repeats.
         let all = |field: TagField| -> Vec<String> {
             let mut out: Vec<String> = Vec::new();
+            let splits = |c: char| c == '\0' || (c == ';' && field == TagField::Genre);
             for value in editor.values.get(&field).into_iter().flatten() {
-                for part in value.split('\0').map(str::trim) {
+                for part in value.split(splits).map(str::trim) {
                     if !part.is_empty() && !out.iter().any(|seen| seen == part) {
                         out.push(part.to_owned());
                     }
