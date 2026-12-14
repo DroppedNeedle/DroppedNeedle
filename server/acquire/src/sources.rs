@@ -2477,12 +2477,7 @@ mod tests {
         };
         let flac = hit("Portishead - Dummy (1994) [FLAC]", &[3040]);
         let mp3_hit = hit("Portishead - Dummy [MP3 128]", &[3010]);
-        let cases: Vec<(
-            &str,
-            Vec<Arc<dyn Indexer>>,
-            &SearchTarget,
-            Result<usize, Reason>,
-        )> = vec![
+        let cases = [
             (
                 "silent + empty",
                 vec![mk(vec![], false), mk(vec![], true)],
