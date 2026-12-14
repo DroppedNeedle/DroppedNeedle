@@ -228,21 +228,164 @@ async fn a_rescan_of_unchanged_files_offers_nothing() {
     let music = scratch.join("music");
     plant(&music, "Album/01.flac", "management_full.flac");
     plant(&music, "Album/02.mp3", "mp3_full_01.mp3");
+    let joined_path = plant(&music, "Joined/03.flac", "flac_no_tags.flac");
+    droppedneedle_library::tags::save_tags(
+        &joined_path,
+        &[
+            droppedneedle_library::tags::TagEdit::new(
+                droppedneedle_library::tags::TagField::Title,
+                vec!["Joined Track".to_owned()],
+            ),
+            droppedneedle_library::tags::TagEdit::new(
+                droppedneedle_library::tags::TagField::Artist,
+                vec!["Alpha".to_owned()],
+            ),
+            droppedneedle_library::tags::TagEdit::new(
+                droppedneedle_library::tags::TagField::Album,
+                vec!["Joined Album".to_owned()],
+            ),
+            droppedneedle_library::tags::TagEdit::new(
+                droppedneedle_library::tags::TagField::Genre,
+                vec!["Rock;Pop".to_owned()],
+            ),
+        ],
+    )
+    .expect("seed joined genre tag");
+    let joined_bytes_before = std::fs::read(&joined_path).expect("read joined file");
+    let joined_mtime_before = std::fs::metadata(&joined_path)
+        .expect("stat joined file")
+        .modified()
+        .expect("mtime");
     let library = bundle(&scratch).await;
     scan(&library).await;
+    let read_scalar_genres = || -> (Option<String>, Option<String>) {
+        library
+            .scan_store
+            .db()
+            .read_blocking("test.joined_scalars", |conn| {
+                conn.query_row(
+                    "SELECT t.genre, a.primary_genre FROM local_tracks t \
+                     JOIN local_albums a ON a.id = t.local_album_id \
+                     WHERE t.relative_path = 'Joined/03.flac'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(droppedneedle_kernel::db::DbError::from)
+            })
+            .expect("read scalar genres")
+    };
+    let scalars_before = read_scalar_genres();
+    assert_eq!(
+        scalars_before,
+        (Some("Rock;Pop".to_owned()), Some("Rock;Pop".to_owned())),
+        "local_tracks.genre and local_albums.primary_genre keep raw text"
+    );
+    // Simulate a pre-split tag_revision and joined row as an existing library
+    // would carry before a forced rescan; Rescan files must split the rows
+    // without touching the file or queueing identification, organizing or retag.
     library
         .scan_store
         .db()
-        .run_sql("DELETE FROM library_identify_jobs")
-        .expect("jobs cleared");
+        .run_sql(
+            "DELETE FROM library_identify_jobs; \
+             UPDATE local_tracks SET tag_revision = 'old-pre-split-rev' \
+             WHERE relative_path = 'Joined/03.flac'; \
+             DELETE FROM local_track_genres WHERE local_track_id IN ( \
+                 SELECT id FROM local_tracks WHERE relative_path = 'Joined/03.flac' \
+             ); \
+             INSERT INTO local_track_genres ( \
+                 local_track_id, position, name, folded_name, source, source_document_revision \
+             ) \
+             SELECT id, 0, 'Rock;Pop', 'rock;pop', 'local', 'old-pre-split-rev' \
+             FROM local_tracks WHERE relative_path = 'Joined/03.flac';",
+        )
+        .expect("jobs cleared and joined genre row seeded");
 
     let run = scan_as(&library, ScanKind::RescanFiles).await;
-    assert_eq!(count(&run, Counter::Unchanged), 2);
+    assert_eq!(count(&run, Counter::Unchanged), 3);
     assert_eq!(count(&run, Counter::IdentificationEnqueued), 0);
     assert_eq!(
         query(&library, "SELECT COUNT(*) FROM library_identify_jobs"),
         0,
         "nothing is queued"
+    );
+    assert_eq!(
+        query(
+            &library,
+            "SELECT COUNT(*) FROM library_management_automatic_queue"
+        ),
+        0,
+        "rescan changing genre tag_revision must not queue organizing"
+    );
+    assert_eq!(
+        query(&library, "SELECT COUNT(*) FROM library_publish_journal"),
+        0,
+        "rescan must never write music files"
+    );
+    assert_eq!(
+        query(&library, "SELECT COUNT(*) FROM library_retag_pairs"),
+        0,
+        "rescan must not record a retag"
+    );
+    let genres: Vec<String> = library
+        .scan_store
+        .db()
+        .read_blocking("test.joined_genres", |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT g.name FROM local_track_genres g \
+                 JOIN local_tracks t ON t.id = g.local_track_id \
+                 WHERE t.relative_path = 'Joined/03.flac' ORDER BY g.position",
+            )?;
+            stmt.query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(droppedneedle_kernel::db::DbError::from)
+        })
+        .expect("read genres");
+    assert_eq!(genres, vec!["Rock".to_owned(), "Pop".to_owned()]);
+    assert_eq!(
+        read_scalar_genres(),
+        scalars_before,
+        "forced rescan must leave local_tracks.genre and local_albums.primary_genre identical"
+    );
+    let tag_rev_after: String = library
+        .scan_store
+        .db()
+        .read_blocking("test.joined_tag_rev", |conn| {
+            conn.query_row(
+                "SELECT tag_revision FROM local_tracks WHERE relative_path = 'Joined/03.flac'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(droppedneedle_kernel::db::DbError::from)
+        })
+        .expect("read tag_revision");
+    assert_ne!(
+        tag_rev_after, "old-pre-split-rev",
+        "rescan must update tag_revision alongside the split rows"
+    );
+    assert_eq!(
+        std::fs::read(&joined_path).expect("re-read joined file"),
+        joined_bytes_before,
+        "music file bytes must be untouched"
+    );
+    assert_eq!(
+        std::fs::metadata(&joined_path)
+            .expect("re-stat joined file")
+            .modified()
+            .expect("mtime"),
+        joined_mtime_before,
+        "music file mtime must be untouched"
+    );
+    let doc = droppedneedle_library::tags::read_document(
+        droppedneedle_library::tags::TrackFile::new(&music, &joined_path),
+    )
+    .expect("editor read");
+    assert_eq!(
+        doc.values
+            .get(&droppedneedle_library::tags::TagField::Genre)
+            .map(Vec::as_slice),
+        Some(&["Rock;Pop".to_owned()][..]),
+        "tag editor must still show raw joined tag"
     );
 }
 
