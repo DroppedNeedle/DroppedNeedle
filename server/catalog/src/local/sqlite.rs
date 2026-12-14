@@ -1239,12 +1239,7 @@ impl LocalCatalog {
         // Unfiltered, the maintained exact count of indexed tracks
         // (`catalog_track_format_stats`) answers.
         let total = if unfiltered {
-            let total: i64 = self
-                .read("library.tracks.count", |conn| {
-                    scalar(conn, sql::TRACK_TOTAL.text(), &[])
-                })
-                .await?;
-            unsigned(total)
+            self.live_track_count().await?
         } else {
             let favorites = favorites_of.is_some();
             // A rating does not move the catalog revision either.
@@ -1427,64 +1422,68 @@ impl LocalCatalog {
         .await
     }
 
-    /// Suggestion candidates: newest imports.
-    pub async fn newest_tracks(&self, limit: u64) -> Result<Vec<TrackRecord>, StoreError> {
-        let values = vec![count(limit)];
-        self.read("library.tracks.newest", move |conn| {
-            rows(conn, sql::NEWEST_TRACKS.text(), &values, track_row)
-        })
-        .await
+    /// Maintained exact count of indexed tracks (`catalog_track_format_stats`).
+    pub(crate) async fn live_track_count(&self) -> Result<u64, StoreError> {
+        let total: i64 = self
+            .read("library.tracks.count", |conn| {
+                scalar(conn, sql::TRACK_TOTAL.text(), &[])
+            })
+            .await?;
+        Ok(unsigned(total))
     }
 
-    /// Suggestion candidates: oldest imports.
-    pub async fn oldest_tracks(&self, limit: u64) -> Result<Vec<TrackRecord>, StoreError> {
-        let values = vec![count(limit)];
-        self.read("library.tracks.oldest", move |conn| {
-            rows(conn, sql::OLDEST_TRACKS.text(), &values, track_row)
-        })
-        .await
-    }
-
-    /// Suggestion candidates: random streamable tracks, optionally from
-    /// one decade.
-    pub async fn random_tracks(
+    /// Candidate track ids for suggestions: import-order windows of
+    /// `(live tracks / 10).clamp(50, 500)` for Recent and Rediscover, plus
+    /// `limit` random draws for Surprise and optional Same era.
+    pub(crate) async fn suggestion_pools(
         &self,
         limit: u64,
         decade: Option<i64>,
-    ) -> Result<Vec<TrackRecord>, StoreError> {
-        // Two phases: a uniform random pick over the narrow rows, then
-        // the wide columns for the picks alone.
-        let (query, values) = match decade {
-            Some(year) => (
-                sql::RANDOM_TRACK_IDS_DECADE.text(),
-                vec![Value::Integer(year), Value::Integer(year), count(limit)],
-            ),
-            None => (sql::RANDOM_TRACK_IDS.text(), vec![count(limit)]),
+    ) -> Result<[Vec<String>; 4], StoreError> {
+        use super::player::{OrderKey, TrackOrder, TrackQuery};
+
+        let window = (self.live_track_count().await? / 10).clamp(50, 500);
+        let open = TrackQuery::default();
+        let added = |desc| TrackOrder::By(OrderKey::Added, desc);
+        let draw = async |q: &TrackQuery, order, n| {
+            let ids = self.track_ids(q, None, order, n, 0).await?;
+            Ok::<_, StoreError>(ids.unwrap_or_default())
         };
-        let ids: Vec<String> = self
-            .read("library.tracks.random", move |conn| {
-                rows(conn, query, &values, |row| row.get(0))
-            })
-            .await?;
+        let era = match decade {
+            Some(y) => {
+                let q = TrackQuery {
+                    year_from: Some(y),
+                    year_to: Some(y + 9),
+                    ..open.clone()
+                };
+                draw(&q, TrackOrder::Random, limit).await?
+            }
+            None => Vec::new(),
+        };
+        Ok([
+            draw(&open, added(true), window).await?,
+            draw(&open, added(false), window).await?,
+            draw(&open, TrackOrder::Random, limit).await?,
+            era,
+        ])
+    }
+
+    /// Live tracks by id, read once through [`sql::TRACKS_IN`].
+    pub(crate) async fn tracks_for_ids(
+        &self,
+        ids: &[String],
+    ) -> Result<HashMap<String, TrackRecord>, StoreError> {
         if ids.is_empty() {
-            return Ok(Vec::new());
+            return Ok(HashMap::new());
         }
-        let values = texts(&ids);
+        let values = texts(ids);
+        let list = sql::tracks_in(ListLen::new(values.len()));
         let tracks = self
-            .read("library.tracks.random", move |conn| {
-                rows(
-                    conn,
-                    &sql::tracks_in(ListLen::new(values.len())),
-                    &values,
-                    track_row,
-                )
+            .read("library.tracks.by_ids", move |c| {
+                rows(c, &list, &values, track_row)
             })
             .await?;
-        let mut by_id: HashMap<String, TrackRecord> = tracks
-            .into_iter()
-            .map(|track| (track.id.clone(), track))
-            .collect();
-        Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
+        Ok(tracks.into_iter().map(|t| (t.id.clone(), t)).collect())
     }
 
     /// Which of the ids the user favorited, for one kind

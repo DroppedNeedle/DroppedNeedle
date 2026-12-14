@@ -44,7 +44,7 @@ Album cards say how many tracks you have, and "3/12 tracks" while some of the ed
 
 The Albums, Artists and Tracks lists have a Filter button, and each of its filters works either way round. On Albums and Artists it sets a number of tracks you have, the number each card shows (on Artists, an album artist's tracks on the albums they lead, a contributor's appearances): At least that many, or Fewer than. On Albums and Tracks it shows only the formats you mark, or with Without hides them; an album's format is the one most of its tracks have. Your rating keeps what you gave at least, or at most, so many stars; what you haven't rated is left out. The button shows how many filters are on. The filters stay in the page's address, and each list keeps yours in the browser: coming back to it without a filter in the link brings them back, and signing out forgets them.
 
-The Listening Room's **By Decade** tiles show one representative album from each decade with artwork. The cover stays visible when you close the decade.
+The Listening Room's **By Decade** tiles show one representative album from each decade with artwork. The cover stays visible when you close the decade. **In the crate** mixes recent additions, older imports, random surprises and (once a dated track plays) same-decade picks, and **Refresh** deals a new set each time.
 
 Apps can request your listening history with `GET /api/v3/library/tracks?include_play_stats=true`. Each page includes a `play_stats` entry for each track ID. An unplayed track has a play count of zero and a null last-played time. Times are in Unix seconds.
 
