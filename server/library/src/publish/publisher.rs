@@ -2232,6 +2232,12 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
                             )
                         });
                     if needs_heal {
+                        let dest_root = self.sandbox.root_dir(&item.dest_root)?;
+                        let planned_before = item.adopt.is_none().then_some((
+                            dest_root,
+                            item.track_id.as_str(),
+                            &before,
+                        ));
                         let (saved, snap, raw_blob) = super::staging::stage_normalized_tags(
                             &temp,
                             item.format,
@@ -2239,6 +2245,7 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
                             pictures.as_deref(),
                             original_bytes,
                             &item.fingerprint.sha256,
+                            planned_before,
                         )
                         .map_err(|error| {
                             error

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::adapters::FsSpaceProbe;
+use crate::management::models::JobMode;
 use crate::publish::bin::BinSource;
 use crate::publish::journal::{JournalState, JournalStore};
 use crate::publish::paths::{ResolvedRoot, Root, left_out};
@@ -1636,8 +1637,12 @@ impl Publishing {
             .resolve_no_symlink(root_id, rel_path)
             .map_err(publish_error)?;
         let root = sandbox.root_dir(root_id).map_err(publish_error)?;
-        crate::publish::staging::document_for_write(TrackFile::new(root, &path), managed_updates)
-            .map_err(publish_error)
+        crate::publish::staging::document_for_write(
+            TrackFile::new(root, &path),
+            managed_updates,
+            false,
+        )
+        .map_err(publish_error)
     }
 
     /// The tags a retag writes: the identified release's full tag set
@@ -2402,7 +2407,8 @@ impl Publishing {
     /// now, and the seal refuses any file, identity, override or revision
     /// that moved since. `from_match` says a profile run wrote it from the
     /// album's match ([`PlanBundle::from_match`]); it holds only while every
-    /// source is as the last scan read it. Blocking: the job worker runs it.
+    /// source is as the last scan read it. `mode` is the job's: an undo and
+    /// a restore put files back. Blocking: the job worker runs it.
     pub(crate) fn publish_plans(
         &self,
         bundle_id: &str,
@@ -2410,7 +2416,7 @@ impl Publishing {
         pins: SealPins,
         override_of: &dyn Fn(&str) -> u64,
         from_match: bool,
-        commit_as_undone: bool,
+        mode: Option<JobMode>,
     ) -> Result<AppliedBundle, PublishError> {
         let retention = self.undo_retention_days()?;
         let _root_guard = self
@@ -2433,18 +2439,12 @@ impl Publishing {
                 item.track_id.clone(),
                 crate::scan::exact_stat_revision(stat.size, stat.mtime_ns),
             );
-            let doc = if item.normalize_tags || item.raw_header_restore.is_some() {
-                crate::publish::staging::document_for_write(
-                    TrackFile::new(root, &path),
-                    &item.managed_updates,
-                )
-                .unwrap_or_else(|_| TagDocument::empty())
-            } else {
-                crate::publish::staging::document_for_write(
-                    TrackFile::new(root, &path),
-                    &item.managed_updates,
-                )?
-            };
+            let read = crate::publish::staging::document_for_write(
+                TrackFile::new(root, &path),
+                &item.managed_updates,
+                item.normalize_tags,
+            );
+            let doc = item.before_state(read, mode.is_some_and(JobMode::restores))?;
             docs.insert(item.track_id.clone(), doc);
         }
         open.publisher.set_undo_retention_days(retention);
@@ -2458,7 +2458,7 @@ impl Publishing {
             added: None,
             removal: None,
             from_match: false,
-            commit_as_undone,
+            commit_as_undone: mode == Some(JobMode::Undo),
         };
         // What moved since planning is caught by the seal recheck below;
         // the rows are sealed now, so the commit refuses only what moves
@@ -2600,19 +2600,12 @@ impl Publishing {
                     .sandbox
                     .root_dir(&file.plan.source_root)
                     .map_err(publish_error)?;
-                let doc = if file.plan.raw_header_restore.is_some() {
-                    crate::publish::staging::document_for_write(
-                        TrackFile::new(root, &path),
-                        &file.plan.managed_updates,
-                    )
-                    .unwrap_or_else(|_| TagDocument::empty())
-                } else {
-                    crate::publish::staging::document_for_write(
-                        TrackFile::new(root, &path),
-                        &file.plan.managed_updates,
-                    )
-                    .map_err(publish_error)?
-                };
+                let read = crate::publish::staging::document_for_write(
+                    TrackFile::new(root, &path),
+                    &file.plan.managed_updates,
+                    false,
+                );
+                let doc = file.plan.before_state(read, true).map_err(publish_error)?;
                 docs.insert(file.plan.track_id.clone(), doc);
                 plan_items.push(file.plan);
             }
@@ -3193,22 +3186,13 @@ impl Publishing {
             let mut plan_items = Vec::new();
             let mut docs = BTreeMap::new();
             for file in files.eligible {
-                let doc = if file.plan.raw_header_restore.is_some() {
-                    Self::live_doc_for_write(
-                        &open.sandbox,
-                        &file.plan.source_root,
-                        &file.plan.source_rel,
-                        &file.plan.managed_updates,
-                    )
-                    .unwrap_or_else(|_| TagDocument::empty())
-                } else {
-                    Self::live_doc_for_write(
-                        &open.sandbox,
-                        &file.plan.source_root,
-                        &file.plan.source_rel,
-                        &file.plan.managed_updates,
-                    )?
-                };
+                let read = Self::live_doc_for_write(
+                    &open.sandbox,
+                    &file.plan.source_root,
+                    &file.plan.source_rel,
+                    &file.plan.managed_updates,
+                );
+                let doc = file.plan.before_state(read, true)?;
                 docs.insert(file.plan.track_id.clone(), doc);
                 plan_items.push(file.plan);
             }
@@ -3444,13 +3428,25 @@ impl Publishing {
                 files.blocked.push((track_id, BaselineSkip::Gone));
                 continue;
             };
-            let Ok(current) = Self::live_doc(&sandbox, &live_loc.0, &live_loc.1) else {
-                files.blocked.push((track_id, BaselineSkip::Gone));
-                continue;
+            let already_original =
+                before.raw_header_blob.is_some() && fingerprint.sha256 == before.source_sha256;
+            let current = if already_original {
+                before.doc.clone()
+            } else {
+                match Self::live_doc(&sandbox, &live_loc.0, &live_loc.1) {
+                    Ok(doc) => doc,
+                    Err(_) => {
+                        files.blocked.push((track_id, BaselineSkip::Gone));
+                        continue;
+                    }
+                }
             };
             let same_path = live_loc.0 == before.source_root && live_loc.1 == before.source_rel;
-            let updates =
-                crate::publish::staging::restore_updates(&before.doc, &current, &live_loc.1);
+            let updates = if already_original {
+                TagUpdates::new()
+            } else {
+                crate::publish::staging::restore_updates(&before.doc, &current, &live_loc.1)
+            };
             // Files management generated for the track (a cover, an
             // `.lrc`) go too, while they still hold the bytes it wrote; a
             // cover file it replaced comes back over its own.
@@ -3592,8 +3588,15 @@ impl Publishing {
                     _ => left.push(sidecar.current_rel),
                 }
             }
+            let raw_header_restore = (!already_original)
+                .then(|| before.raw_header_blob.clone())
+                .flatten()
+                .map(|snapshot| crate::publish::planner::RawHeaderRestore {
+                    snapshot,
+                    expected_source_sha256: before.source_sha256.clone(),
+                });
             let mut capabilities = Vec::new();
-            if !updates.is_empty() || before.raw_header_blob.is_some() {
+            if !updates.is_empty() || raw_header_restore.is_some() {
                 capabilities.push(Capability::Metadata);
             }
             if updates.pictures().is_some() {
@@ -3637,12 +3640,7 @@ impl Publishing {
                     removals,
                     sealed: None,
                     normalize_tags: false,
-                    raw_header_restore: before.raw_header_blob.clone().map(|snapshot| {
-                        crate::publish::planner::RawHeaderRestore {
-                            snapshot,
-                            expected_source_sha256: before.source_sha256.clone(),
-                        }
-                    }),
+                    raw_header_restore,
                 },
             });
         }

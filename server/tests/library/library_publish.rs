@@ -10593,7 +10593,15 @@ fn normalize_tags_heals_flac_and_undo_and_baseline_restore_exact_bytes() {
         commit_as_undone: false,
     };
     let mut docs = BTreeMap::new();
-    docs.insert("track-a".to_owned(), TagDocument::empty());
+    docs.insert(
+        "track-a".to_owned(),
+        publish::staging::document_for_write(
+            track_file(&file_path),
+            &bundle.items[0].managed_updates,
+            true,
+        )
+        .unwrap(),
+    );
     let (sealed, live) = seal(&bundle);
     let publisher = open_publisher(&fix);
     publisher.publish(&sealed, &live, &docs).unwrap();
@@ -10720,8 +10728,17 @@ fn normalize_tags_heals_flac_and_undo_and_baseline_restore_exact_bytes() {
         from_match: false,
         commit_as_undone: false,
     };
+    let docs2 = BTreeMap::from([(
+        "track-a".to_owned(),
+        publish::staging::document_for_write(
+            track_file(&file_path),
+            &bundle2.items[0].managed_updates,
+            true,
+        )
+        .unwrap(),
+    )]);
     let (sealed2, live2) = seal(&bundle2);
-    publisher.publish(&sealed2, &live2, &docs).unwrap();
+    publisher.publish(&sealed2, &live2, &docs2).unwrap();
     let healed2_bytes = std::fs::read(&file_path).unwrap();
     assert!(healed2_bytes.starts_with(b"fLaC"));
 
@@ -10836,7 +10853,15 @@ fn normalize_tags_on_mixed_v23_mp3_with_empty_updates_upgrades_and_restores_exac
         from_match: false,
         commit_as_undone: false,
     };
-    let docs = BTreeMap::from([("track-a".to_owned(), TagDocument::empty())]);
+    let docs = BTreeMap::from([(
+        "track-a".to_owned(),
+        publish::staging::document_for_write(
+            track_file(&file_path),
+            &bundle.items[0].managed_updates,
+            true,
+        )
+        .unwrap(),
+    )]);
     let (sealed, live) = seal(&bundle);
     let publisher = open_publisher(&fix);
     publisher.publish(&sealed, &live, &docs).unwrap();

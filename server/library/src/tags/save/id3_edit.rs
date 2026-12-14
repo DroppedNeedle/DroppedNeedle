@@ -546,7 +546,7 @@ pub(super) fn save_parse_options(tag_at_start: bool, head: &[u8]) -> lofty::conf
 }
 
 /// How far past an ID3v2 tag a save still finds the first MPEG frame.
-const MAX_PADDING_AFTER_TAG: usize = 64 * 1024;
+pub(super) const MAX_PADDING_AFTER_TAG: usize = 64 * 1024;
 
 /// lofty's own window (`ParseOptions::DEFAULT_MAX_JUNK_BYTES`).
 pub(super) const DEFAULT_JUNK_WINDOW: usize = lofty::config::ParseOptions::DEFAULT_MAX_JUNK_BYTES;
