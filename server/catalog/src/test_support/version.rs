@@ -30,10 +30,11 @@ impl FakeReleases {
     /// Fake for a tagged build with no known releases.
     pub fn tagged(version: &str) -> Self {
         Self::new(
-            VersionInfo {
-                version: version.to_owned(),
-                build_date: None,
-            },
+            VersionInfo::new(
+                version.to_owned(),
+                None,
+                droppedneedle_kernel::config::ReleaseChannel::Stable,
+            ),
             None,
             Vec::new(),
         )

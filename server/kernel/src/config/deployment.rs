@@ -72,6 +72,11 @@ pub const DEPLOYMENT_VARS: &[DeploymentVar] = &[
         note: "When the image was built, set by the image build.",
     },
     DeploymentVar {
+        env_name: "RELEASE_CHANNEL",
+        default: "stable",
+        note: "Release channel the image tracks (stable or beta), set by the image build.",
+    },
+    DeploymentVar {
         env_name: "BASE_PATH",
         default: "",
         note: "Reverse-proxy mount prefix.",

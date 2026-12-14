@@ -79338,6 +79338,14 @@
           "other"
         ]
       },
+      "ReleaseChannel": {
+        "type": "string",
+        "description": "Update channel the running image tracks (`RELEASE_CHANNEL`).",
+        "enum": [
+          "stable",
+          "beta"
+        ]
+      },
       "ReleaseDraft": {
         "type": "object",
         "required": [
@@ -91095,7 +91103,8 @@
         "type": "object",
         "description": "Running build identity.",
         "required": [
-          "version"
+          "version",
+          "channel"
         ],
         "properties": {
           "build_date": {
@@ -91104,6 +91113,10 @@
               "null"
             ],
             "description": "Build timestamp when the image records one."
+          },
+          "channel": {
+            "$ref": "#/components/schemas/ReleaseChannel",
+            "description": "Effective update channel (`stable` or `beta`)."
           },
           "version": {
             "type": "string",

@@ -71,7 +71,7 @@ make check                  # all of the above (not cargo deny or the container 
 
 `python3 -I server/scripts/dead-code-scan.py server` fails on a public item nothing references; one that must stay goes in `server/scripts/dead-code-allowlist.txt` with its reason.
 
-The timing budgets are ignored tests, which `.github/workflows/perf.yml` runs every Monday and by hand, built with the `local` profile (the release settings without LTO). To run one locally: `cd server && cargo test --profile local --test server login_p95 -- --ignored --nocapture`. Its small-machine job runs the published arm64 `:dev` image with 2 CPUs and 1 GB on a generated 100,000-track library, sealed from the internet (`server/scripts/perf-small-machine.sh`), and records boot time, first-scan speed, peak memory, idle writes and CPU, and one large Jellyfin list in the job summary and the `small-machine` artifact.
+The timing budgets are ignored tests, which `.github/workflows/perf.yml` runs every Monday and by hand, built with the `local` profile (the release settings without LTO). To run one locally: `cd server && cargo test --profile local --test server login_p95 -- --ignored --nocapture`. Its small-machine job runs the published arm64 `:beta` image with 2 CPUs and 1 GB on a generated 100,000-track library, sealed from the internet (`server/scripts/perf-small-machine.sh`), and records boot time, first-scan speed, peak memory, idle writes and CPU, and one large Jellyfin list in the job summary and the `small-machine` artifact.
 
 Browser tests use Playwright. Install the browser once with `make frontend-browser-install`.
 
@@ -156,22 +156,14 @@ If you used AI, say so in the pull request: the tool and model (for example Clau
 
 ## Releases
 
-Maintainers cut releases. A release is a version tag, `v3.1.0` or `v3.1.0-rc.1` for a pre-release, on a commit of `main` that CI has passed on. Bump `version` under `[workspace.package]` in `server/Cargo.toml` to the same version, without the `v`, before tagging: the workflow rejects a tag that does not match it. A pre-release keeps the version it leads up to, so `v3.1.0-rc.1` and `v3.1.0-beta.2` both need `3.1.0`. Pushing the tag starts the Release workflow, which checks the tag, the branch and CI, builds the multi-arch container images, `.deb` and `.rpm` packages and standalone Linux tarballs, then waits for a maintainer to approve the `release` environment before it publishes `droppedneedle/droppedneedle:<tag>` and attaches the packages, tarballs, web UI archive and `SHA256SUMS` to the GitHub release. `:latest` only moves forward: a pre-release never moves it, and neither does a patch to an older line once a higher full version is tagged. `:beta` follows the newest pre-release and is never moved by a full release.
+Maintainers cut releases from GitHub Actions via the **Release** workflow (`workflow_dispatch` on `main`). Enter the version tag (`v3.5.0` for stable, or `v3.5.0-beta.1` for a pre-release) and run it:
 
-CI is path-filtered: a commit that changes no code gets no CI run, and a run on one that changes only some areas skips the other jobs and still passes. The Release workflow takes any passing CI run on the commit, so start a full one by hand.
+1. If `version` under `[workspace.package]` in `server/Cargo.toml` does not match the core release version (for example `3.5.0` for both `v3.5.0-beta.1` and `v3.5.0`), the workflow bumps `server/Cargo.toml`, `server/tool/Cargo.toml`, and `server/Cargo.lock` and pushes that commit to `main` using the `RELEASE_TOKEN` repository secret.
+2. The workflow builds and tests the multi-arch container images, `.deb` and `.rpm` packages, web UI archive, and standalone Linux tarballs on native amd64 and arm64 runners.
+3. Once every check passes, it publishes `droppedneedle/droppedneedle:<version>` to GHCR and Docker Hub, advances `:latest` (if this is the newest stable release) and `:beta` (if this is the newest release overall, stamped with `RELEASE_CHANNEL=beta`), and creates a **Draft** GitHub Release with all files and `SHA256SUMS` attached, pre-release ticked automatically for `-*` tags, and auto-generated notes pre-filled.
+4. Review or edit the Draft release notes on GitHub and click **Publish release**. Publishing creates the git tag and triggers in-app update notifications once the images and packages are already live.
 
-Only maintainers tag, and nothing but a version tag publishes a release image. To cut one:
-
-1. Bump `version` in `server/Cargo.toml` to the release version and push that commit to `main`.
-2. Start CI by hand on that commit, so every job runs, and wait for it to pass.
-3. Check that the latest Frontend CI run on `main` and the weekly Perf budgets run are green.
-4. Run the release dry run described below.
-5. Push the tag, or publish a GitHub release that creates it (ticking "Set as a pre-release" for a pre-release).
-6. Approve the `release` environment when the Release workflow asks.
-
-To rehearse a release without publishing, run the Release workflow by hand with the version you plan to tag and leave `push` unticked. It runs every check, waits for the same approval and builds the image for both architectures without pushing anything.
-
-To publish a tag before CI has passed on its commit, run the Release workflow by hand on the tag with `push` and `skip_ci` ticked. Every other check and the approval still apply.
+To rehearse a release without committing, pushing images, or creating a GitHub Release, tick `dry_run` when starting the Release workflow.
 
 ## Questions?
 

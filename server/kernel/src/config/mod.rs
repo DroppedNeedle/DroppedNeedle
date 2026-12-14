@@ -17,7 +17,9 @@ use std::{
     time::Duration,
 };
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use utoipa::ToSchema;
 
 use crate::http_client::HttpSettings;
 
@@ -55,6 +57,17 @@ pub enum LogFormat {
     Text,
     /// One JSON object per line, for a log collector.
     Json,
+}
+
+/// Update channel the running image tracks (`RELEASE_CHANNEL`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseChannel {
+    /// Latest stable release only.
+    #[default]
+    Stable,
+    /// Latest release overall, including pre-releases.
+    Beta,
 }
 
 /// Deployment configuration for one process.
@@ -114,6 +127,8 @@ pub struct AppConfig {
     pub commit_tag: String,
     /// When the image was built (`BUILD_DATE`), when it records that.
     pub build_date: Option<String>,
+    /// Update channel the image tracks (`RELEASE_CHANNEL`, `stable` by default).
+    pub release_channel: ReleaseChannel,
     /// Mounts the `__test__` failure hooks. Constructor-only on purpose: no
     /// environment variable can switch these on in a production binary.
     #[cfg(any(test, feature = "test-support"))]
@@ -162,6 +177,7 @@ impl AppConfig {
             allow_password_login: true,
             commit_tag: "dev".to_owned(),
             build_date: None,
+            release_channel: ReleaseChannel::Stable,
             #[cfg(any(test, feature = "test-support"))]
             test_hooks: false,
             debug_cors: false,
@@ -282,6 +298,7 @@ impl AppConfig {
             config.commit_tag = tag;
         }
         config.build_date = env("BUILD_DATE");
+        config.release_channel = parse_release_channel(env("RELEASE_CHANNEL").as_deref())?;
         Ok(config)
     }
 
@@ -385,6 +402,18 @@ fn parse_log_format(raw: Option<&str>) -> Result<LogFormat, ConfigError> {
     }
 }
 
+/// `stable` (or unset) or `beta`, any case.
+fn parse_release_channel(raw: Option<&str>) -> Result<ReleaseChannel, ConfigError> {
+    let Some(text) = raw else {
+        return Ok(ReleaseChannel::Stable);
+    };
+    match text.to_ascii_lowercase().as_str() {
+        "stable" => Ok(ReleaseChannel::Stable),
+        "beta" => Ok(ReleaseChannel::Beta),
+        _ => Err(ConfigError::InvalidReleaseChannel(text.to_owned())),
+    }
+}
+
 /// An on/off switch: `1`, `true`, `yes`, `on` or their opposites, any case.
 fn parse_switch(name: &'static str, value: String) -> Result<bool, ConfigError> {
     match value.to_ascii_lowercase().as_str() {
@@ -434,6 +463,9 @@ pub enum ConfigError {
     /// `LOG_FORMAT` is neither `text` nor `json`.
     #[error("invalid LOG_FORMAT value {0:?}: expected text or json")]
     InvalidLogFormat(String),
+    /// `RELEASE_CHANNEL` is neither `stable` nor `beta`.
+    #[error("invalid RELEASE_CHANNEL value {0:?}: expected stable or beta")]
+    InvalidReleaseChannel(String),
     /// A seconds value is not a positive number of at most one day.
     #[error("invalid {name} value {value:?}: expected seconds above zero")]
     InvalidSeconds {
@@ -590,13 +622,20 @@ mod tests {
             ("SHUTDOWN_GRACE_PERIOD", "3"),
             ("COMMIT_TAG", "v3.1.0"),
             ("BUILD_DATE", "2026-11-02T10:00:00Z"),
+            ("RELEASE_CHANNEL", "BETA"),
         ])
         .unwrap();
         assert_eq!(config.commit_tag, "v3.1.0");
         assert_eq!(config.build_date.as_deref(), Some("2026-11-02T10:00:00Z"));
-        let unset = load(&[("COMMIT_TAG", " ")]).unwrap();
+        assert_eq!(config.release_channel, ReleaseChannel::Beta);
+        let unset = load(&[("COMMIT_TAG", " "), ("RELEASE_CHANNEL", " ")]).unwrap();
         assert_eq!(unset.commit_tag, "dev");
         assert_eq!(unset.build_date, None);
+        assert_eq!(unset.release_channel, ReleaseChannel::Stable);
+        assert_eq!(
+            load(&[("RELEASE_CHANNEL", "nightly")]).unwrap_err(),
+            ConfigError::InvalidReleaseChannel("nightly".to_owned())
+        );
         assert_eq!(config.port, 9000);
         assert_eq!(config.bind_host, BindHost::Fixed("::1".parse().unwrap()));
         assert_eq!(

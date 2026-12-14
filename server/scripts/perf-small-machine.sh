@@ -29,14 +29,14 @@
 # Linux only: it reads the container's cgroup and /proc on the host, through
 # sudo where a file needs it. Everything it starts is removed on exit.
 #
-# DN_PERF_IMAGE names the server image (default the published :dev).
+# DN_PERF_IMAGE names the server image (default the published :beta).
 # DN_PERF_MOCKS_IMAGE names a built mocks image; unset builds it.
 # DN_PERF_TRACKS (100000), DN_PERF_IDLE_SECONDS (600) and DN_PERF_OUT (the
 # output folder, default ./small-machine) change the run.
 set -euo pipefail
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
-IMAGE="${DN_PERF_IMAGE:-ghcr.io/droppedneedle/droppedneedle:dev}"
+IMAGE="${DN_PERF_IMAGE:-ghcr.io/droppedneedle/droppedneedle:beta}"
 MOCKS_IMAGE="${DN_PERF_MOCKS_IMAGE:-droppedneedle-v3:e2e-mocks}"
 TRACKS="${DN_PERF_TRACKS:-100000}"
 IDLE_SECONDS="${DN_PERF_IDLE_SECONDS:-600}"

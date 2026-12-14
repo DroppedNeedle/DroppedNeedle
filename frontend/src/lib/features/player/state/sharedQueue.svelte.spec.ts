@@ -154,7 +154,9 @@ describe('a queue the player plays and does not own', () => {
 			'HEAD /api/v3/stream/{source}/{*key}': () =>
 				away ? textReply(502, 'Bad Gateway') : undefined,
 			'GET /api/v3/version': () =>
-				away ? textReply(502, 'Bad Gateway') : { version: 'v3.1.0', build_date: null }
+				away
+					? textReply(502, 'Bad Gateway')
+					: { version: 'v3.1.0', build_date: null, channel: 'stable' }
 		});
 		loads = [];
 		const load = (url: string) => (away || broken.some((id) => url.endsWith(id)) ? 2 : null);

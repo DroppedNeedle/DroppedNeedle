@@ -14,8 +14,10 @@
 		latestVersion: string | null;
 		/** The release's GitHub page, where non-admins read the details. */
 		releaseUrl: string | null;
+		/** True when the available update is a prerelease (beta/rc). */
+		isPrerelease?: boolean;
 	}
-	let { updateAvailable, latestVersion, releaseUrl }: Props = $props();
+	let { updateAvailable, latestVersion, releaseUrl, isPrerelease = false }: Props = $props();
 
 	const status = fromStore(serviceStatusStore);
 
@@ -50,7 +52,11 @@
 		>
 			<CircleArrowUp class="h-4 w-4 shrink-0 text-info" />
 			<span>
-				A new version of DroppedNeedle is available
+				{#if isPrerelease}
+					A new beta version of DroppedNeedle is available
+				{:else}
+					A new version of DroppedNeedle is available
+				{/if}
 				{#if latestVersion}
 					<span class="font-semibold">({latestVersion})</span>
 				{/if}

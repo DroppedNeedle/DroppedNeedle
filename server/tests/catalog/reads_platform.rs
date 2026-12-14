@@ -347,10 +347,11 @@ async fn covers_debug_route_stays_out() {
     use droppedneedle_catalog::test_support::FakeReleases;
     use version::{VersionInfo, VersionState};
     let releases = FakeReleases::new(
-        VersionInfo {
-            version: "1.2.0".to_owned(),
-            build_date: None,
-        },
+        VersionInfo::new(
+            "1.2.0".to_owned(),
+            None,
+            droppedneedle_kernel::config::ReleaseChannel::Stable,
+        ),
         None,
         Vec::new(),
     );

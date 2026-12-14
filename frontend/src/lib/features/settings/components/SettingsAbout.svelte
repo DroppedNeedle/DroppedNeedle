@@ -70,10 +70,13 @@
 						</div>
 						<div>
 							<h3 class="text-xl font-bold">DroppedNeedle</h3>
-							<div class="flex items-center gap-2 mt-1">
+							<div class="flex items-center gap-2 mt-1 flex-wrap">
 								<span class="badge badge-accent font-mono">
 									{version.version}
 								</span>
+								{#if version.channel === 'beta'}
+									<span class="badge badge-ghost badge-sm">beta channel</span>
+								{/if}
 								{#if version.build_date && formatDate(version.build_date)}
 									<span class="flex items-center gap-1 text-xs text-muted">
 										<Calendar class="w-3 h-3" />
@@ -114,11 +117,19 @@
 							<CircleArrowUp class="w-5 h-5 shrink-0" />
 							<div>
 								<p class="font-semibold">
-									Update available: <span class="text-accent">{updateCheck.latest_version}</span>
+									{#if updateCheck.latest_release?.prerelease}
+										Beta update available: <span class="text-accent">
+											{updateCheck.latest_version}
+										</span>
+									{:else}
+										Update available: <span class="text-accent">{updateCheck.latest_version}</span>
+									{/if}
 								</p>
 								<p class="text-sm opacity-80">
 									{#if updateCheck.comparison_failed}
 										Simulated update - dev build can't compare versions.
+									{:else if updateCheck.latest_release?.prerelease}
+										You're on {updateCheck.current_version}. A newer beta is ready.
 									{:else}
 										You're on {updateCheck.current_version}. A newer version is ready.
 									{/if}
@@ -151,7 +162,13 @@
 					{:else}
 						<div class="alert alert-success alert-soft mt-4">
 							<CircleArrowUp class="w-5 h-5 shrink-0" />
-							<span>You're on the latest version.</span>
+							<span>
+								{#if version.channel === 'beta'}
+									You're on the latest version (beta channel).
+								{:else}
+									You're on the latest version.
+								{/if}
+							</span>
 						</div>
 					{/if}
 				{:else if updateCheckQuery.isError}

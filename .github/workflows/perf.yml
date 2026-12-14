@@ -90,7 +90,7 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           done
 
-  # The published arm64 :dev image at 2 CPUs and 1 GB on a generated
+  # The published arm64 :beta image at 2 CPUs and 1 GB on a generated
   # 100,000-track library, sealed from the internet. It fails only on an
   # out-of-memory kill, a server that never gets healthy or a scan that does
   # not finish; its other figures are reported.
@@ -102,7 +102,7 @@ jobs:
       contents: read
       packages: write
     env:
-      DN_PERF_IMAGE: ghcr.io/droppedneedle/droppedneedle:dev
+      DN_PERF_IMAGE: ghcr.io/droppedneedle/droppedneedle:beta
       DN_PERF_MOCKS_IMAGE: droppedneedle-v3:e2e-mocks
       DN_PERF_OUT: ${{ github.workspace }}/small-machine
     steps:

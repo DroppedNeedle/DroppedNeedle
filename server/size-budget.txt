@@ -1,5 +1,5 @@
 # Size ceilings for the release files, read by server/scripts/size-budget.sh.
-# The dev image and release builds fail when an entry grows past its ceiling.
+# Release builds fail when an entry grows past its ceiling.
 #
 # One entry a line: the path under the release-files export (a file, or a
 # folder counted as the sum of its files), the ceiling in MB (1,000,000

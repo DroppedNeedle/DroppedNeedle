@@ -259,7 +259,7 @@ describe('a track the browser cannot play', () => {
 				return down ? reply : undefined;
 			},
 			'GET /api/v3/version': () =>
-				there || returning ? { version: 'v3.1.0', build_date: null } : reply
+				there || returning ? { version: 'v3.1.0', build_date: null, channel: 'stable' } : reply
 		});
 
 		playerStore.playQueue([item('held', 'alac'), item('next', 'mp3')]);
@@ -289,7 +289,7 @@ describe('a track the browser cannot play', () => {
 		const realTimeout = AbortSignal.timeout.bind(AbortSignal);
 		const limit = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => realTimeout(1));
 		server.use({
-			'GET /api/v3/version': { version: 'v3.1.0', build_date: null },
+			'GET /api/v3/version': { version: 'v3.1.0', build_date: null, channel: 'stable' },
 			// Never answers: only the request's own abort ends it.
 			'HEAD /api/v3/stream/{source}/{*key}': ({ signal }) =>
 				new Promise<never>((_, reject) => {

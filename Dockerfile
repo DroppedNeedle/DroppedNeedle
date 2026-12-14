@@ -288,13 +288,15 @@ COPY --from=frontend /app/frontend/build /app/static
 COPY --from=builder /out/droppedneedle /usr/local/bin/droppedneedle
 COPY --from=builder /out/droppedneedle-tool /usr/local/bin/droppedneedle-tool
 
-# The server reads these two at start and the About page shows them. They come
+# The server reads these at start and the About page shows them. They come
 # last so a new tag or date reuses every layer above. VCS_REF is the commit,
-# for the revision label only.
+# for the revision label only. RELEASE_CHANNEL defaults to stable; the :beta
+# image tag stamps RELEASE_CHANNEL=beta on top of the same layers.
 ARG COMMIT_TAG=dev
 ARG BUILD_DATE=
 ARG VCS_REF=
-ENV COMMIT_TAG=${COMMIT_TAG} BUILD_DATE=${BUILD_DATE}
+ARG RELEASE_CHANNEL=stable
+ENV COMMIT_TAG=${COMMIT_TAG} BUILD_DATE=${BUILD_DATE} RELEASE_CHANNEL=${RELEASE_CHANNEL}
 
 LABEL org.opencontainers.image.title="DroppedNeedle" \
       org.opencontainers.image.description="Self-hosted music requests, discovery and library management, with Subsonic and Jellyfin APIs for music apps" \
