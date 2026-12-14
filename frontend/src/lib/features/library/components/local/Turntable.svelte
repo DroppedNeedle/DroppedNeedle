@@ -18,6 +18,7 @@
 	import DeckPlate from '$lib/features/library/components/local/DeckPlate.svelte';
 	import DeckVisualiser from '$lib/features/library/components/local/DeckVisualiser.svelte';
 	import { coverTint } from '$lib/features/library/components/local/coverTint';
+	import { recordLook } from '$lib/features/library/components/local/recordLook.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
@@ -47,6 +48,7 @@
 		ListMusic,
 		SlidersHorizontal,
 		Music2,
+		Disc3,
 		Check,
 		CircleX
 	} from 'lucide-svelte';
@@ -108,17 +110,23 @@
 		lyricsPanelOpen = false;
 	});
 
-	// the glow behind the platter takes the playing cover's colour
-	let tint = $state<string | null>(null);
+	// The glow and coloured record take the playing cover's colour. Track the
+	// cover URL with each tint so the record turns black while the next album's
+	// cover loads while the glow holds the previous tint until the new one arrives.
+	const coverUrl = $derived(np?.coverUrl ?? null);
+	let tint = $state.raw<{ url: string; colour: string } | null>(null);
+	const recordColoured = $derived(
+		recordLook.coloured && coverUrl !== null && tint?.url === coverUrl
+	);
 	$effect(() => {
-		const url = np?.coverUrl;
+		const url = coverUrl;
 		if (!url) {
 			tint = null;
 			return;
 		}
 		let live = true;
-		void coverTint(url).then((t) => {
-			if (live) tint = t;
+		void coverTint(url).then((colour) => {
+			if (live) tint = colour ? { url, colour } : null;
 		});
 		return () => {
 			live = false;
@@ -223,7 +231,7 @@
 	ondragleave={handleDragLeave}
 	ondrop={handleDrop}
 >
-	<div class="dn-deck" style:--cover-tint={tint}>
+	<div class="dn-deck" style:--cover-tint={tint?.colour ?? null}>
 		<div class="dn-deck__grid">
 			<DeckPlate {stats} />
 
@@ -233,7 +241,7 @@
 				<div class="dn-platter" data-theme="dark">
 					<div bind:this={spinner} class="dn-platter__spin">
 						<div class="dn-platter__strobe" aria-hidden="true"></div>
-						<div class="dn-platter__record">
+						<div class="dn-platter__record" class:is-coloured={recordColoured}>
 							<div class="dn-platter__label">
 								{#if np}
 									<AlbumImage
@@ -273,6 +281,7 @@
 					<circle class="dn-arm__base-ring" cx="92" cy="8" r="3.8" />
 					<g class="dn-arm__swing" style:--arm-angle="{armAngle}deg">
 						<rect class="dn-arm__weight" x="89" y="-1.5" width="6" height="6.5" rx="1.4" />
+						<path class="dn-arm__casing" d="M92 8 L92 58 L89 65" />
 						<path class="dn-arm__tube" d="M92 8 L92 58 L89 65" />
 						<g transform="translate(88.6 66) rotate(24)">
 							<rect class="dn-arm__shell" x="-2.4" y="-2.6" width="4.8" height="7.4" rx="0.9" />
@@ -483,6 +492,14 @@
 										/>
 									</div>
 								{/if}
+								<IconButton
+									size="sm"
+									icon={Disc3}
+									label="Colour the record"
+									active={recordLook.coloured}
+									aria-pressed={recordLook.coloured}
+									onclick={() => recordLook.toggle()}
+								/>
 								<div class="ml-auto flex max-w-full flex-wrap items-center gap-1.5">
 									{#if format}
 										<AudioQualityBadge
@@ -572,7 +589,7 @@
 
 	@container deck (min-width: 54rem) {
 		.dn-deck__grid {
-			grid-template-columns: 8.75rem minmax(0, 1fr) 15rem;
+			grid-template-columns: 8.75rem minmax(0, 1fr) 17.25rem;
 			grid-template-areas: 'plate stage controls';
 			align-items: stretch;
 			gap: 1.5rem;
@@ -588,9 +605,9 @@
 	}
 	@container deck (min-width: 54rem) {
 		.dn-deck__stage {
-			width: calc(100% + 3rem);
-			max-width: 46rem;
-			margin-inline: -1.5rem;
+			width: calc(100% + 2.5rem);
+			max-width: 44rem;
+			margin-inline: -1.25rem;
 			align-self: center;
 		}
 	}
@@ -695,6 +712,24 @@
 		box-shadow:
 			0 0 0 1px rgb(0 0 0 / 0.7),
 			0 0.4rem 1rem rgb(0 0 0 / 0.6);
+	}
+	/* Override directly on the record below .dn-platter's data-theme="dark".
+	   Guard with @supports so browsers without relative-colour OKLCH math keep
+	   the black record instead of dropping the background on an invalid token. */
+	@supports (
+		color: oklch(
+				from black calc(0.16 + min(max(0, c - 0.02), 0.1) * (3 + clamp(0, l - 0.55, 0.36) * 9.5))
+					min(max(0, c - 0.02), 0.17) h
+			)
+	) {
+		.dn-platter__record.is-coloured {
+			--dn-vinyl: oklch(
+				from var(--cover-tint)
+					calc(0.16 + min(max(0, c - 0.02), 0.1) * (3 + clamp(0, l - 0.55, 0.36) * 9.5))
+					min(max(0, c - 0.02), 0.17) h
+			);
+			--dn-vinyl-groove: oklch(from var(--dn-vinyl) calc(l + 0.13) calc(c * 0.85) h);
+		}
 	}
 
 	.dn-platter__label {
@@ -805,24 +840,28 @@
 		stroke: rgb(255 255 255 / 0.25);
 		stroke-width: 0.35;
 	}
+	.dn-arm__casing {
+		fill: none;
+		stroke: var(--dn-vinyl);
+		stroke-width: 2.35;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
 	.dn-arm__tube {
 		fill: none;
-		stroke: color-mix(in oklab, white 62%, var(--color-base-300));
+		stroke: var(--dn-arm);
 		stroke-width: 1.25;
 		stroke-linecap: round;
 		stroke-linejoin: round;
 	}
-	:global([data-theme='light']) .dn-arm__tube {
-		stroke: color-mix(in oklab, var(--color-base-content) 70%, white);
-	}
 	.dn-arm__shell {
 		fill: var(--dn-vinyl);
-		stroke: rgb(255 255 255 / 0.3);
-		stroke-width: 0.35;
+		stroke: rgb(255 255 255 / 0.35);
+		stroke-width: 0.4;
 	}
 	.dn-arm__lift {
 		fill: none;
-		stroke: color-mix(in oklab, white 70%, var(--color-base-content));
+		stroke: var(--dn-arm);
 		stroke-width: 0.8;
 		stroke-linecap: round;
 	}
@@ -880,6 +919,23 @@
 			grid-template-columns: auto minmax(0, 1fr);
 			gap: 1.5rem;
 			align-items: start;
+		}
+	}
+	@container deck (min-width: 34rem) and (max-width: 40rem) {
+		.dn-deck__controls {
+			gap: 1rem;
+		}
+		.dn-deck__knobs {
+			gap: 0.5rem;
+		}
+		.dn-deck__tone {
+			gap: 0.375rem 0.5rem;
+		}
+		.dn-deck__knobs :global(.dn-knob[data-size='lg']) {
+			--knob-size: 6.25rem;
+		}
+		.dn-deck__knobs :global(.dn-knob[data-size='sm']) {
+			--knob-size: 4rem;
 		}
 	}
 	@container deck (max-width: 33.99rem) {
@@ -1070,11 +1126,15 @@
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
-		gap: 0.25rem;
+		gap: 0.125rem;
 		min-width: 0;
 	}
 
 	@media (forced-colors: active) {
+		.dn-platter__record.is-coloured {
+			--dn-vinyl: inherit;
+			--dn-vinyl-groove: inherit;
+		}
 		.dn-platter,
 		.dn-platter__record,
 		.dn-platter__label {
@@ -1086,6 +1146,10 @@
 		}
 	}
 	@media (prefers-contrast: more) {
+		.dn-platter__record.is-coloured {
+			--dn-vinyl: inherit;
+			--dn-vinyl-groove: inherit;
+		}
 		.dn-deck__glow,
 		.dn-platter__sheen,
 		.dn-platter__strobe {

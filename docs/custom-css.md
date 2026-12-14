@@ -123,6 +123,8 @@ The app's own colours are CSS variables set for each theme, so one rule can reco
 | `--dn-vinyl-groove`       | The grooves on that record.                             |
 | `--dn-arm`                | The turntable's tonearm.                                |
 
+On the Listening Room's deck, the playing cover's colour overrides `--dn-vinyl` and `--dn-vinyl-groove` while "Colour the record" is on.
+
 The daisyUI colours (`--color-base-100` for the page, `--color-base-200` and `--color-base-300` for surfaces, `--color-base-content` for text, `--color-primary`, `--color-error` and so on) and the corner radii (`--radius-box`, `--radius-field`, `--radius-selector`) can be set the same way. They are part of the theme rather than a promise, so a release may rename one.
 
 ## Examples
