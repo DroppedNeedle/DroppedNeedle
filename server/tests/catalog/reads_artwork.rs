@@ -14,7 +14,7 @@ use droppedneedle_auth::session::store::SessionKind;
 use droppedneedle_auth::users::roles::Role;
 use droppedneedle_catalog::artwork::covers::{self, CoversState};
 use droppedneedle_catalog::artwork::{
-    ArtworkService, CAA_SOURCE, MISS_TTL_SECS, UNUSABLE_TTL_SECS,
+    ArtworkService, CAA_SOURCE, MISS_TTL_SECS, OUTAGE_TTL_SECS, UNUSABLE_TTL_SECS,
     cache::{ArtworkCache, KeyEntry},
     local::LocalArtwork,
 };
@@ -269,7 +269,7 @@ async fn smaller_covers_are_cut_from_the_cached_500() {
 #[tokio::test]
 async fn archive_failures_are_remembered_for_as_long_as_they_mean() {
     type Headers = &'static [(&'static str, &'static str)];
-    let rows: [(&str, u16, Headers, usize, u64, bool); 4] = [
+    let rows: [(&str, u16, Headers, usize, u64, bool); 6] = [
         ("no cover", 404, &[], 0, MISS_TTL_SECS, false),
         ("outage", 503, &[("retry-after", "3")], 0, 3, true),
         (
@@ -281,6 +281,22 @@ async fn archive_failures_are_remembered_for_as_long_as_they_mean() {
             false,
         ),
         ("rate limited", 429, &[("retry-after", "7")], 0, 7, true),
+        (
+            "web page",
+            200,
+            &[("content-type", "text/html; charset=utf-8")],
+            32,
+            OUTAGE_TTL_SECS,
+            true,
+        ),
+        (
+            "forbidden HTML",
+            403,
+            &[("content-type", "text/html")],
+            32,
+            MISS_TTL_SECS,
+            false,
+        ),
     ];
     for (index, (name, status, headers, body_len, ttl, unreachable)) in rows.into_iter().enumerate()
     {

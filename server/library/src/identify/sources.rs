@@ -216,7 +216,8 @@ pub trait ReleaseSource: Send + Sync {
     }
 
     /// [`group_editions`] for the group the files name; `None` when
-    /// MusicBrainz will not list this id. Only an outage is an error.
+    /// MusicBrainz will not list this id. Outages, undecodable bodies, and
+    /// auth or config failures are errors.
     fn named_group_editions<'a>(
         &'a self,
         group: &'a str,
@@ -226,7 +227,8 @@ pub trait ReleaseSource: Send + Sync {
 
     /// The release group id `mbid` is kept under after merges; `None`
     /// when MusicBrainz has no such group or will not answer for this id.
-    /// Only an outage is an error. The default knows no merges.
+    /// Outages, undecodable bodies, and auth or config failures are errors.
+    /// The default knows no merges.
     fn canonical_release_group<'a>(
         &'a self,
         mbid: &'a str,
@@ -703,9 +705,11 @@ impl ReleaseSource for MusicBrainzView {
         })
     }
 
-    /// A 4xx other than 404, a redirect that is not followed, an answer
-    /// that does not decode or is too large, and a document that does not
-    /// convert are refused: the same id fails the same way next time.
+    /// A 400 refusal, a redirect that is not followed, a contract-breaking or
+    /// oversized payload, and a document that does not convert are refused:
+    /// the same id fails the same way next time. An undecodable body (such as
+    /// a headerless HTML page or a truncated transfer) is unanswered so it is
+    /// retried and never cached as refused.
     fn release_answer<'a>(
         &'a self,
         mbid: &'a str,
@@ -716,9 +720,12 @@ impl ReleaseSource for MusicBrainzView {
                 Ok(None) => Ok(ReleaseAnswer::Missing),
                 Err(ReleaseFailure::Wire(error)) => Ok(ReleaseAnswer::Refused(error.0)),
                 Err(ReleaseFailure::Provider(
-                    error @ (ProviderError::BadRequest { .. }
+                    error @ (ProviderError::BadRequest { status: 400, .. }
                     | ProviderError::Redirect { .. }
-                    | ProviderError::Payload { .. }),
+                    | ProviderError::Payload {
+                        kind: PayloadKind::Contract | PayloadKind::TooLarge,
+                        ..
+                    }),
                 )) => Ok(ReleaseAnswer::Refused(error.to_string())),
                 Err(ReleaseFailure::Provider(error)) => {
                     let retry_after_secs = match &error {
@@ -776,7 +783,7 @@ impl ReleaseSource for MusicBrainzView {
             .await;
             match listed {
                 Ok((editions, _)) => Ok(Some(editions)),
-                Err(error) if error.is_retriable() => Err(SourceError(error.to_string())),
+                Err(error) if unanswered_group_error(&error) => Err(SourceError(error.to_string())),
                 Err(error) => {
                     tracing::info!(
                         release_group = group,
@@ -805,7 +812,7 @@ impl ReleaseSource for MusicBrainzView {
                 Ok(found) => Ok(found
                     .map(|lookup| lookup.entity.id.trim().to_ascii_lowercase())
                     .filter(|id| is_valid_mbid(id))),
-                Err(error) if error.is_retriable() => Err(SourceError(error.to_string())),
+                Err(error) if unanswered_group_error(&error) => Err(SourceError(error.to_string())),
                 Err(error) => {
                     tracing::info!(
                         release_group = asked,
@@ -854,13 +861,14 @@ impl ReleaseSource for MusicBrainzView {
                 }
                 Ok(None) => Ok(ArtistAnswer::Missing),
                 // A 400 is MusicBrainz's "Invalid mbid." answer. A request
-                // refused before sending or an answer too large to read
-                // says nothing about the id, so the check stays pending.
+                // refused before sending, an undecodable body, or an answer
+                // too large to read says nothing about the id, so the check
+                // stays pending.
                 Err(
                     error @ (ProviderError::BadRequest { status: 400, .. }
                     | ProviderError::Redirect { .. }
                     | ProviderError::Payload {
-                        kind: PayloadKind::Decode | PayloadKind::Contract,
+                        kind: PayloadKind::Contract,
                         ..
                     }),
                 ) => Ok(ArtistAnswer::Refused(error.to_string())),
@@ -1470,6 +1478,23 @@ impl ReleaseSource for CachedMusicBrainz {
             Ok(cached.unwrap_or(ReleaseAnswer::Missing))
         })
     }
+}
+
+/// An error that says nothing about whether a named release group exists:
+/// transient outages, undecodable bodies (e.g. headerless HTML), and
+/// mirror/key auth or configuration failures propagate so identification waits
+/// instead of setting the files' tagged group aside.
+fn unanswered_group_error(error: &ProviderError) -> bool {
+    error.is_retriable()
+        || matches!(
+            error,
+            ProviderError::Payload {
+                kind: PayloadKind::Decode,
+                ..
+            } | ProviderError::Forbidden { .. }
+                | ProviderError::Unauthorized { .. }
+                | ProviderError::NotConfigured { .. }
+        )
 }
 
 /// An edition-finder row from a release search hit; hits without a
