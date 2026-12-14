@@ -906,6 +906,9 @@ pub fn plan_tags(
             .iter()
             .filter_map(|name| target(name).map(TagField::name))
             .collect();
+        if genre_kept {
+            preserved.insert(TagField::Genre.name());
+        }
         if custom {
             // A custom edition has no release behind it: the file keeps
             // whatever release ids it holds (v2's custom release claims).
@@ -3361,6 +3364,88 @@ mod tests {
             plan.mutations
         );
         assert!(plan.updates.is_empty());
+
+        // A kept genre survives tagging scripts (set, append, delete) while a
+        // saved tag-editor override still wins; without the keep, scripts act.
+        let run_script = |keep: bool, source: &str, overrides: &Overrides| {
+            let mut p = pinned.clone();
+            p.profile.metadata.enabled = true;
+            p.profile.genres.enabled = keep;
+            p.profile.genres.mode = GenreMode::Replace;
+            p.profile.metadata.preserve_fields = if keep {
+                vec!["genre".to_owned()]
+            } else {
+                Vec::new()
+            };
+            p.tagging_scripts = vec![TaggingScript {
+                id: "script-genre".to_owned(),
+                name: "Genre Script".to_owned(),
+                source: source.to_owned(),
+                revision: "1".to_owned(),
+                ..TaggingScript::default()
+            }];
+            plan_tags(
+                &p,
+                &CompiledScripts::new(&p),
+                &FileInput {
+                    release: &release,
+                    track: &track,
+                    doc: &doc,
+                    format: "flac",
+                    id3v23: false,
+                    writable: true,
+                    overrides,
+                    extras: &extras,
+                    track_id: "track",
+                    lyrics: &LyricsAnswer::Off,
+                },
+            )
+            .expect("planned")
+        };
+        let original = vec!["Progressive Rock".to_owned(), "Art Rock".to_owned()];
+        for (source, unkept) in [
+            ("set genre = \"Pop\"", Some(vec!["Pop".to_owned()])),
+            (
+                "append genre = \"Jazz\"",
+                Some(vec![
+                    "Progressive Rock".to_owned(),
+                    "Art Rock".to_owned(),
+                    "Jazz".to_owned(),
+                ]),
+            ),
+            ("delete genre", None),
+        ] {
+            let kept = run_script(true, source, &Overrides::default());
+            assert_eq!(
+                kept.desired.get("genre"),
+                Some(&original),
+                "kept genre must survive `{source}`"
+            );
+            assert!(
+                !kept.mutations.iter().any(|m| m.name == "genre"),
+                "kept genre emits no mutation for `{source}`"
+            );
+            let changed = run_script(false, source, &Overrides::default());
+            assert_eq!(
+                changed.desired.get("genre"),
+                unkept.as_ref(),
+                "unkept genre must follow `{source}`"
+            );
+        }
+        let edited = Overrides {
+            fields: vec![(
+                TagField::Genre,
+                "replace".to_owned(),
+                vec!["Ambient".to_owned()],
+            )],
+            revision: 1,
+        };
+        let overridden = run_script(true, "set genre = \"Pop\"", &edited);
+        assert_eq!(
+            overridden.desired.get("genre"),
+            Some(&vec!["Ambient".to_owned()]),
+            "saved tag-editor override must still win over keep and script"
+        );
 
         // Custom editions always project as FillMissing: files with genres keep
         // them verbatim across Replace/Merge, aliases, casing, denylist and
