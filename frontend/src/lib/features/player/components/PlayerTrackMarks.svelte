@@ -18,9 +18,9 @@
 	import RatingStars from '$lib/ui/RatingStars.svelte';
 
 	interface Props {
-		/** The stars beside the heart, from the large width up. */
+		/** The stars beside the heart, from 1280px up. */
 		stars?: boolean;
-		/** The stars at every width, not only from the large width up. */
+		/** The stars at every width, not only from 1280px up. */
 		alwaysStars?: boolean;
 		class?: string;
 	}
@@ -61,7 +61,7 @@
 		<FavoriteHeart {favorite} onchange={(favorited) => setFavorite(id, favorited)} />
 		{#if stars}
 			<RatingStars
-				class={alwaysStars ? 'inline-flex' : 'hidden lg:inline-flex'}
+				class={alwaysStars ? 'inline-flex' : 'hidden xl:inline-flex'}
 				quiet
 				label={title}
 				value={rating}

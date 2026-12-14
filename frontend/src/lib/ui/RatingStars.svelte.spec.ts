@@ -1,3 +1,4 @@
+import '../../app.css';
 import { page } from 'vitest/browser';
 import { describe, expect, it, vi } from 'vitest';
 import { cleanup, render } from 'vitest-browser-svelte';
@@ -27,6 +28,18 @@ describe('RatingStars', () => {
 			await expect.element(given).toHaveAttribute('aria-pressed', 'true');
 			await given.click();
 			expect(onchange).toHaveBeenCalledWith(0);
+		}
+
+		{
+			// Caller display utilities (`hidden`) override the default inline-flex layout.
+			cleanup();
+			await render(RatingStars, {
+				value: 0,
+				label: 'Teardrop',
+				class: 'hidden',
+				onchange: vi.fn()
+			});
+			await expect.element(page.getByRole('group', { includeHidden: true })).not.toBeVisible();
 		}
 	});
 });

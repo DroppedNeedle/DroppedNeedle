@@ -382,7 +382,7 @@ describe('a station in the player bar', () => {
 			expect(stationEl).not.toBeNull();
 			expect(tabsEl).not.toBeNull();
 
-			for (const width of [1280, 768]) {
+			for (const width of [1280, 1024, 768]) {
 				await page.viewport(width, 800);
 				await expect
 					.poll(() => {
@@ -391,7 +391,7 @@ describe('a station in the player bar', () => {
 						const tabs = tabsEl!.getBoundingClientRect();
 						const heartRect = heart.element().getBoundingClientRect();
 						const starsOk =
-							width < 1024 ||
+							width < 1280 ||
 							(stars.element().getBoundingClientRect().top >= bar.top &&
 								stars.element().getBoundingClientRect().bottom <= bar.bottom);
 						return (
