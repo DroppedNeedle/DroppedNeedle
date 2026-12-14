@@ -73,6 +73,7 @@ type GetModuleInfo = (id: string) => ModuleInfoLike | null;
 // Minimal modules needed by root +layout and shell-free routes (/login, /setup).
 // Kept strictly independent of shell-core so boot pages never pull the app shell.
 const BOOT_CORE_PATHS = new Set([
+	'/src/lib/features/auth/queries/types.ts',
 	'/src/lib/media/icons/JellyfinIcon.svelte',
 	'/src/lib/media/icons/PlexIcon.svelte',
 	'/src/lib/queries/IndexedDbPersister.svelte.ts',
@@ -86,6 +87,7 @@ const BOOT_CORE_PATHS = new Set([
 	'/src/lib/stores/authStore.svelte.ts',
 	'/src/lib/stores/serviceStatus.ts',
 	'/src/lib/stores/theme.svelte.ts',
+	'/src/lib/ui/outsideLink.ts',
 	'/src/lib/utils/basePath.ts',
 	'/src/lib/utils/fullPageLoad.ts',
 	'/src/lib/utils/pageErrors.ts',
@@ -98,11 +100,14 @@ const BOOT_CORE_PATHS = new Set([
 // media, core utils). Route-only media and utility files are intentionally
 // omitted so Rollup chunks them naturally with their routes.
 const SHELL_CORE_PATHS = new Set([
+	'/src/lib/features/downloads/state/batchDownloadStatus.svelte.ts',
+	'/src/lib/features/downloads/state/discographyDownload.svelte.ts',
 	'/src/lib/features/jam/queries/jam.svelte.ts',
 	'/src/lib/features/jam/state/copy.ts',
 	'/src/lib/features/jam/state/jamDrawer.svelte.ts',
 	'/src/lib/features/jam/state/loadHost.ts',
 	'/src/lib/features/player/state/queueMenuExtra.svelte.ts',
+	'/src/lib/features/playlists/state/playlistModal.svelte.ts',
 	'/src/lib/media/AlbumImage.svelte',
 	'/src/lib/media/ArtistImage.svelte',
 	'/src/lib/media/BaseImage.svelte',
@@ -110,6 +115,7 @@ const SHELL_CORE_PATHS = new Set([
 	'/src/lib/media/coverRefresh.svelte.ts',
 	'/src/lib/media/coverWarmCoordinator.ts',
 	'/src/lib/media/icons/GitHubIcon.svelte',
+	'/src/lib/media/icons/LocalFilesIcon.svelte',
 	'/src/lib/media/icons/NavidromeIcon.svelte',
 	'/src/lib/media/icons/YouTubeIcon.svelte',
 	'/src/lib/media/imageSuffix.ts',
@@ -119,6 +125,7 @@ const SHELL_CORE_PATHS = new Set([
 	'/src/lib/queries/featureKeys.ts',
 	'/src/lib/queries/readNow.ts',
 	'/src/lib/queries/remotes/params.ts',
+	'/src/lib/shell/version.svelte.ts',
 	'/src/lib/stores/customCss.svelte.ts',
 	'/src/lib/stores/customCssRules.json',
 	'/src/lib/stores/library.ts',
@@ -126,6 +133,7 @@ const SHELL_CORE_PATHS = new Set([
 	'/src/lib/stores/syncStatus.svelte.ts',
 	'/src/lib/stores/toast.ts',
 	'/src/lib/stores/version.svelte.ts',
+	'/src/lib/utils/blobDownload.ts',
 	'/src/lib/utils/entityRoutes.ts',
 	'/src/lib/utils/errorHandling.ts',
 	'/src/lib/utils/formatting.ts',
@@ -143,6 +151,11 @@ function normalizePath(id: string): string {
 }
 
 function isSharedIconHost(normalized: string): boolean {
+	const srcIndex = normalized.indexOf('/src/lib/');
+	if (srcIndex >= 0) {
+		const rel = normalized.slice(srcIndex);
+		if (BOOT_CORE_PATHS.has(rel) || SHELL_CORE_PATHS.has(rel)) return true;
+	}
 	return (
 		normalized.includes('/src/lib/shell/') ||
 		(normalized.includes('/src/lib/ui/') && !normalized.includes('/src/lib/ui/board/')) ||
