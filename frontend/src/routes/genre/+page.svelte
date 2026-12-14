@@ -27,6 +27,7 @@
 	import Button from '$lib/ui/Button.svelte';
 	import VinylSleeve from '$lib/ui/VinylSleeve.svelte';
 	import MediaTileSkeleton from '$lib/media/MediaTileSkeleton.svelte';
+	import { count } from '$lib/utils/formatting';
 
 	let genreName = $derived(page.url.searchParams.get('name') || '');
 	let loadAlbumPages = $state(false);
@@ -77,7 +78,7 @@
 	const libraryAlbums = $derived(genreData?.library?.albums ?? []);
 	const hasLibraryContent = $derived(libraryArtists.length > 0 || libraryAlbums.length > 0);
 	const libraryLine = $derived(
-		`${genreData?.library?.artist_count ?? 0} artists · ${genreData?.library?.album_count ?? 0} albums`
+		`${count(genreData?.library?.artist_count ?? 0, 'artist', 'artists')} · ${count(genreData?.library?.album_count ?? 0, 'album', 'albums')}`
 	);
 	const artistKey = (artist: ArtistRef) => artist.local_id || artist.musicbrainz_id || artist.name;
 	const albumKey = (album: AlbumRef) => album.local_id || album.musicbrainz_id || album.title;

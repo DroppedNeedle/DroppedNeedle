@@ -1,3 +1,7 @@
+export function count(n: number, one: string, many: string): string {
+	return `${n.toLocaleString()} ${n === 1 ? one : many}`;
+}
+
 export function formatListenCount(count: number | null, compact = false): string {
 	if (count == null) return '';
 	const suffix = compact ? '' : ' plays';

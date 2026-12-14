@@ -6,6 +6,7 @@
 <script lang="ts">
 	import { Headphones } from 'lucide-svelte';
 	import BarcodeOrnament from '$lib/ui/BarcodeOrnament.svelte';
+	import { count } from '$lib/utils/formatting';
 
 	interface Props {
 		/** The library's counts; null until they load. */
@@ -20,9 +21,9 @@
 	<h1 class="dn-deck__title">The Listening Room</h1>
 	<p class="dn-deck__stats">
 		{#if stats}
-			<span>{stats.tracks.toLocaleString()} tracks</span><span class="dn-deck__dot">
+			<span>{count(stats.tracks, 'track', 'tracks')}</span><span class="dn-deck__dot">
 				&middot;
-			</span><span>{stats.artists.toLocaleString()} artists</span><span class="dn-deck__dot">
+			</span><span>{count(stats.artists, 'artist', 'artists')}</span><span class="dn-deck__dot">
 				&middot;
 			</span><span>{stats.size}</span>
 		{:else}

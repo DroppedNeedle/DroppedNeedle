@@ -20,6 +20,7 @@
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import { withBasePath } from '$lib/utils/basePath';
+	import { count } from '$lib/utils/formatting';
 	import {
 		createClearLooksWrongMutation,
 		createConfirmAlbumEditionMutation,
@@ -27,13 +28,7 @@
 		getWaitingAlbumsQuery,
 		type WaitingAlbum
 	} from '$lib/features/library/queries/EditionQueries.svelte';
-	import {
-		MATCH_FILES,
-		NEEDS_MATCHING,
-		count,
-		failureSentence,
-		fitLine
-	} from './edition/editionCopy';
+	import { MATCH_FILES, NEEDS_MATCHING, failureSentence, fitLine } from './edition/editionCopy';
 
 	interface Props {
 		view: WaitingView;
