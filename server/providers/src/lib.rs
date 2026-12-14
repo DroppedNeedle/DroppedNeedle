@@ -4,11 +4,11 @@
 //! [`Providers`] is built once at boot and handed to every area. It holds
 //! one client per service (MusicBrainz, the Cover Art Archive,
 //! ListenBrainz, Last.fm, TheAudioDB, AcoustID, Discogs, iTunes, Deezer,
-//! LRCLIB, Wikidata, Ticketmaster, Skiddle, Open-Meteo, YouTube, GitHub,
-//! Spotify, plex.tv, Pwned Passwords, the configured OIDC provider, the
-//! user's Newznab indexers and the image hosts), the limiters, the provider
-//! answer cache and the service health registry. Each client sends through
-//! its own [`Executor`].
+//! LRCLIB, Wikidata, Ticketmaster, Skiddle, JamBase, Open-Meteo, YouTube,
+//! GitHub, Spotify, plex.tv, Pwned Passwords, the configured OIDC provider,
+//! the user's Newznab indexers and the image hosts), the limiters, the
+//! provider answer cache and the service health registry. Each client sends
+//! through its own [`Executor`].
 //!
 //! - [`executor`]: sends one request. It waits for a token at the caller's
 //!   priority, sends with a deadline, reads the body under a cap, types the
@@ -55,6 +55,7 @@ pub mod health;
 pub mod hibp;
 pub mod images;
 pub mod itunes;
+pub mod jambase;
 pub mod lastfm;
 pub mod limiter;
 pub mod listenbrainz;
@@ -132,6 +133,8 @@ pub struct ProviderEndpoints {
     pub ticketmaster: String,
     /// Skiddle API root.
     pub skiddle: String,
+    /// JamBase Data API root.
+    pub jambase: String,
     /// Open-Meteo geocoding search URL.
     pub geocoding: String,
     /// YouTube Data API host.
@@ -203,6 +206,8 @@ pub struct Providers {
     pub ticketmaster: ticketmaster::TicketmasterClient,
     /// Skiddle events for the concerts sweep.
     pub skiddle: skiddle::SkiddleClient,
+    /// JamBase events for the concerts sweep.
+    pub jambase: jambase::JamBaseClient,
     /// Open-Meteo city search for the concerts city picker.
     pub geocoding: geocoding::GeocodingClient,
     /// The YouTube Data API, which the one quota-keeping YouTube client
@@ -336,6 +341,10 @@ impl Providers {
             executor(&skiddle::SPEC, skiddle::SOURCE),
             &endpoints.skiddle,
         );
+        let jambase = jambase::JamBaseClient::new(
+            executor(&jambase::SPEC, jambase::SOURCE),
+            &endpoints.jambase,
+        );
         let geocoding = geocoding::GeocodingClient::new(
             executor(&geocoding::SPEC, geocoding::RATE_ROW),
             &endpoints.geocoding,
@@ -393,6 +402,7 @@ impl Providers {
             wikidata,
             ticketmaster,
             skiddle,
+            jambase,
             geocoding,
             youtube,
             github,

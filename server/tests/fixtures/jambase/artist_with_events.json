@@ -1,0 +1,138 @@
+{
+  "success": true,
+  "artist": {
+    "@type": "MusicGroup",
+    "name": "The Example Quartet",
+    "identifier": "jambase:900001",
+    "url": "https://www.jambase.com/band/the-example-quartet",
+    "sameAs": [
+      {
+        "@type": "URL",
+        "identifier": "musicbrainz",
+        "url": "https://musicbrainz.org/artist/00000000-0000-4000-8000-000000000001"
+      }
+    ],
+    "x-numUpcomingEvents": 2,
+    "events": [
+      {
+        "@type": "Concert",
+        "name": "The Example Quartet at Placeholder Hall",
+        "identifier": "jambase:800001",
+        "url": "https://www.jambase.com/show/placeholder-hall-800001",
+        "eventStatus": "scheduled",
+        "startDate": "2027-03-14T20:00:00",
+        "endDate": "2027-03-14T23:00:00",
+        "location": {
+          "@type": "MusicVenue",
+          "name": "Placeholder Hall",
+          "identifier": "jambase:700001",
+          "address": {
+            "@type": "PostalAddress",
+            "streetAddress": "1 Sample Street",
+            "addressLocality": "Springfield",
+            "postalCode": "00000",
+            "addressRegion": {
+              "@type": "State",
+              "identifier": "OR",
+              "name": "Oregon"
+            },
+            "addressCountry": {
+              "@type": "Country",
+              "identifier": "US",
+              "name": "United States"
+            },
+            "x-timezone": "America/Los_Angeles"
+          },
+          "geo": {
+            "@type": "GeoCoordinates",
+            "latitude": 44.05,
+            "longitude": -123.02
+          }
+        },
+        "offers": [
+          {
+            "@type": "Offer",
+            "name": "Tickets",
+            "category": "ticketingLinkPrimary",
+            "url": "https://tickets.example.com/event/800001",
+            "seller": {
+              "@type": "Organization",
+              "identifier": "exampletix",
+              "name": "ExampleTix"
+            }
+          },
+          {
+            "@type": "Offer",
+            "name": "Resale",
+            "category": "ticketingLinkSecondary",
+            "url": "https://resale.example.com/event/800001",
+            "seller": {
+              "@type": "Organization",
+              "identifier": "exampleresale",
+              "name": "ExampleResale"
+            }
+          }
+        ],
+        "performer": [
+          {
+            "@type": "MusicGroup",
+            "name": "The Example Quartet",
+            "identifier": "jambase:900001",
+            "x-isHeadliner": true
+          }
+        ]
+      },
+      {
+        "@type": "Festival",
+        "name": "Sample Fields Festival 2027",
+        "identifier": "jambase:800002",
+        "url": "https://www.jambase.com/festival/sample-fields-2027",
+        "eventStatus": "rescheduled",
+        "startDate": "2027-07-02",
+        "endDate": "2027-07-04",
+        "location": {
+          "@type": "Place",
+          "name": "Sample Fields",
+          "identifier": "jambase:700002",
+          "address": {
+            "@type": "PostalAddress",
+            "addressLocality": "Exampleton",
+            "addressRegion": {
+              "@type": "State",
+              "identifier": "ENG",
+              "name": "England"
+            },
+            "addressCountry": {
+              "@type": "Country",
+              "identifier": "GB",
+              "name": "United Kingdom"
+            },
+            "x-timezone": "Europe/London"
+          },
+          "geo": {
+            "@type": "GeoCoordinates",
+            "latitude": 51.5,
+            "longitude": -1.2
+          }
+        },
+        "offers": [],
+        "performer": [
+          {
+            "@type": "MusicGroup",
+            "name": "Headline Placeholder",
+            "identifier": "jambase:900002",
+            "x-performanceDate": "2027-07-02",
+            "x-isHeadliner": true
+          },
+          {
+            "@type": "MusicGroup",
+            "name": "The Example Quartet",
+            "identifier": "jambase:900001",
+            "x-performanceDate": "2027-07-03",
+            "x-isHeadliner": false
+          }
+        ]
+      }
+    ]
+  }
+}

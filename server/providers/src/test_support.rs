@@ -247,6 +247,7 @@ impl ProviderEndpoints {
             commons: "http://127.0.0.1:9/commons".to_owned(),
             ticketmaster: "http://127.0.0.1:9/ticketmaster".to_owned(),
             skiddle: "http://127.0.0.1:9/skiddle".to_owned(),
+            jambase: "http://127.0.0.1:9/jambase".to_owned(),
             geocoding: "http://127.0.0.1:9/geocoding".to_owned(),
             youtube: "http://127.0.0.1:9/youtube".to_owned(),
             youtube_oembed: "http://127.0.0.1:9/youtube-oembed".to_owned(),
