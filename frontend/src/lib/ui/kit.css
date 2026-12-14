@@ -598,7 +598,7 @@
 		border: 2px solid var(--dn-action-edge);
 		border-radius: 999px;
 		background: var(--dn-action);
-		box-shadow: 0 0 0 3px var(--color-base-200);
+		box-shadow: 0 0 0 3px var(--dn-range-surface, var(--color-base-200));
 	}
 	.dn-range::-moz-range-thumb {
 		width: 10px;
@@ -606,11 +606,14 @@
 		border: 2px solid var(--dn-action-edge);
 		border-radius: 999px;
 		background: var(--dn-action);
-		box-shadow: 0 0 0 3px var(--color-base-200);
+		box-shadow: 0 0 0 3px var(--dn-range-surface, var(--color-base-200));
 	}
 	.dn-range:disabled {
+		--dn-title: var(--dn-edge);
+		--dn-action: var(--dn-edge);
+		--dn-action-edge: var(--dn-edge);
 		cursor: not-allowed;
-		opacity: 0.5;
+		opacity: 0.55;
 	}
 
 	/* A seek bar on a touch screen. iOS drags only the thumb itself, so the
@@ -625,7 +628,7 @@
 				circle,
 				var(--dn-action) 4.5px,
 				var(--dn-action-edge) 5.5px 6.5px,
-				var(--color-base-200) 7.5px 9.5px,
+				var(--dn-range-surface, var(--color-base-200)) 7.5px 9.5px,
 				transparent 10.5px
 			);
 			position: relative;
@@ -685,6 +688,14 @@
 		--dn-line: CanvasText;
 		--dn-action: Highlight;
 		--dn-action-edge: Canvas;
+		--dn-range-surface: Canvas;
 		forced-color-adjust: none;
+	}
+	.dn-range:disabled {
+		--dn-title: GrayText;
+		--dn-line: GrayText;
+		--dn-action: GrayText;
+		--dn-action-edge: Canvas;
+		opacity: 1;
 	}
 }

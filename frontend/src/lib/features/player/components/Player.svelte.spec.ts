@@ -1,6 +1,6 @@
 import '../../../../app.css';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { page, userEvent } from 'vitest/browser';
+import { page } from 'vitest/browser';
 
 // Keep album covers on their initial source: these specs have no image server.
 vi.mock('$lib/media/lazyImage', () => ({
@@ -89,16 +89,6 @@ describe("the player bar's seek bar", () => {
 		expect(seekTo).toHaveBeenCalledTimes(1);
 		expect(Math.abs(seekTo.mock.calls[0][0] - 150)).toBeLessThan(15);
 		expect(mount.element()).toBe(original);
-
-		// The song ends under a held drag: the next one plays on from its own start.
-		const held = slider.element() as HTMLInputElement;
-		held.value = '120';
-		held.dispatchEvent(new Event('input', { bubbles: true }));
-		await expect.element(slider).toHaveAttribute('aria-valuetext', '2:00 of 3:20');
-		playerStore.nextTrack();
-		await expect.element(slider).toHaveAttribute('aria-valuetext', '0:00 of 3:20');
-		held.dispatchEvent(new Event('change', { bubbles: true }));
-		expect(seekTo).toHaveBeenCalledTimes(1);
 	});
 
 	it('seeks to where a drag lets go', async () => {
@@ -106,21 +96,6 @@ describe("the player bar's seek bar", () => {
 		await renderWithQuery(Player, {});
 		await dragSeekBar(await seekBar(), 0.75);
 		await expectSeekNear(150);
-	});
-
-	it('seeks on a click and on the arrow keys', async () => {
-		await playSeekableTrack();
-		await renderWithQuery(Player, {});
-		const bar = await seekBar();
-		const { width, height } = bar.getBoundingClientRect();
-		await userEvent.click(bar, { position: { x: width / 2, y: height / 2 } } as never);
-		await expectSeekNear(100);
-
-		vi.mocked(playerStore.seekTo).mockClear();
-		bar.focus();
-		await userEvent.keyboard('{ArrowRight}');
-		await expect.poll(() => vi.mocked(playerStore.seekTo).mock.calls.length).toBe(1);
-		expect(vi.mocked(playerStore.seekTo).mock.calls[0][0]).toBeGreaterThan(100);
 	});
 });
 

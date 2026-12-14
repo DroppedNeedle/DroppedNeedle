@@ -24,6 +24,7 @@
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Knob from '$lib/ui/Knob.svelte';
 	import Panel from '$lib/ui/Panel.svelte';
+	import SeekBar from '$lib/ui/SeekBar.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { getLyricsQuery } from '$lib/features/player/queries/lyrics.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
@@ -151,36 +152,17 @@
 		return () => cancelAnimationFrame(raf);
 	});
 
-	let scrubRatio = $state<number | null>(null);
+	let seekBar = $state<SeekBar | undefined>(undefined);
+	const shownProgress = $derived(seekBar?.position() ?? playerStore.progress);
 	// The arm rides inward through the track: 13 degrees is the lead-in groove, 28 the run-out.
 	const progressRatio = $derived(
-		scrubRatio ??
-			(playerStore.duration > 0 ? Math.min(1, playerStore.progress / playerStore.duration) : 0)
-	);
-	const shownProgress = $derived(
-		scrubRatio === null ? playerStore.progress : scrubRatio * playerStore.duration
+		playerStore.duration > 0 ? Math.min(1, shownProgress / playerStore.duration) : 0
 	);
 	const armAngle = $derived(np ? 13 + progressRatio * 15 : 0);
 	const armState = $derived(!np ? 'rest' : isPlaying ? 'play' : 'cue');
 
 	function fmt(seconds: number): string {
 		return formatDurationSec(seconds, '0:00');
-	}
-
-	function seekRatio(e: Event): number {
-		return Number((e.currentTarget as HTMLInputElement).value) / 1000;
-	}
-
-	// A drag moves only the thumb; the seek happens once, on release. The
-	// drag value stays until `change` reads it (pointerup comes first).
-	function onScrub(e: Event) {
-		scrubRatio = seekRatio(e);
-	}
-
-	function onSeek(e: Event) {
-		scrubRatio = null;
-		const ratio = seekRatio(e);
-		if (playerStore.duration > 0) playerStore.seekTo(ratio * playerStore.duration);
 	}
 
 	// Tone knobs drive one band each of the player's equaliser and switch it on.
@@ -408,19 +390,15 @@
 							</div>
 							<div class="dn-deck__seek">
 								<span>{fmt(shownProgress)}</span>
-								<input
-									type="range"
-									min="0"
-									max="1000"
-									value={Math.round(progressRatio * 1000)}
-									oninput={onScrub}
-									onchange={onSeek}
-									onpointercancel={() => (scrubRatio = null)}
-									onblur={() => (scrubRatio = null)}
+								<SeekBar
+									bind:this={seekBar}
+									trackKey={playerStore.playId}
+									value={playerStore.progress}
+									duration={playerStore.duration}
 									disabled={!playerStore.isSeekable || !!locked}
 									title={locked}
-									aria-label="Seek"
-									class="range range-xs range-primary flex-1"
+									class="min-w-0 flex-1"
+									onseek={(at) => playerStore.seekTo(at)}
 								/>
 								<span>{fmt(playerStore.duration)}</span>
 							</div>
