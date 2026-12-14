@@ -96,6 +96,22 @@ export function managementScrubbedRawTags(
 	});
 }
 
+export const TAG_LAYOUT_ONLY_NOTE =
+	'Only how the tags are stored changes. Every value stays the same.';
+
+/**
+ * A tag rewrite that changes no value: Repair tags fixing a damaged tag, or
+ * Restore originals putting the old tag header back. The server also sends
+ * `tags_changed` for a new embedded cover, which is not one.
+ */
+export function isTagLayoutOnlyChange(item: LibraryManagementPlanItem): boolean {
+	return (
+		item.diff?.tags_changed === true &&
+		item.diff.artwork_changed !== true &&
+		managementFieldDiffs(item).length === 0
+	);
+}
+
 export function managementStringList(value: unknown): string[] {
 	return Array.isArray(value)
 		? value.filter((item): item is string => typeof item === 'string')

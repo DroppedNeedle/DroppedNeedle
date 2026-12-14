@@ -4,9 +4,11 @@
 	import type { LibraryManagementPlanItem } from '$lib/features/library-management/queries/types';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import {
+		isTagLayoutOnlyChange,
 		managementAudioFormat,
 		managementPlanTitle,
-		managementReasonLabel
+		managementReasonLabel,
+		TAG_LAYOUT_ONLY_NOTE
 	} from './LibraryManagementDisplay';
 	import Card from '$lib/ui/Card.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
@@ -55,6 +57,7 @@
 		const raw = item?.diff?.field_mutations;
 		return Array.isArray(raw) ? (raw as FieldMutation[]) : [];
 	});
+	const layoutOnly = $derived(item ? isTagLayoutOnlyChange(item) : false);
 	const sidecars = $derived.by((): SidecarMove[] => {
 		const raw = item?.diff?.sidecars;
 		return Array.isArray(raw) ? (raw as SidecarMove[]) : [];
@@ -176,7 +179,7 @@
 
 				<section class="space-y-1.5">
 					<h3 class="font-mono text-xs font-semibold tracking-wider text-muted uppercase">
-						Tag changes ({mutations.length})
+						{layoutOnly ? 'Tag changes' : `Tag changes (${mutations.length})`}
 					</h3>
 					{#if mutations.length > 0}
 						<Card variant="bordered" padding="none">
@@ -214,7 +217,9 @@
 							</ul>
 						</Card>
 					{:else}
-						<p class="text-xs text-muted">No tag changes for this file.</p>
+						<p class="text-xs text-muted">
+							{layoutOnly ? TAG_LAYOUT_ONLY_NOTE : 'No tag changes for this file.'}
+						</p>
 					{/if}
 				</section>
 
