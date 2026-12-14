@@ -2,6 +2,7 @@
 //! the album's chosen edition, the profile's field modes, and its tagging
 //! scripts) and the path its naming script gives it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::models::{FieldMutation, ManagementError, PinnedProfile, Revisions};
@@ -12,8 +13,9 @@ use crate::matching::model::{Release, ReleaseTrack};
 use crate::publish::{TagDocument, TagTarget, TagUpdate, TagUpdates};
 use crate::tags::{TagEdit, TagField, picard, save};
 use droppedneedle_kernel::runtime_config::sections::{
-    FieldMode, LibraryManagement, LibraryManagementProfile, LibraryManagementRootAssignment,
-    LibraryManagementRootOverrides, MultiDiscNamingMode, TaggingScript,
+    FieldMode, GenreMode, LibraryManagement, LibraryManagementProfile,
+    LibraryManagementRootAssignment, LibraryManagementRootOverrides, MultiDiscNamingMode,
+    TaggingScript,
 };
 
 /// Freeze the profile a manual preview runs with: the stored profile with
@@ -787,23 +789,20 @@ pub fn plan_tags(
         .iter()
         .any(|name| name == "genre");
     let local = super::custom::is_local(release);
+    let custom = super::custom::is_custom(release);
     if !local && profile.genres.enabled && !genre_kept {
         let existing = desired.get("genre").cloned().unwrap_or_default();
-        let constrained = matches!(format, "m4a" | "aac" | "wav");
-        let genre_settings =
-            if constrained && profile.genres.write_primary_only_for_constrained_formats {
-                let mut capped = profile.genres.clone();
-                capped.maximum_count = 1;
-                Some(capped)
-            } else {
-                None
-            };
-        let projection = super::genre::project(
-            genre_settings.as_ref().unwrap_or(&profile.genres),
-            release,
-            &extras.genres,
-            &existing,
-        );
+        let mut genre_settings = Cow::Borrowed(&profile.genres);
+        if matches!(format, "m4a" | "aac" | "wav")
+            && profile.genres.write_primary_only_for_constrained_formats
+        {
+            genre_settings.to_mut().maximum_count = 1;
+        }
+        if custom {
+            // A custom edition keeps its files' genres.
+            genre_settings.to_mut().mode = GenreMode::FillMissing;
+        }
+        let projection = super::genre::project(&genre_settings, release, &extras.genres, &existing);
         for source in &projection.deferred {
             let name = match *source {
                 "listenbrainz" => "ListenBrainz",
@@ -850,7 +849,6 @@ pub fn plan_tags(
         &mut warnings,
     )?;
     if profile.metadata.enabled {
-        let custom = super::custom::is_custom(release);
         let synthetic = super::custom::is_synthetic(release);
         let naming = artist_naming(profile, release);
         // Artist fields whose names were not fetched are left out, and
@@ -3363,6 +3361,102 @@ mod tests {
             plan.mutations
         );
         assert!(plan.updates.is_empty());
+
+        // Custom editions always project as FillMissing: files with genres keep
+        // them verbatim across Replace/Merge, aliases, casing, denylist and
+        // constrained formats with nothing deferred; a genre-less file gets
+        // ListenBrainz's genres when it answers.
+        use crate::management::genre::{Candidate, RemoteGenres, SourceGenres};
+        use droppedneedle_kernel::runtime_config::sections::{GenreAlias, GenreManagementSettings};
+
+        let custom_release = Release {
+            id: "custom:manifest-1".to_owned(),
+            tracks: vec![track.clone()],
+            ..Release::default()
+        };
+        let mut custom_pinned = pinned;
+        custom_pinned.profile.genres = GenreManagementSettings {
+            sources: vec![GenreSource::ExistingLocal, GenreSource::Listenbrainz],
+            write_primary_only_for_constrained_formats: true,
+            aliases: vec![GenreAlias {
+                source: "Rock".into(),
+                target: "classic rock".into(),
+            }],
+            preferred_casing: vec!["POP".into()],
+            denylist: vec!["Jazz".into()],
+            ..GenreManagementSettings::default()
+        };
+        let scripts = CompiledScripts::new(&custom_pinned);
+        let lb_hit = SourceGenres::Answered(vec![Candidate {
+            name: "shoegaze".into(),
+            count: Some(5),
+            curated: true,
+        }]);
+        let cases: [(&str, &str, &[&str]); 5] = [
+            ("two genres", "flac", &["Rock", "Pop"]),
+            ("single semicolon", "flac", &["Rock; Pop"]),
+            ("denied genre", "flac", &["Jazz"]),
+            ("m4a primary-only", "m4a", &["Ambient", "Drone"]),
+            ("no genre", "flac", &[]),
+        ];
+        let own = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        for mode in [GenreMode::Replace, GenreMode::Merge] {
+            custom_pinned.profile.genres.mode = mode;
+            for answered in [true, false] {
+                let lb = if answered {
+                    lb_hit.clone()
+                } else {
+                    SourceGenres::Unanswered
+                };
+                let extras = AlbumExtras {
+                    genres: RemoteGenres { listenbrainz: lb },
+                    ..AlbumExtras::default()
+                };
+                for (label, format, existing) in cases {
+                    let mut doc = TagDocument::empty();
+                    if !existing.is_empty() {
+                        doc.managed
+                            .insert(TagTarget::Field(TagField::Genre), own(existing));
+                    }
+                    let plan = plan_tags(
+                        &custom_pinned,
+                        &scripts,
+                        &FileInput {
+                            release: &custom_release,
+                            track: &track,
+                            doc: &doc,
+                            format,
+                            id3v23: false,
+                            writable: true,
+                            overrides: &Overrides::default(),
+                            extras: &extras,
+                            track_id: "track",
+                            lyrics: &LyricsAnswer::Off,
+                        },
+                    )
+                    .expect("planned");
+                    let want = match (existing.is_empty(), answered) {
+                        (false, _) => own(existing),
+                        (true, true) => own(&["shoegaze"]),
+                        (true, false) => Vec::new(),
+                    };
+                    let want_deferred = if existing.is_empty() && !answered {
+                        own(&["listenbrainz"])
+                    } else {
+                        Vec::new()
+                    };
+                    assert_eq!(
+                        (
+                            plan.desired.get("genre").cloned().unwrap_or_default(),
+                            plan.mutations.iter().any(|m| m.name == "genre"),
+                            plan.deferred,
+                        ),
+                        (want, existing.is_empty() && answered, want_deferred),
+                        "{mode:?} / lb={answered} / {label}"
+                    );
+                }
+            }
+        }
     }
 
     /// Merge on a constrained format with `write_primary_only_for_constrained_formats`

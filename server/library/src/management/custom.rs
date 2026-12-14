@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use super::sql::{
     CustomManifest, CustomTrack, LocalAlbumFacts, LocalAlbumTrack, LocalTrackTagRevision,
 };
-use crate::matching::{CreditedArtist, Genre, Release, ReleaseMedium, ReleaseTrack};
+use crate::matching::{CreditedArtist, Release, ReleaseMedium, ReleaseTrack};
 use crate::publish::snapshots::sha256_hex;
 
 /// Release ids of custom editions start with this, followed by the
@@ -143,17 +143,7 @@ pub fn local_release(conn: &Connection, album_id: &str) -> rusqlite::Result<Opti
                 .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
                 .map(|seconds| (seconds * 1000.0).round() as u64),
             isrcs: Vec::new(),
-            genres: row
-                .genre
-                .as_deref()
-                .map(str::trim)
-                .filter(|genre| !genre.is_empty())
-                .map(|genre| Genre {
-                    name: genre.to_owned(),
-                    count: None,
-                })
-                .into_iter()
-                .collect(),
+            genres: Vec::new(),
         });
     }
     let mut discs: Vec<u32> = tracks.iter().map(|track| track.disc).collect();
@@ -191,17 +181,6 @@ pub fn local_release(conn: &Connection, album_id: &str) -> rusqlite::Result<Opti
         primary_type: None,
         media,
         tracks,
-        genres: album
-            .primary_genre
-            .as_deref()
-            .map(str::trim)
-            .filter(|genre| !genre.is_empty())
-            .map(|genre| Genre {
-                name: genre.to_owned(),
-                count: None,
-            })
-            .into_iter()
-            .collect(),
         secondary_types: if album.is_compilation {
             vec!["Compilation".to_owned()]
         } else {
@@ -269,15 +248,7 @@ pub fn active(conn: &Connection, album_id: &str) -> rusqlite::Result<Option<Rele
                 .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
                 .map(|seconds| (seconds * 1000.0).round() as u64),
             isrcs: Vec::new(),
-            genres: meta["genre"]
-                .as_str()
-                .filter(|genre| !genre.trim().is_empty())
-                .map(|genre| Genre {
-                    name: genre.to_owned(),
-                    count: None,
-                })
-                .into_iter()
-                .collect(),
+            genres: Vec::new(),
         });
     }
     // The manifest must still be exactly the album's files.
@@ -323,15 +294,6 @@ pub fn active(conn: &Connection, album_id: &str) -> rusqlite::Result<Option<Rele
         primary_type: None,
         media,
         tracks,
-        genres: album["primary_genre"]
-            .as_str()
-            .filter(|genre| !genre.trim().is_empty())
-            .map(|genre| Genre {
-                name: genre.to_owned(),
-                count: None,
-            })
-            .into_iter()
-            .collect(),
         secondary_types: if album["is_compilation"].as_bool() == Some(true) {
             vec!["Compilation".to_owned()]
         } else {
