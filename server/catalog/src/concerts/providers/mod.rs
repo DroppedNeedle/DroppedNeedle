@@ -7,6 +7,7 @@
 //! the provider executor's, on each service's rate row. API keys are not
 //! stored here: callers pass the key they read from settings for this run.
 
+mod jambase;
 mod skiddle;
 mod ticketmaster;
 
@@ -18,12 +19,13 @@ use droppedneedle_providers::Providers;
 use droppedneedle_providers::RequestPriority;
 use droppedneedle_providers::error::ProviderError;
 use droppedneedle_providers::geocoding::{DEFAULT_CITY_COUNT, GeoCity, GeocodingClient};
+use droppedneedle_providers::jambase::JamBaseClient;
 use droppedneedle_providers::skiddle::SkiddleClient;
 use droppedneedle_providers::ticketmaster::TicketmasterClient;
 
 use super::matching::{EventRow, MatchBasis, SweepArtist};
 use super::models::EventSource;
-use super::sweep::FETCH_TIMEOUT;
+use super::sweep::{FETCH_TIMEOUT, MAX_ARTISTS_PER_DAY};
 
 /// How long a city search result stays cached in memory (7 days).
 const CITY_CACHE_TTL: Duration = Duration::from_secs(7 * 24 * 3_600);
@@ -45,6 +47,7 @@ pub struct Resolution {
 pub struct Sources {
     ticketmaster: TicketmasterClient,
     skiddle: SkiddleClient,
+    jambase: JamBaseClient,
     geocoding: GeocodingClient,
     city_cache: Mutex<HashMap<String, (Instant, Vec<GeoCity>)>>,
 }
@@ -55,8 +58,22 @@ impl Sources {
         Self {
             ticketmaster: providers.ticketmaster.clone(),
             skiddle: providers.skiddle.clone(),
+            jambase: providers.jambase.clone(),
             geocoding: providers.geocoding.clone(),
             city_cache: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// How many artists `source` may check in one day.
+    pub async fn daily_budget(
+        &self,
+        source: EventSource,
+        key: &str,
+        now_ms: i64,
+    ) -> Result<usize, ProviderError> {
+        match source {
+            EventSource::Ticketmaster | EventSource::Skiddle => Ok(MAX_ARTISTS_PER_DAY),
+            EventSource::Jambase => jambase::daily_budget(&self.jambase, key, now_ms).await,
         }
     }
 
@@ -72,6 +89,7 @@ impl Sources {
                 ticketmaster::resolve(&self.ticketmaster, key, artist).await
             }
             EventSource::Skiddle => skiddle::resolve(&self.skiddle, key, artist).await,
+            EventSource::Jambase => Ok(jambase::resolve(artist)),
         }
     }
 
@@ -88,6 +106,7 @@ impl Sources {
                 ticketmaster::events(&self.ticketmaster, key, artist, resolution).await
             }
             EventSource::Skiddle => skiddle::events(&self.skiddle, key, artist, resolution).await,
+            EventSource::Jambase => jambase::events(&self.jambase, key, artist, resolution).await,
         }
     }
 

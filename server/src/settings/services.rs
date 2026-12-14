@@ -541,10 +541,7 @@ impl SettingsService {
         incoming: Masked<EventsSettings>,
     ) -> Result<VerifyConnectionResponse, SettingsError> {
         let resolved = self.unmask(incoming)?;
-        let key = match source {
-            EventSource::Ticketmaster => &resolved.ticketmaster_api_key,
-            EventSource::Skiddle => &resolved.skiddle_api_key,
-        };
+        let (_, key) = resolved.source(source);
         let verdict = self.probes.events_source(source, key.expose()).await;
         Ok(verdict_response(verdict.valid, verdict.message))
     }

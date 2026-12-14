@@ -10,10 +10,14 @@
 //! another source already holds is not new.
 //!
 //! A failing artist is logged and marked on its cursor, then waits for the
-//! next sweep; the sweep itself never stops for one artist. Ticketmaster's
-//! free tier allows 5,000 calls a day and a steady-state artist costs about
-//! 1.14 calls, so a source covers at most [`MAX_ARTISTS_PER_SWEEP`] artists
-//! a run, least recently checked first; the rest rotate into the next run.
+//! next sweep; the sweep itself never stops for one artist. Each source has
+//! a daily budget of artist checks, less the checks it made in the last 24
+//! hours, so a sweep kicked again the same day never spends a day twice.
+//! Ticketmaster's free tier allows 5,000 calls a day and a steady-state
+//! artist costs about 1.14 calls, hence [`MAX_ARTISTS_PER_DAY`]; JamBase's
+//! comes from its monthly quota. The least recently checked go first and
+//! the rest rotate into later runs. A source whose budget cannot be read
+//! sits the run out.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -34,8 +38,10 @@ use droppedneedle_providers::error::ProviderError;
 
 /// Source resolutions older than this many milliseconds are looked up again.
 pub const RESOLUTION_TTL_MS: i64 = 7 * 86_400_000;
-/// Artists one source sweeps per run, sized to Ticketmaster's daily quota.
-pub const MAX_ARTISTS_PER_SWEEP: usize = 3500;
+/// Artists a source with a daily quota checks per day, sized to
+/// Ticketmaster's.
+pub const MAX_ARTISTS_PER_DAY: usize = 3500;
+const DAY_MS: i64 = 86_400_000;
 /// Past gigs stay this many days so late-night shows do not vanish early.
 const PRUNE_GRACE_DAYS: i64 = 2;
 /// Far-future noise guard. A constant on purpose, not a setting.
@@ -192,7 +198,24 @@ impl ConcertsSweep {
         horizon: &str,
         stop: &CancellationToken,
     ) -> Result<(SweepEnd, SweepSummary), StoreError> {
-        let artists = self.sweep_set(source, artists, skip_recent_hours).await?;
+        let budget = match timed(self.sources.daily_budget(source, key, self.clock.now_ms())).await
+        {
+            Ok(budget) => budget,
+            Err(ArtistError::Source(cause)) => {
+                tracing::warn!(source = source.as_str(), %cause, "events source skipped: budget unreadable");
+                return Ok((
+                    SweepEnd::Finished,
+                    SweepSummary {
+                        errors: 1,
+                        ..SweepSummary::default()
+                    },
+                ));
+            }
+            Err(ArtistError::Store(error)) => return Err(error),
+        };
+        let artists = self
+            .sweep_set(source, artists, budget, skip_recent_hours)
+            .await?;
         let mut summary = SweepSummary {
             artists_swept: artists.len(),
             ..SweepSummary::default()
@@ -229,16 +252,20 @@ impl ConcertsSweep {
     }
 
     /// The artists `source` checks this run: least recently checked first,
-    /// capped. `skip_recent_hours` drops artists checked within the window
+    /// up to what is left of its daily `budget`. `skip_recent_hours` drops artists checked within the window
     /// (the boot catch-up uses it so a restart does not spend the day's
     /// quota twice).
     async fn sweep_set(
         &self,
         source: EventSource,
         artists: &[SweepArtist],
+        budget: usize,
         skip_recent_hours: Option<f64>,
     ) -> Result<Vec<SweepArtist>, StoreError> {
         let ages = self.store.cursor_ages(source).await?;
+        let day_ago = self.clock.now_ms() - DAY_MS;
+        let checked_today = ages.values().filter(|at| **at > day_ago).count();
+        let left = budget.saturating_sub(checked_today);
         let age = |artist: &SweepArtist| ages.get(&artist.mbid_lower).copied().unwrap_or(0);
         let mut artists = artists.to_vec();
         artists.sort_by_key(&age);
@@ -246,14 +273,15 @@ impl ConcertsSweep {
             let fresh_after = self.clock.now_ms() - (hours * 3_600_000.0) as i64;
             artists.retain(|artist| age(artist) < fresh_after);
         }
-        if artists.len() > MAX_ARTISTS_PER_SWEEP {
-            tracing::warn!(
+        if artists.len() > left {
+            tracing::info!(
                 source = source.as_str(),
                 artists = artists.len(),
-                budget = MAX_ARTISTS_PER_SWEEP,
+                budget,
+                checked_today,
                 "events sweep over budget; the least recently checked go now, the rest next time"
             );
-            artists.truncate(MAX_ARTISTS_PER_SWEEP);
+            artists.truncate(left);
         }
         Ok(artists)
     }

@@ -30,8 +30,8 @@
 	type SourceMeta = {
 		label: string;
 		blurb: string;
-		enabled: 'ticketmaster_enabled' | 'skiddle_enabled';
-		key: 'ticketmaster_api_key' | 'skiddle_api_key';
+		enabled: 'ticketmaster_enabled' | 'jambase_enabled' | 'skiddle_enabled';
+		key: 'ticketmaster_api_key' | 'jambase_api_key' | 'skiddle_api_key';
 		keyLabel: string;
 		placeholder: string;
 		signup: string;
@@ -46,6 +46,16 @@
 			keyLabel: 'Consumer key',
 			placeholder: 'Consumer Key from developer.ticketmaster.com',
 			signup: 'https://developer.ticketmaster.com/'
+		},
+		jambase: {
+			label: 'JamBase',
+			blurb:
+				'Worldwide, matched by MusicBrainz ID. Free personal key with 1,000 calls a month, so each artist is checked about once a month.',
+			enabled: 'jambase_enabled',
+			key: 'jambase_api_key',
+			keyLabel: 'API key',
+			placeholder: 'API key from data.jambase.com',
+			signup: 'https://data.jambase.com/'
 		},
 		skiddle: {
 			label: 'Skiddle',
@@ -62,6 +72,7 @@
 	type TestState = { testing: boolean; message: string; valid: boolean };
 	const tests = $state<Record<EventSource, TestState>>({
 		ticketmaster: { testing: false, message: '', valid: false },
+		jambase: { testing: false, message: '', valid: false },
 		skiddle: { testing: false, message: '', valid: false }
 	});
 

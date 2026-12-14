@@ -1806,6 +1806,7 @@ mod tests {
             commons: unused.clone(),
             ticketmaster: unused.clone(),
             skiddle: unused.clone(),
+            jambase: unused.clone(),
             geocoding: unused.clone(),
             youtube: unused.clone(),
             youtube_oembed: unused.clone(),

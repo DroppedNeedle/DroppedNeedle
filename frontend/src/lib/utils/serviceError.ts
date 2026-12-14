@@ -41,6 +41,7 @@ export const PROVIDER_NAMES: Readonly<Record<string, string>> = {
 	youtube: 'YouTube',
 	ticketmaster: 'Ticketmaster',
 	skiddle: 'Skiddle',
+	jambase: 'JamBase',
 	geocoding: 'Open-Meteo',
 	'open-meteo': 'Open-Meteo',
 	github: 'GitHub',

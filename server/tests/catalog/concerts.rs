@@ -4,9 +4,11 @@
 //! the badge, a second sweep keeps first-seen times and deletes what
 //! vanished upstream, a sweep while Ticketmaster's daily allowance is spent
 //! fails the artist without touching its listings, and a source switched
-//! off keeps its rows.
+//! off keeps its rows. JamBase spends only its day's share of the monthly
+//! quota, its MBID-grade row wins over Skiddle's copy of a gig, and a quota
+//! it cannot read sits JamBase alone out.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -149,6 +151,53 @@ fn fakes(
         )
 }
 
+/// JamBase under `/jb`: `remaining` is the quota's calls left, and below
+/// zero the key is refused. `lookups` counts artist lookups.
+fn jambase_fake(remaining: Arc<AtomicI64>, lookups: Arc<AtomicUsize>) -> Router {
+    Router::new()
+        .route(
+            "/jb/quota",
+            get(move || {
+                let left = remaining.load(Ordering::SeqCst);
+                let period_end = time::OffsetDateTime::now_utc() + time::Duration::hours(12);
+                let period_end = period_end
+                    .format(&time::format_description::well_known::Rfc3339)
+                    .unwrap();
+                std::future::ready(if left < 0 {
+                    StatusCode::UNAUTHORIZED.into_response()
+                } else {
+                    axum::Json(json!({"success": true, "remainingCalls": left,
+                                      "periodEnd": period_end}))
+                    .into_response()
+                })
+            }),
+        )
+        .route(
+            "/jb/artists/id/{id}",
+            get(move || {
+                lookups.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    axum::Json(json!({"success": true, "artist": {
+                        "identifier": "jambase:1", "name": "The Band",
+                        "events": [{
+                            // Skiddle's Liverpool gig, matched by MBID here.
+                            "@type": "Concert", "identifier": "jambase:o2",
+                            "name": "The Band at O2 Academy Liverpool",
+                            "startDate": format!("{}T19:30:00", day(10)),
+                            "eventStatus": "scheduled",
+                            "location": {"name": "O2 Academy Liverpool",
+                                "address": {"addressLocality": "Liverpool",
+                                            "addressCountry": {"identifier": "GB"}},
+                                "geo": {"latitude": 53.4001, "longitude": -2.9801}},
+                            "offers": [{"category": "ticketingLinkPrimary",
+                                        "url": "https://tix.example/o2?aff=dn"}]
+                        }]
+                    }}))
+                }
+            }),
+        )
+}
+
 #[derive(Default)]
 struct Recorder(Mutex<Vec<(String, ConcertsNew)>>);
 
@@ -227,6 +276,9 @@ async fn sweep_fills_feed_and_routes_narrow_it_to_saved_cities() {
         Arc::clone(&spent),
         Arc::clone(&event_calls),
     );
+    let remaining = Arc::new(AtomicI64::new(20));
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let fake = fake.merge(jambase_fake(Arc::clone(&remaining), Arc::clone(&lookups)));
     tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
 
     let recorder = Arc::new(Recorder::default());
@@ -236,6 +288,7 @@ async fn sweep_fills_feed_and_routes_narrow_it_to_saved_cities() {
         ProviderEndpoints {
             ticketmaster: format!("{base}/tm"),
             skiddle: format!("{base}/sk"),
+            jambase: format!("{base}/jb"),
             ..ProviderEndpoints::closed()
         },
     );
@@ -376,6 +429,54 @@ async fn sweep_fills_feed_and_routes_narrow_it_to_saved_cities() {
     assert_eq!(fifth.artists_swept, 1);
     let (_, body) = call(&app, "GET", "/api/v3/following/concerts", None).await;
     assert_eq!(body["total"], 2, "{body}");
+
+    // JamBase alone. A quota down to the reserve leaves no budget, so
+    // nothing is looked up.
+    let jambase_only = EventsSettings {
+        enabled: true,
+        jambase_enabled: true,
+        jambase_api_key: Secret::new("jb-key"),
+        ..EventsSettings::default()
+    };
+    config.save_secret_blocking(jambase_only.clone()).unwrap();
+    let (_, sixth) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!((sixth.artists_swept, sixth.errors), (0, 0));
+    assert_eq!(lookups.load(Ordering::SeqCst), 0);
+
+    // One call past the reserve: one artist. Its gig is Skiddle's, so it
+    // is not new, and the MBID-grade row is the one listed, with the
+    // ticket link exactly as JamBase sent it.
+    remaining.store(21, Ordering::SeqCst);
+    let (_, seventh) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (seventh.artists_swept, seventh.events_new, seventh.errors),
+        (1, 0, 0)
+    );
+    assert_eq!(lookups.load(Ordering::SeqCst), 1);
+    let (_, body) = call(&app, "GET", "/api/v3/following/concerts", None).await;
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(body["total"], 2, "{body}");
+    assert_eq!(items[1]["source_event_id"], "jambase:o2");
+    assert_eq!(items[1]["source"], "jambase");
+    assert_eq!(items[1]["ticket_url"], "https://tix.example/o2?aff=dn");
+
+    // The day's budget is spent: a sweep kicked again sends nothing.
+    let (_, eighth) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(eighth.artists_swept, 0);
+    assert_eq!(lookups.load(Ordering::SeqCst), 1);
+
+    // An unreadable quota sits JamBase out; Skiddle still sweeps.
+    remaining.store(-1, Ordering::SeqCst);
+    config
+        .save_secret_blocking(EventsSettings {
+            skiddle_enabled: true,
+            skiddle_api_key: Secret::new("sk-key"),
+            ..jambase_only
+        })
+        .unwrap();
+    let (_, ninth) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!((ninth.artists_swept, ninth.errors), (1, 1));
+    assert_eq!(lookups.load(Ordering::SeqCst), 1);
 
     // Bad input stays a 400 in the shared envelope.
     let (status, body) = call(

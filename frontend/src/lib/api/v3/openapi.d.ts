@@ -18446,7 +18446,7 @@ export interface components {
          * @description Where a live-event listing came from.
          * @enum {string}
          */
-        EventSource: "ticketmaster" | "skiddle";
+        EventSource: "ticketmaster" | "jambase" | "skiddle";
         /** @description Upcoming-events sources. The sweep runs daily at `poll_time`. */
         EventsSettings: {
             /**
@@ -18454,6 +18454,16 @@ export interface components {
              * @default false
              */
             enabled: boolean;
+            /**
+             * @description JamBase key (encrypted at rest).
+             * @default
+             */
+            jambase_api_key: string;
+            /**
+             * @description JamBase switch.
+             * @default false
+             */
+            jambase_enabled: boolean;
             /**
              * @description Daily sweep time, server-local `HH:MM`.
              * @default 06:00
@@ -18475,6 +18485,7 @@ export interface components {
              *     source once.
              * @default [
              *       "ticketmaster",
+             *       "jambase",
              *       "skiddle"
              *     ]
              */

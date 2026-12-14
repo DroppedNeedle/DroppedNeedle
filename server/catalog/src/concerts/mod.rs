@@ -126,13 +126,7 @@ impl ActiveSources {
         let sources: Vec<(EventSource, Secret)> = EventSource::ALL
             .into_iter()
             .filter_map(|source| {
-                let (on, key) = match source {
-                    EventSource::Ticketmaster => (
-                        settings.ticketmaster_enabled,
-                        &settings.ticketmaster_api_key,
-                    ),
-                    EventSource::Skiddle => (settings.skiddle_enabled, &settings.skiddle_api_key),
-                };
+                let (on, key) = settings.source(source);
                 (on && !key.is_empty()).then(|| (source, key.clone()))
             })
             .collect();

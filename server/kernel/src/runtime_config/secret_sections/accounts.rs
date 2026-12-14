@@ -153,12 +153,15 @@ pub enum EventsSweepScope {
 pub enum EventSource {
     /// Ticketmaster Discovery.
     Ticketmaster,
+    /// JamBase, matched by MusicBrainz artist id.
+    Jambase,
     /// Skiddle (UK and Ireland).
     Skiddle,
 }
 
 crate::spelled!(EventSource {
     Ticketmaster => "ticketmaster",
+    Jambase => "jambase",
     Skiddle => "skiddle",
 });
 
@@ -178,6 +181,11 @@ pub struct EventsSettings {
     /// Skiddle key (encrypted at rest).
     #[schema(value_type = String)]
     pub skiddle_api_key: Secret,
+    /// JamBase switch.
+    pub jambase_enabled: bool,
+    /// JamBase key (encrypted at rest).
+    #[schema(value_type = String)]
+    pub jambase_api_key: Secret,
     /// Daily sweep time, server-local `HH:MM`.
     pub poll_time: String,
     /// Sweep scope.
@@ -196,9 +204,23 @@ impl Default for EventsSettings {
             ticketmaster_api_key: Secret::default(),
             skiddle_enabled: false,
             skiddle_api_key: Secret::default(),
+            jambase_enabled: false,
+            jambase_api_key: Secret::default(),
             poll_time: "06:00".to_owned(),
             sweep_scope: EventsSweepScope::Followed,
             source_order: EventSource::ALL.to_vec(),
+        }
+    }
+}
+
+impl EventsSettings {
+    /// Whether `source` is switched on, and its key.
+    #[must_use]
+    pub fn source(&self, source: EventSource) -> (bool, &Secret) {
+        match source {
+            EventSource::Ticketmaster => (self.ticketmaster_enabled, &self.ticketmaster_api_key),
+            EventSource::Jambase => (self.jambase_enabled, &self.jambase_api_key),
+            EventSource::Skiddle => (self.skiddle_enabled, &self.skiddle_api_key),
         }
     }
 }
@@ -240,6 +262,10 @@ impl SecretSection for EventsSettings {
             },
             SecretField {
                 value: &mut self.skiddle_api_key,
+                strip: true,
+            },
+            SecretField {
+                value: &mut self.jambase_api_key,
                 strip: true,
             },
         ]

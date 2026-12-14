@@ -650,6 +650,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0219_live_event_providers.sql",
         "b9c9763a3333d255fd2c0f23889fac6d318fbfd4e7c28ad1d1e8319f56ccdb16",
     ),
+    (
+        "0220_jambase_events.sql",
+        "158e50498def45982fa86a8f3938e035a4fc18c87d066a10069f7da6cf904fbe",
+    ),
 ];
 
 /// 0219 keys the live-events cursor and resolutions by source: each
@@ -675,11 +679,14 @@ fn live_event_providers_upgrade_keys_cursor_and_resolutions_by_source() {
          INSERT INTO catalog_artist_skiddle_resolutions (artist_mbid_lower, resolved_at)
              VALUES ('a', 30), ('b', 31);
          INSERT INTO catalog_artist_skiddle_ids (artist_mbid_lower, skiddle_artistid)
-             VALUES ('a', '55'), ('a', '56'), ('orphan', '99');",
+             VALUES ('a', '55'), ('a', '56'), ('orphan', '99');
+         INSERT INTO catalog_live_event_feed (source, source_event_id, artist_mbid_lower,
+             artist_name, event_name, local_date, match_confidence, discovered_at, updated_at)
+             VALUES ('skiddle', 'e1', 'a', 'A', 'Gig', '2027-01-01', 'name', 1, 2);",
     )
     .unwrap();
 
-    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at + 1], None)).unwrap();
     let rows = |sql: &str| -> Vec<String> {
         conn.prepare(sql)
             .unwrap()
@@ -722,6 +729,21 @@ fn live_event_providers_upgrade_keys_cursor_and_resolutions_by_source() {
         ),
         0
     );
+    assert_eq!(
+        rows("SELECT source || ':' || source_event_id FROM catalog_live_event_feed"),
+        ["skiddle:e1"]
+    );
+    conn.execute_batch(
+        "INSERT INTO catalog_artist_event_checks (source, artist_mbid_lower) VALUES ('jambase', 'a');
+         INSERT INTO catalog_artist_event_resolutions (source, artist_mbid_lower, match_basis, resolved_at)
+             VALUES ('jambase', 'a', 'mbid', 40);
+         INSERT INTO catalog_artist_event_source_ids (source, artist_mbid_lower, source_artist_id)
+             VALUES ('jambase', 'a', 'jambase:1');
+         INSERT INTO catalog_live_event_feed (source, source_event_id, artist_mbid_lower,
+             artist_name, event_name, local_date, match_confidence, discovered_at, updated_at)
+             VALUES ('jambase', 'e2', 'a', 'A', 'Gig', '2027-01-01', 'mbid', 1, 2);",
+    )
+    .expect("0220 lets jambase through");
 }
 
 /// 0217 adds `members_steer`: a live Jam defaults to off (0) and any value

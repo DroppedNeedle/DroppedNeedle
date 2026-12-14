@@ -29,6 +29,7 @@ use droppedneedle_kernel::runtime_config::settings_error::SettingsError;
 use droppedneedle_media::remotes::connections::{ConnectionResolver, ResolvedConnection};
 use droppedneedle_media::remotes::models::SourceName;
 use droppedneedle_media::remotes::source::RemoteHandle;
+use droppedneedle_providers::jambase::JamBaseClient;
 use droppedneedle_providers::lastfm::{self, LastFmClient, LastFmCredentials};
 use droppedneedle_providers::musicbrainz::{MbSource, MusicBrainzClient};
 use droppedneedle_providers::oidc::OidcClient;
@@ -271,6 +272,8 @@ pub struct LiveProbes {
     pub newznab: droppedneedle_providers::newznab::NewznabIndexers,
     /// The Skiddle client.
     pub skiddle: SkiddleClient,
+    /// The JamBase client.
+    pub jambase: JamBaseClient,
     /// The OIDC client, which reads the issuer's discovery document.
     pub oidc: OidcClient,
     /// The install ids presented to Plex.
@@ -302,6 +305,7 @@ impl LiveProbes {
             ticketmaster: providers.ticketmaster.clone(),
             newznab: providers.newznab.clone(),
             skiddle: providers.skiddle.clone(),
+            jambase: providers.jambase.clone(),
             oidc: providers.oidc.clone(),
             install,
             clock,
@@ -638,6 +642,12 @@ impl VerifyProbes for LiveProbes {
                 EventSource::Ticketmaster => (
                     "Ticketmaster",
                     self.ticketmaster
+                        .check_key(key, RequestPriority::UserInitiated)
+                        .boxed(),
+                ),
+                EventSource::Jambase => (
+                    "JamBase",
+                    self.jambase
                         .check_key(key, RequestPriority::UserInitiated)
                         .boxed(),
                 ),

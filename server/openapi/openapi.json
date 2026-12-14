@@ -59918,6 +59918,7 @@
         "description": "Where a live-event listing came from.",
         "enum": [
           "ticketmaster",
+          "jambase",
           "skiddle"
         ]
       },
@@ -59928,6 +59929,16 @@
           "enabled": {
             "type": "boolean",
             "description": "Master switch.",
+            "default": false
+          },
+          "jambase_api_key": {
+            "type": "string",
+            "description": "JamBase key (encrypted at rest).",
+            "default": ""
+          },
+          "jambase_enabled": {
+            "type": "boolean",
+            "description": "JamBase switch.",
             "default": false
           },
           "poll_time": {
@@ -59953,6 +59964,7 @@
             "description": "Which source's listing wins when two sources list the same gig\nwith equally strong artist matches, first wins. Always holds every\nsource once.",
             "default": [
               "ticketmaster",
+              "jambase",
               "skiddle"
             ]
           },
