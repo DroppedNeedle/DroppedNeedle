@@ -41,6 +41,8 @@
 //! ID3v2.4 frames or multi-valued text frames, or receives a write setting
 //! multiple values on a text or `TXXX` frame other than `TSRC`: such a tag is
 //! saved whole as ID3v2.4 so every value stays separate (see [`id3_upgrade`]).
+//! An unsynchronised ID3 tag is read with its unsynchronisation undone and
+//! saved without it; frame bytes are compared in their restored form.
 //!
 //! `WAV` and `AAC` are read-only (the ID3-chunk fork and the never-persist
 //! APE tag, per the measured format matrix), and WMA is unrecognized like everywhere.

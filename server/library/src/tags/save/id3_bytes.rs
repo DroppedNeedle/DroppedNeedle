@@ -29,7 +29,7 @@ pub fn inspect_id3_bytes(data: &[u8]) -> Option<Id3ByteReport> {
             version_major: tag.major,
             version_minor: tag.minor,
             frame_ids: tag.frames.iter().map(|frame| frame.id.clone()).collect(),
-            unsynchronised: false,
+            unsynchronised: tag.unsynchronised,
             extended_header: false,
             truncated: false,
         }),
@@ -139,6 +139,9 @@ pub(super) struct DeepId3 {
     /// (allowed only when the key itself is replaced by an edit). Exact frame
     /// spellings are kept here for readable refusal messages.
     pub(super) conflicting_text_keys: std::collections::HashSet<String>,
+    /// The tag, or one of its frames, was unsynchronised. The frames above
+    /// hold the restored bytes; a save writes them without it.
+    pub(super) unsynchronised: bool,
 }
 
 impl DeepId3 {
@@ -216,52 +219,66 @@ pub(super) fn parse_id3_deep(data: &[u8]) -> Result<Option<DeepId3>, Refusal> {
             "ID3v2.{major} upgrades on read and would not round-trip"
         )));
     }
-    if flags & 0x80 != 0 {
-        return Err(no_inventory(
-            "unsynchronised tag cannot be inventoried".to_owned(),
-        ));
-    }
     if flags & 0x40 != 0 {
         return Err(no_inventory(
             "extended header cannot be inventoried".to_owned(),
         ));
     }
     let tag_end = frames_end(data)?;
-    let size = tag_end - 10;
+    // Unsynchronisation only escapes bytes that look like an MPEG sync
+    // inside the tag, so the frames are read with it undone, as lofty
+    // does, and a save writes them without it. ID3v2.3 applies it to the
+    // whole tag after the header, frame headers included; ID3v2.4 to each
+    // frame's data, and its header flag says every frame has it.
+    let unsynchronised_tag = flags & 0x80 != 0;
+    let restored;
+    let body: &[u8] = if unsynchronised_tag && major == 3 {
+        restored = resynchronise(&data[10..tag_end]);
+        &restored
+    } else {
+        &data[10..tag_end]
+    };
+    let mut unsynchronised = unsynchronised_tag;
     let mut frames = Vec::new();
-    let mut offset = 10usize;
-    while offset + 10 <= tag_end {
-        if data[offset] == 0 {
+    let mut offset = 0usize;
+    while offset + 10 <= body.len() {
+        if body[offset] == 0 {
             break; // Padding.
         }
-        let id = &data[offset..offset + 4];
+        let id = &body[offset..offset + 4];
         if !id.iter().all(|byte| byte.is_ascii_alphanumeric()) {
             break; // Padding or garbage; stop rather than guess.
         }
         let frame_size = if major == 4 {
-            syncsafe_u32(&data[offset + 4..offset + 8]) as usize
+            syncsafe_u32(&body[offset + 4..offset + 8]) as usize
         } else {
             u32::from_be_bytes([
-                data[offset + 4],
-                data[offset + 5],
-                data[offset + 6],
-                data[offset + 7],
+                body[offset + 4],
+                body[offset + 5],
+                body[offset + 6],
+                body[offset + 7],
             ]) as usize
         };
         // The first flag byte holds the status flags, which the save keeps.
-        // A reserved bit there, or any bit of the second byte (a format
-        // flag: grouping, compression, encryption, unsynchronisation, data
-        // length, or a reserved one), means the frame would not be rebuilt
-        // faithfully; refuse rather than clear or misread bits.
-        let flag0 = data[offset + 8];
-        let flag1 = data[offset + 9];
+        // A reserved bit there, or a bit of the second byte (a format
+        // flag) other than ID3v2.4's unsynchronisation and data length
+        // indicator, means the frame would not be rebuilt faithfully
+        // (grouping, compression, encryption, or a reserved bit); refuse
+        // rather than clear or misread bits.
+        let flag0 = body[offset + 8];
+        let flag1 = body[offset + 9];
         if flag0 & !FrameStatus::mask(major) != 0 {
             return Err(no_inventory(format!(
                 "frame {} sets a reserved status bit this wrapper cannot preserve",
                 String::from_utf8_lossy(id)
             )));
         }
-        if flag1 != 0 {
+        let readable = if major == 4 {
+            FRAME_UNSYNCHRONISED | FRAME_DATA_LENGTH
+        } else {
+            0
+        };
+        if flag1 & !readable != 0 {
             return Err(no_inventory(format!(
                 "frame {} carries format or reserved flags this wrapper cannot preserve",
                 String::from_utf8_lossy(id)
@@ -269,11 +286,35 @@ pub(super) fn parse_id3_deep(data: &[u8]) -> Result<Option<DeepId3>, Refusal> {
         }
         let status = FrameStatus::parse(major, flag0);
         let payload_end = offset.saturating_add(10).saturating_add(frame_size);
-        if payload_end > tag_end {
+        if payload_end > body.len() {
             return Err(no_inventory("tag bytes end mid-frame".to_owned()));
         }
         let id = String::from_utf8_lossy(id).into_owned();
-        let payload = data[offset + 10..payload_end].to_vec();
+        let mut frame_data = &body[offset + 10..payload_end];
+        // The data length indicator comes first and is the length of the
+        // data once unsynchronisation is undone.
+        let data_length = if flag1 & FRAME_DATA_LENGTH != 0 {
+            let Some((length, rest)) = frame_data.split_first_chunk::<4>() else {
+                return Err(no_inventory(format!(
+                    "frame {id} ends inside its data length indicator"
+                )));
+            };
+            frame_data = rest;
+            Some(syncsafe_u32(length) as usize)
+        } else {
+            None
+        };
+        let payload = if major == 4 && (unsynchronised_tag || flag1 & FRAME_UNSYNCHRONISED != 0) {
+            unsynchronised = true;
+            resynchronise(frame_data)
+        } else {
+            frame_data.to_vec()
+        };
+        if data_length.is_some_and(|length| length != payload.len()) {
+            return Err(no_inventory(format!(
+                "frame {id} data length indicator does not match its data"
+            )));
+        }
         let text = if id == "TXXX" {
             Some(decode_txxx(&payload).map_err(no_inventory)?)
         } else if is_text_id(&id) {
@@ -294,7 +335,7 @@ pub(super) fn parse_id3_deep(data: &[u8]) -> Result<Option<DeepId3>, Refusal> {
     }
     // A sized tag that yields zero frames is corrupt, not empty (an
     // emptied tag is all padding); refuse rather than verify against air.
-    if frames.is_empty() && size > 0 && !data[10..tag_end].iter().all(|byte| *byte == 0) {
+    if frames.is_empty() && !body.iter().all(|byte| *byte == 0) {
         return Err(no_inventory(
             "tag has size but no parseable frames".to_owned(),
         ));
@@ -334,7 +375,26 @@ pub(super) fn parse_id3_deep(data: &[u8]) -> Result<Option<DeepId3>, Refusal> {
         minor,
         frames,
         conflicting_text_keys,
+        unsynchronised,
     }))
+}
+
+/// ID3v2.4 frame format flags (the second flag byte) the parser reads
+/// through.
+const FRAME_UNSYNCHRONISED: u8 = 0x02;
+const FRAME_DATA_LENGTH: u8 = 0x01;
+
+/// `bytes` with unsynchronisation undone: each `0xFF 0x00` back to `0xFF`.
+fn resynchronise(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut after_ff = false;
+    for &byte in bytes {
+        if !(after_ff && byte == 0) {
+            out.push(byte);
+        }
+        after_ff = byte == 0xFF;
+    }
+    out
 }
 
 /// Decode a text-frame payload: encoding byte plus NUL-separated strings.
