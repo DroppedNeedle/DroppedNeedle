@@ -48,11 +48,11 @@ pub fn type_set(values: &[String]) -> HashSet<String> {
         .collect()
 }
 
-/// The release-type policy. A primary filter
-/// keeps only listed primary types. A secondary filter keeps release groups
-/// with a listed secondary type, and groups with none only when `studio`
-/// is listed. Without a secondary filter, the default exclusions apply
-/// unless the caller turned them off.
+/// The release-type policy. A primary filter keeps only listed primary types.
+/// A secondary filter keeps release groups only when every listed secondary
+/// type on the group is included, and groups with none only when `studio` is
+/// included. Without a secondary filter, the default exclusions apply unless
+/// the caller turned them off.
 pub fn should_include_release(
     primary_type: Option<&str>,
     secondary_types: &[String],
@@ -79,7 +79,7 @@ pub fn should_include_release(
                     .all(|value| !DEFAULT_EXCLUDED_SECONDARY.contains(&value.as_str()))
         }
         Some(filter) if secondary.is_empty() => filter.contains("studio"),
-        Some(filter) => secondary.iter().any(|value| filter.contains(value)),
+        Some(filter) => secondary.iter().all(|value| filter.contains(value)),
     }
 }
 
@@ -530,5 +530,89 @@ mod tests {
             .collect();
         assert_eq!(kept.len(), 1, "purchase links");
         assert_eq!(kept[0].url, "https://store.example/a", "purchase links");
+    }
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn should_include_release_requires_every_secondary_type_to_be_enabled() {
+        let primary = type_set(&strings(&["album"]));
+        let studio_and_compilation = type_set(&strings(&["studio", "compilation"]));
+        let studio_compilation_live = type_set(&strings(&["studio", "compilation", "live"]));
+        let compilation_only = type_set(&strings(&["compilation"]));
+
+        // Single secondary type allowed/excluded.
+        assert!(should_include_release(
+            Some("Album"),
+            &strings(&["Compilation"]),
+            Some(&primary),
+            Some(&studio_and_compilation),
+            true,
+        ));
+        assert!(!should_include_release(
+            Some("Album"),
+            &strings(&["Live"]),
+            Some(&primary),
+            Some(&studio_and_compilation),
+            true,
+        ));
+
+        // Multi-secondary group is excluded if any secondary type is disabled,
+        // even when another listed secondary type is enabled.
+        assert!(!should_include_release(
+            Some("Album"),
+            &strings(&["Live", "Compilation"]),
+            Some(&primary),
+            Some(&studio_and_compilation),
+            true,
+        ));
+        assert!(should_include_release(
+            Some("Album"),
+            &strings(&["Live", "Compilation"]),
+            Some(&primary),
+            Some(&studio_compilation_live),
+            true,
+        ));
+
+        // Groups without secondary types are governed by "studio".
+        assert!(should_include_release(
+            Some("Album"),
+            &[],
+            Some(&primary),
+            Some(&studio_and_compilation),
+            true,
+        ));
+        assert!(!should_include_release(
+            Some("Album"),
+            &[],
+            Some(&primary),
+            Some(&compilation_only),
+            true,
+        ));
+
+        // Without an explicit secondary filter, default exclusions apply unless disabled.
+        assert!(should_include_release(
+            Some("Album"),
+            &[],
+            Some(&primary),
+            None,
+            true,
+        ));
+        assert!(!should_include_release(
+            Some("Album"),
+            &strings(&["Live", "Audio drama"]),
+            Some(&primary),
+            None,
+            true,
+        ));
+        assert!(should_include_release(
+            Some("Album"),
+            &strings(&["Live", "Compilation"]),
+            Some(&primary),
+            None,
+            false,
+        ));
     }
 }

@@ -9,7 +9,7 @@ import {
 } from '@tanstack/svelte-query';
 
 import { invalidateQueriesWithPersister } from '$lib/queries/QueryClient';
-import { everyScope, key, userScope } from '$lib/queries/keys';
+import { everyScope, key, SHARED, userScope } from '$lib/queries/keys';
 import { ArtistQueryKeyFactory } from '$lib/features/artist/queries/ArtistQueryKeyFactory';
 import { AppearanceQueryKeyFactory } from '$lib/queries/featureKeys';
 import { ArtistLinkQueryKeyFactory } from '$lib/queries/featureKeys';
@@ -694,8 +694,11 @@ export const EFFECTS = {
 	cacheStatsChanged: (userId: UserId): Sweep[] => [
 		{ key: SettingsQueryKeyFactory.cacheStats(userId) }
 	],
-	/** Artist pages, in every scope. */
-	anyArtistChanged: (): Sweep[] => [{ everyScope: [ArtistQueryKeyFactory.feature] }],
+	/** Artist pages, in every scope, dropping saved shared pages so new release-type rules apply at once. */
+	anyArtistChanged: (): Sweep[] => [
+		{ key: key(SHARED, ArtistQueryKeyFactory.feature), dropSaved: true },
+		{ everyScope: [ArtistQueryKeyFactory.feature] }
+	],
 	/** Lyrics, in every scope. */
 	lyricsChanged: (): Sweep[] => [{ everyScope: [LyricsQueryKeyFactory.feature] }],
 	/** One album's YouTube video. */
