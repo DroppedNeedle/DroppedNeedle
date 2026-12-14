@@ -394,6 +394,7 @@ pub fn outbound_at(origin: &str) -> droppedneedle::bootstrap::Outbound {
         spotify_cover_cdn: Some(at("spotify-cdn")),
         ticketmaster: at("ticketmaster"),
         skiddle: at("skiddle"),
+        jambase: at("jambase"),
         geocoding: at("geocoding"),
         musicbrainz: at("musicbrainz"),
         brainzmash: at("brainzmash"),

@@ -1,0 +1,12 @@
+{
+  "success": true,
+  "plan": "developer",
+  "quota": 1000,
+  "usedCalls": 37,
+  "remainingCalls": 963,
+  "overageCalls": 0,
+  "periodStart": "2026-12-01T00:00:00Z",
+  "periodEnd": "2027-01-01T00:00:00Z",
+  "limitType": "soft",
+  "blocksAtQuota": false
+}

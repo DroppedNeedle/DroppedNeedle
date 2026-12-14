@@ -1,0 +1,9 @@
+{
+  "success": false,
+  "errors": [
+    {
+      "code": "identifier_invalid",
+      "message": "No artist matches this identifier."
+    }
+  ]
+}

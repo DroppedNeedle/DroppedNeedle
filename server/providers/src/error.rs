@@ -319,6 +319,7 @@ pub fn display_name(provider: &'static str) -> &'static str {
         "youtube" => "YouTube",
         "ticketmaster" => "Ticketmaster",
         "skiddle" => "Skiddle",
+        "jambase" => "JamBase",
         "geocoding" => "Open-Meteo",
         "github" => "GitHub",
         other => other,

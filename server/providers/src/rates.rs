@@ -303,6 +303,17 @@ pub const RATES: &[RateRow] = &[
         url: "https://www.skiddle.com/api/",
     },
     RateRow {
+        source: "jambase",
+        per_second: Rate::Fixed(1.0),
+        burst: 1,
+        max_in_flight: None,
+        verified_on: "2026-12-14",
+        basis: "120 calls per minute and 3,600 per hour per key. The Developer plan \
+                includes 1,000 calls a month with billed overage; the caller budgets \
+                the month. Kept at 1 per second.",
+        url: "https://data.jambase.com/api/docs/rate-limits",
+    },
+    RateRow {
         source: "open-meteo",
         per_second: Rate::Fixed(2.0),
         burst: 1,

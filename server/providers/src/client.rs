@@ -30,6 +30,20 @@ pub(crate) fn unusable_base(provider: &'static str) -> ProviderError {
     }
 }
 
+/// Longest token accepted for a header.
+const MAX_TOKEN_LEN: usize = 1024;
+
+/// Whether a token may ride in a header: non-empty, at most 1024 chars, all
+/// printable ASCII.
+pub(crate) fn header_safe_token(token: &str) -> bool {
+    if token.is_empty() || token.len() > MAX_TOKEN_LEN {
+        return false;
+    }
+    token
+        .chars()
+        .all(|char| ('\u{21}'..='\u{7e}').contains(&char))
+}
+
 /// Decode an answer sent with a success status. A body that does not
 /// decode is noted for the request; the service answered, so it never
 /// counts as an outage.
