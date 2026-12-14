@@ -96,6 +96,60 @@ fn soulseek_file_identity(username: &str, filename: &str) -> String {
     canonical_soulseek_identity(&format!("{username}/{filename}"))
 }
 
+fn non_empty(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Last folder segment of a `/`-separated Soulseek path. A bare filename with
+/// no directory component yields `None`.
+fn last_folder(slashed_path: &str) -> Option<String> {
+    let parts: Vec<&str> = slashed_path
+        .split('/')
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    if slashed_path.ends_with('/') {
+        parts.last().map(|segment| (*segment).to_owned())
+    } else if parts.len() >= 2 {
+        Some(parts[parts.len() - 2].to_owned())
+    } else {
+        None
+    }
+}
+
+/// Display `(username, folder)` extracted from a Soulseek quarantine identity.
+/// Accepts both current `user/path` rows and legacy `user\u{1f}path` rows.
+pub fn soulseek_display(identity: &str) -> (Option<String>, Option<String>) {
+    let (user, raw_path) = match identity.split_once('\u{1f}') {
+        Some((user, path)) => (user, path),
+        None => {
+            let slashed = identity.replace('\\', "/");
+            return match slashed.split_once('/') {
+                Some((user, path)) => (non_empty(user), last_folder(path)),
+                None => (None, None),
+            };
+        }
+    };
+    let slashed = raw_path.replace('\\', "/");
+    (non_empty(user), last_folder(&slashed))
+}
+
+/// Readable release name for a Usenet quarantine identity (`<title>\u{1f}<mb>`).
+/// Other sources (including plugins, whose stored identities are opaque) return
+/// `None`.
+pub fn release_display_name(source: Option<&SourceTag>, identity: &str) -> Option<String> {
+    match source {
+        Some(SourceTag::Usenet) => {
+            let title = identity
+                .split_once('\u{1f}')
+                .map_or(identity, |(title, _)| title);
+            non_empty(title)
+        }
+        _ => None,
+    }
+}
+
 /// One source's live blocklist: the filter every source runs its search
 /// results and its picks through.
 #[derive(Debug, Clone, Default)]

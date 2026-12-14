@@ -75,7 +75,13 @@
 
 	const hero = $derived(sections.now_spinning[0] ?? null);
 	const spinningRest = $derived(sections.now_spinning.slice(1));
-	const quarantineCount = $derived(isAdmin ? (quarantineQuery.data?.items.length ?? 0) : 0);
+	const quarantineCount = $derived(
+		isAdmin
+			? (quarantineQuery.data?.pages.at(-1)?.total ??
+					quarantineQuery.data?.pages.reduce((sum, page) => sum + page.items.length, 0) ??
+					0)
+			: 0
+	);
 	// "nothing at all" - no downloads, nothing held for review, and (for admins) nothing quarantined
 	const isEmpty = $derived(tasks.length === 0 && held.length === 0 && quarantineCount === 0);
 
@@ -287,6 +293,7 @@
 										variant="ghost"
 										size="sm"
 										icon={Trash2}
+										class="max-sm:min-h-11"
 										onclick={() => (clearQuarantineOpen = true)}
 										disabled={clearQuarantine.isPending}
 										title="Remove every entry so blocked sources can be tried again"

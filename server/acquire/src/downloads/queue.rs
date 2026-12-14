@@ -268,14 +268,15 @@ impl DownloadQueue {
             .map_err(unavailable)
     }
 
-    /// One page of the blocklist (admin view).
+    /// One page of the live blocklist, grouped by blocked copy, plus the
+    /// total group count (admin view).
     pub async fn quarantine(
         &self,
-        page: i64,
-        page_size: i64,
-    ) -> Result<Vec<QuarantineRow>, QueueError> {
+        after: Option<(i64, i64)>,
+        limit: usize,
+    ) -> Result<(Vec<QuarantineRow>, u64), QueueError> {
         self.journal
-            .read_quarantine_page(page, page_size)
+            .read_quarantine_page(after, limit)
             .await
             .map_err(unavailable)
     }

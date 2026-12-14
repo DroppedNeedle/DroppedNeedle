@@ -2964,8 +2964,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The release blocklist, newest first. Admin only.
-         *     `GET /api/v3/downloads/quarantine`.
+         * The live release blocklist, grouped by blocked copy, newest first.
+         *     Admin only. `GET /api/v3/downloads/quarantine`.
          */
         get: operations["list_quarantine_handler"];
         put?: never;
@@ -24360,6 +24360,57 @@ export interface components {
             total: number | null;
         };
         /** @description One page of a list. */
+        Page_QuarantineEntry: {
+            items: {
+                /**
+                 * @description Album title from the release group's newest task, else the release
+                 *     name, else `"Unknown album"`.
+                 */
+                album_title: string;
+                /** @description Artist name from the release group's newest task, when known. */
+                artist_name?: string | null;
+                /**
+                 * @description Landing finding or client/plugin failure message, when it adds to the
+                 *     reason.
+                 */
+                detail?: string | null;
+                /**
+                 * Format: int64
+                 * @description Blocked rows grouped under this attempt (file count for Soulseek).
+                 */
+                file_count: number;
+                /** @description Last folder of the blocked Soulseek path, absent for other sources. */
+                folder?: string | null;
+                /**
+                 * Format: int64
+                 * @description Representative row id; deleting it frees the whole attempt group.
+                 */
+                id: number;
+                /**
+                 * Format: double
+                 * @description Block time (unix seconds).
+                 */
+                quarantined_at: number;
+                /** @description The reason as a plain sentence: the check's when it is recorded. */
+                reason_text: string;
+                /** @description Album release-group MBID, when known. */
+                release_group_mbid?: string | null;
+                /** @description Release name for a Usenet release, absent for other sources. */
+                release_name?: string | null;
+                /** @description `soulseek`, `usenet`, `deezer` or `plugin:<key>`. */
+                source: string;
+                /** @description Soulseek peer, absent for other sources. */
+                username?: string | null;
+            }[];
+            /** @description Pass back as `cursor` for the next page; null on the last. */
+            next_cursor: string | null;
+            /**
+             * Format: int64
+             * @description Rows in the whole list, for lists that count them.
+             */
+            total: number | null;
+        };
+        /** @description One page of a list. */
         Page_ReleaseEditionView: {
             items: {
                 artist_name: string;
@@ -26697,40 +26748,47 @@ export interface components {
          * @enum {string}
          */
         QualityRecipeStatus: "valid" | "invalid";
-        /** @description One blocklisted release. */
+        /** @description One blocklisted download attempt. */
         QuarantineEntry: {
-            /** @description The client label: `slskd`, `sabnzbd`, `deemix`, or the source for plugins. */
-            client_id: string;
-            /** @description What the check found, when it was recorded. */
-            detail?: string | null;
-            /** @description The blocked file (soulseek) or job (usenet). */
-            filename: string;
-            /** Format: int64 */
-            id: number;
-            /** @description The stored identity, as matched. */
-            identity: string;
-            /** Format: double */
-            quarantined_at: number;
-            /** @description Stable reason code. */
-            reason: string;
             /**
-             * @description The check that blocklisted it; null on entries from before it was
-             *     recorded.
+             * @description Album title from the release group's newest task, else the release
+             *     name, else `"Unknown album"`.
              */
-            reason_code?: null | components["schemas"]["Reason"];
+            album_title: string;
+            /** @description Artist name from the release group's newest task, when known. */
+            artist_name?: string | null;
+            /**
+             * @description Landing finding or client/plugin failure message, when it adds to the
+             *     reason.
+             */
+            detail?: string | null;
+            /**
+             * Format: int64
+             * @description Blocked rows grouped under this attempt (file count for Soulseek).
+             */
+            file_count: number;
+            /** @description Last folder of the blocked Soulseek path, absent for other sources. */
+            folder?: string | null;
+            /**
+             * Format: int64
+             * @description Representative row id; deleting it frees the whole attempt group.
+             */
+            id: number;
+            /**
+             * Format: double
+             * @description Block time (unix seconds).
+             */
+            quarantined_at: number;
             /** @description The reason as a plain sentence: the check's when it is recorded. */
             reason_text: string;
+            /** @description Album release-group MBID, when known. */
             release_group_mbid?: string | null;
+            /** @description Release name for a Usenet release, absent for other sources. */
+            release_name?: string | null;
             /** @description `soulseek`, `usenet`, `deezer` or `plugin:<key>`. */
             source: string;
-            /** @description Soulseek peer, empty for other sources. */
-            username: string;
-        };
-        /** @description One page of the blocklist. */
-        QuarantineListResponse: {
-            items: components["schemas"]["QuarantineEntry"][];
-            /** Format: int64 */
-            page: number;
+            /** @description Soulseek peer, absent for other sources. */
+            username?: string | null;
         };
         /** @description How deep one job kind's queue is. */
         QueueDepthView: {
@@ -40937,10 +40995,10 @@ export interface operations {
     list_quarantine_handler: {
         parameters: {
             query?: {
-                /** @description 1-based page (default 1). */
-                page?: number;
-                /** @description Entries per page, 1 to 200 (default 50). */
-                page_size?: number;
+                /** @description The previous page's `next_cursor`. */
+                cursor?: string;
+                /** @description Entries per page, 1 to 200 (default 50); more is read as 200. */
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -40953,7 +41011,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["QuarantineListResponse"];
+                    "application/json": components["schemas"]["Page_QuarantineEntry"];
+                };
+            };
+            /** @description Bad cursor */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

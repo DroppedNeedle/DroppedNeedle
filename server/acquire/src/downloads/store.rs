@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use rusqlite::{Connection, OptionalExtension, Row};
 
 use super::plan::TaskPlan;
-use super::quarantine::RejectedCopies;
+use super::quarantine::{QUARANTINE_TTL_SECONDS, RejectedCopies};
 use super::source_tag::SourceTag;
 use super::sql;
 use super::state::{AttemptDisposition, AttemptState, TaskStatus};
@@ -321,14 +321,15 @@ impl StoredAttempt {
     }
 }
 
-/// Quarantine (blocklist) row.
+/// One grouped quarantine (blocklist) attempt, with album metadata when a
+/// matching download task exists.
 #[derive(Debug, Clone)]
 pub struct QuarantineRow {
-    /// Row id.
+    /// Representative row id (used to delete the whole group).
     pub id: i64,
-    /// `soulseek`, `usenet`, or `plugin:<key>`.
+    /// `soulseek`, `usenet`, `deezer` or `plugin:<key>`.
     pub source: String,
-    /// Canonical source identity.
+    /// Representative stored identity (never sent on the wire).
     pub identity: String,
     /// Album scope for retry-clearing, when set.
     pub release_group_mbid: Option<String>,
@@ -338,25 +339,34 @@ pub struct QuarantineRow {
     pub reason_code: Option<Reason>,
     /// What that check found, when it was recorded.
     pub detail: Option<String>,
+    /// Block time (unix milliseconds, for exact keyset cursors).
+    pub quarantined_at_ms: i64,
     /// Block time (unix seconds; stored as milliseconds).
     pub quarantined_at: f64,
+    /// Blocked rows grouped under this attempt (file count for Soulseek).
+    pub file_count: i64,
+    /// Album title from the newest `download_tasks` row of this release group.
+    pub album_title: Option<String>,
+    /// Artist name from the newest `download_tasks` row of this release group.
+    pub artist_name: Option<String>,
 }
 
-impl QuarantineRow {
-    /// Decode one `download_quarantine` row: the one mapper for the table.
-    pub(crate) fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
-        Ok(Self {
-            id: row.get("id")?,
-            source: row.get("source")?,
-            identity: row.get("identity")?,
-            release_group_mbid: row.get("release_group_mbid")?,
-            reason: row.get("reason")?,
-            reason_code: row
-                .get::<_, Option<String>>("reason_code")?
-                .and_then(|code| Reason::from_code(&code)),
-            detail: row.get("detail")?,
-            quarantined_at: secs(row.get("quarantined_at")?),
-        })
+impl From<sql::QuarantinePageRow> for QuarantineRow {
+    fn from(row: sql::QuarantinePageRow) -> Self {
+        Self {
+            id: row.id,
+            source: row.source,
+            identity: row.identity,
+            release_group_mbid: row.release_group_mbid,
+            reason: row.reason,
+            reason_code: row.reason_code.and_then(|code| Reason::from_code(&code)),
+            detail: row.detail,
+            quarantined_at_ms: row.quarantined_at,
+            quarantined_at: secs(row.quarantined_at),
+            file_count: row.file_count,
+            album_title: row.album_title,
+            artist_name: row.artist_name,
+        }
     }
 }
 
@@ -1492,23 +1502,37 @@ impl<'conn> DownloadStore<'conn> {
         )
     }
 
-    /// Every quarantine row, newest first (for the review surface).
-    pub fn list_quarantine(&self) -> Result<Vec<QuarantineRow>, StoreError> {
-        self.rows(sql::QUARANTINE_ALL.text(), [], QuarantineRow::from_row)
-    }
-
-    /// One page of quarantine entries, newest first.
+    /// One page of live quarantine groups inside the 7-day blocklist window,
+    /// newest first, after keyset cursor `(quarantined_at_ms, id)`, fetching up
+    /// to `limit + 1` rows for `Page::cut`, plus the total count of live
+    /// groups from the same pass.
     pub fn quarantine_page(
         &self,
-        page: i64,
-        page_size: i64,
-    ) -> Result<Vec<QuarantineRow>, StoreError> {
-        let offset = (page.max(1) - 1) * page_size;
-        self.rows(
+        now: f64,
+        after: Option<(i64, i64)>,
+        limit: usize,
+    ) -> Result<(Vec<QuarantineRow>, u64), StoreError> {
+        let cutoff = ms(now - QUARANTINE_TTL_SECONDS);
+        let (before_ms, before_id) = after.unwrap_or((i64::MAX, i64::MAX));
+        let fetch = i64::try_from(limit.max(1)).unwrap_or(200).saturating_add(1);
+        let raw = self.rows(
             sql::QUARANTINE_PAGE.text(),
-            rusqlite::params![page_size, offset],
-            QuarantineRow::from_row,
-        )
+            rusqlite::params![cutoff, before_ms, before_id, fetch],
+            sql::QuarantinePageRow::read,
+        )?;
+        let total: i64 = if let Some(first) = raw.first() {
+            first.total_groups
+        } else if after.is_some() {
+            self.conn.query_row(
+                sql::QUARANTINE_GROUP_COUNT.text(),
+                rusqlite::params![cutoff],
+                |row| row.get(0),
+            )?
+        } else {
+            0
+        };
+        let rows = raw.into_iter().map(QuarantineRow::from).collect();
+        Ok((rows, u64::try_from(total).unwrap_or(0)))
     }
 
     /// Clear an album's blocklist on manual retry: an explicit "try again"

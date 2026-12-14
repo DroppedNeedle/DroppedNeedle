@@ -31,6 +31,7 @@
 	import type { SearchCandidate } from '$lib/features/downloads/queries/SearchQueries.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
+	import { formatSourceName } from './sourceName';
 
 	interface Props {
 		candidate: SearchCandidate;
@@ -80,10 +81,10 @@
 	);
 	const subtitle = $derived(
 		isUsenet
-			? (candidate.indexer ?? 'Usenet')
+			? (candidate.indexer ?? formatSourceName(candidate.source))
 			: isDeezer
-				? 'Deezer'
-				: (candidate.username ?? candidate.source)
+				? formatSourceName(candidate.source)
+				: (candidate.username ?? formatSourceName(candidate.source))
 	);
 	const fileList = $derived(
 		candidate.files

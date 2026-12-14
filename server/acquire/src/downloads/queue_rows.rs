@@ -371,12 +371,39 @@ impl DownloadStore<'_> {
         Ok(hidden)
     }
 
-    /// Remove one quarantine entry, so its release may be tried again.
-    /// Answers false when no such entry exists.
+    /// Remove every quarantine row in the group of `id` (older rows included),
+    /// so the whole blocked copy may be tried again. Answers false when no row
+    /// with `id` exists.
     pub fn delete_quarantine(&self, id: i64) -> Result<bool, StoreError> {
-        let removed = self
+        let Some(key) = self
             .conn
-            .execute(sql::DELETE_QUARANTINE.text(), params![id])?;
+            .query_row(
+                sql::QUARANTINE_GROUP_KEY.text(),
+                params![id],
+                sql::QuarantineGroupKey::read,
+            )
+            .optional()?
+        else {
+            return Ok(false);
+        };
+        let removed = if key.group_key.starts_with("row:") {
+            self.conn
+                .execute(sql::DELETE_QUARANTINE_BY_ID.text(), params![id])?
+        } else if let Some(rg) = key
+            .release_group_mbid
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        {
+            self.conn.execute(
+                sql::DELETE_QUARANTINE_GROUP_BY_RG.text(),
+                params![rg, key.group_key],
+            )?
+        } else {
+            self.conn.execute(
+                sql::DELETE_QUARANTINE_GROUP_NO_RG.text(),
+                params![key.group_key],
+            )?
+        };
         Ok(removed > 0)
     }
 

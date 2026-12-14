@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use super::journal::Journal;
+use super::quarantine::{release_display_name, soulseek_display};
 use super::queue::{DownloadQueue, QueueError, TaskView};
 use super::queue_rows::{ListFilter, Viewer};
 use super::source_tag::SourceTag;
@@ -37,6 +38,7 @@ use droppedneedle_auth::{Admin, Curator, Principal, User};
 use droppedneedle_kernel::error::ApiError;
 use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 use droppedneedle_kernel::mount::{Routes, routes};
+use droppedneedle_kernel::page::{Page, PageRequest};
 
 /// Reimport outcome: the task as the import left it.
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -374,64 +376,103 @@ pub struct RetryAllResponse {
     pub retried: i64,
 }
 
-/// One blocklisted release.
+/// One blocklisted download attempt.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct QuarantineEntry {
+    /// Representative row id; deleting it frees the whole attempt group.
     pub id: i64,
     /// `soulseek`, `usenet`, `deezer` or `plugin:<key>`.
     pub source: String,
-    /// The client label: `slskd`, `sabnzbd`, `deemix`, or the source for plugins.
-    pub client_id: String,
-    /// Soulseek peer, empty for other sources.
-    pub username: String,
-    /// The blocked file (soulseek) or job (usenet).
-    pub filename: String,
-    /// The stored identity, as matched.
-    pub identity: String,
-    /// Stable reason code.
-    pub reason: String,
-    /// The check that blocklisted it; null on entries from before it was
-    /// recorded.
-    pub reason_code: Option<Reason>,
+    /// Album title from the release group's newest task, else the release
+    /// name, else `"Unknown album"`.
+    pub album_title: String,
+    /// Artist name from the release group's newest task, when known.
+    pub artist_name: Option<String>,
+    /// Album release-group MBID, when known.
+    pub release_group_mbid: Option<String>,
+    /// Release name for a Usenet release, absent for other sources.
+    pub release_name: Option<String>,
+    /// Soulseek peer, absent for other sources.
+    pub username: Option<String>,
+    /// Last folder of the blocked Soulseek path, absent for other sources.
+    pub folder: Option<String>,
+    /// Blocked rows grouped under this attempt (file count for Soulseek).
+    pub file_count: i64,
     /// The reason as a plain sentence: the check's when it is recorded.
     pub reason_text: String,
-    /// What the check found, when it was recorded.
+    /// Landing finding or client/plugin failure message, when it adds to the
+    /// reason.
     pub detail: Option<String>,
+    /// Block time (unix seconds).
     pub quarantined_at: f64,
-    pub release_group_mbid: Option<String>,
 }
 
 impl From<QuarantineRow> for QuarantineEntry {
     fn from(row: QuarantineRow) -> Self {
         let tag = row.source.parse::<SourceTag>().ok();
-        let (username, filename) = match (&tag, row.identity.split_once('/')) {
-            (Some(SourceTag::Soulseek), Some((user, file))) => (user.to_owned(), file.to_owned()),
-            _ => (String::new(), row.identity.clone()),
+        let (username, folder) = match &tag {
+            Some(SourceTag::Soulseek) => soulseek_display(&row.identity),
+            _ => (None, None),
         };
-        let client_id = match &tag {
-            Some(tag @ (SourceTag::Soulseek | SourceTag::Usenet | SourceTag::Deezer)) => {
-                tag.client().to_owned()
-            }
-            _ => row.source.clone(),
-        };
+        let release_name = release_display_name(tag.as_ref(), &row.identity);
+        let album_title = row
+            .album_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .map(str::to_owned)
+            .or_else(|| release_name.clone())
+            .unwrap_or_else(|| "Unknown album".to_owned());
+        let artist_name = row
+            .artist_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|artist| !artist.is_empty())
+            .map(str::to_owned);
+        let release_group_mbid = row
+            .release_group_mbid
+            .as_deref()
+            .map(str::trim)
+            .filter(|mbid| !mbid.is_empty())
+            .map(str::to_owned);
+        let reason_text = row
+            .reason_code
+            .map_or_else(|| quarantine_reason_text(&row.reason), Reason::message)
+            .to_owned();
+        let detail = quarantine_detail(row.reason_code, row.detail);
         Self {
             id: row.id,
-            reason_text: row
-                .reason_code
-                .map_or_else(|| quarantine_reason_text(&row.reason), Reason::message)
-                .to_owned(),
-            reason_code: row.reason_code,
-            detail: row.detail,
             source: row.source,
-            client_id,
+            album_title,
+            artist_name,
+            release_group_mbid,
+            release_name,
             username,
-            filename,
-            identity: row.identity,
-            reason: row.reason,
+            folder,
+            file_count: row.file_count,
+            reason_text,
+            detail,
             quarantined_at: row.quarantined_at,
-            release_group_mbid: row.release_group_mbid,
         }
     }
+}
+
+/// Keep detail where it adds to `reason_text` (landing findings and client or
+/// plugin failure messages); drop it where it only repeats the reason.
+fn quarantine_detail(reason_code: Option<Reason>, detail: Option<String>) -> Option<String> {
+    if matches!(
+        reason_code,
+        Some(
+            Reason::Stalled
+                | Reason::SourceFailed
+                | Reason::QueueTimeout
+                | Reason::Deadline
+                | Reason::TracksMissing
+        )
+    ) {
+        return None;
+    }
+    detail.filter(|text| !text.trim().is_empty())
 }
 
 /// The blocklist reason as a sentence.
@@ -447,21 +488,14 @@ fn quarantine_reason_text(code: &str) -> &'static str {
     }
 }
 
-/// One page of the blocklist.
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct QuarantineListResponse {
-    pub items: Vec<QuarantineEntry>,
-    pub page: i64,
-}
-
 /// Quarantine paging.
 #[derive(Debug, Clone, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct QuarantineQuery {
-    /// 1-based page (default 1).
-    pub page: Option<i64>,
-    /// Entries per page, 1 to 200 (default 50).
-    pub page_size: Option<i64>,
+    /// The previous page's `next_cursor`.
+    pub cursor: Option<String>,
+    /// Entries per page, 1 to 200 (default 50); more is read as 200.
+    pub limit: Option<u32>,
 }
 
 /// Router state: the queue service and the worker it runs on.
@@ -699,27 +733,29 @@ pub async fn activity_summary_handler(
     }))
 }
 
-/// The release blocklist, newest first. Admin only.
-/// `GET /api/v3/downloads/quarantine`.
+/// The live release blocklist, grouped by blocked copy, newest first.
+/// Admin only. `GET /api/v3/downloads/quarantine`.
 #[utoipa::path(
     get,
     tag = "downloads",
     path = "/api/v3/downloads/quarantine",
     params(QuarantineQuery),
-    responses((status = 200, body = QuarantineListResponse))
+    responses(
+        (status = 200, body = Page<QuarantineEntry>),
+        (status = 400, description = "Bad cursor"),
+    )
 )]
 pub async fn list_quarantine_handler(
     State(state): State<DownloadsState>,
     _admin: Admin,
     ValidQuery(query): ValidQuery<QuarantineQuery>,
-) -> Result<Json<QuarantineListResponse>, ApiError> {
-    let page = page_of(query.page, 1, i64::MAX, "page")?;
-    let page_size = page_of(query.page_size, 50, 200, "page_size")?;
-    let rows = state.queue.quarantine(page, page_size).await?;
-    Ok(Json(QuarantineListResponse {
-        items: rows.into_iter().map(Into::into).collect(),
-        page,
-    }))
+) -> Result<Json<Page<QuarantineEntry>>, ApiError> {
+    let paging = PageRequest::<(i64, i64)>::read(query.limit, query.cursor.as_deref(), 50, 200)?;
+    let (rows, total) = state.queue.quarantine(paging.after, paging.limit).await?;
+    let page = Page::cut(rows, paging.limit, |last| (last.quarantined_at_ms, last.id))
+        .map(QuarantineEntry::from)
+        .with_total(total);
+    Ok(Json(page))
 }
 
 /// Remove one blocklist entry so its release may be tried again. Admin

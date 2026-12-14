@@ -10,6 +10,7 @@
 	} from 'lucide-svelte';
 
 	import { NO_FALLBACK_COPY } from '$lib/features/downloads/components/acquisitionLabels';
+	import { formatSourceName } from './sourceName';
 
 	import { createTryNextSourceMutation } from '$lib/features/downloads/queries/DownloadMutations.svelte';
 	import type { DownloadSourceUpdate } from '$lib/features/downloads/queries/DownloadSSE.svelte';
@@ -97,15 +98,7 @@
 	});
 
 	// The hero's panel names the source and lists only the facts this download has.
-	const sourceName = $derived(
-		source === 'soulseek'
-			? 'Soulseek'
-			: source === 'usenet'
-				? 'Usenet'
-				: source === 'deezer'
-					? 'Deezer'
-					: (source?.replace(/^plugin:/, '') ?? null)
-	);
+	const sourceName = $derived(formatSourceName(source));
 	const SourceMark = $derived(
 		source === 'soulseek'
 			? Bird

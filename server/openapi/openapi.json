@@ -10284,27 +10284,27 @@
         "tags": [
           "downloads"
         ],
-        "summary": "The release blocklist, newest first. Admin only.\n`GET /api/v3/downloads/quarantine`.",
+        "summary": "The live release blocklist, grouped by blocked copy, newest first.\nAdmin only. `GET /api/v3/downloads/quarantine`.",
         "operationId": "list_quarantine_handler",
         "parameters": [
           {
-            "name": "page",
+            "name": "cursor",
             "in": "query",
-            "description": "1-based page (default 1).",
+            "description": "The previous page's `next_cursor`.",
             "required": false,
             "schema": {
-              "type": "integer",
-              "format": "int64"
+              "type": "string"
             }
           },
           {
-            "name": "page_size",
+            "name": "limit",
             "in": "query",
-            "description": "Entries per page, 1 to 200 (default 50).",
+            "description": "Entries per page, 1 to 200 (default 50); more is read as 200.",
             "required": false,
             "schema": {
               "type": "integer",
-              "format": "int64"
+              "format": "int32",
+              "minimum": 0
             }
           }
         ],
@@ -10314,7 +10314,17 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/QuarantineListResponse"
+                  "$ref": "#/components/schemas/Page_QuarantineEntry"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -72876,6 +72886,119 @@
           }
         }
       },
+      "Page_QuarantineEntry": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "items",
+          "next_cursor",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One blocklisted download attempt.",
+              "required": [
+                "id",
+                "source",
+                "album_title",
+                "file_count",
+                "reason_text",
+                "quarantined_at"
+              ],
+              "properties": {
+                "album_title": {
+                  "type": "string",
+                  "description": "Album title from the release group's newest task, else the release\nname, else `\"Unknown album\"`."
+                },
+                "artist_name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Artist name from the release group's newest task, when known."
+                },
+                "detail": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Landing finding or client/plugin failure message, when it adds to the\nreason."
+                },
+                "file_count": {
+                  "type": "integer",
+                  "format": "int64",
+                  "description": "Blocked rows grouped under this attempt (file count for Soulseek)."
+                },
+                "folder": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Last folder of the blocked Soulseek path, absent for other sources."
+                },
+                "id": {
+                  "type": "integer",
+                  "format": "int64",
+                  "description": "Representative row id; deleting it frees the whole attempt group."
+                },
+                "quarantined_at": {
+                  "type": "number",
+                  "format": "double",
+                  "description": "Block time (unix seconds)."
+                },
+                "reason_text": {
+                  "type": "string",
+                  "description": "The reason as a plain sentence: the check's when it is recorded."
+                },
+                "release_group_mbid": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Album release-group MBID, when known."
+                },
+                "release_name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Release name for a Usenet release, absent for other sources."
+                },
+                "source": {
+                  "type": "string",
+                  "description": "`soulseek`, `usenet`, `deezer` or `plugin:<key>`."
+                },
+                "username": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Soulseek peer, absent for other sources."
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass back as `cursor` for the next page; null on the last."
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Rows in the whole list, for lists that count them.",
+            "minimum": 0
+          }
+        }
+      },
       "Page_ReleaseEditionView": {
         "type": "object",
         "description": "One page of a list.",
@@ -77829,60 +77952,55 @@
       },
       "QuarantineEntry": {
         "type": "object",
-        "description": "One blocklisted release.",
+        "description": "One blocklisted download attempt.",
         "required": [
           "id",
           "source",
-          "client_id",
-          "username",
-          "filename",
-          "identity",
-          "reason",
+          "album_title",
+          "file_count",
           "reason_text",
           "quarantined_at"
         ],
         "properties": {
-          "client_id": {
+          "album_title": {
             "type": "string",
-            "description": "The client label: `slskd`, `sabnzbd`, `deemix`, or the source for plugins."
+            "description": "Album title from the release group's newest task, else the release\nname, else `\"Unknown album\"`."
+          },
+          "artist_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Artist name from the release group's newest task, when known."
           },
           "detail": {
             "type": [
               "string",
               "null"
             ],
-            "description": "What the check found, when it was recorded."
+            "description": "Landing finding or client/plugin failure message, when it adds to the\nreason."
           },
-          "filename": {
-            "type": "string",
-            "description": "The blocked file (soulseek) or job (usenet)."
+          "file_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Blocked rows grouped under this attempt (file count for Soulseek)."
+          },
+          "folder": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Last folder of the blocked Soulseek path, absent for other sources."
           },
           "id": {
             "type": "integer",
-            "format": "int64"
-          },
-          "identity": {
-            "type": "string",
-            "description": "The stored identity, as matched."
+            "format": "int64",
+            "description": "Representative row id; deleting it frees the whole attempt group."
           },
           "quarantined_at": {
             "type": "number",
-            "format": "double"
-          },
-          "reason": {
-            "type": "string",
-            "description": "Stable reason code."
-          },
-          "reason_code": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/Reason"
-              }
-            ],
-            "description": "The check that blocklisted it; null on entries from before it was\nrecorded."
+            "format": "double",
+            "description": "Block time (unix seconds)."
           },
           "reason_text": {
             "type": "string",
@@ -77892,35 +78010,26 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Album release-group MBID, when known."
+          },
+          "release_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Release name for a Usenet release, absent for other sources."
           },
           "source": {
             "type": "string",
             "description": "`soulseek`, `usenet`, `deezer` or `plugin:<key>`."
           },
           "username": {
-            "type": "string",
-            "description": "Soulseek peer, empty for other sources."
-          }
-        }
-      },
-      "QuarantineListResponse": {
-        "type": "object",
-        "description": "One page of the blocklist.",
-        "required": [
-          "items",
-          "page"
-        ],
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/QuarantineEntry"
-            }
-          },
-          "page": {
-            "type": "integer",
-            "format": "int64"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Soulseek peer, absent for other sources."
           }
         }
       },
