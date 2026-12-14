@@ -382,6 +382,38 @@ pub fn standard_classify(answer: &Answer<'_>) -> Result<(), ProviderError> {
     })
 }
 
+/// How long MusicBrainz and Cover Art Archive rest after answering with a
+/// web page where an API or image reply belongs. 30 s meets the background
+/// retry budget so no call retries inside [`Executor::send`], caps sustained
+/// traffic at two calls a minute, and stays under the 60 s identify lease.
+pub(crate) const WEB_PAGE_REST: Duration = Duration::from_secs(30);
+
+/// Treat a web-page reply as [`ProviderError::Unavailable`] resting the
+/// source's own row for `rest`. Rejects 2xx web pages (except 204); when
+/// `reject_4xx` is true, also rejects 4xx web pages other than 404 and 429.
+pub(crate) fn reject_web_page(
+    answer: &Answer<'_>,
+    rest: Duration,
+    reject_4xx: bool,
+) -> Result<(), ProviderError> {
+    let status = answer.reply.status();
+    let is_page_status = (200..300).contains(&status)
+        || (reject_4xx && (400..500).contains(&status) && !matches!(status, 404 | 429));
+    if answer.reply.is_web_page() && is_page_status {
+        let provider = answer.reply.provider;
+        tracing::info!(
+            provider,
+            status,
+            "provider answered with a web page instead of the expected reply"
+        );
+        return Err(ProviderError::Unavailable {
+            provider,
+            retry_after: Some(rest),
+        });
+    }
+    Ok(())
+}
+
 /// A provider's answer: the status, the headers that matter, the body.
 #[derive(Debug, Clone)]
 pub struct Reply {
@@ -412,6 +444,18 @@ impl Reply {
     #[must_use]
     pub fn content_type(&self) -> Option<&str> {
         self.header("content-type")
+    }
+
+    /// Whether the answer is a web page (`text/html` or
+    /// `application/xhtml+xml`). A 204 has no body, whatever type it names.
+    #[must_use]
+    pub fn is_web_page(&self) -> bool {
+        self.status != 204
+            && self.content_type().is_some_and(|kind| {
+                let kind = kind.split(';').next().unwrap_or_default().trim();
+                kind.eq_ignore_ascii_case("text/html")
+                    || kind.eq_ignore_ascii_case("application/xhtml+xml")
+            })
     }
 
     /// The body.

@@ -14,7 +14,8 @@ use std::time::Duration;
 use crate::RequestPriority;
 use crate::error::{PayloadKind, ProviderError};
 use crate::executor::{
-    Backoff, Executor, RedirectRule, Redirects, Reply, Request, Spec, Url, standard_classify,
+    Answer, Backoff, Executor, RedirectRule, Redirects, Reply, Request, Spec, Url, WEB_PAGE_REST,
+    reject_web_page, standard_classify,
 };
 use crate::musicbrainz::is_valid_mbid;
 
@@ -45,6 +46,9 @@ pub const MAX_REDIRECT_HOPS: usize = 5;
 /// the row at least a minute, then at least two, doubling while they keep
 /// coming (jittered upward, by at most the same again), up to fifteen
 /// minutes.
+/// A 2xx web page where an image belongs is an outage resting the archive
+/// row alone for [`WEB_PAGE_REST`] (30 s). 4xx HTML from CAA and archive.org
+/// stays on standard status rules so dark items and 404s keep their meaning.
 pub static SPEC: Spec = Spec {
     source: SOURCE,
     health_key: SOURCE,
@@ -55,8 +59,13 @@ pub static SPEC: Spec = Spec {
         max: Duration::from_secs(15 * 60),
     },
     retry_after_cap: Duration::from_secs(30),
-    classify: standard_classify,
+    classify,
 };
+
+fn classify(answer: &Answer<'_>) -> Result<(), ProviderError> {
+    reject_web_page(answer, WEB_PAGE_REST, false)?;
+    standard_classify(answer)
+}
 
 /// Redirects stay on the archive hosts.
 static HOPS: RedirectRule = RedirectRule {

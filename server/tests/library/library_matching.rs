@@ -1559,26 +1559,44 @@ fn asked(id: &str) -> String {
     format!("/artist/{id}")
 }
 
-/// Two albums carried with a match and no release document. MusicBrainz
-/// refuses the first in line for good (a 400), so that album stops asking
-/// and the pass goes on: the second release is fetched and proves its
-/// album's artist. A later pass asks nothing again.
+/// Albums carried with a match and no release document. MusicBrainz
+/// refuses the first two in line for good (a 400 and a wrong-typed 200 JSON
+/// document), so both stop asking and the pass goes on: the third release is
+/// fetched and proves its album's artist, and a later pass asks nothing
+/// again. By contrast, a 200 HTML page on the first release stops the pass
+/// without marking it refused or fetching the release behind it.
 #[tokio::test]
 async fn a_refused_release_document_does_not_hold_up_the_rest() {
     const REFUSED: &str = "c0ffee00-0000-4000-8000-0000000000bd";
+    const WRONG_SHAPE: &str = "c0ffee00-0000-4000-8000-0000000000be";
+    const PAGE_FIRST: &str = "c0ffee00-0000-4000-8000-0000000000bf";
     const LANTERNS: &str = "c0ffee00-0000-4000-8000-00000000a001";
     let rig = rig_with(
         with(
             routes(),
-            vec![(
-                format!("/release/{REFUSED}"),
-                RawResponse::new(400, Vec::new(), b"{\"error\":\"Invalid mbid.\"}".to_vec()),
-            )],
+            vec![
+                (
+                    format!("/release/{REFUSED}"),
+                    RawResponse::new(400, Vec::new(), b"{\"error\":\"Invalid mbid.\"}".to_vec()),
+                ),
+                (
+                    format!("/release/{WRONG_SHAPE}"),
+                    RawResponse::new(
+                        200,
+                        vec![("content-type", "application/json")],
+                        format!(r#"{{"id":"{WRONG_SHAPE}","media":"not-a-list"}}"#).into_bytes(),
+                    ),
+                ),
+            ],
         ),
         false,
     );
     rig.artist("ar-l", "The Lanterns", 1.0);
-    for (album, release) in [("al-refused", REFUSED), ("al-good", STANDARD)] {
+    for (album, release) in [
+        ("al-refused", REFUSED),
+        ("al-wrong-shape", WRONG_SHAPE),
+        ("al-good", STANDARD),
+    ] {
         rig.db
             .execute_batch(&format!(
                 "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
@@ -1597,15 +1615,17 @@ async fn a_refused_release_document_does_not_hold_up_the_rest() {
     }
     rig.store.sweep_artist_links().unwrap();
     rig.db
-        .execute(
+        .execute_batch(
             "UPDATE library_artist_reconciliation_state SET updated_at = 0 \
-             WHERE local_album_id = 'al-refused'",
-            [],
+             WHERE local_album_id = 'al-refused'; \
+             UPDATE library_artist_reconciliation_state SET updated_at = 1 \
+             WHERE local_album_id = 'al-wrong-shape';",
         )
-        .expect("first in line");
+        .expect("first two in line");
 
     let pass = rig.service.fetch_waiting_documents(20).await.unwrap();
     assert_eq!(pass.fetched, 1);
+    assert_eq!(pass.refused, 2);
     rig.store.sweep_artist_links().unwrap();
     assert_eq!(rig.link_of("ar-l"), [format!("{LANTERNS} automatic")]);
     assert_eq!(
@@ -1616,13 +1636,70 @@ async fn a_refused_release_document_does_not_hold_up_the_rest() {
         [
             "al-good CREDITS_LINE_UP".to_owned(),
             "al-refused RELEASE_DOCUMENT_REFUSED".to_owned(),
+            "al-wrong-shape RELEASE_DOCUMENT_REFUSED".to_owned(),
         ]
     );
     rig.service.fetch_waiting_documents(20).await.unwrap();
-    let refused = format!("/release/{REFUSED}");
+    for mbid in [REFUSED, WRONG_SHAPE] {
+        let path = format!("/release/{mbid}");
+        assert_eq!(
+            rig.seen().iter().filter(|seen| **seen == path).count(),
+            1,
+            "{mbid} asked once only"
+        );
+    }
+
+    // A web page on the first waiting release stops the pass: the release
+    // behind it is not asked and neither album is marked refused.
+    let page_rig = rig_with(
+        with(
+            routes(),
+            vec![(
+                format!("/release/{PAGE_FIRST}"),
+                RawResponse::new(
+                    200,
+                    vec![("content-type", "text/html; charset=utf-8")],
+                    b"<title>Verifying your browser</title>".to_vec(),
+                ),
+            )],
+        ),
+        false,
+    );
+    page_rig.artist("ar-l", "The Lanterns", 1.0);
+    for (album, release) in [("al-page", PAGE_FIRST), ("al-good", STANDARD)] {
+        page_rig
+            .db
+            .execute_batch(&format!(
+                "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+                 album_artist_name, album_artist_id, grouping_source, created_at, updated_at) \
+                 VALUES ('{album}', 'root-1', '{album}', 'Album', 'album', 'The Lanterns', \
+                 'ar-l', 'automatic', 0, 0); \
+                 INSERT INTO local_album_artists (local_album_id, position, local_artist_id, \
+                 role, credited_name, join_phrase) \
+                 VALUES ('{album}', 0, 'ar-l', 'main', 'The Lanterns', ''); \
+                 INSERT INTO local_album_external_identities (local_album_id, provider, \
+                 release_group_mbid, release_mbid, decision_source, selected_at) \
+                 VALUES ('{album}', 'musicbrainz', 'c0ffee00-0000-4000-8000-00000000b001', \
+                 '{release}', 'automatic', 1);"
+            ))
+            .expect("page album seeds");
+    }
+    page_rig.store.sweep_artist_links().unwrap();
+    page_rig
+        .db
+        .execute(
+            "UPDATE library_artist_reconciliation_state SET updated_at = 0 \
+             WHERE local_album_id = 'al-page'",
+            [],
+        )
+        .expect("page album first in line");
+    let pass = page_rig.service.fetch_waiting_documents(20).await.unwrap();
+    assert_eq!(pass.fetched, 0, "web page stops the pass");
+    assert_eq!(pass.refused, 0, "web page is not refused");
     assert_eq!(
-        rig.seen().iter().filter(|path| **path == refused).count(),
-        1
+        page_rig.seen(),
+        vec![format!("/release/{PAGE_FIRST}")],
+        "release behind the page was not requested"
     );
 }
 

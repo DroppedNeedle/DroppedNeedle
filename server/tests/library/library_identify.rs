@@ -6187,4 +6187,210 @@ async fn cached_musicbrainz_reuses_provider_cache_across_methods() {
             .map(|s| s.url.as_str())
             .collect::<Vec<_>>()
     );
+
+    // A 200 that does not decode (e.g. headerless HTML) is Unanswered, not
+    // Refused, and is never kept in ProviderCacheStore: a following valid
+    // JSON reply succeeds.
+    const REL_DECODE: &str = "66666666-6666-4666-8666-666666666666";
+    const ART_DECODE: &str = "77777777-7777-4777-8777-777777777777";
+    wire.answer(&format!("{MB}/release/{REL_DECODE}"), 200, &[], "not json");
+    wire.answer(
+        &format!("{MB}/release/{REL_DECODE}"),
+        200,
+        &json,
+        format!(
+            r#"{{"id":"{REL_DECODE}","title":"Kid A","date":"2000-10-02","artist-credit":[{{"name":"Radiohead","joinphrase":"","artist":{{"id":"{ART_DECODE}","name":"Radiohead"}}}}],"release-group":{{"id":"{RG}","title":"Kid A","primary-type":"Album","secondary-types":[]}},"media":[{{"position":1,"track-count":1,"tracks":[{{"id":"55555555-5555-4555-8555-555555555556","position":1,"title":"Everything","recording":{{"id":"{REC}","title":"Everything"}}}}]}}]}}"#
+        ),
+    );
+    wire.answer(&format!("{MB}/artist/{ART_DECODE}"), 200, &[], "not json");
+    wire.answer(
+        &format!("{MB}/artist/{ART_DECODE}"),
+        200,
+        &json,
+        format!(r#"{{"id":"{ART_DECODE}","name":"Radiohead"}}"#),
+    );
+    assert!(
+        mb.release_answer(REL_DECODE).await.is_err(),
+        "undecodable 200 release must be Unanswered, not Refused"
+    );
+    assert!(
+        mb.canonical_artist(ART_DECODE).await.is_err(),
+        "undecodable 200 artist must be Unanswered, not Refused"
+    );
+    assert!(
+        matches!(
+            mb.release_answer(REL_DECODE).await,
+            Ok(ReleaseAnswer::Found(_))
+        ),
+        "undecodable 200 release was not cached"
+    );
+    assert!(
+        matches!(
+            mb.canonical_artist(ART_DECODE).await,
+            Ok(ArtistAnswer::Current { .. })
+        ),
+        "undecodable 200 artist was not cached"
+    );
+
+    // A 200 HTML web page is also Unanswered (with 30 s retry-after) and not
+    // kept in ProviderCacheStore. Use a fresh un-rested Providers over the
+    // same cache for the follow-up so the test does not wait 30 s.
+    const REL_PAGE: &str = "88888888-8888-4888-8888-888888888888";
+    const PAGE: &[(&str, &str)] = &[("content-type", "text/html; charset=utf-8")];
+    wire.answer(
+        &format!("{MB}/release/{REL_PAGE}"),
+        200,
+        PAGE,
+        "<title>Verifying your browser</title>",
+    );
+    wire.answer(
+        &format!("{MB}/release/{REL_PAGE}"),
+        200,
+        &json,
+        format!(
+            r#"{{"id":"{REL_PAGE}","title":"Amnesiac","date":"2001-06-04","artist-credit":[{{"name":"Radiohead","joinphrase":"","artist":{{"id":"{ARTIST}","name":"Radiohead"}}}}],"release-group":{{"id":"{RG}","title":"Amnesiac","primary-type":"Album","secondary-types":[]}},"media":[{{"position":1,"track-count":1,"tracks":[{{"id":"55555555-5555-4555-8555-555555555557","position":1,"title":"Packt","recording":{{"id":"{REC}","title":"Packt"}}}}]}}]}}"#
+        ),
+    );
+    let page_providers = Providers::unpaced(wire.clone());
+    let page_mb = CachedMusicBrainz::new(
+        &page_providers.musicbrainz,
+        LiveSource::new(store.live(), MB, MB),
+        providers.cache.clone(),
+        RequestPriority::BackgroundSync,
+    );
+    let page_err = page_mb
+        .release_answer(REL_PAGE)
+        .await
+        .expect_err("200 HTML page must be Unanswered");
+    assert_eq!(page_err.retry_after_secs, Some(30.0));
+    assert!(
+        matches!(
+            mb.release_answer(REL_PAGE).await,
+            Ok(ReleaseAnswer::Found(_))
+        ),
+        "200 HTML page was not cached"
+    );
+
+    // A genuine JSON 400 refusal and a valid JSON answer with a wrong-typed
+    // field both stay Refused and ARE kept in ProviderCacheStore (a second
+    // call does not hit the wire).
+    const REL_BAD: &str = "99999999-9999-4999-8999-999999999999";
+    const ART_BAD: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const REL_SHAPE: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const ART_SHAPE: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    wire.answer(
+        &format!("{MB}/release/{REL_BAD}"),
+        400,
+        &json,
+        r#"{"error":"Invalid mbid."}"#,
+    );
+    wire.answer(
+        &format!("{MB}/artist/{ART_BAD}"),
+        400,
+        &json,
+        r#"{"error":"Invalid mbid."}"#,
+    );
+    wire.answer(
+        &format!("{MB}/release/{REL_SHAPE}"),
+        200,
+        &json,
+        format!(r#"{{"id":"{REL_SHAPE}","media":"not-a-list"}}"#),
+    );
+    wire.answer(
+        &format!("{MB}/artist/{ART_SHAPE}"),
+        200,
+        &json,
+        r#"{"id":123,"name":"Wrong"}"#,
+    );
+    assert!(
+        matches!(
+            mb.release_answer(REL_BAD).await,
+            Ok(ReleaseAnswer::Refused(_))
+        ),
+        "JSON 400 release is Refused"
+    );
+    assert!(
+        matches!(
+            mb.canonical_artist(ART_BAD).await,
+            Ok(ArtistAnswer::Refused(_))
+        ),
+        "JSON 400 artist is Refused"
+    );
+    assert!(
+        matches!(
+            mb.release_answer(REL_SHAPE).await,
+            Ok(ReleaseAnswer::Refused(_))
+        ),
+        "wrong-typed 200 release is Refused"
+    );
+    assert!(
+        matches!(
+            mb.canonical_artist(ART_SHAPE).await,
+            Ok(ArtistAnswer::Refused(_))
+        ),
+        "wrong-typed 200 artist is Refused"
+    );
+    let sent_after_refusal = wire.sent().len();
+    assert!(
+        matches!(
+            mb.release_answer(REL_BAD).await,
+            Ok(ReleaseAnswer::Refused(_))
+        ),
+        "kept JSON 400 release stays Refused"
+    );
+    assert!(
+        matches!(
+            mb.canonical_artist(ART_BAD).await,
+            Ok(ArtistAnswer::Refused(_))
+        ),
+        "kept JSON 400 artist stays Refused"
+    );
+    assert!(
+        matches!(
+            mb.release_answer(REL_SHAPE).await,
+            Ok(ReleaseAnswer::Refused(_))
+        ),
+        "kept wrong-typed release stays Refused"
+    );
+    assert!(
+        matches!(
+            mb.canonical_artist(ART_SHAPE).await,
+            Ok(ArtistAnswer::Refused(_))
+        ),
+        "kept wrong-typed artist stays Refused"
+    );
+    assert_eq!(
+        wire.sent().len(),
+        sent_after_refusal,
+        "genuine JSON 400 and wrong-typed refusals are kept in ProviderCacheStore"
+    );
+
+    // named_group_editions and canonical_release_group propagate Decode,
+    // Forbidden, and Unauthorized as errors (never setting the group aside
+    // as cached None).
+    const RG_ERR: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    for (label, status, body) in [
+        ("decode", 200, "not json"),
+        ("forbidden", 403, r#"{"error":"forbidden"}"#),
+        ("unauthorized", 401, r#"{"error":"unauthorized"}"#),
+    ] {
+        let err_wire = Arc::new(ScriptedWire::new());
+        err_wire.answer(&format!("{MB}/release"), status, &[], body);
+        err_wire.answer(&format!("{MB}/release-group/{RG_ERR}"), status, &[], body);
+        let err_providers = Providers::unpaced(err_wire);
+        let err_mb = CachedMusicBrainz::new(
+            &err_providers.musicbrainz,
+            LiveSource::new(store.live(), MB, MB),
+            providers.cache.clone(),
+            RequestPriority::BackgroundSync,
+        );
+        assert!(
+            err_mb.named_group_editions(RG_ERR).await.is_err(),
+            "named_group_editions must error on {label}"
+        );
+        assert!(
+            err_mb.canonical_release_group(RG_ERR).await.is_err(),
+            "canonical_release_group must error on {label}"
+        );
+    }
 }

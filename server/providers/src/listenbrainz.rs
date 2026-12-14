@@ -201,7 +201,7 @@ fn classify_as(provider: &'static str, answer: &Answer<'_>) -> Result<(), Provid
     }
     // Labs words its own 400 as a web page.
     let refused = provider == SOURCE && (400..500).contains(&status) && status != 429;
-    if web_page(reply) && ((200..300).contains(&status) || refused) {
+    if reply.is_web_page() && ((200..300).contains(&status) || refused) {
         tracing::info!(
             provider,
             "ListenBrainz answered with a web page, not the API's answer"
@@ -232,17 +232,6 @@ fn classify_as(provider: &'static str, answer: &Answer<'_>) -> Result<(), Provid
         return Ok(());
     }
     standard_classify(answer)
-}
-
-/// Whether an answer is a web page. The API answers JSON, and an export's
-/// file is a ZIP; a 204 has no body, whatever type it names.
-fn web_page(reply: &Reply) -> bool {
-    reply.status() != 204
-        && reply.content_type().is_some_and(|kind| {
-            let kind = kind.split(';').next().unwrap_or_default().trim();
-            kind.eq_ignore_ascii_case("text/html")
-                || kind.eq_ignore_ascii_case("application/xhtml+xml")
-        })
 }
 
 /// The wait an answer names when it says the rate window is spent

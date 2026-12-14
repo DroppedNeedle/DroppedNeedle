@@ -32,7 +32,8 @@ use super::{
 use crate::RequestPriority;
 use crate::error::{PayloadKind, ProviderError};
 use crate::executor::{
-    Answer, Backoff, Executor, Redirects, Reply, Request, Spec, Url, standard_classify,
+    Answer, Backoff, Executor, Redirects, Reply, Request, Spec, Url, WEB_PAGE_REST, decode_failure,
+    reject_web_page, standard_classify,
 };
 
 /// Deadline per attempt, the HTTP factory's own.
@@ -50,6 +51,9 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// rests the bucket at least a minute, then at least two, doubling while
 /// they keep coming (jittered upward, by at most the same again), up to
 /// fifteen minutes.
+///
+/// A 2xx or 4xx (other than 404 or 429) web page in place of JSON is an
+/// outage resting the official row for [`WEB_PAGE_REST`] (30 s).
 pub static OFFICIAL: Spec = Spec {
     source: SOURCE,
     health_key: "musicbrainz",
@@ -83,7 +87,10 @@ pub static BRAINZMASH: Spec = Spec {
     classify: brainzmash_classify,
 };
 
-/// A mirror the operator runs, paced at the rate they set.
+/// A mirror the operator runs, paced at the rate they set. A 2xx web page
+/// (such as a login page) is an outage resting the mirror row for
+/// [`WEB_PAGE_REST`] (30 s); 4xx HTML keeps its HTTP refusal so a person
+/// hears "refused" rather than "try again".
 pub static MIRROR: Spec = Spec {
     source: SOURCE,
     health_key: "musicbrainz",
@@ -91,10 +98,11 @@ pub static MIRROR: Spec = Spec {
     max_body: MAX_BODY_BYTES,
     retry_after_default: Backoff::Fixed(Duration::from_secs(1)),
     retry_after_cap: Duration::from_secs(60),
-    classify: standard_classify,
+    classify: mirror_classify,
 };
 
 fn official_classify(answer: &Answer<'_>) -> Result<(), ProviderError> {
+    reject_web_page(answer, WEB_PAGE_REST, true)?;
     if answer.reply.status() == 503 {
         return Err(ProviderError::RateLimited {
             provider: SOURCE,
@@ -105,8 +113,10 @@ fn official_classify(answer: &Answer<'_>) -> Result<(), ProviderError> {
 }
 
 /// A BrainzMash 503 is an outage, not a rate signal; the wait it names,
-/// when it names one, is passed on to the caller.
+/// when it names one, is passed on to the caller. A 2xx web page rests the
+/// BrainzMash row for [`WEB_PAGE_REST`], while 4xx HTML stays a refusal.
 fn brainzmash_classify(answer: &Answer<'_>) -> Result<(), ProviderError> {
+    reject_web_page(answer, WEB_PAGE_REST, false)?;
     if answer.reply.status() == 503 {
         return Err(ProviderError::Unavailable {
             provider: SOURCE,
@@ -114,6 +124,28 @@ fn brainzmash_classify(answer: &Answer<'_>) -> Result<(), ProviderError> {
         });
     }
     standard_classify(answer)
+}
+
+/// A person's own mirror: a 2xx web page rests the mirror row for
+/// [`WEB_PAGE_REST`], while 4xx HTML keeps its HTTP refusal.
+fn mirror_classify(answer: &Answer<'_>) -> Result<(), ProviderError> {
+    reject_web_page(answer, WEB_PAGE_REST, false)?;
+    standard_classify(answer)
+}
+
+/// Decode a MusicBrainz JSON body, separating syntax or cut-short transfers
+/// ([`PayloadKind::Decode`]) from valid JSON of the wrong shape or missing
+/// required fields ([`PayloadKind::Contract`]).
+fn decode_json<T: DeserializeOwned>(reply: &Reply) -> Result<T, ProviderError> {
+    serde_json::from_slice(reply.bytes()).map_err(|error| ProviderError::Payload {
+        provider: SOURCE,
+        kind: if error.is_data() {
+            PayloadKind::Contract
+        } else {
+            PayloadKind::Decode
+        },
+        message: decode_failure(&error),
+    })
 }
 
 /// Lookup result: the entity plus the redirect proof behind it.
@@ -344,7 +376,7 @@ impl MusicBrainzView {
             .get(vec!["release-group".to_owned()], params, criticality)
             .await?
         {
-            WireOutcome::Found(reply) => reply.json(),
+            WireOutcome::Found(reply) => decode_json(&reply),
             WireOutcome::Missing | WireOutcome::Degraded => Ok(ReleaseGroupBrowsePage {
                 count: 0,
                 offset: u64::from(offset),
@@ -375,7 +407,7 @@ impl MusicBrainzView {
             .get(vec!["release".to_owned()], params, criticality)
             .await?
         {
-            WireOutcome::Found(reply) => reply.json(),
+            WireOutcome::Found(reply) => decode_json(&reply),
             WireOutcome::Missing | WireOutcome::Degraded => Ok(ReleaseBrowsePage {
                 count: 0,
                 offset: u64::from(offset),
@@ -510,14 +542,21 @@ impl MusicBrainzView {
             .await
     }
 
-    /// Check that the source answers an artist search, for the Settings
-    /// connection test. Only a success status passes.
+    /// Check that the source answers an artist search with a MusicBrainz JSON
+    /// envelope (`"artists"` array), for the Settings connection test.
     ///
     /// # Errors
     ///
-    /// The typed failure of the call; a 404 is [`ProviderError::NotFound`]
-    /// and a redirect [`ProviderError::Redirect`].
+    /// The typed failure of the call; a 404 is [`ProviderError::NotFound`],
+    /// a redirect [`ProviderError::Redirect`], and a non-JSON or wrong-shape
+    /// 200 body [`ProviderError::Payload`].
     pub async fn check_reachable(&self) -> Result<(), ProviderError> {
+        #[derive(serde::Deserialize)]
+        struct ReachablePage {
+            #[allow(dead_code)]
+            artists: Vec<serde::de::IgnoredAny>,
+        }
+
         let params = vec![
             ("query".to_owned(), "test".to_owned()),
             ("limit".to_owned(), "1".to_owned()),
@@ -530,7 +569,7 @@ impl MusicBrainzView {
             )
             .await?
         {
-            WireOutcome::Found(_) => Ok(()),
+            WireOutcome::Found(reply) => decode_json::<ReachablePage>(&reply).map(|_| ()),
             WireOutcome::Missing => Err(ProviderError::NotFound { provider: SOURCE }),
             WireOutcome::Redirect { status, .. } => Err(refused(status)),
             WireOutcome::Degraded => Err(ProviderError::Unavailable {
@@ -678,7 +717,7 @@ impl MusicBrainzView {
             .get(vec!["url".to_owned()], params, criticality)
             .await?
         {
-            WireOutcome::Found(reply) => reply.json(),
+            WireOutcome::Found(reply) => decode_json(&reply),
             WireOutcome::Missing | WireOutcome::Degraded => Ok(UrlResolution::empty(resource)),
             WireOutcome::Redirect { status, .. } => Err(refused(status)),
         }
@@ -742,7 +781,7 @@ impl MusicBrainzView {
         for _ in 0..=MAX_REDIRECT_HOPS {
             match self.get(segments, params.clone(), criticality).await? {
                 WireOutcome::Found(reply) => {
-                    let entity = reply.json()?;
+                    let entity = decode_json(&reply)?;
                     return Ok(Some(Lookup { entity, redirects }));
                 }
                 WireOutcome::Missing | WireOutcome::Degraded => return Ok(None),

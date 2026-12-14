@@ -769,7 +769,7 @@ impl<R: ReleaseSource, F: FingerprintSource> Recall<'_, R, F> {
 
     /// Recall for an exact release: that release alone, plus the merged
     /// recording ids its files need. No search and no fingerprints. An
-    /// answer asking again will not change (one that does not decode,
+    /// answer asking again will not change (a 400 or a broken contract,
     /// say) recalls nothing, with [`RELEASE_UNREADABLE`] as its failure
     /// code.
     async fn recall_exact(
