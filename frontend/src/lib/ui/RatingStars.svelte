@@ -62,7 +62,7 @@
 	role="group"
 	aria-label={groupLabel}
 	{...rest}
-	class="inline-flex shrink-0 items-center {className}"
+	class="dn-stars shrink-0 items-center {className}"
 >
 	{#each STARS as star (star)}
 		{#if star < min}
@@ -93,3 +93,12 @@
 		{/if}
 	{/each}
 </div>
+
+<style>
+	/* Lower than Tailwind's utilities layer so caller display classes (`hidden xl:inline-flex`) win. */
+	@layer components {
+		.dn-stars {
+			display: inline-flex;
+		}
+	}
+</style>

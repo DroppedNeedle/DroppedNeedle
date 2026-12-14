@@ -367,22 +367,6 @@
 								·
 							</span>{/if}{@render artistName()}
 					</p>
-					{#if floorStopped}
-						<p class="dn-player__mono mt-0.5" role="status">
-							<span aria-hidden="true">No more {floor.minStars}{@render floorStar()}+ tracks.</span>
-							<span class="sr-only">No more tracks rated {floor.minStars} stars and up.</span>
-						</p>
-					{:else if shared}
-						<p class="dn-player__mono mt-0.5 truncate">
-							{shared.line}{#if !locked}<span class="hidden sm:inline">
-									&nbsp;· {playerStore.currentTrackNumber} of {playerStore.queue.length}
-								</span>{/if}
-						</p>
-					{:else if playerStore.hasQueue}
-						<p class="dn-player__mono mt-0.5 hidden sm:block">
-							Track {playerStore.currentTrackNumber} of {playerStore.queue.length}
-						</p>
-					{/if}
 					{#if stationItem && (bySound || reason || steerable || keepWhat)}
 						<div class="dn-player__station">
 							{#if bySound || reason}
@@ -428,65 +412,92 @@
 							{/if}
 						</div>
 					{/if}
-					{#if isError}
-						<p
-							class="dn-player__note line-clamp-2 text-xs font-semibold text-error"
-							title={unplayableNote}
-						>
-							{#if unplayableShort}
-								<span class="sm:hidden" aria-hidden="true">{unplayableShort}</span>
-								<span class="sr-only sm:not-sr-only">{unplayableNote}</span>
-							{:else}
-								{unplayableNote}
-							{/if}
-							{#if unplayableReason === 'converting_off' && authStore.isAdmin}
-								<a
-									href={withBasePath('/settings?tab=connect-apps')}
-									class="dn-player__link max-sm:inline-flex max-sm:items-center max-sm:self-stretch max-sm:underline"
-								>
-									Turn on<span class="sm:hidden">&nbsp;transcoding</span>
-								</a>
-							{/if}
-						</p>
-					{:else if serverNote}
-						<p class="dn-player__note line-clamp-2 text-xs font-semibold text-muted" role="status">
-							{serverNote}
-						</p>
-					{:else}
-						<div class="mt-1 hidden items-center gap-1.5 sm:flex">
-							<PlayerTrackMarks class="-ml-1.5" />
-							{#if np.format}
-								<AudioQualityBadge
-									codec={np.format}
-									bitrate={np.bitRate}
-									sampleRate={np.sampleRate}
-									audioChannels={np.audioChannels}
-									converted={playerStore.converting}
-									compact
-								/>
-							{/if}
-							{#if scrobbleManager.enabled && scrobbleManager.status !== 'idle'}
-								<span class="tooltip tooltip-top" data-tip={scrobbleManager.tooltip}>
-									{#if scrobbleManager.status === 'scrobbled'}
-										<StatusChip size="xs" tone="success" icon={Check}>
-											<span class="sr-only">{scrobbleManager.tooltip}</span>
-										</StatusChip>
-									{:else if scrobbleManager.status === 'error'}
-										<StatusChip size="xs" tone="error" icon={CircleX}>
-											<span class="sr-only">{scrobbleManager.tooltip}</span>
-										</StatusChip>
-									{:else}
-										<StatusChip size="xs" icon={Check}>Tracking</StatusChip>
-									{/if}
+					<div class:dn-player__meta--inline={!isError && !serverNote}>
+						{#if floorStopped}
+							<p
+								class="dn-player__mono dn-player__queue truncate"
+								role="status"
+								title="No more tracks rated {floor.minStars} stars and up."
+							>
+								<span aria-hidden="true">
+									No more {floor.minStars}{@render floorStar()}+ tracks.
 								</span>
-							{/if}
-						</div>
-					{/if}
+								<span class="sr-only">No more tracks rated {floor.minStars} stars and up.</span>
+							</p>
+						{:else if shared}
+							<p class="dn-player__mono dn-player__queue truncate">
+								{shared.line}{#if !locked}<span class="hidden sm:inline">
+										&nbsp;· {playerStore.currentTrackNumber} of {playerStore.queue.length}
+									</span>{/if}
+							</p>
+						{:else if playerStore.hasQueue}
+							<p class="dn-player__mono dn-player__queue hidden truncate sm:block">
+								Track {playerStore.currentTrackNumber} of {playerStore.queue.length}
+							</p>
+						{/if}
+						{#if isError}
+							<p
+								class="dn-player__note line-clamp-2 text-xs font-semibold text-error"
+								title={unplayableNote}
+							>
+								{#if unplayableShort}
+									<span class="sm:hidden" aria-hidden="true">{unplayableShort}</span>
+									<span class="sr-only sm:not-sr-only">{unplayableNote}</span>
+								{:else}
+									{unplayableNote}
+								{/if}
+								{#if unplayableReason === 'converting_off' && authStore.isAdmin}
+									<a
+										href={withBasePath('/settings?tab=connect-apps')}
+										class="dn-player__link max-sm:inline-flex max-sm:items-center max-sm:self-stretch max-sm:underline"
+									>
+										Turn on<span class="sm:hidden">&nbsp;transcoding</span>
+									</a>
+								{/if}
+							</p>
+						{:else if serverNote}
+							<p
+								class="dn-player__note line-clamp-2 text-xs font-semibold text-muted"
+								role="status"
+							>
+								{serverNote}
+							</p>
+						{:else}
+							<div class="dn-player__marks hidden items-center gap-1.5 sm:flex">
+								<PlayerTrackMarks class="-ml-1.5 shrink-0" />
+								{#if np.format}
+									<AudioQualityBadge
+										codec={np.format}
+										bitrate={np.bitRate}
+										sampleRate={np.sampleRate}
+										audioChannels={np.audioChannels}
+										converted={playerStore.converting}
+										compact
+									/>
+								{/if}
+								{#if scrobbleManager.enabled && scrobbleManager.status !== 'idle'}
+									<span class="tooltip tooltip-top" data-tip={scrobbleManager.tooltip}>
+										{#if scrobbleManager.status === 'scrobbled'}
+											<StatusChip size="xs" tone="success" icon={Check}>
+												<span class="sr-only">{scrobbleManager.tooltip}</span>
+											</StatusChip>
+										{:else if scrobbleManager.status === 'error'}
+											<StatusChip size="xs" tone="error" icon={CircleX}>
+												<span class="sr-only">{scrobbleManager.tooltip}</span>
+											</StatusChip>
+										{:else}
+											<StatusChip size="xs" icon={Check}>Tracking</StatusChip>
+										{/if}
+									</span>
+								{/if}
+							</div>
+						{/if}
+					</div>
 				</div>
 			</div>
 
 			<div class="dn-player__transport" data-part={part('player-bar-controls')}>
-				<div class="flex items-center gap-1 sm:gap-2.5">
+				<div class="dn-player__buttons flex items-center gap-1">
 					{#if playerStore.hasQueue && !shared}
 						<Popover
 							look="icon"
@@ -613,7 +624,7 @@
 			</div>
 
 			<div class="dn-player__tools">
-				<div class="flex items-center gap-2">
+				<div class="dn-player__tool-buttons flex items-center gap-2">
 					<span class="relative inline-flex">
 						<IconButton
 							variant={isOpenOn('queue') ? 'primary' : 'neutral'}
@@ -660,63 +671,65 @@
 
 				<span class="dn-player__rule"></span>
 
-				<div class="flex flex-col gap-1">
-					<span class="hidden items-baseline justify-between lg:flex" aria-hidden="true">
-						<span class="text-xs font-semibold">Volume</span>
-						<span class="dn-player__mono">{playerStore.volume}</span>
-					</span>
-					<input
-						type="range"
-						class="dn-range w-20 lg:w-28"
-						style:--fill="{playerStore.volume}%"
-						min="0"
-						max="100"
-						value={playerStore.volume}
-						oninput={handleVolume}
-						aria-label="Volume"
-					/>
+				<div class="dn-player__tool-meta">
+					<div class="flex flex-col gap-1">
+						<span class="dn-player__volume-head items-baseline justify-between" aria-hidden="true">
+							<span class="text-xs font-semibold">Volume</span>
+							<span class="dn-player__mono">{playerStore.volume}</span>
+						</span>
+						<input
+							type="range"
+							class="dn-range dn-player__volume-slider"
+							style:--fill="{playerStore.volume}%"
+							min="0"
+							max="100"
+							value={playerStore.volume}
+							oninput={handleVolume}
+							aria-label="Volume"
+						/>
+					</div>
+
+					<span class="dn-player__rule"></span>
+
+					{#if np.sourceType === 'youtube'}
+						<span class="dn-player__source text-[var(--color-youtube)]">
+							<YouTubeIcon class="size-4" />
+							<span class="dn-player__source-name">YouTube</span>
+						</span>
+						<IconButton
+							size="sm"
+							icon={ExternalLink}
+							label="Open in YouTube"
+							onclick={openInYouTube}
+						/>
+					{:else if np.sourceType === 'jellyfin'}
+						<span class="dn-player__source text-jellyfin">
+							<JellyfinIcon class="size-4" />
+							<span class="dn-player__source-name">Jellyfin</span>
+						</span>
+					{:else if np.sourceType === 'navidrome'}
+						<span class="dn-player__source text-navidrome">
+							<NavidromeIcon class="size-4" />
+							<span class="dn-player__source-name">Navidrome</span>
+						</span>
+					{:else if np.sourceType === 'plex'}
+						<span class="dn-player__source text-plex">
+							<PlexIcon class="size-4" />
+							<span class="dn-player__source-name">Plex</span>
+						</span>
+					{:else if np.sourceType === 'local'}
+						<span class="dn-player__source text-localfiles">
+							<LocalFilesIcon class="size-4" />
+							<span class="dn-player__source-name">Local</span>
+							{#if playerStore.currentQueueItem?.format}
+								<span class="dn-player__source-name" aria-hidden="true">·</span>
+								<span class="dn-player__source-name font-mono uppercase">
+									{playerStore.currentQueueItem.format}
+								</span>
+							{/if}
+						</span>
+					{/if}
 				</div>
-
-				<span class="dn-player__rule"></span>
-
-				{#if np.sourceType === 'youtube'}
-					<span class="dn-player__source text-[var(--color-youtube)]">
-						<YouTubeIcon class="size-4" />
-						<span class="dn-player__source-name">YouTube</span>
-					</span>
-					<IconButton
-						size="sm"
-						icon={ExternalLink}
-						label="Open in YouTube"
-						onclick={openInYouTube}
-					/>
-				{:else if np.sourceType === 'jellyfin'}
-					<span class="dn-player__source text-jellyfin">
-						<JellyfinIcon class="size-4" />
-						<span class="dn-player__source-name">Jellyfin</span>
-					</span>
-				{:else if np.sourceType === 'navidrome'}
-					<span class="dn-player__source text-navidrome">
-						<NavidromeIcon class="size-4" />
-						<span class="dn-player__source-name">Navidrome</span>
-					</span>
-				{:else if np.sourceType === 'plex'}
-					<span class="dn-player__source text-plex">
-						<PlexIcon class="size-4" />
-						<span class="dn-player__source-name">Plex</span>
-					</span>
-				{:else if np.sourceType === 'local'}
-					<span class="dn-player__source text-localfiles">
-						<LocalFilesIcon class="size-4" />
-						<span class="dn-player__source-name">Local</span>
-						{#if playerStore.currentQueueItem?.format}
-							<span class="dn-player__source-name" aria-hidden="true">·</span>
-							<span class="dn-player__source-name font-mono uppercase">
-								{playerStore.currentQueueItem.format}
-							</span>
-						{/if}
-					</span>
-				{/if}
 			</div>
 		</div>
 	</div>
@@ -819,6 +832,34 @@
 		color: var(--dn-muted);
 	}
 
+	.dn-player__queue {
+		margin-top: 0.125rem;
+	}
+
+	/* From 40rem up, heart (and stars from 80rem), format and "Track N of M" share
+	   one third row so the bar breathes vertically at every width. */
+	@media (width >= 40rem) {
+		.dn-player__meta--inline {
+			display: flex;
+			align-items: center;
+			gap: 0.375rem;
+			min-width: 0;
+			margin-top: 0.125rem;
+			overflow: hidden;
+		}
+		.dn-player__meta--inline .dn-player__queue {
+			margin-top: 0;
+			min-width: 0;
+		}
+		.dn-player__meta--inline .dn-player__marks {
+			order: -1;
+			flex-shrink: 0;
+		}
+		.dn-player__meta--inline .dn-player__marks:not(:has(*)) {
+			display: none;
+		}
+	}
+
 	/* a station's line and its steering, perched on the bar's top-left edge
 	   mirroring Close player on the top-right so the bar keeps its fixed height */
 	.dn-player__station {
@@ -828,12 +869,12 @@
 		display: none;
 		max-width: min(calc(100% - 7rem), 44rem);
 	}
-	@media (min-width: 640px) {
+	@media (width >= 40rem) {
 		.dn-player__station {
 			display: flex;
 		}
 	}
-	@media (min-width: 768px) {
+	@media (width >= 48rem) {
 		.dn-player__station {
 			max-width: min(calc(100% - 11rem), 44rem);
 		}
@@ -875,6 +916,14 @@
 
 	.dn-player__tools {
 		display: none;
+	}
+
+	.dn-player__volume-head {
+		display: none;
+	}
+
+	.dn-player__volume-slider {
+		width: 5rem;
 	}
 
 	.dn-player__rule {
@@ -936,7 +985,7 @@
 		color: var(--color-base-content);
 	}
 
-	@media (width < 640px) {
+	@media (width < 40rem) {
 		.dn-player__grid {
 			padding-top: 1.5rem;
 		}
@@ -956,17 +1005,30 @@
 		}
 	}
 
-	@media (min-width: 640px) {
+	@media (width >= 40rem) {
 		.dn-player__grid {
-			gap: 1.25rem;
+			gap: 0.75rem;
 			padding: 0 0.75rem;
 		}
 		.dn-player__transport {
 			width: clamp(15rem, 34vw, 30rem);
+			min-width: max-content;
 		}
 	}
 
-	@media (min-width: 768px) {
+	/* On touch, Play (52.8px) + seek (28px) leave ~1.6px over Play with a gap.
+	   Pulling 4px of the seek bar's bottom transparent touch padding gives Play
+	   4.6px of air without growing the 88px bar or shrinking any touch target. */
+	@media (width >= 40rem) and (pointer: coarse) {
+		.dn-player__transport {
+			gap: 0;
+		}
+		.dn-player__seek {
+			margin-bottom: -0.25rem;
+		}
+	}
+
+	@media (width >= 48rem) {
 		.dn-player {
 			left: 0.75rem;
 			right: 0.75rem;
@@ -975,30 +1037,55 @@
 		}
 		.dn-player__grid {
 			grid-template-columns: minmax(0, 1fr) auto auto;
-			padding: 0 1rem 0 0.4375rem;
-		}
-		.dn-player__now :global(.dn-player__cover) {
-			width: 4.5rem;
-			height: 4.5rem;
+			gap: 0.5rem;
+			padding: 0 0.5rem;
 		}
 		.dn-player__transport {
-			width: clamp(12rem, 26vw, 30rem);
+			width: clamp(12rem, 32vw, 30rem);
 		}
 		.dn-player__tools {
 			display: flex;
 			align-items: center;
 			justify-content: flex-end;
-			gap: 0.75rem;
+		}
+		.dn-player__tool-meta {
+			display: contents;
 		}
 	}
 
-	/* Up to the large width the tools keep to their controls: the source
-	   shows its mark alone (its name stays for screen readers), no rules. */
-	@media (min-width: 768px) and (max-width: 1023.98px) {
+	/* Below 80rem the bar stacks the drawer buttons over volume and source (matching
+	   transport's two rows), leaving room for track info and 44px touch targets with
+	   no overlap. From 80rem up, one-row tools + stars + Track N of M fit side by side. */
+	@media (width >= 48rem) and (width < 80rem) {
+		.dn-player__now {
+			gap: 0.5rem;
+		}
+		.dn-player__buttons {
+			gap: 0.125rem;
+		}
+		.dn-player__tools {
+			flex-direction: column;
+			align-items: flex-end;
+			justify-content: center;
+			gap: 0.125rem;
+		}
+		.dn-player__tool-buttons {
+			gap: 0.25rem;
+		}
+		.dn-player__tool-meta {
+			display: flex;
+			align-items: center;
+			gap: 0.375rem;
+		}
+		.dn-player__count {
+			top: 0;
+			right: -0.1875rem;
+		}
 		.dn-player__rule {
 			display: none;
 		}
 		.dn-player__source {
+			height: 1.75rem;
 			padding: 0 0.5rem;
 		}
 		.dn-player__source-name {
@@ -1011,18 +1098,38 @@
 		}
 	}
 
-	@media (min-width: 1024px) {
-		.dn-player__tools {
-			gap: 1rem;
-		}
-	}
-
-	@media (min-width: 1280px) {
+	/* From 64rem up, center the transport in the bar instead of pushing it right. */
+	@media (width >= 64rem) {
 		.dn-player__grid {
 			grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
 		}
+	}
+
+	/* Full bar from 80rem up. Tighter gaps, transport and volume at 80rem ramp smoothly
+	   to their full sizes at 90rem so 80rem clears touch targets and 90rem+ stay put. */
+	@media (width >= 80rem) {
+		.dn-player__grid {
+			gap: clamp(0.75rem, 5vw - 3.25rem, 1.25rem);
+			padding: 0 1rem 0 0.4375rem;
+		}
+		.dn-player__now :global(.dn-player__cover) {
+			width: 4.5rem;
+			height: 4.5rem;
+		}
+		.dn-player__transport {
+			width: clamp(19rem, min(26vw, 42vw - 14.375rem), 30rem);
+		}
+		.dn-player__buttons {
+			gap: clamp(0.25rem, 3.75vw - 2.75rem, 0.625rem);
+		}
 		.dn-player__tools {
-			gap: 1.25rem;
+			gap: clamp(0.625rem, 6.25vw - 4.375rem, 1.25rem);
+		}
+		.dn-player__volume-head {
+			display: flex;
+		}
+		.dn-player__volume-slider {
+			width: clamp(5.5rem, 15vw - 6.5rem, 7rem);
 		}
 	}
 </style>
