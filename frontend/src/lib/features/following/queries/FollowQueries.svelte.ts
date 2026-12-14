@@ -9,7 +9,10 @@ import type { NewReleasesResponse } from './types';
 
 type Getter<T> = () => T;
 
-export const getFollowStatusQuery = (getMbid: Getter<string>) =>
+export const getFollowStatusQuery = (
+	getMbid: Getter<string>,
+	getEnabled: Getter<boolean> = () => !!getMbid()
+) =>
 	createQuery(() => ({
 		queryKey: FollowQueryKeyFactory.status(authStore.user?.id, getMbid()),
 		queryFn: async ({ signal }) =>
@@ -18,7 +21,8 @@ export const getFollowStatusQuery = (getMbid: Getter<string>) =>
 					v3('/api/v3/artists/{artist_mbid}/follow-status', { path: { artist_mbid: getMbid() } }),
 					{ signal }
 				)
-			)
+			),
+		enabled: !!getMbid() && getEnabled()
 	}));
 
 export const getFollowedArtistsQuery = () =>

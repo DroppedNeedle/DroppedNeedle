@@ -78,6 +78,7 @@
 		"components/FollowControl.svelte",
 		"queries/AdminApprovalsMutations.svelte.ts",
 		"queries/AdminApprovalsQueries.svelte.ts",
+		"queries/FollowQueries.svelte.ts",
 		"queries/FollowQueryKeyFactory.ts"
 	],
 	"genre": [

@@ -564,6 +564,7 @@ export const EFFECTS = {
 	/** Follows, new releases and approvals, in every scope. */
 	anyFollowChanged: (): Sweep[] => [
 		{ everyScope: ['following'] },
+		{ everyScope: ['follow'] },
 		...everyCardReads(['following.releases'])
 	],
 	/** Home, in every scope. */
