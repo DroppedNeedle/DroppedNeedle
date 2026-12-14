@@ -3327,6 +3327,131 @@ async fn random_tracks_draw_only_streamable_ones_and_fall_back() {
     );
 }
 
+/// Pressing Refresh deals a new crate: with ~300 live tracks plus missing and
+/// excluded rows, two calls draw different Recent and Rediscover picks, every
+/// pick stays inside its 50-track import-order window and is streamable, and
+/// 16 distinct rows come back even when a narrow 1990s Same era pool runs dry.
+#[tokio::test]
+async fn suggestions_deal_fresh_recent_and_rediscover_picks_inside_their_windows() {
+    use std::collections::HashSet;
+
+    use local::models::SuggestionReason;
+
+    let fixture = seed_small().await;
+    // Leave exactly three indexed 1990s tracks (t1, t2, t6) alongside missing
+    // 1990s tracks (t3, tg4) and extra missing/excluded tracks at the newest
+    // end, so Same era for 1990 is guaranteed to run dry before four picks
+    // while non-streamable rows sit inside every pool's range.
+    let sql = more_tracks("c", "al1", "indexed", 300)
+        + &more_tracks("m", "al1", "missing", 50)
+        + &more_tracks("e", "al1", "excluded", 50)
+        + "UPDATE local_tracks SET imported_at = search_key * 1000;\
+           UPDATE local_tracks SET year = 2001 WHERE id = 't7';";
+    write_batch(&fixture, "crate tracks", sql).await;
+    fixture.catalog.forget_totals();
+
+    let total: i64 = fetch_one(
+        fixture.db(),
+        "SELECT COUNT(*) FROM local_tracks WHERE availability = 'indexed'",
+        Vec::new(),
+        |row| row.get(0),
+    )
+    .await;
+    let window = (total / 10).clamp(50, 500);
+    assert_eq!(window, 50, "expected 50-track window for {total} tracks");
+
+    let recent_window: HashSet<String> = fetch(
+        fixture.db(),
+        "SELECT id FROM local_tracks WHERE availability = 'indexed' \
+         ORDER BY imported_at DESC, id DESC LIMIT ?",
+        vec![Value::Integer(window)],
+        |row| row.get(0),
+    )
+    .await
+    .into_iter()
+    .collect();
+    let rediscover_window: HashSet<String> = fetch(
+        fixture.db(),
+        "SELECT id FROM local_tracks WHERE availability = 'indexed' \
+         ORDER BY imported_at ASC, id ASC LIMIT ?",
+        vec![Value::Integer(window)],
+        |row| row.get(0),
+    )
+    .await
+    .into_iter()
+    .collect();
+
+    let first = local::services::deal_suggestions(&fixture.catalog, 16, None)
+        .await
+        .expect("first suggestions");
+    let second = local::services::deal_suggestions(&fixture.catalog, 16, None)
+        .await
+        .expect("second suggestions");
+
+    let check = async |label: &str, items: &[(TrackRecord, SuggestionReason)]| {
+        assert_eq!(items.len(), 16, "{label}: expected 16 rows");
+        let ids: Vec<String> = items.iter().map(|(track, _)| track.id.clone()).collect();
+        let unique: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        assert_eq!(unique.len(), 16, "{label}: duplicate rows");
+        assert_eq!(
+            live_tracks(fixture.db(), &ids).await,
+            16,
+            "{label}: only streamable tracks: {ids:?}"
+        );
+        let recent: HashSet<String> = items
+            .iter()
+            .filter(|(_, reason)| *reason == SuggestionReason::Recent)
+            .map(|(track, _)| track.id.clone())
+            .collect();
+        let rediscover: HashSet<String> = items
+            .iter()
+            .filter(|(_, reason)| *reason == SuggestionReason::Rediscover)
+            .map(|(track, _)| track.id.clone())
+            .collect();
+        assert!(!recent.is_empty(), "{label}: no recent picks");
+        assert!(!rediscover.is_empty(), "{label}: no rediscover picks");
+        assert!(
+            recent.iter().all(|id| recent_window.contains(id)),
+            "{label}: recent outside window: {recent:?}"
+        );
+        assert!(
+            rediscover.iter().all(|id| rediscover_window.contains(id)),
+            "{label}: rediscover outside window: {rediscover:?}"
+        );
+        (recent, rediscover)
+    };
+
+    let (recent_a, rediscover_a) = check("first", &first).await;
+    let (recent_b, rediscover_b) = check("second", &second).await;
+    assert_ne!(
+        recent_a, recent_b,
+        "refresh must draw different Recent picks"
+    );
+    assert_ne!(
+        rediscover_a, rediscover_b,
+        "refresh must draw different Rediscover picks"
+    );
+
+    let with_decade = local::services::deal_suggestions(&fixture.catalog, 16, Some(1990))
+        .await
+        .expect("decade suggestions");
+    check("decade", &with_decade).await;
+    let era: Vec<_> = with_decade
+        .iter()
+        .filter(|(_, reason)| *reason == SuggestionReason::SameEra)
+        .collect();
+    assert!(
+        !era.is_empty() && era.len() <= 3,
+        "decade: expected 1..=3 same_era picks before running dry, got {}",
+        era.len()
+    );
+    assert!(
+        era.iter()
+            .all(|(track, _)| track.year.is_some_and(|year| (1990..2000).contains(&year))),
+        "decade: same_era outside 1990s: {era:?}"
+    );
+}
+
 /// The album play summary and `has_indexed_track` equal the rule worked
 /// out from the plays, marks and tracks after every kind of write that
 /// changes them, each in the shape of the statement that makes it.

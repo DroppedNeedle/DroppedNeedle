@@ -1138,7 +1138,7 @@ async fn the_seeded_catalog_reads_back() {
     assert_eq!(stats.format_breakdown.get("flac"), Some(&3), "stats");
     assert_eq!(stats.format_breakdown.get("mp3"), Some(&1), "stats");
 
-    // Genres, decades and suggestion pools.
+    // Genres and decades.
     let genres = fixture.catalog.genres().await.expect("genres list");
     assert_eq!(genres.len(), 2, "genres");
     assert_eq!(genres[0].folded_name, "rock", "genres");
@@ -1161,33 +1161,6 @@ async fn the_seeded_catalog_reads_back() {
         (decades[1].decade, decades[1].album_count),
         (2000, 1),
         "decades"
-    );
-
-    let newest = fixture.catalog.newest_tracks(2).await.expect("newest");
-    assert_eq!(
-        newest
-            .iter()
-            .map(|track| track.id.as_str())
-            .collect::<Vec<_>>(),
-        ["t4", "t6"],
-        "newest"
-    );
-    let oldest = fixture.catalog.oldest_tracks(1).await.expect("oldest");
-    assert_eq!(oldest[0].id, "t1", "oldest");
-    let era = fixture
-        .catalog
-        .random_tracks(10, Some(1990))
-        .await
-        .expect("era random");
-    assert!(!era.is_empty(), "era");
-    assert!(
-        era.iter()
-            .all(|track| track.year.is_some_and(|year| (1990..2000).contains(&year))),
-        "era"
-    );
-    assert!(
-        era.iter().all(|track| track.id != "t3" && track.id != "t5"),
-        "era"
     );
 
     // Favourites.

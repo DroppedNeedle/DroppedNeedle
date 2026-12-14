@@ -1223,7 +1223,7 @@ impl LocalCatalog {
 
     /// One page of track ids in order, or `None` when the text search
     /// matches nothing at all (the miss oracle).
-    async fn track_ids(
+    pub(crate) async fn track_ids(
         &self,
         query: &TrackQuery,
         played: Option<&str>,

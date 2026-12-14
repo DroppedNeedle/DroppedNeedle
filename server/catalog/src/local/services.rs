@@ -1353,56 +1353,56 @@ pub async fn decades(deps: &LibraryDeps) -> Result<DecadesResponse, LibraryFailu
     })
 }
 
-/// Reason-tagged track suggestions. The pools are newest imports
-/// (`recent`), oldest imports (`rediscover`), random picks (`surprise`),
-/// plus random same-decade picks (`same_era`) when a decade anchors the
-/// request. Pools over-fetch evenly, dedupe by track, then trim.
+/// Deal up to `limit` distinct picks across shuffled import-order windows,
+/// random Surprise, and optional Same era, reading the chosen rows once.
+pub(crate) async fn deal_suggestions(
+    catalog: &super::store::LocalCatalog,
+    limit: u64,
+    decade: Option<i64>,
+) -> Result<Vec<(TrackRecord, SuggestionReason)>, StoreError> {
+    use crate::discover::queue::select::Shuffler;
+    use SuggestionReason::{Recent, Rediscover, SameEra, Surprise};
+
+    let mut raw = catalog.suggestion_pools(limit, decade).await?;
+    let mut shuffler = Shuffler::random();
+    shuffler.shuffle(&mut raw[0]);
+    shuffler.shuffle(&mut raw[1]);
+    let mut iters = raw.map(Vec::into_iter);
+    let reasons = [Recent, Rediscover, Surprise, SameEra];
+    let (mut seen, mut chosen, target) = (HashSet::new(), Vec::new(), limit as usize);
+    for _ in 0..target {
+        for (reason, iter) in reasons.into_iter().zip(&mut iters) {
+            if chosen.len() < target
+                && let Some(id) = iter.find(|id| seen.insert(id.clone()))
+            {
+                chosen.push((id, reason));
+            }
+        }
+    }
+    let ids: Vec<String> = chosen.iter().map(|(id, _)| id.clone()).collect();
+    let mut by_id = catalog.tracks_for_ids(&ids).await?;
+    Ok(chosen
+        .into_iter()
+        .filter_map(|(id, r)| by_id.remove(&id).map(|t| (t, r)))
+        .collect())
+}
+
+/// Reason-tagged track suggestions, pools interleaved.
 pub async fn suggestions(
     deps: &LibraryDeps,
     query: &SuggestionsQuery,
 ) -> Result<SuggestionsResponse, LibraryFailure> {
     let (limit, _) = page(query.limit, None, 12, 40)?;
-    let decade = check_decade(query.decade)?;
-    let pools = if decade.is_some() { 4 } else { 3 };
-    let per = limit.div_ceil(pools).max(1);
-    let newest = deps.catalog.newest_tracks(per).await?;
-    let oldest = deps.catalog.oldest_tracks(per).await?;
-    let surprise = deps.catalog.random_tracks(per, None).await?;
-    let era = match decade {
-        Some(year) => deps.catalog.random_tracks(per, Some(year)).await?,
-        None => Vec::new(),
-    };
-    let mut seen = HashSet::new();
-    let mut picked = Vec::new();
-    for (reason, records) in [
-        (SuggestionReason::Recent, newest),
-        (SuggestionReason::Rediscover, oldest),
-        (SuggestionReason::Surprise, surprise),
-        (SuggestionReason::SameEra, era),
-    ] {
-        for record in records {
-            if seen.insert(record.id.clone()) {
-                picked.push((record, reason));
-            }
-            if picked.len() >= limit as usize {
-                break;
-            }
-        }
-        if picked.len() >= limit as usize {
-            break;
-        }
-    }
-    let (records, reasons): (Vec<TrackRecord>, Vec<SuggestionReason>) = picked.into_iter().unzip();
+    let picked = deal_suggestions(&deps.catalog, limit, check_decade(query.decade)?).await?;
+    let (records, reasons): (Vec<_>, Vec<_>) = picked.into_iter().unzip();
     let missing = track_albums_missing_art(deps, &records).await?;
-    let items = records
-        .into_iter()
-        .zip(reasons)
-        .map(|(record, reason)| {
-            let art_missing = missing.contains(&record.album_id);
-            SuggestionTrack::from((record, reason, art_missing))
-        })
-        .collect();
-    Ok(SuggestionsResponse { items })
+    let items = records.into_iter().zip(reasons).map(|(r, reason)| {
+        let miss = missing.contains(&r.album_id);
+        SuggestionTrack::from((r, reason, miss))
+    });
+    Ok(SuggestionsResponse {
+        items: items.collect(),
+    })
 }
 
 /// Stored lyrics for one track. Unknown tracks, unstreamable tracks, and
