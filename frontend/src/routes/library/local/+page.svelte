@@ -9,7 +9,7 @@
 	import { deckFocus } from '$lib/features/player/state/deckFocus.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { libraryAlbumHref } from '$lib/utils/entityRoutes';
-	import { formatBytes } from '$lib/utils/formatting';
+	import { count, formatBytes } from '$lib/utils/formatting';
 	import type { CrateTrack } from '$lib/features/library/queries/types';
 	import type { QueueItem } from '$lib/features/player/playback/types';
 	import { slide } from '$lib/ui/motion';
@@ -470,7 +470,9 @@
 							title="Browse {shelfData.label}"
 						>
 							<span class="decade-card__label">{shelfData.label}</span>
-							<span class="decade-card__count">{shelfData.album_count} albums</span>
+							<span class="decade-card__count">
+								{count(shelfData.album_count, 'album', 'albums')}
+							</span>
 							<ChevronDown class="decade-card__chevron" aria-hidden="true" />
 							{#if shelfData.cover_album_id}
 								<span class="decade-card__sleeve" aria-hidden="true">
@@ -493,7 +495,9 @@
 					<div class="decade-shelf" transition:slide={{ duration: reducedMotion ? 0 : 280 }}>
 						<SectionHead title={openShelf.label} as="h3">
 							{#snippet chips()}
-								<span class="decade-card__count">{openShelf.album_count} albums</span>
+								<span class="decade-card__count">
+									{count(openShelf.album_count, 'album', 'albums')}
+								</span>
 							{/snippet}
 						</SectionHead>
 						{#if shelfQuery.isLoading}

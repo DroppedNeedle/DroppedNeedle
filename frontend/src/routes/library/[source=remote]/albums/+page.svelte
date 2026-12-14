@@ -32,6 +32,7 @@
 	import { getCoverUrl } from '$lib/utils/errorHandling';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { ChevronLeft, ListMusic, Play, Shuffle } from 'lucide-svelte';
+	import { count } from '$lib/utils/formatting';
 	import type { PageData } from './$types';
 
 	const DECADES = ['2020s', '2010s', '2000s', '1990s', '1980s', '1970s', '1960s'];
@@ -235,7 +236,9 @@
 		</span>
 		<h1 class="text-2xl font-bold">{remote.label} Library</h1>
 		{#if statsQuery.data}
-			<span class="badge badge-neutral">{statsQuery.data.total_albums ?? 0} albums</span>
+			<span class="badge badge-neutral">
+				{count(statsQuery.data.total_albums ?? 0, 'album', 'albums')}
+			</span>
 		{/if}
 	</div>
 

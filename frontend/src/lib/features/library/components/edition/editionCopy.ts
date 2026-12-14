@@ -3,7 +3,7 @@
 // tracks.
 import { ApiError } from '$lib/api/errors';
 import type { components } from '$lib/api/v3/openapi';
-import { formatDuration } from '$lib/utils/formatting';
+import { count, formatDuration } from '$lib/utils/formatting';
 import { trackCountLabel } from '$lib/utils/trackCount';
 
 type EditionStatus = components['schemas']['EditionStatusView'];
@@ -48,10 +48,6 @@ export function editionExtraDetails(facts: EditionFactsLike): string[] {
 		facts.packaging?.trim() || null,
 		status
 	].filter((value): value is string => Boolean(value));
-}
-
-export function count(n: number, one: string, many: string): string {
-	return `${n} ${n === 1 ? one : many}`;
 }
 
 /** `CD`, `2×CD`, `CD + DVD`: one format per medium, repeats folded. */

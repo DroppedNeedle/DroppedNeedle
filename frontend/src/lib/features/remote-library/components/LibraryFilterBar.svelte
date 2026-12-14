@@ -3,6 +3,7 @@
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Input from '$lib/ui/Input.svelte';
+	import { count } from '$lib/utils/formatting';
 
 	interface Props {
 		searchQuery: string;
@@ -153,7 +154,7 @@
 			{/if}
 
 			{#if resultCount != null && !loading}
-				<span class="text-sm text-muted">{resultCount} results</span>
+				<span class="text-sm text-muted">{count(resultCount, 'result', 'results')}</span>
 			{/if}
 		</div>
 	{/if}
