@@ -5,7 +5,7 @@
 // browser.
 import type { QueueItem } from '$lib/features/player/playback/types';
 import type { TrackRatings } from '$lib/features/library/queries/ratings.svelte';
-import { authStore } from '$lib/stores/authStore.svelte';
+import { createUserChoice } from '$lib/stores/userChoice.svelte';
 
 export interface RatingFloor {
 	/** 0 is off, else the fewest stars a track needs to play. */
@@ -17,35 +17,16 @@ export const FLOOR_CHOICES = [2, 3, 4, 5] as const;
 
 const OFF: RatingFloor = { minStars: 0, playUnrated: true };
 
-const storageKey = (userId: string) => `droppedneedle_player_rating_floor:${userId}`;
-
-// Each user's stored floor, read once; the queue asks for it on every row.
-const storedFloors: Record<string, RatingFloor> = {};
-
-function parseStored(userId: string): RatingFloor {
-	try {
-		const parsed = JSON.parse(localStorage.getItem(storageKey(userId)) ?? 'null');
+const choice = createUserChoice<RatingFloor>({
+	keyPrefix: 'droppedneedle_player_rating_floor',
+	fallback: OFF,
+	parse: (raw) => {
+		const parsed = JSON.parse(raw ?? 'null');
 		const minStars = Number(parsed?.minStars);
-		const playUnrated = parsed?.playUnrated !== false;
 		const valid = (FLOOR_CHOICES as readonly number[]).includes(minStars);
-		return { minStars: valid ? minStars : 0, playUnrated };
-	} catch {
-		return OFF;
+		return { minStars: valid ? minStars : 0, playUnrated: parsed?.playUnrated !== false };
 	}
-}
-
-function readStored(userId: string): RatingFloor {
-	storedFloors[userId] ??= parseStored(userId);
-	return storedFloors[userId];
-}
-
-function store(userId: string, floor: RatingFloor): void {
-	try {
-		localStorage.setItem(storageKey(userId), JSON.stringify(floor));
-	} catch {
-		/* the floor still holds for this visit */
-	}
-}
+});
 
 /** The library track id of a queue item: its own, or its library copy's. */
 export function libraryTrackId(item: QueueItem | undefined): string | null {
@@ -71,38 +52,24 @@ export function skippedRating(
 	return stars < floor.minStars ? stars : null;
 }
 
-class SkipByRating {
-	// What was set this visit, by user; the rest is read from storage.
-	#set = $state<Record<string, RatingFloor>>({});
-
+export const skipByRating = {
 	get floor(): RatingFloor {
-		const userId = authStore.user?.id;
-		if (!userId) return OFF;
-		return this.#set[userId] ?? readStored(userId);
-	}
+		return choice.value;
+	},
 
 	get on(): boolean {
-		return this.floor.minStars > 0;
-	}
-
-	#save(floor: RatingFloor): void {
-		const userId = authStore.user?.id;
-		if (!userId) return;
-		this.#set = { ...this.#set, [userId]: floor };
-		store(userId, floor);
-	}
+		return choice.value.minStars > 0;
+	},
 
 	setMinStars(minStars: number): void {
-		this.#save({ ...this.floor, minStars });
-	}
+		choice.set({ ...choice.value, minStars });
+	},
 
 	setPlayUnrated(playUnrated: boolean): void {
-		this.#save({ ...this.floor, playUnrated });
-	}
+		choice.set({ ...choice.value, playUnrated });
+	},
 
 	turnOff(): void {
-		this.#save({ ...this.floor, minStars: 0 });
+		choice.set({ ...choice.value, minStars: 0 });
 	}
-}
-
-export const skipByRating = new SkipByRating();
+};
