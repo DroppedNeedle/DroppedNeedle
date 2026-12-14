@@ -110,9 +110,18 @@ describe('SettingsDownloadPolicy quality recipe', () => {
 		await page.getByRole('spinbutton', { name: 'Custom MP3 maximum bitrate' }).fill('191');
 		await page.getByRole('button', { name: 'Add MP3 recipe entry' }).click();
 		await page.getByRole('button', { name: 'Move MP3 · Custom · 16-191 kbps up' }).click();
+		await page.getByRole('checkbox', { name: 'Allow automatic upgrades' }).click();
+		await page.getByRole('checkbox', { name: 'Scan for upgrades in the background' }).click();
+		await page.getByRole('spinbutton', { name: 'Scan every (hours)' }).fill('6');
+		await page.getByRole('spinbutton', { name: 'Albums per scan' }).fill('10');
 		await page.getByRole('button', { name: 'Save acquisition policy' }).click();
 
 		const saved = h.mutateAsync.mock.calls[0][0] as Record<string, unknown>;
+		expect(saved).toMatchObject({
+			background_upgrade_scan_enabled: true,
+			background_upgrade_scan_interval_hours: 6,
+			background_upgrade_max_per_run: 10
+		});
 		expect(saved.quality_recipe).toEqual([
 			recipe[0],
 			{

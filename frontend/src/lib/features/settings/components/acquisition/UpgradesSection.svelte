@@ -1,4 +1,5 @@
 <script lang="ts">
+	import NumberField from '$lib/ui/NumberField.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import { QUALITY_TIERS, tierIndex } from '../qualityTiers';
@@ -6,17 +7,23 @@
 	interface Props {
 		upgradeAllowed: boolean;
 		backgroundScan: boolean;
+		scanIntervalHours: number;
+		maxPerRun: number;
 		qualityCutoff: string;
 		minTier: string;
 		maxTier: string;
+		fieldError: (field: string, label: string) => string | null;
 	}
 
 	let {
 		upgradeAllowed = $bindable(),
 		backgroundScan = $bindable(),
+		scanIntervalHours = $bindable(),
+		maxPerRun = $bindable(),
 		qualityCutoff = $bindable(),
 		minTier,
-		maxTier
+		maxTier,
+		fieldError
 	}: Props = $props();
 
 	// The cutoff lives inside the accepted band (mirrors the backend clamp):
@@ -52,10 +59,30 @@
 	/>
 	<ToggleRow
 		label="Scan for upgrades in the background"
-		description="A slow periodic sweep that queues a few upgrades at a time. When off, upgrades run only when you trigger them."
+		description="A periodic sweep that queues a batch of upgrades at a time. When off, upgrades run only when you trigger them."
 		bind:checked={backgroundScan}
 		disabled={!upgradeAllowed}
 	/>
+	<div class="grid gap-4 sm:grid-cols-2">
+		<NumberField
+			label="Scan every (hours)"
+			size="sm"
+			min={1}
+			max={720}
+			bind:value={scanIntervalHours}
+			error={fieldError('background_upgrade_scan_interval_hours', 'Scan every (hours)')}
+			disabled={!upgradeAllowed || !backgroundScan}
+		/>
+		<NumberField
+			label="Albums per scan"
+			size="sm"
+			min={1}
+			max={100}
+			bind:value={maxPerRun}
+			error={fieldError('background_upgrade_max_per_run', 'Albums per scan')}
+			disabled={!upgradeAllowed || !backgroundScan}
+		/>
+	</div>
 	<div class="max-w-xs">
 		<SelectField
 			label="Upgrade until quality reaches"
