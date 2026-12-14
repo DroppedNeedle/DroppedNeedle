@@ -790,7 +790,18 @@ pub fn plan_tags(
         .any(|name| name == "genre");
     let local = super::custom::is_local(release);
     let custom = super::custom::is_custom(release);
+    const LOCAL_SKIPPED_MBIDS: [TagField; 7] = [
+        TagField::MusicBrainzReleaseId,
+        TagField::MusicBrainzReleaseTrackId,
+        TagField::MusicBrainzReleaseGroupId,
+        TagField::MusicBrainzRecordingId,
+        TagField::MusicBrainzArtistId,
+        TagField::MusicBrainzAlbumArtistId,
+        TagField::MusicBrainzWorkId,
+    ];
+    let mut section_fields: BTreeSet<TagField> = BTreeSet::new();
     if !local && profile.genres.enabled && !genre_kept {
+        section_fields.insert(TagField::Genre);
         let existing = desired.get("genre").cloned().unwrap_or_default();
         let mut genre_settings = Cow::Borrowed(&profile.genres);
         if matches!(format, "m4a" | "aac" | "wav")
@@ -825,6 +836,7 @@ pub fn plan_tags(
     }
     let lyrics_settings = &profile.enrichment.lyrics;
     if lyrics_settings.enabled && lyrics_settings.write_plain {
+        section_fields.insert(TagField::Lyrics);
         let has = desired
             .get(TagField::Lyrics.name())
             .is_some_and(|values| values.iter().any(|value| !value.trim().is_empty()));
@@ -841,13 +853,32 @@ pub fn plan_tags(
         .get(track_id)
         .map(String::as_str)
         .or(extras.replaygain_note.as_deref());
-    replaygain(
+    section_fields.extend(replaygain(
         profile,
         file_extras.and_then(|extra| extra.replaygain.as_ref()),
         replaygain_note,
         &mut desired,
         &mut warnings,
-    )?;
+    )?);
+    // Saved overrides win over sections, the edition, and scripts. With Write
+    // tags off, apply only overrides for fields an active section answered for.
+    let mut overridden: BTreeSet<&'static str> = BTreeSet::new();
+    for (field, mode, values) in &overrides.fields {
+        if local && LOCAL_SKIPPED_MBIDS.contains(field) {
+            continue;
+        }
+        if !profile.metadata.enabled && !section_fields.contains(field) {
+            continue;
+        }
+        let name = field.name();
+        let value = match mode.as_str() {
+            "replace" => values.clone(),
+            "clear" => Vec::new(),
+            _ => before.get(name).cloned().unwrap_or_default(),
+        };
+        desired.insert(name.to_owned(), value);
+        overridden.insert(name);
+    }
     if profile.metadata.enabled {
         let synthetic = super::custom::is_synthetic(release);
         let naming = artist_naming(profile, release);
@@ -906,6 +937,7 @@ pub fn plan_tags(
             .iter()
             .filter_map(|name| target(name).map(TagField::name))
             .collect();
+        preserved.extend(overridden);
         if genre_kept {
             preserved.insert(TagField::Genre.name());
         }
@@ -918,15 +950,7 @@ pub fn plan_tags(
         if local {
             // Unmatched local-tags planning never writes or clears MusicBrainz
             // identifiers, nor overwrites existing file tags from missing canonicals.
-            for field in [
-                TagField::MusicBrainzReleaseId,
-                TagField::MusicBrainzReleaseTrackId,
-                TagField::MusicBrainzReleaseGroupId,
-                TagField::MusicBrainzRecordingId,
-                TagField::MusicBrainzArtistId,
-                TagField::MusicBrainzAlbumArtistId,
-                TagField::MusicBrainzWorkId,
-            ] {
+            for field in LOCAL_SKIPPED_MBIDS {
                 preserved.insert(field.name());
             }
         }
@@ -1047,31 +1071,6 @@ pub fn plan_tags(
         }
         let mut protected: BTreeSet<String> =
             preserved.iter().map(|name| (*name).to_owned()).collect();
-        // Saved overrides win over the edition and over scripts.
-        for (field, mode, values) in &overrides.fields {
-            if local
-                && matches!(
-                    field,
-                    TagField::MusicBrainzReleaseId
-                        | TagField::MusicBrainzReleaseTrackId
-                        | TagField::MusicBrainzReleaseGroupId
-                        | TagField::MusicBrainzRecordingId
-                        | TagField::MusicBrainzArtistId
-                        | TagField::MusicBrainzAlbumArtistId
-                        | TagField::MusicBrainzWorkId
-                )
-            {
-                continue;
-            }
-            let name = field.name().to_owned();
-            let value = match mode.as_str() {
-                "replace" => values.clone(),
-                "clear" => Vec::new(),
-                _ => before.get(&name).cloned().unwrap_or_default(),
-            };
-            desired.insert(name.clone(), value);
-            protected.insert(name);
-        }
         // A script spelling of a protected field is protected too.
         for (spelling, field) in FIELD_SPELLINGS {
             if protected.contains(field.name()) {
@@ -1542,41 +1541,42 @@ fn preserved_native(name: &str) -> Vec<String> {
 
 /// Put measured ReplayGain into the file's fields as the profile's mode
 /// says: preserve never writes, fill-missing writes absent fields only,
-/// replace writes them all. Album values follow `album_aware`.
+/// replace writes them all. Album values follow `album_aware`. Returns the
+/// fields this section answers for when it runs.
 fn replaygain(
     profile: &LibraryManagementProfile,
     measured: Option<&super::enrich::ReplayGainValues>,
     note: Option<&str>,
     desired: &mut BTreeMap<String, Vec<String>>,
     warnings: &mut Vec<String>,
-) -> Result<(), ItemReason> {
+) -> Result<&'static [TagField], ItemReason> {
     use droppedneedle_kernel::runtime_config::sections::ReplayGainMode;
+    const TRACK_FIELDS: &[TagField] =
+        &[TagField::ReplayGainTrackGain, TagField::ReplayGainTrackPeak];
+    const ALBUM_FIELDS: &[TagField] = &[
+        TagField::ReplayGainTrackGain,
+        TagField::ReplayGainTrackPeak,
+        TagField::ReplayGainAlbumGain,
+        TagField::ReplayGainAlbumPeak,
+    ];
     let settings = &profile.enrichment.replaygain;
     if !settings.enabled || settings.mode == ReplayGainMode::Preserve {
-        return Ok(());
+        return Ok(&[]);
     }
-    let mut values: Vec<(TagField, Option<&String>)> = vec![
-        (
-            TagField::ReplayGainTrackGain,
-            measured.map(|found| &found.track_gain),
-        ),
-        (
-            TagField::ReplayGainTrackPeak,
-            measured.map(|found| &found.track_peak),
-        ),
-    ];
-    if settings.album_aware {
-        values.push((
-            TagField::ReplayGainAlbumGain,
-            measured.and_then(|found| found.album_gain.as_ref()),
-        ));
-        values.push((
-            TagField::ReplayGainAlbumPeak,
-            measured.and_then(|found| found.album_peak.as_ref()),
-        ));
-    }
+    let fields = if settings.album_aware {
+        ALBUM_FIELDS
+    } else {
+        TRACK_FIELDS
+    };
     let mut missing = false;
-    for (field, value) in values {
+    for &field in fields {
+        let value = measured.and_then(|found| match field {
+            TagField::ReplayGainTrackGain => Some(&found.track_gain),
+            TagField::ReplayGainTrackPeak => Some(&found.track_peak),
+            TagField::ReplayGainAlbumGain => found.album_gain.as_ref(),
+            TagField::ReplayGainAlbumPeak => found.album_peak.as_ref(),
+            _ => None,
+        });
         let present = desired.contains_key(field.name());
         match value {
             Some(value) if settings.mode == ReplayGainMode::Replace || !present => {
@@ -1597,7 +1597,7 @@ fn replaygain(
             }
         });
     }
-    Ok(())
+    Ok(fields)
 }
 
 /// Field values as the pages show them: one value as text, several as a
@@ -3540,6 +3540,137 @@ mod tests {
                         "{mode:?} / lb={answered} / {label}"
                     );
                 }
+            }
+        }
+
+        // With Write tags off a saved value still wins over a section that is
+        // on, also when the file already holds the section's value.
+        use crate::management::enrich::{FileExtras, LyricsFound, ReplayGainValues};
+        use droppedneedle_kernel::runtime_config::sections::ReplayGainMode;
+
+        let mut off_pinned = custom_pinned;
+        off_pinned.profile.metadata.enabled = false;
+        off_pinned.profile.genres = GenreManagementSettings {
+            enabled: true,
+            mode: GenreMode::Replace,
+            sources: vec![GenreSource::Musicbrainz],
+            ..GenreManagementSettings::default()
+        };
+        off_pinned.profile.enrichment.lyrics.enabled = true;
+        off_pinned.profile.enrichment.lyrics.write_plain = true;
+        off_pinned.profile.enrichment.lyrics.preserve_existing = false;
+        off_pinned.profile.enrichment.replaygain.enabled = true;
+        off_pinned.profile.enrichment.replaygain.mode = ReplayGainMode::Replace;
+        off_pinned.profile.enrichment.replaygain.album_aware = false;
+        let off_scripts = CompiledScripts::new(&off_pinned);
+        let mut rg_extras = AlbumExtras::default();
+        rg_extras.files.insert(
+            "track".to_owned(),
+            FileExtras {
+                replaygain: Some(ReplayGainValues {
+                    track_gain: "-5.00 dB".to_owned(),
+                    track_peak: "0.900000".to_owned(),
+                    album_gain: Some("-4.00 dB".to_owned()),
+                    album_peak: Some("0.950000".to_owned()),
+                }),
+                ..FileExtras::default()
+            },
+        );
+        let found_lyrics = LyricsAnswer::Found(LyricsFound {
+            plain: Some("Section words".to_owned()),
+            synced: None,
+        });
+        let section_doc = |genre: &str, lyr: &str, rg: &str| {
+            let mut d = TagDocument::empty();
+            d.managed
+                .insert(TagTarget::Field(TagField::Title), own(&["File Title"]));
+            d.managed
+                .insert(TagTarget::Field(TagField::Genre), own(&[genre]));
+            d.managed
+                .insert(TagTarget::Field(TagField::Lyrics), own(&[lyr]));
+            d.managed
+                .insert(TagTarget::Field(TagField::ReplayGainTrackGain), own(&[rg]));
+            d.managed.insert(
+                TagTarget::Field(TagField::ReplayGainAlbumGain),
+                own(&["-1.00 dB"]),
+            );
+            d
+        };
+        let plan_off = |doc: &TagDocument, overrides: &Overrides| {
+            plan_tags(
+                &off_pinned,
+                &off_scripts,
+                &FileInput {
+                    release: &release,
+                    track: &track,
+                    doc,
+                    format: "flac",
+                    id3v23: false,
+                    writable: true,
+                    overrides,
+                    extras: &rg_extras,
+                    track_id: "track",
+                    lyrics: &found_lyrics,
+                },
+            )
+            .expect("planned")
+        };
+
+        let baseline = plan_off(
+            &section_doc("Old", "Old words", "-1.00 dB"),
+            &Overrides::default(),
+        );
+        for (field, want) in [
+            ("genre", "rock"),
+            ("lyrics", "Section words"),
+            ("replaygain_track_gain", "-5.00 dB"),
+            ("title", "File Title"),
+        ] {
+            assert_eq!(
+                baseline.desired.get(field),
+                Some(&vec![want.to_owned()]),
+                "baseline {field}"
+            );
+        }
+
+        for doc in [
+            section_doc("Old", "Old words", "-1.00 dB"),
+            section_doc("rock", "Section words", "-5.00 dB"),
+        ] {
+            for (field, mode, saved, want) in [
+                (TagField::Genre, "replace", "Ambient", Some("Ambient")),
+                (TagField::Genre, "clear", "", None),
+                (TagField::Lyrics, "replace", "My words", Some("My words")),
+                (
+                    TagField::ReplayGainTrackGain,
+                    "replace",
+                    "-7.50 dB",
+                    Some("-7.50 dB"),
+                ),
+                // No section that is on answers for these two.
+                (
+                    TagField::ReplayGainAlbumGain,
+                    "replace",
+                    "-9.00 dB",
+                    Some("-1.00 dB"),
+                ),
+                (
+                    TagField::Title,
+                    "replace",
+                    "Saved Title",
+                    Some("File Title"),
+                ),
+            ] {
+                let overrides = Overrides {
+                    fields: vec![(field, mode.to_owned(), own(&[saved]))],
+                    revision: 1,
+                };
+                assert_eq!(
+                    plan_off(&doc, &overrides).desired.get(field.name()),
+                    want.map(|value| own(&[value])).as_ref(),
+                    "{mode} {}",
+                    field.name()
+                );
             }
         }
     }
