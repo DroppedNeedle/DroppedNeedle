@@ -568,12 +568,37 @@ fn collect_values<'a>(items: impl Iterator<Item = &'a str>, out: &mut Vec<String
     }
 }
 
+/// Split genre text values on NUL and `;`, trim each part, drop empty
+/// parts, and de-duplicate in order by folded key (keeping the first
+/// spelling). Never splits on `/` or `,`, which occur inside real genre
+/// names ("Hip-Hop/Rap", "Folk, World, & Country").
+fn split_genres<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    for value in values {
+        for part in value.split(['\0', ';']) {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let folded = droppedneedle_kernel::db::fold_text(trimmed);
+            if !folded.is_empty() && !seen.iter().any(|existing| existing == &folded) {
+                seen.push(folded);
+                out.push(trimmed.to_owned());
+            }
+        }
+    }
+    out
+}
+
 fn audio_tag_from_values(
     tag_type: TagType,
     values_of: impl Fn(ItemKey) -> Vec<String>,
 ) -> AudioTag {
     let first = |key: ItemKey| -> Option<String> { values_of(key).into_iter().next() };
-    let genres = values_of(ItemKey::Genre);
+    let raw_genres = values_of(ItemKey::Genre);
+    let genre = join_all(&raw_genres);
+    let genres = split_genres(raw_genres.iter().map(String::as_str));
     let (artist_ids, artist_id_sep) =
         split_id3_mbids(tag_type, values_of(ItemKey::MusicBrainzArtistId));
     let (album_artist_ids, album_artist_id_sep) =
@@ -616,7 +641,7 @@ fn audio_tag_from_values(
         disc_number,
         disc_number_tagged,
         year: year_of(&values_of(ItemKey::RecordingDate)),
-        genre: join_all(&genres),
+        genre,
         compilation: first(ItemKey::FlagCompilation)
             .as_deref()
             .is_some_and(|val| {

@@ -1544,7 +1544,12 @@ pub(super) fn filtered_albums(album_artist_only: bool) -> String {
          WHERE EXISTS (SELECT 1 FROM local_tracks t WHERE t.local_album_id = a.id \
          AND t.availability = 'indexed') \
          AND (?1 IS NULL OR a.title_folded LIKE ?1 OR COALESCE(a.album_artist_name_folded, '') LIKE ?1) \
-         AND (?2 IS NULL OR lower(COALESCE(a.primary_genre, '')) = ?2) \
+         AND (?2 IS NULL OR a.id IN ( \
+             SELECT tg.local_album_id \
+             FROM local_track_genres g \
+             CROSS JOIN local_tracks tg ON tg.id = g.local_track_id AND tg.availability = 'indexed' \
+             WHERE g.folded_name = ?2 \
+         )) \
          AND (?3 IS NULL OR a.year >= ?3) AND (?4 IS NULL OR a.year <= ?4) \
          AND (json_array_length(?5) = 0 OR {artist_clause}) {ALBUM_ORDER}"
     )

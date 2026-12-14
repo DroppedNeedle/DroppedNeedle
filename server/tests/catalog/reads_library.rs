@@ -2767,9 +2767,10 @@ async fn genres_cache_hits_on_same_revision_and_refreshes_on_bump() {
     // Update a track's genre WITHOUT bumping library_catalog_revision:
     // the revision-keyed cache serves the memoized list.
     db.write(Lane::Foreground, "test.genres.raw_update", |tx| {
-        tx.execute(
-            "UPDATE local_tracks SET genre = 'Shoegaze', genre_folded = 'shoegaze' WHERE id = 't1'",
-            [],
+        tx.execute_batch(
+            "DELETE FROM local_track_genres WHERE local_track_id = 't1'; \
+             INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source) \
+             VALUES ('t1', 0, 'Shoegaze', 'shoegaze', 'local');",
         )?;
         Ok::<_, droppedneedle_kernel::db::DbError>(())
     })

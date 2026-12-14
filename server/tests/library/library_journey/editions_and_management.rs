@@ -4736,6 +4736,87 @@ async fn library_management_custom_edition_journey() {
             .get::<droppedneedle_kernel::runtime_config::sections::LibraryManagement>()
             .expect("settings read"),
     );
+    // Verify the organizer's genre filter matches any track genre in
+    // local_track_genres rather than the joined primary_genre scalar.
+    let filter_preview = management
+        .create_preview(
+            PreviewRequest {
+                selection: Selection {
+                    kind: SelectionKind::Filter,
+                    ids: Vec::new(),
+                    catalog_filter: Some(
+                        droppedneedle_library::management::models::CatalogFilter {
+                            genre: Some("ambient".to_owned()),
+                            ..Default::default()
+                        },
+                    ),
+                },
+                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+                expected_settings_revision: revision.clone(),
+                expected_policy_revision: library.core.policy_revision().expect("policy revision"),
+                idempotency_key: Some("custom-filter-genre".to_owned()),
+                target_root_id: None,
+                overrides: None,
+                include_organized: true,
+                fetch_online: true,
+                stale_rules_only: false,
+            },
+            "admin",
+        )
+        .expect("filter preview");
+    assert!(management_step(&library).await, "filter planning runs");
+    let filtered_items = management
+        .items(&filter_preview.job_id, -1, 10, &Default::default())
+        .expect("filtered items")
+        .items;
+    assert_eq!(
+        filtered_items.len(),
+        1,
+        "organizer genre filter must find the album by its second track genre in local_track_genres"
+    );
+    // An accented genre query must fold via fold_text just like local_track_genres.folded_name.
+    db().execute(
+        "INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source) \
+         VALUES (?1, 9, 'Électro', 'electro', 'local')",
+        [&track],
+    )
+    .expect("seed accented genre");
+    let accented_preview = management
+        .create_preview(
+            PreviewRequest {
+                selection: Selection {
+                    kind: SelectionKind::Filter,
+                    ids: Vec::new(),
+                    catalog_filter: Some(
+                        droppedneedle_library::management::models::CatalogFilter {
+                            genre: Some("Électro".to_owned()),
+                            ..Default::default()
+                        },
+                    ),
+                },
+                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+                expected_settings_revision: revision.clone(),
+                expected_policy_revision: library.core.policy_revision().expect("policy revision"),
+                idempotency_key: Some("custom-filter-accented-genre".to_owned()),
+                target_root_id: None,
+                overrides: None,
+                include_organized: true,
+                fetch_online: true,
+                stale_rules_only: false,
+            },
+            "admin",
+        )
+        .expect("accented filter preview");
+    assert!(management_step(&library).await, "accented filter runs");
+    let accented_items = management
+        .items(&accented_preview.job_id, -1, 10, &Default::default())
+        .expect("accented filtered items")
+        .items;
+    assert_eq!(
+        accented_items.len(),
+        1,
+        "organizer genre filter must fold accented queries like 'Électro' against folded_name"
+    );
     let preview = |key: &str| PreviewRequest {
         selection: Selection {
             kind: SelectionKind::Albums,

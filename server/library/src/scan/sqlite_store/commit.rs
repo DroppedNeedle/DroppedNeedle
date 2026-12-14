@@ -1397,8 +1397,7 @@ pub(crate) fn refresh_published_track(
     }
 
     // Guarded genre scalar update: executes 0 row writes (and 0 triggers) when
-    // genre and genre_folded did not change. Runs before child-table diff so
-    // `trg_normalized_genres_legacy_scalar_update` cannot overwrite our list.
+    // genre and genre_folded did not change.
     let genre_folded = tag.genre.as_deref().map(fold_text);
     tx.prepare_cached(crate::scan::sql::REFRESH_PUBLISHED_TRACK_GENRE.text())?
         .execute(params![track_id, tag.genre, genre_folded])?;

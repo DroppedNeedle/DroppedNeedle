@@ -78,7 +78,7 @@ fn fresh_migrate_marks_version_and_seeds() {
             &connection,
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'"
         ),
-        87
+        86
     );
 
     let catalog: (i64, i64) = connection
@@ -642,6 +642,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0217_jam_members_steer.sql",
         "a1b6ffb2c54903e892e7a04c426f6ec800257cc1b67901fee87e83bcba64f155",
     ),
+    (
+        "0218_split_joined_genres.sql",
+        "018e7a1be870e99ad412ac6cec87ef9a2c4178c5560c14f75b654ea15def7d25",
+    ),
 ];
 
 /// 0217 adds `members_steer`: a live Jam defaults to off (0) and any value
@@ -691,6 +695,285 @@ fn jam_members_steer_upgrade_defaults_off_and_checks_bool() {
             "SELECT members_steer FROM catalog_jams WHERE id = 'j1'"
         ),
         1
+    );
+}
+
+/// 0218 splits semicolon-joined local genre rows into separate rows in order,
+/// trims and drops empties/duplicates, avoids colliding with non-local rows or
+/// mismatched rows, refreshes genre artwork revisions for the split names, and
+/// drops the legacy scalar update trigger and genre artwork track index.
+#[test]
+fn split_joined_genres_upgrade_splits_local_rows_and_drops_legacy_objects() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 218)
+        .expect("migration 218");
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' \
+             AND name = 'trg_normalized_genres_legacy_scalar_update'"
+        ),
+        1,
+        "legacy trigger exists before 0218"
+    );
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' \
+             AND name = 'idx_local_tracks_genre_artwork'"
+        ),
+        1,
+        "legacy index exists before 0218"
+    );
+
+    conn.execute_batch(
+        "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+             VALUES ('ar1', 'Artist', 'artist', 'person', 1, 1);
+         INSERT INTO local_albums (
+             id, root_id, grouping_key, title, title_folded, album_artist_id,
+             album_artist_name, album_artist_name_folded, primary_genre, grouping_source,
+             created_at, updated_at
+         ) VALUES (
+             'al1', 'r1', 'gk1', 'Album', 'album', 'ar1', 'Artist', 'artist', 'Rock; Pop',
+             'automatic', 1, 1
+         );
+         INSERT INTO local_tracks (
+             id, local_album_id, root_id, relative_path, file_path, path_hash,
+             file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+             artist_name, artist_name_folded, album_title, album_title_folded,
+             disc_number, track_number, genre, genre_folded, file_format,
+             availability, ingest_source, imported_at, membership_source
+         ) VALUES
+             ('t-joined', 'al1', 'r1', '1.flac', '/m/1.flac', 'h1', 100, 1, 's1', 'T1', 't1',
+              'Artist', 'artist', 'Album', 'album', 1, 1, 'Rock; Pop', 'rock; pop', 'flac', 'indexed', 'scan', 1, 'automatic'),
+             ('t-dup', 'al1', 'r1', '2.flac', '/m/2.flac', 'h2', 100, 1, 's2', 'T2', 't2',
+              'Artist', 'artist', 'Album', 'album', 1, 2, 'Rock; Pop; Jazz', 'rock; pop; jazz', 'flac', 'indexed', 'scan', 1, 'automatic'),
+             ('t-empties', 'al1', 'r1', '3.flac', '/m/3.flac', 'h3', 100, 1, 's3', 'T3', 't3',
+              'Artist', 'artist', 'Album', 'album', 1, 3, 'A;;B; ', 'a;;b; ', 'flac', 'indexed', 'scan', 1, 'automatic'),
+             ('t-mb', 'al1', 'r1', '4.flac', '/m/4.flac', 'h4', 100, 1, 's4', 'T4', 't4',
+              'Artist', 'artist', 'Album', 'album', 1, 4, 'Rock; Pop', 'rock; pop', 'flac', 'indexed', 'scan', 1, 'automatic'),
+             ('t-fw1', 'al1', 'r1', '5.flac', '/m/5.flac', 'h5', 100, 1, 's5', 'T5', 't5',
+              'Artist', 'artist', 'Album', 'album', 1, 5, 'Jazz; Blues', 'jazz; blues', 'flac', 'indexed', 'scan', 1, 'automatic'),
+             ('t-fw2', 'al1', 'r1', '5b.flac', '/m/5b.flac', 'h5b', 100, 1, 's5b', 'T5b', 't5b',
+              'Artist', 'artist', 'Album', 'album', 1, 8, 'Rock; Blues', 'rock; blues', 'flac', 'indexed', 'scan', 1, 'automatic'),
+             ('t-fw3', 'al1', 'r1', '5c.flac', '/m/5c.flac', 'h5c', 100, 1, 's5c', 'T5c', 't5c',
+              'Artist', 'artist', 'Album', 'album', 1, 9, 'Jazz; Blues', 'jazz; blues', 'flac', 'indexed', 'scan', 1, 'automatic'),
+             ('t-nbsp', 'al1', 'r1', '5d.flac', '/m/5d.flac', 'h5d', 100, 1, 's5d', 'T5d', 't5d',
+              'Artist', 'artist', 'Album', 'album', 1, 10, 'Rock;\u{00A0}Pop;\u{3000}Soul', 'rock; pop; soul', 'flac', 'indexed', 'scan', 1, 'automatic'),
+             ('t-mismatch', 'al1', 'r1', '6.flac', '/m/6.flac', 'h6', 100, 1, 's6', 'T6', 't6',
+              'Artist', 'artist', 'Album', 'album', 1, 6, 'Odd; Name', 'odd name', 'flac', 'indexed', 'scan', 1, 'automatic'),
+             ('t-plain', 'al1', 'r1', '7.flac', '/m/7.flac', 'h7', 100, 1, 's7', 'T7', 't7',
+              'Artist', 'artist', 'Album', 'album', 1, 7, 'Hip-Hop/Rap', 'hip-hop/rap', 'flac', 'indexed', 'scan', 1, 'automatic');
+
+         INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source, source_document_revision) VALUES
+             ('t-joined', 0, 'Rock; Pop', 'rock; pop', 'local', 'rev-1'),
+             ('t-dup', 0, 'Rock', 'rock', 'local', 'rev-2'),
+             ('t-dup', 1, 'Rock; Pop; Jazz', 'rock; pop; jazz', 'local', 'rev-2'),
+             ('t-empties', 0, 'A;;B; ', 'a;;b; ', 'local', 'rev-3'),
+             ('t-empties', 1, 'Rock; rock', 'rock; rock', 'local', 'rev-3'),
+             ('t-mb', 0, 'Jazz; Funk', 'jazz; funk', 'musicbrainz', NULL),
+             ('t-mb', 1, 'Rock; Pop', 'rock; pop', 'local', 'rev-4'),
+             ('t-fw1', 0, 'Jazz; Blues', 'jazz; blues', 'local', 'rev-5a'),
+             ('t-fw1', 1, 'Rock；Pop', 'rock;pop', 'local', 'rev-5a'),
+             ('t-fw2', 0, 'Rock; Blues', 'rock; blues', 'local', 'rev-5b'),
+             ('t-fw2', 1, 'Rock；Pop', 'rock;pop', 'local', 'rev-5b'),
+             ('t-fw3', 0, 'Jazz; Blues', 'jazz; blues', 'local', 'rev-5c'),
+             ('t-fw3', 1, '；Pop', ';pop', 'local', 'rev-5c'),
+             ('t-nbsp', 0, 'Rock;\u{00A0}Pop;\u{3000}Soul', 'rock; pop; soul', 'local', 'rev-5d'),
+             ('t-mismatch', 0, 'Odd; Name', 'odd name', 'local', 'rev-6'),
+             ('t-plain', 0, 'Hip-Hop/Rap', 'hip-hop/rap', 'local', 'rev-7'),
+             ('t-plain', 1, 'Folk, World, & Country', 'folk, world, & country', 'local', 'rev-7');
+
+         DELETE FROM catalog_genre_artwork_revisions;",
+    )
+    .unwrap();
+
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+
+    let rows_for = |track_id: &str| -> Vec<(i64, String, String, String)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT position, name, folded_name, source FROM local_track_genres \
+                 WHERE local_track_id = ?1 ORDER BY position",
+            )
+            .unwrap();
+        stmt.query_map([track_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    };
+
+    assert_eq!(
+        rows_for("t-joined"),
+        vec![
+            (0, "Rock".to_owned(), "rock".to_owned(), "local".to_owned()),
+            (1, "Pop".to_owned(), "pop".to_owned(), "local".to_owned()),
+        ]
+    );
+    assert_eq!(
+        rows_for("t-dup"),
+        vec![
+            (0, "Rock".to_owned(), "rock".to_owned(), "local".to_owned()),
+            (1, "Pop".to_owned(), "pop".to_owned(), "local".to_owned()),
+            (2, "Jazz".to_owned(), "jazz".to_owned(), "local".to_owned()),
+        ]
+    );
+    assert_eq!(
+        rows_for("t-empties"),
+        vec![
+            (0, "A".to_owned(), "a".to_owned(), "local".to_owned()),
+            (1, "B".to_owned(), "b".to_owned(), "local".to_owned()),
+            (2, "Rock".to_owned(), "rock".to_owned(), "local".to_owned()),
+        ]
+    );
+    assert_eq!(
+        rows_for("t-mb"),
+        vec![
+            (
+                0,
+                "Jazz; Funk".to_owned(),
+                "jazz; funk".to_owned(),
+                "musicbrainz".to_owned()
+            ),
+            (
+                1,
+                "Rock; Pop".to_owned(),
+                "rock; pop".to_owned(),
+                "local".to_owned()
+            ),
+        ],
+        "track holding a non-local genre row is left alone entirely"
+    );
+    assert_eq!(
+        rows_for("t-fw1"),
+        vec![
+            (0, "Jazz".to_owned(), "jazz".to_owned(), "local".to_owned()),
+            (
+                1,
+                "Blues".to_owned(),
+                "blues".to_owned(),
+                "local".to_owned()
+            ),
+            (
+                2,
+                "Rock；Pop".to_owned(),
+                "rock;pop".to_owned(),
+                "local".to_owned()
+            ),
+        ],
+        "full-width semicolon row keeps its whole folded_name when sibling row splits"
+    );
+    assert_eq!(
+        rows_for("t-fw2"),
+        vec![
+            (0, "Rock".to_owned(), "rock".to_owned(), "local".to_owned()),
+            (
+                1,
+                "Blues".to_owned(),
+                "blues".to_owned(),
+                "local".to_owned()
+            ),
+            (
+                2,
+                "Rock；Pop".to_owned(),
+                "rock;pop".to_owned(),
+                "local".to_owned()
+            ),
+        ],
+        "full-width semicolon row is not dropped as a duplicate of split 'Rock'"
+    );
+    assert_eq!(
+        rows_for("t-fw3"),
+        vec![
+            (0, "Jazz".to_owned(), "jazz".to_owned(), "local".to_owned()),
+            (
+                1,
+                "Blues".to_owned(),
+                "blues".to_owned(),
+                "local".to_owned()
+            ),
+            (2, "；Pop".to_owned(), ";pop".to_owned(), "local".to_owned()),
+        ],
+        "leading full-width semicolon row is kept whole, never dropped as empty"
+    );
+    assert_eq!(
+        rows_for("t-nbsp"),
+        vec![
+            (0, "Rock".to_owned(), "rock".to_owned(), "local".to_owned()),
+            (1, "Pop".to_owned(), "pop".to_owned(), "local".to_owned()),
+            (2, "Soul".to_owned(), "soul".to_owned(), "local".to_owned()),
+        ],
+        "no-break space and ideographic space are trimmed from split parts"
+    );
+    assert_eq!(
+        rows_for("t-mismatch"),
+        vec![(
+            0,
+            "Odd; Name".to_owned(),
+            "odd name".to_owned(),
+            "local".to_owned()
+        )],
+        "mismatched semicolon count row is left alone"
+    );
+    assert_eq!(
+        rows_for("t-plain"),
+        vec![
+            (
+                0,
+                "Hip-Hop/Rap".to_owned(),
+                "hip-hop/rap".to_owned(),
+                "local".to_owned()
+            ),
+            (
+                1,
+                "Folk, World, & Country".to_owned(),
+                "folk, world, & country".to_owned(),
+                "local".to_owned()
+            ),
+        ],
+        "plain rows with slash or comma stay untouched"
+    );
+
+    for genre in ["rock", "pop", "jazz", "a", "b", "soul"] {
+        let rev: i64 = conn
+            .query_row(
+                "SELECT COALESCE((SELECT value FROM catalog_genre_artwork_revisions WHERE genre_folded = ?1), 0)",
+                [genre],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            rev > 0,
+            "split genre '{genre}' must get a positive artwork revision"
+        );
+    }
+
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' \
+             AND name = 'trg_normalized_genres_legacy_scalar_update'"
+        ),
+        0,
+        "legacy trigger must be dropped"
+    );
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' \
+             AND name = 'idx_local_tracks_genre_artwork'"
+        ),
+        0,
+        "legacy index must be dropped"
     );
 }
 
@@ -7639,7 +7922,7 @@ const GUARDED_SCAN_TABLES: &[(&str, &[&str])] = &[
 /// Intentional full scans of `local_albums`: catalog browse/count/letter/year
 /// pages, search LIKE queries, Discover shelves/anniversaries/release marks,
 /// library management and repair scope walks, reconcile/identify backfills,
-/// Jellyfin new/retired/genre reads, support bundle counts, and the
+/// Jellyfin new/retired reads, support bundle counts, and the
 /// duplicates list (it finds albums that own no release group).
 const ALBUM_WALKS: &[&str] = &[
     "droppedneedle::admin::sql::BUNDLE_COUNTS",

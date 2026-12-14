@@ -624,6 +624,83 @@ fn fixtures_read_their_tags() {
         None,
         "flac_no_tags.flac"
     );
+
+    // Semicolon-joined genre tags split on read into `AudioTag.genres`
+    // (trimmed, empties and case-folded duplicates dropped), while
+    // `AudioTag.genre` stays built from the raw values unchanged, slashes and
+    // commas stay whole, non-genre fields never split, and the tag editor's
+    // document reader keeps seeing the raw tag unchanged.
+    let (_tight_dir, tight_path) = temp_copy("flac_no_tags.flac", "tags-joined-tight");
+    tags::save_tags(
+        &tight_path,
+        &[TagEdit::new(TagField::Genre, vec!["Rock;Pop".to_owned()])],
+    )
+    .expect("save tight joined genre");
+    let tight = tags::read_tags(track_file(&tight_path))
+        .expect("scan read")
+        .0;
+    assert_eq!(tight.genres, vec!["Rock", "Pop"]);
+    assert_eq!(
+        tight.genre.as_deref(),
+        Some("Rock;Pop"),
+        "AudioTag.genre must keep the raw text unchanged"
+    );
+    let tight_doc = tags::read_document(track_file(&tight_path)).expect("editor read");
+    assert_eq!(
+        tight_doc.values.get(&TagField::Genre).map(Vec::as_slice),
+        Some(&["Rock;Pop".to_owned()][..])
+    );
+
+    let (_joined_dir, joined_path) = temp_copy("flac_no_tags.flac", "tags-joined-genres");
+    tags::save_tags(
+        &joined_path,
+        &[
+            TagEdit::new(
+                TagField::Genre,
+                vec![
+                    "Rock; Pop".to_owned(),
+                    "A;;B; ".to_owned(),
+                    "Rock; rock".to_owned(),
+                    "Hip-Hop/Rap".to_owned(),
+                    "Folk, World, & Country".to_owned(),
+                ],
+            ),
+            TagEdit::new(TagField::Artist, vec!["Alpha; Beta".to_owned()]),
+        ],
+    )
+    .expect("save joined genres");
+    let scanned = tags::read_tags(track_file(&joined_path))
+        .expect("scan read")
+        .0;
+    assert_eq!(
+        scanned.genres,
+        vec![
+            "Rock",
+            "Pop",
+            "A",
+            "B",
+            "Hip-Hop/Rap",
+            "Folk, World, & Country",
+        ]
+    );
+    assert_eq!(
+        scanned.artist, "Alpha; Beta",
+        "only genres split on semicolon, never artists"
+    );
+    let doc = tags::read_document(track_file(&joined_path)).expect("editor read");
+    assert_eq!(
+        doc.values.get(&TagField::Genre).map(Vec::as_slice),
+        Some(
+            &[
+                "Rock; Pop".to_owned(),
+                "A;;B; ".to_owned(),
+                "Rock; rock".to_owned(),
+                "Hip-Hop/Rap".to_owned(),
+                "Folk, World, & Country".to_owned(),
+            ][..]
+        ),
+        "tag editor must still see the raw genre values"
+    );
 }
 
 /// A track path that is a link is never read through: a library folder's
