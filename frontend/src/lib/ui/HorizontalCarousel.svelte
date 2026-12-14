@@ -51,14 +51,14 @@
 	import IconButton from '$lib/ui/IconButton.svelte';
 </script>
 
-<div class="relative group/carousel">
+<div class="dn-carousel relative flow-root">
 	{#if showLeftArrow}
 		<IconButton
 			variant="neutral"
 			size="sm"
 			icon={ChevronLeft}
 			label="Scroll left"
-			class="absolute left-0 top-1/2 z-10 hidden animate-slide-in-left sm:flex"
+			class="dn-carousel__arrow absolute left-0 z-10 hidden animate-slide-in-left sm:flex"
 			onclick={scrollLeft}
 		/>
 	{/if}
@@ -78,8 +78,14 @@
 			size="sm"
 			icon={ChevronRight}
 			label="Scroll right"
-			class="absolute right-0 top-1/2 z-10 hidden animate-slide-in-right sm:flex"
+			class="dn-carousel__arrow absolute right-0 z-10 hidden animate-slide-in-right sm:flex"
 			onclick={scrollRight}
 		/>
 	{/if}
 </div>
+
+<style>
+	.dn-carousel :global(.dn-carousel__arrow) {
+		top: min(50%, calc(var(--dn-cover, 9rem) / 2));
+	}
+</style>
