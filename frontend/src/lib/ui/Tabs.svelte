@@ -70,7 +70,7 @@
 		box: 'tabs tabs-box',
 		border: 'tabs tabs-border',
 		caps: 'dn-tabs-caps',
-		folder: 'dn-tabs-folder'
+		folder: 'dn-tabs-folder scrollbar-hide'
 	};
 	const tabLooks = { box: 'tab', border: 'tab', caps: 'dn-tab-caps', folder: 'dn-tab-folder' };
 	let row = $state<HTMLDivElement | null>(null);
@@ -91,7 +91,18 @@
 			if (maxScroll <= 0) return;
 			const containerRect = container.getBoundingClientRect();
 			const tabRect = activeEl.getBoundingClientRect();
-			const gutter = 12;
+			const room = containerRect.width - tabRect.width;
+			if (room <= 2) {
+				if (Math.abs(tabRect.left - containerRect.left) > 1) {
+					const delta = tabRect.left - containerRect.left;
+					container.scrollLeft = Math.min(maxScroll, Math.max(0, container.scrollLeft + delta));
+				}
+				return;
+			}
+			// Keep at least 48px of the neighbouring tab in view so mouse users can
+			// step across a scrollbar-free row, shrinking when the active tab leaves less room.
+			const gap = parseFloat(getComputedStyle(container).columnGap) || 0;
+			const gutter = Math.min(48 + gap, Math.max(0, Math.floor(room / 2) - 1));
 			if (tabRect.right > containerRect.right - gutter) {
 				const delta = tabRect.right - containerRect.right + gutter;
 				container.scrollLeft = Math.min(maxScroll, container.scrollLeft + delta);
@@ -224,7 +235,6 @@
 	}
 	.dn-tabs-folder {
 		display: flex;
-		align-items: flex-start;
 		gap: 0.375rem;
 	}
 	.dn-tab-folder {
@@ -232,7 +242,8 @@
 		flex-direction: column;
 		align-items: stretch;
 		gap: 0.4375rem;
-		margin-top: calc(0.5rem + min(var(--tab-at, 0), 4) * 0.25rem);
+		/* Keep rem inside min() so the CSS minifier does not rewrite * 0.25rem to invalid /4rem. */
+		margin-top: calc(0.5rem + min(var(--tab-at, 0) * 0.25rem, 1rem));
 		padding: 0.625rem 1rem;
 		border-radius: 7px 7px 0 0;
 		background-color: color-mix(in oklab, var(--dn-paper) 82%, var(--dn-paper-content));
@@ -258,13 +269,20 @@
 		color: var(--dn-paper-content);
 		box-shadow: 0 6px 14px rgb(0 0 0 / 0.35);
 	}
+	:global([data-theme='light']) .dn-tabs-folder {
+		position: relative;
+		z-index: 1;
+		margin-bottom: -1px;
+	}
 	:global([data-theme='light']) .dn-tabs-folder__panel {
 		border: 1px solid var(--dn-paper-border);
 		box-shadow: none;
 	}
 	:global([data-theme='light']) .dn-tab-folder {
 		border: 1px solid var(--dn-paper-border);
-		border-bottom: 0;
+	}
+	:global([data-theme='light']) .dn-tab-folder.tab-active {
+		border-bottom-color: var(--dn-paper-white);
 	}
 	@media (forced-colors: active) {
 		.dn-tab-caps.tab-active {
@@ -274,7 +292,8 @@
 		.dn-tabs-folder__panel {
 			border: 1px solid CanvasText;
 		}
-		.dn-tab-folder.tab-active {
+		.dn-tab-folder.tab-active,
+		:global([data-theme='light']) .dn-tab-folder.tab-active {
 			border-color: Highlight;
 		}
 	}
