@@ -1618,6 +1618,53 @@ async fn plugins_conform() {
             .is_file()
     );
 
+    // A refused release counts toward NothingAllowed only while untried; once
+    // this download already tried it, failover ends as NoSource.
+    let strict_journal = journal_with_task("t-refused", "Test Artist", "Fixtures").await;
+    let strict = PluginDownloadSource::new(
+        rig.host.clone(),
+        "plugin:local-folder-client".to_owned(),
+        strict_journal.clone(),
+        ReleasePolicy {
+            usenet: UsenetPolicy::v2_defaults(),
+            ignored_terms: vec!["Fixtures".to_owned()],
+            required_terms: Vec::new(),
+            auto_accept: 0.70,
+            manual_min: 0.50,
+        },
+        no_targets(&strict_journal).await,
+    );
+    assert_eq!(
+        rejected_reason(strict.enqueue("t-refused", 0).await),
+        Reason::NothingAllowed
+    );
+    let mut tried_handle = SourceHandle::new(SourceTag::plugin("local-folder-client"));
+    tried_handle.release_identity = rig
+        ._dir
+        .join("music-source/Test Artist - Fixtures.flac")
+        .to_string_lossy()
+        .into_owned();
+    let tried_json = serde_json::to_string(&tried_handle).expect("handle encodes");
+    strict_journal
+        .run("test.seed_tried", move |store| {
+            store.insert_attempt(
+                "t-refused-a0",
+                "t-refused",
+                "plugin:local-folder-client",
+                0,
+                "",
+                &tried_json,
+                AttemptState::Complete,
+                1_700_000_000.0,
+            )
+        })
+        .await
+        .expect("tried attempt seeds");
+    assert_eq!(
+        rejected_reason(strict.enqueue("t-refused", 1).await),
+        Reason::NoSource
+    );
+
     // The plugin indexer feeding Usenet, on the same running host: only
     // the release SABnzbd can fetch comes back, and a failing plugin indexer
     // marks the search incomplete.

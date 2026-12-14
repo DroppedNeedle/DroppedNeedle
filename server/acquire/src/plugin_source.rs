@@ -479,10 +479,12 @@ impl PluginDownloadSource {
         let untried =
             |release: &ScoredRelease| !tried.contains(&release_identity(&release.release));
         // The releases an automatic pick may take, and whether the settings
-        // refused any.
+        // refused any untried one.
         let automatic = |results: Vec<PluginSearchResult>| -> (Vec<ScoredRelease>, bool) {
             let scored = score_plugin_releases(results, &self.policy, &skipped);
-            let refused = scored.iter().any(|release| !release.refusal.is_empty());
+            let refused = scored
+                .iter()
+                .any(|release| !release.refusal.is_empty() && untried(release));
             let taken = scored
                 .into_iter()
                 .filter(|release| release.refusal.is_empty())
