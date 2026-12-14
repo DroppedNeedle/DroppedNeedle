@@ -270,3 +270,108 @@ describe('DiscographyDownloadModal follow sync', () => {
 		await expect.element(page.getByText('Download Discography')).not.toBeVisible();
 	});
 });
+
+describe('DiscographyDownloadModal full discography and batch chunking', () => {
+	const MIXED_RELEASES: DiscographyRelease[] = [
+		{ id: '20adbe5e-0000-4000-8000-000000000001', title: 'Mezzanine', type: 'Album', year: 1998 },
+		{ id: '20adbe5e-0000-4000-8000-000000000002', title: 'Ritual Spirit', type: 'EP', year: 2016 },
+		{ id: '20adbe5e-0000-4000-8000-000000000003', title: 'Teardrop', type: 'Single', year: 1998 }
+	];
+
+	it('pre-selects only the requested initialKind when opened from a tab', async () => {
+		fakeApi({
+			'GET /api/v3/artists/{artist_mbid}/follow-status': {
+				artist_mbid: ARTIST,
+				followed: false,
+				auto_download: false,
+				auto_download_state: 'none'
+			}
+		});
+
+		discographyDownloadStore.show('Massive Attack', ARTIST, MIXED_RELEASES, {
+			initialKind: 'EP'
+		});
+
+		await renderWithQuery(DiscographyDownloadModal, {}, { client: queryClient });
+
+		await expect.element(page.getByRole('checkbox', { name: 'Albums (1)' })).not.toBeChecked();
+		await expect.element(page.getByRole('checkbox', { name: 'EPs (1)' })).toBeChecked();
+		await expect.element(page.getByRole('checkbox', { name: 'Singles (1)' })).not.toBeChecked();
+		await expect.element(page.getByRole('button', { name: 'Download 1 Album' })).toBeEnabled();
+	});
+
+	it('shows loading state then populates releases with a warming notice', async () => {
+		fakeApi({
+			'GET /api/v3/artists/{artist_mbid}/follow-status': {
+				artist_mbid: ARTIST,
+				followed: false,
+				auto_download: false,
+				auto_download_state: 'none'
+			}
+		});
+
+		const token = discographyDownloadStore.showLoading('Massive Attack', ARTIST, 'Album');
+		await renderWithQuery(DiscographyDownloadModal, {}, { client: queryClient });
+
+		await expect.element(page.getByText('Loading full discography...')).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Download 0 Albums' })).toBeDisabled();
+
+		discographyDownloadStore.setLoaded(token, MIXED_RELEASES, true);
+
+		await expect.element(page.getByText('Loading full discography...')).not.toBeInTheDocument();
+		await expect.element(page.getByText(/still loading/i)).toBeVisible();
+		await expect.element(page.getByRole('checkbox', { name: 'Albums (1)' })).toBeChecked();
+		await expect.element(page.getByRole('checkbox', { name: 'EPs (1)' })).not.toBeChecked();
+		await expect.element(page.getByRole('button', { name: 'Download 1 Album' })).toBeEnabled();
+	});
+
+	it('submits >500 releases in sequential 500-item chunks with progress on the button', async () => {
+		const bigCatalog: DiscographyRelease[] = Array.from({ length: 620 }, (_, i) => ({
+			id: `20adbe5e-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+			title: `Album ${i + 1}`,
+			type: 'Album',
+			year: 2020
+		}));
+
+		let resolveChunk2!: (value: typeof BATCH_OK) => void;
+		const chunk2Promise = new Promise<typeof BATCH_OK>((resolve) => {
+			resolveChunk2 = resolve;
+		});
+		let postCount = 0;
+
+		const api = fakeApi({
+			'GET /api/v3/artists/{artist_mbid}/follow-status': {
+				artist_mbid: ARTIST,
+				followed: false,
+				auto_download: false,
+				auto_download_state: 'none'
+			},
+			'POST /api/v3/requests/batches': () => {
+				postCount += 1;
+				if (postCount === 1) {
+					return { ...BATCH_OK, requested: 500 };
+				}
+				return chunk2Promise;
+			}
+		});
+
+		discographyDownloadStore.show('Buckethead', ARTIST, bigCatalog);
+		await renderWithQuery(DiscographyDownloadModal, {}, { client: queryClient });
+
+		await page.getByRole('button', { name: 'Download 620 Albums' }).click();
+
+		await expect.poll(() => api.calls('POST /api/v3/requests/batches').length).toBe(2);
+		expect(
+			(api.calls('POST /api/v3/requests/batches')[0]?.body as { items: unknown[] }).items
+		).toHaveLength(500);
+		expect(
+			(api.calls('POST /api/v3/requests/batches')[1]?.body as { items: unknown[] }).items
+		).toHaveLength(120);
+		await expect
+			.element(page.getByRole('button', { name: 'Requesting 500 of 620...' }))
+			.toBeVisible();
+
+		resolveChunk2({ ...BATCH_OK, requested: 120 });
+		await expect.element(page.getByText('Download Discography')).not.toBeVisible();
+	});
+});

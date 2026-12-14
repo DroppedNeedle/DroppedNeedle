@@ -5,13 +5,14 @@ import type { Getter } from 'runed';
 import { ArtistQueryKeyFactory } from './ArtistQueryKeyFactory';
 import { api } from '$lib/api/client';
 import type { components } from '$lib/api/v3/openapi';
-import type { ReleaseGroup } from '$lib/features/album/queries/types';
+import type { ArtistReleases, ReleaseGroup } from '$lib/features/album/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { setQueryDataWithPersister } from '$lib/queries/QueryClient';
 import { applyEffects, artistChanged } from '$lib/queries/effects';
 import { readNow } from '$lib/queries/readNow';
 import { toArtistInfoBasic, toArtistReleases } from '$lib/features/album/queries/catalogAdapters';
 import { PERSIST_PROVIDER, PROVIDER } from '$lib/queries/persistedCache';
+import { mergeArtistReleasePages } from './artistReleasePages';
 
 type ListenSource = components['schemas']['ListenSource'];
 
@@ -224,16 +225,35 @@ export const updateArtistReleaseInCache = (
 	});
 };
 
-/** An artist's first 200 releases, for the card's discography download. */
+const DISCOGRAPHY_PAGE_LIMIT = 200;
+const DISCOGRAPHY_MAX_PAGES = 50;
+
+/** An artist's full discography, paginated in 200-item slices for bulk download. */
 export const fetchArtistDiscography = (artistMbid: string) =>
-	readNow([...ArtistQueryKeyFactory.releases(artistMbid), 'all'], async (signal) =>
-		toArtistReleases(
-			await api.v3.GET(
-				v3('/api/v3/artists/{artist_mbid}/releases', {
-					path: { artist_mbid: artistMbid },
-					query: { offset: 0, limit: 200 }
-				}),
-				{ signal }
-			)
-		)
-	);
+	readNow([...ArtistQueryKeyFactory.releases(artistMbid), 'all'], async (signal) => {
+		const pages: ArtistReleases[] = [];
+		let offset = 0;
+		for (let pageIndex = 0; pageIndex < DISCOGRAPHY_MAX_PAGES; pageIndex += 1) {
+			if (signal?.aborted) break;
+			const page = toArtistReleases(
+				await api.v3.GET(
+					v3('/api/v3/artists/{artist_mbid}/releases', {
+						path: { artist_mbid: artistMbid },
+						query: { offset, limit: DISCOGRAPHY_PAGE_LIMIT }
+					}),
+					{ signal }
+				)
+			);
+			pages.push(page);
+			if (!page.has_more || page.next_offset == null || page.next_offset <= offset) {
+				break;
+			}
+			offset = page.next_offset;
+		}
+		const merged = mergeArtistReleasePages(pages);
+		return {
+			...merged,
+			warming: pages[0]?.warming ?? false,
+			source_total_count: pages[0]?.source_total_count ?? null
+		};
+	});

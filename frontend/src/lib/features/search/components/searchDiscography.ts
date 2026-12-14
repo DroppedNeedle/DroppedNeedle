@@ -1,6 +1,6 @@
 import {
 	discographyDownloadStore,
-	type DiscographyRelease
+	toDiscographyReleases
 } from '$lib/features/downloads/state/discographyDownload.svelte';
 import { fetchArtistDiscography } from '$lib/features/artist/queries/ArtistQueries.svelte';
 import { toastStore } from '$lib/stores/toast';
@@ -9,16 +9,12 @@ import { toastStore } from '$lib/stores/toast';
 export async function openDiscography(artistName: string, artistMbid: string): Promise<void> {
 	try {
 		const data = await fetchArtistDiscography(artistMbid);
-		const releases: DiscographyRelease[] = [
-			...data.albums.map((r) => ({ ...r, type: r.type ?? 'Album' })),
-			...data.eps.map((r) => ({ ...r, type: r.type ?? 'EP' })),
-			...data.singles.map((r) => ({ ...r, type: r.type ?? 'Single' }))
-		];
+		const releases = toDiscographyReleases(data);
 		if (releases.length === 0) {
 			toastStore.show({ message: 'No releases found for this artist', type: 'info' });
 			return;
 		}
-		discographyDownloadStore.show(artistName, artistMbid, releases);
+		discographyDownloadStore.show(artistName, artistMbid, releases, { warming: data.warming });
 	} catch {
 		toastStore.show({ message: 'Failed to load releases', type: 'error' });
 	}
