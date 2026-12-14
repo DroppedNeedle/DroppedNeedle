@@ -21,8 +21,8 @@
 //! - [`upgrades`] the quality-upgrade worklist and asks.
 //! - [`worker`] the loop that drives every task: startup recovery, then
 //!   enqueue, poll, retry, cleanup and the orphan sweep on one cadence.
-//! - [`http`] the queue routes and the upgrade routes. Held files are in
-//!   [`crate::held`].
+//! - [`http`] the queue routes and the upgrade routes. Manual searches are
+//!   in [`search_http`]; held files are in [`crate::held`].
 
 pub mod http;
 pub mod journal;
@@ -34,6 +34,7 @@ pub mod queue;
 pub mod queue_rows;
 pub mod reasons;
 pub mod recovery;
+pub mod search_http;
 pub mod source_tag;
 pub mod sources;
 pub(crate) mod sql;
@@ -43,11 +44,12 @@ pub mod upgrades;
 pub mod watchdog;
 pub mod worker;
 
-pub use http::{DownloadsRoutes, ReimportResponse, routes, search_routes};
+pub use http::{DownloadsRoutes, ReimportResponse, routes};
 pub use orphans::{OrphanDecision, OrphanEvidence, OrphanPolicy, evaluate_orphan, job_name_parts};
 pub use plan::{ExpectedTrack, PlannedAlbum, ReplaceVersion, TaskPlan, TrackAlbum, TrackPosition};
 pub use quarantine::{QUARANTINE_TTL_SECONDS, canonical_soulseek_identity};
 pub use recovery::{RetrySpawn, StartupAction, classify_startup, plan_retry};
+pub use search_http::search_routes;
 pub use source_tag::{SourceTag, UnknownSource};
 pub use sources::{
     DownloadSource, Materialization, OrphanOwnership, SourceError, SourceHandle, TransferProgress,
