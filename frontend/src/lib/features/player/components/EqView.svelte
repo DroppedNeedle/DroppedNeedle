@@ -1,6 +1,5 @@
 <!--
-	The sound settings, for the drawer's Sound tab and the Listening Room's
-	panel. On top, what happens between songs: the crossfade dial (Off, or 2
+	The sound settings, for the drawer's Sound tab. On top, what happens between songs: the crossfade dial (Off, or 2
 	to 12 seconds, the longest a fade can be with smart fades on), whether
 	the next song starts where this one fades out, whether songs that follow
 	each other on an album blend too, and whether every song plays at a

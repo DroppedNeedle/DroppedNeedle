@@ -2,8 +2,13 @@ import '../../../app.css';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 
+import Player from '$lib/features/player/components/Player.svelte';
+import { deckFocus } from '$lib/features/player/state/deckFocus.svelte';
+import { playerStore } from '$lib/features/player/state/player.svelte';
+import { playerDrawer } from '$lib/features/player/state/playerDrawer.svelte';
 import { apiError, fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
+import { playSeekableTrack } from '$lib/test/seekBar';
 import Page from './+page.svelte';
 
 type Mix = RouteData<'GET /api/v3/library/suggestions'>;
@@ -37,6 +42,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	playerDrawer.open = false;
+	playerStore.stop();
+	deckFocus.set(false);
 	vi.useRealTimers();
 });
 
@@ -48,6 +56,9 @@ it('sits still between mixes and loads the next one every 35 seconds, a failed o
 		'GET /api/v3/library/albums': LOADING,
 		'GET /api/v3/library/decades': LOADING,
 		'GET /api/v3/library/stats': LOADING,
+		'GET /api/v3/me/section-prefs': LOADING,
+		'GET /api/v3/library/tracks/{id}/loudness': {},
+		'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' },
 		'GET /api/v3/library/suggestions': () => {
 			const n = api.calls('GET /api/v3/library/suggestions').length;
 			return n === 3 ? apiError(500, 'INTERNAL_ERROR') : mix(n);
@@ -72,4 +83,31 @@ it('sits still between mixes and loads the next one every 35 seconds, a failed o
 	expect(asked()).toBe(3);
 	await seconds(35);
 	await expect.element(page.getByText('Mix 4')).toBeVisible();
+
+	// The Room's Sound button and the player bar's Queue button share one drawer.
+	vi.useRealTimers();
+	await playSeekableTrack();
+	await renderWithQuery(Player, {});
+	await page.getByRole('button', { name: 'Open sound' }).click();
+	const soundDialog = page.getByRole('dialog', { name: 'Sound' });
+	await expect.element(soundDialog).toBeVisible();
+	await expect
+		.element(soundDialog.getByRole('tab', { name: 'Sound', selected: true }))
+		.toBeVisible();
+
+	// With the deck scrolled out of view, the bar shows and drives the same single drawer.
+	deckFocus.set(false);
+	await page.getByRole('button', { name: 'Toggle queue' }).click();
+	const queueDialog = page.getByRole('dialog', { name: 'Queue' });
+	await expect.element(queueDialog).toBeVisible();
+	await expect
+		.element(queueDialog.getByRole('tab', { name: 'Queue', selected: true }))
+		.toBeVisible();
+	expect(page.getByRole('dialog').elements()).toHaveLength(1);
+
+	// Scrolling the deck in and out of view keeps that drawer open.
+	deckFocus.set(true);
+	await expect.element(queueDialog).toBeVisible();
+	deckFocus.set(false);
+	await expect.element(queueDialog).toBeVisible();
 });

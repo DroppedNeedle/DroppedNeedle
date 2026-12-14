@@ -206,7 +206,7 @@ The player bar shows the heart and stars of the track playing, under its name; o
 
 On a phone, drag the slider at the top of the player bar to seek.
 
-While Local Files is on and not hidden, the cover and the track title in the player bar open the Listening Room, and playback carries on. A YouTube video stays on screen there. A long title is cut short to leave room for the playback controls.
+While Local Files is on and not hidden, the cover and the track title in the player bar open the Listening Room, and playback carries on. A YouTube video stays on screen there, and the Room's Sound button opens the player drawer on its Sound tab clear of the video. A long title is cut short to leave room for the playback controls.
 
 In the player bar and on the deck, the artist and album names link to their pages. An album links when it has a MusicBrainz match, or when it is a local album on a track from your library.
 

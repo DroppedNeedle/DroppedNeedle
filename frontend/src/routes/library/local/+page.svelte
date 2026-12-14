@@ -15,7 +15,11 @@
 	import { slide } from '$lib/ui/motion';
 	import Turntable from '$lib/features/library/components/local/Turntable.svelte';
 	import Crate from '$lib/features/library/components/local/Crate.svelte';
-	import QueueDrawer from '$lib/features/player/components/QueueDrawer.svelte';
+	import PlayerDrawer from '$lib/features/player/components/PlayerDrawer.svelte';
+	import {
+		playerDrawer,
+		type PlayerDrawerTab
+	} from '$lib/features/player/state/playerDrawer.svelte';
 	import SearchCard from '$lib/features/library/components/local/SearchCard.svelte';
 	import HorizontalCarousel from '$lib/ui/HorizontalCarousel.svelte';
 	import SectionHead from '$lib/ui/SectionHead.svelte';
@@ -47,7 +51,12 @@
 	const isMbid = (id?: string | null): id is string => !!id && MBID_RE.test(id);
 
 	let reducedMotion = $state(false);
-	let queueDrawerOpen = $state(false);
+	playerDrawer.roomMounted = true;
+
+	function openDrawer(tab: PlayerDrawerTab) {
+		playerDrawer.tab = tab;
+		playerDrawer.open = true;
+	}
 	// biases the crate toward the era of whatever was last dropped on the deck
 	let eraDecade = $state<number | undefined>(undefined);
 
@@ -321,6 +330,8 @@
 		observer?.disconnect();
 		clearCrateTimer();
 		deckFocus.set(false);
+		playerDrawer.roomMounted = false;
+		if (!playerDrawer.hosted) playerDrawer.open = false;
 	});
 
 	const dimmed = $derived(isPlaying && deckFocus.inView && !reducedMotion);
@@ -341,7 +352,8 @@
 				onPlayAll={playAll}
 				onShuffleAll={shuffleAll}
 				onSurprise={surprise}
-				onOpenQueue={() => (queueDrawerOpen = true)}
+				onOpenQueue={() => openDrawer('queue')}
+				onOpenSound={() => openDrawer('eq')}
 			/>
 		</div>
 		<div
@@ -539,7 +551,13 @@
 	/>
 {/if}
 
-<QueueDrawer bind:open={queueDrawerOpen} onclose={() => (queueDrawerOpen = false)} />
+{#if !playerDrawer.hosted}
+	<PlayerDrawer
+		bind:open={playerDrawer.open}
+		bind:tab={playerDrawer.tab}
+		onclose={() => (playerDrawer.open = false)}
+	/>
+{/if}
 
 <style>
 	.tile-artist {
