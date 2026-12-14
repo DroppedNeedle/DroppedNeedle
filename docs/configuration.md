@@ -119,7 +119,7 @@ services:
 | Last.fm scrobbling switch and app key (admin, once per instance; existing keys scrobble free, new keys require Last.fm Pro once) | Settings > Last.fm |
 | YouTube API key | Settings > YouTube |
 | Spotify client ID and secret | Settings > Spotify |
-| Ticketmaster and Skiddle keys, sweep scope | Settings > Live Events |
+| Ticketmaster and Skiddle keys, sweep scope, which source wins when two list the same gig | Settings > Live Events |
 | ListenBrainz recommendations, on by default (admin) | Settings > ListenBrainz |
 | Buy links | Settings > Get it |
 | Scrobbling and discovery accounts | Profile > Scrobbling & Discovery |

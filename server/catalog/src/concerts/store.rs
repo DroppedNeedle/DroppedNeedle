@@ -3,8 +3,8 @@
 //! Tables: `catalog_live_event_feed` is the shared feed, one row per
 //! (source, listing, artist) so a festival bill shows up under every
 //! followed co-headliner; `catalog_artist_event_checks` is the per-artist
-//! sweep cursor; `catalog_artist_tm_attractions`, `catalog_artist_skiddle_ids`
-//! and `catalog_artist_skiddle_resolutions` cache source resolutions
+//! sweep cursor, one per source; `catalog_artist_event_resolutions` and
+//! `catalog_artist_event_source_ids` cache each source's resolution
 //! (negative ones too, so the seven-day TTL applies to "not on Ticketmaster"
 //! as well); `catalog_event_cities` and `catalog_event_seen_marks` are per
 //! user. Times are unix milliseconds.
@@ -13,13 +13,13 @@
 //! on the background lane, user actions on the foreground lane. No network
 //! call ever happens inside a write.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
-use super::matching::{EventRow, StoredConcert, SweepArtist, TmBasis};
+use super::matching::{EventRow, StoredConcert, SweepArtist};
 use super::models::{EventCity, EventSource};
+use super::providers::Resolution;
 use super::sql;
 use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_kernel::db::{Db, DbError, Lane};
@@ -44,26 +44,6 @@ impl From<DbError> for StoreError {
     }
 }
 
-/// Cached Ticketmaster resolution for one artist.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TmResolution {
-    /// Attraction id; `None` when the artist has no Ticketmaster presence.
-    pub attraction_id: Option<String>,
-    /// How it was resolved.
-    pub basis: TmBasis,
-    /// Unix milliseconds.
-    pub resolved_at: i64,
-}
-
-/// Cached Skiddle resolution for one artist. Empty ids mean no presence.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SkiddleResolution {
-    /// Every matching Skiddle artist id.
-    pub artist_ids: Vec<String>,
-    /// Unix milliseconds.
-    pub resolved_at: i64,
-}
-
 fn stored_concert(row: sql::FeedColumns) -> StoredConcert {
     StoredConcert {
         event: EventRow {
@@ -85,6 +65,7 @@ fn stored_concert(row: sql::FeedColumns) -> StoredConcert {
             ticket_url: row.ticket_url,
         },
         artist_mbid: row.link_mbid,
+        first_seen: row.discovered_at.0,
     }
 }
 
@@ -149,13 +130,16 @@ impl ConcertsStore {
         .await
     }
 
-    /// Lowercase MBID to last check time in unix milliseconds, for
+    /// Lowercase MBID to last check on `source` in unix milliseconds, for
     /// least-recently-checked-first rotation. Never-checked artists are absent.
-    pub async fn cursor_ages(&self) -> Result<HashMap<String, i64>, StoreError> {
-        self.read("concerts cursor ages", |conn| {
+    pub async fn cursor_ages(
+        &self,
+        source: EventSource,
+    ) -> Result<HashMap<String, i64>, StoreError> {
+        self.read("concerts cursor ages", move |conn| {
             let ages = conn
                 .prepare(sql::CURSOR_AGES.text())?
-                .query_map([], sql::CursorAge::read)?
+                .query_map(params![source], sql::CursorAge::read)?
                 .map(|row| row.map(|row| (row.artist_mbid_lower, row.last_checked_at.0)))
                 .collect::<rusqlite::Result<HashMap<_, _>>>()?;
             Ok(ages)
@@ -178,107 +162,63 @@ impl ConcertsStore {
 
     // -- source resolutions --------------------------------------------------
 
-    /// Cached Ticketmaster resolution, if any.
-    pub async fn tm_resolution(
+    /// An artist's cached resolution on `source` and when it was made (unix
+    /// milliseconds), if any.
+    pub async fn resolution(
         &self,
+        source: EventSource,
         artist_mbid_lower: &str,
-    ) -> Result<Option<TmResolution>, StoreError> {
+    ) -> Result<Option<(Resolution, i64)>, StoreError> {
         let artist = artist_mbid_lower.to_owned();
-        let row = self
-            .read("concerts tm resolution", move |conn| {
-                let row = conn
-                    .query_row(
-                        sql::TM_RESOLUTION.text(),
-                        params![artist],
-                        sql::TmColumns::read,
-                    )
-                    .optional()?;
-                Ok(row)
-            })
-            .await?;
-        Ok(row.map(|row| TmResolution {
-            attraction_id: row.attraction_id,
-            basis: row.match_basis,
-            resolved_at: row.resolved_at.0,
-        }))
+        self.read("concerts resolution", move |conn| {
+            let Some(row) = conn
+                .query_row(
+                    sql::RESOLUTION.text(),
+                    params![source, artist],
+                    sql::ResolutionColumns::read,
+                )
+                .optional()?
+            else {
+                return Ok(None);
+            };
+            let ids = conn
+                .prepare(sql::RESOLUTION_IDS.text())?
+                .query_map(params![source, artist], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            Ok(Some((
+                Resolution {
+                    basis: row.match_basis,
+                    ids,
+                },
+                row.resolved_at.0,
+            )))
+        })
+        .await
     }
 
-    /// Cached Skiddle resolution, if any.
-    pub async fn skiddle_resolution(
+    /// Cache a resolution on `source` (negative results included), stamped
+    /// `now` in unix milliseconds. Its ids replace the old ones.
+    pub async fn set_resolution(
         &self,
+        source: EventSource,
         artist_mbid_lower: &str,
-    ) -> Result<Option<SkiddleResolution>, StoreError> {
-        let artist = artist_mbid_lower.to_owned();
-        let marker: Option<Millis> = self
-            .read("concerts skiddle resolution", move |conn| {
-                let marker = conn
-                    .query_row(sql::SKIDDLE_RESOLVED_AT.text(), params![artist], |row| {
-                        row.get(0)
-                    })
-                    .optional()?;
-                Ok(marker)
-            })
-            .await?;
-        let Some(Millis(resolved_at)) = marker else {
-            return Ok(None);
-        };
-        let artist = artist_mbid_lower.to_owned();
-        let artist_ids = self
-            .read("concerts skiddle ids", move |conn| {
-                let ids = conn
-                    .prepare(sql::SKIDDLE_IDS.text())?
-                    .query_map(params![artist], |row| row.get(0))?
-                    .collect::<rusqlite::Result<Vec<String>>>()?;
-                Ok(ids)
-            })
-            .await?;
-        Ok(Some(SkiddleResolution {
-            artist_ids,
-            resolved_at,
-        }))
-    }
-
-    /// Cache a Ticketmaster resolution (negative results included), stamped
-    /// `now` in unix milliseconds.
-    pub async fn set_tm_resolution(
-        &self,
-        artist_mbid_lower: &str,
-        attraction_id: Option<String>,
-        basis: TmBasis,
+        resolution: Resolution,
         now: i64,
     ) -> Result<(), StoreError> {
         let artist = artist_mbid_lower.to_owned();
         self.db
-            .write(Lane::Background, "concerts tm resolution", move |tx| {
+            .write(Lane::Background, "concerts resolution", move |tx| {
                 tx.execute(
-                    sql::SAVE_TM_RESOLUTION.text(),
-                    params![artist, attraction_id, basis.as_str(), Millis(now)],
+                    sql::SAVE_RESOLUTION.text(),
+                    params![source, artist, resolution.basis, Millis(now)],
                 )?;
-                Ok::<_, DbError>(())
-            })
-            .await
-            .map_err(StoreError::from)
-    }
-
-    /// Replace the Skiddle id set and stamp the TTL marker (`now`, unix
-    /// milliseconds) together. An empty set is a valid negative result.
-    pub async fn set_skiddle_resolution(
-        &self,
-        artist_mbid_lower: &str,
-        artist_ids: Vec<String>,
-        now: i64,
-    ) -> Result<(), StoreError> {
-        let artist = artist_mbid_lower.to_owned();
-        self.db
-            .write(Lane::Background, "concerts skiddle resolution", move |tx| {
-                tx.execute(sql::DELETE_SKIDDLE_IDS.text(), params![artist])?;
-                for id in &artist_ids {
-                    tx.execute(sql::INSERT_SKIDDLE_ID.text(), params![artist, id])?;
+                tx.execute(sql::DELETE_RESOLUTION_IDS.text(), params![source, artist])?;
+                for id in &resolution.ids {
+                    tx.execute(
+                        sql::INSERT_RESOLUTION_ID.text(),
+                        params![source, artist, id],
+                    )?;
                 }
-                tx.execute(
-                    sql::SAVE_SKIDDLE_RESOLUTION.text(),
-                    params![artist, Millis(now)],
-                )?;
                 Ok::<_, DbError>(())
             })
             .await
@@ -287,45 +227,44 @@ impl ConcertsStore {
 
     // -- feed ----------------------------------------------------------------
 
-    /// The (source, listing) keys stored for one artist.
-    pub async fn event_keys(
+    /// Every source's rows for one artist.
+    pub async fn artist_events(
         &self,
         artist_mbid_lower: &str,
-    ) -> Result<HashSet<(EventSource, String)>, StoreError> {
+    ) -> Result<Vec<EventRow>, StoreError> {
         let artist = artist_mbid_lower.to_owned();
         let rows = self
-            .read("concerts event keys", move |conn| {
+            .read("concerts artist events", move |conn| {
                 let rows = conn
-                    .prepare(sql::EVENT_KEYS.text())?
-                    .query_map(params![artist], sql::EventKey::read)?
+                    .prepare(sql::ARTIST_EVENTS.text())?
+                    .query_map(params![artist], sql::FeedColumns::read)?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 Ok(rows)
             })
             .await?;
         Ok(rows
             .into_iter()
-            .map(|row| (row.source, row.source_event_id))
+            .map(|row| stored_concert(row).event)
             .collect())
     }
 
-    /// Apply one artist's sweep in one transaction: delete the vanished
-    /// keys, upsert the current rows (keeping `discovered_at` on conflict),
-    /// and stamp the artist's cursor ok, at `now` in unix milliseconds.
+    /// Apply one source's sweep of one artist in one transaction: delete
+    /// the vanished keys, upsert the current rows (keeping `discovered_at`
+    /// on conflict), and stamp the artist's cursor for `source` ok, at
+    /// `now` in unix milliseconds.
     pub async fn apply_sweep(
         &self,
+        source: EventSource,
         artist_mbid_lower: &str,
         upserts: Vec<EventRow>,
-        deletes: Vec<(EventSource, String)>,
+        deletes: Vec<String>,
         now: i64,
     ) -> Result<(), StoreError> {
         let artist = artist_mbid_lower.to_owned();
         self.db
             .write(Lane::Background, "concerts apply sweep", move |tx| {
-                for (source, id) in &deletes {
-                    tx.execute(
-                        sql::DELETE_EVENT.text(),
-                        params![source.as_str(), id, artist],
-                    )?;
+                for id in &deletes {
+                    tx.execute(sql::DELETE_EVENT.text(), params![source, id, artist])?;
                 }
                 for row in &upserts {
                     tx.execute(
@@ -351,18 +290,19 @@ impl ConcertsStore {
                         ],
                     )?;
                 }
-                upsert_cursor(tx, &artist, now, CheckOutcome::Ok, None)?;
+                upsert_cursor(tx, source, &artist, now, CheckOutcome::Ok, None)?;
                 Ok::<_, DbError>(())
             })
             .await
             .map_err(StoreError::from)
     }
 
-    /// Record a failed check on the artist's cursor at `now` (unix
-    /// milliseconds). The artist waits for the next sweep; there is no
+    /// Record a failed check on the artist's cursor for `source` at `now`
+    /// (unix milliseconds). The artist waits for the next sweep; there is no
     /// in-sweep retry.
     pub async fn record_failure(
         &self,
+        source: EventSource,
         artist_mbid_lower: &str,
         error: String,
         now: i64,
@@ -370,7 +310,7 @@ impl ConcertsStore {
         let artist = artist_mbid_lower.to_owned();
         self.db
             .write(Lane::Background, "concerts record failure", move |tx| {
-                upsert_cursor(tx, &artist, now, CheckOutcome::Error, Some(&error))?;
+                upsert_cursor(tx, source, &artist, now, CheckOutcome::Error, Some(&error))?;
                 Ok::<_, DbError>(())
             })
             .await
@@ -390,29 +330,25 @@ impl ConcertsStore {
     /// Feed rows on or after `min_local_date`, oldest first. `user_id`
     /// narrows to that user's follows (carrying the follow's MBID);
     /// `None` reads the whole feed (library scope) with lowercase MBIDs.
-    /// `discovered_after` keeps only rows first seen after that time (unix
-    /// milliseconds).
     pub async fn concerts(
         &self,
         user_id: Option<&str>,
         min_local_date: &str,
-        discovered_after: Option<i64>,
     ) -> Result<Vec<StoredConcert>, StoreError> {
-        let statement = sql::feed(user_id.is_some(), discovered_after.is_some());
-        let mut binds: Vec<Value> = Vec::with_capacity(3);
-        if let Some(user_id) = user_id {
-            binds.push(Value::Text(user_id.to_owned()));
-        }
-        binds.push(Value::Text(min_local_date.to_owned()));
-        if let Some(after) = discovered_after {
-            binds.push(Value::Integer(after));
-        }
+        let user_id = user_id.map(str::to_owned);
+        let min_local_date = min_local_date.to_owned();
         let rows = self
             .read("concerts list", move |conn| {
-                let rows = conn
-                    .prepare(&statement)?
-                    .query_map(rusqlite::params_from_iter(binds), sql::FeedColumns::read)?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                let rows = match &user_id {
+                    Some(user_id) => conn
+                        .prepare(sql::FOLLOWED_FEED.text())?
+                        .query_map(params![user_id, min_local_date], sql::FeedColumns::read)?
+                        .collect::<rusqlite::Result<Vec<_>>>()?,
+                    None => conn
+                        .prepare(sql::WHOLE_FEED.text())?
+                        .query_map(params![min_local_date], sql::FeedColumns::read)?
+                        .collect::<rusqlite::Result<Vec<_>>>()?,
+                };
                 Ok(rows)
             })
             .await?;
@@ -504,7 +440,7 @@ impl ConcertsStore {
 /// How an artist's last check ended, as its cursor row stores it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckOutcome {
-    /// The sources answered.
+    /// The source answered.
     Ok,
     /// The check failed; its error text sits beside it.
     Error,
@@ -517,6 +453,7 @@ droppedneedle_kernel::spelled!(CheckOutcome {
 
 fn upsert_cursor(
     tx: &rusqlite::Transaction<'_>,
+    source: EventSource,
     artist_mbid_lower: &str,
     now: i64,
     outcome: CheckOutcome,
@@ -524,7 +461,7 @@ fn upsert_cursor(
 ) -> rusqlite::Result<()> {
     tx.execute(
         sql::UPSERT_CURSOR.text(),
-        params![artist_mbid_lower, Millis(now), outcome.as_str(), error],
+        params![source, artist_mbid_lower, Millis(now), outcome, error],
     )?;
     Ok(())
 }

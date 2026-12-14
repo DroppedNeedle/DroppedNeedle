@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 229);
+    assert_eq!(table_names(&connection).len(), 228);
     assert_eq!(
         scalar(
             &connection,
@@ -646,7 +646,83 @@ const SHIPPED: &[(&str, &str)] = &[
         "0218_split_joined_genres.sql",
         "018e7a1be870e99ad412ac6cec87ef9a2c4178c5560c14f75b654ea15def7d25",
     ),
+    (
+        "0219_live_event_providers.sql",
+        "b9c9763a3333d255fd2c0f23889fac6d318fbfd4e7c28ad1d1e8319f56ccdb16",
+    ),
 ];
+
+/// 0219 keys the live-events cursor and resolutions by source: each
+/// artist's cursor is copied to every source, Ticketmaster attractions and
+/// Skiddle ids move into one resolution pair (Skiddle with ids reads as an
+/// exact-name match, without as absent), and the old tables are gone.
+#[test]
+fn live_event_providers_upgrade_keys_cursor_and_resolutions_by_source() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 219)
+        .expect("migration 219");
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO catalog_artist_event_checks (artist_mbid_lower, last_checked_at, last_status)
+             VALUES ('a', 10, 'ok');
+         INSERT INTO catalog_artist_tm_attractions (artist_mbid_lower, attraction_id, match_basis, resolved_at)
+             VALUES ('a', 'K1', 'mbid', 20), ('b', NULL, 'none', 21);
+         INSERT INTO catalog_artist_skiddle_resolutions (artist_mbid_lower, resolved_at)
+             VALUES ('a', 30), ('b', 31);
+         INSERT INTO catalog_artist_skiddle_ids (artist_mbid_lower, skiddle_artistid)
+             VALUES ('a', '55'), ('a', '56'), ('orphan', '99');",
+    )
+    .unwrap();
+
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let rows = |sql: &str| -> Vec<String> {
+        conn.prepare(sql)
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        rows(
+            "SELECT source || ':' || artist_mbid_lower || ':' || last_checked_at \
+              FROM catalog_artist_event_checks ORDER BY 1"
+        ),
+        ["skiddle:a:10", "ticketmaster:a:10"]
+    );
+    assert_eq!(
+        rows(
+            "SELECT source || ':' || artist_mbid_lower || ':' || match_basis || ':' || resolved_at \
+              FROM catalog_artist_event_resolutions ORDER BY 1"
+        ),
+        [
+            "skiddle:a:exact_name:30",
+            "skiddle:b:none:31",
+            "ticketmaster:a:mbid:20",
+            "ticketmaster:b:none:21"
+        ]
+    );
+    assert_eq!(
+        rows(
+            "SELECT source || ':' || artist_mbid_lower || ':' || source_artist_id \
+              FROM catalog_artist_event_source_ids ORDER BY 1"
+        ),
+        ["skiddle:a:55", "skiddle:a:56", "ticketmaster:a:K1"]
+    );
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('catalog_artist_tm_attractions', \
+             'catalog_artist_skiddle_ids', 'catalog_artist_skiddle_resolutions')"
+        ),
+        0
+    );
+}
 
 /// 0217 adds `members_steer`: a live Jam defaults to off (0) and any value
 /// outside 0..=1 is refused.
@@ -6511,6 +6587,12 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("auth_tokens", "user_id", "auth_users", "CASCADE"),
     ("auto_download_approvals", "reviewed_by_id", "auth_users", "SET NULL"),
     ("auto_download_approvals", "user_id", "auth_users", "CASCADE"),
+    (
+        "catalog_artist_event_source_ids",
+        "source, artist_mbid_lower",
+        "catalog_artist_event_resolutions",
+        "CASCADE",
+    ),
     ("catalog_cached_pages", "user_id", "auth_users", "CASCADE"),
     ("catalog_discover_activity", "user_id", "auth_users", "CASCADE"),
     ("catalog_discover_candidate_paths", "user_id", "auth_users", "CASCADE"),
@@ -7125,7 +7207,7 @@ fn state_columns() -> Vec<StateColumn> {
     use droppedneedle_catalog::collections::rotation::RotationIdea;
     use droppedneedle_catalog::collections::store::favorites::FavoriteKind;
     use droppedneedle_catalog::collections::store::ratings::RatedKind;
-    use droppedneedle_catalog::concerts::matching::{Confidence, TmBasis};
+    use droppedneedle_catalog::concerts::matching::{Confidence, MatchBasis};
     use droppedneedle_catalog::concerts::models::{ConcertStatus, EventSource};
     use droppedneedle_catalog::concerts::store::CheckOutcome;
     use droppedneedle_catalog::discover::cache::PageKind;
@@ -7222,11 +7304,14 @@ fn state_columns() -> Vec<StateColumn> {
         state("wanted_watches", "state", &WatchState::ALL, WatchState::as_str),
         // catalog
         state("catalog_artist_event_checks", "last_status", &CheckOutcome::ALL, CheckOutcome::as_str),
+        state("catalog_artist_event_checks", "source", &EventSource::ALL, EventSource::as_str),
+        state("catalog_artist_event_resolutions", "match_basis", &MatchBasis::ALL, MatchBasis::as_str),
+        state("catalog_artist_event_resolutions", "source", &EventSource::ALL, EventSource::as_str),
+        state("catalog_artist_event_source_ids", "source", &EventSource::ALL, EventSource::as_str),
         state("catalog_artist_neighbours", "source", &ListSource::ALL, ListSource::as_str),
         state("catalog_background_read_days", "source", &MeteredSource::ALL, MeteredSource::as_str),
         state("catalog_band_links", "direction", &LinkDirection::ALL, LinkDirection::as_str),
         state("catalog_band_links", "kind", &BandLinkKind::ALL, BandLinkKind::as_str),
-        state("catalog_artist_tm_attractions", "match_basis", &TmBasis::ALL, TmBasis::as_str),
         state("catalog_cached_pages", "page", &PageKind::ALL, PageKind::as_str),
         state("catalog_mix_tracks", "kind", &MixTrackKind::ALL, MixTrackKind::as_str),
         state("catalog_discover_activity", "feature", &Feature::ALL, Feature::as_str),

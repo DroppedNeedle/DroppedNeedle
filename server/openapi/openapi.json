@@ -39863,51 +39863,24 @@
         ]
       }
     },
-    "/api/v3/settings/events/test-skiddle": {
+    "/api/v3/settings/events/test/{source}": {
       "post": {
         "tags": [
           "settings"
         ],
-        "summary": "Test the submitted Skiddle key (a masked key tests the stored one).",
-        "operationId": "test_skiddle",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/EventsSettings"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Verify verdict",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VerifyConnectionResponse"
-                }
-              }
-            }
-          }
-        },
-        "security": [
+        "summary": "Test the submitted key of one live-events source (a masked key tests\nthe stored one).",
+        "operationId": "test_events_source",
+        "parameters": [
           {
-            "session": [
-              "admin"
-            ]
+            "name": "source",
+            "in": "path",
+            "description": "Events source",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/EventSource"
+            }
           }
-        ]
-      }
-    },
-    "/api/v3/settings/events/test-ticketmaster": {
-      "post": {
-        "tags": [
-          "settings"
         ],
-        "summary": "Test the submitted Ticketmaster key (a masked key tests the stored one).",
-        "operationId": "test_ticketmaster",
         "requestBody": {
           "content": {
             "application/json": {
@@ -59942,7 +59915,7 @@
       },
       "EventSource": {
         "type": "string",
-        "description": "Where a feed row came from.",
+        "description": "Where a live-event listing came from.",
         "enum": [
           "ticketmaster",
           "skiddle"
@@ -59971,6 +59944,17 @@
             "type": "boolean",
             "description": "Skiddle switch.",
             "default": false
+          },
+          "source_order": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EventSource"
+            },
+            "description": "Which source's listing wins when two sources list the same gig\nwith equally strong artist matches, first wins. Always holds every\nsource once.",
+            "default": [
+              "ticketmaster",
+              "skiddle"
+            ]
           },
           "sweep_scope": {
             "oneOf": [

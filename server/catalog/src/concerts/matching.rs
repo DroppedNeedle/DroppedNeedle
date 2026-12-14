@@ -1,20 +1,9 @@
-//! The pure rules behind the concerts feed.
+//! The source-independent rules behind the concerts feed.
 //!
-//! Matching happens when an artist is resolved to a source's own entity,
-//! never per event:
-//!
-//! - Ticketmaster: an attraction whose external links carry our MBID wins.
-//!   Otherwise an exact-ish name match with no MBID at all; a name match
-//!   carrying a different MBID is vetoed. Phrase containment is never
-//!   enough ("Fontaines D.C. DJ Set" is not the band).
-//! - Skiddle: exact-ish name equality only, keeping every matching id
-//!   (Skiddle lists some acts more than once). "Fontaines CD" is a tribute.
-//!
-//! When both sources list the same gig, the Ticketmaster row wins.
-
-use droppedneedle_providers::WebAddress;
-use droppedneedle_providers::skiddle::{SkiddleArtist, SkiddleEvent};
-use droppedneedle_providers::ticketmaster::{TmAttraction, TmEvent};
+//! Each source resolves an artist to its own artist entity once (see
+//! `providers`), never per event. When several sources list the same gig
+//! for one artist, the feed keeps the MBID-grade match, ties going to the
+//! admin's source order ([`dedupe`]).
 
 use super::models::{ConcertStatus, EventCity, EventSource};
 
@@ -32,18 +21,18 @@ pub struct SweepArtist {
     pub name: String,
 }
 
-/// How a Ticketmaster attraction was resolved.
+/// How an artist was resolved to a source's own artist entity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TmBasis {
-    /// The attraction carried our MBID.
+pub enum MatchBasis {
+    /// The source's entity carried our MBID.
     Mbid,
     /// Exact-ish name match with no conflicting MBID.
     ExactName,
-    /// No Ticketmaster presence.
+    /// No presence on the source.
     None,
 }
 
-droppedneedle_kernel::spelled!(TmBasis {
+droppedneedle_kernel::spelled!(MatchBasis {
     Mbid => "mbid",
     ExactName => "exact_name",
     None => "none",
@@ -116,6 +105,8 @@ pub struct StoredConcert {
     /// MBID for artist links: the follow's spelling, or lowercase in
     /// library scope.
     pub artist_mbid: String,
+    /// When the row was first stored, unix milliseconds.
+    pub first_seen: i64,
 }
 
 /// A stored concert inside one of the user's cities.
@@ -149,151 +140,9 @@ pub fn haversine_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     2.0 * radius * a.clamp(0.0, 1.0).sqrt().asin()
 }
 
-/// Resolve the Ticketmaster attraction for an artist.
-pub fn pick_tm_attraction(
-    attractions: &[TmAttraction],
-    artist_name: &str,
-    artist_mbid_lower: &str,
-) -> (Option<String>, TmBasis) {
-    if let Some(found) = attractions.iter().find(|attraction| {
-        attraction
-            .musicbrainz_ids()
-            .iter()
-            .any(|id| id == artist_mbid_lower)
-    }) {
-        return (Some(found.id.clone()), TmBasis::Mbid);
-    }
-    let target = normalize_name(artist_name);
-    if !target.is_empty()
-        && let Some(found) = attractions.iter().find(|attraction| {
-            normalize_name(&attraction.name) == target && attraction.musicbrainz_ids().is_empty()
-        })
-    {
-        return (Some(found.id.clone()), TmBasis::ExactName);
-    }
-    (None, TmBasis::None)
-}
-
-/// Every Skiddle id whose name matches exact-ish.
-pub fn pick_skiddle_ids(artists: &[SkiddleArtist], artist_name: &str) -> Vec<String> {
-    let target = normalize_name(artist_name);
-    if target.is_empty() {
-        return Vec::new();
-    }
-    artists
-        .iter()
-        .filter(|artist| normalize_name(&artist.name) == target)
-        .map(|artist| artist.id.clone())
-        .collect()
-}
-
-/// A coordinate string as a finite float.
-fn parse_coord(value: Option<&str>) -> Option<f64> {
-    value?.trim().parse::<f64>().ok().filter(|v| v.is_finite())
-}
-
-/// Map one Ticketmaster event. Dateless (TBA) events are dropped: a city
-/// and date feed cannot place them.
-pub fn map_tm_event(
-    event: &TmEvent,
-    artist: &SweepArtist,
-    confidence: Confidence,
-) -> Option<EventRow> {
-    let dates = event.dates.as_ref();
-    let start = dates.and_then(|dates| dates.start.as_ref());
-    let local_date = start
-        .and_then(|start| start.local_date.clone())
-        .filter(|date| !date.is_empty())?;
-    let status_code = dates
-        .and_then(|dates| dates.status.as_ref())
-        .and_then(|status| status.code.as_deref())
-        .unwrap_or("")
-        .to_lowercase();
-    let status = match status_code.as_str() {
-        "cancelled" | "canceled" => ConcertStatus::Cancelled,
-        "rescheduled" | "postponed" => ConcertStatus::Rescheduled,
-        _ => ConcertStatus::Scheduled,
-    };
-    let venue = event
-        .embedded
-        .as_ref()
-        .and_then(|embedded| embedded.venues.first());
-    let location = venue.and_then(|venue| venue.location.as_ref());
-    Some(EventRow {
-        source: EventSource::Ticketmaster,
-        source_event_id: event.id.clone(),
-        artist_mbid_lower: artist.mbid_lower.clone(),
-        artist_name: artist.name.clone(),
-        event_name: event.name.clone(),
-        local_date,
-        status,
-        confidence,
-        venue_name: venue.and_then(|venue| venue.name.clone()),
-        city: venue
-            .and_then(|venue| venue.city.as_ref())
-            .and_then(|city| city.name.clone()),
-        region: venue
-            .and_then(|venue| venue.state.as_ref())
-            .and_then(|state| state.name.clone()),
-        country_code: venue
-            .and_then(|venue| venue.country.as_ref())
-            .and_then(|country| country.country_code.clone()),
-        latitude: parse_coord(location.and_then(|loc| loc.latitude.as_deref())),
-        longitude: parse_coord(location.and_then(|loc| loc.longitude.as_deref())),
-        start_text: start.and_then(|start| start.date_time.clone()),
-        ticket_url: event
-            .url
-            .as_deref()
-            .and_then(WebAddress::parse)
-            .map(String::from),
-    })
-}
-
-/// Map one Skiddle event. Skiddle carries no MBIDs, so every row is a
-/// name match.
-pub fn map_skiddle_event(event: &SkiddleEvent, artist: &SweepArtist) -> Option<EventRow> {
-    let local_date = event.date.clone().filter(|date| !date.is_empty())?;
-    let status = if event.is_cancelled() {
-        ConcertStatus::Cancelled
-    } else if event.is_rescheduled() {
-        ConcertStatus::Rescheduled
-    } else {
-        ConcertStatus::Scheduled
-    };
-    let venue = event.venue.as_ref();
-    let ticket_url = event
-        .ticket_url
-        .as_deref()
-        .and_then(WebAddress::parse)
-        .or_else(|| event.link.as_deref().and_then(WebAddress::parse))
-        .map(String::from);
-    Some(EventRow {
-        source: EventSource::Skiddle,
-        source_event_id: event.id.clone(),
-        artist_mbid_lower: artist.mbid_lower.clone(),
-        artist_name: artist.name.clone(),
-        event_name: event.eventname.clone(),
-        local_date,
-        status,
-        confidence: Confidence::Name,
-        venue_name: venue.and_then(|venue| venue.name.clone()),
-        city: venue.and_then(|venue| venue.town.clone()),
-        region: venue.and_then(|venue| venue.region.clone()),
-        country_code: venue.and_then(|venue| venue.country.clone()),
-        latitude: venue
-            .and_then(|venue| venue.latitude)
-            .filter(|v| v.is_finite()),
-        longitude: venue
-            .and_then(|venue| venue.longitude)
-            .filter(|v| v.is_finite()),
-        start_text: event.startdate.clone(),
-        ticket_url,
-    })
-}
-
 /// Same local date and either the same folded venue name or venues within
 /// [`DEDUPE_KM`].
-fn same_gig(a: &EventRow, b: &EventRow) -> bool {
+pub(crate) fn same_gig(a: &EventRow, b: &EventRow) -> bool {
     if a.local_date != b.local_date {
         return false;
     }
@@ -309,17 +158,40 @@ fn same_gig(a: &EventRow, b: &EventRow) -> bool {
     }
 }
 
-/// Drop Skiddle rows that duplicate a Ticketmaster row: Ticketmaster's
-/// matching is MBID-grade and its rows are richer.
-pub fn dedupe_across_sources(events: Vec<EventRow>) -> Vec<EventRow> {
-    let (tm_rows, others): (Vec<EventRow>, Vec<EventRow>) = events
-        .into_iter()
-        .partition(|row| row.source == EventSource::Ticketmaster);
-    let kept_others: Vec<EventRow> = others
-        .into_iter()
-        .filter(|row| !tm_rows.iter().any(|tm| same_gig(row, tm)))
-        .collect();
-    tm_rows.into_iter().chain(kept_others).collect()
+/// Collapse listings of one gig under one artist into the strongest
+/// match, ties going to the source earlier in `order`. The kept row's
+/// `first_seen` becomes its group's earliest, so a gig a second source
+/// picks up later never reads as new. Returns date order.
+pub fn dedupe(concerts: Vec<MatchedConcert>, order: &[EventSource]) -> Vec<MatchedConcert> {
+    let rank = |matched: &MatchedConcert| {
+        let event = &matched.concert.event;
+        let source = order
+            .iter()
+            .position(|source| *source == event.source)
+            .unwrap_or(order.len());
+        (event.confidence != Confidence::Mbid, source)
+    };
+    let mut ranked = concerts;
+    ranked.sort_by_key(rank);
+    let mut kept: Vec<MatchedConcert> = Vec::with_capacity(ranked.len());
+    for matched in ranked {
+        let event = &matched.concert.event;
+        match kept.iter_mut().find(|winner| {
+            winner.concert.event.artist_mbid_lower == event.artist_mbid_lower
+                && same_gig(&winner.concert.event, event)
+        }) {
+            Some(winner) => {
+                winner.concert.first_seen =
+                    winner.concert.first_seen.min(matched.concert.first_seen);
+            }
+            None => kept.push(matched),
+        }
+    }
+    kept.sort_by(|a, b| {
+        let (a, b) = (&a.concert.event, &b.concert.event);
+        (&a.local_date, &a.event_name).cmp(&(&b.local_date, &b.event_name))
+    });
+    kept
 }
 
 /// Distance when the event falls in the city's radius, `Some(None)` for a
@@ -366,57 +238,87 @@ pub fn filter_to_cities(concerts: Vec<StoredConcert>, cities: &[EventCity]) -> V
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use super::*;
-    use droppedneedle_providers::ticketmaster::TmExternalId;
 
-    fn attraction(id: &str, name: &str, mbids: &[&str]) -> TmAttraction {
-        let links = (!mbids.is_empty()).then(|| {
-            HashMap::from([(
-                "musicbrainz".to_owned(),
-                mbids
-                    .iter()
-                    .map(|mbid| TmExternalId {
-                        id: Some((*mbid).to_owned()),
-                    })
-                    .collect(),
-            )])
-        });
-        TmAttraction {
-            id: id.to_owned(),
-            name: name.to_owned(),
-            external_links: links,
+    fn gig(
+        source: EventSource,
+        artist: &str,
+        confidence: Confidence,
+        first_seen: i64,
+    ) -> MatchedConcert {
+        MatchedConcert {
+            concert: StoredConcert {
+                event: EventRow {
+                    source,
+                    source_event_id: format!("{}-{artist}", source.as_str()),
+                    artist_mbid_lower: artist.to_owned(),
+                    artist_name: artist.to_owned(),
+                    event_name: "Gig".to_owned(),
+                    local_date: "2027-01-01".to_owned(),
+                    status: ConcertStatus::Scheduled,
+                    confidence,
+                    venue_name: Some("The Hall".to_owned()),
+                    city: None,
+                    region: None,
+                    country_code: None,
+                    latitude: None,
+                    longitude: None,
+                    start_text: None,
+                    ticket_url: None,
+                },
+                artist_mbid: artist.to_owned(),
+                first_seen,
+            },
+            matched_city: "Town".to_owned(),
+            distance_km: None,
         }
     }
 
-    // The resolution rules decide whose gigs a user sees; a regression here
-    // silently shows tribute acts or hides the real band.
+    fn winners(kept: &[MatchedConcert]) -> Vec<(EventSource, &str, i64)> {
+        kept.iter()
+            .map(|m| {
+                (
+                    m.concert.event.source,
+                    m.concert.event.artist_mbid_lower.as_str(),
+                    m.concert.first_seen,
+                )
+            })
+            .collect()
+    }
+
+    // Which listing a user sees for a gig: the MBID-grade match first, then
+    // the admin's order; co-headliners stay apart; the earliest sighting
+    // keeps a re-listed gig from reading as new.
     #[test]
-    fn tm_resolution_prefers_mbid_and_vetoes_conflicting_names() {
-        let ours = "aaaaaaaa-0000-0000-0000-000000000001";
-        let found = pick_tm_attraction(
-            &[
-                attraction("dj", "Fontaines D.C. DJ Set", &[]),
-                attraction("real", "Fontaines DC", &[ours]),
+    fn dedupe_prefers_match_strength_then_order() {
+        let skiddle_first = [EventSource::Skiddle, EventSource::Ticketmaster];
+        let kept = dedupe(
+            vec![
+                gig(EventSource::Skiddle, "a", Confidence::Name, 5),
+                gig(EventSource::Ticketmaster, "a", Confidence::Mbid, 9),
+                gig(EventSource::Skiddle, "b", Confidence::Name, 7),
             ],
-            "Fontaines D.C.",
-            ours,
+            &skiddle_first,
         );
-        assert_eq!(found, (Some("real".to_owned()), TmBasis::Mbid));
+        assert_eq!(
+            winners(&kept),
+            [
+                (EventSource::Ticketmaster, "a", 5),
+                (EventSource::Skiddle, "b", 7)
+            ]
+        );
 
-        let vetoed = pick_tm_attraction(
-            &[attraction("other", "Fontaines D.C.", &["bbbb"])],
-            "Fontaines D.C.",
-            ours,
+        let tied = vec![
+            gig(EventSource::Ticketmaster, "a", Confidence::Name, 1),
+            gig(EventSource::Skiddle, "a", Confidence::Name, 2),
+        ];
+        assert_eq!(
+            winners(&dedupe(tied.clone(), &skiddle_first)),
+            [(EventSource::Skiddle, "a", 1)]
         );
-        assert_eq!(vetoed, (None, TmBasis::None));
-
-        let by_name = pick_tm_attraction(
-            &[attraction("named", "fontaines dc", &[])],
-            "Fontaines D.C.",
-            ours,
+        assert_eq!(
+            winners(&dedupe(tied, &EventSource::ALL)),
+            [(EventSource::Ticketmaster, "a", 1)]
         );
-        assert_eq!(by_name, (Some("named".to_owned()), TmBasis::ExactName));
     }
 }

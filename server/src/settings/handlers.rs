@@ -33,9 +33,9 @@ use droppedneedle_kernel::error::ApiError;
 use droppedneedle_kernel::extract::ValidJson;
 use droppedneedle_kernel::runtime_config::Masked;
 use droppedneedle_kernel::runtime_config::secret_sections::{
-    EventsSettings, JellyfinConnection, LastFmSettings, NavidromeConnection, NewznabIndexer,
-    NzbgetConnection, OidcConnection, PlexConnection, ProwlarrConnection, SabnzbdConnection,
-    SlskdConnection, YouTubeConnection,
+    EventSource, EventsSettings, JellyfinConnection, LastFmSettings, NavidromeConnection,
+    NewznabIndexer, NzbgetConnection, OidcConnection, PlexConnection, ProwlarrConnection,
+    SabnzbdConnection, SlskdConnection, YouTubeConnection,
 };
 use droppedneedle_kernel::runtime_config::sections::{
     DeemixConnection, DownloadPolicy, LibraryScanSchedule, SecuritySettings, SoundAnalysisSettings,
@@ -545,43 +545,25 @@ pub async fn verify_youtube(
         .map_err(ApiError::from)
 }
 
-/// Test the submitted Ticketmaster key (a masked key tests the stored one).
+/// Test the submitted key of one live-events source (a masked key tests
+/// the stored one).
 #[utoipa::path(
     post,
     tag = "settings",
-    path = "/api/v3/settings/events/test-ticketmaster",
+    path = "/api/v3/settings/events/test/{source}",
+    params(("source" = EventSource, Path, description = "Events source")),
     request_body = EventsSettings,
     responses((status = 200, description = "Verify verdict", body = VerifyConnectionResponse))
 )]
-pub async fn test_ticketmaster(
+pub async fn test_events_source(
     State(settings): State<SettingsSetup>,
     _caller: Admin,
+    Path(source): Path<EventSource>,
     ValidJson(body): ValidJson<Masked<EventsSettings>>,
 ) -> JsonResult<VerifyConnectionResponse> {
     settings
         .service()
-        .verify_ticketmaster(body)
-        .await
-        .map(Json)
-        .map_err(ApiError::from)
-}
-
-/// Test the submitted Skiddle key (a masked key tests the stored one).
-#[utoipa::path(
-    post,
-    tag = "settings",
-    path = "/api/v3/settings/events/test-skiddle",
-    request_body = EventsSettings,
-    responses((status = 200, description = "Verify verdict", body = VerifyConnectionResponse))
-)]
-pub async fn test_skiddle(
-    State(settings): State<SettingsSetup>,
-    _caller: Admin,
-    ValidJson(body): ValidJson<Masked<EventsSettings>>,
-) -> JsonResult<VerifyConnectionResponse> {
-    settings
-        .service()
-        .verify_skiddle(body)
+        .verify_events_source(source, body)
         .await
         .map(Json)
         .map_err(ApiError::from)

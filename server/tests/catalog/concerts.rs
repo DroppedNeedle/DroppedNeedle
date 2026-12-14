@@ -1,8 +1,10 @@
 //! Concerts end to end: a sweep against scripted Ticketmaster and Skiddle
-//! fakes fills the feed, the routes narrow it to the user's city, the seen
-//! marker clears the badge, a second sweep keeps first-seen times and
-//! deletes what vanished upstream, and a sweep while Ticketmaster's daily
-//! allowance is spent fails the artist without touching its listings.
+//! fakes fills the feed, the routes narrow it to the user's city and fold a
+//! gig both sources list into the MBID-grade row, the seen marker clears
+//! the badge, a second sweep keeps first-seen times and deletes what
+//! vanished upstream, a sweep while Ticketmaster's daily allowance is spent
+//! fails the artist without touching its listings, and a source switched
+//! off keeps its rows.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -130,7 +132,8 @@ fn fakes(
             "/sk/events/search/",
             get(|| async {
                 axum::Json(json!({"error": 0, "totalcount": "2", "results": [
-                    // Same gig as Ticketmaster's: dropped by the dedupe.
+                    // Same gig as Ticketmaster's: stored, folded into
+                    // Ticketmaster's MBID-grade row when listed.
                     {"id": "sk-o2", "eventname": "The Band", "date": day(10),
                      "cancelled": "0", "rescheduledDate": "", "ticketUrl": "",
                      "link": "https://sk.example/o2",
@@ -252,10 +255,12 @@ async fn sweep_fills_feed_and_routes_narrow_it_to_saved_cities() {
     let stop = droppedneedle_kernel::jobs::CancellationToken::new();
     let sweep = setup.sweep().without_delay();
 
+    // One check per source. Skiddle's copy of the Liverpool gig is not new:
+    // Ticketmaster, swept first, already holds it.
     let (_, first) = sweep.run(None, &stop).await.unwrap();
     assert_eq!(
         (first.artists_swept, first.events_new, first.errors),
-        (1, 3, 0)
+        (2, 3, 0)
     );
     let notified: Vec<(String, usize)> = recorder
         .0
@@ -264,7 +269,15 @@ async fn sweep_fills_feed_and_routes_narrow_it_to_saved_cities() {
         .iter()
         .map(|(user, event)| (user.clone(), event.new_events))
         .collect();
-    assert_eq!(notified, [("u1".to_owned(), 3), ("u2".to_owned(), 3)]);
+    assert_eq!(
+        notified,
+        [
+            ("u1".to_owned(), 2),
+            ("u2".to_owned(), 2),
+            ("u1".to_owned(), 1),
+            ("u2".to_owned(), 1)
+        ]
+    );
 
     // No cities yet: nothing to show, nothing unseen.
     let (status, body) = call(&app, "GET", "/api/v3/following/concerts", None).await;
@@ -311,12 +324,11 @@ async fn sweep_fills_feed_and_routes_narrow_it_to_saved_cities() {
     assert_eq!(body, json!({"count": 0}));
 
     // Second sweep: resolutions come from the cache and the vanished
-    // Ticketmaster gig goes. Skiddle's copy of it is no longer a duplicate,
-    // so it is the one new row; the surviving row keeps its first-seen time,
-    // so the badge counts only the new one.
+    // Ticketmaster gig goes. Skiddle's copy of it now shows, but it was
+    // stored, and seen, with the first sweep, so nothing is new.
     drop_o2.store(true, Ordering::SeqCst);
     let (_, second) = sweep.run(None, &stop).await.unwrap();
-    assert_eq!((second.events_new, second.errors), (1, 0));
+    assert_eq!((second.events_new, second.errors), (0, 0));
     assert_eq!(attraction_calls.load(Ordering::SeqCst), 1);
     let (_, body) = call(&app, "GET", "/api/v3/following/concerts", None).await;
     let ids: Vec<&str> = body["items"]
@@ -327,7 +339,7 @@ async fn sweep_fills_feed_and_routes_narrow_it_to_saved_cities() {
         .collect();
     assert_eq!(ids, ["sk-cavern", "sk-o2"]);
     let (_, body) = call(&app, "GET", "/api/v3/following/concerts/unseen-count", None).await;
-    assert_eq!(body, json!({"count": 1}));
+    assert_eq!(body, json!({"count": 0}));
 
     // Ticketmaster's daily allowance runs out, resetting in two minutes.
     // The sweep counts the artist as failed and keeps every listing it had;
@@ -348,6 +360,22 @@ async fn sweep_fills_feed_and_routes_narrow_it_to_saved_cities() {
         .filter_map(|item| item["source_event_id"].as_str())
         .collect();
     assert_eq!(kept, ["sk-cavern", "sk-o2"]);
+
+    // Skiddle switched off: its rows stay while the other source sweeps.
+    config
+        .save_secret_blocking(EventsSettings {
+            enabled: true,
+            ticketmaster_enabled: true,
+            ticketmaster_api_key: Secret::new("tm-key"),
+            skiddle_enabled: false,
+            skiddle_api_key: Secret::new("sk-key"),
+            ..EventsSettings::default()
+        })
+        .unwrap();
+    let (_, fifth) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(fifth.artists_swept, 1);
+    let (_, body) = call(&app, "GET", "/api/v3/following/concerts", None).await;
+    assert_eq!(body["total"], 2, "{body}");
 
     // Bad input stays a 400 in the shared envelope.
     let (status, body) = call(

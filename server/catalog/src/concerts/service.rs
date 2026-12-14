@@ -2,19 +2,20 @@
 //!
 //! Concerts are feed rows for the user's follows (or the whole feed in
 //! library sweep scope, where the shared library's gigs belong to
-//! everyone), narrowed to the user's saved cities. One user's candidates
-//! number in the hundreds at most, so the city filter runs here rather
-//! than in SQL. A user with no cities sees nothing; the page walks them
+//! everyone), narrowed to the user's saved cities, with one gig listed by
+//! several sources folded into one. One user's candidates number in the
+//! hundreds at most, so the city filter and the fold run here rather than
+//! in SQL. A user with no cities sees nothing; the page walks them
 //! into adding one.
 
 use std::sync::Arc;
 
-use super::matching::{MatchedConcert, filter_to_cities};
+use super::matching::{MatchedConcert, dedupe, filter_to_cities};
 use super::models::{
     CitySearchResponse, CitySearchResult, Concert, ConcertsResponse, EventCitiesResponse,
     EventCity, EventCityInput, MAX_CITIES,
 };
-use super::sources::Sources;
+use super::providers::Sources;
 use super::store::{ConcertsStore, StoreError};
 use super::{ActiveSources, today};
 use droppedneedle_kernel::clock::Clock;
@@ -82,34 +83,29 @@ impl ConcertsService {
         ActiveSources::read(&self.settings)
     }
 
-    /// Candidate rows for the user, optionally only those first seen after
-    /// `discovered_after` (unix milliseconds).
-    async fn candidates(
-        &self,
-        user_id: &str,
-        discovered_after: Option<i64>,
-    ) -> Result<Vec<super::matching::StoredConcert>, ConcertsError> {
+    /// The user's upcoming gigs in their cities, one row per gig, date
+    /// ascending. Empty without cities.
+    async fn gigs(&self, user_id: &str) -> Result<Vec<MatchedConcert>, ConcertsError> {
+        let cities = self.store.cities(user_id).await?;
+        if cities.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (scope, order) = ActiveSources::view(&self.settings);
+        let user = (scope != EventsSweepScope::Library).then_some(user_id);
         let min_date = today(self.clock.as_ref()).to_string();
-        let library_scope = ActiveSources::scope(&self.settings) == EventsSweepScope::Library;
-        let user = (!library_scope).then_some(user_id);
-        Ok(self
-            .store
-            .concerts(user, &min_date, discovered_after)
-            .await?)
+        let candidates = self.store.concerts(user, &min_date).await?;
+        Ok(dedupe(filter_to_cities(candidates, &cities), &order))
     }
 
     /// Upcoming gigs in the user's cities, date ascending.
     pub async fn list(&self, user_id: &str) -> Result<ConcertsResponse, ConcertsError> {
         let configured = self.active().is_some();
-        let cities = self.store.cities(user_id).await?;
-        let items: Vec<Concert> = if cities.is_empty() {
-            Vec::new()
-        } else {
-            filter_to_cities(self.candidates(user_id, None).await?, &cities)
-                .into_iter()
-                .map(concert_view)
-                .collect()
-        };
+        let items: Vec<Concert> = self
+            .gigs(user_id)
+            .await?
+            .into_iter()
+            .map(concert_view)
+            .collect();
         Ok(ConcertsResponse {
             configured,
             total: items.len(),
@@ -119,13 +115,13 @@ impl ConcertsService {
 
     /// Gigs in the user's cities first seen since they last looked.
     pub async fn unseen_count(&self, user_id: &str) -> Result<usize, ConcertsError> {
-        let cities = self.store.cities(user_id).await?;
-        if cities.is_empty() {
-            return Ok(0);
-        }
         let seen_at = self.store.seen_at(user_id).await?;
-        let fresh = self.candidates(user_id, Some(seen_at)).await?;
-        Ok(filter_to_cities(fresh, &cities).len())
+        Ok(self
+            .gigs(user_id)
+            .await?
+            .iter()
+            .filter(|gig| gig.concert.first_seen > seen_at)
+            .count())
     }
 
     /// Stamp the user's seen marker.

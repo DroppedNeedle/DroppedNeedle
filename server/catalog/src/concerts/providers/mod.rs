@@ -1,8 +1,14 @@
-//! The three outside services the concerts feature calls: which service,
-//! with which key. Pacing, retries and rests after rate limits or a run of
-//! failures are the provider executor's, on each service's rate row. API
-//! keys are not stored here: callers pass the key they read from settings
-//! for this run.
+//! The outside services the concerts feature calls. Each events source
+//! has a file of its own that resolves an artist to the source's own
+//! artist entity and maps its events onto feed rows; [`Sources`] picks the
+//! file by [`EventSource`]. The city picker's geocoder sits beside them.
+//!
+//! Pacing, retries and rests after rate limits or a run of failures are
+//! the provider executor's, on each service's rate row. API keys are not
+//! stored here: callers pass the key they read from settings for this run.
+
+mod skiddle;
+mod ticketmaster;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -12,9 +18,11 @@ use droppedneedle_providers::Providers;
 use droppedneedle_providers::RequestPriority;
 use droppedneedle_providers::error::ProviderError;
 use droppedneedle_providers::geocoding::{DEFAULT_CITY_COUNT, GeoCity, GeocodingClient};
-use droppedneedle_providers::skiddle::{self, SkiddleArtist, SkiddleClient, SkiddleEvent};
-use droppedneedle_providers::ticketmaster::{self, TicketmasterClient, TmAttraction, TmEvent};
+use droppedneedle_providers::skiddle::SkiddleClient;
+use droppedneedle_providers::ticketmaster::TicketmasterClient;
 
+use super::matching::{EventRow, MatchBasis, SweepArtist};
+use super::models::EventSource;
 use super::sweep::FETCH_TIMEOUT;
 
 /// How long a city search result stays cached in memory (7 days).
@@ -22,7 +30,17 @@ const CITY_CACHE_TTL: Duration = Duration::from_secs(7 * 24 * 3_600);
 /// Upper bound on cached city search queries.
 const CITY_CACHE_MAX_ENTRIES: usize = 256;
 
-/// The concerts feature's view of Ticketmaster, Skiddle and the geocoder.
+/// An artist resolved to a source's own artist entities. No ids means
+/// the source does not list the artist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolution {
+    /// How the ids were matched.
+    pub basis: MatchBasis,
+    /// The source's artist ids.
+    pub ids: Vec<String>,
+}
+
+/// The concerts feature's view of the events sources and the geocoder.
 #[derive(Debug)]
 pub struct Sources {
     ticketmaster: TicketmasterClient,
@@ -42,75 +60,35 @@ impl Sources {
         }
     }
 
-    /// Ticketmaster music attractions matching a name.
-    pub async fn tm_attractions(
+    /// Resolve an artist on `source`.
+    pub async fn resolve(
         &self,
+        source: EventSource,
         key: &str,
-        name: &str,
-        priority: RequestPriority,
-    ) -> Result<Vec<TmAttraction>, ProviderError> {
-        rested(
-            ticketmaster::SOURCE,
-            self.ticketmaster.cooling_for(),
-            self.ticketmaster.resting_after_failures(),
-            priority,
-        )?;
-        self.ticketmaster
-            .search_attractions(key, name, priority)
-            .await
+        artist: &SweepArtist,
+    ) -> Result<Resolution, ProviderError> {
+        match source {
+            EventSource::Ticketmaster => {
+                ticketmaster::resolve(&self.ticketmaster, key, artist).await
+            }
+            EventSource::Skiddle => skiddle::resolve(&self.skiddle, key, artist).await,
+        }
     }
 
-    /// Upcoming Ticketmaster events for one attraction, every page; each
-    /// page is retried on its own.
-    pub async fn tm_events(
+    /// Upcoming events on `source` for a resolved artist.
+    pub async fn events(
         &self,
+        source: EventSource,
         key: &str,
-        attraction_id: &str,
-        priority: RequestPriority,
-    ) -> Result<Vec<TmEvent>, ProviderError> {
-        rested(
-            ticketmaster::SOURCE,
-            self.ticketmaster.cooling_for(),
-            self.ticketmaster.resting_after_failures(),
-            priority,
-        )?;
-        self.ticketmaster
-            .events_for_attraction(key, attraction_id, priority)
-            .await
-    }
-
-    /// Skiddle acts matching a name.
-    pub async fn skiddle_artists(
-        &self,
-        key: &str,
-        name: &str,
-        priority: RequestPriority,
-    ) -> Result<Vec<SkiddleArtist>, ProviderError> {
-        rested(
-            skiddle::SOURCE,
-            self.skiddle.cooling_for(),
-            self.skiddle.resting_after_failures(),
-            priority,
-        )?;
-        self.skiddle.search_artists(key, name, priority).await
-    }
-
-    /// Upcoming Skiddle events for one Skiddle artist id.
-    pub async fn skiddle_events(
-        &self,
-        key: &str,
-        artist_id: &str,
-        priority: RequestPriority,
-    ) -> Result<Vec<SkiddleEvent>, ProviderError> {
-        rested(
-            skiddle::SOURCE,
-            self.skiddle.cooling_for(),
-            self.skiddle.resting_after_failures(),
-            priority,
-        )?;
-        self.skiddle
-            .events_for_artist(key, artist_id, priority)
-            .await
+        artist: &SweepArtist,
+        resolution: &Resolution,
+    ) -> Result<Vec<EventRow>, ProviderError> {
+        match source {
+            EventSource::Ticketmaster => {
+                ticketmaster::events(&self.ticketmaster, key, artist, resolution).await
+            }
+            EventSource::Skiddle => skiddle::events(&self.skiddle, key, artist, resolution).await,
+        }
     }
 
     /// Cities matching a search, best first, cached in memory for 7 days.

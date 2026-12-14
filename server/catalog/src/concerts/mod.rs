@@ -1,14 +1,14 @@
 //! Concerts: upcoming gigs for followed artists, near the cities each user
 //! picks.
 //!
-//! A daily sweep ([`sweep`]) walks the followed artists through
-//! Ticketmaster and Skiddle and keeps one shared feed in SQLite
-//! ([`store`]). The routes ([`handlers`]) read that feed through
-//! [`service`], narrow it to the caller's cities, keep the caller's city
-//! list, count what is new since they last looked, and proxy city search
-//! to the Open-Meteo geocoder. [`sources`] names the three outside
-//! services, which send through the provider executor. [`events`] is the
-//! seam for the `concerts_new` push.
+//! A daily sweep ([`sweep`]) walks the followed artists through each
+//! enabled events source and keeps one shared feed in SQLite ([`store`]).
+//! The routes ([`handlers`]) read that feed through [`service`], narrow it
+//! to the caller's cities, fold one gig listed by several sources into one,
+//! keep the caller's city list, count what is new since they last looked,
+//! and proxy city search to the Open-Meteo geocoder. [`providers`] holds
+//! each source's rules and the geocoder, all sent through the provider
+//! executor. [`events`] is the seam for the `concerts_new` push.
 //!
 //! Settings come from the `events` section and are read per call (routes)
 //! or per run (sweep), so a key change applies without a restart.
@@ -21,8 +21,8 @@ pub mod events;
 pub mod handlers;
 pub mod matching;
 pub mod models;
+pub mod providers;
 pub mod service;
-pub mod sources;
 pub(crate) mod sql;
 pub mod store;
 pub mod sweep;
@@ -32,7 +32,9 @@ use std::sync::Arc;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::Db;
 use droppedneedle_kernel::platform::Platform;
-use droppedneedle_kernel::runtime_config::secret_sections::{EventsSettings, EventsSweepScope};
+use droppedneedle_kernel::runtime_config::secret_sections::{
+    EventSource, EventsSettings, EventsSweepScope,
+};
 use droppedneedle_kernel::runtime_config::{Live as LiveSettings, Plain, Secret};
 use droppedneedle_providers::Providers;
 
@@ -46,7 +48,7 @@ pub use sweep::ConcertsSweep;
 pub struct ConcertsSetup {
     store: store::ConcertsStore,
     settings: LiveSettings<EventsSettings>,
-    sources: Arc<sources::Sources>,
+    sources: Arc<providers::Sources>,
     events: Arc<dyn ConcertsEvents>,
     clock: Arc<dyn Clock>,
 }
@@ -76,7 +78,7 @@ impl ConcertsSetup {
         Self {
             store: store::ConcertsStore::new(db),
             settings,
-            sources: Arc::new(sources::Sources::new(providers)),
+            sources: Arc::new(providers::Sources::new(providers)),
             events,
             clock,
         }
@@ -107,10 +109,8 @@ impl ConcertsSetup {
 /// The events settings that matter for one call or run.
 #[derive(Debug, Clone)]
 pub(crate) struct ActiveSources {
-    /// Ticketmaster key when that source is on and keyed.
-    pub ticketmaster: Option<Secret>,
-    /// Skiddle key when that source is on and keyed.
-    pub skiddle: Option<Secret>,
+    /// Each source that is on and keyed, with its key.
+    pub sources: Vec<(EventSource, Secret)>,
     /// Which artists the sweep covers.
     pub scope: EventsSweepScope,
 }
@@ -123,23 +123,32 @@ impl ActiveSources {
         if !settings.enabled {
             return None;
         }
-        let keyed = |on: bool, key: Secret| (on && !key.is_empty()).then_some(key);
-        let active = Self {
-            ticketmaster: keyed(
-                settings.ticketmaster_enabled,
-                settings.ticketmaster_api_key.clone(),
-            ),
-            skiddle: keyed(settings.skiddle_enabled, settings.skiddle_api_key.clone()),
+        let sources: Vec<(EventSource, Secret)> = EventSource::ALL
+            .into_iter()
+            .filter_map(|source| {
+                let (on, key) = match source {
+                    EventSource::Ticketmaster => (
+                        settings.ticketmaster_enabled,
+                        &settings.ticketmaster_api_key,
+                    ),
+                    EventSource::Skiddle => (settings.skiddle_enabled, &settings.skiddle_api_key),
+                };
+                (on && !key.is_empty()).then(|| (source, key.clone()))
+            })
+            .collect();
+        (!sources.is_empty()).then_some(Self {
+            sources,
             scope: settings.sweep_scope,
-        };
-        (active.ticketmaster.is_some() || active.skiddle.is_some()).then_some(active)
+        })
     }
 
-    /// The configured sweep scope, whether or not a source is ready.
-    pub fn scope(settings: &LiveSettings<EventsSettings>) -> EventsSweepScope {
-        read_settings(settings)
-            .map(|settings| settings.sweep_scope)
-            .unwrap_or_default()
+    /// The configured sweep scope and source order, whether or not a
+    /// source is ready.
+    pub fn view(settings: &LiveSettings<EventsSettings>) -> (EventsSweepScope, Vec<EventSource>) {
+        read_settings(settings).map_or_else(
+            || (EventsSweepScope::default(), EventSource::ALL.to_vec()),
+            |settings| (settings.sweep_scope, settings.source_order.clone()),
+        )
     }
 }
 

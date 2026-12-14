@@ -147,6 +147,21 @@ pub enum EventsSweepScope {
     Library,
 }
 
+/// Where a live-event listing came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EventSource {
+    /// Ticketmaster Discovery.
+    Ticketmaster,
+    /// Skiddle (UK and Ireland).
+    Skiddle,
+}
+
+crate::spelled!(EventSource {
+    Ticketmaster => "ticketmaster",
+    Skiddle => "skiddle",
+});
+
 /// Upcoming-events sources. The sweep runs daily at `poll_time`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
@@ -167,6 +182,10 @@ pub struct EventsSettings {
     pub poll_time: String,
     /// Sweep scope.
     pub sweep_scope: EventsSweepScope,
+    /// Which source's listing wins when two sources list the same gig
+    /// with equally strong artist matches, first wins. Always holds every
+    /// source once.
+    pub source_order: Vec<EventSource>,
 }
 
 impl Default for EventsSettings {
@@ -179,6 +198,7 @@ impl Default for EventsSettings {
             skiddle_api_key: Secret::default(),
             poll_time: "06:00".to_owned(),
             sweep_scope: EventsSweepScope::Followed,
+            source_order: EventSource::ALL.to_vec(),
         }
     }
 }
@@ -196,6 +216,18 @@ impl Section for EventsSettings {
             });
         }
         Ok(())
+    }
+
+    /// Drop repeated sources and append any missing one in the default
+    /// order, so a source added in a later release joins at the end.
+    fn normalize(&mut self) {
+        let mut order = Vec::with_capacity(EventSource::ALL.len());
+        for source in self.source_order.iter().chain(EventSource::ALL.iter()) {
+            if !order.contains(source) {
+                order.push(*source);
+            }
+        }
+        self.source_order = order;
     }
 }
 

@@ -5,12 +5,14 @@
 		createSaveEventsSettingsMutation,
 		createTestEventsSourceMutation,
 		getEventsSettingsQuery,
+		type EventSource,
 		type EventsSettings
 	} from '$lib/features/settings/queries/SectionSettingsQueries.svelte';
-	import { ExternalLink } from 'lucide-svelte';
+	import { ChevronDown, ChevronUp, ExternalLink } from 'lucide-svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import Field from '$lib/ui/Field.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
 	import Input from '$lib/ui/Input.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SaveBar from '$lib/ui/SaveBar.svelte';
@@ -25,20 +27,50 @@
 
 	const testSource = createTestEventsSourceMutation();
 
+	type SourceMeta = {
+		label: string;
+		blurb: string;
+		enabled: 'ticketmaster_enabled' | 'skiddle_enabled';
+		key: 'ticketmaster_api_key' | 'skiddle_api_key';
+		keyLabel: string;
+		placeholder: string;
+		signup: string;
+	};
+
+	const SOURCES: Record<EventSource, SourceMeta> = {
+		ticketmaster: {
+			label: 'Ticketmaster',
+			blurb: 'Worldwide coverage (USA + most of Europe). Free key, 5,000 calls/day.',
+			enabled: 'ticketmaster_enabled',
+			key: 'ticketmaster_api_key',
+			keyLabel: 'Consumer key',
+			placeholder: 'Consumer Key from developer.ticketmaster.com',
+			signup: 'https://developer.ticketmaster.com/'
+		},
+		skiddle: {
+			label: 'Skiddle',
+			blurb: 'Covers the UK & Ireland: small venues, club nights, festivals.',
+			enabled: 'skiddle_enabled',
+			key: 'skiddle_api_key',
+			keyLabel: 'API key',
+			placeholder: 'API key from skiddle.com/api',
+			signup: 'https://www.skiddle.com/api/join.php'
+		}
+	};
+
 	// Each source has its own test, beside its key.
 	type TestState = { testing: boolean; message: string; valid: boolean };
-	let ticketmasterTest = $state<TestState>({ testing: false, message: '', valid: false });
-	let skiddleTest = $state<TestState>({ testing: false, message: '', valid: false });
+	const tests = $state<Record<EventSource, TestState>>({
+		ticketmaster: { testing: false, message: '', valid: false },
+		skiddle: { testing: false, message: '', valid: false }
+	});
 
-	async function runTest(
-		provider: 'ticketmaster' | 'skiddle',
-		state: TestState,
-		draft: EventsSettings
-	) {
+	async function runTest(source: EventSource, draft: EventsSettings) {
+		const state = tests[source];
 		state.testing = true;
 		state.message = '';
 		try {
-			const result = await testSource.mutateAsync({ provider, body: $state.snapshot(draft) });
+			const result = await testSource.mutateAsync({ source, body: $state.snapshot(draft) });
 			state.valid = result.valid;
 			state.message = result.message;
 		} catch {
@@ -47,6 +79,14 @@
 		} finally {
 			state.testing = false;
 		}
+	}
+
+	function move(draft: EventsSettings, index: number, delta: number) {
+		const target = index + delta;
+		const order = [...draft.source_order];
+		if (target < 0 || target >= order.length) return;
+		[order[index], order[target]] = [order[target], order[index]];
+		draft.source_order = order;
 	}
 </script>
 
@@ -100,113 +140,85 @@
 						</fieldset>
 					</Card>
 
-					<Card variant="bordered" padding="md">
-						<div class="space-y-3">
-							<div class="flex items-center justify-between gap-3">
-								<div>
-									<p class="font-medium">Ticketmaster</p>
-									<p class="text-xs text-muted">
-										Worldwide coverage (USA + most of Europe). Free key, 5,000 calls/day.
-									</p>
-								</div>
-								<input
-									type="checkbox"
-									class="toggle toggle-sm toggle-primary shrink-0"
-									bind:checked={draft.ticketmaster_enabled}
-									aria-label="Enable Ticketmaster"
-								/>
-							</div>
-							<SecretField
-								label="Consumer key"
-								mask={SECRET_MASK}
-								placeholder="Consumer Key from developer.ticketmaster.com"
-								bind:value={draft.ticketmaster_api_key}
-								error={section.fieldError('ticketmaster_api_key', 'Consumer key')}
-							/>
-							<div class="flex flex-wrap items-center gap-3">
-								<Button
-									variant="outline"
-									size="sm"
-									pill
-									loading={ticketmasterTest.testing}
-									onclick={() => runTest('ticketmaster', ticketmasterTest, draft)}
-								>
-									Test
-								</Button>
-								{#if ticketmasterTest.message}
-									<p
-										class="text-sm"
-										class:text-success={ticketmasterTest.valid}
-										class:text-error={!ticketmasterTest.valid}
+					<div class="space-y-2">
+						<p class="text-sm text-muted">
+							When two sources list the same gig, the listing matched to the artist's MusicBrainz ID
+							is shown, then the one from the source higher in this list.
+						</p>
+						{#each draft.source_order as source, index (source)}
+							{@const meta = SOURCES[source]}
+							{@const test = tests[source]}
+							<Card variant="bordered" padding="md">
+								<div class="space-y-3">
+									<div class="flex items-center justify-between gap-3">
+										<div>
+											<p class="font-medium">{meta.label}</p>
+											<p class="text-xs text-muted">{meta.blurb}</p>
+										</div>
+										<div class="flex shrink-0 items-center gap-1">
+											<IconButton
+												label={`Move ${meta.label} up`}
+												icon={ChevronUp}
+												size="xs"
+												shape="square"
+												disabled={index === 0}
+												onclick={() => move(draft, index, -1)}
+											/>
+											<IconButton
+												label={`Move ${meta.label} down`}
+												icon={ChevronDown}
+												size="xs"
+												shape="square"
+												disabled={index === draft.source_order.length - 1}
+												onclick={() => move(draft, index, 1)}
+											/>
+											<input
+												type="checkbox"
+												class="toggle toggle-sm toggle-primary ml-2"
+												bind:checked={draft[meta.enabled]}
+												aria-label={`Enable ${meta.label}`}
+											/>
+										</div>
+									</div>
+									<SecretField
+										label={meta.keyLabel}
+										mask={SECRET_MASK}
+										placeholder={meta.placeholder}
+										bind:value={draft[meta.key]}
+										error={section.fieldError(meta.key, meta.keyLabel)}
+									/>
+									<div class="flex flex-wrap items-center gap-3">
+										<Button
+											variant="outline"
+											size="sm"
+											pill
+											loading={test.testing}
+											onclick={() => runTest(source, draft)}
+										>
+											Test
+										</Button>
+										{#if test.message}
+											<p
+												class="text-sm"
+												class:text-success={test.valid}
+												class:text-error={!test.valid}
+											>
+												{test.message}
+											</p>
+										{/if}
+									</div>
+									<a
+										href={meta.signup}
+										target="_blank"
+										rel="noopener noreferrer"
+										class="flex w-fit items-center gap-1 text-xs text-muted transition-colors hover:text-primary"
 									>
-										{ticketmasterTest.message}
-									</p>
-								{/if}
-							</div>
-							<a
-								href="https://developer.ticketmaster.com/"
-								target="_blank"
-								rel="noopener noreferrer"
-								class="flex w-fit items-center gap-1 text-xs text-muted transition-colors hover:text-primary"
-							>
-								<ExternalLink class="h-3 w-3" aria-hidden="true" /> Get a free Ticketmaster key
-							</a>
-						</div>
-					</Card>
-
-					<Card variant="bordered" padding="md">
-						<div class="space-y-3">
-							<div class="flex items-center justify-between gap-3">
-								<div>
-									<p class="font-medium">Skiddle</p>
-									<p class="text-xs text-muted">
-										Covers the UK & Ireland: small venues, club nights, festivals.
-									</p>
+										<ExternalLink class="h-3 w-3" aria-hidden="true" /> Get a free {meta.label} key
+									</a>
 								</div>
-								<input
-									type="checkbox"
-									class="toggle toggle-sm toggle-primary shrink-0"
-									bind:checked={draft.skiddle_enabled}
-									aria-label="Enable Skiddle"
-								/>
-							</div>
-							<SecretField
-								label="API key"
-								mask={SECRET_MASK}
-								placeholder="API key from skiddle.com/api"
-								bind:value={draft.skiddle_api_key}
-								error={section.fieldError('skiddle_api_key', 'API key')}
-							/>
-							<div class="flex flex-wrap items-center gap-3">
-								<Button
-									variant="outline"
-									size="sm"
-									pill
-									loading={skiddleTest.testing}
-									onclick={() => runTest('skiddle', skiddleTest, draft)}
-								>
-									Test
-								</Button>
-								{#if skiddleTest.message}
-									<p
-										class="text-sm"
-										class:text-success={skiddleTest.valid}
-										class:text-error={!skiddleTest.valid}
-									>
-										{skiddleTest.message}
-									</p>
-								{/if}
-							</div>
-							<a
-								href="https://www.skiddle.com/api/join.php"
-								target="_blank"
-								rel="noopener noreferrer"
-								class="flex w-fit items-center gap-1 text-xs text-muted transition-colors hover:text-primary"
-							>
-								<ExternalLink class="h-3 w-3" aria-hidden="true" /> Get a free Skiddle key
-							</a>
-						</div>
-					</Card>
+							</Card>
+						{/each}
+					</div>
 
 					<Field
 						label="Check for new events daily at"

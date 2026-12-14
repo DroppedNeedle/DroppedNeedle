@@ -195,12 +195,11 @@ wanted_watches
 [catalog]
 catalog_artist_albums
 catalog_artist_event_checks
+catalog_artist_event_resolutions
+catalog_artist_event_source_ids
 catalog_artist_genres
 catalog_artist_listeners
 catalog_artist_neighbours
-catalog_artist_skiddle_ids
-catalog_artist_skiddle_resolutions
-catalog_artist_tm_attractions
 catalog_background_read_days
 catalog_band_links
 catalog_cached_pages

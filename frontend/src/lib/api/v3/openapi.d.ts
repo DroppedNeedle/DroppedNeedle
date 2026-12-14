@@ -10183,7 +10183,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v3/settings/events/test-skiddle": {
+    "/api/v3/settings/events/test/{source}": {
         parameters: {
             query?: never;
             header?: never;
@@ -10192,25 +10192,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Test the submitted Skiddle key (a masked key tests the stored one). */
-        post: operations["test_skiddle"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v3/settings/events/test-ticketmaster": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Test the submitted Ticketmaster key (a masked key tests the stored one). */
-        post: operations["test_ticketmaster"];
+        /**
+         * Test the submitted key of one live-events source (a masked key tests
+         *     the stored one).
+         */
+        post: operations["test_events_source"];
         delete?: never;
         options?: never;
         head?: never;
@@ -18457,7 +18443,7 @@ export interface components {
             radius_km: number;
         };
         /**
-         * @description Where a feed row came from.
+         * @description Where a live-event listing came from.
          * @enum {string}
          */
         EventSource: "ticketmaster" | "skiddle";
@@ -18483,6 +18469,16 @@ export interface components {
              * @default false
              */
             skiddle_enabled: boolean;
+            /**
+             * @description Which source's listing wins when two sources list the same gig
+             *     with equally strong artist matches, first wins. Always holds every
+             *     source once.
+             * @default [
+             *       "ticketmaster",
+             *       "skiddle"
+             *     ]
+             */
+            source_order: components["schemas"]["EventSource"][];
             /**
              * @description Sweep scope.
              * @default followed
@@ -60977,35 +60973,14 @@ export interface operations {
             };
         };
     };
-    test_skiddle: {
+    test_events_source: {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["EventsSettings"];
+            path: {
+                /** @description Events source */
+                source: components["schemas"]["EventSource"];
             };
-        };
-        responses: {
-            /** @description Verify verdict */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["VerifyConnectionResponse"];
-                };
-            };
-        };
-    };
-    test_ticketmaster: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
             cookie?: never;
         };
         requestBody: {

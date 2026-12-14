@@ -178,17 +178,14 @@ impl VerifyProbes for FakeProbes {
         })
     }
 
-    fn ticketmaster<'a>(&'a self, key: &'a str) -> BoxFuture<'a, ProbeVerdict> {
+    fn events_source<'a>(
+        &'a self,
+        source: droppedneedle_kernel::runtime_config::secret_sections::EventSource,
+        key: &'a str,
+    ) -> BoxFuture<'a, ProbeVerdict> {
         Box::pin(async move {
-            self.recorded("ticketmaster", &[key]);
-            self.verdict("ticketmaster")
-        })
-    }
-
-    fn skiddle<'a>(&'a self, key: &'a str) -> BoxFuture<'a, ProbeVerdict> {
-        Box::pin(async move {
-            self.recorded("skiddle", &[key]);
-            self.verdict("skiddle")
+            self.recorded(source.as_str(), &[key]);
+            self.verdict(source.as_str())
         })
     }
 
@@ -1310,20 +1307,48 @@ async fn live_probes_answer_honest_verdicts() {
         "API key is invalid or YouTube Data API is not enabled."
     );
 
-    assert!(probes.ticketmaster("key").await.valid);
-    assert!(!unreachable.ticketmaster("key").await.valid);
+    use droppedneedle_kernel::runtime_config::secret_sections::EventSource;
+    assert!(
+        probes
+            .events_source(EventSource::Ticketmaster, "key")
+            .await
+            .valid
+    );
+    assert!(
+        !unreachable
+            .events_source(EventSource::Ticketmaster, "key")
+            .await
+            .valid
+    );
     // A rate limit says to wait, not that the key is bad; while the row
     // rests, a check of another key gets the same answer without sending.
     for key in ["limited", "key"] {
-        let resting = probes.ticketmaster(key).await;
+        let resting = probes.events_source(EventSource::Ticketmaster, key).await;
         assert!(!resting.valid);
         assert_eq!(
             resting.message,
             "Ticketmaster asked us to wait; try again in about 2 minutes."
         );
     }
-    assert!(probes.skiddle("key").await.valid);
-    assert!(!probes.skiddle("bad").await.valid);
+    assert!(
+        probes
+            .events_source(EventSource::Skiddle, "key")
+            .await
+            .valid
+    );
+    assert!(
+        !probes
+            .events_source(EventSource::Skiddle, "bad")
+            .await
+            .valid
+    );
+    assert_eq!(
+        probes
+            .events_source(EventSource::Skiddle, " ")
+            .await
+            .message,
+        "An API key is required."
+    );
 
     let slskd = probes.slskd(&base, "key").await;
     assert!(slskd.valid, "{}", slskd.message);

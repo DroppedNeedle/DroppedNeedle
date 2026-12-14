@@ -1,4 +1,4 @@
-//! Wire shapes for the concerts routes, plus the two enums the feed stores.
+//! Wire shapes for the concerts routes, plus the enums the feed stores.
 //!
 //! Field names and meanings match what the city picker and the events page
 //! already read.
@@ -6,20 +6,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-/// Where a feed row came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum EventSource {
-    /// Ticketmaster Discovery.
-    Ticketmaster,
-    /// Skiddle (UK and Ireland).
-    Skiddle,
-}
-
-droppedneedle_kernel::spelled!(EventSource {
-    Ticketmaster => "ticketmaster",
-    Skiddle => "skiddle",
-});
+pub use droppedneedle_kernel::runtime_config::secret_sections::EventSource;
 
 /// Whether the gig is still on. Ticketmaster's `postponed` reads as
 /// rescheduled: the gig is not happening on its listed date.
