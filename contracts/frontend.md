@@ -14,6 +14,8 @@ automatically.
   `src/lib/features/public.json` (enforced by ESLint + spec). Shared layers:
   `lib/ui` (the kit), `lib/media`, `lib/shell`, `lib/queries`.
 - Stores hold client and session state only (never server-fetched domain data).
+- A choice kept per person in the browser goes through `createUserChoice`
+  (`lib/stores/userChoice.svelte.ts`), never its own localStorage code.
 
 ## Data fetching, caching and reactivity
 
@@ -117,7 +119,7 @@ automatically.
   (never `querySelector`), fake the API with typed contract fixtures via
   `lib/test/api.ts`, and render with a real `QueryClient` (`renderWithQuery`).
   Never mock query modules, the API client, or TanStack Query.
-- Pure logic with no DOM belongs in fast Node `.test.ts` files (if it meets the
+- Pure logic with no DOM belongs in fast Node `.spec.ts` files (if it meets the
   keep bar), never Playwright browser specs (`*.svelte.spec.ts`).
 - When editing a frontend module, run every spec that mocks it as well as the
   touched specs.
