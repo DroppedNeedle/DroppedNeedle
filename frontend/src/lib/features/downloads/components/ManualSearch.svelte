@@ -224,7 +224,7 @@
 						{broadening ? 'Searching...' : 'Search any edition'}
 					</Button>
 				{/if}
-				{#if job.status === 'completed' && job.release_group_mbid}
+				{#if (job.status === 'completed' || (job.status === 'failed' && job.reason?.code === 'sources_failed')) && job.release_group_mbid}
 					<Button
 						variant="ghost"
 						size="xs"

@@ -6,7 +6,8 @@
 //! `usenet` to add releases (with an NZB URL) to the SABnzbd pipeline.
 //!
 //! This module only speaks to plugins: typed calls, time budgets, and
-//! "absence, not failure" fallbacks (a failing search is no results).
+//! [`Gathered`] answers (a failing search drops only that plugin's results
+//! and marks the answer incomplete).
 //! Ranking and the download
 //! worker live in `acquire`, which applies the same quality, size, term
 //! and quarantine rules to plugin results as to every other source.
@@ -20,7 +21,7 @@ use super::super::host::{LoadedPlugin, PluginHost};
 use super::super::manifest::Capability;
 use super::super::protocol::methods;
 use super::super::runtime::CallError;
-use super::{call, decode};
+use super::{Gathered, answer, call, decode};
 
 /// Search budget the plugin is told about.
 const SEARCH_BUDGET: Duration = Duration::from_secs(30);
@@ -176,7 +177,7 @@ impl PluginHost {
     }
 
     /// Album search across every indexer feeding `source_key`. A failing
-    /// indexer drops only its own results.
+    /// indexer drops only its own results and marks the answer incomplete.
     pub async fn search_album(
         &self,
         source_key: &str,
@@ -184,7 +185,7 @@ impl PluginHost {
         album_title: &str,
         year: Option<i64>,
         track_count: Option<i64>,
-    ) -> Vec<PluginSearchResult> {
+    ) -> Gathered<Vec<PluginSearchResult>> {
         let params = json!({
             "artist_name": artist_name,
             "album_title": album_title,
@@ -195,14 +196,15 @@ impl PluginHost {
         self.search(source_key, methods::SEARCH_ALBUM, params).await
     }
 
-    /// Track search across every indexer feeding `source_key`.
+    /// Track search across every indexer feeding `source_key`. A failing
+    /// indexer drops only its own results and marks the answer incomplete.
     pub async fn search_track(
         &self,
         source_key: &str,
         artist_name: &str,
         track_title: &str,
         album_title: Option<&str>,
-    ) -> Vec<PluginSearchResult> {
+    ) -> Gathered<Vec<PluginSearchResult>> {
         let params = json!({
             "artist_name": artist_name,
             "track_title": track_title,
@@ -218,23 +220,25 @@ impl PluginHost {
         source_key: &str,
         method: &str,
         params: Value,
-    ) -> Vec<PluginSearchResult> {
+    ) -> Gathered<Vec<PluginSearchResult>> {
         let indexers = self.indexers_for(source_key);
         let answers = futures_util::future::join_all(indexers.iter().map(|plugin| {
-            let params = params.clone();
-            async move {
-                let value = call(plugin, method, params, SEARCH_BUDGET + SEARCH_GRACE)
-                    .await
-                    .ok()?;
-                decode::<Vec<PluginSearchResult>>(plugin, method, value).ok()
-            }
+            answer::<Vec<PluginSearchResult>>(
+                plugin,
+                method,
+                params.clone(),
+                SEARCH_BUDGET + SEARCH_GRACE,
+            )
         }))
         .await;
-        answers
+        let complete = answers.iter().all(Result::is_ok);
+        let value = answers
             .into_iter()
             .flatten()
+            .flatten()
             .flat_map(|results| results.into_iter().take(RESULTS_PER_SEARCH))
-            .collect()
+            .collect();
+        Gathered { value, complete }
     }
 
     /// Start one download on the client serving `request.source`.

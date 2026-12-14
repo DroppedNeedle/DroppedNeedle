@@ -36,9 +36,10 @@ use self::store::{JobPayload, JobRow, JobStatus, JobStore, NewJob, PickRefusal, 
 use super::dispatch::DispatchOrigin;
 use super::downloads::journal::Journal;
 use super::downloads::source_tag::SourceTag;
-use super::downloads::sources::DownloadSource;
+use super::downloads::sources::{DownloadSource, SourceError};
 use super::downloads::store::{NewTask, TaskDetails, TaskRow};
 use super::edition::{EditionMode, library_holds};
+use super::reason::Reason;
 use super::requests::error::RequestsError;
 use super::requests::ledger::{WantedWatch, WatchKind, WatchState};
 use super::requests::quota::QuotaLedger;
@@ -58,7 +59,7 @@ const SOURCE_TIMEOUT: Duration = Duration::from_secs(150);
 pub enum SearchReason {
     /// No source is turned on.
     NoSources,
-    /// Every source failed to answer.
+    /// One or more sources failed to answer and no copy was found.
     SourcesFailed,
     /// The server restarted while the search ran.
     Interrupted,
@@ -98,7 +99,7 @@ impl SearchReason {
     pub fn text(self) -> &'static str {
         match self {
             Self::NoSources => "No download source is turned on.",
-            Self::SourcesFailed => "None of your download sources answered the search.",
+            Self::SourcesFailed => "No copy found, and not every download source answered.",
             Self::Interrupted => "The search stopped because DroppedNeedle restarted.",
             Self::NothingFound => "No source has this album right now.",
             Self::Expired => "This search is from an older version of DroppedNeedle.",
@@ -112,7 +113,7 @@ impl SearchReason {
                 "Turn on slskd, SABnzbd, NZBGet, Deemix or a plugin source in Settings, Download Client."
             }
             Self::SourcesFailed => {
-                "Check that your download clients are running and reachable, then search again."
+                "Check that your download clients and indexers are running, then search again."
             }
             Self::Interrupted | Self::Expired => "Search again.",
             Self::NothingFound => {
@@ -353,7 +354,7 @@ impl SearchJobs {
         };
         let policy_revision = self.worker.policy_revision();
         let sources = self.worker.sources_now();
-        let (mut candidates, failed) = search_sources(&sources, &target, &job.id).await;
+        let (mut candidates, failed, _) = search_sources(&sources, &target, &job.id).await;
         let mut tracks_total = (!target.tracklist.is_empty()).then_some(target.tracklist.len());
         if edition_mode == EditionMode::AnyOfGroup
             && let Some(group) = job.release_group_mbid.as_deref()
@@ -375,7 +376,7 @@ impl SearchJobs {
             tracks_total = Some(fit.tracks);
         }
         let count = candidates.len();
-        let (status, reason) = if count == 0 && failed > 0 && failed == sources.len() {
+        let (status, reason) = if count == 0 && failed > 0 {
             (JobStatus::Failed, Some(SearchReason::SourcesFailed.code()))
         } else {
             (JobStatus::Completed, None)
@@ -718,29 +719,39 @@ impl SearchJobs {
 
 /// Ask every source at once for the target's album. Candidates come back
 /// grouped by source in the order given (the configured try order), each
-/// source's best first, numbered in that order. Answers the candidates and
-/// how many sources failed or timed out; a failing source only drops its
-/// own group.
+/// source's best first, numbered in that order. Answers the candidates,
+/// how many sources failed or timed out, and whether one of them was away:
+/// any failure but a source that answered without its indexers or tracklist
+/// ([`Reason::SourceUnanswered`]). A failing source only drops its own group.
 pub async fn search_sources(
     sources: &[Arc<dyn DownloadSource>],
     target: &SearchTarget,
     job_id: &str,
-) -> (Vec<Candidate>, usize) {
+) -> (Vec<Candidate>, usize, bool) {
     let searches = sources.iter().map(|source| async move {
         let found = tokio::time::timeout(SOURCE_TIMEOUT, source.search(target)).await;
         (source.tag().to_string(), found)
     });
     let mut candidates: Vec<Candidate> = Vec::new();
     let mut failed = 0;
+    let mut source_away = false;
     for (source, found) in futures_util::future::join_all(searches).await {
         match found {
             Ok(Ok(found)) => candidates.extend(found),
             Ok(Err(error)) => {
                 failed += 1;
+                source_away |= !matches!(
+                    error,
+                    SourceError::Rejected {
+                        reason: Reason::SourceUnanswered,
+                        ..
+                    }
+                );
                 tracing::warn!(job_id, source, %error, "album search: source failed");
             }
             Err(_) => {
                 failed += 1;
+                source_away = true;
                 tracing::warn!(job_id, source, "album search: source timed out");
             }
         }
@@ -748,7 +759,7 @@ pub async fn search_sources(
     for (index, candidate) in candidates.iter_mut().enumerate() {
         candidate.view.candidate_index = index;
     }
-    (candidates, failed)
+    (candidates, failed, source_away)
 }
 
 /// Why a job can no longer be picked from.

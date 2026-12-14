@@ -1593,7 +1593,8 @@ async fn newznab_query_ladder() {
     )]);
     let hits = indexer
         .search_album("Drake", "Honestly, Nevermind", None, USER)
-        .await;
+        .await
+        .hits;
     assert_eq!(hits.len(), 1);
     assert!(hits[0].usenet.title.contains("Honestly_Nevermind"));
     let queries: Vec<String> = log.calls().iter().map(|call| call.q.clone()).collect();
@@ -1603,8 +1604,9 @@ async fn newznab_query_ladder() {
     );
 
     // A genuinely empty (but punctuated) query runs both rungs, then gives up.
-    let hits = indexer.search_album("x", "xyzzynomatch,", None, USER).await;
-    assert!(hits.is_empty());
+    let search = indexer.search_album("x", "xyzzynomatch,", None, USER).await;
+    assert!(search.hits.is_empty());
+    assert!(search.complete);
     assert_eq!(log.calls().len(), 4);
 
     // Diacritic and German spelling folds: ASCII diacritic fold first, then
@@ -1612,7 +1614,8 @@ async fn newznab_query_ladder() {
     let before = log.calls().len();
     let hits = indexer
         .search_album("ä ö ü ß", "Ä Ö Ü ẞ xyzzynomatch", None, USER)
-        .await;
+        .await
+        .hits;
     assert!(hits.is_empty());
     let queries: Vec<String> = log.calls()[before..]
         .iter()
@@ -1631,7 +1634,8 @@ async fn newznab_query_ladder() {
     let before = log.calls().len();
     let hits = indexer
         .search_album("Marteria", "Zum Glu\u{0308}ck nfd xyzzynomatch", None, USER)
-        .await;
+        .await
+        .hits;
     assert!(hits.is_empty());
     let queries: Vec<String> = log.calls()[before..]
         .iter()
@@ -1653,7 +1657,7 @@ async fn newznab_query_ladder() {
         ("Marteria", "Zum Glueck idempotent xyzzynomatch"),
     ] {
         let before = log.calls().len();
-        let hits = indexer.search_album(artist, album, None, USER).await;
+        let hits = indexer.search_album(artist, album, None, USER).await.hits;
         assert!(hits.is_empty());
         assert_eq!(
             log.calls().len() - before,
@@ -1664,7 +1668,8 @@ async fn newznab_query_ladder() {
     let before = log.calls().len();
     let hits = indexer
         .search_album("Cafe\u{0301}", "xyzzynomatch", None, USER)
-        .await;
+        .await
+        .hits;
     assert!(hits.is_empty());
     let queries: Vec<String> = log.calls()[before..]
         .iter()
@@ -1679,7 +1684,8 @@ async fn newznab_query_ladder() {
     let before = log.calls().len();
     let hits = indexer
         .search_album("Marteria", "Zum Glück xyzzynomatch", None, USER)
-        .await;
+        .await
+        .hits;
     assert!(hits.is_empty());
     let queries: Vec<String> = log.calls()[before..]
         .iter()
@@ -1698,7 +1704,8 @@ async fn newznab_query_ladder() {
     let before = log.calls().len();
     let hits = indexer
         .search_album("Mötley Crüe", "Honestly, Nevermind", None, USER)
-        .await;
+        .await
+        .hits;
     assert_eq!(hits.len(), 1);
     let queries: Vec<String> = log.calls()[before..]
         .iter()
@@ -1716,7 +1723,8 @@ async fn newznab_query_ladder() {
     let before = log.calls().len();
     let hits = indexer
         .search_album("Mötley Crüe", "xyzzynomatch,", None, USER)
-        .await;
+        .await
+        .hits;
     assert!(hits.is_empty());
     let queries: Vec<String> = log.calls()[before..]
         .iter()
@@ -1748,10 +1756,11 @@ async fn newznab_query_ladder() {
         Duration::from_secs(300),
         TIMEOUT,
     );
-    let hits = prowlarr
+    let search = prowlarr
         .search_album("Mötley Crüe", "Girls, Girls, Girls", TIMEOUT)
         .await;
-    assert!(hits.is_empty());
+    assert!(search.hits.is_empty());
+    assert!(search.complete);
     let p_queries: Vec<String> = prowlarr_log
         .calls()
         .iter()
@@ -1778,10 +1787,11 @@ async fn newznab_query_ladder() {
         "L",
         1,
     )]);
-    let hits = indexer
+    let search = indexer
         .search_album("Drake", "Honestly, Nevermind", None, USER)
         .await;
-    assert!(hits.is_empty());
+    assert!(search.hits.is_empty());
+    assert!(!search.complete);
     assert_eq!(log.calls().len(), 1);
 
     // The retry rung forces t=search even when caps offers t=music.
@@ -1797,7 +1807,8 @@ async fn newznab_query_ladder() {
     )]);
     let hits = indexer
         .search_album("Drake", "Honestly, Nevermind", None, USER)
-        .await;
+        .await
+        .hits;
     assert_eq!(hits.len(), 1);
     let recorded = log.calls();
     let kinds: Vec<&str> = recorded.iter().map(|call| call.kind.as_str()).collect();
@@ -1829,7 +1840,8 @@ async fn newznab_fanout() {
     ]);
     let hits = indexer
         .search_album("Radiohead", "In Rainbows", None, USER)
-        .await;
+        .await
+        .hits;
     let flac: Vec<_> = hits
         .iter()
         .filter(|hit| hit.usenet.title.contains("REETKEVER"))
@@ -1838,7 +1850,7 @@ async fn newznab_fanout() {
     assert_eq!(flac[0].usenet.grabs, Some(999), "priority copy wins");
     assert!(hits.iter().any(|hit| hit.usenet.title.contains("MP3-320")));
 
-    // One member erroring (auth) never fails the pool.
+    // One member erroring (auth) never fails the pool, and marks it incomplete.
     let bad_log = NewznabMock::new();
     let (bad_base, _bad) = serve_loopback(bad_log.router(NewznabScenario::AuthError))
         .await
@@ -1847,10 +1859,11 @@ async fn newznab_fanout() {
         entry_for(newznab_client(&bad_base, "bad", "Bad"), "bad", "Bad", 0),
         entry_for(newznab_client(&ds_base, "ds", "DS"), "ds", "DS", 1),
     ]);
-    let hits = indexer
+    let search = indexer
         .search_album("Radiohead", "In Rainbows", None, USER)
         .await;
-    assert_eq!(hits.len(), 3);
+    assert_eq!(search.hits.len(), 3);
+    assert!(!search.complete);
 
     // A dead caps fetch keeps the indexer on permissive defaults.
     let dead_log = NewznabMock::new();
@@ -1865,11 +1878,12 @@ async fn newznab_fanout() {
     )]);
     let hits = indexer
         .search_album("Radiohead", "In Rainbows", None, USER)
-        .await;
+        .await
+        .hits;
     assert_eq!(hits.len(), 3);
     assert_eq!(dead_log.calls()[0].kind, "search");
 
-    // Backoff: after a 429 the member sits out the next search.
+    // Backoff: after a 429 the member sits out the next search, both incomplete.
     let lim_log = NewznabMock::new();
     let (lim_base, _lim) = serve_loopback(lim_log.router(NewznabScenario::Http429))
         .await
@@ -1880,14 +1894,17 @@ async fn newznab_fanout() {
         "L",
         1,
     )]);
-    assert!(indexer.search_album("a", "b", None, USER).await.is_empty());
-    assert!(indexer.search_album("a", "b", None, USER).await.is_empty());
+    let first_429 = indexer.search_album("a", "b", None, USER).await;
+    assert!(first_429.hits.is_empty() && !first_429.complete);
+    let second_429 = indexer.search_album("a", "b", None, USER).await;
+    assert!(second_429.hits.is_empty() && !second_429.complete);
     assert_eq!(lim_log.calls().len(), 1);
 
     // Cache: a repeat query never re-hits the indexer.
     let hits = indexer
         .search_album("Radiohead", "In Rainbows", None, USER)
-        .await;
+        .await
+        .hits;
     assert!(hits.is_empty());
     let before = ds_log.calls().len();
     let indexer = newznab_indexer(vec![entry_for(
@@ -1900,6 +1917,7 @@ async fn newznab_fanout() {
         indexer
             .search_album("Radiohead", "In Rainbows", None, USER)
             .await
+            .hits
             .len(),
         3
     );
@@ -1907,6 +1925,7 @@ async fn newznab_fanout() {
         indexer
             .search_album("Radiohead", "In Rainbows", None, USER)
             .await
+            .hits
             .len(),
         3
     );
@@ -1927,7 +1946,7 @@ async fn newznab_fanout() {
         indexer.search_album("Radiohead", "In Rainbows", None, USER),
         indexer.search_album("Radiohead", "In Rainbows", None, USER),
     );
-    assert_eq!((first.len(), second.len()), (3, 3));
+    assert_eq!((first.hits.len(), second.hits.len()), (3, 3));
     assert_eq!(ds_log.calls().len(), before + 1);
 
     assert!(indexer.is_configured());
@@ -2254,13 +2273,10 @@ async fn transport_errors_never_carry_the_url() {
     assert!(!shown(&err).contains(MARKER), "newznab: {}", shown(&err));
 
     let indexer = newznab_indexer(vec![entry_for(client(), "dead", "Dead", 0)]);
-    assert!(
-        indexer
-            .search_album("Radiohead", "In Rainbows", None, USER)
-            .await
-            .is_empty(),
-        "newznab"
-    );
+    let dead = indexer
+        .search_album("Radiohead", "In Rainbows", None, USER)
+        .await;
+    assert!(dead.hits.is_empty() && !dead.complete, "newznab");
     let text = logged(&logs);
     assert!(
         text.contains("newznab indexer search failed"),
@@ -2285,13 +2301,10 @@ async fn transport_errors_never_carry_the_url() {
         Duration::from_secs(300),
         TIMEOUT,
     );
-    assert!(
-        indexer
-            .search_album("Radiohead", "In Rainbows", TIMEOUT)
-            .await
-            .is_empty(),
-        "prowlarr"
-    );
+    let dead = indexer
+        .search_album("Radiohead", "In Rainbows", TIMEOUT)
+        .await;
+    assert!(dead.hits.is_empty() && !dead.complete, "prowlarr");
     let text = logged(&logs);
     assert!(text.contains("prowlarr search failed"), "prowlarr: {text}");
     assert!(!text.contains(MARKER), "prowlarr: {text}");
@@ -2915,7 +2928,8 @@ async fn newznab_cache_key_post_caps_avoids_duplicate_t_search_calls_and_falls_b
 
     let hits = indexer
         .search_album("Portishead", "Dummy", Some(1994), USER)
-        .await;
+        .await
+        .hits;
     assert_eq!(hits.len(), 1);
     assert_eq!(
         *a_calls.lock().expect("lock"),
@@ -2939,7 +2953,8 @@ async fn newznab_cache_key_post_caps_avoids_duplicate_t_search_calls_and_falls_b
     // FanOutMeta so it still escalates to Rung 1 & Rung 2 with 0 new HTTP calls.
     let repeat = indexer
         .search_album("Portishead", "Dummy", Some(1994), USER)
-        .await;
+        .await
+        .hits;
     assert_eq!(repeat.len(), 1);
     assert_eq!(a_calls.lock().expect("lock").len(), 3);
     assert_eq!(b_calls.lock().expect("lock").len(), 1);
@@ -2985,18 +3000,17 @@ async fn newznab_cache_key_post_caps_avoids_duplicate_t_search_calls_and_falls_b
         "D",
         1,
     )]);
-    assert!(
-        d_indexer
-            .search_album("Portishead", "Dummy", Some(1994), USER)
-            .await
-            .is_empty()
-    );
+    let first = d_indexer
+        .search_album("Portishead", "Dummy", Some(1994), USER)
+        .await;
+    assert!(first.hits.is_empty() && !first.complete);
     d_fail_rung1.store(false, std::sync::atomic::Ordering::SeqCst);
     let second = d_indexer
         .search_album("Portishead", "Dummy", Some(1994), USER)
         .await;
+    assert!(second.complete);
     assert_eq!(
-        second.len(),
+        second.hits.len(),
         1,
         "cached empty Rung 0 must preserve FanOutMeta and escalate to Rung 1"
     );
@@ -3042,7 +3056,8 @@ async fn newznab_cache_key_post_caps_avoids_duplicate_t_search_calls_and_falls_b
     ]);
     let hits = ac_indexer
         .search_album("Portishead", "Dummy", Some(1994), USER)
-        .await;
+        .await
+        .hits;
     assert_eq!(hits.len(), 1);
     assert_eq!(
         *c_calls.lock().expect("lock"),
@@ -3056,7 +3071,8 @@ async fn newznab_cache_key_post_caps_avoids_duplicate_t_search_calls_and_falls_b
     // Repeat search hits the cached t=search entry on indexer C with 0 extra HTTP calls.
     let repeat_hits = ac_indexer
         .search_album("Portishead", "Dummy", Some(1994), USER)
-        .await;
+        .await
+        .hits;
     assert_eq!(repeat_hits.len(), 1);
     assert_eq!(
         c_calls.lock().expect("lock").len(),
@@ -3087,7 +3103,8 @@ async fn newznab_and_prowlarr_use_primary_artist_diacritics_and_stripped_album_f
             None,
             USER,
         )
-        .await;
+        .await
+        .hits;
     assert!(hits.is_empty());
     let queries: Vec<String> = log.calls().iter().map(|call| call.q.clone()).collect();
     assert_eq!(
@@ -3104,7 +3121,8 @@ async fn newznab_and_prowlarr_use_primary_artist_diacritics_and_stripped_album_f
     let before = log.calls().len();
     let hits = indexer
         .search_track("Artist feat. Guest", "xyzzynomatch", USER)
-        .await;
+        .await
+        .hits;
     assert!(hits.is_empty());
     let track_queries: Vec<String> = log.calls()[before..]
         .iter()
@@ -3134,7 +3152,8 @@ async fn newznab_and_prowlarr_use_primary_artist_diacritics_and_stripped_album_f
             "Ágætis byrjun (Deluxe Edition)",
             TIMEOUT,
         )
-        .await;
+        .await
+        .hits;
     assert!(hits.is_empty());
     let p_queries: Vec<String> = prowlarr_log
         .calls()
@@ -3154,7 +3173,8 @@ async fn newznab_and_prowlarr_use_primary_artist_diacritics_and_stripped_album_f
     let before = prowlarr_log.calls().len();
     let hits = prowlarr
         .search_track("Artist feat. Guest", "Song Name", TIMEOUT)
-        .await;
+        .await
+        .hits;
     assert!(hits.is_empty());
     let p_track_queries: Vec<String> = prowlarr_log.calls()[before..]
         .iter()

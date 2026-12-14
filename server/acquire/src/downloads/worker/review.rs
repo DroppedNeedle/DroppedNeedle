@@ -302,6 +302,7 @@ impl DownloadWorker {
         let Look {
             candidates,
             failed,
+            source_away,
             fitted,
             verdict: judged,
         } = look(
@@ -326,7 +327,9 @@ impl DownloadWorker {
         let outcome = match judged {
             // A parked album keeps waiting, now on what there is today.
             Verdict::Nothing if replaces.is_some() => ReviewOutcome::Park,
-            Verdict::Nothing if upgrade && failed == 0 && !serves_request => {
+            // An automatic upgrade ends here, with no second search, unless a
+            // source was away: then the normal search decides.
+            Verdict::Nothing if upgrade && !source_away && !serves_request => {
                 if self.settle_upgrade_now(&task.id, self.now_unix_f64()).await {
                     tracing::info!(
                         task_id = %task.id,

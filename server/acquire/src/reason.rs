@@ -74,6 +74,7 @@ pub enum Reason {
     Deadline,
     SourceFailed,
     NoSource,
+    SourceUnanswered,
     DownloadFailed,
     AlbumLookupUnavailable,
     RecordingUnknown,
@@ -124,7 +125,7 @@ pub enum ReasonKind {
 
 impl Reason {
     /// Every reason, in declaration order.
-    pub const ALL: [Reason; 76] = [
+    pub const ALL: [Reason; 77] = [
         Self::WeakMatch,
         Self::NoArtistEvidence,
         Self::MostlyUnmatched,
@@ -177,6 +178,7 @@ impl Reason {
         Self::Deadline,
         Self::SourceFailed,
         Self::NoSource,
+        Self::SourceUnanswered,
         Self::DownloadFailed,
         Self::AlbumLookupUnavailable,
         Self::RecordingUnknown,
@@ -310,6 +312,7 @@ impl Reason {
             Self::Deadline => "deadline",
             Self::SourceFailed => "source_failed",
             Self::NoSource => "no_source",
+            Self::SourceUnanswered => "source_unanswered",
             Self::DownloadFailed => "download_failed",
             Self::AlbumLookupUnavailable => "album_lookup_unavailable",
             Self::RecordingUnknown => "recording_unknown",
@@ -469,6 +472,9 @@ impl Reason {
             Self::Deadline => "The download took longer than the time allowed for one source.",
             Self::SourceFailed => "The source stopped sending before every file arrived.",
             Self::NoSource => "No download source had this release.",
+            Self::SourceUnanswered => {
+                "A download source didn't answer, so this release may still be out there."
+            }
             Self::DownloadFailed => "The download did not finish.",
             Self::AlbumLookupUnavailable => {
                 "MusicBrainz could not be reached to find the album this track is on."
@@ -628,6 +634,9 @@ impl Reason {
             Self::NoSource => {
                 "DroppedNeedle retries later. You can also search by hand or pick another edition."
             }
+            Self::SourceUnanswered => {
+                "DroppedNeedle retries later. If it keeps happening, check your download sources in Settings."
+            }
             Self::AlbumLookupUnavailable => {
                 "It tries again on its own. If it keeps happening, check the MusicBrainz settings."
             }
@@ -730,6 +739,7 @@ impl Reason {
             | Self::Deadline
             | Self::SourceFailed
             | Self::NoSource
+            | Self::SourceUnanswered
             | Self::DownloadFailed
             | Self::AlbumLookupUnavailable
             | Self::RecordingUnknown
@@ -818,6 +828,7 @@ impl Reason {
             | Self::SizeMismatch
             | Self::QueueGaveWay
             | Self::NoSource
+            | Self::SourceUnanswered
             | Self::AlbumLookupUnavailable
             | Self::RecordingUnknown
             | Self::NoAlbumForRecording
@@ -1046,6 +1057,7 @@ mod tests {
             (Reason::ClientDropped, FailedOver { blocklisted: false }),
             (Reason::FilesUnlisted, Waited),
             (Reason::NoSource, Unserved),
+            (Reason::SourceUnanswered, Unserved),
             (Reason::AlbumLookupUnavailable, Unserved),
             (Reason::RecordingUnknown, Unserved),
             (Reason::NoAlbumForRecording, Unserved),

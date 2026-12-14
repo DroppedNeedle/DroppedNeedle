@@ -52,7 +52,7 @@ use super::target::reasons::TrackReason;
 use super::target::releases::{album_size_bound, order_releases, order_track_releases};
 use super::target::soulseek::{self, SoulseekMiss};
 use super::target::{SearchTarget, TargetError, Targets};
-use super::usenet::indexer::{Indexer, IndexerQuery};
+use super::usenet::indexer::{Indexer, IndexerQuery, IndexerSearch};
 use super::usenet::newznab::{IndexerResult, usenet_identity};
 use super::usenet::nzbget::NzbgetError;
 use super::usenet::policy::{QualityTier, UsenetPolicy};
@@ -1382,11 +1382,7 @@ impl UsenetSource {
     /// provider's retention. Album results are ordered against the
     /// target's tracklist. Blocklisted releases are left to the caller,
     /// which needs the count found before them.
-    async fn listed(
-        &self,
-        query: &IndexerQuery<'_>,
-        priority: RequestPriority,
-    ) -> Vec<IndexerResult> {
+    async fn listed(&self, query: &IndexerQuery<'_>, priority: RequestPriority) -> IndexerSearch {
         list_usenet_releases(
             &self.indexers,
             &self.policy,
@@ -1465,9 +1461,11 @@ impl UsenetSource {
         }
         let blocked = blocklist(&self.journal, &SourceTag::Usenet).await?;
         let names = [target.artist.as_str(), target.album_title.as_str()];
-        let (mut listing, refused): (Vec<Candidate>, Vec<Candidate>) = self
+        let search = self
             .unblocked_albums(target, &blocked, RequestPriority::UserInitiated)
-            .await
+            .await;
+        let (mut listing, refused): (Vec<Candidate>, Vec<Candidate>) = search
+            .hits
             .iter()
             .filter(|hit| !self.not_an_upgrade(hit, &names, target.held_tier))
             .map(|hit| {
@@ -1481,6 +1479,12 @@ impl UsenetSource {
             .partition(|candidate| !candidate.is_refused());
         listing.extend(refused);
         listing.truncate(MAX_PER_SOURCE);
+        if listing.is_empty() && !search.complete {
+            return Err(SourceError::rejected(
+                Reason::SourceUnanswered,
+                "A Usenet indexer did not answer the search.",
+            ));
+        }
         Ok(listing)
     }
 
@@ -1491,14 +1495,12 @@ impl UsenetSource {
         target: &SearchTarget,
         blocked: &Blocklist,
         priority: RequestPriority,
-    ) -> Vec<IndexerResult> {
-        self.listed(&IndexerQuery::Album(target), priority)
-            .await
-            .into_iter()
-            .filter(|hit| {
-                !blocked.blocks(&usenet_identity(&hit.usenet.title, hit.usenet.size_bytes))
-            })
-            .collect()
+    ) -> IndexerSearch {
+        let mut search = self.listed(&IndexerQuery::Album(target), priority).await;
+        search.hits.retain(|hit| {
+            !blocked.blocks(&usenet_identity(&hit.usenet.title, hit.usenet.size_bytes))
+        });
+        search
     }
 
     /// Whether the Usenet client still lists the job in its queue or history (orphan
@@ -1594,9 +1596,11 @@ impl UsenetSource {
         // never stored. A paced grab waits for that release; another one is
         // never fetched behind the person's back.
         if let Some(Pin::Release { identity }) = &pin {
-            let found = self
+            let search = self
                 .unblocked_albums(&target, &blocked, RequestPriority::BackgroundSync)
-                .await
+                .await;
+            let found = search
+                .hits
                 .into_iter()
                 .find(|hit| usenet_identity(&hit.usenet.title, hit.usenet.size_bytes) == *identity);
             let Some(pick) = found else {
@@ -1609,6 +1613,12 @@ impl UsenetSource {
                         ),
                         retry_after: Some(wait.as_secs()),
                     });
+                }
+                if !search.complete {
+                    return Err(SourceError::rejected(
+                        Reason::SourceUnanswered,
+                        "A Usenet indexer did not answer when looking up the release you picked.",
+                    ));
                 }
                 return Err(SourceError::rejected(
                     Reason::NoSource,
@@ -2095,27 +2105,36 @@ async fn list_usenet_releases(
     now: f64,
     query: &IndexerQuery<'_>,
     priority: RequestPriority,
-) -> Vec<IndexerResult> {
+) -> IndexerSearch {
     let found = futures_util::future::join_all(
         indexers
             .iter()
             .map(|indexer| indexer.search(query, priority)),
     )
     .await;
+    let complete = found.iter().all(|search| search.complete);
     // The first copy of a release wins.
     let mut seen = std::collections::HashSet::new();
     let hits = found
         .into_iter()
-        .flatten()
+        .flat_map(|search| search.hits)
         .filter(|hit| seen.insert(usenet_identity(&hit.usenet.title, hit.usenet.size_bytes)))
         .filter(|hit| !hit.usenet.nzb_url.is_empty())
         .filter(|hit| hit.usenet.password <= 0)
         .filter(|hit| policy.within_retention(hit.usenet.usenet_date, now))
         .collect();
-    match query {
+    let hits = match query {
         IndexerQuery::Album(target) => order_releases(hits, target, policy),
         IndexerQuery::Track { .. } => hits,
-    }
+    };
+    IndexerSearch { hits, complete }
+}
+
+struct UsenetCandidates {
+    allowed: Vec<IndexerResult>,
+    refused: Vec<IndexerResult>,
+    not_upgrade: Vec<IndexerResult>,
+    complete: bool,
 }
 
 async fn usenet_candidates(
@@ -2124,7 +2143,7 @@ async fn usenet_candidates(
     now: f64,
     query: &IndexerQuery<'_>,
     target: &SearchTarget,
-) -> (Vec<IndexerResult>, Vec<IndexerResult>, Vec<IndexerResult>) {
+) -> UsenetCandidates {
     let names: Vec<&str> = match query {
         IndexerQuery::Album(target) => {
             let mut names = vec![target.artist.as_str(), target.album_title.as_str()];
@@ -2135,16 +2154,15 @@ async fn usenet_candidates(
         }
         IndexerQuery::Track { artist, title } => vec![*artist, *title],
     };
-    let listed = list_usenet_releases(
+    let search = list_usenet_releases(
         indexers,
         policy,
         now,
         query,
         RequestPriority::BackgroundSync,
     )
-    .await
-    .into_iter()
-    .filter(|hit| match query {
+    .await;
+    let listed = search.hits.into_iter().filter(|hit| match query {
         IndexerQuery::Album(target) => !matches!(
             super::landing::specs::preflight_edition_marker(
                 &hit.usenet.title,
@@ -2160,7 +2178,12 @@ async fn usenet_candidates(
     let (allowed, refused): (Vec<_>, Vec<_>) = upgrade_eligible
         .into_iter()
         .partition(|hit| usenet_refusals(policy, hit, &names, &target.tracklist).is_empty());
-    (allowed, refused, not_upgrade)
+    UsenetCandidates {
+        allowed,
+        refused,
+        not_upgrade,
+        complete: search.complete,
+    }
 }
 
 async fn pick_usenet_releases(
@@ -2175,29 +2198,39 @@ async fn pick_usenet_releases(
         let identity = usenet_identity(&hit.usenet.title, hit.usenet.size_bytes);
         !blocked.blocks(&identity) && !tried.contains(&identity)
     };
-    let (albums, mut refused, mut not_upgrade) = if target.has_album() {
+    let mut album_hits = if target.has_album() {
         usenet_candidates(indexers, policy, now, &IndexerQuery::Album(target), target).await
     } else {
-        (Vec::new(), Vec::new(), Vec::new())
+        UsenetCandidates {
+            allowed: Vec::new(),
+            refused: Vec::new(),
+            not_upgrade: Vec::new(),
+            complete: true,
+        }
     };
-    let album_count = albums.len();
-    let albums: Vec<IndexerResult> = albums.into_iter().filter(usable).collect();
+    let album_count = album_hits.allowed.len();
+    let albums: Vec<IndexerResult> = std::mem::take(&mut album_hits.allowed)
+        .into_iter()
+        .filter(usable)
+        .collect();
     if !albums.is_empty() {
         return Ok((albums, None));
     }
-    let miss = |refused: &[IndexerResult], not_upgrade: &[IndexerResult]| {
-        if refused.iter().any(usable) {
+    let miss = |pool: &UsenetCandidates| {
+        if pool.refused.iter().any(usable) {
             Reason::NothingAllowed
-        } else if not_upgrade.iter().any(usable) {
+        } else if !pool.complete {
+            Reason::SourceUnanswered
+        } else if pool.not_upgrade.iter().any(usable) {
             Reason::NoBetterCopy
         } else {
             Reason::NoSource
         }
     };
     let Some(track) = target.track.as_ref() else {
-        return Err(miss(&refused, &not_upgrade));
+        return Err(miss(&album_hits));
     };
-    let (found, more_refused, more_not_upgrade) = usenet_candidates(
+    let track_hits = usenet_candidates(
         indexers,
         policy,
         now,
@@ -2208,11 +2241,12 @@ async fn pick_usenet_releases(
         target,
     )
     .await;
-    refused.extend(more_refused);
-    not_upgrade.extend(more_not_upgrade);
-    let found: Vec<IndexerResult> = found.into_iter().filter(usable).collect();
+    album_hits.complete &= track_hits.complete;
+    album_hits.refused.extend(track_hits.refused);
+    album_hits.not_upgrade.extend(track_hits.not_upgrade);
+    let found: Vec<IndexerResult> = track_hits.allowed.into_iter().filter(usable).collect();
     if found.is_empty() {
-        return Err(miss(&refused, &not_upgrade));
+        return Err(miss(&album_hits));
     }
     let found = order_track_releases(found, track);
     let reason = match (track.no_album, album_count) {
@@ -2233,6 +2267,7 @@ mod tests {
     struct StaticIndexer {
         album_hits: Vec<IndexerResult>,
         track_hits: Vec<IndexerResult>,
+        complete: bool,
     }
 
     impl Indexer for StaticIndexer {
@@ -2240,12 +2275,13 @@ mod tests {
             &'a self,
             query: &'a IndexerQuery<'a>,
             _priority: RequestPriority,
-        ) -> BoxFuture<'a, Vec<IndexerResult>> {
+        ) -> BoxFuture<'a, IndexerSearch> {
             let hits = match query {
                 IndexerQuery::Album(_) => self.album_hits.clone(),
                 IndexerQuery::Track { .. } => self.track_hits.clone(),
             };
-            Box::pin(async move { hits })
+            let complete = self.complete;
+            Box::pin(async move { IndexerSearch { hits, complete } })
         }
     }
 
@@ -2323,6 +2359,7 @@ mod tests {
                 sized("Portishead - Sour Times EP [FLAC]", 300_000_000),
                 sized("Portishead - Sour Times [FLAC]", 40_000_000),
             ],
+            complete: true,
         });
         let mut single_track = timed.clone();
         single_track.track = Some(TrackWant {
@@ -2365,11 +2402,16 @@ mod tests {
                 Ok(vec![at.usenet.title]),
             ),
             (vec![over.clone()], &timed, Err(Reason::NothingAllowed)),
-            (vec![over.clone()], &gap, Ok(vec![over.usenet.title])),
+            (
+                vec![over.clone()],
+                &gap,
+                Ok(vec![over.usenet.title.clone()]),
+            ),
         ] {
             let indexer: Arc<dyn Indexer> = Arc::new(StaticIndexer {
                 album_hits: listed,
                 track_hits: Vec::new(),
+                complete: true,
             });
             let picked = pick_usenet_releases(
                 &[indexer],
@@ -2389,6 +2431,7 @@ mod tests {
         let ogg_pack: Arc<dyn Indexer> = Arc::new(StaticIndexer {
             album_hits: vec![hit("Portishead - Dummy [Discography] [OGG]", &[3000])],
             track_hits: Vec::new(),
+            complete: true,
         });
         let err = pick_usenet_releases(
             &[ogg_pack],
@@ -2407,6 +2450,7 @@ mod tests {
         let mp3_128: Arc<dyn Indexer> = Arc::new(StaticIndexer {
             album_hits: vec![hit("Portishead - Dummy [MP3 128]", &[3010])],
             track_hits: Vec::new(),
+            complete: true,
         });
         let mut upgrade = base_target();
         upgrade.is_upgrade = true;
@@ -2422,5 +2466,67 @@ mod tests {
         .await
         .expect_err("not an upgrade");
         assert_eq!(err, Reason::NoBetterCopy);
+
+        // Completeness precedence table across silent and healthy indexers.
+        let mk = |hits: Vec<IndexerResult>, complete: bool| -> Arc<dyn Indexer> {
+            Arc::new(StaticIndexer {
+                album_hits: hits,
+                track_hits: Vec::new(),
+                complete,
+            })
+        };
+        let flac = hit("Portishead - Dummy (1994) [FLAC]", &[3040]);
+        let mp3_hit = hit("Portishead - Dummy [MP3 128]", &[3010]);
+        let cases: Vec<(
+            &str,
+            Vec<Arc<dyn Indexer>>,
+            &SearchTarget,
+            Result<usize, Reason>,
+        )> = vec![
+            (
+                "silent + empty",
+                vec![mk(vec![], false), mk(vec![], true)],
+                &timed,
+                Err(Reason::SourceUnanswered),
+            ),
+            (
+                "silent + hit",
+                vec![mk(vec![], false), mk(vec![flac], true)],
+                &timed,
+                Ok(1),
+            ),
+            (
+                "all empty",
+                vec![mk(vec![], true)],
+                &timed,
+                Err(Reason::NoSource),
+            ),
+            ("none on", vec![], &timed, Err(Reason::NoSource)),
+            (
+                "silent + refused",
+                vec![mk(vec![], false), mk(vec![over], true)],
+                &timed,
+                Err(Reason::NothingAllowed),
+            ),
+            (
+                "silent + not an upgrade",
+                vec![mk(vec![], false), mk(vec![mp3_hit], true)],
+                &upgrade,
+                Err(Reason::SourceUnanswered),
+            ),
+        ];
+        for (label, indexers, target, expected) in cases {
+            let got = pick_usenet_releases(
+                &indexers,
+                &policy,
+                1_700_000_000.0,
+                target,
+                &blocked,
+                &tried,
+            )
+            .await
+            .map(|(hits, _)| hits.len());
+            assert_eq!(got, expected, "{label}");
+        }
     }
 }

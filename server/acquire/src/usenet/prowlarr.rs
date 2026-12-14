@@ -8,7 +8,7 @@
 //! `publishDate` is ISO-8601 with `Z`, and `ReleaseResource` carries no
 //! password signal. [`ProwlarrIndexer`] is the `IndexerProtocol` shape:
 //! query ladder, search cache, backoff-skip,
-//! per-call timeout; every member error maps to `[]`, never a failure.
+//! per-call timeout; member errors return empty results with `complete: false`.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -19,10 +19,9 @@ use reqwest::Client;
 use serde::Deserialize;
 
 use super::MAX_INDEXER_BODY_BYTES;
-use super::indexer::{Indexer, IndexerQuery};
-use super::newznab::{IndexerResult, UsenetRelease, newznab_retry_queries, parse_rfc2822_date};
+use super::indexer::{Indexer, IndexerQuery, IndexerSearch};
+use super::newznab::{UsenetRelease, newznab_retry_queries, parse_rfc2822_date};
 use crate::client_error::{ClientError, Service};
-use crate::downloads::source_tag::SourceTag;
 use crate::http::{decode_json, join_url, send_checked};
 use crate::slskd::query::primary_artist;
 use droppedneedle_providers::Singleflight;
@@ -380,8 +379,9 @@ type ProwlarrSearchCache = Mutex<HashMap<(String, String), (Instant, Vec<UsenetR
 /// One Prowlarr instance as an indexer: either/or with the native Newznab
 /// list (the `usenet_search_backend` selector picks the composite primary).
 /// Same shape as Newznab: query ladder, `("prowlarr", query)` search
-/// cache, rate-limit backoff-skip, per-call timeout. Every member error
-/// maps to `[]`: the fan-out never fails because of Prowlarr.
+/// cache, rate-limit backoff-skip, per-call timeout. Member errors return
+/// empty results with `complete: false` so the fan-out keeps other hits
+/// while callers know Prowlarr did not answer.
 pub struct ProwlarrIndexer {
     client: Option<ProwlarrClient>,
     categories: Vec<i32>,
@@ -429,16 +429,9 @@ impl ProwlarrIndexer {
         artist_name: &str,
         album_title: &str,
         timeout: Duration,
-    ) -> Vec<IndexerResult> {
-        let primary = primary_artist(artist_name);
-        self.search_with_ladder(primary, album_title, true, timeout)
+    ) -> IndexerSearch {
+        self.search_with_ladder(primary_artist(artist_name), album_title, true, timeout)
             .await
-            .into_iter()
-            .map(|usenet| IndexerResult {
-                source: SourceTag::Usenet,
-                usenet,
-            })
-            .collect()
     }
 
     /// Track search: free-text `primary_artist track`, same as the Newznab path.
@@ -447,35 +440,32 @@ impl ProwlarrIndexer {
         artist_name: &str,
         track_title: &str,
         timeout: Duration,
-    ) -> Vec<IndexerResult> {
-        let primary = primary_artist(artist_name);
-        self.search_with_ladder(primary, track_title, false, timeout)
+    ) -> IndexerSearch {
+        self.search_with_ladder(primary_artist(artist_name), track_title, false, timeout)
             .await
-            .into_iter()
-            .map(|usenet| IndexerResult {
-                source: SourceTag::Usenet,
-                usenet,
-            })
-            .collect()
     }
 
     /// Canonical query first; on a genuine clean empty, normalized retry
-    /// rungs (same contract as `NewznabIndexer`).
+    /// rungs (same contract as `NewznabIndexer`). An unconfigured Prowlarr
+    /// is complete (not an outage).
     async fn search_with_ladder(
         &self,
         primary: &str,
         subject: &str,
         is_album: bool,
         timeout: Duration,
-    ) -> Vec<UsenetRelease> {
+    ) -> IndexerSearch {
+        if !self.is_configured() {
+            return IndexerSearch::from_usenet(Vec::new(), true);
+        }
         let query = format!("{primary} {subject}");
         let query = query.trim();
         if query.is_empty() {
-            return Vec::new();
+            return IndexerSearch::from_usenet(Vec::new(), true);
         }
         let (mut releases, mut clean) = self.search_one(query, timeout).await;
         if !releases.is_empty() || !clean {
-            return releases;
+            return IndexerSearch::from_usenet(releases, clean);
         }
         for retry in newznab_retry_queries(primary, subject, is_album) {
             tracing::info!(
@@ -488,7 +478,7 @@ impl ProwlarrIndexer {
                 break;
             }
         }
-        releases
+        IndexerSearch::from_usenet(releases, clean)
     }
 
     /// One Prowlarr search. The bool reports a successful answer (results
@@ -496,9 +486,6 @@ impl ProwlarrIndexer {
     /// report false so the ladder never retries on their silence. Never
     /// raises.
     async fn search_one(&self, query: &str, timeout: Duration) -> (Vec<UsenetRelease>, bool) {
-        if !self.is_configured() {
-            return (Vec::new(), false);
-        }
         let now = Instant::now();
         if self
             .backoff_until
@@ -574,7 +561,7 @@ impl Indexer for ProwlarrIndexer {
         &'a self,
         query: &'a IndexerQuery<'a>,
         _priority: droppedneedle_providers::RequestPriority,
-    ) -> BoxFuture<'a, Vec<IndexerResult>> {
+    ) -> BoxFuture<'a, IndexerSearch> {
         Box::pin(async move {
             match query {
                 IndexerQuery::Album(target) => {

@@ -92,6 +92,7 @@ pub fn task_action(
             }
         }
         Reason::NoSource => "Search by hand, pick another edition, or retry later.",
+        Reason::SourceUnanswered => "Check your download sources in Settings, then retry.",
         Reason::TrackNotFound => "Retry later, request the whole album, or pick another edition.",
         Reason::AlbumLookupUnavailable => "Check the MusicBrainz settings, then retry.",
         Reason::NoAudio | Reason::Sample | Reason::WrongAlbum | Reason::AccountRefused => {

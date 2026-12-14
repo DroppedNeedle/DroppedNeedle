@@ -332,7 +332,7 @@ async fn indexer_and_download_client_pair_across_plugins() {
     )
     .await;
 
-    let results = rig
+    let gathered = rig
         .host
         .search_album(
             "plugin:local-folder-client",
@@ -342,6 +342,8 @@ async fn indexer_and_download_client_pair_across_plugins() {
             None,
         )
         .await;
+    assert!(gathered.complete);
+    let results = gathered.value;
     assert_eq!(results.len(), 1);
     assert!((results[0].score - 0.9).abs() < 1e-9);
 
