@@ -2971,6 +2971,11 @@ async fn retag_pairs_list_join_and_dismiss() {
             pair("f-old", "f-new", "tracks_elsewhere", 6000),
             pair("g-one", "g-two", "live_work", 7000),
             pair("g-two", "g-one", "mostly_missing", 8000),
+            // The worker takes a queued row at once, so each is noted here.
+            "CREATE TABLE test_remaps (local_album_id TEXT, origin TEXT); \
+             CREATE TRIGGER test_remap_queued AFTER INSERT ON library_edition_remap_queue \
+             BEGIN INSERT INTO test_remaps VALUES (NEW.local_album_id, NEW.origin); END;"
+                .to_owned(),
         ]
         .join("\n"),
     )
@@ -3162,10 +3167,14 @@ async fn retag_pairs_list_join_and_dismiss() {
     assert_eq!(reviews.len(), 1, "{reviews:?}");
     assert_eq!(reviews[0].0, "EDITION_KEPT_BY_JOIN");
     assert!(reviews[0].1.contains("rel-a-new"), "{}", reviews[0].1);
-    assert_eq!(
-        remap_row(&db, &a_new).map(|row| row.0).as_deref(),
-        Some("place_only")
-    );
+    let queued: String = db
+        .query_row(
+            "SELECT origin FROM test_remaps WHERE local_album_id = ?1",
+            [&a_new],
+            |row| row.get(0),
+        )
+        .expect("the join asks for the files to be placed");
+    assert_eq!(queued, "place_only");
     let count = |sql: &str| -> i64 {
         db.query_row(sql, [&a_new], |row| row.get(0))
             .expect("count")
