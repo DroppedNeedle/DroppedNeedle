@@ -295,7 +295,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	apiKeysChanged: [key('admin', 'api-keys', 'list')],
 	backupsChanged: [key('admin', 'system', 'backups'), key('admin', 'health', 'problems')],
 	cacheStatsChanged: [key(U, 'admin', 'cache', 'stats')],
-	anyArtistChanged: [every('artist')],
+	anyArtistChanged: [{ key: ['shared', 'artist'], dropSaved: true }, every('artist')],
 	lyricsChanged: [every('lyrics')],
 	albumVideoChanged: [key('shared', 'albums', 'youtube-link', 'u')],
 	anyDiscoverChanged: [every('discover')],

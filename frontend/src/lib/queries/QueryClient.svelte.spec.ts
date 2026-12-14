@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { get, set } from 'idb-keyval';
 import { PERSISTER_KEY_PREFIX } from '@tanstack/svelte-query-persist-client';
 import { clearPersistedQueryCache } from './IndexedDbPersister.svelte';
-import { createAppMutation } from './effects';
+import { anyArtistChanged, applyEffects, createAppMutation } from './effects';
 import {
 	invalidateMusicBrainzProviderQueries,
 	invalidateQueriesWithPersister,
@@ -235,4 +235,22 @@ it('drops a finished mutation once its component is gone', async () => {
 	await vi.waitFor(() => expect(queryClient.getMutationCache().getAll()).toHaveLength(0), {
 		timeout: 3000
 	});
+});
+
+it('drops persisted artist releases from IndexedDB when anyArtistChanged runs', async () => {
+	const releasesKey = ArtistQueryKeyFactory.releases('artist-1');
+	const unrelatedKey = LibraryQueryKeyFactory.catalog.stats('u');
+	const releasesStorageKey = await savedQuery(
+		releasesKey,
+		{ albums: [{ id: 'live-comp' }] },
+		PERSIST_PROVIDER
+	);
+	const unrelatedStorageKey = await savedQuery(unrelatedKey, { albums: 1 });
+
+	await applyEffects(anyArtistChanged());
+
+	expect(await get(releasesStorageKey)).toBeUndefined();
+	expect(await get(unrelatedStorageKey)).toEqual(
+		expect.objectContaining({ queryKey: unrelatedKey })
+	);
 });
