@@ -165,9 +165,12 @@
 					<UpgradesSection
 						bind:upgradeAllowed={draft.upgrade_allowed}
 						bind:backgroundScan={draft.background_upgrade_scan_enabled}
+						bind:scanIntervalHours={draft.background_upgrade_scan_interval_hours}
+						bind:maxPerRun={draft.background_upgrade_max_per_run}
 						bind:qualityCutoff={draft.quality_cutoff}
 						minTier={range?.quality_min ?? 'mp3_320'}
 						maxTier={range?.quality_max ?? 'lossless'}
+						fieldError={section.fieldError}
 					/>
 				</div>
 
