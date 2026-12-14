@@ -1195,6 +1195,20 @@ fn stub_app(lastfm_hits: Arc<std::sync::atomic::AtomicUsize>) -> Router {
             axum::routing::get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
         )
         .route(
+            "/login/artist",
+            axum::routing::get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                    "<title>Sign in</title>",
+                )
+            }),
+        )
+        .route("/plain/artist", axum::routing::get(|| async { "not json" }))
+        .route(
+            "/other/artist",
+            axum::routing::get(|| async { Json(json!({"status": "ok"})) }),
+        )
+        .route(
             "/.well-known/openid-configuration",
             axum::routing::get(|| async { Json(json!({"issuer": "https://stub.example"})) }),
         )
@@ -1375,6 +1389,24 @@ async fn live_probes_answer_honest_verdicts() {
     let boom = probes.musicbrainz(&mirror(format!("{base}/boom"))).await;
     assert!(!boom.valid);
     assert_eq!(boom.message, "MusicBrainz verification returned HTTP 500.");
+    let plain = probes.musicbrainz(&mirror(format!("{base}/plain"))).await;
+    assert!(!plain.valid);
+    assert_eq!(
+        plain.message,
+        "MusicBrainz sent an answer DroppedNeedle can't read. Check the URL."
+    );
+    let other = probes.musicbrainz(&mirror(format!("{base}/other"))).await;
+    assert!(!other.valid);
+    assert_eq!(
+        other.message,
+        "MusicBrainz sent an answer DroppedNeedle can't read. Check the URL."
+    );
+    let login = probes.musicbrainz(&mirror(format!("{base}/login"))).await;
+    assert!(!login.valid);
+    assert_eq!(
+        login.message,
+        "MusicBrainz didn't send an API answer. Check the URL or try again shortly."
+    );
 
     let oidc = probes.oidc(&base).await;
     assert!(oidc.valid);

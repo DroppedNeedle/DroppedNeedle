@@ -893,16 +893,26 @@ impl VerifyProbes for LiveProbes {
                 .await;
             match checked {
                 Ok(()) => ProbeVerdict::ok("Connected to MusicBrainz."),
-                Err(error) => ProbeVerdict::provider_failed(
-                    asked_to_wait("MusicBrainz", &error)
-                        .or_else(|| {
-                            status_of(&error).map(|status| {
-                                format!("MusicBrainz verification returned HTTP {status}.")
-                            })
-                        })
-                        .unwrap_or_else(|| "Could not connect to MusicBrainz.".to_owned()),
-                    error,
-                ),
+                Err(error) => {
+                    let message = asked_to_wait("MusicBrainz", &error).unwrap_or_else(|| {
+                        match &error {
+                            ProviderError::Unavailable { .. } => {
+                                "MusicBrainz didn't send an API answer. Check the URL or try again shortly."
+                                    .to_owned()
+                            }
+                            ProviderError::Payload { .. } => {
+                                "MusicBrainz sent an answer DroppedNeedle can't read. Check the URL."
+                                    .to_owned()
+                            }
+                            other => status_of(other)
+                                .map(|status| {
+                                    format!("MusicBrainz verification returned HTTP {status}.")
+                                })
+                                .unwrap_or_else(|| "Could not connect to MusicBrainz.".to_owned()),
+                        }
+                    });
+                    ProbeVerdict::provider_failed(message, error)
+                }
             }
         })
     }
