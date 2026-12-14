@@ -58,7 +58,7 @@
 		{/each}
 	</ul>
 {:else}
-	<div style:--dn-per={across}>
+	<div class="dn-shelf-strip" style:--dn-per={across}>
 		<HorizontalCarousel class="-mx-4 px-4 pb-2 sm:mx-0 sm:px-0">
 			{#each items as item, i (key(item, i))}
 				<div class="dn-board-tile shrink-0">{@render tile(item, i)}</div>
@@ -79,5 +79,9 @@
 		display: grid;
 		grid-template-columns: repeat(var(--dn-per, 3), minmax(0, 1fr));
 		gap: 1.25rem 1rem;
+	}
+
+	.dn-shelf-strip {
+		--dn-cover: calc((100cqw - (var(--dn-per) - 1) * 1rem) / var(--dn-per));
 	}
 </style>
