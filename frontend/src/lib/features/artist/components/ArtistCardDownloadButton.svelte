@@ -2,7 +2,7 @@
 	import { Download } from 'lucide-svelte';
 	import {
 		discographyDownloadStore,
-		type DiscographyRelease
+		toDiscographyReleases
 	} from '$lib/features/downloads/state/discographyDownload.svelte';
 	import { fetchArtistDiscography } from '$lib/features/artist/queries/ArtistQueries.svelte';
 	import { toastStore } from '$lib/stores/toast';
@@ -25,19 +25,16 @@
 
 		try {
 			const data = await fetchArtistDiscography(artistMbid);
-
-			const allReleases: DiscographyRelease[] = [
-				...data.albums.map((r) => ({ ...r, type: r.type ?? 'Album' })),
-				...data.eps.map((r) => ({ ...r, type: r.type ?? 'EP' })),
-				...data.singles.map((r) => ({ ...r, type: r.type ?? 'Single' }))
-			];
+			const allReleases = toDiscographyReleases(data);
 
 			if (allReleases.length === 0) {
 				toastStore.show({ message: 'No releases found for this artist', type: 'info' });
 				return;
 			}
 
-			discographyDownloadStore.show(artistName, artistMbid, allReleases);
+			discographyDownloadStore.show(artistName, artistMbid, allReleases, {
+				warming: data.warming
+			});
 		} catch {
 			toastStore.show({ message: 'Failed to load releases', type: 'error' });
 		} finally {

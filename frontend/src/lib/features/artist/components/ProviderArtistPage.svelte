@@ -34,6 +34,7 @@
 	import { libraryStore } from '$lib/stores/library';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import {
+		fetchArtistDiscography,
 		getArtistReleasesInfiniteQuery,
 		getArtistTopAlbumsQuery,
 		getArtistTopSongsQuery,
@@ -45,7 +46,8 @@
 	} from '$lib/features/artist/queries/ArtistQueries.svelte';
 	import {
 		discographyDownloadStore,
-		type DiscographyRelease
+		toDiscographyReleases,
+		type DiscographyReleaseKind
 	} from '$lib/features/downloads/state/discographyDownload.svelte';
 	import {
 		CircleAlert,
@@ -258,17 +260,25 @@
 		).length
 	);
 
-	function openDownloadModal(sectionReleases: ReleaseGroup[], type?: string) {
+	async function openDownloadModal(initialKind?: DiscographyReleaseKind) {
 		if (!artist) return;
-		const items: DiscographyRelease[] = sectionReleases.map((r) => ({
-			id: r.id,
-			title: r.title,
-			type: type ?? r.type ?? 'Album',
-			year: r.year,
-			in_library: libraryStore.isInLibrary(r.id) || r.in_library,
-			requested: r.requested || libraryStore.isRequested(r.id)
-		}));
-		discographyDownloadStore.show(artist.name, data.artistId, items);
+		const artistId = data.artistId;
+		const warming = releasesQuery.data?.pages[0]?.warming === true;
+		if (!hasMoreReleases && !warming) {
+			discographyDownloadStore.show(artist.name, artistId, toDiscographyReleases(releases), {
+				initialKind
+			});
+			return;
+		}
+		const token = discographyDownloadStore.showLoading(artist.name, artistId, initialKind);
+		try {
+			const full = await fetchArtistDiscography(artistId);
+			discographyDownloadStore.setLoaded(token, toDiscographyReleases(full), full.warming);
+		} catch (err) {
+			const message =
+				err instanceof Error && err.message ? err.message : 'Failed to load full discography';
+			discographyDownloadStore.setError(token, message);
+		}
 	}
 
 	// Playing everything the library holds of the artist, from one source.
@@ -364,11 +374,13 @@
 				}
 			);
 		}
-		if (downloadableReleaseCount > 0) {
+		if (downloadableReleaseCount > 0 || hasMoreReleases) {
 			items.push({
-				label: `Download Discography (${downloadableReleaseCount})`,
+				label: hasMoreReleases
+					? 'Download Discography'
+					: `Download Discography (${downloadableReleaseCount})`,
 				icon: Download,
-				onclick: () => openDownloadModal(allReleases)
+				onclick: () => void openDownloadModal()
 			});
 		}
 		if (artist?.in_library) {
@@ -737,7 +749,7 @@
 					totalCount={sourceTotalCount}
 					onrequest={handleRequest}
 					onremoved={handleReleaseRemoved}
-					ondownloadall={openDownloadModal}
+					ondownloadall={(kind) => void openDownloadModal(kind)}
 					onloadmore={handleLoadMoreReleases}
 				/>
 			{/if}

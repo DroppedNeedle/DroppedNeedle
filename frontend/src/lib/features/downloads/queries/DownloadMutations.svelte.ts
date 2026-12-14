@@ -139,61 +139,102 @@ export function createRequestAlbumMutation() {
 
 export type BatchAlbumItem = components['schemas']['BatchItem'];
 
+/** Matches the server's per-request batch intake bound. */
+export const BATCH_MAX_ITEMS = 500;
+
 export interface BatchRequestResult {
 	success: boolean;
 	requested: number;
 	skipped: number;
 	overflow: number;
+	submittedIds?: string[];
 	error?: string;
 }
 
 // Discography/discovery bulk requests. Counts are rendered verbatim by
 // batchRequestCopy - skipped and over-limit albums are never claimed as queued.
+// Lists over BATCH_MAX_ITEMS are sent sequentially in 500-item chunks so the
+// server keeps each transaction bounded.
 export function createRequestBatchMutation() {
 	return createAppMutation(() => ({
 		mutationFn: async (input: {
 			items: BatchAlbumItem[];
 			monitorArtist?: boolean;
 			autoDownloadArtist?: boolean;
+			onProgress?: (completed: number, total: number) => void;
 		}): Promise<BatchRequestResult> => {
 			const initiatingUserId = authStore.user?.id;
-			try {
-				const response = await api.v3.POST(v3('/api/v3/requests/batches'), {
-					items: input.items,
-					monitor_artist: input.monitorArtist === true,
-					auto_download_artist: input.autoDownloadArtist === true
-				});
-				if (!initiatingUserId || authStore.user?.id !== initiatingUserId) {
-					return {
-						success: false,
-						requested: response.requested,
-						skipped: response.skipped,
-						overflow: response.overflow
-					};
-				}
-				if (response.success) {
-					for (const item of input.items) {
-						libraryStore.addRequested(item.musicbrainz_id);
+			const total = input.items.length;
+			let requested = 0;
+			let skipped = 0;
+			let overflow = 0;
+			let anySucceeded = false;
+			const submittedIds: string[] = [];
+
+			for (
+				let offset = 0, chunkIndex = 0;
+				offset < total;
+				offset += BATCH_MAX_ITEMS, chunkIndex += 1
+			) {
+				const chunk = input.items.slice(offset, offset + BATCH_MAX_ITEMS);
+				try {
+					const response = await api.v3.POST(v3('/api/v3/requests/batches'), {
+						items: chunk,
+						monitor_artist: chunkIndex === 0 && input.monitorArtist === true,
+						auto_download_artist: chunkIndex === 0 && input.autoDownloadArtist === true
+					});
+					if (!initiatingUserId || authStore.user?.id !== initiatingUserId) {
+						return {
+							success: false,
+							requested: requested + response.requested,
+							skipped: skipped + response.skipped,
+							overflow: overflow + response.overflow,
+							submittedIds
+						};
 					}
+					requested += response.requested;
+					skipped += response.skipped;
+					overflow += response.overflow;
+					if (response.success) {
+						anySucceeded = true;
+						for (const item of chunk) {
+							libraryStore.addRequested(item.musicbrainz_id);
+							submittedIds.push(item.musicbrainz_id);
+						}
+					}
+					input.onProgress?.(Math.min(offset + chunk.length, total), total);
+				} catch (err) {
+					if (!initiatingUserId || authStore.user?.id !== initiatingUserId) {
+						return { success: false, requested, skipped, overflow, submittedIds };
+					}
+					const detail =
+						err instanceof Error && err.message ? err.message : 'Network error occurred';
+					const message =
+						requested > 0 || skipped > 0
+							? `${batchRequestCopy(requested, skipped, overflow)}. Stopped early: ${detail}`
+							: detail;
+					toastStore.show({ message, type: 'error' });
+					return { success: false, requested, skipped, overflow, submittedIds, error: detail };
 				}
-				toastStore.show({
-					message: batchRequestCopy(response.requested, response.skipped, response.overflow),
-					type: 'info'
-				});
-				return {
-					success: response.success,
-					requested: response.requested,
-					skipped: response.skipped,
-					overflow: response.overflow
-				};
-			} catch (err) {
-				const detail = err instanceof Error && err.message ? err.message : 'Network error occurred';
-				toastStore.show({ message: detail, type: 'error' });
-				return { success: false, requested: 0, skipped: 0, overflow: 0, error: detail };
 			}
+
+			toastStore.show({
+				message: batchRequestCopy(requested, skipped, overflow),
+				type: 'info'
+			});
+			return {
+				success: anySucceeded,
+				requested,
+				skipped,
+				overflow,
+				submittedIds
+			};
 		},
 		effects: (result, input) =>
-			result.error === undefined
+			result.error === undefined ||
+			result.requested > 0 ||
+			result.skipped > 0 ||
+			result.overflow > 0
 				? [
 						...requestSurface(),
 						...(input.monitorArtist || input.autoDownloadArtist ? [anyFollowChanged()] : [])

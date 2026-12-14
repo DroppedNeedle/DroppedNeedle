@@ -21,6 +21,7 @@
 	import LibraryBadge from '$lib/features/album/components/LibraryBadge.svelte';
 	import { getLibraryMembershipQuery } from '$lib/features/library/queries/LibraryQueries.svelte';
 	import type { ReleaseGroup } from '$lib/features/album/queries/types';
+	import type { DiscographyReleaseKind } from '$lib/features/downloads/state/discographyDownload.svelte';
 	import { albumHref } from '$lib/utils/entityRoutes';
 	import { trackCountLabel } from '$lib/utils/trackCount';
 
@@ -36,7 +37,7 @@
 		totalCount?: number | null;
 		onrequest: (id: string, title?: string) => void;
 		onremoved: () => void;
-		ondownloadall: (releases: ReleaseGroup[], type: string) => void;
+		ondownloadall: (kind: DiscographyReleaseKind) => void;
 		onloadmore: () => void;
 	}
 
@@ -58,9 +59,21 @@
 
 	const kinds = $derived(
 		[
-			{ id: 'albums' as const, label: 'Albums', one: 'album', type: 'Album', releases: albums },
-			{ id: 'eps' as const, label: 'EPs', one: 'EP', type: 'EP', releases: eps },
-			{ id: 'singles' as const, label: 'Singles', one: 'single', type: 'Single', releases: singles }
+			{
+				id: 'albums' as const,
+				label: 'Albums',
+				one: 'album',
+				type: 'Album' as const,
+				releases: albums
+			},
+			{ id: 'eps' as const, label: 'EPs', one: 'EP', type: 'EP' as const, releases: eps },
+			{
+				id: 'singles' as const,
+				label: 'Singles',
+				one: 'single',
+				type: 'Single' as const,
+				releases: singles
+			}
 		].filter((kind) => kind.releases.length > 0)
 	);
 
@@ -124,7 +137,7 @@
 					</Button>
 				{/each}
 			</div>
-			{#if missing > 0}
+			{#if missing > 0 || hasMore}
 				<Button
 					variant="ghost"
 					size="sm"
@@ -132,7 +145,7 @@
 					class="dn-disco__all"
 					title="Download all {current.label.toLowerCase()}"
 					aria-label="Download all {current.label.toLowerCase()}"
-					onclick={() => ondownloadall(current.releases, current.type)}
+					onclick={() => ondownloadall(current.type)}
 				>
 					Download all
 				</Button>
