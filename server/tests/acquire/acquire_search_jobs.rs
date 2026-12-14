@@ -179,6 +179,50 @@ fn principal(user_id: &str) -> Principal {
     test_principal(user_id, Role::User, "sess-test", SessionKind::Standard)
 }
 
+/// Wire a ready SABnzbd client and a Prowlarr indexer answering HTTP 500 on
+/// `settings`, returning the Prowlarr call log and both server guards.
+async fn wire_down_usenet(
+    settings: &droppedneedle_kernel::runtime_config::ConfigStore,
+    staging: &crate::common::ScratchDir,
+) -> (
+    droppedneedle_testkit::usenet::ProwlarrMock,
+    (
+        droppedneedle_testkit::usenet::ServerGuard,
+        droppedneedle_testkit::usenet::ServerGuard,
+    ),
+) {
+    use droppedneedle_kernel::runtime_config::secret_sections::ProwlarrConnection;
+    use droppedneedle_kernel::runtime_config::sections::{UsenetBackend, UsenetBackendSetting};
+    use droppedneedle_testkit::usenet::{
+        ProwlarrMock, ProwlarrScenario, SabnzbdMock, serve_loopback,
+    };
+
+    let (sab_base, sab_server) = serve_loopback(SabnzbdMock::new().router())
+        .await
+        .expect("sab");
+    let prowlarr = ProwlarrMock::new();
+    let scenario = ProwlarrScenario {
+        search_500: true,
+        ..Default::default()
+    };
+    let (prowlarr_base, prowlarr_server) = serve_loopback(prowlarr.router(scenario))
+        .await
+        .expect("prowlarr");
+    std::fs::create_dir_all(staging.join("sab")).expect("sab dir");
+    crate::common::acquire::save_sabnzbd(settings, &sab_base, &staging.join("sab"));
+    settings
+        .save_secret_blocking(ProwlarrConnection {
+            enabled: true,
+            url: prowlarr_base,
+            api_key: "PRKEY".into(),
+        })
+        .expect("prowlarr saves");
+    settings
+        .save_blocking(UsenetBackendSetting(UsenetBackend::Prowlarr))
+        .expect("backend saves");
+    (prowlarr, (sab_server, prowlarr_server))
+}
+
 /// Wait for the look a pass started: it tells the owner once it parks or
 /// takes, and leaves the running set in the same step on this runtime.
 async fn look_finishes(updates: &mut Subscription, worker: &DownloadWorker) {
@@ -215,7 +259,8 @@ async fn manual_search_ranks_folders_and_fetches_the_picked_one() {
 
     let Rig {
         journal,
-        staging: _staging,
+        staging,
+        settings,
         worker,
         jobs,
         events,
@@ -335,6 +380,56 @@ async fn manual_search_ranks_folders_and_fetches_the_picked_one() {
         jobs.cancel(&owner, &job_id).await,
         Err(SearchJobError::Conflict(_))
     ));
+
+    // A search by hand where every source either answers empty or errors
+    // ends Failed with `sources_failed` and still lets the user dismiss it.
+    mock.script_responses(Vec::new());
+    let (prowlarr_mock, _usenet) = wire_down_usenet(&settings, &staging).await;
+    let StartOutcome::Searching(down_job_id) = jobs
+        .start(
+            &owner,
+            AlbumSearch {
+                artist_name: "Massive Attack".to_owned(),
+                album_title: "Protection".to_owned(),
+                year: Some(1994),
+                release_group_mbid: Some("6d0b7a1e-0000-4000-8000-0000000000f1".to_owned()),
+                release_mbid: None,
+            },
+        )
+        .await
+        .expect("down search starts")
+    else {
+        panic!("expected searching");
+    };
+    let down_view = tokio::time::timeout(crate::common::PATIENCE, async {
+        loop {
+            let view = jobs.get(&owner, &down_job_id).await.expect("job reads");
+            if view.row.status != JobStatus::Searching {
+                break view;
+            }
+            updates.next().await.expect("hub open");
+        }
+    })
+    .await
+    .expect("down search settles");
+    assert!(!prowlarr_mock.calls().is_empty(), "search hit Prowlarr");
+    assert_eq!(down_view.row.status, JobStatus::Failed);
+    let reason = down_view.reason().expect("sources_failed reason");
+    assert_eq!(reason.code(), "sources_failed");
+    assert_eq!(
+        reason.text(),
+        "No copy found, and not every download source answered."
+    );
+    assert_eq!(
+        reason.action(),
+        "Check that your download clients and indexers are running, then search again."
+    );
+    let watch_state = jobs
+        .dismiss(&owner, &down_job_id)
+        .await
+        .expect("failed search can be dismissed to watchlist");
+    assert_eq!(watch_state, "watching");
+    drop(staging);
 }
 
 /// A pick from a search that ranked folders against an edition the
@@ -1099,6 +1194,35 @@ async fn a_relook_whose_source_fails_keeps_the_earlier_list() {
         mock.search_texts().len(),
         searched,
         "the next wait runs from the failed look"
+    );
+
+    // When a Usenet indexer goes down on the next look again while slskd
+    // answers empty, the look searches both sources and keeps the earlier list.
+    mock.script_responses(Vec::new());
+    let (prowlarr_mock, _usenet) = wire_down_usenet(&rig.settings, &rig.staging).await;
+    clock.advance(2 * HOUR);
+    look().await;
+    assert!(
+        mock.search_texts().len() > searched,
+        "look again really searched slskd"
+    );
+    assert!(
+        !prowlarr_mock.calls().is_empty(),
+        "look again really searched Prowlarr"
+    );
+    assert_eq!(
+        task().await.search_job_id.as_deref(),
+        Some(first.as_str()),
+        "down Usenet indexer on look again must keep earlier list"
+    );
+    assert_eq!(
+        rig.jobs
+            .get(&owner, &first)
+            .await
+            .expect("job reads")
+            .row
+            .status,
+        JobStatus::Completed
     );
 
     let picked = rig.jobs.pick(&owner, &first, 0, true).await;
@@ -4202,20 +4326,51 @@ async fn multi_source_rejection_precedence_prefers_nothing_allowed_over_no_bette
     use droppedneedle_providers::{ProviderEndpoints, Providers, ReqwestWire};
     use droppedneedle_testkit::usenet::{SabnzbdMock, serve_loopback};
 
+    use axum::{extract::Query, http::StatusCode, routing::get};
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct CaseSetup {
+        serves_request: bool,
+        indexer_down: bool,
+        review_on: bool,
+        indexer_calls: Option<Arc<AtomicUsize>>,
+    }
+
     async fn run_case(
         case_name: &str,
         slskd_responses: Vec<Value>,
         usenet_rss: String,
         source_order: Vec<&str>,
         cd_only_flac: bool,
+        setup: CaseSetup,
     ) -> (String, Option<Reason>, usize) {
         let slskd = MockSlskd::start().await.expect("slskd");
         slskd.script_responses(slskd_responses);
-        let sab = SabnzbdMock::new();
-        let (sab_base, _sab_server) = serve_loopback(sab.router()).await.expect("sab");
-        let (idx_base, _idx_server) = serve_loopback(newznab_xml_router(usenet_rss))
+        let (sab_base, _sab_server) = serve_loopback(SabnzbdMock::new().router())
             .await
-            .expect("indexer");
+            .expect("sab");
+        let idx_router = if setup.indexer_down {
+            let calls = setup.indexer_calls.clone();
+            axum::Router::new().route(
+                "/api",
+                get(move |Query(q): Query<HashMap<String, String>>| {
+                    let calls = calls.clone();
+                    async move {
+                        if q.get("t").map(String::as_str) != Some("caps")
+                            && let Some(c) = calls
+                        {
+                            c.fetch_add(1, Ordering::SeqCst);
+                        }
+                        (StatusCode::UNAUTHORIZED, "refused")
+                    }
+                }),
+            )
+        } else {
+            newznab_xml_router(usenet_rss)
+        };
+        let (idx_base, _idx_server) = serve_loopback(idx_router).await.expect("indexer");
 
         let scratch = AcquireDb::scratch().expect("scratch");
         let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
@@ -4251,7 +4406,12 @@ async fn multi_source_rejection_precedence_prefers_nothing_allowed_over_no_bette
             )
             .expect("source priority saves");
         save_policy(&settings, |policy| {
-            policy.search_review = "off".to_owned();
+            policy.search_review = if setup.review_on {
+                "when_unsure"
+            } else {
+                "off"
+            }
+            .to_owned();
             if cd_only_flac {
                 policy.quality_recipe = serde_json::from_value(json!([
                     {"format": "flac", "quality": "cd"},
@@ -4320,7 +4480,28 @@ async fn multi_source_rejection_precedence_prefers_nothing_allowed_over_no_bette
 
         let task_id = "0123456789abcdef0123456789ab0020";
         seed_album_task(&journal, task_id, "upgrade").await;
+        if setup.serves_request {
+            journal
+                .db()
+                .write("test.join_request", |tx| {
+                    tx.execute(
+                        "INSERT INTO request_history (musicbrainz_id_lower, musicbrainz_id, \
+                         artist_name, album_title, requested_at, status, user_id, \
+                         download_task_id, request_kind) \
+                         VALUES (?1, ?1, 'Massive Attack', 'Blue Lines', 1, 'downloading', 'u1', \
+                         ?2, 'album')",
+                        [GROUP, task_id],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .expect("request joins upgrade");
+        }
         worker.run_once(1).await;
+        if setup.review_on {
+            looks_settle(&worker).await;
+            worker.run_once(2).await;
+        }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
         let task = journal
@@ -4362,6 +4543,7 @@ async fn multi_source_rejection_precedence_prefers_nothing_allowed_over_no_bette
         String::new(),
         vec!["soulseek", "usenet"],
         false,
+        CaseSetup::default(),
     )
     .await;
     assert_eq!(status, "cancelled");
@@ -4375,6 +4557,7 @@ async fn multi_source_rejection_precedence_prefers_nothing_allowed_over_no_bette
         String::new(),
         vec!["usenet", "soulseek"],
         false,
+        CaseSetup::default(),
     )
     .await;
     assert_eq!(status, "cancelled");
@@ -4388,6 +4571,7 @@ async fn multi_source_rejection_precedence_prefers_nothing_allowed_over_no_bette
         mp3_rss.clone(),
         vec!["soulseek", "usenet"],
         true,
+        CaseSetup::default(),
     )
     .await;
     assert_eq!(status, "failed");
@@ -4397,10 +4581,11 @@ async fn multi_source_rejection_precedence_prefers_nothing_allowed_over_no_bette
     // Usenet NoBetterCopy + Soulseek NothingAllowed -> Failed / NothingAllowed (order-independent).
     let (status, reason, failed_events) = run_case(
         "usenet-no-better-slskd-nothing-allowed",
-        hires_only,
+        hires_only.clone(),
         mp3_rss,
         vec!["usenet", "soulseek"],
         true,
+        CaseSetup::default(),
     )
     .await;
     assert_eq!(status, "failed");
@@ -4414,10 +4599,66 @@ async fn multi_source_rejection_precedence_prefers_nothing_allowed_over_no_bette
         String::new(),
         vec!["soulseek", "usenet"],
         false,
+        CaseSetup::default(),
     )
     .await;
     assert_eq!(status, "failed");
     assert_eq!(reason, Some(Reason::NoSource));
+
+    // Silent Usenet indexer on upgrades: quiet Cancelled/NoBetterCopy (1 call)
+    // with review on, even beside a refused copy; serving a request fails with
+    // SourceUnanswered.
+    for (name, slskd, cd_only, serves, review, expected) in [
+        (
+            "upgrade-quiet",
+            vec![],
+            false,
+            false,
+            true,
+            ("cancelled", Reason::NoBetterCopy, 0),
+        ),
+        (
+            "upgrade-serves",
+            vec![],
+            false,
+            true,
+            false,
+            ("failed", Reason::SourceUnanswered, 1),
+        ),
+        (
+            "upgrade-refused-quiet",
+            hires_only,
+            true,
+            false,
+            true,
+            ("cancelled", Reason::NoBetterCopy, 0),
+        ),
+    ] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let setup = CaseSetup {
+            serves_request: serves,
+            indexer_down: true,
+            review_on: review,
+            indexer_calls: Some(calls.clone()),
+        };
+        let (status, reason, failed) = run_case(
+            name,
+            slskd,
+            String::new(),
+            vec!["soulseek", "usenet"],
+            cd_only,
+            setup,
+        )
+        .await;
+        assert_eq!(
+            (status.as_str(), reason, failed),
+            (expected.0, Some(expected.1), expected.2),
+            "{name}"
+        );
+        if review {
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "{name}");
+        }
+    }
 }
 
 #[tokio::test]

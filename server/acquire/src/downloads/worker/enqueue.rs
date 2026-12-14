@@ -34,18 +34,23 @@ enum Journaled {
 }
 
 /// Precedence when multiple sources reject the same task: a better copy that
-/// was only blocked by settings outweighs a track-specific album-path reason,
-/// which outweighs finding only non-upgrade copies, which outweighs generic
-/// absence.
+/// was only blocked by settings outweighs a source that did not answer, which
+/// outweighs a track-specific album-path reason, which outweighs finding only
+/// non-upgrade copies, which outweighs other source failures, which outweigh
+/// generic absence.
 fn rejection_precedence(reason: Reason) -> u8 {
     if reason == Reason::NothingAllowed {
-        3
+        5
+    } else if reason == Reason::SourceUnanswered {
+        4
     } else if TrackReason::from_reason(reason).is_some() {
-        2
+        3
     } else if reason == Reason::NoBetterCopy {
-        1
-    } else {
+        2
+    } else if reason == Reason::NoSource {
         0
+    } else {
+        1
     }
 }
 
@@ -442,14 +447,15 @@ impl DownloadWorker {
                         held,
                         format!("Held for review: {}", held.message()),
                     )
-                } else if is_upgrade && reason == Some(Reason::NoBetterCopy) {
+                } else if is_upgrade
+                    && let Some(r @ (Reason::NoBetterCopy | Reason::SourceUnanswered)) = reason
+                {
                     let serves_request: bool = store.conn().query_row(
                         crate::downloads::sql::TASK_SERVES_REQUEST.text(),
                         [&task_id],
                         |row| row.get(0),
                     )?;
                     if serves_request {
-                        let r = Reason::NoBetterCopy;
                         (
                             TaskStatus::Failed,
                             r,
@@ -648,16 +654,29 @@ mod tests {
 
     #[test]
     fn rejection_precedence_orders_settings_track_upgrade_and_absence() {
-        assert_eq!(rejection_precedence(Reason::NothingAllowed), 3);
-        assert_eq!(rejection_precedence(Reason::TrackNotFound), 2);
-        assert_eq!(rejection_precedence(Reason::NoBetterCopy), 1);
-        assert_eq!(rejection_precedence(Reason::NoSource), 0);
-        assert!(
-            rejection_precedence(Reason::NothingAllowed)
-                > rejection_precedence(Reason::NoBetterCopy)
+        let ordered = [
+            Reason::NothingAllowed,
+            Reason::SourceUnanswered,
+            Reason::TrackNotFound,
+            Reason::NoBetterCopy,
+            Reason::DownloadFailed,
+            Reason::NoSource,
+        ];
+        for pair in ordered.windows(2) {
+            assert!(
+                rejection_precedence(pair[0]) > rejection_precedence(pair[1]),
+                "{} must outrank {}",
+                pair[0],
+                pair[1]
+            );
+        }
+        assert_eq!(
+            rejection_precedence(Reason::ClientDropped),
+            rejection_precedence(Reason::DownloadFailed)
         );
-        assert!(
-            rejection_precedence(Reason::NoBetterCopy) > rejection_precedence(Reason::NoSource)
+        assert_eq!(
+            rejection_precedence(Reason::AccountRefused),
+            rejection_precedence(Reason::DownloadFailed)
         );
     }
 }

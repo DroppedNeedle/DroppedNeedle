@@ -167,4 +167,58 @@ describe('picking a source by hand', () => {
 		await broaden.click();
 		expect(onSearchAnyEdition).toHaveBeenCalledTimes(1);
 	});
+
+	it('keeps None of these available when a search fails because a source did not answer', async () => {
+		const api = fakeApi({
+			'GET /api/v3/downloads/search/{job_id}': {
+				...job,
+				status: 'failed',
+				candidate_count: 0,
+				candidates: [],
+				reason: {
+					code: 'sources_failed',
+					text: 'No copy found, and not every download source answered.',
+					action: 'Check that your download clients and indexers are running, then search again.'
+				}
+			},
+			'GET /api/v3/plugins/sources': { sources: [] },
+			'POST /api/v3/downloads/search/{job_id}/dismiss': { success: true, state: 'watching' }
+		});
+		await renderWithQuery(ManualSearch, { jobId: 'job-1' });
+
+		await expect
+			.element(page.getByText('No copy found, and not every download source answered.'))
+			.toBeVisible();
+		const keepWatching = page.getByRole('button', { name: 'None of these - keep watching' });
+		await expect.element(keepWatching).toBeVisible();
+		await keepWatching.click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/downloads/search/{job_id}/dismiss').length)
+			.toBe(1);
+	});
+
+	it('hides None of these when a search failed because it was interrupted', async () => {
+		fakeApi({
+			'GET /api/v3/downloads/search/{job_id}': {
+				...job,
+				status: 'failed',
+				candidate_count: 0,
+				candidates: [],
+				reason: {
+					code: 'interrupted',
+					text: 'The search stopped before it could finish.',
+					action: 'Start a new search.'
+				}
+			},
+			'GET /api/v3/plugins/sources': { sources: [] }
+		});
+		await renderWithQuery(ManualSearch, { jobId: 'job-1' });
+
+		await expect
+			.element(page.getByText('The search stopped before it could finish.'))
+			.toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'None of these - keep watching' }))
+			.not.toBeInTheDocument();
+	});
 });

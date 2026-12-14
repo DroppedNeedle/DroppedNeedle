@@ -22,9 +22,11 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use droppedneedle_acquire::db::AcquireDb;
 use droppedneedle_acquire::downloads::journal::Journal;
+use droppedneedle_acquire::downloads::sources::SourceError;
 use droppedneedle_acquire::downloads::store::NewTask;
 use droppedneedle_acquire::downloads::{DownloadSource, SourceHandle, SourceTag};
 use droppedneedle_acquire::plugin_source::{PluginDownloadSource, ReleasePolicy};
+use droppedneedle_acquire::reason::Reason;
 use droppedneedle_acquire::slskd::{
     DownloadPolicy, ReqwestSlskdHttp, SlskdClient, SlskdRepository,
 };
@@ -957,9 +959,10 @@ fn album(artist: &str, title: &str) -> SearchTarget {
 /// carrying an NZB link.
 async fn answers(who: &str, indexer: &dyn Indexer) {
     let target = album("Radiohead", "In Rainbows");
-    let hits = indexer.search(&IndexerQuery::Album(&target), USER).await;
-    assert!(!hits.is_empty(), "{who}: the indexer answers");
-    for hit in &hits {
+    let search = indexer.search(&IndexerQuery::Album(&target), USER).await;
+    assert!(search.complete, "{who}: a healthy indexer is complete");
+    assert!(!search.hits.is_empty(), "{who}: the indexer answers");
+    for hit in &search.hits {
         assert_eq!(hit.source, SourceTag::Usenet, "{who}");
         assert!(!hit.usenet.nzb_url.is_empty(), "{who}: {:?}", hit.usenet);
     }
@@ -981,37 +984,31 @@ fn public_grab_http() -> reqwest::Client {
         .clone()
 }
 
-/// A refused key is no releases, never a failure.
+/// A refused key is no releases and marks the search incomplete.
 async fn refused(who: &str, indexer: &dyn Indexer) {
     let target = album("Radiohead", "In Rainbows");
+    let search = indexer.search(&IndexerQuery::Album(&target), USER).await;
     assert!(
-        indexer
-            .search(&IndexerQuery::Album(&target), USER)
-            .await
-            .is_empty(),
-        "{who}: a refused key finds nothing"
+        search.hits.is_empty() && !search.complete,
+        "{who}: a refused key finds nothing and is incomplete"
     );
 }
 
-/// A 429 is no releases, and the indexer sits out for the `Retry-After`
-/// it was given.
+/// A 429 is no releases and incomplete, and the indexer sits out for the
+/// `Retry-After` it was given.
 async fn limited(who: &str, indexer: &dyn Indexer, searches: impl Fn() -> usize) {
     let target = album("Radiohead", "In Rainbows");
+    let first = indexer.search(&IndexerQuery::Album(&target), USER).await;
     assert!(
-        indexer
-            .search(&IndexerQuery::Album(&target), USER)
-            .await
-            .is_empty(),
-        "{who}: a 429 finds nothing"
+        first.hits.is_empty() && !first.complete,
+        "{who}: a 429 finds nothing and is incomplete"
     );
     let asked = searches();
     assert!(asked > 0, "{who}: the indexer was asked");
+    let second = indexer.search(&IndexerQuery::Album(&target), USER).await;
     assert!(
-        indexer
-            .search(&IndexerQuery::Album(&target), USER)
-            .await
-            .is_empty(),
-        "{who}: a limited indexer finds nothing"
+        second.hits.is_empty() && !second.complete,
+        "{who}: a limited indexer finds nothing and stays incomplete"
     );
     assert_eq!(
         searches(),
@@ -1067,6 +1064,15 @@ async fn prowlarr_on(scenario: ProwlarrScenario) -> Rig<ProwlarrIndexer, Prowlar
 
 /// Newznab and Prowlarr each answer, take a refused key as no releases,
 /// and sit out a 429 for its `Retry-After`.
+fn rejected_reason<T: std::fmt::Debug>(res: Result<T, SourceError>) -> Reason {
+    match res {
+        Err(SourceError::Rejected { reason, .. }) => reason,
+        other => panic!("expected SourceError::Rejected, got {other:?}"),
+    }
+}
+
+/// Nothing turned on is complete and empty; a silent indexer beats empty,
+/// loses to a hit, and an empty search stays NoSource.
 #[tokio::test]
 async fn indexers_conform() {
     let (indexer, _, _server) = newznab_on(NewznabScenario::DrunkenSlug).await;
@@ -1090,6 +1096,94 @@ async fn indexers_conform() {
     })
     .await;
     limited("prowlarr", &indexer, || mock.calls().len()).await;
+
+    // Nothing turned on is complete and empty, for both indexers, with no server.
+    let target = album("Radiohead", "In Rainbows");
+    let empty_newznab = NewznabIndexer::new(Vec::new(), WAIT, WAIT);
+    let empty_prowlarr = ProwlarrIndexer::new(None, vec![3040], false, WAIT, Duration::ZERO, WAIT);
+    for (who, indexer) in [
+        ("newznab none", &empty_newznab as &dyn Indexer),
+        ("prowlarr none", &empty_prowlarr as &dyn Indexer),
+    ] {
+        let search = indexer.search(&IndexerQuery::Album(&target), USER).await;
+        assert!(search.hits.is_empty() && search.complete, "{who}");
+    }
+
+    // UsenetSource search and enqueue with a fake indexer: silent + empty,
+    // silent + hit and all empty.
+    use droppedneedle_acquire::usenet::indexer::IndexerSearch;
+    use droppedneedle_acquire::usenet::newznab::{IndexerResult, UsenetRelease};
+    struct FakeIndexer(Vec<IndexerResult>, bool);
+    impl Indexer for FakeIndexer {
+        fn search<'a>(
+            &'a self,
+            _: &'a IndexerQuery<'a>,
+            _: RequestPriority,
+        ) -> futures_util::future::BoxFuture<'a, IndexerSearch> {
+            let (hits, complete) = (self.0.clone(), self.1);
+            Box::pin(async move { IndexerSearch { hits, complete } })
+        }
+    }
+    let (sab_base, _sab_server) = serve_loopback(SabnzbdMock::new().router())
+        .await
+        .expect("sab");
+    let sab_dir = ScratchDir::new("usenet-fake-indexer");
+    let hit = IndexerResult {
+        source: SourceTag::Usenet,
+        usenet: UsenetRelease {
+            indexer_id: "fake".into(),
+            indexer_name: "Fake".into(),
+            guid: "g1".into(),
+            title: "Radiohead - In Rainbows [FLAC]".into(),
+            nzb_url: "https://example.test/in-rainbows.nzb".into(),
+            size_bytes: 300_000_000,
+            category_ids: vec![3040],
+            grabs: None,
+            files: None,
+            usenet_date: None,
+            password: 0,
+        },
+    };
+    let mk = |hits, complete| -> Arc<dyn Indexer> { Arc::new(FakeIndexer(hits, complete)) };
+    let journal = journal_with_task("t-fake", "Radiohead", "In Rainbows").await;
+    let targets = no_targets(&journal).await;
+    for (label, indexers, expected) in [
+        (
+            "silent + empty",
+            vec![mk(vec![], false), mk(vec![], true)],
+            Some(Reason::SourceUnanswered),
+        ),
+        (
+            "silent + hit",
+            vec![mk(vec![], false), mk(vec![hit], true)],
+            None,
+        ),
+        ("all empty", vec![mk(vec![], true)], Some(Reason::NoSource)),
+    ] {
+        let source = UsenetSource::new(
+            sab_queue(&sab_base, &sab_dir).into(),
+            indexers,
+            test_policy(),
+            journal.clone(),
+            None,
+            targets.clone(),
+        );
+        let (s, e) = (
+            source.search(&target).await,
+            source.enqueue("t-fake", 0).await,
+        );
+        match expected {
+            None => assert!(s.is_ok_and(|h| !h.is_empty()) && e.is_ok(), "{label}"),
+            Some(Reason::SourceUnanswered) => {
+                assert_eq!(rejected_reason(s), Reason::SourceUnanswered, "{label}");
+                assert_eq!(rejected_reason(e), Reason::SourceUnanswered, "{label}");
+            }
+            Some(r) => {
+                assert!(s.is_ok_and(|h| h.is_empty()), "{label}");
+                assert_eq!(rejected_reason(e), r, "{label}");
+            }
+        }
+    }
 }
 
 /// slskd and Prowlarr take their key in a header and SABnzbd in the query,
@@ -1266,6 +1360,8 @@ class UsenetFeed:
         return ServiceStatus(status="ok")
 
     async def search_album(self, artist_name, album_title, year=None, track_count=None, *, timeout=30.0):
+        if album_title == "Boom":
+            raise RuntimeError("usenet feed down")
         return [
             IndexerResult(
                 source="usenet",
@@ -1294,7 +1390,7 @@ display_name = "Fault client"
 version = "1.0.0"
 api_version = 2
 entrypoint = "plugin:FaultClient"
-capabilities = ["download_client"]
+capabilities = ["download_client", "indexer"]
 description = "Fails every poll."
 author = "DroppedNeedle tests"
 
@@ -1302,6 +1398,10 @@ author = "DroppedNeedle tests"
 id = "download_client"
 source = "fault-client"
 display_name = "Fault client"
+
+[[capability]]
+id = "indexer"
+target_source = "plugin:fault-client"
 "#;
 
 const FAULT_CLIENT_PLUGIN: &str = r#"from droppedneedle_plugin import DownloadFailure, ServiceStatus, TaskHandle
@@ -1316,6 +1416,11 @@ class FaultClient:
 
     async def health_check(self) -> ServiceStatus:
         return ServiceStatus(status="ok")
+
+    async def search_album(self, artist_name, album_title, year=None, track_count=None, *, timeout=30.0):
+        if album_title == "Boom":
+            raise RuntimeError("plugin indexer down")
+        return []
 
     async def enqueue(self, request) -> TaskHandle:
         return TaskHandle(plugin_token=request.payload)
@@ -1514,12 +1619,62 @@ async fn plugins_conform() {
     );
 
     // The plugin indexer feeding Usenet, on the same running host: only
-    // the release SABnzbd can fetch comes back.
+    // the release SABnzbd can fetch comes back, and a failing plugin indexer
+    // marks the search incomplete.
     let indexers = PluginIndexers::new(rig.host.clone());
     answers("plugin indexer", &indexers).await;
     let target = album("Radiohead", "In Rainbows");
-    let hits = indexers.search(&IndexerQuery::Album(&target), USER).await;
-    assert_eq!(hits.len(), 1, "a release without an NZB link is dropped");
+    let search = indexers.search(&IndexerQuery::Album(&target), USER).await;
+    assert!(search.complete);
+    assert_eq!(
+        search.hits.len(),
+        1,
+        "a release without an NZB link is dropped"
+    );
+
+    let boom = album("Radiohead", "Boom");
+    let failed_feed = indexers.search(&IndexerQuery::Album(&boom), USER).await;
+    assert!(failed_feed.hits.is_empty() && !failed_feed.complete);
+
+    // A failing plugin source answers Rejected(SourceUnanswered) on search and
+    // enqueue; a clean empty stays Ok([]) / NoSource.
+    let fault_journal = journal_with_task("t-fault-boom", "Radiohead", "Boom").await;
+    fault_journal
+        .run("test.seed_empty", |store| {
+            store.insert_task(
+                &NewTask {
+                    id: "t-fault-empty".into(),
+                    user_id: "u1".into(),
+                    artist_name: "Radiohead".into(),
+                    album_title: "Empty".into(),
+                    release_group_mbid: "rg-empty".into(),
+                    origin: "user".into(),
+                    retry_count: 0,
+                },
+                1_700_000_000.0,
+            )
+        })
+        .await
+        .expect("empty task seeds");
+    let fault_source = plugin_client(&rig, "fault-client", fault_journal).await;
+    assert_eq!(
+        rejected_reason(fault_source.search(&boom).await),
+        Reason::SourceUnanswered
+    );
+    assert_eq!(
+        rejected_reason(fault_source.enqueue("t-fault-boom", 0).await),
+        Reason::SourceUnanswered
+    );
+    assert!(
+        fault_source
+            .search(&album("Radiohead", "Empty"))
+            .await
+            .is_ok_and(|h| h.is_empty())
+    );
+    assert_eq!(
+        rejected_reason(fault_source.enqueue("t-fault-empty", 0).await),
+        Reason::NoSource
+    );
 
     // A plugin client's own word on whose fault a failure was.
     let worker_db = AcquireDb::scratch().expect("scratch db");
@@ -1841,6 +1996,11 @@ async fn nzb_paced_retry_after_survives_the_source_seam() {
         feed.grabs.load(std::sync::atomic::Ordering::SeqCst),
         0,
         "a capped grab is never sent"
+    );
+    // A manual search / review at a grab cap answers Rejected(SourceUnanswered).
+    assert_eq!(
+        rejected_reason(source.search(&album("Portishead", "Dummy")).await),
+        Reason::SourceUnanswered
     );
 
     let nzbget = NzbgetMock::new();

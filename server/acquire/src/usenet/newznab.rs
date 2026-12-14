@@ -19,7 +19,7 @@ use droppedneedle_library::matching::strings::strip_edition_words;
 use futures_util::future::{BoxFuture, join_all};
 use unicode_normalization::UnicodeNormalization;
 
-use super::indexer::{Indexer, IndexerQuery};
+use super::indexer::{Indexer, IndexerQuery, IndexerSearch};
 use crate::downloads::source_tag::SourceTag;
 use crate::slskd::query::{fold_latin_diacritics, primary_artist, stripped_album_title};
 use droppedneedle_providers::{ProviderError, RequestPriority, Singleflight};
@@ -289,7 +289,7 @@ impl NewznabIndexer {
         album_title: &str,
         year: Option<i32>,
         priority: RequestPriority,
-    ) -> Vec<IndexerResult> {
+    ) -> IndexerSearch {
         let primary = primary_artist(artist_name);
         let query = format!("{primary} {album_title}");
         let query = query.trim().to_owned();
@@ -302,12 +302,6 @@ impl NewznabIndexer {
             priority,
         )
         .await
-        .into_iter()
-        .map(|usenet| IndexerResult {
-            source: SourceTag::Usenet,
-            usenet,
-        })
-        .collect()
     }
 
     /// Track search: free-text `primary_artist track` only. There is no
@@ -318,25 +312,20 @@ impl NewznabIndexer {
         artist_name: &str,
         track_title: &str,
         priority: RequestPriority,
-    ) -> Vec<IndexerResult> {
+    ) -> IndexerSearch {
         let primary = primary_artist(artist_name);
         let query = format!("{primary} {track_title}");
         let query = query.trim().to_owned();
         self.search_with_ladder(&query, primary, None, track_title, None, priority)
             .await
-            .into_iter()
-            .map(|usenet| IndexerResult {
-                source: SourceTag::Usenet,
-                usenet,
-            })
-            .collect()
     }
 
     /// Canonical query first; on a clean empty, drop `year` from structured
     /// `t=music`, then drop to free-text `t=search`, then normalized retry
     /// rungs (punctuation, ASCII diacritics, German spelling, edition-stripped
     /// album title). Each escalation fires only when every enabled indexer
-    /// answered cleanly.
+    /// answered cleanly, so a failed step stops the ladder immediately and
+    /// returns `complete = false`. No enabled indexer is complete (not an outage).
     async fn search_with_ladder(
         &self,
         query: &str,
@@ -345,19 +334,22 @@ impl NewznabIndexer {
         subject: &str,
         year: Option<i32>,
         priority: RequestPriority,
-    ) -> Vec<UsenetRelease> {
+    ) -> IndexerSearch {
+        if !self.is_configured() {
+            return IndexerSearch::from_usenet(Vec::new(), true);
+        }
         let (mut releases, mut meta) = self
             .fan_out(query, artist, album, year, priority, false)
             .await;
         if !releases.is_empty() || !meta.clean {
-            return releases;
+            return IndexerSearch::from_usenet(releases, meta.clean);
         }
         if meta.sent_year {
             (releases, meta) = self
                 .fan_out(query, artist, album, None, priority, false)
                 .await;
             if !releases.is_empty() || !meta.clean {
-                return releases;
+                return IndexerSearch::from_usenet(releases, meta.clean);
             }
         }
         if meta.used_music {
@@ -365,7 +357,7 @@ impl NewznabIndexer {
                 .fan_out(query, artist, album, None, priority, true)
                 .await;
             if !releases.is_empty() || !meta.clean {
-                return releases;
+                return IndexerSearch::from_usenet(releases, meta.clean);
             }
         }
         for retry in newznab_retry_queries(artist, subject, album.is_some()) {
@@ -381,7 +373,7 @@ impl NewznabIndexer {
                 break;
             }
         }
-        releases
+        IndexerSearch::from_usenet(releases, meta.clean)
     }
 
     /// Fan one logical search out across the enabled indexers. Returns
@@ -398,16 +390,6 @@ impl NewznabIndexer {
     ) -> (Vec<UsenetRelease>, FanOutMeta) {
         let enabled: Vec<&NewznabIndexerEntry> =
             self.entries.iter().filter(|entry| entry.enabled).collect();
-        if enabled.is_empty() {
-            return (
-                Vec::new(),
-                FanOutMeta {
-                    clean: false,
-                    used_music: false,
-                    sent_year: false,
-                },
-            );
-        }
         let results =
             join_all(enabled.iter().map(|entry| {
                 self.search_one(entry, query, artist, album, year, priority, text_only)
@@ -674,7 +656,7 @@ impl Indexer for NewznabIndexer {
         &'a self,
         query: &'a IndexerQuery<'a>,
         priority: RequestPriority,
-    ) -> BoxFuture<'a, Vec<IndexerResult>> {
+    ) -> BoxFuture<'a, IndexerSearch> {
         Box::pin(async move {
             match query {
                 IndexerQuery::Album(target) => {

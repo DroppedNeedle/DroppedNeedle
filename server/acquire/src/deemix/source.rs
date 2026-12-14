@@ -1013,10 +1013,18 @@ impl DeemixSource {
         let task = self.task(task_id).await?;
         let target = resolve_target(&self.parts.targets, &task).await?;
         if target.tracklist.is_empty() || !target.has_album() {
-            return Err(SourceError::rejected(
-                Reason::NoSource,
-                "Deezer is searched only for an edition with a known tracklist.",
-            ));
+            let (reason, detail) = if target.tracklist_unread && target.has_album() {
+                (
+                    Reason::SourceUnanswered,
+                    "MusicBrainz could not be reached for this edition's tracklist, so Deezer could not be searched.",
+                )
+            } else {
+                (
+                    Reason::NoSource,
+                    "Deezer is searched only for an edition with a known tracklist.",
+                )
+            };
+            return Err(SourceError::rejected(reason, detail));
         }
         self.mount().await.map_err(SourceError::Unavailable)?;
         let account = self.account().await?;
@@ -1557,6 +1565,12 @@ impl DeemixSource {
     /// yet is judged as able to stream.
     async fn search_albums(&self, target: &SearchTarget) -> Result<Vec<Candidate>, SourceError> {
         if target.tracklist.is_empty() || !target.has_album() {
+            if target.tracklist_unread && target.has_album() {
+                return Err(SourceError::rejected(
+                    Reason::SourceUnanswered,
+                    "MusicBrainz could not be reached for this edition's tracklist, so Deezer could not be searched.",
+                ));
+            }
             return Ok(Vec::new());
         }
         let connect = self.connect_now().await.map_err(|e| self.failed(&e))?;

@@ -79,6 +79,9 @@ pub struct Look {
     pub candidates: Vec<Candidate>,
     /// Sources that did not answer.
     pub failed: usize,
+    /// Whether one of them was away, so that asking again later may help
+    /// (see [`search_sources`]).
+    pub source_away: bool,
     /// The other edition a candidate holds whole, when none fits the target's.
     pub fitted: Option<Fitted>,
     /// What to do with the candidates.
@@ -99,7 +102,7 @@ pub async fn look(
     mode: ReviewMode,
     job_id: &str,
 ) -> Look {
-    let (mut candidates, failed) = search_sources(sources, target, job_id).await;
+    let (mut candidates, failed, source_away) = search_sources(sources, target, job_id).await;
     let fitted = match plan {
         Some(plan) if mode == ReviewMode::WhenUnsure && target.wanted.is_empty() => {
             fit_other_edition(
@@ -118,6 +121,7 @@ pub async fn look(
         verdict: verdict(mode, target, &candidates),
         candidates,
         failed,
+        source_away,
         fitted,
     }
 }

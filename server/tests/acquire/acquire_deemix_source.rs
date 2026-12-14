@@ -560,6 +560,35 @@ async fn a_bonus_track_album_under_a_pin_sends_no_add() {
     rig.album_task("t1", plan(tracks, None)).await;
     assert_eq!(rejected(rig.enqueue("t1").await), Reason::NoSource);
     assert_eq!(rig.calls("/api/addToQueue"), 0);
+
+    // An unread tracklist (MusicBrainz unreachable) rejects enqueue and search
+    // with SourceUnanswered; a release with no tracklist stays NoSource / Ok([]).
+    rig.album_task("t-no-tracks", plan(Vec::new(), None)).await;
+    assert_eq!(rejected(rig.enqueue("t-no-tracks").await), Reason::NoSource);
+    rig.album_task("t-unread", TaskPlan::default()).await;
+    assert_eq!(
+        rejected(rig.enqueue("t-unread").await),
+        Reason::SourceUnanswered
+    );
+    let mut target = SearchTarget {
+        artist: "Radiohead".into(),
+        album_title: "In Rainbows".into(),
+        year: None,
+        tracklist: Vec::new(),
+        barcode: None,
+        wanted: Vec::new(),
+        track: None,
+        edition_mode: droppedneedle_acquire::edition::EditionMode::Pinned,
+        tracklist_unread: false,
+        is_upgrade: false,
+        held_tier: None,
+    };
+    assert!(rig.source.search(&target).await.expect("empty").is_empty());
+    target.tracklist_unread = true;
+    assert_eq!(
+        rejected(rig.source.search(&target).await),
+        Reason::SourceUnanswered
+    );
 }
 
 /// A song is queued as its one track, by the track's link, taken from the

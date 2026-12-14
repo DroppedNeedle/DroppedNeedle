@@ -467,7 +467,9 @@ An `indexer` searches for releases. Its results go to the source named in
 `download_client`), another plugin's client (`plugin:other-name`), or
 `usenet`, where results that carry an `nzb_url` join the SABnzbd pipeline
 next to your Newznab or Prowlarr results. The first 200 results of a search
-are kept.
+are kept. If an indexer search fails or times out and no other indexer returns
+results, DroppedNeedle reports that a source did not answer instead of nothing
+found.
 
 Search methods return a list of `IndexerResult(source, plugin=PluginSearchResult(...))`
 (or bare `PluginSearchResult`s):

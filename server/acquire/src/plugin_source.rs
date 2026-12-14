@@ -36,6 +36,7 @@ use super::target::reasons::TrackReason;
 use super::target::{SearchTarget, Targets};
 use super::usenet::policy::{QualityTier, UsenetPolicy};
 use droppedneedle_library::tags::format_for_extension;
+use droppedneedle_plugins::capabilities::Gathered;
 use droppedneedle_plugins::capabilities::acquisition::{
     PluginEnqueue, PluginSearchResult, PluginTaskHandle,
 };
@@ -246,7 +247,7 @@ impl PluginDownloadSource {
     }
 
     /// The album's releases from this source's indexers.
-    async fn album_releases(&self, target: &SearchTarget) -> Vec<PluginSearchResult> {
+    async fn album_releases(&self, target: &SearchTarget) -> Gathered<Vec<PluginSearchResult>> {
         self.host
             .search_album(
                 &self.key,
@@ -303,13 +304,19 @@ impl PluginDownloadSource {
             return Ok(Vec::new());
         }
         let blocked = super::sources::blocklist(&self.journal, &self.tag).await?;
-        Ok(
-            score_plugin_releases(self.album_releases(target).await, &self.policy, &blocked)
-                .into_iter()
-                .take(MAX_PER_SOURCE)
-                .map(|scored| Candidate::from_plugin(&self.tag, scored))
-                .collect(),
-        )
+        let found = self.album_releases(target).await;
+        let candidates: Vec<Candidate> = score_plugin_releases(found.value, &self.policy, &blocked)
+            .into_iter()
+            .take(MAX_PER_SOURCE)
+            .map(|scored| Candidate::from_plugin(&self.tag, scored))
+            .collect();
+        if candidates.is_empty() && !found.complete {
+            return Err(SourceError::rejected(
+                Reason::SourceUnanswered,
+                format!("An indexer for {} did not answer the search.", self.key),
+            ));
+        }
+        Ok(candidates)
     }
 
     fn plugin_handle(handle: &SourceHandle) -> PluginTaskHandle {
@@ -441,11 +448,20 @@ impl PluginDownloadSource {
             // The release a person picked from a manual search, found
             // again by its identity (any band and outside the settings
             // too: they judged it), never once blocklisted.
-            let release =
-                score_plugin_releases(self.album_releases(&target).await, &self.policy, &blocked)
-                    .into_iter()
-                    .find(|scored| release_identity(&scored.release) == identity)
-                    .ok_or_else(|| {
+            let found = self.album_releases(&target).await;
+            let release = score_plugin_releases(found.value, &self.policy, &blocked)
+                .into_iter()
+                .find(|scored| release_identity(&scored.release) == identity)
+                .ok_or_else(|| {
+                    if !found.complete {
+                        SourceError::rejected(
+                            Reason::SourceUnanswered,
+                            format!(
+                                "An indexer for {} did not answer when looking up the release you picked.",
+                                self.key
+                            ),
+                        )
+                    } else {
                         SourceError::rejected(
                             Reason::NoSource,
                             format!(
@@ -453,7 +469,8 @@ impl PluginDownloadSource {
                                 self.key
                             ),
                         )
-                    })?;
+                    }
+                })?;
             let mut handle = self.enqueue_release(&task, &release.release, index).await?;
             handle.pinned = true;
             return Ok(handle);
@@ -474,10 +491,12 @@ impl PluginDownloadSource {
                 .collect();
             (taken, refused)
         };
-        let (albums, mut refused_any) = if target.has_album() {
-            automatic(self.album_releases(&target).await)
+        let (albums, mut refused_any, mut complete) = if target.has_album() {
+            let found = self.album_releases(&target).await;
+            let (taken, refused) = automatic(found.value);
+            (taken, refused, found.complete)
         } else {
-            (Vec::new(), false)
+            (Vec::new(), false, true)
         };
         let album_count = albums.len();
         let mut pick = albums.into_iter().find(untried);
@@ -486,11 +505,12 @@ impl PluginDownloadSource {
         {
             // Every album release is used up: a release of the lone track
             // is the last resort, and the reason is recorded.
-            let (lone, refused) = automatic(
-                self.host
-                    .search_track(&self.key, &track.artist, &track.title, None)
-                    .await,
-            );
+            let found = self
+                .host
+                .search_track(&self.key, &track.artist, &track.title, None)
+                .await;
+            complete &= found.complete;
+            let (lone, refused) = automatic(found.value);
             refused_any |= refused;
             pick = lone.into_iter().find(untried);
             if pick.is_some() {
@@ -506,6 +526,8 @@ impl PluginDownloadSource {
             SourceError::rejected(
                 if refused_any {
                     Reason::NothingAllowed
+                } else if !complete {
+                    Reason::SourceUnanswered
                 } else {
                     Reason::NoSource
                 },

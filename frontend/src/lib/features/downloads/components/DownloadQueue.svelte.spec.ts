@@ -311,6 +311,17 @@ describe('finished downloads on the Downloads queue', () => {
 							action:
 								'DroppedNeedle retries later. You can also search by hand or pick another edition.'
 						}
+					}),
+					task('unanswered', {
+						status: 'failed',
+						outcome_code: 'source_unanswered',
+						reason: {
+							code: 'source_unanswered',
+							kind: 'source',
+							text: "A download source didn't answer, so this release may still be out there.",
+							action:
+								'DroppedNeedle retries later. If it keeps happening, check your download sources in Settings.'
+						}
 					})
 				],
 				page: 1,
@@ -329,6 +340,8 @@ describe('finished downloads on the Downloads queue', () => {
 		await expect.element(row('upgrade').getByText('The source gave up')).not.toBeInTheDocument();
 		await expect.element(row('stalled').getByText('The source gave up')).toBeVisible();
 		await expect.element(row('none').getByText('Nothing found yet')).toBeVisible();
+		await expect.element(row('unanswered').getByText('The source gave up')).toBeVisible();
+		await expect.element(row('unanswered').getByText('Nothing found yet')).not.toBeInTheDocument();
 	});
 
 	it('shows the held box for a format the settings do not list', async () => {
