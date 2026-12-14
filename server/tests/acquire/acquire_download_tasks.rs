@@ -1105,6 +1105,42 @@ async fn clear_hides_what_will_not_run_again() {
     journal
         .run("test.seed", move |store| {
             for (id, user, group, origin, retries, age, status) in [
+                (
+                    "c-dismiss-0",
+                    "u-ada",
+                    "rg-dismiss",
+                    "user",
+                    0,
+                    70.0,
+                    Failed,
+                ),
+                (
+                    "c-dismiss-1",
+                    "u-ada",
+                    "rg-dismiss",
+                    "user",
+                    1,
+                    65.0,
+                    Failed,
+                ),
+                (
+                    "c-dismiss-2",
+                    "u-ada",
+                    "rg-dismiss",
+                    "user",
+                    99,
+                    60.0,
+                    Failed,
+                ),
+                (
+                    "c-dismiss-bob",
+                    "u-bob",
+                    "rg-dismiss",
+                    "user",
+                    99,
+                    58.0,
+                    Failed,
+                ),
                 ("c-spent", "u-ada", "rg-spent", "user", 99, 50.0, Failed),
                 ("c-short", "u-ada", "rg-short", "user", 99, 45.0, Partial),
                 ("c-stopped", "u-ada", "rg-stop", "user", 0, 40.0, Cancelled),
@@ -1171,7 +1207,11 @@ async fn clear_hides_what_will_not_run_again() {
              INSERT INTO acquire_held_files (entry_id, root, path, original_name, source, \
                reason, state, created_at, source_task_id) \
              VALUES (1, 'held', 'h.flac', '01.flac', 'soulseek', 'weak_match', 'held', \
-               {now_ms}, 'c-held');"
+               {now_ms}, 'c-held'); \
+             INSERT INTO wanted_watches (release_group_mbid_lower, release_group_mbid, user_id, \
+               artist_name, album_title, kind, state, created_at, next_check_at) \
+             VALUES ('rg-dismiss', 'rg-dismiss', 'u-ada', 'Band', 'Album', 'missing', \
+               'watching', {now_ms}, {now_ms} + 86400000);"
         ))?;
         Ok(())
     })
@@ -1188,6 +1228,100 @@ async fn clear_hides_what_will_not_run_again() {
         ids
     };
 
+    // Single-album clear (dismiss): a blank filter answers 400 and hides nothing.
+    for blank in ["", "%20%20"] {
+        let uri = format!("/api/v3/downloads/clear?release_group_mbid={blank}");
+        let (status, body) = send(&journal, post(&uri, USER)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "blank filter: {body}");
+    }
+    let (_, body) = send(
+        &journal,
+        get(
+            "/api/v3/downloads/tasks?release_group_mbid=rg-dismiss",
+            USER,
+        ),
+    )
+    .await;
+    assert_eq!(
+        listed(&body),
+        ["c-dismiss-0", "c-dismiss-1", "c-dismiss-2"],
+        "blank filter must never clear rows"
+    );
+
+    // A retrying or held album stays when dismissed by release group.
+    let (status, body) = send(
+        &journal,
+        post("/api/v3/downloads/clear?release_group_mbid=rg-chain", USER),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["cleared"], 0, "retrying album stays: {body}");
+    let (status, body) = send(
+        &journal,
+        post("/api/v3/downloads/clear?release_group_mbid=rg-held", USER),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["cleared"], 0, "held album stays: {body}");
+
+    // Dismissing one album hides its whole retry chain for the caller, leaves
+    // other albums, other users' rows and the Wanted watch alone.
+    let (status, body) = send(
+        &journal,
+        post(
+            "/api/v3/downloads/clear?release_group_mbid=rg-dismiss",
+            USER,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["cleared"], 3, "every retry row of the album: {body}");
+    let (_, body) = send(
+        &journal,
+        get(
+            "/api/v3/downloads/tasks?release_group_mbid=rg-dismiss",
+            USER,
+        ),
+    )
+    .await;
+    assert!(
+        listed(&body).is_empty(),
+        "earlier retries do not peek through: {body}"
+    );
+    let (_, body) = send(
+        &journal,
+        get("/api/v3/downloads/tasks?release_group_mbid=rg-spent", USER),
+    )
+    .await;
+    assert_eq!(listed(&body), ["c-spent"], "other albums stay");
+    let (_, body) = send(
+        &journal,
+        get(
+            "/api/v3/downloads/tasks?release_group_mbid=rg-dismiss",
+            ADMIN,
+        ),
+    )
+    .await;
+    assert_eq!(listed(&body), ["c-dismiss-bob"], "another user's row stays");
+    let watch_state: String = db.db().one(
+        "SELECT state FROM wanted_watches WHERE release_group_mbid_lower = 'rg-dismiss'",
+        [],
+    );
+    assert_eq!(watch_state, "watching", "wanted watch carries on");
+
+    // An admin dismissing the album hides the other user's row on it too,
+    // without touching that user's other albums.
+    let (status, body) = send(
+        &journal,
+        post(
+            "/api/v3/downloads/clear?release_group_mbid=rg-dismiss",
+            ADMIN,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["cleared"], 1, "Bob's row on rg-dismiss: {body}");
+
     let (status, body) = send(&journal, post("/api/v3/downloads/clear", USER)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["cleared"], 5, "{body}");
@@ -1198,7 +1332,7 @@ async fn clear_hides_what_will_not_run_again() {
     assert!(listed(&body).is_empty(), "the album filter hides it too");
     let (_, body) = send(&journal, get("/api/v3/downloads/activity-summary", USER)).await;
     assert_eq!(body["failed_count"], 2, "{body}");
-    assert_eq!(task_count(&db), 9, "nothing deleted");
+    assert_eq!(task_count(&db), 13, "nothing deleted");
     let remembered = journal
         .run("test.rejected", |store| {
             Ok(store

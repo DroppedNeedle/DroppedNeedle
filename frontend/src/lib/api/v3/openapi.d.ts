@@ -2923,11 +2923,12 @@ export interface paths {
         put?: never;
         /**
          * Hide finished, stopped, partly imported and failed downloads that will
-         *     not run again from the queue. Downloads that will still retry and
-         *     downloads with files in Held files stay. Nothing is deleted, and Retry
-         *     import shows a hidden download again. Answers 409, hiding nothing, while
-         *     the download settings cannot be read. Admins clear every user's.
-         *     `POST /api/v3/downloads/clear`.
+         *     not run again from the queue, for one album when `release_group_mbid`
+         *     is given or for the whole queue otherwise. Downloads that will still
+         *     retry and downloads with files in Held files stay. Nothing is deleted,
+         *     and Retry import shows a hidden download again. Answers 409, hiding
+         *     nothing, while the download settings cannot be read. Admins clear every
+         *     user's. `POST /api/v3/downloads/clear`.
          */
         post: operations["clear_handler"];
         delete?: never;
@@ -40956,7 +40957,10 @@ export interface operations {
     };
     clear_handler: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Hide only settled downloads for this release group. Omit to clear all. */
+                release_group_mbid?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -40969,6 +40973,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ClearDownloadsResponse"];
+                };
+            };
+            /** @description Blank release_group_mbid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

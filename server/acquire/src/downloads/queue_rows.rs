@@ -327,8 +327,9 @@ impl DownloadStore<'_> {
     }
 
     /// Hide at `now` the settled tasks Downloads > History shows that will
-    /// not run again, for one owner or, with `None`, for everyone. Answers
-    /// how many were hidden.
+    /// not run again, for one owner or, with `None`, for everyone, and
+    /// optionally narrowed to one album (`release_group_mbid`). Answers how
+    /// many were hidden.
     ///
     /// Completed, cancelled, partial and failed tasks are hidden, upgrades
     /// included, except a task waiting on a held file (its own, or for a
@@ -341,15 +342,26 @@ impl DownloadStore<'_> {
     pub fn clear_history(
         &self,
         owner: Option<&str>,
+        release_group_mbid: Option<&str>,
         retry_max: i64,
         retries: impl Fn(&TaskRow) -> bool,
         now: f64,
     ) -> Result<i64, StoreError> {
-        let shown: Vec<String> = self
-            .conn
-            .prepare_cached(sql::SHOWN_SETTLED_TASK_IDS.text())?
-            .query_map(params![owner], |row| row.get(0))?
-            .collect::<Result<_, _>>()?;
+        let shown: Vec<String> = match release_group_mbid {
+            Some(mbid) => self
+                .conn
+                .prepare_cached(sql::SHOWN_SETTLED_TASK_IDS_FOR_ALBUM.text())?
+                .query_map(params![mbid, owner], |row| row.get(0))?
+                .collect::<Result<_, _>>()?,
+            None => self
+                .conn
+                .prepare_cached(sql::SHOWN_SETTLED_TASK_IDS.text())?
+                .query_map(params![owner], |row| row.get(0))?
+                .collect::<Result<_, _>>()?,
+        };
+        if shown.is_empty() {
+            return Ok(0);
+        }
         let rows = HeldRows::new(self.conn);
         let mut stays = HashSet::new();
         for chunk in shown.chunks(HELD_CHECK_CHUNK) {

@@ -3,6 +3,7 @@
 
 	import {
 		createCancelDownloadMutation,
+		createClearFinishedMutation,
 		createRetryDownloadMutation,
 		createStopAutoRetryMutation
 	} from '$lib/features/downloads/queries/DownloadMutations.svelte';
@@ -15,6 +16,7 @@
 	} from '$lib/features/downloads/queries/downloadStatus';
 	import { downloadStatusConfig } from '$lib/features/downloads/queries/downloadStatusConfig';
 	import type { DownloadTask, HeldFile } from '$lib/features/downloads/queries/types';
+	import { authStore } from '$lib/stores/authStore.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
@@ -38,6 +40,7 @@
 	const cancel = createCancelDownloadMutation();
 	const retry = createRetryDownloadMutation();
 	const stopRetry = createStopAutoRetryMutation();
+	const dismiss = createClearFinishedMutation();
 	const stream = createDownloadStream();
 
 	// failed/partial waiting on its next auto-retry - the album page's off-switch for the
@@ -49,6 +52,22 @@
 	const isSearching = $derived(derivedStatus === 'searching');
 	const isReview = $derived(derivedStatus === 'awaiting_review');
 	const isHeld = $derived(heldFiles.length > 0);
+	// Same ownership rule as Clear: the download's owner or an admin (curators get no extra right).
+	const canClear = $derived(
+		authStore.isAdmin || (authStore.user != null && authStore.user.id === task.user_id)
+	);
+	const canDismiss = $derived(
+		canClear &&
+			(task.status === 'failed' || task.status === 'partial') &&
+			!isScheduledRetry &&
+			task.next_retry_at == null &&
+			!isHeld &&
+			!task.held_for_review &&
+			task.release_group_mbid.trim() !== ''
+	);
+	const hasActions = $derived(
+		isReview || canCancel(task) || canRetry(task) || isScheduledRetry || canDismiss
+	);
 	const heldReason = $derived(heldFiles[0]?.reason_text ?? null);
 	const keptFileLabel = $derived(
 		`${heldFiles.length} ${heldFiles.length === 1 ? 'file' : 'files'} held`
@@ -77,7 +96,7 @@
 </script>
 
 <Card variant="bordered" padding="sm" role="status" aria-live="polite">
-	<div class="flex items-center gap-3">
+	<div class="flex items-center gap-3 max-sm:flex-wrap max-sm:items-start">
 		<div class="shrink-0">
 			{#if showVinyl}
 				<VinylProgress percent={livePct} {indeterminate} spinning size={44} />
@@ -128,47 +147,75 @@
 			{/if}
 		</div>
 
-		<div class="flex shrink-0 items-center gap-1.5">
-			{#if isReview}
-				<Button variant="primary" size="xs" href={withBasePath('/downloads')}>Review</Button>
-			{/if}
-			{#if canCancel(task)}
-				<Button
-					variant="danger-ghost"
-					size="xs"
-					icon={X}
-					onclick={() => cancel.mutate(task.id)}
-					disabled={cancel.isPending}
-					aria-label="Cancel download"
-				>
-					Cancel
-				</Button>
-			{/if}
-			{#if canRetry(task)}
-				<Button
-					variant="ghost"
-					size="xs"
-					icon={RotateCcw}
-					onclick={() => retry.mutate(task.id)}
-					disabled={retry.isPending}
-					aria-label="Retry download"
-				>
-					Retry
-				</Button>
-			{/if}
-			{#if isScheduledRetry}
-				<Button
-					variant="ghost"
-					size="xs"
-					icon={TimerOff}
-					onclick={() => stopRetry.mutate(task.id)}
-					disabled={stopRetry.isPending}
-					title="Stop auto-retrying - it won't be watched for later either"
-					aria-label="Stop auto-retrying this download"
-				>
-					Stop retrying
-				</Button>
-			{/if}
-		</div>
+		{#if hasActions}
+			<div
+				class="flex shrink-0 items-center gap-1.5 max-sm:mt-0.5 max-sm:basis-full max-sm:flex-wrap max-sm:gap-2 max-sm:pl-14"
+			>
+				{#if isReview}
+					<Button
+						variant="primary"
+						size="xs"
+						class="max-sm:min-h-11"
+						href={withBasePath('/downloads')}
+					>
+						Review
+					</Button>
+				{/if}
+				{#if canCancel(task)}
+					<Button
+						variant="danger-ghost"
+						size="xs"
+						icon={X}
+						class="max-sm:min-h-11"
+						onclick={() => cancel.mutate(task.id)}
+						disabled={cancel.isPending}
+						aria-label="Cancel download"
+					>
+						Cancel
+					</Button>
+				{/if}
+				{#if canRetry(task)}
+					<Button
+						variant="ghost"
+						size="xs"
+						icon={RotateCcw}
+						class="max-sm:min-h-11"
+						onclick={() => retry.mutate(task.id)}
+						disabled={retry.isPending}
+						aria-label="Retry download"
+					>
+						Retry
+					</Button>
+				{/if}
+				{#if isScheduledRetry}
+					<Button
+						variant="ghost"
+						size="xs"
+						icon={TimerOff}
+						class="max-sm:min-h-11"
+						onclick={() => stopRetry.mutate(task.id)}
+						disabled={stopRetry.isPending}
+						title="Stop auto-retrying - it won't be watched for later either"
+						aria-label="Stop auto-retrying this download"
+					>
+						Stop retrying
+					</Button>
+				{/if}
+				{#if canDismiss}
+					<Button
+						variant="ghost"
+						size="xs"
+						icon={X}
+						class="max-sm:min-h-11"
+						onclick={() => dismiss.mutate(task.release_group_mbid)}
+						disabled={dismiss.isPending}
+						title="Hide this notice. It doesn't stop the Wanted list looking."
+						aria-label="Dismiss download notice"
+					>
+						Dismiss
+					</Button>
+				{/if}
+			</div>
+		{/if}
 	</div>
 </Card>

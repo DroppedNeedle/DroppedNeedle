@@ -659,23 +659,51 @@ pub async fn retry_task_handler(
     }))
 }
 
+/// Query parameters for hiding settled downloads.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ClearDownloadsQuery {
+    /// Hide only settled downloads for this release group. Omit to clear all.
+    pub release_group_mbid: Option<String>,
+}
+
 /// Hide finished, stopped, partly imported and failed downloads that will
-/// not run again from the queue. Downloads that will still retry and
-/// downloads with files in Held files stay. Nothing is deleted, and Retry
-/// import shows a hidden download again. Answers 409, hiding nothing, while
-/// the download settings cannot be read. Admins clear every user's.
-/// `POST /api/v3/downloads/clear`.
+/// not run again from the queue, for one album when `release_group_mbid`
+/// is given or for the whole queue otherwise. Downloads that will still
+/// retry and downloads with files in Held files stay. Nothing is deleted,
+/// and Retry import shows a hidden download again. Answers 409, hiding
+/// nothing, while the download settings cannot be read. Admins clear every
+/// user's. `POST /api/v3/downloads/clear`.
 #[utoipa::path(
     post,
     tag = "downloads",
     path = "/api/v3/downloads/clear",
-    responses((status = 200, body = ClearDownloadsResponse))
+    params(ClearDownloadsQuery),
+    responses(
+        (status = 200, body = ClearDownloadsResponse),
+        (status = 400, description = "Blank release_group_mbid"),
+    )
 )]
 pub async fn clear_handler(
     State(state): State<DownloadsState>,
     User(principal): User,
+    ValidQuery(query): ValidQuery<ClearDownloadsQuery>,
 ) -> Result<Json<ClearDownloadsResponse>, ApiError> {
-    let cleared = state.queue.clear(&viewer(&principal)).await?;
+    let release_group_mbid = match query.release_group_mbid {
+        None => None,
+        Some(value) => {
+            if value.trim().is_empty() {
+                return Err(ApiError::from(RequestsError::InvalidInput {
+                    message: "release_group_mbid must not be empty".to_owned(),
+                }));
+            }
+            Some(value)
+        }
+    };
+    let cleared = state
+        .queue
+        .clear(&viewer(&principal), release_group_mbid.as_deref())
+        .await?;
     Ok(Json(ClearDownloadsResponse { cleared }))
 }
 
