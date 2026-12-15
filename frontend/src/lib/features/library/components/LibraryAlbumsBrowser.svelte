@@ -5,12 +5,19 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { withBasePath } from '$lib/utils/basePath';
-	import { Disc3, LayoutGrid, List, Search, X } from 'lucide-svelte';
+	import { Disc3, LayoutGrid, List, Search, SlidersHorizontal, X } from 'lucide-svelte';
 	import {
 		getLibraryAlbumBlocksQuery,
 		getLibraryAlbumFormatsQuery,
-		getLibraryAlbumLettersQuery
+		getLibraryAlbumLettersQuery,
+		getLibraryArtistDetailsQuery
 	} from '$lib/features/library/queries/LibraryQueries.svelte';
+	import ActiveRuleStrip from '$lib/features/library/components/rules/ActiveRuleStrip.svelte';
+	import RuleFilterSheet from '$lib/features/library/components/rules/RuleFilterSheet.svelte';
+	import type { AnyRuleGroup, ArtistOption } from '$lib/features/library/state/rules/types';
+	import { encodeRuleGroupParam, parseRuleGroupParam } from '$lib/features/library/state/rules/url';
+	import Button from '$lib/ui/Button.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import LibraryFilterMenu, {
 		type FormatMode,
 		type RatingMode,
@@ -186,6 +193,48 @@
 		hearted: {}
 	};
 
+	const ruleGroup = $derived(parseRuleGroupParam(page.url.searchParams.get('rules'), 'albums'));
+	const encodedRuleGroup = $derived(encodeRuleGroupParam(ruleGroup));
+	let rulesOpen = $state(false);
+	let pickedArtists = $state<Record<string, ArtistOption>>({});
+	const missingRuleArtistIds = $derived.by(() => {
+		if (!ruleGroup) return [];
+		const ids: string[] = [];
+		for (const rule of ruleGroup.rules) {
+			if (
+				rule.field === 'artist' &&
+				!pickedArtists[rule.artist_id] &&
+				!ids.includes(rule.artist_id)
+			) {
+				ids.push(rule.artist_id);
+			}
+		}
+		return ids;
+	});
+	const ruleArtistDetails = getLibraryArtistDetailsQuery(() => missingRuleArtistIds);
+	const artistCache = $derived.by(() => {
+		const merged: Record<string, ArtistOption> = { ...pickedArtists };
+		for (let i = 0; i < ruleArtistDetails.length; i += 1) {
+			const artist = ruleArtistDetails[i]?.data;
+			const requestedId = missingRuleArtistIds[i];
+			if (artist) {
+				const option: ArtistOption = {
+					id: artist.id,
+					name: artist.name,
+					artist_mbid: artist.artist_mbid,
+					art_missing: artist.art_missing,
+					track_count: artist.track_count,
+					album_count: artist.album_count
+				};
+				merged[artist.id] = option;
+				if (requestedId) {
+					merged[requestedId] = option;
+				}
+			}
+		}
+		return merged;
+	});
+
 	const albumParams = $derived<LibraryV3AlbumsParams>({
 		limit: BLOCK,
 		...SORT_MAP[params.sort],
@@ -201,7 +250,8 @@
 				}
 			: {}),
 		...(params.favorites ? { favorites: true } : {}),
-		...(params.missingTracks ? { missingTracks: true } : {})
+		...(params.missingTracks ? { missingTracks: true } : {}),
+		...(encodedRuleGroup ? { ruleGroup: encodedRuleGroup } : {})
 	});
 	const named = $derived(albumParams.sort === 'name' || albumParams.sort === 'artist');
 
@@ -230,19 +280,27 @@
 		() => named
 	);
 	const formatsQuery = getLibraryAlbumFormatsQuery();
-	rememberFilters(initialMode === 'favorites' ? 'favorite-albums' : 'albums', [
-		'formats',
-		'format_mode',
-		'min_tracks',
-		'tracks_mode',
-		'missing_tracks',
-		'rating',
-		'rating_mode',
-		'layout',
-		'columns'
-	]);
+	rememberFilters(
+		initialMode === 'favorites' ? 'favorite-albums' : 'albums',
+		[
+			'formats',
+			'format_mode',
+			'min_tracks',
+			'tracks_mode',
+			'missing_tracks',
+			'rating',
+			'rating_mode',
+			'layout',
+			'columns'
+		],
+		{ skipRestoreWhen: ['rules'] }
+	);
 	const filtered = $derived(
-		params.formats.length > 0 || params.minTracks > 1 || params.rating > 0 || params.missingTracks
+		params.formats.length > 0 ||
+			params.minTracks > 1 ||
+			params.rating > 0 ||
+			params.missingTracks ||
+			ruleGroup !== null
 	);
 	const total = $derived(firstBlock?.data?.total ?? 0);
 
@@ -342,6 +400,28 @@
 			...(mode === 'all' ? { favorites: null } : {}),
 			...(mode === 'all' && params.favorites ? { sort: null } : {})
 		});
+	}
+
+	function applyRules(next: AnyRuleGroup | null, artists: Record<string, ArtistOption>) {
+		if (Object.keys(artists).length > 0) {
+			pickedArtists = { ...pickedArtists, ...artists };
+		}
+		setParams({ rules: encodeRuleGroupParam(next) });
+	}
+
+	function removeRuleAt(index: number) {
+		if (!ruleGroup) return;
+		const remaining = ruleGroup.rules.filter((_, i) => i !== index);
+		setParams({
+			rules:
+				remaining.length > 0
+					? encodeRuleGroupParam({ match: ruleGroup.match, rules: remaining })
+					: null
+		});
+	}
+
+	function clearRules() {
+		setParams({ rules: null });
 	}
 </script>
 
@@ -461,8 +541,38 @@
 				onMissingTracks={(value) => setParams({ missing_tracks: value ? '1' : null })}
 				onReset={resetFilters}
 			/>
+			<Button
+				variant="outline"
+				size="md"
+				icon={SlidersHorizontal}
+				class="relative overflow-visible"
+				aria-label={ruleGroup ? `Smart filters, ${ruleGroup.rules.length} active` : 'Smart filters'}
+				onclick={() => (rulesOpen = true)}
+			>
+				<span class="max-sm:sr-only">Rules</span>
+				{#if ruleGroup}
+					<StatusChip
+						tone="action"
+						size="xs"
+						class="tabular-nums max-sm:absolute max-sm:-top-1.5 max-sm:-right-1.5"
+					>
+						{ruleGroup.rules.length}
+					</StatusChip>
+				{/if}
+			</Button>
 		</div>
 	</div>
+
+	{#if ruleGroup}
+		<ActiveRuleStrip
+			entity="albums"
+			group={ruleGroup}
+			{artistCache}
+			onedit={() => (rulesOpen = true)}
+			onremove={removeRuleAt}
+			onclear={clearRules}
+		/>
+	{/if}
 
 	<QueryBoundary query={firstBlock} what="your albums" isEmpty={(data) => data.items.length === 0}>
 		{#snippet loading()}
@@ -657,3 +767,12 @@
 		</div>
 	</QueryBoundary>
 </div>
+
+<RuleFilterSheet
+	bind:open={rulesOpen}
+	entity="albums"
+	activeGroup={ruleGroup}
+	{artistCache}
+	baseAlbumParams={albumParams}
+	onapply={applyRules}
+/>

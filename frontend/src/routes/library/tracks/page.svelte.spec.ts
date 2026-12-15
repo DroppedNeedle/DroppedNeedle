@@ -538,6 +538,18 @@ describe('library tracks page', () => {
 		await expect.element(sheet).toBeVisible();
 		await sheet.getByRole('textbox', { name: 'Rule 2 genre' }).fill('Holiday');
 
+		// Add a third rule: Track year between, checking invalid reversed range alert before fixing.
+		await sheet.getByRole('button', { name: 'Add rule' }).click();
+		await sheet.getByRole('combobox', { name: 'Rule 3 field' }).selectOptions('year');
+		await sheet.getByRole('combobox', { name: 'Rule 3 year operator' }).selectOptions('between');
+		await sheet.getByRole('spinbutton', { name: 'Rule 3 start year' }).fill('2005');
+		await sheet.getByRole('spinbutton', { name: 'Rule 3 end year' }).fill('1999');
+		await sheet.getByRole('button', { name: 'Apply' }).click();
+		await expect
+			.element(sheet.getByRole('alert'))
+			.toHaveTextContent('Start year must be 1999 or earlier.');
+		await sheet.getByRole('spinbutton', { name: 'Rule 3 start year' }).fill('1990');
+
 		await sheet.getByRole('button', { name: 'Apply' }).click();
 		await expect.element(sheet).not.toBeInTheDocument();
 
@@ -545,16 +557,18 @@ describe('library tracks page', () => {
 			match: 'all',
 			rules: [
 				{ field: 'rating', op: 'at_least', value: 5 },
-				{ field: 'genre', op: 'is_not', value: 'Holiday' }
+				{ field: 'genre', op: 'is_not', value: 'Holiday' },
+				{ field: 'year', op: 'between', min: 1990, max: 1999 }
 			]
 		});
 		await expect.poll(() => testPage.url.searchParams.get('rules')).toBe(expectedRuleGroup);
 		await expect
-			.element(page.getByRole('button', { name: 'Smart filters, 2 active' }))
+			.element(page.getByRole('button', { name: 'Smart filters, 3 active' }))
 			.toBeVisible();
 		await expect.element(page.getByText('Match all')).toBeVisible();
 		await expect.element(page.getByText('5+ stars')).toBeVisible();
 		await expect.element(page.getByText('Genre is not Holiday')).toBeVisible();
+		await expect.element(page.getByText('Track year 1990-1999')).toBeVisible();
 
 		await expect
 			.poll(() => api.calls('GET /api/v3/library/tracks').at(-1)?.query.get('rule_group'))
@@ -577,11 +591,17 @@ describe('library tracks page', () => {
 			)
 			.toBe(true);
 
-		// Phone 390px layout has zero horizontal overflow with active rule strip.
+		// Phone 390px hides the expanded strip (relying on the Rules toolbar badge) with zero horizontal overflow.
 		await screen(390, 844);
+		await expect.element(page.getByLabelText('Active smart filters')).not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('button', { name: 'Smart filters, 3 active' }))
+			.toBeVisible();
 		expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+		await screen(1280, 900);
 
 		// Removing pills narrows then clears ?rules= and unmounts the strip.
+		await page.getByRole('button', { name: 'Remove Track year 1990-1999' }).click();
 		await page.getByRole('button', { name: 'Remove Genre is not Holiday' }).click();
 		await expect
 			.poll(() => testPage.url.searchParams.get('rules'))

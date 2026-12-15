@@ -170,7 +170,7 @@ impl TextSearch {
 }
 
 /// The album list's filter values, in [`sql::ALBUM_FILTER`]'s order.
-fn album_filter_values(filter: &AlbumFilter) -> Vec<Value> {
+pub(crate) fn album_filter_values(filter: &AlbumFilter) -> Vec<Value> {
     let pattern = filter.q.as_deref().map(like_pattern);
     let pattern = text(pattern.as_deref());
     let artist = text(filter.artist_id.as_deref());
@@ -234,7 +234,7 @@ fn lossless_values(lossless: Option<bool>) -> [Value; 3] {
 
 /// A list's rating binds, as its NULL-guarded rating test reads them: the
 /// user or NULL, then `rated_within!`'s user and span.
-fn rating_values(rating: Option<&RatingBound>) -> [Value; 4] {
+pub(crate) fn rating_values(rating: Option<&RatingBound>) -> [Value; 4] {
     let user = text(rating.map(|bound| bound.user_id.as_str()));
     let (low, high) = rating.map_or((1, 5), |bound| (bound.low, bound.high));
     [
@@ -307,7 +307,7 @@ fn track_filter_values(
 }
 
 /// The artist list's name filter, bound twice.
-fn name_filter(q: Option<&str>) -> Vec<Value> {
+pub(crate) fn name_filter(q: Option<&str>) -> Vec<Value> {
     let pattern = text(q.map(like_pattern).as_deref());
     vec![pattern.clone(), pattern]
 }
@@ -445,6 +445,9 @@ impl LocalCatalog {
         filter: &AlbumFilter,
         sort: AlbumSort,
     ) -> Result<Vec<u64>, StoreError> {
+        if let Some(rules) = &filter.rules {
+            return self.smart_album_letters(filter, rules, sort).await;
+        }
         let favorites = filter.favorites_of.is_some();
         let mut values: Vec<Value> = favorites_value(filter.favorites_of.as_deref(), false)
             .into_iter()
@@ -471,6 +474,11 @@ impl LocalCatalog {
         limit: u64,
         after: &After,
     ) -> Result<KeyedPage<AlbumRecord>, StoreError> {
+        if let Some(rules) = &filter.rules {
+            return self
+                .list_smart_albums(filter, rules, sort, descending, limit, after)
+                .await;
+        }
         let keys = sql::album_keys(sort, descending);
         let favorites_of = filter.favorites_of.clone();
         let favorites = favorites_of.is_some();
@@ -567,7 +575,7 @@ impl LocalCatalog {
     }
 
     /// The album projection for `ids`, by id.
-    async fn albums_by_id(
+    pub(crate) async fn albums_by_id(
         &self,
         ids: &[String],
     ) -> Result<HashMap<String, AlbumRecord>, StoreError> {
@@ -747,6 +755,22 @@ impl LocalCatalog {
         bounds: &ArtistBounds,
         user_id: &str,
     ) -> Result<ArtistKeyedListing, StoreError> {
+        if let Some(rules) = &bounds.rules {
+            return self
+                .list_smart_artists(
+                    scope,
+                    q,
+                    favorites_of,
+                    sort,
+                    descending,
+                    limit,
+                    after,
+                    bounds,
+                    rules,
+                    user_id,
+                )
+                .await;
+        }
         let keys = if favorites_of.is_some() {
             sql::favorite_artist_keys(sort, descending)
         } else {
@@ -824,6 +848,11 @@ impl LocalCatalog {
         favorites_of: Option<&str>,
         bounds: &ArtistBounds,
     ) -> Result<Vec<u64>, StoreError> {
+        if let Some(rules) = &bounds.rules {
+            return self
+                .smart_artist_letters(scope, q, favorites_of, bounds, rules)
+                .await;
+        }
         let mut values: Vec<Value> = favorites_value(favorites_of, false).into_iter().collect();
         values.extend(name_filter(q));
         values.extend(artist_bound_values(bounds, scope));

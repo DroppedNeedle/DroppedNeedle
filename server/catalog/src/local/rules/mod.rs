@@ -1,9 +1,12 @@
 //! Smart library filter rules: wire schema, validation, canonical hashing,
 //! static SQL families, and planner evaluation.
 //!
-//! Track rules cover `rating`, `favorite`, `artist`, and `genre` with strict
+//! Track and album rules cover `rating`, `favorite`, `artist`, `genre`, and
+//! `year`; artist rules cover `rating` and `favorite`. All types use strict
 //! `snake_case` JSON, closed `ToSchema` enums, and static `sql!` families.
 
+pub(crate) mod albums;
+pub(crate) mod artists;
 pub(crate) mod eval;
 pub(crate) mod plan;
 pub(crate) mod sql;
@@ -24,6 +27,12 @@ pub const MAX_GENRE_BYTES: usize = 120;
 
 /// Maximum trimmed byte length of an artist identifier in a rule.
 pub const MAX_ARTIST_ID_BYTES: usize = 120;
+
+/// Minimum user-entered year accepted in track and album year rules.
+pub const MIN_YEAR: i64 = 1800;
+
+/// Maximum user-entered year accepted in track and album year rules.
+pub const MAX_YEAR: i64 = 2100;
 
 /// Minimum optional track limit for a saved smart playlist.
 pub const MIN_PLAYLIST_LIMIT: u32 = 1;
@@ -118,6 +127,20 @@ pub enum MembershipOperator {
     IsNot,
 }
 
+/// Comparison operator for numeric range rules (such as track or release year).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NumberRangeOperator {
+    /// Equal to `value`.
+    Is,
+    /// Greater than or equal to `value`.
+    AtLeast,
+    /// Less than or equal to `value`.
+    AtMost,
+    /// Inclusive range between `min` and `max`.
+    Between,
+}
+
 /// One smart filter rule evaluated against a library track.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "field", rename_all = "snake_case", deny_unknown_fields)]
@@ -142,6 +165,74 @@ pub enum TrackRule {
         op: MembershipOperator,
         value: String,
     },
+    /// Filter by track year tag (`local_tracks.year`).
+    Year {
+        op: NumberRangeOperator,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = 1800, maximum = 2100)]
+        value: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = 1800, maximum = 2100)]
+        min: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = 1800, maximum = 2100)]
+        max: Option<i64>,
+    },
+}
+
+/// One smart filter rule evaluated against a library album.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "field", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AlbumRule {
+    /// Filter by the caller's star rating on the album.
+    Rating {
+        op: RatingOperator,
+        /// Required (`1..=5`) for `is`, `at_least`, `at_most`; forbidden for `is_unrated`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = 1, maximum = 5)]
+        value: Option<u8>,
+    },
+    /// Filter by whether the caller has favourited the album.
+    Favorite { value: bool },
+    /// Filter by album artist (primary or co-credited, resolved through merged/retired aliases on read).
+    Artist {
+        op: MembershipOperator,
+        artist_id: String,
+    },
+    /// Filter by album genre tag (`local_track_genres.folded_name` on any indexed track).
+    Genre {
+        op: MembershipOperator,
+        value: String,
+    },
+    /// Filter by album release year (`local_albums.release_sort_date`).
+    Year {
+        op: NumberRangeOperator,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = 1800, maximum = 2100)]
+        value: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = 1800, maximum = 2100)]
+        min: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = 1800, maximum = 2100)]
+        max: Option<i64>,
+    },
+}
+
+/// One smart filter rule evaluated against a library artist.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "field", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ArtistRule {
+    /// Filter by the caller's star rating on the artist.
+    Rating {
+        op: RatingOperator,
+        /// Required (`1..=5`) for `is`, `at_least`, `at_most`; forbidden for `is_unrated`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = 1, maximum = 5)]
+        value: Option<u8>,
+    },
+    /// Filter by whether the caller has favourited the artist.
+    Favorite { value: bool },
 }
 
 /// A validated compound filter over library tracks.
@@ -155,14 +246,58 @@ pub struct TrackRuleGroup {
     pub rules: Vec<TrackRule>,
 }
 
+/// A validated compound filter over library albums.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AlbumRuleGroup {
+    /// Whether all rules or any rule must match.
+    #[serde(rename = "match")]
+    pub mode: RuleMatch,
+    /// Between 1 and 8 rules.
+    pub rules: Vec<AlbumRule>,
+}
+
+/// A validated compound filter over library artists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArtistRuleGroup {
+    /// Whether all rules or any rule must match.
+    #[serde(rename = "match")]
+    pub mode: RuleMatch,
+    /// Between 1 and 8 rules.
+    pub rules: Vec<ArtistRule>,
+}
+
+fn check_rule_group_query_len(raw: &str) -> Result<(), String> {
+    if raw.len() > MAX_RULE_GROUP_QUERY_BYTES {
+        return Err(format!(
+            "rule_group exceeds {MAX_RULE_GROUP_QUERY_BYTES} bytes"
+        ));
+    }
+    Ok(())
+}
+
+fn check_rule_count(len: usize) -> Result<(), String> {
+    if len == 0 {
+        return Err("rule_group must include at least 1 rule".to_owned());
+    }
+    if len > MAX_RULES_PER_GROUP {
+        return Err(format!(
+            "rule_group accepts at most {MAX_RULES_PER_GROUP} rules"
+        ));
+    }
+    Ok(())
+}
+
+fn canonical_hash_of(json: &str) -> String {
+    let digest = Sha256::digest(json.as_bytes());
+    hex::encode(&digest[..8])
+}
+
 impl TrackRuleGroup {
     /// Parse and validate a `rule_group` JSON query parameter.
     pub fn parse_query(raw: &str) -> Result<Self, String> {
-        if raw.len() > MAX_RULE_GROUP_QUERY_BYTES {
-            return Err(format!(
-                "rule_group exceeds {MAX_RULE_GROUP_QUERY_BYTES} bytes"
-            ));
-        }
+        check_rule_group_query_len(raw)?;
         let parsed: Self = serde_json::from_str(raw)
             .map_err(|error| format!("invalid rule_group JSON: {error}"))?;
         parsed.validate()
@@ -170,14 +305,7 @@ impl TrackRuleGroup {
 
     /// Validate bounds and normalize text values in place.
     pub fn validate(self) -> Result<Self, String> {
-        if self.rules.is_empty() {
-            return Err("rule_group must include at least 1 rule".to_owned());
-        }
-        if self.rules.len() > MAX_RULES_PER_GROUP {
-            return Err(format!(
-                "rule_group accepts at most {MAX_RULES_PER_GROUP} rules"
-            ));
-        }
+        check_rule_count(self.rules.len())?;
         let mut normalized = Vec::with_capacity(self.rules.len());
         for (index, rule) in self.rules.into_iter().enumerate() {
             normalized.push(validate_track_rule(rule, index)?);
@@ -211,42 +339,270 @@ impl TrackRuleGroup {
 
     /// 16-hex-character SHA-256 fingerprint for cursor order binding.
     pub fn canonical_hash(&self) -> String {
-        let digest = Sha256::digest(self.canonical_json().as_bytes());
-        hex::encode(&digest[..8])
+        canonical_hash_of(&self.canonical_json())
     }
+}
+
+impl AlbumRuleGroup {
+    /// Parse and validate a `rule_group` JSON query parameter.
+    pub fn parse_query(raw: &str) -> Result<Self, String> {
+        check_rule_group_query_len(raw)?;
+        let parsed: Self = serde_json::from_str(raw)
+            .map_err(|error| format!("invalid rule_group JSON: {error}"))?;
+        parsed.validate()
+    }
+
+    /// Validate bounds and normalize text values in place.
+    pub fn validate(self) -> Result<Self, String> {
+        check_rule_count(self.rules.len())?;
+        let mut normalized = Vec::with_capacity(self.rules.len());
+        for (index, rule) in self.rules.into_iter().enumerate() {
+            normalized.push(validate_album_rule(rule, index)?);
+        }
+        Ok(Self {
+            mode: self.mode,
+            rules: normalized,
+        })
+    }
+
+    /// True when any rule depends on caller-private data (ratings or favourites).
+    pub fn is_personal(&self) -> bool {
+        self.rules
+            .iter()
+            .any(|rule| matches!(rule, AlbumRule::Rating { .. } | AlbumRule::Favorite { .. }))
+    }
+
+    /// Artist identifiers referenced by artist rules in this group.
+    pub fn artist_ids(&self) -> impl Iterator<Item = &str> {
+        self.rules.iter().filter_map(|rule| match rule {
+            AlbumRule::Artist { artist_id, .. } => Some(artist_id.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Deterministic JSON encoding of this validated rule group.
+    pub fn canonical_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// 16-hex-character SHA-256 fingerprint for cursor order binding.
+    pub fn canonical_hash(&self) -> String {
+        canonical_hash_of(&self.canonical_json())
+    }
+}
+
+impl ArtistRuleGroup {
+    /// Parse and validate a `rule_group` JSON query parameter.
+    pub fn parse_query(raw: &str) -> Result<Self, String> {
+        check_rule_group_query_len(raw)?;
+        let parsed: Self = serde_json::from_str(raw)
+            .map_err(|error| format!("invalid rule_group JSON: {error}"))?;
+        parsed.validate()
+    }
+
+    /// Validate bounds in place.
+    pub fn validate(self) -> Result<Self, String> {
+        check_rule_count(self.rules.len())?;
+        let mut normalized = Vec::with_capacity(self.rules.len());
+        for (index, rule) in self.rules.into_iter().enumerate() {
+            normalized.push(validate_artist_rule(rule, index)?);
+        }
+        Ok(Self {
+            mode: self.mode,
+            rules: normalized,
+        })
+    }
+
+    /// True when any rule depends on caller-private data (ratings or favourites).
+    pub fn is_personal(&self) -> bool {
+        self.rules.iter().any(|rule| {
+            matches!(
+                rule,
+                ArtistRule::Rating { .. } | ArtistRule::Favorite { .. }
+            )
+        })
+    }
+
+    /// Deterministic JSON encoding of this validated rule group.
+    pub fn canonical_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// 16-hex-character SHA-256 fingerprint for cursor order binding.
+    pub fn canonical_hash(&self) -> String {
+        canonical_hash_of(&self.canonical_json())
+    }
+}
+
+fn validate_rating(
+    op: RatingOperator,
+    value: Option<u8>,
+    slot: usize,
+) -> Result<Option<u8>, String> {
+    match (op, value) {
+        (RatingOperator::IsUnrated, None) => Ok(None),
+        (RatingOperator::IsUnrated, Some(_)) => Err(format!(
+            "rule {slot}: rating is_unrated must not include a value"
+        )),
+        (_, Some(stars @ 1..=5)) => Ok(Some(stars)),
+        (_, Some(other)) => Err(format!(
+            "rule {slot}: rating {other} out of range: want 1-5"
+        )),
+        (_, None) => Err(format!(
+            "rule {slot}: rating rule requires a star value (1-5)"
+        )),
+    }
+}
+
+struct YearBounds {
+    value: Option<i64>,
+    min: Option<i64>,
+    max: Option<i64>,
+}
+
+fn validate_year(
+    op: NumberRangeOperator,
+    value: Option<i64>,
+    min: Option<i64>,
+    max: Option<i64>,
+    slot: usize,
+) -> Result<YearBounds, String> {
+    match op {
+        NumberRangeOperator::Is | NumberRangeOperator::AtLeast | NumberRangeOperator::AtMost => {
+            if min.is_some() || max.is_some() {
+                return Err(format!(
+                    "rule {slot}: year rule with single value must not include min or max"
+                ));
+            }
+            match value {
+                Some(year) if (MIN_YEAR..=MAX_YEAR).contains(&year) => Ok(YearBounds {
+                    value: Some(year),
+                    min: None,
+                    max: None,
+                }),
+                Some(other) => Err(format!(
+                    "rule {slot}: year {other} out of range: want {MIN_YEAR}-{MAX_YEAR}"
+                )),
+                None => Err(format!(
+                    "rule {slot}: year rule requires a year ({MIN_YEAR}-{MAX_YEAR})"
+                )),
+            }
+        }
+        NumberRangeOperator::Between => {
+            if value.is_some() {
+                return Err(format!("rule {slot}: year between must not include value"));
+            }
+            let (Some(lo), Some(hi)) = (min, max) else {
+                return Err(format!(
+                    "rule {slot}: year between requires both min and max ({MIN_YEAR}-{MAX_YEAR})"
+                ));
+            };
+            if !(MIN_YEAR..=MAX_YEAR).contains(&lo) {
+                return Err(format!(
+                    "rule {slot}: year min {lo} out of range: want {MIN_YEAR}-{MAX_YEAR}"
+                ));
+            }
+            if !(MIN_YEAR..=MAX_YEAR).contains(&hi) {
+                return Err(format!(
+                    "rule {slot}: year max {hi} out of range: want {MIN_YEAR}-{MAX_YEAR}"
+                ));
+            }
+            if lo > hi {
+                return Err(format!(
+                    "rule {slot}: year min ({lo}) must be less than or equal to max ({hi})"
+                ));
+            }
+            Ok(YearBounds {
+                value: None,
+                min: Some(lo),
+                max: Some(hi),
+            })
+        }
+    }
+}
+
+fn validate_genre(raw: &str, slot: usize) -> Result<String, String> {
+    let value = checked_text("genre", raw, MAX_GENRE_BYTES, slot)?;
+    if fold_text(&value).is_empty() {
+        return Err(format!("rule {slot}: genre must contain searchable text"));
+    }
+    Ok(value)
 }
 
 fn validate_track_rule(rule: TrackRule, index: usize) -> Result<TrackRule, String> {
     let slot = index + 1;
     match rule {
-        TrackRule::Rating { op, value } => match (op, value) {
-            (RatingOperator::IsUnrated, None) => Ok(TrackRule::Rating { op, value: None }),
-            (RatingOperator::IsUnrated, Some(_)) => Err(format!(
-                "rule {slot}: rating is_unrated must not include a value"
-            )),
-            (_, Some(stars @ 1..=5)) => Ok(TrackRule::Rating {
-                op,
-                value: Some(stars),
-            }),
-            (_, Some(other)) => Err(format!(
-                "rule {slot}: rating {other} out of range: want 1-5"
-            )),
-            (_, None) => Err(format!(
-                "rule {slot}: rating rule requires a star value (1-5)"
-            )),
-        },
+        TrackRule::Rating { op, value } => Ok(TrackRule::Rating {
+            op,
+            value: validate_rating(op, value, slot)?,
+        }),
         TrackRule::Favorite { value } => Ok(TrackRule::Favorite { value }),
         TrackRule::Artist { op, artist_id } => {
             let artist_id = checked_text("artist_id", &artist_id, MAX_ARTIST_ID_BYTES, slot)?;
             Ok(TrackRule::Artist { op, artist_id })
         }
-        TrackRule::Genre { op, value } => {
-            let value = checked_text("genre", &value, MAX_GENRE_BYTES, slot)?;
-            if fold_text(&value).is_empty() {
-                return Err(format!("rule {slot}: genre must contain searchable text"));
-            }
-            Ok(TrackRule::Genre { op, value })
+        TrackRule::Genre { op, value } => Ok(TrackRule::Genre {
+            op,
+            value: validate_genre(&value, slot)?,
+        }),
+        TrackRule::Year {
+            op,
+            value,
+            min,
+            max,
+        } => {
+            let bounds = validate_year(op, value, min, max, slot)?;
+            Ok(TrackRule::Year {
+                op,
+                value: bounds.value,
+                min: bounds.min,
+                max: bounds.max,
+            })
         }
+    }
+}
+
+fn validate_album_rule(rule: AlbumRule, index: usize) -> Result<AlbumRule, String> {
+    let slot = index + 1;
+    match rule {
+        AlbumRule::Rating { op, value } => Ok(AlbumRule::Rating {
+            op,
+            value: validate_rating(op, value, slot)?,
+        }),
+        AlbumRule::Favorite { value } => Ok(AlbumRule::Favorite { value }),
+        AlbumRule::Artist { op, artist_id } => {
+            let artist_id = checked_text("artist_id", &artist_id, MAX_ARTIST_ID_BYTES, slot)?;
+            Ok(AlbumRule::Artist { op, artist_id })
+        }
+        AlbumRule::Genre { op, value } => Ok(AlbumRule::Genre {
+            op,
+            value: validate_genre(&value, slot)?,
+        }),
+        AlbumRule::Year {
+            op,
+            value,
+            min,
+            max,
+        } => {
+            let bounds = validate_year(op, value, min, max, slot)?;
+            Ok(AlbumRule::Year {
+                op,
+                value: bounds.value,
+                min: bounds.min,
+                max: bounds.max,
+            })
+        }
+    }
+}
+
+fn validate_artist_rule(rule: ArtistRule, index: usize) -> Result<ArtistRule, String> {
+    let slot = index + 1;
+    match rule {
+        ArtistRule::Rating { op, value } => Ok(ArtistRule::Rating {
+            op,
+            value: validate_rating(op, value, slot)?,
+        }),
+        ArtistRule::Favorite { value } => Ok(ArtistRule::Favorite { value }),
     }
 }
 
@@ -332,7 +688,7 @@ mod tests {
             )
             .is_err()
         );
-        let nine = vec![r#"{"field":"favorite","value":true}"#; 9].join(",");
+        let nine = [r#"{"field":"favorite","value":true}"#; 9].join(",");
         assert!(
             TrackRuleGroup::parse_query(&format!(r#"{{"match":"all","rules":[{nine}]}}"#)).is_err()
         );
@@ -341,5 +697,61 @@ mod tests {
             "a".repeat(MAX_RULE_GROUP_QUERY_BYTES)
         );
         assert!(TrackRuleGroup::parse_query(&oversized).is_err());
+    }
+
+    #[test]
+    fn validates_track_album_and_artist_year_and_entity_scopes() {
+        let track_year = TrackRuleGroup::parse_query(
+            r#"{"match":"all","rules":[{"field":"year","op":"between","min":1990,"max":1999}]}"#,
+        )
+        .expect("valid track year range");
+        assert!(!track_year.is_personal());
+
+        let album_group = AlbumRuleGroup::parse_query(
+            r#"{"match":"all","rules":[{"field":"year","op":"at_least","value":1800},{"field":"year","op":"at_most","value":2100},{"field":"genre","op":"is_not","value":" Holiday "},{"field":"artist","op":"is","artist_id":" a1 "}]}"#,
+        )
+        .expect("valid album rule group");
+        assert!(!album_group.is_personal());
+        assert_eq!(album_group.artist_ids().collect::<Vec<_>>(), vec!["a1"]);
+        assert_eq!(album_group.canonical_hash().len(), 16);
+
+        let personal_album = AlbumRuleGroup::parse_query(
+            r#"{"match":"any","rules":[{"field":"rating","op":"is_unrated"},{"field":"favorite","value":true}]}"#,
+        )
+        .expect("valid personal album rule group");
+        assert!(personal_album.is_personal());
+
+        let artist_group = ArtistRuleGroup::parse_query(
+            r#"{"match":"all","rules":[{"field":"rating","op":"at_least","value":4},{"field":"favorite","value":false}]}"#,
+        )
+        .expect("valid artist rule group");
+        assert!(artist_group.is_personal());
+        assert_eq!(artist_group.canonical_hash().len(), 16);
+
+        // Invalid year combinations rejected on both TrackRuleGroup and AlbumRuleGroup.
+        for bad in [
+            r#"{"match":"all","rules":[{"field":"year","op":"is","value":1799}]}"#,
+            r#"{"match":"all","rules":[{"field":"year","op":"at_least","value":2101}]}"#,
+            r#"{"match":"all","rules":[{"field":"year","op":"at_most"}]}"#,
+            r#"{"match":"all","rules":[{"field":"year","op":"is","value":1997,"min":1990}]}"#,
+            r#"{"match":"all","rules":[{"field":"year","op":"between","min":2000,"max":1999}]}"#,
+            r#"{"match":"all","rules":[{"field":"year","op":"between","min":1990}]}"#,
+            r#"{"match":"all","rules":[{"field":"year","op":"between","value":1995,"min":1990,"max":1999}]}"#,
+        ] {
+            assert!(TrackRuleGroup::parse_query(bad).is_err(), "track: {bad}");
+            assert!(AlbumRuleGroup::parse_query(bad).is_err(), "album: {bad}");
+        }
+
+        // ArtistRuleGroup rejects artist, genre, and year fields.
+        for disallowed in [
+            r#"{"match":"all","rules":[{"field":"artist","op":"is","artist_id":"a1"}]}"#,
+            r#"{"match":"all","rules":[{"field":"genre","op":"is","value":"Rock"}]}"#,
+            r#"{"match":"all","rules":[{"field":"year","op":"is","value":1997}]}"#,
+        ] {
+            assert!(
+                ArtistRuleGroup::parse_query(disallowed).is_err(),
+                "artist must reject {disallowed}"
+            );
+        }
     }
 }

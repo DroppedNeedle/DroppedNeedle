@@ -1,20 +1,32 @@
 import {
 	MAX_RULES_PER_GROUP,
 	MAX_RULE_GROUP_QUERY_BYTES,
-	normalizeTrackRule,
-	serializeTrackRuleGroup,
+	normalizeRule,
+	serializeRuleGroup,
 	utf8ByteLength,
-	validateTrackRule,
+	validateRule,
+	type AlbumRuleGroup,
+	type AnyRule,
+	type AnyRuleGroup,
+	type ArtistRuleGroup,
 	type MembershipOperator,
+	type NumberRangeOperator,
 	type RatingOperator,
+	type RuleEntity,
 	type RuleMatch,
-	type TrackRule,
 	type TrackRuleGroup
 } from './types';
 
 const RULE_MATCHES = new Set<RuleMatch>(['all', 'any']);
 const RATING_OPS = new Set<RatingOperator>(['is', 'at_least', 'at_most', 'is_unrated']);
 const MEMBERSHIP_OPS = new Set<MembershipOperator>(['is', 'is_not']);
+const NUMBER_RANGE_OPS = new Set<NumberRangeOperator>(['is', 'at_least', 'at_most', 'between']);
+
+const ALLOWED_FIELDS: Record<RuleEntity, ReadonlySet<AnyRule['field']>> = {
+	tracks: new Set<AnyRule['field']>(['rating', 'favorite', 'artist', 'genre', 'year']),
+	albums: new Set<AnyRule['field']>(['rating', 'favorite', 'artist', 'genre', 'year']),
+	artists: new Set<AnyRule['field']>(['rating', 'favorite'])
+};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -25,8 +37,9 @@ function hasOnlyKeys(record: Record<string, unknown>, allowed: readonly string[]
 	return Object.keys(record).every((key) => set.has(key));
 }
 
-function parseRule(raw: unknown): TrackRule | null {
+function parseRule(raw: unknown, allowedFields: ReadonlySet<AnyRule['field']>): AnyRule | null {
 	if (!isRecord(raw) || typeof raw.field !== 'string') return null;
+	if (!allowedFields.has(raw.field as AnyRule['field'])) return null;
 	switch (raw.field) {
 		case 'rating': {
 			if (!hasOnlyKeys(raw, ['field', 'op', 'value'])) return null;
@@ -37,8 +50,8 @@ function parseRule(raw: unknown): TrackRule | null {
 				return { field: 'rating', op };
 			}
 			if (typeof raw.value !== 'number') return null;
-			const rule: TrackRule = { field: 'rating', op, value: raw.value };
-			return validateTrackRule(rule) === null ? normalizeTrackRule(rule) : null;
+			const rule: AnyRule = { field: 'rating', op, value: raw.value };
+			return validateRule(rule) === null ? normalizeRule(rule) : null;
 		}
 		case 'favorite': {
 			if (!hasOnlyKeys(raw, ['field', 'value'])) return null;
@@ -51,12 +64,12 @@ function parseRule(raw: unknown): TrackRule | null {
 				return null;
 			}
 			if (typeof raw.artist_id !== 'string') return null;
-			const rule: TrackRule = {
+			const rule: AnyRule = {
 				field: 'artist',
 				op: raw.op as MembershipOperator,
 				artist_id: raw.artist_id
 			};
-			return validateTrackRule(rule) === null ? normalizeTrackRule(rule) : null;
+			return validateRule(rule) === null ? normalizeRule(rule) : null;
 		}
 		case 'genre': {
 			if (!hasOnlyKeys(raw, ['field', 'op', 'value'])) return null;
@@ -64,12 +77,34 @@ function parseRule(raw: unknown): TrackRule | null {
 				return null;
 			}
 			if (typeof raw.value !== 'string') return null;
-			const rule: TrackRule = {
+			const rule: AnyRule = {
 				field: 'genre',
 				op: raw.op as MembershipOperator,
 				value: raw.value
 			};
-			return validateTrackRule(rule) === null ? normalizeTrackRule(rule) : null;
+			return validateRule(rule) === null ? normalizeRule(rule) : null;
+		}
+		case 'year': {
+			if (!hasOnlyKeys(raw, ['field', 'op', 'value', 'min', 'max'])) return null;
+			if (typeof raw.op !== 'string' || !NUMBER_RANGE_OPS.has(raw.op as NumberRangeOperator)) {
+				return null;
+			}
+			const op = raw.op as NumberRangeOperator;
+			if (op === 'between') {
+				if (raw.value !== undefined && raw.value !== null) return null;
+				if (typeof raw.min !== 'number' || typeof raw.max !== 'number') return null;
+				const rule: AnyRule = { field: 'year', op: 'between', min: raw.min, max: raw.max };
+				return validateRule(rule) === null ? normalizeRule(rule) : null;
+			}
+			if (
+				(raw.min !== undefined && raw.min !== null) ||
+				(raw.max !== undefined && raw.max !== null)
+			) {
+				return null;
+			}
+			if (typeof raw.value !== 'number') return null;
+			const rule: AnyRule = { field: 'year', op, value: raw.value };
+			return validateRule(rule) === null ? normalizeRule(rule) : null;
 		}
 		default:
 			return null;
@@ -77,11 +112,15 @@ function parseRule(raw: unknown): TrackRule | null {
 }
 
 /**
- * Defensively decode `?rules=` from a URL search parameter.
- * Malformed, unknown-field, invalid, or oversized (> 4096 bytes) values
- * return `null` silently without throwing or triggering navigation.
+ * Defensively decode `?rules=` from a URL search parameter for `entity`.
+ * Malformed, unknown/disallowed-field, invalid, or oversized (> 4096 bytes)
+ * values return `null` silently without throwing or triggering navigation.
  */
-export function parseTrackRuleGroupParam(raw: string | null): TrackRuleGroup | null {
+export function parseRuleGroupParam(raw: string | null, entity: 'tracks'): TrackRuleGroup | null;
+export function parseRuleGroupParam(raw: string | null, entity: 'albums'): AlbumRuleGroup | null;
+export function parseRuleGroupParam(raw: string | null, entity: 'artists'): ArtistRuleGroup | null;
+export function parseRuleGroupParam(raw: string | null, entity: RuleEntity): AnyRuleGroup | null;
+export function parseRuleGroupParam(raw: string | null, entity: RuleEntity): AnyRuleGroup | null {
 	if (!raw || utf8ByteLength(raw) > MAX_RULE_GROUP_QUERY_BYTES) return null;
 	let parsed: unknown;
 	try {
@@ -100,18 +139,26 @@ export function parseTrackRuleGroupParam(raw: string | null): TrackRuleGroup | n
 	) {
 		return null;
 	}
-	const rules: TrackRule[] = [];
+	const allowedFields = ALLOWED_FIELDS[entity];
+	const rules: AnyRule[] = [];
 	for (const entry of parsed.rules) {
-		const rule = parseRule(entry);
+		const rule = parseRule(entry, allowedFields);
 		if (!rule) return null;
 		rules.push(rule);
 	}
-	return { match: parsed.match as RuleMatch, rules };
+	return { match: parsed.match as RuleMatch, rules } as AnyRuleGroup;
+}
+
+export function parseTrackRuleGroupParam(raw: string | null): TrackRuleGroup | null {
+	return parseRuleGroupParam(raw, 'tracks');
 }
 
 /** Encode a validated rule group for `?rules=` or the API `rule_group` param. */
-export function encodeTrackRuleGroupParam(group: TrackRuleGroup | null): string | null {
+export function encodeRuleGroupParam(group: AnyRuleGroup | null): string | null {
 	if (!group || group.rules.length === 0) return null;
-	const serialized = serializeTrackRuleGroup(group);
+	const serialized = serializeRuleGroup(group);
 	return utf8ByteLength(serialized) <= MAX_RULE_GROUP_QUERY_BYTES ? serialized : null;
 }
+
+export const encodeTrackRuleGroupParam: (group: TrackRuleGroup | null) => string | null =
+	encodeRuleGroupParam;

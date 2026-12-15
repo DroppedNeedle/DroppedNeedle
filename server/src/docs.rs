@@ -45,8 +45,13 @@ use droppedneedle_kernel::{
         droppedneedle_catalog::local::rules::RuleMatch,
         droppedneedle_catalog::local::rules::RatingOperator,
         droppedneedle_catalog::local::rules::MembershipOperator,
+        droppedneedle_catalog::local::rules::NumberRangeOperator,
         droppedneedle_catalog::local::rules::TrackRule,
         droppedneedle_catalog::local::rules::TrackRuleGroup,
+        droppedneedle_catalog::local::rules::AlbumRule,
+        droppedneedle_catalog::local::rules::AlbumRuleGroup,
+        droppedneedle_catalog::local::rules::ArtistRule,
+        droppedneedle_catalog::local::rules::ArtistRuleGroup,
         // The playlist export's format: a query parameter names it, but
         // the path macro does not collect it.
         droppedneedle_catalog::collections::models::ExportFormat,

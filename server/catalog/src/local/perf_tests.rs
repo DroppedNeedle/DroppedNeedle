@@ -6070,18 +6070,26 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
         "seeded count must reach local_tracks by id key: {count_plan:?}"
     );
 
-    // 2. All 4 covering-index probes and CURRENT_ARTISTS never scan large tables.
+    // 2. All 5 covering-index probes (including Year) and CURRENT_ARTISTS never scan large tables.
     for probe in [
         TrackSeedProbe::Favorite,
         TrackSeedProbe::Rating,
         TrackSeedProbe::Artist,
         TrackSeedProbe::Genre,
+        TrackSeedProbe::Year,
     ] {
         let plan = explain_unbound(fixture.db(), &track_seed_probe(probe)).await;
         assert!(
             plan.iter().any(|line| line.starts_with("SEARCH ")),
             "probe {probe:?} must SEARCH by index: {plan:?}"
         );
+        if probe == TrackSeedProbe::Year {
+            assert!(
+                plan.iter()
+                    .any(|line| line.contains("idx_local_tracks_year_id")),
+                "Year probe must use idx_local_tracks_year_id: {plan:?}"
+            );
+        }
         assert!(
             !plan
                 .iter()
@@ -6220,5 +6228,210 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
         .expect("lists broad rule");
     assert_eq!(page.total, broad_count as u64);
     assert_eq!(page.items.len(), 25);
+    assert!(page.next.is_some());
+}
+
+#[tokio::test]
+async fn smart_album_and_artist_rule_plans_use_indexes_materialize_genre_and_cap_broad_seeds() {
+    use local::rules::albums::eval::{AlbumSmartPlan, plan_album_rules};
+    use local::rules::albums::sql::{
+        AlbumSeedProbe, SmartAlbumShape, album_seed_probe, smart_album_catalog_page,
+        smart_album_seeded_count, smart_album_seeded_page,
+    };
+    use local::rules::artists::sql::{ArtistSeedProbe, artist_seed_probe};
+    use local::rules::sql::MatchMode;
+    use local::rules::{AlbumRule, AlbumRuleGroup, NumberRangeOperator, RuleMatch};
+    use local::stores::{AlbumFilter, AlbumRulesFilter};
+
+    let fixture = seed_small().await;
+    write_batch(
+        &fixture,
+        "seed smart album perf user",
+        "INSERT INTO auth_users (id, display_name, role, created_at) VALUES ('u-alb', 'Alb', 'user', 1);"
+            .to_owned(),
+    )
+    .await;
+
+    // 1. Seeded album page & count plans reach `local_albums a` strictly by PK,
+    //    materialize `rule_genre_albums` via covering indexes (zero nested correlated
+    //    track scans per album), and never SCAN local_albums or local_tracks.
+    for sort in [AlbumSort::Name, AlbumSort::Year, AlbumSort::Favorited] {
+        for mode in [MatchMode::All, MatchMode::Any] {
+            let page_sql = smart_album_seeded_page(
+                sort,
+                SmartAlbumShape {
+                    mode,
+                    descending: false,
+                    after_cursor: false,
+                },
+            );
+            let plan = explain_unbound(fixture.db(), &page_sql).await;
+            assert!(
+                plan.iter()
+                    .any(|line| line.starts_with("SEARCH a USING ") && line.contains("(id=?")),
+                "album sort={sort:?} mode={mode:?} must reach local_albums by id key: {plan:?}"
+            );
+            assert!(
+                plan.iter()
+                    .any(|line| line.contains("MATERIALIZE rule_genre_albums")),
+                "album page must materialize rule_genre_albums once: {plan:?}"
+            );
+            assert!(
+                plan.iter()
+                    .any(|line| line.contains("idx_local_tracks_id_availability_album")),
+                "rule_genre_albums must use covering idx_local_tracks_id_availability_album: {plan:?}"
+            );
+            assert!(
+                !plan.iter().any(|line| {
+                    let mut words = line.split_whitespace();
+                    let verb = words.next();
+                    let table = words.next();
+                    matches!(table, Some("a" | "local_albums" | "t" | "local_tracks"))
+                        && (verb == Some("SCAN") || line.ends_with("(availability=?)"))
+                }),
+                "seeded album sort={sort:?} mode={mode:?} must never SCAN albums or tracks: {plan:?}"
+            );
+        }
+    }
+    let album_count_plan =
+        explain_unbound(fixture.db(), &smart_album_seeded_count(MatchMode::All)).await;
+    assert!(
+        album_count_plan
+            .iter()
+            .any(|line| line.starts_with("SEARCH a USING ") && line.contains("(id=?")),
+        "seeded album count must reach local_albums by id key: {album_count_plan:?}"
+    );
+    let catalog_genre_plan = explain_unbound(
+        fixture.db(),
+        &smart_album_catalog_page(
+            AlbumSort::Name,
+            SmartAlbumShape {
+                mode: MatchMode::All,
+                descending: false,
+                after_cursor: false,
+            },
+        ),
+    )
+    .await;
+    assert!(
+        catalog_genre_plan
+            .iter()
+            .any(|line| line.contains("MATERIALIZE rule_genre_albums")),
+        "catalog album genre is_not must materialize rule_genre_albums once: {catalog_genre_plan:?}"
+    );
+    assert!(
+        !catalog_genre_plan
+            .iter()
+            .any(|line| line.starts_with("SCAN t") || line.starts_with("SCAN local_tracks")),
+        "catalog album genre is_not must never SCAN local_tracks: {catalog_genre_plan:?}"
+    );
+
+    // 2. All 5 album probes (including Year on idx_local_albums_release_sort_oldest)
+    //    and both artist probes use indexed SEARCH with zero table SCANs.
+    for probe in [
+        AlbumSeedProbe::Favorite,
+        AlbumSeedProbe::Rating,
+        AlbumSeedProbe::Artist,
+        AlbumSeedProbe::Genre,
+        AlbumSeedProbe::Year,
+    ] {
+        let plan = explain_unbound(fixture.db(), &album_seed_probe(probe)).await;
+        assert!(
+            plan.iter().any(|line| line.starts_with("SEARCH ")),
+            "album probe {probe:?} must SEARCH by index: {plan:?}"
+        );
+        if probe == AlbumSeedProbe::Year {
+            assert!(
+                plan.iter()
+                    .any(|line| line.contains("idx_local_albums_release_sort_oldest")),
+                "album Year probe must use idx_local_albums_release_sort_oldest: {plan:?}"
+            );
+        }
+        assert!(
+            !plan
+                .iter()
+                .any(|line| line.starts_with("SCAN ") && !line.starts_with("SCAN (subquery")),
+            "album probe {probe:?} must not SCAN any table: {plan:?}"
+        );
+    }
+    for probe in [ArtistSeedProbe::Favorite, ArtistSeedProbe::Rating] {
+        let plan = explain_unbound(fixture.db(), &artist_seed_probe(probe)).await;
+        assert!(
+            plan.iter().any(|line| line.starts_with("SEARCH ")),
+            "artist probe {probe:?} must SEARCH by index: {plan:?}"
+        );
+        assert!(
+            !plan
+                .iter()
+                .any(|line| line.starts_with("SCAN ") && !line.starts_with("SCAN (subquery")),
+            "artist probe {probe:?} must not SCAN any table: {plan:?}"
+        );
+    }
+
+    // 3. Broad positive album seed (> 5,000 albums) hits LIMIT 5001 probe and falls back to Catalog.
+    let mut alb_batch = String::from(
+        "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+         album_artist_id, album_artist_name, album_artist_name_folded, year, \
+         has_indexed_track, grouping_source, created_at, updated_at) VALUES ",
+    );
+    let broad_albums = 5_005;
+    for i in 0..broad_albums {
+        if i > 0 {
+            alb_batch.push(',');
+        }
+        alb_batch.push_str(&format!(
+            "('bal-{i}', 'r1', 'bgk-{i}', 'Broad Album {i:05}', 'broad album {i:05}', \
+             'a1', 'Aurora', 'aurora', 1995, 1, 'automatic', 1000000, 1000000)"
+        ));
+    }
+    alb_batch.push(';');
+    write_batch(&fixture, "seed 5005 albums in year 1995", alb_batch).await;
+
+    let broad_year = AlbumRuleGroup {
+        mode: RuleMatch::All,
+        rules: vec![AlbumRule::Year {
+            op: NumberRangeOperator::Is,
+            value: Some(1995),
+            min: None,
+            max: None,
+        }],
+    };
+    let check_group = broad_year.clone();
+    let plan = fixture
+        .db()
+        .read("check broad album year plan", move |conn| {
+            plan_album_rules(conn, "u-alb", &check_group, false).map_err(DbError::from)
+        })
+        .await
+        .expect("plans album year");
+    assert!(
+        matches!(
+            plan,
+            AlbumSmartPlan::Catalog {
+                mode: MatchMode::All,
+                ..
+            }
+        ),
+        "5005-row album positive rule must cap back to Catalog walk, got {plan:?}"
+    );
+    let page = fixture
+        .catalog
+        .list_albums(
+            &AlbumFilter {
+                rules: Some(AlbumRulesFilter {
+                    user_id: "u-alb".to_owned(),
+                    group: broad_year,
+                }),
+                ..Default::default()
+            },
+            AlbumSort::Name,
+            false,
+            20,
+            &After::default(),
+        )
+        .await
+        .expect("lists broad album year rule");
+    assert_eq!(page.total, broad_albums as u64);
+    assert_eq!(page.items.len(), 20);
     assert!(page.next.is_some());
 }

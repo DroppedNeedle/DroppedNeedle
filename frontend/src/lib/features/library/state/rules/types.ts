@@ -3,8 +3,16 @@ import type { components } from '$lib/api/v3/openapi';
 export type RuleMatch = components['schemas']['RuleMatch'];
 export type RatingOperator = components['schemas']['RatingOperator'];
 export type MembershipOperator = components['schemas']['MembershipOperator'];
+export type NumberRangeOperator = components['schemas']['NumberRangeOperator'];
 export type TrackRule = components['schemas']['TrackRule'];
 export type TrackRuleGroup = components['schemas']['TrackRuleGroup'];
+export type AlbumRule = components['schemas']['AlbumRule'];
+export type AlbumRuleGroup = components['schemas']['AlbumRuleGroup'];
+export type ArtistRule = components['schemas']['ArtistRule'];
+export type ArtistRuleGroup = components['schemas']['ArtistRuleGroup'];
+
+export type AnyRule = TrackRule | AlbumRule | ArtistRule;
+export type AnyRuleGroup = TrackRuleGroup | AlbumRuleGroup | ArtistRuleGroup;
 
 export type RuleEntity = 'tracks' | 'albums' | 'artists';
 
@@ -12,6 +20,8 @@ export const MAX_RULES_PER_GROUP = 8;
 export const MAX_RULE_GROUP_QUERY_BYTES = 4096;
 export const MAX_GENRE_BYTES = 120;
 export const MAX_ARTIST_ID_BYTES = 120;
+export const MIN_YEAR = 1800;
+export const MAX_YEAR = 2100;
 
 /** Display metadata for an artist selected in a rule or hydrated for an active rule pill. */
 export interface ArtistOption {
@@ -26,7 +36,7 @@ export interface ArtistOption {
 /** One editable rule row in `RuleGroupEditor`, keyed by a stable client id. */
 export interface RuleDraftRow {
 	id: string;
-	rule: TrackRule;
+	rule: AnyRule;
 }
 
 /** Seed passed from Tracks / Favourite Tracks when opening `SmartPlaylistEditor`. */
@@ -54,23 +64,39 @@ function hasControlChars(value: string): boolean {
 }
 
 /** Normalize a rule before serializing to the URL or API. */
-export function normalizeTrackRule(rule: TrackRule): TrackRule {
+export function normalizeRule<R extends AnyRule>(rule: R): R {
 	switch (rule.field) {
 		case 'rating':
-			return rule.op === 'is_unrated'
-				? { field: 'rating', op: 'is_unrated' }
-				: { field: 'rating', op: rule.op, value: rule.value ?? 4 };
+			return (
+				rule.op === 'is_unrated'
+					? { field: 'rating', op: 'is_unrated' }
+					: { field: 'rating', op: rule.op, value: rule.value ?? 4 }
+			) as R;
 		case 'favorite':
-			return { field: 'favorite', value: Boolean(rule.value) };
+			return { field: 'favorite', value: Boolean(rule.value) } as R;
 		case 'artist':
-			return { field: 'artist', op: rule.op, artist_id: rule.artist_id.trim() };
+			return { field: 'artist', op: rule.op, artist_id: rule.artist_id.trim() } as R;
 		case 'genre':
-			return { field: 'genre', op: rule.op, value: rule.value.trim() };
+			return { field: 'genre', op: rule.op, value: rule.value.trim() } as R;
+		case 'year':
+			return (
+				rule.op === 'between'
+					? { field: 'year', op: 'between', min: rule.min ?? null, max: rule.max ?? null }
+					: { field: 'year', op: rule.op, value: rule.value ?? null }
+			) as R;
 	}
 }
 
+export const normalizeTrackRule: (rule: TrackRule) => TrackRule = normalizeRule;
+
+function isValidYear(value: number | null | undefined): value is number {
+	return (
+		typeof value === 'number' && Number.isInteger(value) && value >= MIN_YEAR && value <= MAX_YEAR
+	);
+}
+
 /** Plain-English inline error for one rule, or `null` when valid. */
-export function validateTrackRule(rule: TrackRule): string | null {
+export function validateRule(rule: AnyRule): string | null {
 	switch (rule.field) {
 		case 'rating':
 			if (rule.op === 'is_unrated') return null;
@@ -101,11 +127,31 @@ export function validateTrackRule(rule: TrackRule): string | null {
 			if (hasControlChars(value)) return 'Genre contains invalid characters.';
 			return null;
 		}
+		case 'year': {
+			if (rule.op === 'between') {
+				if (!isValidYear(rule.min)) {
+					return `Enter a start year between ${MIN_YEAR} and ${MAX_YEAR}.`;
+				}
+				if (!isValidYear(rule.max)) {
+					return `Enter an end year between ${MIN_YEAR} and ${MAX_YEAR}.`;
+				}
+				if (rule.min > rule.max) {
+					return `Start year must be ${rule.max} or earlier.`;
+				}
+				return null;
+			}
+			if (!isValidYear(rule.value)) {
+				return `Enter a year between ${MIN_YEAR} and ${MAX_YEAR}.`;
+			}
+			return null;
+		}
 	}
 }
 
+export const validateTrackRule: (rule: TrackRule) => string | null = validateRule;
+
 /** Default starter rule for a given field when switching fields or adding a rule. */
-export function defaultRuleForField(field: TrackRule['field']): TrackRule {
+export function defaultRuleForField(field: AnyRule['field']): AnyRule {
 	switch (field) {
 		case 'rating':
 			return { field: 'rating', op: 'at_least', value: 4 };
@@ -115,13 +161,17 @@ export function defaultRuleForField(field: TrackRule['field']): TrackRule {
 			return { field: 'artist', op: 'is', artist_id: '' };
 		case 'genre':
 			return { field: 'genre', op: 'is', value: '' };
+		case 'year':
+			return { field: 'year', op: 'at_least', value: 2000 };
 	}
 }
 
 /** Deterministic JSON encoding for a validated rule group. */
-export function serializeTrackRuleGroup(group: TrackRuleGroup): string {
+export function serializeRuleGroup(group: AnyRuleGroup): string {
 	return JSON.stringify({
 		match: group.match,
-		rules: group.rules.map(normalizeTrackRule)
+		rules: group.rules.map(normalizeRule)
 	});
 }
+
+export const serializeTrackRuleGroup: (group: TrackRuleGroup) => string = serializeRuleGroup;

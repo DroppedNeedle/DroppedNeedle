@@ -133,6 +133,8 @@ export interface LibraryArtistsParams {
 	rating?: number;
 	ratingMode?: LibraryV3ArtistsParams['ratingMode'];
 	favorites?: boolean;
+	/** JSON-encoded compound rule group (`ArtistRuleGroup`). */
+	ruleGroup?: string;
 	/** The caller's play figures for each artist on a page. */
 	includePlayStats?: boolean;
 	includeServerPlays?: boolean;
@@ -158,6 +160,7 @@ export function libraryArtistParams(
 				}
 			: {}),
 		...(params.favorites ? { favorites: true } : {}),
+		...(params.ruleGroup ? { ruleGroup: params.ruleGroup } : {}),
 		...(params.includePlayStats ? { includePlayStats: true } : {}),
 		...(params.includeServerPlays ? { includeServerPlays: true } : {})
 	};
@@ -218,12 +221,17 @@ export const getLibraryAlbumBlocksQuery = (
 	getParams: Getter<LibraryV3AlbumsParams>,
 	getOffsets: Getter<number[]>
 ) =>
-	createQueries(() => ({
-		queries: getOffsets().map((offset) => ({
-			...libraryAlbumBlockQueryOptions(userId(), getParams(), offset),
-			...(offset === 0 ? { meta: PERSIST, placeholderData: keepPreviousData } : {})
-		}))
-	}));
+	createQueries(() => {
+		const params = getParams();
+		return {
+			queries: getOffsets().map((offset) => ({
+				...libraryAlbumBlockQueryOptions(userId(), params, offset),
+				...(offset === 0
+					? { ...(params.ruleGroup ? {} : { meta: PERSIST }), placeholderData: keepPreviousData }
+					: {})
+			}))
+		};
+	});
 
 /** The rows of the artist list from `offset`; build `params` with `libraryArtistParams`. */
 export const libraryArtistBlockQueryOptions = (
@@ -250,12 +258,17 @@ export const getLibraryArtistBlocksQuery = (
 	getParams: Getter<LibraryV3ArtistsParams>,
 	getOffsets: Getter<number[]>
 ) =>
-	createQueries(() => ({
-		queries: getOffsets().map((offset) => ({
-			...libraryArtistBlockQueryOptions(userId(), getParams(), offset),
-			...(offset === 0 ? { meta: PERSIST, placeholderData: keepPreviousData } : {})
-		}))
-	}));
+	createQueries(() => {
+		const params = getParams();
+		return {
+			queries: getOffsets().map((offset) => ({
+				...libraryArtistBlockQueryOptions(userId(), params, offset),
+				...(offset === 0
+					? { ...(params.ruleGroup ? {} : { meta: PERSIST }), placeholderData: keepPreviousData }
+					: {})
+			}))
+		};
+	});
 
 /** The rows of the track list from `offset`, `params.limit` of them. */
 export const libraryTrackBlockQueryOptions = (
@@ -298,7 +311,7 @@ export const getLibraryAlbumLettersQuery = (
 		const { includeServerPlays: _serverPlays, ...params } = lettersParams(getParams());
 		return queryOptions({
 			enabled: getEnabled(),
-			meta: PERSIST,
+			...(params.ruleGroup ? {} : { meta: PERSIST }),
 			queryKey: LibraryQueryKeyFactory.catalog.albumLetters(userId(), params),
 			queryFn: ({ signal }): Promise<LetterIndex> => {
 				const { limit: _limit, ...query } = albumsQuery({ ...params, limit: 0 }, null);
@@ -321,7 +334,7 @@ export const getLibraryArtistLettersQuery = (
 		} = lettersParams(getParams());
 		return queryOptions({
 			enabled: getEnabled(),
-			meta: PERSIST,
+			...(params.ruleGroup ? {} : { meta: PERSIST }),
 			queryKey: LibraryQueryKeyFactory.catalog.artistLetters(userId(), params),
 			queryFn: ({ signal }): Promise<LetterIndex> => {
 				const { limit: _limit, ...query } = artistsQuery({ ...params, limit: 0 }, null);
@@ -351,6 +364,51 @@ export const getLibraryTrackLettersQuery = (
 				return api.v3.GET(v3('/api/v3/library/tracks/letters', { query }), { signal });
 			}
 		});
+	});
+
+/** Live match count for a draft album rule group, reusing `GET /api/v3/library/albums?limit=1`. */
+export const getLibraryAlbumMatchCountQuery = (
+	getParams: Getter<LibraryV3AlbumsParams>,
+	getEnabled: Getter<boolean> = () => true
+) =>
+	createQuery(() => {
+		const params: LibraryV3AlbumsParams = {
+			...getParams(),
+			limit: 1,
+			sort: undefined,
+			order: undefined,
+			seed: undefined,
+			includeServerPlays: undefined
+		};
+		return {
+			enabled: getEnabled(),
+			placeholderData: keepPreviousData,
+			queryKey: LibraryQueryKeyFactory.catalog.albumCount(userId(), params),
+			queryFn: ({ signal }) =>
+				api.v3.GET(v3('/api/v3/library/albums', { query: albumsQuery(params, null) }), { signal })
+		};
+	});
+
+/** Live match count for a draft artist rule group, reusing `GET /api/v3/library/artists?limit=1`. */
+export const getLibraryArtistMatchCountQuery = (
+	getParams: Getter<LibraryV3ArtistsParams>,
+	getEnabled: Getter<boolean> = () => true
+) =>
+	createQuery(() => {
+		const params: LibraryV3ArtistsParams = {
+			...getParams(),
+			limit: 1,
+			sort: undefined,
+			order: undefined,
+			includePlayStats: undefined,
+			includeServerPlays: undefined
+		};
+		return {
+			enabled: getEnabled(),
+			placeholderData: keepPreviousData,
+			queryKey: LibraryQueryKeyFactory.catalog.artistCount(userId(), params),
+			queryFn: ({ signal }) => fetchArtists(params, null, signal)
+		};
 	});
 
 /** Live match count for a draft track rule group, reusing `GET /api/v3/library/tracks?limit=1`. */

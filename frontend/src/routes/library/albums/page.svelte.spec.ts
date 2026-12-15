@@ -433,4 +433,180 @@ describe('library albums page', () => {
 		expect(testPage.url.searchParams.get('formats')).toBeNull();
 		expect(testPage.url.searchParams.get('sort')).toBe('title');
 	});
+
+	it('builds and applies album smart filters across release year, genre, artist, letters, phone layout, and bookmarked URLs', async () => {
+		await screen(1280, 800);
+		testPage.url = new URL('http://localhost/library/albums?sort=title');
+		const api = fakeApi({
+			'GET /api/v3/library/albums': ({ query }): AlbumPage => {
+				const hasRules = query.has('rule_group');
+				return {
+					items: hasRules
+						? [album('a2', 'Filtered LP', 1997)]
+						: [album('a1', 'All LP', 2024), album('a2', 'Filtered LP', 1997)],
+					total: hasRules ? 1 : 2,
+					next: null
+				};
+			},
+			'GET /api/v3/library/albums/letters': { letters: [{ key: 'F', position: 0, count: 1 }] },
+			'GET /api/v3/library/albums/formats': { items: [] },
+			'GET /api/v3/library/artists': {
+				items: [
+					{
+						id: 'artist-1',
+						name: 'Aurora',
+						artist_mbid: null,
+						identity_state: 'local_only',
+						album_count: 3,
+						track_count: 10,
+						led_track_count: 10,
+						appearance_album_count: 0,
+						appearance_track_count: 0,
+						date_added: 1,
+						art_missing: true,
+						favorite: false,
+						disambiguation: null
+					}
+				],
+				total: 1,
+				album_artist_total: 1,
+				contributor_total: 0,
+				next: null
+			}
+		});
+		const view = await renderWithQuery(AlbumsPage, {});
+
+		await expect.element(page.getByText('All LP')).toBeVisible();
+		await page.getByRole('button', { name: 'Smart filters' }).click();
+
+		const sheet = page.getByRole('dialog', { name: 'Smart filters' });
+		await expect.element(sheet).toBeVisible();
+		await expect.element(sheet.getByText('1 album matches')).toBeVisible();
+		const countCall = api
+			.calls('GET /api/v3/library/albums')
+			.find((call) => call.query.get('limit') === '1' && call.query.has('rule_group'));
+		expect(countCall?.query.get('sort')).toBeNull();
+		expect(countCall?.query.get('order')).toBeNull();
+
+		// Rule 1: Release year between 1990 and 1999.
+		await sheet.getByRole('combobox', { name: 'Rule 1 field' }).selectOptions('year');
+		await sheet.getByRole('combobox', { name: 'Rule 1 year operator' }).selectOptions('between');
+		await sheet.getByRole('spinbutton', { name: 'Rule 1 start year' }).fill('1990');
+		await sheet.getByRole('spinbutton', { name: 'Rule 1 end year' }).fill('1999');
+
+		// Rule 2: Genre is not Holiday (cue says untagged albums).
+		await sheet.getByRole('button', { name: 'Add rule' }).click();
+		await sheet.getByRole('combobox', { name: 'Rule 2 field' }).selectOptions('genre');
+		await sheet.getByRole('combobox', { name: 'Rule 2 genre operator' }).selectOptions('is_not');
+		await expect.element(sheet.getByText('Includes untagged albums.')).toBeVisible();
+		await sheet.getByRole('textbox', { name: 'Rule 2 genre' }).fill('Holiday');
+
+		// Rule 3: Artist is Aurora.
+		await sheet.getByRole('button', { name: 'Add rule' }).click();
+		await sheet.getByRole('combobox', { name: 'Rule 3 field' }).selectOptions('artist');
+		await sheet.getByRole('textbox', { name: 'Search artists' }).fill('Aur');
+		await sheet.getByRole('button', { name: /Aurora/ }).click();
+
+		await sheet.getByRole('button', { name: 'Apply' }).click();
+		await expect.element(sheet).not.toBeInTheDocument();
+
+		const expectedRuleGroup = JSON.stringify({
+			match: 'all',
+			rules: [
+				{ field: 'year', op: 'between', min: 1990, max: 1999 },
+				{ field: 'genre', op: 'is_not', value: 'Holiday' },
+				{ field: 'artist', op: 'is', artist_id: 'artist-1' }
+			]
+		});
+		await expect.poll(() => testPage.url.searchParams.get('rules')).toBe(expectedRuleGroup);
+		await expect
+			.element(page.getByRole('button', { name: 'Smart filters, 3 active' }))
+			.toBeVisible();
+		const strip = page.getByLabelText('Active smart filters');
+		await expect.element(strip.getByText('Release year 1990-1999')).toBeVisible();
+		await expect.element(strip.getByText('Genre is not Holiday')).toBeVisible();
+		await expect.element(strip.getByText('Artist is Aurora')).toBeVisible();
+		expect(strip.getByRole('button', { name: 'Save as smart playlist' }).elements()).toHaveLength(
+			0
+		);
+		await expect
+			.poll(() => api.calls('GET /api/v3/library/albums').at(-1)?.query.get('rule_group'))
+			.toBe(expectedRuleGroup);
+		await expect
+			.poll(() => api.calls('GET /api/v3/library/albums/letters').at(-1)?.query.get('rule_group'))
+			.toBe(expectedRuleGroup);
+
+		// 390px phone hides the expanded strip (relying on the Rules toolbar badge) with zero horizontal overflow.
+		await screen(390, 844);
+		await expect.element(strip).not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('button', { name: 'Smart filters, 3 active' }))
+			.toBeVisible();
+		expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+		await screen(1280, 900);
+
+		view.unmount();
+
+		// Bookmarked ?rules= URL skips remembered localStorage filters and hydrates retired artist names cleanly.
+		localStorage.setItem(
+			'library.filters.user-1.albums',
+			JSON.stringify({ formats: 'mp3', rating: '3' })
+		);
+		const bookmarked = JSON.stringify({
+			match: 'all',
+			rules: [{ field: 'artist', op: 'is', artist_id: 'artist-old' }]
+		});
+		testPage.url = new URL(
+			`http://localhost/library/albums?rules=${encodeURIComponent(bookmarked)}`
+		);
+		const apiBookmarked = fakeApi({
+			'GET /api/v3/library/albums': {
+				items: [album('a2', 'Filtered LP', 1997)],
+				total: 1,
+				next: null
+			},
+			'GET /api/v3/library/albums/formats': { items: [] },
+			'GET /api/v3/library/artists/{id}': {
+				id: 'artist-1',
+				name: 'Aurora',
+				artist_mbid: null,
+				identity_state: 'local_only',
+				album_count: 3,
+				track_count: 10,
+				led_track_count: 10,
+				appearance_album_count: 0,
+				appearance_track_count: 0,
+				date_added: 1,
+				art_missing: true,
+				favorite: false,
+				disambiguation: null
+			}
+		});
+		const bookmarkedView = await renderWithQuery(AlbumsPage, {});
+		await expect
+			.element(page.getByLabelText('Active smart filters').getByText('Artist is Aurora'))
+			.toBeVisible();
+		expect(testPage.url.searchParams.get('formats')).toBeNull();
+		expect(testPage.url.searchParams.get('rating')).toBeNull();
+		const lastAlbumCall = apiBookmarked.calls('GET /api/v3/library/albums').at(-1);
+		expect(lastAlbumCall?.query.get('rule_group')).toBe(bookmarked);
+		expect(lastAlbumCall?.query.get('formats')).toBeNull();
+		bookmarkedView.unmount();
+
+		// Malformed ?rules= is ignored silently without throwing or looping navigation.
+		localStorage.clear();
+		testPage.url = new URL('http://localhost/library/albums?rules=%7Bbroken');
+		const apiBad = fakeApi({
+			'GET /api/v3/library/albums': {
+				items: [album('a1', 'All LP', 2024)],
+				total: 1,
+				next: null
+			},
+			'GET /api/v3/library/albums/formats': { items: [] }
+		});
+		await renderWithQuery(AlbumsPage, {});
+		await expect.element(page.getByText('All LP')).toBeVisible();
+		expect(apiBad.calls('GET /api/v3/library/albums').at(-1)?.query.get('rule_group')).toBeNull();
+		await expect.element(page.getByLabelText('Active smart filters')).not.toBeInTheDocument();
+	});
 });

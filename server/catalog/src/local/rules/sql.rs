@@ -33,6 +33,7 @@ droppedneedle_kernel::sql_choice! {
         Rating,
         Artist,
         Genre,
+        Year,
     }
 }
 
@@ -76,10 +77,10 @@ droppedneedle_kernel::sql! {
     /// arm qualifies for `Seeded` (`<= 5,000`) or falls back to `Catalog`.
     family TRACK_SEED_PROBE = track_seed_probe;
 
-    /// Seeded track CTE (positive arms for favourite, rating, artist, and genre)
-    /// plus materialized `residual_rules` parsed once per query.
+    /// Seeded track CTE (positive arms for favourite, rating, artist, genre,
+    /// and year) plus materialized `residual_rules` parsed once per query.
     /// Binds: `s_fav` (0/1), `user_id`, `s_rating` JSON, `user_id`,
-    /// `s_artist` JSON, `s_genre` JSON, `residual` JSON.
+    /// `s_artist` JSON, `s_genre` JSON, `s_year` JSON, `residual` JSON.
     pub(crate) fragment TRACK_SEED_WITH = "WITH \
         seed(track_id) AS MATERIALIZED ( \
             SELECT fav.item_id \
@@ -102,6 +103,12 @@ droppedneedle_kernel::sql! {
             FROM json_each(?) gn \
             CROSS JOIN local_track_genres g INDEXED BY idx_local_track_genres_folded \
                 ON g.folded_name = gn.value \
+            UNION \
+            SELECT ty.id \
+            FROM json_each(?) yr \
+            CROSS JOIN local_tracks ty INDEXED BY idx_local_tracks_year_id \
+                ON ty.year BETWEEN CAST(json_extract(yr.value, '$.n1') AS INTEGER) \
+                               AND CAST(json_extract(yr.value, '$.n2') AS INTEGER) \
         ), \
         residual_rules(k, op, n1, n2, s) AS MATERIALIZED ( \
             SELECT \
@@ -153,6 +160,7 @@ droppedneedle_kernel::sql! {
             SELECT 1 FROM local_track_genres g_r \
             WHERE g_r.local_track_id = t.id AND g_r.folded_name = r.s \
         ) = r.n1) \
+        WHEN 'year' THEN (t.year IS NOT NULL AND t.year BETWEEN r.n1 AND r.n2) \
         ELSE 0 \
     END";
 
@@ -257,6 +265,14 @@ pub(crate) fn track_seed_probe(probe: TrackSeedProbe) -> String {
             SELECT g.local_track_id \
             FROM local_track_genres g INDEXED BY idx_local_track_genres_folded \
             WHERE g.folded_name = ? \
+            LIMIT 5001 \
+        )"
+        .to_owned(),
+        TrackSeedProbe::Year => "SELECT COUNT(*) FROM ( \
+            SELECT ty.id \
+            FROM local_tracks ty INDEXED BY idx_local_tracks_year_id \
+            WHERE ty.availability = 'indexed' \
+              AND ty.year BETWEEN ? AND ? \
             LIMIT 5001 \
         )"
         .to_owned(),

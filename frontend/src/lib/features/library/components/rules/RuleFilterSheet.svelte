@@ -5,13 +5,22 @@
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
 	import RuleGroupEditor from './RuleGroupEditor.svelte';
-	import { getLibraryTrackMatchCountQuery } from '$lib/features/library/queries/LibraryQueries.svelte';
-	import type { LibraryV3TracksParams } from '$lib/features/library/queries/LibraryQueryKeyFactory';
+	import {
+		getLibraryAlbumMatchCountQuery,
+		getLibraryArtistMatchCountQuery,
+		getLibraryTrackMatchCountQuery
+	} from '$lib/features/library/queries/LibraryQueries.svelte';
+	import type {
+		LibraryV3AlbumsParams,
+		LibraryV3ArtistsParams,
+		LibraryV3TracksParams
+	} from '$lib/features/library/queries/LibraryQueryKeyFactory';
 	import {
 		defaultRuleForField,
-		normalizeTrackRule,
-		serializeTrackRuleGroup,
-		validateTrackRule,
+		normalizeRule,
+		serializeRuleGroup,
+		validateRule,
+		type AnyRuleGroup,
 		type ArtistOption,
 		type RuleDraftRow,
 		type RuleEntity,
@@ -22,10 +31,12 @@
 	interface Props {
 		open: boolean;
 		entity?: RuleEntity;
-		activeGroup: TrackRuleGroup | null;
+		activeGroup: AnyRuleGroup | null;
 		artistCache?: Readonly<Record<string, ArtistOption>>;
 		baseTrackParams?: LibraryV3TracksParams;
-		onapply: (next: TrackRuleGroup | null, artists: Record<string, ArtistOption>) => void;
+		baseAlbumParams?: LibraryV3AlbumsParams;
+		baseArtistParams?: LibraryV3ArtistsParams;
+		onapply: (next: AnyRuleGroup | null, artists: Record<string, ArtistOption>) => void;
 		onSaveSmartPlaylist?: (group: TrackRuleGroup, artists: Record<string, ArtistOption>) => void;
 	}
 
@@ -35,6 +46,8 @@
 		activeGroup,
 		artistCache = {},
 		baseTrackParams = { limit: 1 },
+		baseAlbumParams = { limit: 1 },
+		baseArtistParams = { limit: 1 },
 		onapply,
 		onSaveSmartPlaylist
 	}: Props = $props();
@@ -92,14 +105,14 @@
 	});
 
 	const invalidCount = $derived(
-		rows.reduce((count, row) => count + (validateTrackRule(row.rule) ? 1 : 0), 0)
+		rows.reduce((count, row) => count + (validateRule(row.rule) ? 1 : 0), 0)
 	);
-	const validDraftGroup = $derived<TrackRuleGroup | null>(
+	const validDraftGroup = $derived<AnyRuleGroup | null>(
 		rows.length > 0 && invalidCount === 0
-			? { match, rules: rows.map((row) => normalizeTrackRule(row.rule)) }
+			? ({ match, rules: rows.map((row) => normalizeRule(row.rule)) } as AnyRuleGroup)
 			: null
 	);
-	const draftRuleJson = $derived(validDraftGroup ? serializeTrackRuleGroup(validDraftGroup) : null);
+	const draftRuleJson = $derived(validDraftGroup ? serializeRuleGroup(validDraftGroup) : null);
 	const dirty = $derived(open && snapshot(match, rows) !== openedSnapshot);
 
 	$effect(() => {
@@ -114,13 +127,36 @@
 		return () => clearTimeout(timer);
 	});
 
-	const countQuery = getLibraryTrackMatchCountQuery(
+	const trackCountQuery = getLibraryTrackMatchCountQuery(
 		() => ({
 			...baseTrackParams,
 			limit: 1,
 			ruleGroup: debouncedRuleGroup ?? undefined
 		}),
 		() => open && entity === 'tracks' && Boolean(debouncedRuleGroup)
+	);
+	const albumCountQuery = getLibraryAlbumMatchCountQuery(
+		() => ({
+			...baseAlbumParams,
+			limit: 1,
+			ruleGroup: debouncedRuleGroup ?? undefined
+		}),
+		() => open && entity === 'albums' && Boolean(debouncedRuleGroup)
+	);
+	const artistCountQuery = getLibraryArtistMatchCountQuery(
+		() => ({
+			...baseArtistParams,
+			limit: 1,
+			ruleGroup: debouncedRuleGroup ?? undefined
+		}),
+		() => open && entity === 'artists' && Boolean(debouncedRuleGroup)
+	);
+	const countQuery = $derived(
+		entity === 'albums'
+			? albumCountQuery
+			: entity === 'artists'
+				? artistCountQuery
+				: trackCountQuery
 	);
 
 	const singularEntity = $derived(
@@ -176,7 +212,7 @@
 			return;
 		}
 		open = false;
-		onSaveSmartPlaylist(validDraftGroup, mergedArtists);
+		onSaveSmartPlaylist(validDraftGroup as TrackRuleGroup, mergedArtists);
 	}
 </script>
 

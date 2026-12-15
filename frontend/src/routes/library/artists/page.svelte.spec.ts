@@ -279,3 +279,130 @@ it('shows the favourites in the order they were favourited, in the table too', a
 		.toHaveValue('hearted:asc');
 	expect(api.calls('GET /api/v3/library/artists').at(-1)?.query.has('sort')).toBe(false);
 });
+
+it('builds and applies artist smart filters with rating/favourite fields only, scope tab totals, letters, phone layout, and skipRestoreWhen', async () => {
+	await screen(1280, 800);
+	authStore.setUser(
+		toAuthUser({
+			id: 'artist-rules-user',
+			display_name: 'Listener',
+			role: 'user',
+			email: null,
+			avatar_url: null,
+			username: 'listener',
+			username_display: 'Listener'
+		})
+	);
+	onTestFinished(() => {
+		authStore.clear();
+		localStorage.clear();
+	});
+	testPage.url = new URL('http://localhost/library/artists');
+	const api = fakeApi({
+		'GET /api/v3/library/artists': ({ query }): RouteData<'GET /api/v3/library/artists'> => {
+			const hasRules = query.has('rule_group');
+			return {
+				...artists,
+				total: hasRules ? 1 : 5,
+				album_artist_total: hasRules ? 1 : 5,
+				contributor_total: hasRules ? 2 : 9
+			};
+		},
+		'GET /api/v3/library/artists/letters': { letters: [{ key: 'F', position: 0, count: 1 }] }
+	});
+	const view = await renderWithQuery(ArtistsPage, {});
+
+	await expect.element(page.getByText('First Artist')).toBeVisible();
+	await page.getByRole('button', { name: 'Smart filters' }).click();
+
+	const sheet = page.getByRole('dialog', { name: 'Smart filters' });
+	await expect.element(sheet).toBeVisible();
+	// Only My rating and Favourite are available for Artists.
+	const fieldSelect = sheet.getByRole('combobox', { name: 'Rule 1 field' });
+	const fieldLabels = [...fieldSelect.element().querySelectorAll('option')].map((o) =>
+		o.textContent?.trim()
+	);
+	expect(fieldLabels).toEqual(['My rating', 'Favourite']);
+
+	await expect.element(sheet.getByText('1 artist matches')).toBeVisible();
+	const countCall = api
+		.calls('GET /api/v3/library/artists')
+		.find((call) => call.query.get('limit') === '1' && call.query.has('rule_group'));
+	expect(countCall?.query.get('sort')).toBeNull();
+	expect(countCall?.query.get('include_play_stats')).toBeNull();
+
+	await sheet.getByRole('button', { name: 'Add rule' }).click();
+	await sheet.getByRole('combobox', { name: 'Rule 2 field' }).selectOptions('favorite');
+	await sheet.getByRole('button', { name: 'Apply' }).click();
+	await expect.element(sheet).not.toBeInTheDocument();
+
+	const expectedRuleGroup = JSON.stringify({
+		match: 'all',
+		rules: [
+			{ field: 'rating', op: 'at_least', value: 4 },
+			{ field: 'favorite', value: true }
+		]
+	});
+	await expect.poll(() => testPage.url.searchParams.get('rules')).toBe(expectedRuleGroup);
+	await expect.element(page.getByRole('button', { name: 'Smart filters, 2 active' })).toBeVisible();
+	const strip = page.getByLabelText('Active smart filters');
+	await expect.element(strip.getByText('4+ stars')).toBeVisible();
+	await expect.element(strip.getByText('Favourite')).toBeVisible();
+	await expect
+		.poll(() => api.calls('GET /api/v3/library/artists').at(-1)?.query.get('rule_group'))
+		.toBe(expectedRuleGroup);
+	await expect
+		.poll(() => api.calls('GET /api/v3/library/artists/letters').at(-1)?.query.get('rule_group'))
+		.toBe(expectedRuleGroup);
+	// Scope tab counts reflect filtered totals.
+	await expect.element(page.getByRole('tab', { name: /Album artists/ })).toHaveTextContent('1');
+	await expect.element(page.getByRole('tab', { name: /Contributors/ })).toHaveTextContent('2');
+
+	// 390px phone hides the expanded strip (relying on the Rules toolbar badge) with zero horizontal overflow.
+	await screen(390, 844);
+	await expect.element(strip).not.toBeInTheDocument();
+	await expect.element(page.getByRole('button', { name: 'Smart filters, 2 active' })).toBeVisible();
+	expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+	await screen(1280, 900);
+	view.unmount();
+
+	// Bookmarked ?rules= URL skips remembered localStorage filters and rejects disallowed fields like genre.
+	localStorage.setItem(
+		'library.filters.artist-rules-user.artists',
+		JSON.stringify({ min_tracks: '5', rating: '3' })
+	);
+	testPage.url = new URL(
+		`http://localhost/library/artists?rules=${encodeURIComponent(expectedRuleGroup)}`
+	);
+	const apiBookmarked = fakeApi({
+		'GET /api/v3/library/artists': artists,
+		'GET /api/v3/library/artists/letters': { letters: [{ key: 'F', position: 0, count: 1 }] }
+	});
+	const bookmarkedView = await renderWithQuery(ArtistsPage, {});
+	await expect
+		.element(page.getByLabelText('Active smart filters').getByText('4+ stars'))
+		.toBeVisible();
+	expect(testPage.url.searchParams.get('min_tracks')).toBeNull();
+	expect(testPage.url.searchParams.get('rating')).toBeNull();
+	expect(apiBookmarked.calls('GET /api/v3/library/artists').at(-1)?.query.get('rule_group')).toBe(
+		expectedRuleGroup
+	);
+	bookmarkedView.unmount();
+
+	// Disallowed field (`genre`) in ?rules= is ignored silently on Artists.
+	const badArtistRules = JSON.stringify({
+		match: 'all',
+		rules: [{ field: 'genre', op: 'is', value: 'Rock' }]
+	});
+	testPage.url = new URL(
+		`http://localhost/library/artists?rules=${encodeURIComponent(badArtistRules)}`
+	);
+	const apiBad = fakeApi({
+		'GET /api/v3/library/artists': artists,
+		'GET /api/v3/library/artists/letters': { letters: [{ key: 'F', position: 0, count: 1 }] }
+	});
+	await renderWithQuery(ArtistsPage, {});
+	await expect.element(page.getByText('First Artist')).toBeVisible();
+	expect(apiBad.calls('GET /api/v3/library/artists').at(-1)?.query.get('rule_group')).toBeNull();
+	await expect.element(page.getByLabelText('Active smart filters')).not.toBeInTheDocument();
+});

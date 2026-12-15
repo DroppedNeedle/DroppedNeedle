@@ -69,7 +69,8 @@ export function albumsQuery(params: LibraryV3AlbumsParams, after: string | null)
 			: {}),
 		...boundQuery(params),
 		...ratingQuery(params),
-		...(params.favorites ? { favorites: true } : {})
+		...(params.favorites ? { favorites: true } : {}),
+		...(params.ruleGroup ? { rule_group: params.ruleGroup } : {})
 	};
 }
 
@@ -84,6 +85,7 @@ export function artistsQuery(params: LibraryV3ArtistsParams, after: string | nul
 		...boundQuery(params),
 		...ratingQuery(params),
 		...(params.favorites ? { favorites: true } : {}),
+		...(params.ruleGroup ? { rule_group: params.ruleGroup } : {}),
 		...(params.includePlayStats ? { include_play_stats: true } : {}),
 		...(params.includeServerPlays ? { include_server_plays: true } : {})
 	};

@@ -267,7 +267,7 @@ macro_rules! rated_within {
 
 #[cfg(test)]
 pub(crate) use album_primary_format;
-pub(crate) use album_track;
+pub(crate) use {album_track, artist_min_appearances, artist_min_led_tracks, rated_within};
 
 droppedneedle_kernel::sql! {
     /// Original date from the album's tags, including year or month precision.

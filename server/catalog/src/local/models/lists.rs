@@ -308,6 +308,8 @@ pub struct AlbumQuery {
     /// Only the caller's favourites. Without `sort`, the newest favourite
     /// comes first, and `order=asc` puts the oldest first.
     pub favorites: Option<bool>,
+    /// JSON-encoded compound rule group (`AlbumRuleGroup`, max 4096 bytes, 1-8 rules).
+    pub rule_group: Option<String>,
 }
 
 /// Page query for an artist's albums and appearances.
@@ -379,6 +381,8 @@ pub struct ArtistQuery {
     /// Only the caller's favourites. Without `sort`, the newest favourite
     /// comes first, and `order=asc` puts the oldest first.
     pub favorites: Option<bool>,
+    /// JSON-encoded compound rule group (`ArtistRuleGroup`, max 4096 bytes, 1-8 rules).
+    pub rule_group: Option<String>,
 }
 
 /// Track list filters and order.

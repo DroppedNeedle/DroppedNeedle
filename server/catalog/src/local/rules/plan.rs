@@ -12,7 +12,9 @@ use rusqlite::types::Value;
 use serde::Serialize;
 
 use super::sql::{self, CURRENT_ARTISTS, MatchMode, ResolvedArtist, TrackSeedProbe};
-use super::{MembershipOperator, RatingOperator, RuleMatch, TrackRule, TrackRuleGroup};
+use super::{
+    MembershipOperator, NumberRangeOperator, RatingOperator, RuleMatch, TrackRule, TrackRuleGroup,
+};
 use crate::local::store::{rows, scalar, unsigned};
 
 /// Maximum seed cardinality allowed for `Seeded` queries before falling back
@@ -20,7 +22,13 @@ use crate::local::store::{rows, scalar, unsigned};
 pub(crate) const SEED_CAP: u64 = 5_000;
 
 /// Stop probing additional `ALL` positive arms once a very selective seed is found.
-const EARLY_STOP_SEED: u64 = 64;
+pub(crate) const EARLY_STOP_SEED: u64 = 64;
+
+/// Unbounded lower year bound for `at_most` track year rules (includes archival tracks < 1800).
+const TRACK_YEAR_UNBOUNDED_MIN: i64 = 1;
+
+/// Unbounded upper year bound for `at_least` track year rules (includes tracks > 2100).
+const TRACK_YEAR_UNBOUNDED_MAX: i64 = 9999;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SeedArm {
@@ -28,6 +36,7 @@ pub(crate) enum SeedArm {
     Rating { low: u8, high: u8 },
     Artist(String),
     Genre(String),
+    Year { low: i64, high: i64 },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -36,6 +45,7 @@ pub(crate) struct SeedBinds {
     pub(crate) ratings: Vec<RatingRangeJson>,
     pub(crate) artists: Vec<String>,
     pub(crate) genres: Vec<String>,
+    pub(crate) years: Vec<YearRangeJson>,
 }
 
 impl SeedBinds {
@@ -64,14 +74,26 @@ impl SeedBinds {
                     self.genres.push(folded);
                 }
             }
+            SeedArm::Year { low, high } => {
+                let item = YearRangeJson { n1: low, n2: high };
+                if !self.years.contains(&item) {
+                    self.years.push(item);
+                }
+            }
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct RatingRangeJson {
-    n1: u8,
-    n2: u8,
+    pub(crate) n1: u8,
+    pub(crate) n2: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct YearRangeJson {
+    n1: i64,
+    n2: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -96,6 +118,7 @@ enum CompiledRule {
     Favorite(bool),
     Artist(bool, String),
     Genre(bool, String),
+    Year(i64, i64),
 }
 
 impl CompiledRule {
@@ -108,6 +131,10 @@ impl CompiledRule {
             }),
             Self::Artist(true, id) => Some(SeedArm::Artist(id.clone())),
             Self::Genre(true, folded) => Some(SeedArm::Genre(folded.clone())),
+            Self::Year(low, high) => Some(SeedArm::Year {
+                low: *low,
+                high: *high,
+            }),
             Self::RatingUnrated
             | Self::Favorite(false)
             | Self::Artist(false, _)
@@ -144,6 +171,9 @@ impl CompiledRule {
                 ResidualRuleJson::new("artist", "is", i64::from(*m), 0, id.clone())
             }
             Self::Genre(m, g) => ResidualRuleJson::new("genre", "is", i64::from(*m), 0, g.clone()),
+            Self::Year(low, high) => {
+                ResidualRuleJson::new("year", "range", *low, *high, String::new())
+            }
         }
     }
 }
@@ -249,6 +279,30 @@ fn compile_rules(
             TrackRule::Genre { op, value } => {
                 CompiledRule::Genre(*op == MembershipOperator::Is, fold_text(value))
             }
+            TrackRule::Year {
+                op,
+                value,
+                min,
+                max,
+            } => {
+                let (low, high) = match op {
+                    NumberRangeOperator::Is => {
+                        let y = value.unwrap_or(super::MIN_YEAR);
+                        (y, y)
+                    }
+                    NumberRangeOperator::AtLeast => {
+                        (value.unwrap_or(super::MIN_YEAR), TRACK_YEAR_UNBOUNDED_MAX)
+                    }
+                    NumberRangeOperator::AtMost => {
+                        (TRACK_YEAR_UNBOUNDED_MIN, value.unwrap_or(super::MAX_YEAR))
+                    }
+                    NumberRangeOperator::Between => (
+                        min.unwrap_or(super::MIN_YEAR),
+                        max.unwrap_or(super::MAX_YEAR),
+                    ),
+                };
+                CompiledRule::Year(low, high)
+            }
         })
         .collect()
 }
@@ -274,6 +328,10 @@ pub(crate) fn probe_arm(conn: &Connection, user_id: &str, arm: &SeedArm) -> rusq
         SeedArm::Genre(folded) => (
             sql::track_seed_probe(TrackSeedProbe::Genre),
             vec![Value::Text(folded.clone())],
+        ),
+        SeedArm::Year { low, high } => (
+            sql::track_seed_probe(TrackSeedProbe::Year),
+            vec![Value::Integer(*low), Value::Integer(*high)],
         ),
     };
     scalar::<i64>(conn, &sql_text, &binds).map(unsigned)

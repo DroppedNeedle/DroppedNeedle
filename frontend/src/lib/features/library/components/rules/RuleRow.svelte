@@ -2,16 +2,20 @@
 	import { X } from 'lucide-svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Input from '$lib/ui/Input.svelte';
+	import NumberField from '$lib/ui/NumberField.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import LibraryArtistPicker from './LibraryArtistPicker.svelte';
 	import {
 		defaultRuleForField,
+		MAX_YEAR,
+		MIN_YEAR,
+		type AnyRule,
 		type ArtistOption,
 		type MembershipOperator,
+		type NumberRangeOperator,
 		type RatingOperator,
 		type RuleDraftRow,
-		type RuleEntity,
-		type TrackRule
+		type RuleEntity
 	} from '$lib/features/library/state/rules/types';
 
 	interface Props {
@@ -22,7 +26,7 @@
 		removeLockedReason?: string | null;
 		artistCache?: Readonly<Record<string, ArtistOption>>;
 		error?: string | null;
-		onchange: (next: TrackRule) => void;
+		onchange: (next: AnyRule) => void;
 		onartistresolved?: (artist: ArtistOption) => void;
 		onremove: () => void;
 	}
@@ -40,13 +44,17 @@
 		onremove
 	}: Props = $props();
 
-	const fieldOptions = $derived.by((): { value: TrackRule['field']; label: string }[] => {
-		const base: { value: TrackRule['field']; label: string }[] = [
+	const fieldOptions = $derived.by((): { value: AnyRule['field']; label: string }[] => {
+		const base: { value: AnyRule['field']; label: string }[] = [
 			{ value: 'rating', label: 'My rating' },
 			{ value: 'favorite', label: 'Favourite' }
 		];
 		if (entity !== 'artists') {
-			base.push({ value: 'artist', label: 'Artist' }, { value: 'genre', label: 'Genre' });
+			base.push(
+				{ value: 'artist', label: 'Artist' },
+				{ value: 'genre', label: 'Genre' },
+				{ value: 'year', label: entity === 'albums' ? 'Release year' : 'Track year' }
+			);
 		}
 		return base;
 	});
@@ -76,7 +84,14 @@
 		{ value: 'no', label: 'No' }
 	];
 
-	function handleFieldChange(nextField: TrackRule['field']) {
+	const numberRangeOpOptions: { value: NumberRangeOperator; label: string }[] = [
+		{ value: 'is', label: 'is' },
+		{ value: 'at_least', label: 'at least' },
+		{ value: 'at_most', label: 'at most' },
+		{ value: 'between', label: 'between' }
+	];
+
+	function handleFieldChange(nextField: AnyRule['field']) {
 		if (nextField === row.rule.field) return;
 		onchange(defaultRuleForField(nextField));
 	}
@@ -126,6 +141,33 @@
 	function handleGenreValueChange(value: string) {
 		if (row.rule.field !== 'genre') return;
 		onchange({ field: 'genre', op: row.rule.op, value });
+	}
+
+	function handleYearOpChange(nextOp: NumberRangeOperator) {
+		if (row.rule.field !== 'year') return;
+		if (nextOp === 'between') {
+			const start = row.rule.min ?? row.rule.value ?? 1990;
+			const end = row.rule.max ?? Math.min(MAX_YEAR, Math.max(start, 1999));
+			onchange({ field: 'year', op: 'between', min: start, max: end });
+		} else {
+			const nextValue = row.rule.value ?? row.rule.min ?? 2000;
+			onchange({ field: 'year', op: nextOp, value: nextValue });
+		}
+	}
+
+	function handleYearValueChange(value: number | null) {
+		if (row.rule.field !== 'year' || row.rule.op === 'between') return;
+		onchange({ field: 'year', op: row.rule.op, value });
+	}
+
+	function handleYearMinChange(min: number | null) {
+		if (row.rule.field !== 'year' || row.rule.op !== 'between') return;
+		onchange({ field: 'year', op: 'between', min, max: row.rule.max ?? null });
+	}
+
+	function handleYearMaxChange(max: number | null) {
+		if (row.rule.field !== 'year' || row.rule.op !== 'between') return;
+		onchange({ field: 'year', op: 'between', min: row.rule.min ?? null, max });
 	}
 
 	const ruleLabel = $derived(`Rule ${index + 1}`);
@@ -195,6 +237,17 @@
 					options={membershipOpOptions}
 					bind:value={() => (row.rule.field === 'genre' ? row.rule.op : 'is'), handleGenreOpChange}
 				/>
+			{:else if row.rule.field === 'year'}
+				<SelectField
+					label="{ruleLabel} year operator"
+					bare
+					size="sm"
+					class="w-full"
+					options={numberRangeOpOptions}
+					bind:value={
+						() => (row.rule.field === 'year' ? row.rule.op : 'at_least'), handleYearOpChange
+					}
+				/>
 			{/if}
 		</div>
 
@@ -250,6 +303,61 @@
 						(next) => handleGenreValueChange(String(next ?? ''))
 					}
 				/>
+			{:else if row.rule.field === 'year'}
+				{#if row.rule.op === 'between'}
+					<div class="flex items-center gap-2">
+						<NumberField
+							label="{ruleLabel} start year"
+							bare
+							nullable
+							size="sm"
+							min={MIN_YEAR}
+							max={MAX_YEAR}
+							step={1}
+							placeholder="1990"
+							{error}
+							class="min-w-0 flex-1"
+							bind:value={
+								() => (row.rule.field === 'year' ? (row.rule.min ?? null) : null),
+								handleYearMinChange
+							}
+						/>
+						<span class="shrink-0 text-xs text-muted">to</span>
+						<NumberField
+							label="{ruleLabel} end year"
+							bare
+							nullable
+							size="sm"
+							min={MIN_YEAR}
+							max={MAX_YEAR}
+							step={1}
+							placeholder="1999"
+							{error}
+							class="min-w-0 flex-1"
+							bind:value={
+								() => (row.rule.field === 'year' ? (row.rule.max ?? null) : null),
+								handleYearMaxChange
+							}
+						/>
+					</div>
+				{:else}
+					<NumberField
+						label="{ruleLabel} {entity === 'albums' ? 'release year' : 'track year'}"
+						bare
+						nullable
+						size="sm"
+						min={MIN_YEAR}
+						max={MAX_YEAR}
+						step={1}
+						placeholder="2000"
+						{error}
+						class="w-full"
+						bind:value={
+							() => (row.rule.field === 'year' ? (row.rule.value ?? null) : null),
+							handleYearValueChange
+						}
+					/>
+				{/if}
 			{/if}
 		</div>
 

@@ -3708,7 +3708,7 @@ async fn tracks_smart_filters_cover_rules_paging_letters_shuffle_and_isolation()
     // Validation rejects malformed, unknown-field, empty, out-of-range, >8 rules, and >4096 bytes.
     let nine_rules = format!(
         r#"{{"match":"all","rules":[{}]}}"#,
-        vec![r#"{"field":"favorite","value":true}"#; 9].join(",")
+        [r#"{"field":"favorite","value":true}"#; 9].join(",")
     );
     let oversized = format!(
         r#"{{"match":"all","rules":[{{"field":"genre","op":"is","value":"{}"}}]}}"#,
@@ -3737,6 +3737,568 @@ async fn tracks_smart_filters_cover_rules_paging_letters_shuffle_and_isolation()
             StatusCode::BAD_REQUEST,
             "should reject {invalid}: {err}"
         );
+        assert_eq!(err["error"]["code"], "INVALID_INPUT");
+    }
+
+    // Track year rules (`local_tracks.year`): `is`, `at_least` (includes >2100),
+    // `at_most` (includes <1800), `between`, undated excluded, and 400 validation.
+    seed(
+        &fixture,
+        "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, path_hash,
+          file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, artist_name,
+          artist_name_folded, album_title, album_title_folded, album_artist_name,
+          album_artist_name_folded, disc_number, track_number, year, duration_seconds,
+          file_format, availability, ingest_source, imported_at, membership_source) VALUES
+          ('t-archival', 'al1', 'r1', '/m/ta.flac', 'ta.flac', 'hta', 1000, 1, 'sta', 'Archival', 'archival',
+           'Aurora', 'aurora', 'First Light', 'first light', 'Aurora', 'aurora', 1, 10, 1750, 180.0,
+           'flac', 'indexed', 'scan', 1200001, 'automatic'),
+          ('t-future', 'al1', 'r1', '/m/tf.flac', 'tf.flac', 'htf', 1000, 1, 'stf', 'Future', 'future',
+           'Aurora', 'aurora', 'First Light', 'first light', 'Aurora', 'aurora', 1, 11, 2200, 180.0,
+           'flac', 'indexed', 'scan', 1200002, 'automatic'),
+          ('t-undated', 'al1', 'r1', '/m/tn.flac', 'tn.flac', 'htn', 1000, 1, 'stn', 'Undated', 'undated',
+           'Aurora', 'aurora', 'First Light', 'first light', 'Aurora', 'aurora', 1, 12, NULL, 180.0,
+           'flac', 'indexed', 'scan', 1200003, 'automatic');",
+    )
+    .await;
+
+    for (rule_json, expected) in [
+        (
+            r#"{"match":"all","rules":[{"field":"year","op":"is","value":2001}]}"#,
+            vec!["t4"],
+        ),
+        (
+            // at_least 2001 matches both 2001 and unbounded future 2200, excluding NULL.
+            r#"{"match":"all","rules":[{"field":"year","op":"at_least","value":2001}]}"#,
+            vec!["t-future", "t4"],
+        ),
+        (
+            // at_most 1994 matches archival 1750 and 1994 tracks, excluding NULL.
+            r#"{"match":"all","rules":[{"field":"year","op":"at_most","value":1994}]}"#,
+            vec!["t-archival", "t2", "t1", "t6", "t-untagged"],
+        ),
+        (
+            // between 1995..=2005 matches 2001 (t4), excluding 1750, 1994, 2200, NULL.
+            r#"{"match":"all","rules":[{"field":"year","op":"between","min":1995,"max":2005}]}"#,
+            vec!["t4"],
+        ),
+    ] {
+        let (status, body) = get(
+            ada(),
+            &format!(
+                "/api/v3/library/tracks?sort=title&order=asc&rule_group={}",
+                encode_rule_query(rule_json)
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{rule_json}: {body}");
+        assert_eq!(
+            ids_of(body["items"].as_array().unwrap()),
+            expected,
+            "rule {rule_json}: {body}"
+        );
+    }
+    for invalid_year in [
+        r#"{"match":"all","rules":[{"field":"year","op":"is","value":1799}]}"#,
+        r#"{"match":"all","rules":[{"field":"year","op":"at_least","value":2101}]}"#,
+        r#"{"match":"all","rules":[{"field":"year","op":"between","min":2000,"max":1990}]}"#,
+        r#"{"match":"all","rules":[{"field":"year","op":"between","value":1995,"min":1990,"max":1999}]}"#,
+        r#"{"match":"all","rules":[{"field":"year","op":"is","value":1995,"min":1990}]}"#,
+    ] {
+        let (status, err) = get(
+            ada(),
+            &format!(
+                "/api/v3/library/tracks?rule_group={}",
+                encode_rule_query(invalid_year)
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid_year}: {err}");
+        assert_eq!(err["error"]["code"], "INVALID_INPUT");
+    }
+}
+
+/// Compound album smart filters (`AlbumRuleGroup`) cover `rating`, `favorite`,
+/// `artist` (primary, co-credited, and retired/aliased via `CURRENT_ARTISTS`),
+/// `genre` (`is_not` including untagged albums), `year` (via `release_sort_date`,
+/// unbounded archival <1800 / future >2100, undated excluded), `/letters`,
+/// `sort=favorited`, `missing_tracks`, account isolation, cursor fingerprinting,
+/// and 400 validation.
+#[tokio::test]
+async fn albums_smart_filters_cover_rules_letters_missing_tracks_and_isolation() {
+    use droppedneedle_kernel::{db::Lane, test_support::ManualClock};
+    use droppedneedle_library::identify::sqlite::SqliteIdentifyStore;
+
+    let fixture = sqlite_fixture().await;
+    seed(
+        &fixture,
+        "INSERT INTO auth_users (id, display_name, role, created_at) VALUES
+          ('user-ada', 'Ada', 'user', 1),
+          ('user-bob', 'Bob', 'user', 2);
+         INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) VALUES
+          ('a-old', 'Old Aurora', 'old aurora', 'person', 100, 100);
+         UPDATE local_artists SET retired_into_artist_id = 'a1' WHERE id = 'a-old';
+         INSERT INTO local_artist_aliases (alias, local_artist_id, kind, created_at) VALUES
+          ('a-alias', 'a1', 'merged_artist', 100);
+         INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+          album_artist_id, album_artist_name, album_artist_name_folded, year, original_release_date,
+          has_indexed_track, grouping_source, created_at, updated_at) VALUES
+          ('al-archival', 'r1', 'gk-arch', 'Archival LP', 'archival lp', 'a1', 'Aurora', 'aurora', 1750, NULL, 1, 'automatic', 10, 10),
+          ('al-future', 'r1', 'gk-fut', 'Future LP', 'future lp', 'a2', 'Boreal', 'boreal', 2200, '2200-06-01', 1, 'automatic', 11, 11),
+          ('al-undated', 'r1', 'gk-und', 'Undated LP', 'undated lp', 'a2', 'Boreal', 'boreal', NULL, NULL, 1, 'automatic', 12, 12);
+         INSERT INTO local_album_artists (local_album_id, position, local_artist_id, role) VALUES
+          ('al-future', 1, 'a1', 'main');
+         INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, path_hash,
+          file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, artist_name,
+          artist_name_folded, album_title, album_title_folded, album_artist_name,
+          album_artist_name_folded, disc_number, track_number, year, duration_seconds,
+          file_format, availability, ingest_source, imported_at, membership_source) VALUES
+          ('t-arch', 'al-archival', 'r1', '/m/a1.flac', 'a1.flac', 'ha1', 1000, 1, 'sa1', 'Arch', 'arch',
+           'Aurora', 'aurora', 'Archival LP', 'archival lp', 'Aurora', 'aurora', 1, 1, 1750, 120.0,
+           'flac', 'indexed', 'scan', 100, 'automatic'),
+          ('t-fut', 'al-future', 'r1', '/m/f1.flac', 'f1.flac', 'hf1', 1000, 1, 'sf1', 'Fut', 'fut',
+           'Boreal', 'boreal', 'Future LP', 'future lp', 'Boreal', 'boreal', 1, 1, 2200, 120.0,
+           'flac', 'indexed', 'scan', 101, 'automatic'),
+          ('t-und', 'al-undated', 'r1', '/m/u1.flac', 'u1.flac', 'hu1', 1000, 1, 'su1', 'Und', 'und',
+           'Boreal', 'boreal', 'Undated LP', 'undated lp', 'Boreal', 'boreal', 1, 1, NULL, 120.0,
+           'flac', 'indexed', 'scan', 102, 'automatic');
+         INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, rated_at) VALUES
+          ('user-ada', 'album', 'al1', 5, 100),
+          ('user-ada', 'album', 'al2', 4, 200),
+          ('user-ada', 'album', 'al3', 2, 300),
+          ('user-bob', 'album', 'al3', 5, 400);
+         INSERT INTO catalog_user_favorites (user_id, item_kind, item_id, created_at) VALUES
+          ('user-ada', 'album', 'al1', 1000),
+          ('user-ada', 'album', 'al3', 2000),
+          ('user-bob', 'album', 'al2', 3000);",
+    )
+    .await;
+
+    // Give al1 an accepted release with 3 tracks (2 indexed) so missing_tracks=true matches al1 only.
+    seed(
+        &fixture,
+        "UPDATE local_album_external_identities SET release_mbid = 'ed-smart-al1' WHERE local_album_id = 'al1';",
+    )
+    .await;
+    let id_store = SqliteIdentifyStore::new(
+        fixture.runtime.db().clone(),
+        Arc::new(ManualClock::at(1_790_000_000_000)),
+    );
+    id_store
+        .save_release(
+            &release_document(
+                "ed-smart-al1",
+                "rg1",
+                "First Light",
+                "Aurora",
+                &["Opener", "Closer", "Bonus"],
+                &[],
+            ),
+            Lane::Foreground,
+        )
+        .expect("saves release");
+
+    let beside = AuthRig::new("reads-library-smart-albums").await;
+    let shared_deps = deps(&beside, fixture.runtime.db(), None);
+    let ada = || app(shared_deps.clone(), Some(ADA));
+    let bob = || app(shared_deps.clone(), Some(("user-bob", Role::User)));
+
+    // Fixture owned albums: al1 (1994, a1, Rock), al2 (1997, a1, Jazz), al3 (2024, a2, untagged),
+    // al-archival (1750, a1, untagged), al-future (2200, a2 + co-credited a1, untagged), al-undated (NULL, a2, untagged).
+
+    // 1. Seeded ALL: rating >= 4 AND favorite = false -> al2 only.
+    let rg = r#"{"match":"all","rules":[{"field":"rating","op":"at_least","value":4},{"field":"favorite","value":false}]}"#;
+    let (status, body) = get(
+        ada(),
+        &format!(
+            "/api/v3/library/albums?sort=name&order=asc&rule_group={}",
+            encode_rule_query(rg)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 1, "{body}");
+    assert_eq!(ids_of(body["items"].as_array().unwrap()), vec!["al2"]);
+
+    // 2. genre is_not Rock MUST include untagged albums (al3, al-archival, al-future, al-undated) plus Jazz (al2).
+    let not_rock = r#"{"match":"all","rules":[{"field":"genre","op":"is_not","value":"Rock"}]}"#;
+    let (status, body) = get(
+        ada(),
+        &format!(
+            "/api/v3/library/albums?sort=name&order=asc&rule_group={}",
+            encode_rule_query(not_rock)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 5, "{body}");
+    assert_eq!(
+        ids_of(body["items"].as_array().unwrap()),
+        vec!["al-archival", "al-future", "al3", "al2", "al-undated"]
+    );
+
+    // 3. Artist rule follows retired/alias IDs AND includes co-credited album (al-future).
+    for asked in ["a-old", "a-alias"] {
+        let rg = format!(
+            r#"{{"match":"all","rules":[{{"field":"artist","op":"is","artist_id":"{asked}"}}]}}"#
+        );
+        let (status, body) = get(
+            ada(),
+            &format!(
+                "/api/v3/library/albums?sort=name&order=asc&rule_group={}",
+                encode_rule_query(&rg)
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{asked}: {body}");
+        assert_eq!(body["total"], 4, "{asked}: {body}");
+        assert_eq!(
+            ids_of(body["items"].as_array().unwrap()),
+            vec!["al-archival", "al1", "al-future", "al2"]
+        );
+    }
+
+    // 4. Release year rules: is, at_least (includes 2200, excludes NULL), at_most (includes 1750, excludes NULL), between.
+    for (year_rg, expected) in [
+        (
+            r#"{"match":"all","rules":[{"field":"year","op":"is","value":2001}]}"#,
+            vec!["al2"],
+        ),
+        (
+            r#"{"match":"all","rules":[{"field":"year","op":"at_least","value":2001}]}"#,
+            vec!["al-future", "al2"],
+        ),
+        (
+            r#"{"match":"all","rules":[{"field":"year","op":"at_most","value":1994}]}"#,
+            vec!["al-archival", "al1", "al3"],
+        ),
+        (
+            r#"{"match":"all","rules":[{"field":"year","op":"between","min":1994,"max":2001}]}"#,
+            vec!["al1", "al3", "al2"],
+        ),
+    ] {
+        let (status, body) = get(
+            ada(),
+            &format!(
+                "/api/v3/library/albums?sort=name&order=asc&rule_group={}",
+                encode_rule_query(year_rg)
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{year_rg}: {body}");
+        assert_eq!(
+            ids_of(body["items"].as_array().unwrap()),
+            expected,
+            "{year_rg}: {body}"
+        );
+    }
+
+    // 5. favorites=true default sort (AlbumSort::Favorited, newest first: al3 then al1).
+    let fav_any = r#"{"match":"any","rules":[{"field":"genre","op":"is","value":"Rock"},{"field":"artist","op":"is","artist_id":"a2"}]}"#;
+    let (status, body) = get(
+        ada(),
+        &format!(
+            "/api/v3/library/albums?favorites=true&rule_group={}",
+            encode_rule_query(fav_any)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 2, "{body}");
+    assert_eq!(
+        ids_of(body["items"].as_array().unwrap()),
+        vec!["al3", "al1"]
+    );
+
+    // 6. missing_tracks=true combined with rule_group.
+    let rating_four = r#"{"match":"all","rules":[{"field":"rating","op":"at_least","value":4}]}"#;
+    let (status, missing_match) = get(
+        ada(),
+        &format!(
+            "/api/v3/library/albums?missing_tracks=true&rule_group={}",
+            encode_rule_query(rating_four)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{missing_match}");
+    assert_eq!(missing_match["total"], 1, "{missing_match}");
+    assert_eq!(
+        ids_of(missing_match["items"].as_array().unwrap()),
+        vec!["al1"]
+    );
+    assert_eq!(missing_match["items"][0]["unowned_count"], 1);
+
+    // 7. Paging + cursor fingerprint mismatch rejected with 400.
+    let (status, p1) = get(
+        ada(),
+        &format!(
+            "/api/v3/library/albums?sort=name&order=asc&limit=1&rule_group={}",
+            encode_rule_query(rating_four)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{p1}");
+    let next = p1["next"].as_str().expect("next cursor");
+    let (status, p2) = get(
+        ada(),
+        &format!(
+            "/api/v3/library/albums?sort=name&order=asc&limit=1&after={next}&rule_group={}",
+            encode_rule_query(rating_four)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{p2}");
+    assert_eq!(ids_of(p2["items"].as_array().unwrap()), vec!["al2"]);
+    let (status, stale) = get(
+        ada(),
+        &format!(
+            "/api/v3/library/albums?sort=name&order=asc&limit=1&after={next}&rule_group={}",
+            encode_rule_query(not_rock)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{stale}");
+    assert_eq!(stale["error"]["code"], "INVALID_INPUT");
+
+    // 8. Letters & account isolation (LocalCatalog::totals bypass for personal rules).
+    let qs = format!(
+        "/api/v3/library/albums?sort=name&order=asc&rule_group={}",
+        encode_rule_query(rating_four)
+    );
+    let (_, b_ada) = get(ada(), &qs).await;
+    let (_, b_bob) = get(bob(), &qs).await;
+    assert_eq!(b_ada["total"], 2, "ada: {b_ada}");
+    assert_eq!(b_bob["total"], 1, "bob: {b_bob}");
+    assert_eq!(ids_of(b_bob["items"].as_array().unwrap()), vec!["al3"]);
+
+    let letters_qs = format!(
+        "/api/v3/library/albums/letters?sort=name&order=asc&rule_group={}",
+        encode_rule_query(rating_four)
+    );
+    let (s_l, l_ada) = get(ada(), &letters_qs).await;
+    let (_, l_bob) = get(bob(), &letters_qs).await;
+    assert_eq!(s_l, StatusCode::OK);
+    let sum_ada: u64 = l_ada["letters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["count"].as_u64().unwrap())
+        .sum();
+    let sum_bob: u64 = l_bob["letters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["count"].as_u64().unwrap())
+        .sum();
+    assert_eq!(sum_ada, 2);
+    assert_eq!(sum_bob, 1);
+
+    // 9. 400 validation rejects bad album rule groups.
+    for invalid in [
+        "bad-json",
+        r#"{"match":"all","rules":[]}"#,
+        r#"{"match":"all","rules":[{"field":"year","op":"between","min":2000,"max":1990}]}"#,
+        r#"{"match":"all","rules":[{"field":"unknown","value":true}]}"#,
+    ] {
+        let (status, err) = get(
+            ada(),
+            &format!(
+                "/api/v3/library/albums?rule_group={}",
+                encode_rule_query(invalid)
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}: {err}");
+        assert_eq!(err["error"]["code"], "INVALID_INPUT");
+    }
+}
+
+/// Compound artist smart filters (`ArtistRuleGroup`) cover `rating` and
+/// `favorite` across scopes, all three scope tab totals, `/letters`,
+/// `sort=favorited`, cursor fingerprinting, account isolation, and 400
+/// rejection of disallowed fields (`artist`, `genre`, `year`).
+#[tokio::test]
+async fn artists_smart_filters_cover_rules_scope_totals_letters_and_isolation() {
+    let fixture = sqlite_fixture().await;
+    seed(
+        &fixture,
+        "INSERT INTO auth_users (id, display_name, role, created_at) VALUES
+          ('user-ada', 'Ada', 'user', 1),
+          ('user-bob', 'Bob', 'user', 2);
+         INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) VALUES
+          ('a-guest', 'Guest Star', 'guest star', 'person', 50, 50);
+         INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role) VALUES
+          ('t1', 1, 'a-guest', 'featured');
+         INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, rated_at) VALUES
+          ('user-ada', 'artist', 'a1', 5, 100),
+          ('user-ada', 'artist', 'a2', 3, 200),
+          ('user-ada', 'artist', 'a-guest', 4, 300),
+          ('user-bob', 'artist', 'a2', 5, 400);
+         INSERT INTO catalog_user_favorites (user_id, item_kind, item_id, created_at) VALUES
+          ('user-ada', 'artist', 'a1', 1000),
+          ('user-ada', 'artist', 'a-guest', 2000),
+          ('user-bob', 'artist', 'a2', 3000);",
+    )
+    .await;
+
+    let beside = AuthRig::new("reads-library-smart-artists").await;
+    let shared_deps = deps(&beside, fixture.runtime.db(), None);
+    let ada = || app(shared_deps.clone(), Some(ADA));
+    let bob = || app(shared_deps.clone(), Some(("user-bob", Role::User)));
+
+    // 1. Seeded ALL: rating >= 4 -> a1 (album artist) + a-guest (contributor).
+    let four_plus = r#"{"match":"all","rules":[{"field":"rating","op":"at_least","value":4}]}"#;
+    let (status, all_res) = get(
+        ada(),
+        &format!(
+            "/api/v3/library/artists?scope=all&sort=name&order=asc&rule_group={}",
+            encode_rule_query(four_plus)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{all_res}");
+    assert_eq!(all_res["total"], 2, "{all_res}");
+    assert_eq!(all_res["album_artist_total"], 1, "{all_res}");
+    assert_eq!(all_res["contributor_total"], 1, "{all_res}");
+    assert_eq!(
+        ids_of(all_res["items"].as_array().unwrap()),
+        vec!["a1", "a-guest"]
+    );
+
+    // Scope=contributors narrows items and `total` to contributors while preserving both tab totals.
+    let (status, contrib_res) = get(
+        ada(),
+        &format!(
+            "/api/v3/library/artists?scope=contributors&sort=name&order=asc&rule_group={}",
+            encode_rule_query(four_plus)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{contrib_res}");
+    assert_eq!(contrib_res["total"], 1, "{contrib_res}");
+    assert_eq!(contrib_res["album_artist_total"], 1, "{contrib_res}");
+    assert_eq!(contrib_res["contributor_total"], 1, "{contrib_res}");
+    assert_eq!(
+        ids_of(contrib_res["items"].as_array().unwrap()),
+        vec!["a-guest"]
+    );
+
+    // 2. favorites=true default sort (ArtistSort::Favorited, newest first: a-guest then a1).
+    let (status, fav_res) = get(
+        ada(),
+        &format!(
+            "/api/v3/library/artists?scope=all&favorites=true&rule_group={}",
+            encode_rule_query(four_plus)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{fav_res}");
+    assert_eq!(fav_res["total"], 2, "{fav_res}");
+    assert_eq!(
+        ids_of(fav_res["items"].as_array().unwrap()),
+        vec!["a-guest", "a1"]
+    );
+
+    // 3. Catalog exclusion: favorite = false -> a2 (album artist) + a3 (contributor) for Ada.
+    let not_fav = r#"{"match":"all","rules":[{"field":"favorite","value":false}]}"#;
+    let (status, non_fav) = get(
+        ada(),
+        &format!(
+            "/api/v3/library/artists?scope=all&sort=name&order=asc&rule_group={}",
+            encode_rule_query(not_fav)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{non_fav}");
+    assert_eq!(non_fav["total"], 2, "{non_fav}");
+    assert_eq!(non_fav["album_artist_total"], 1, "{non_fav}");
+    assert_eq!(non_fav["contributor_total"], 1, "{non_fav}");
+    assert_eq!(
+        ids_of(non_fav["items"].as_array().unwrap()),
+        vec!["a2", "a3"]
+    );
+
+    // 4. Paging + cursor fingerprint mismatch rejection.
+    let (status, p1) = get(
+        ada(),
+        &format!(
+            "/api/v3/library/artists?scope=all&sort=name&order=asc&limit=1&rule_group={}",
+            encode_rule_query(four_plus)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{p1}");
+    let next = p1["next"].as_str().expect("next cursor");
+    let (status, p2) = get(
+        ada(),
+        &format!(
+            "/api/v3/library/artists?scope=all&sort=name&order=asc&limit=1&after={next}&rule_group={}",
+            encode_rule_query(four_plus)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{p2}");
+    assert_eq!(ids_of(p2["items"].as_array().unwrap()), vec!["a-guest"]);
+    let (status, stale) = get(
+        ada(),
+        &format!(
+            "/api/v3/library/artists?scope=all&sort=name&order=asc&limit=1&after={next}&rule_group={}",
+            encode_rule_query(not_fav)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{stale}");
+    assert_eq!(stale["error"]["code"], "INVALID_INPUT");
+
+    // 5. Letters & account isolation (LocalCatalog::totals bypass for personal rules).
+    let (s_bob, bob_res) = get(
+        bob(),
+        &format!(
+            "/api/v3/library/artists?scope=all&sort=name&order=asc&rule_group={}",
+            encode_rule_query(four_plus)
+        ),
+    )
+    .await;
+    assert_eq!(s_bob, StatusCode::OK);
+    assert_eq!(bob_res["total"], 1, "bob: {bob_res}");
+    assert_eq!(ids_of(bob_res["items"].as_array().unwrap()), vec!["a2"]);
+
+    let letters_qs = format!(
+        "/api/v3/library/artists/letters?scope=all&sort=name&order=asc&rule_group={}",
+        encode_rule_query(four_plus)
+    );
+    let (_, l_ada) = get(ada(), &letters_qs).await;
+    let (_, l_bob) = get(bob(), &letters_qs).await;
+    let sum_ada: u64 = l_ada["letters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["count"].as_u64().unwrap())
+        .sum();
+    let sum_bob: u64 = l_bob["letters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["count"].as_u64().unwrap())
+        .sum();
+    assert_eq!(sum_ada, 2);
+    assert_eq!(sum_bob, 1);
+
+    // 6. Disallowed fields (`genre`, `artist`, `year`) return 400 INVALID_INPUT on /artists.
+    for invalid in [
+        r#"{"match":"all","rules":[{"field":"genre","op":"is","value":"Rock"}]}"#,
+        r#"{"match":"all","rules":[{"field":"artist","op":"is","artist_id":"a1"}]}"#,
+        r#"{"match":"all","rules":[{"field":"year","op":"is","value":1997}]}"#,
+        r#"{"match":"all","rules":[]}"#,
+    ] {
+        let (status, err) = get(
+            ada(),
+            &format!(
+                "/api/v3/library/artists?rule_group={}",
+                encode_rule_query(invalid)
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}: {err}");
         assert_eq!(err["error"]["code"], "INVALID_INPUT");
     }
 }

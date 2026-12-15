@@ -33,11 +33,12 @@ fn seeded_cte_binds(user_id: &str, seed: &SeedBinds, residual_json: &str) -> Vec
         Value::Text(user_id.to_owned()),
         Value::Text(serde_json::to_string(&seed.artists).unwrap_or_else(|_| "[]".to_owned())),
         Value::Text(serde_json::to_string(&seed.genres).unwrap_or_else(|_| "[]".to_owned())),
+        Value::Text(serde_json::to_string(&seed.years).unwrap_or_else(|_| "[]".to_owned())),
         Value::Text(residual_json.to_owned()),
     ]
 }
 
-fn residual_pred_binds(user_id: &str) -> [Value; 3] {
+pub(crate) fn residual_pred_binds(user_id: &str) -> [Value; 3] {
     [
         Value::Text(user_id.to_owned()),
         Value::Text(user_id.to_owned()),
@@ -45,7 +46,7 @@ fn residual_pred_binds(user_id: &str) -> [Value; 3] {
     ]
 }
 
-fn effective_fav_binds(user_id: &str, effective_favorites: bool) -> [Value; 2] {
+pub(crate) fn effective_fav_binds(user_id: &str, effective_favorites: bool) -> [Value; 2] {
     let v = text(effective_favorites.then_some(user_id));
     [v.clone(), v]
 }
@@ -205,14 +206,14 @@ fn count_on_conn(
     }
 }
 
-fn letter_counts_smart(rows: Vec<SmartLetterCount>) -> Vec<u64> {
+pub(crate) fn fold_letter_counts(rows: impl IntoIterator<Item = (i64, i64)>) -> Vec<u64> {
     let mut counts = vec![0; LETTERS];
-    for row in rows {
-        if let Some(slot) = usize::try_from(row.letter)
+    for (letter, counted) in rows {
+        if let Some(slot) = usize::try_from(letter)
             .ok()
             .and_then(|index| counts.get_mut(index))
         {
-            *slot += unsigned(row.counted);
+            *slot += unsigned(counted);
         }
     }
     counts
@@ -384,7 +385,8 @@ impl LocalCatalog {
                 );
                 values.push(Value::Integer(-1));
                 let sql_text = smart_letters_sql(seeded, mode, short, sort);
-                rows(conn, &sql_text, &values, SmartLetterCount::read).map(letter_counts_smart)
+                rows(conn, &sql_text, &values, SmartLetterCount::read)
+                    .map(|list| fold_letter_counts(list.into_iter().map(|r| (r.letter, r.counted))))
             },
         )
         .await
@@ -406,6 +408,9 @@ impl LocalCatalog {
     }
 }
 
+/// Evaluated smart playlist summary: `(track_count, cover_candidates)`.
+pub(crate) type SmartPlaylistSummary = (u64, Vec<(String, Option<String>)>);
+
 /// Evaluate one saved smart playlist's track count (clamped to `limit`) and
 /// up to 8 distinct album cover candidates `(cover_url, release_group_mbid)`
 /// inside an already-open WAL read snapshot.
@@ -416,7 +421,7 @@ pub(crate) fn evaluate_smart_playlist_summary(
     sort: SmartPlaylistSort,
     descending: bool,
     limit: Option<u32>,
-) -> rusqlite::Result<(u64, Vec<(String, Option<String>)>)> {
+) -> rusqlite::Result<SmartPlaylistSummary> {
     match plan {
         SmartPlan::Empty => Ok((0, Vec::new())),
         SmartPlan::Seeded {
