@@ -6,6 +6,7 @@
 	import SmartPlaylistTracks from '$lib/features/playlists/components/SmartPlaylistTracks.svelte';
 	import {
 		createDeleteSmartPlaylistMutation,
+		formatSmartPlaylistSort,
 		getSmartPlaylistQuery,
 		getSmartTracksQuery
 	} from '$lib/features/playlists/queries/smart.svelte';
@@ -30,9 +31,11 @@
 	let deleteTarget = $state<{ id: string; revision: number; userId: string }>();
 
 	const tracks = $derived(matches.data?.pages.flatMap((page) => page.items) ?? []);
-	const total = $derived(matches.data?.pages[0]?.total ?? null);
-	// The first few albums' covers make the sleeve.
+	const total = $derived(matches.data?.pages[0]?.total ?? definition.data?.track_count ?? null);
+	// Use server summary covers on first paint; fall back to first-page track covers only if empty.
 	const coverUrls = $derived.by(() => {
+		const summaryCovers = definition.data?.cover_urls ?? [];
+		if (summaryCovers.length > 0) return summaryCovers;
 		const albums: string[] = [];
 		const urls: string[] = [];
 		for (const track of tracks) {
@@ -88,11 +91,12 @@
 			>
 				{#snippet empty()}
 					<PaperPanel>
-						<p class="px-6 py-10 text-center text-sm">No songs match this rule yet.</p>
+						<p class="px-6 py-10 text-center text-sm">No tracks match these rules yet.</p>
 					</PaperPanel>
 				{/snippet}
 				<SmartPlaylistTracks
 					{tracks}
+					sortLabel={formatSmartPlaylistSort(playlist.sort, playlist.order)}
 					hasMore={matches.hasNextPage}
 					loadingMore={matches.isFetchingNextPage}
 					loadMoreError={matches.isFetchNextPageError}
@@ -102,7 +106,12 @@
 			</QueryBoundary>
 		</div>
 		{#if editingId === currentId}
-			<SmartPlaylistEditor {playlist} onclose={() => (editingId = null)} />
+			<SmartPlaylistEditor
+				{playlist}
+				onclose={() => (editingId = null)}
+				oncreated={(saved) =>
+					void goto(withBasePath('/playlists/smart/' + encodeURIComponent(saved.id)))}
+			/>
 		{/if}
 		<ConfirmDialog
 			bind:open={deleteOpen}

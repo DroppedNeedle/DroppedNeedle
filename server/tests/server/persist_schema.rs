@@ -650,6 +650,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0219_smart_playlist_sync.sql",
         "4cb8f56a7fd3a93cae11cce82d431fa851fbd92162aec1a8bb67890e5411f221",
     ),
+    (
+        "0220_smart_playlist_rules.sql",
+        "5f36c784605a05f2cccac07d360a06ffd6af79f5395f63df2e013cc68e5db5f2",
+    ),
 ];
 
 /// 0219 adds optimistic revision tracking and time-bounded create-retry
@@ -749,6 +753,160 @@ fn smart_playlist_sync_upgrade_keeps_rules_and_indexes_tombstones() {
         scalar(&conn, "SELECT count(*) FROM catalog_smart_playlist_creates"),
         0,
         "deleting the user cascades to create receipts"
+    );
+}
+
+/// 0220 replaces rating-only `catalog_smart_playlists` with rule groups, sort,
+/// sort_order, and item_limit while preserving rowid, revision, and 0219's
+/// `catalog_smart_playlist_creates.playlist_id` foreign keys, sanitizing blank
+/// names to `'Smart playlist'`, and adding two covering indexes (0 new tables,
+/// 0 new triggers).
+#[test]
+fn smart_playlist_rules_upgrade_preserves_fks_and_converts_min_rating() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 220)
+        .expect("migration 220");
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         INSERT INTO auth_users (id, display_name, role, created_at) VALUES ('u', 'Listener', 'trusted', 1);
+         INSERT INTO catalog_smart_playlists (rowid, id, user_id, name, min_rating, revision)
+         VALUES
+             (42, 'p1', 'u', 'Liked', 4, 5),
+             (43, 'p2', 'u', '   ', 5, 2);
+         INSERT INTO catalog_smart_playlist_creates (user_id, idempotency_key, request_hash, playlist_id, created_at)
+         VALUES ('u', '11111111-1111-4111-8111-111111111111', 'legacyhash', 'p1', 1000);",
+    )
+    .unwrap();
+
+    let tables_before = scalar(
+        &conn,
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+    );
+    let triggers_before = scalar(
+        &conn,
+        "SELECT count(*) FROM sqlite_master WHERE type = 'trigger'",
+    );
+
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+    assert_eq!(scalar(&conn, "PRAGMA user_version"), 220);
+
+    let tables_after = scalar(
+        &conn,
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+    );
+    let triggers_after = scalar(
+        &conn,
+        "SELECT count(*) FROM sqlite_master WHERE type = 'trigger'",
+    );
+    assert_eq!(tables_after, tables_before, "0220 adds 0 new tables");
+    assert_eq!(tables_after, 230, "expected 230 tables after 0220");
+    assert_eq!(triggers_after, triggers_before, "0220 adds 0 new triggers");
+    assert_eq!(triggers_after, 86, "expected 86 triggers after 0220");
+
+    let (rowid, name, revision, rules_json, sort, sort_order, item_limit): (
+        i64,
+        String,
+        i64,
+        String,
+        String,
+        String,
+        Option<i64>,
+    ) = conn
+        .query_row(
+            "SELECT rowid, name, revision, rules_json, sort, sort_order, item_limit
+             FROM catalog_smart_playlists WHERE id = 'p1'",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(rowid, 42);
+    assert_eq!(name, "Liked");
+    assert_eq!(revision, 5);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&rules_json).unwrap(),
+        serde_json::json!({
+            "match": "all",
+            "rules": [{"field": "rating", "op": "at_least", "value": 4}]
+        })
+    );
+    assert_eq!(sort, "title");
+    assert_eq!(sort_order, "asc");
+    assert_eq!(item_limit, None);
+
+    let (blank_rowid, blank_name, blank_rev): (i64, String, i64) = conn
+        .query_row(
+            "SELECT rowid, name, revision FROM catalog_smart_playlists WHERE id = 'p2'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(blank_rowid, 43);
+    assert_eq!(blank_name, "Smart playlist");
+    assert_eq!(blank_rev, 2);
+
+    // 0219 create receipt keeps its non-NULL playlist_id FK intact across the rebuild.
+    let receipt_playlist_id: Option<String> = conn
+        .query_row(
+            "SELECT playlist_id FROM catalog_smart_playlist_creates
+             WHERE user_id = 'u' AND idempotency_key = '11111111-1111-4111-8111-111111111111'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(receipt_playlist_id.as_deref(), Some("p1"));
+
+    // CHECK constraints enforce valid sort, sort_order, item_limit, rules_json, and name.
+    for bad_sql in [
+        "UPDATE catalog_smart_playlists SET sort = 'random' WHERE id = 'p1'",
+        "UPDATE catalog_smart_playlists SET sort_order = 'up' WHERE id = 'p1'",
+        "UPDATE catalog_smart_playlists SET item_limit = 0 WHERE id = 'p1'",
+        "UPDATE catalog_smart_playlists SET item_limit = 10001 WHERE id = 'p1'",
+        "UPDATE catalog_smart_playlists SET rules_json = 'not-json' WHERE id = 'p1'",
+        "UPDATE catalog_smart_playlists SET name = '   ' WHERE id = 'p1'",
+    ] {
+        assert!(
+            conn.execute(bad_sql, []).is_err(),
+            "expected failure: {bad_sql}"
+        );
+    }
+
+    // Both new covering indexes exist.
+    for idx in [
+        "idx_catalog_smart_playlists_owner",
+        "idx_catalog_user_ratings_user_kind_rating",
+        "idx_play_history_user_played_track",
+    ] {
+        assert_eq!(
+            scalar(
+                &conn,
+                &format!(
+                    "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = '{idx}'"
+                )
+            ),
+            1,
+            "missing index {idx}"
+        );
+    }
+    assert_eq!(
+        scalar(&conn, "SELECT count(*) FROM pragma_foreign_key_check"),
+        0
     );
 }
 
@@ -7474,6 +7632,18 @@ fn state_columns() -> Vec<StateColumn> {
         state("local_tracks", "membership_source", &GroupingSource::ALL, GroupingSource::as_str),
         state("local_tracks", "stat_revision_kind", &RevisionKind::ALL, RevisionKind::as_str),
         state("local_tracks", "title_provenance", &TagProvenance::ALL, TagProvenance::as_str),
+        state(
+            "catalog_smart_playlists",
+            "sort",
+            &droppedneedle_catalog::local::rules::SmartPlaylistSort::ALL,
+            droppedneedle_catalog::local::rules::SmartPlaylistSort::as_str,
+        ),
+        state(
+            "catalog_smart_playlists",
+            "sort_order",
+            &droppedneedle_catalog::local::models::ListOrder::ALL,
+            droppedneedle_catalog::local::models::ListOrder::as_str,
+        ),
     ]
 }
 
@@ -7998,6 +8168,8 @@ const TRACK_WALKS: &[&str] = &[
     "droppedneedle_catalog::local::rules::sql::SMART_TRACK_CATALOG_LETTERS_WORDS",
     "droppedneedle_catalog::local::rules::sql::SMART_TRACK_CATALOG_COUNT_LIKE",
     "droppedneedle_catalog::local::rules::sql::SMART_TRACK_CATALOG_COUNT_WORDS",
+    "droppedneedle_catalog::local::rules::sql::SMART_PLAYLIST_CATALOG_COUNT",
+    "droppedneedle_catalog::local::rules::sql::SMART_PLAYLIST_CATALOG_COVERS",
     "droppedneedle_catalog::local::sql::GENRES",
     "droppedneedle_catalog::local::sql::PLAYABLE_COUNTS",
     "droppedneedle_catalog::local::sql::IMPORT_TRACKS",

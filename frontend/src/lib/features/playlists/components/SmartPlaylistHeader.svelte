@@ -1,11 +1,12 @@
 <!--
-	The top of a smart playlist's page, the playlist hero: its first songs'
-	covers on a sleeve, a mono eyebrow, the name, the rule and the song
-	count, then Play All, Shuffle and Edit rule. The "..." menu at the top
-	right deletes it. The name is the page's only h1.
+	The top of a smart playlist's page, the playlist hero: its matching albums'
+	covers on a sleeve, a mono eyebrow, the name, wrapped rule chips, track
+	count / limit / sort facts, then Play All, Shuffle and Edit rules. The "..."
+	menu at the top right deletes it. The name is the page's only h1.
 -->
 <script lang="ts">
 	import { ArrowLeft, ListFilter, Pencil, Play, Shuffle, Trash2 } from 'lucide-svelte';
+	import { formatRule } from '$lib/features/library/state/rules/summary';
 	import PlaylistMosaic from '$lib/media/PlaylistMosaic.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import ContextMenu, { type MenuItem } from '$lib/ui/ContextMenu.svelte';
@@ -13,14 +14,14 @@
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import VinylSleeve from '$lib/ui/VinylSleeve.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
-	import { ruleLabel, type SmartPlaylist } from '../queries/smart.svelte';
+	import { formatSmartPlaylistSort, type SmartPlaylist } from '../queries/smart.svelte';
 
 	interface Props {
 		playlist: SmartPlaylist;
 		coverUrls: string[];
-		/** Matching songs, once counted. */
+		/** Matching tracks, once counted. */
 		total: number | null;
-		/** Which start is reading its first songs. */
+		/** Which start is reading its first tracks. */
 		starting: 'play' | 'shuffle' | null;
 		onplay: () => void;
 		onshuffle: () => void;
@@ -39,6 +40,9 @@
 	const titleSize = $derived(
 		playlist.name.length > 40 ? 'long' : playlist.name.length > 16 ? 'mid' : 'short'
 	);
+
+	const multiRule = $derived(playlist.rule_group.rules.length > 1);
+	const sortSummary = $derived(formatSmartPlaylistSort(playlist.sort, playlist.order));
 </script>
 
 <section class="sp-hero" aria-labelledby="smart-playlist-title">
@@ -69,17 +73,33 @@
 					{playlist.name}
 				</h1>
 
-				<div class="sp-hero__facts">
-					<StatusChip tone="neutral" icon={ListFilter}>
-						Rated {ruleLabel(playlist.min_rating)}
-					</StatusChip>
-					{#if total !== null}
-						<span class="sp-hero__fact">
-							{total.toLocaleString()}
-							{total === 1 ? 'song' : 'songs'}
-						</span>
+				<div class="sp-hero__rules">
+					{#if multiRule}
+						<StatusChip tone="neutral" size="sm" icon={ListFilter}>
+							{playlist.rule_group.match === 'any' ? 'Match any' : 'Match all'}
+						</StatusChip>
+						{#each playlist.rule_group.rules as rule, index (`${rule.field}-${index}`)}
+							<StatusChip tone="neutral" size="sm" wrap>
+								{formatRule(rule, playlist.artist_names)}
+							</StatusChip>
+						{/each}
+					{:else if playlist.rule_group.rules[0]}
+						<StatusChip tone="neutral" size="sm" wrap icon={ListFilter}>
+							{formatRule(playlist.rule_group.rules[0], playlist.artist_names)}
+						</StatusChip>
 					{/if}
 				</div>
+
+				<p class="sp-hero__fact">
+					{#if total !== null}
+						{total.toLocaleString()}
+						{total === 1 ? 'track' : 'tracks'}<span aria-hidden="true">&nbsp;·&nbsp;</span>
+					{/if}
+					{#if playlist.limit != null}
+						Limit {playlist.limit.toLocaleString()}<span aria-hidden="true">&nbsp;·&nbsp;</span>
+					{/if}
+					{sortSummary}
+				</p>
 
 				<div class="sp-hero__actions">
 					<Button
@@ -103,7 +123,9 @@
 					>
 						Shuffle
 					</Button>
-					<Button variant="outline" size="display" icon={Pencil} onclick={onedit}>Edit rule</Button>
+					<Button variant="outline" size="display" icon={Pencil} onclick={onedit}>
+						Edit rules
+					</Button>
 				</div>
 			</div>
 		</div>
@@ -147,6 +169,7 @@
 		font-family: var(--font-mono);
 		font-size: 0.8125rem;
 		font-weight: 600;
+		font-variant-numeric: tabular-nums;
 		letter-spacing: 0.14em;
 		text-transform: uppercase;
 	}
@@ -171,12 +194,18 @@
 		line-height: 0.98;
 	}
 
-	.sp-hero__facts {
+	.sp-hero__rules {
 		display: flex;
+		max-width: 100%;
 		flex-wrap: wrap;
 		align-items: center;
-		gap: 0.5rem 0.75rem;
+		gap: 0.5rem;
 		margin-top: 1rem;
+	}
+
+	.sp-hero__fact {
+		margin-top: 0.75rem;
+		color: var(--dn-muted);
 	}
 
 	.sp-hero__actions {

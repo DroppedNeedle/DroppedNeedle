@@ -1190,9 +1190,13 @@ fn track() -> Value {
 fn body(method: &str, template: &str, ids: &Ids) -> Option<Value> {
     let id = |name: &str| ids.get(name).cloned().unwrap_or_default();
     match (method, template) {
-        ("PUT", "/api/v3/smart-playlists/{playlist_id}") => {
-            Some(json!({"name":"Changed", "min_rating": 3}))
-        }
+        ("PUT", "/api/v3/smart-playlists/{playlist_id}") => Some(json!({
+            "name": "Changed",
+            "rule_group": {
+                "match": "all",
+                "rules": [{"field": "rating", "op": "at_least", "value": 3}]
+            }
+        })),
         ("PUT", "/api/v3/playlists/{playlist_id}") => Some(json!({"name": "Renamed"})),
         ("POST", "/api/v3/playlists/{playlist_id}/cover") => {
             Some(json!({"content_type": "image/png", "image_base64": OTHER_PNG}))
@@ -1270,7 +1274,13 @@ async fn seed(app: &TestApp, kind: Owned, owner: &Who, n: u32) -> Ids {
                 owner,
                 "POST",
                 "/api/v3/smart-playlists",
-                Some(json!({"name":format!("Stars {n}"),"min_rating":5})),
+                Some(json!({
+                    "name": format!("Stars {n}"),
+                    "rule_group": {
+                        "match": "all",
+                        "rules": [{"field": "rating", "op": "at_least", "value": 5}]
+                    }
+                })),
             )
             .await;
             assert_eq!(status, StatusCode::CREATED, "{playlist}");

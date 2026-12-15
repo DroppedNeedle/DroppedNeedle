@@ -178,32 +178,47 @@ fn encode_residuals(rules: &[CompiledRule]) -> String {
     serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_owned())
 }
 
-fn resolve_artist_ids(
+/// Resolve a deduplicated list of artist identifiers through live rows,
+/// merged aliases, and retired-into pointers in one batched query.
+/// Returns `(asked_id -> live_id, asked_id -> live_display_name)`.
+pub(crate) fn resolve_artists_on_conn(
     conn: &Connection,
-    group: &TrackRuleGroup,
-) -> rusqlite::Result<HashMap<String, String>> {
-    let mut asked: Vec<String> = Vec::new();
-    for rule in &group.rules {
-        if let TrackRule::Artist { artist_id, .. } = rule
-            && !asked.contains(artist_id)
-        {
-            asked.push(artist_id.clone());
-        }
+    artist_ids: &[String],
+) -> rusqlite::Result<(HashMap<String, String>, HashMap<String, String>)> {
+    if artist_ids.is_empty() {
+        return Ok((HashMap::new(), HashMap::new()));
     }
-    if asked.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let payload = serde_json::to_string(&asked).unwrap_or_else(|_| "[]".to_owned());
+    let payload = serde_json::to_string(artist_ids).unwrap_or_else(|_| "[]".to_owned());
     let resolved = rows(
         conn,
         CURRENT_ARTISTS.text(),
         &[Value::Text(payload)],
         ResolvedArtist::read,
     )?;
-    Ok(resolved
-        .into_iter()
-        .filter_map(|row| row.live_id.map(|live| (row.asked_id, live)))
-        .collect())
+    let mut live_ids = HashMap::with_capacity(resolved.len());
+    let mut names = HashMap::with_capacity(resolved.len());
+    for row in resolved {
+        if let Some(live) = row.live_id {
+            if let Some(display_name) = row.display_name {
+                names.insert(row.asked_id.clone(), display_name);
+            }
+            live_ids.insert(row.asked_id, live);
+        }
+    }
+    Ok((live_ids, names))
+}
+
+fn resolve_artist_ids(
+    conn: &Connection,
+    group: &TrackRuleGroup,
+) -> rusqlite::Result<HashMap<String, String>> {
+    let mut asked: Vec<String> = Vec::new();
+    for artist_id in group.artist_ids() {
+        if !asked.iter().any(|existing| existing == artist_id) {
+            asked.push(artist_id.to_owned());
+        }
+    }
+    Ok(resolve_artists_on_conn(conn, &asked)?.0)
 }
 
 fn compile_rules(
@@ -273,7 +288,19 @@ pub(crate) fn plan_track_rules(
     effective_favorites: bool,
 ) -> rusqlite::Result<SmartPlan> {
     let artist_map = resolve_artist_ids(conn, group)?;
-    let compiled = compile_rules(group, &artist_map);
+    plan_track_rules_with_artists(conn, user_id, group, effective_favorites, &artist_map)
+}
+
+/// Plan a [`TrackRuleGroup`] using an already-resolved `asked_id -> live_id`
+/// artist map from [`resolve_artists_on_conn`].
+pub(crate) fn plan_track_rules_with_artists(
+    conn: &Connection,
+    user_id: &str,
+    group: &TrackRuleGroup,
+    effective_favorites: bool,
+    artist_map: &HashMap<String, String>,
+) -> rusqlite::Result<SmartPlan> {
+    let compiled = compile_rules(group, artist_map);
     match group.mode {
         RuleMatch::All => plan_all(conn, user_id, compiled, effective_favorites),
         RuleMatch::Any => plan_any(conn, user_id, compiled, effective_favorites),

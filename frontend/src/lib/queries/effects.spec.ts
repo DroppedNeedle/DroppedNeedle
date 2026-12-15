@@ -30,6 +30,8 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		every('library-management'),
 		every('home'),
 		every('local'),
+		every('playlists', 'smart-list'),
+		every('playlists', 'smart-detail'),
 		every('playlists', 'smart-matches'),
 		every('downloads'),
 		every('drop-import'),
@@ -124,7 +126,11 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		key(U, 'library', 'catalog', 'album-detail', 'job'),
 		key(U, 'library', 'catalog', 'album-copies'),
 		{ key: [U, 'library', 'catalog'], mark: true },
-		every('local')
+		every('local'),
+		key(U, 'playlists', 'smart-list'),
+		key(U, 'playlists', 'smart-detail'),
+		key(U, 'playlists', 'smart-matches'),
+		...cardRead('smart_playlists.tracks')
 	],
 	appPasswordsChanged: [key(U, 'connect-apps', 'app-passwords')],
 	sharesChanged: [key(U, 'connect-apps', 'shares')],
@@ -209,7 +215,10 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		every('library'),
 		every('local'),
 		every('home'),
-		...everyCardRead(...LIBRARY_CARD_READS)
+		every('playlists', 'smart-list'),
+		every('playlists', 'smart-detail'),
+		every('playlists', 'smart-matches'),
+		...everyCardRead(...LIBRARY_CARD_READS, 'smart_playlists.tracks')
 	],
 	quarantineChanged: [key('admin', 'downloads', 'quarantine')],
 	upgradesChanged: [key('admin', 'downloads', 'cutoff-unmet')],
@@ -325,7 +334,10 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		{ key: [U, 'library', 'album'], mark: true },
 		{ key: [U, 'library', 'catalog', 'stats'], exact: true },
 		{ key: [U, 'library', 'catalog'], favoritesLists: true },
-		...cardRead(...LIBRARY_LIST_CARD_READS)
+		key(U, 'playlists', 'smart-list'),
+		key(U, 'playlists', 'smart-detail'),
+		key(U, 'playlists', 'smart-matches'),
+		...cardRead(...LIBRARY_LIST_CARD_READS, 'smart_playlists.tracks')
 	],
 	downloadTaskListChanged: [{ key: [U, 'downloads', 'tasks', 'anon', 0], exact: true }],
 	downloadActivityChanged: [{ key: [U, 'downloads', 'tasks', 'anon', 0, 'activity'], exact: true }],

@@ -4,13 +4,20 @@
 //! snapshot per request, respecting `effective_favorites` and bypassing shared
 //! `LocalCatalog::totals` whenever the filter is personal.
 
+use std::collections::{HashMap, HashSet};
+
 use droppedneedle_kernel::db::statement::ListLen;
 use rusqlite::Connection;
 use rusqlite::types::Value;
 
-use super::TrackRuleGroup;
-use super::plan::{SEED_CAP, SeedBinds, SmartPlan, plan_track_rules, probe_arm};
-use super::sql::{self, MatchMode, SmartLetterCount, SmartTrackShape};
+use super::plan::{
+    SEED_CAP, SeedBinds, SmartPlan, plan_track_rules, probe_arm, resolve_artists_on_conn,
+};
+use super::sql::{
+    self, MatchMode, SmartLetterCount, SmartPlaylistCoverRow, SmartPlaylistSummaryRow,
+    SmartTrackShape,
+};
+use super::{SmartPlaylistSort, TrackRuleGroup};
 use crate::local::sql as base_sql;
 use crate::local::sqlite::{Start, first_total, key_of, split_page};
 use crate::local::store::{LocalCatalog, count, rows, scalar, text, track_row, unsigned};
@@ -381,6 +388,110 @@ impl LocalCatalog {
             },
         )
         .await
+    }
+
+    /// Resolve a batch of artist identifiers through live rows, aliases, and
+    /// retired-into merges, returning `asked_id -> live_id`.
+    pub(crate) async fn resolve_current_artists(
+        &self,
+        artist_ids: Vec<String>,
+    ) -> Result<HashMap<String, String>, StoreError> {
+        if artist_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.read("library.artists.resolve_current", move |conn| {
+            Ok(resolve_artists_on_conn(conn, &artist_ids)?.0)
+        })
+        .await
+    }
+}
+
+/// Evaluate one saved smart playlist's track count (clamped to `limit`) and
+/// up to 8 distinct album cover candidates `(cover_url, release_group_mbid)`
+/// inside an already-open WAL read snapshot.
+pub(crate) fn evaluate_smart_playlist_summary(
+    conn: &Connection,
+    user_id: &str,
+    plan: &SmartPlan,
+    sort: SmartPlaylistSort,
+    descending: bool,
+    limit: Option<u32>,
+) -> rusqlite::Result<(u64, Vec<(String, Option<String>)>)> {
+    match plan {
+        SmartPlan::Empty => Ok((0, Vec::new())),
+        SmartPlan::Seeded {
+            mode,
+            seed,
+            residual_json,
+        } => {
+            let mut values = seeded_cte_binds(user_id, seed, residual_json);
+            values.extend(residual_pred_binds(user_id));
+            if let Some(cap) = limit {
+                values.push(Value::Integer(i64::from(cap)));
+            }
+            let text = sql::smart_playlist_summary_seeded(*mode, sort, descending, limit.is_some());
+            let summary_rows = rows(conn, &text, &values, SmartPlaylistSummaryRow::read)?;
+            let mut track_count = 0_u64;
+            let mut covers = Vec::with_capacity(8);
+            for row in summary_rows {
+                if row.row_kind == 0 {
+                    track_count = unsigned(row.track_count);
+                } else if let Some(cover_url) = row.cover_url {
+                    covers.push((cover_url, row.release_group_mbid));
+                }
+            }
+            Ok((track_count, covers))
+        }
+        SmartPlan::Catalog {
+            mode,
+            residual_json,
+            complement,
+        } => {
+            let matched_total = if let Some(comp_arm) = complement
+                && probe_arm(conn, user_id, comp_arm)? <= SEED_CAP
+            {
+                let live_total: i64 = scalar(conn, base_sql::TRACK_TOTAL.text(), &[])?;
+                let comp_values =
+                    seeded_cte_binds(user_id, &SeedBinds::from_arm(comp_arm.clone()), "[]");
+                let comp_count: i64 =
+                    scalar(conn, sql::SMART_PLAYLIST_SEEDED_COUNT.text(), &comp_values)?;
+                unsigned(live_total).saturating_sub(unsigned(comp_count))
+            } else {
+                let mut count_values = vec![Value::Text(residual_json.clone())];
+                count_values.extend(residual_pred_binds(user_id));
+                let count_sql = sql::smart_playlist_catalog_count(*mode);
+                scalar::<i64>(conn, &count_sql, &count_values).map(unsigned)?
+            };
+            let track_count = limit.map_or(matched_total, |cap| matched_total.min(u64::from(cap)));
+            if track_count == 0 {
+                return Ok((0, Vec::new()));
+            }
+            let mut cover_values = vec![Value::Text(residual_json.clone())];
+            cover_values.extend(residual_pred_binds(user_id));
+            let cover_sql = sql::smart_playlist_catalog_covers(*mode, sort, descending);
+            let mut stmt = conn.prepare_cached(&cover_sql)?;
+            let mut cursor = stmt.query(rusqlite::params_from_iter(cover_values.iter()))?;
+            let mut seen_tracks = 0_u64;
+            let mut seen_urls = HashSet::with_capacity(8);
+            let mut covers = Vec::with_capacity(8);
+            let track_cap = limit.map(u64::from);
+            while let Some(row) = cursor.next()? {
+                seen_tracks += 1;
+                if track_cap.is_some_and(|cap| seen_tracks > cap) {
+                    break;
+                }
+                let parsed = SmartPlaylistCoverRow::read(row)?;
+                if let Some(cover_url) = parsed.cover_url
+                    && seen_urls.insert(cover_url.clone())
+                {
+                    covers.push((cover_url, parsed.release_group_mbid));
+                    if covers.len() == 8 {
+                        break;
+                    }
+                }
+            }
+            Ok((track_count, covers))
+        }
     }
 }
 

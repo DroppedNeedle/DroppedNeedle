@@ -34,6 +34,8 @@
 
 	interface Props {
 		tracks: TrackView[];
+		/** Human sort label for the track list header (e.g. "Date added (desc)"). */
+		sortLabel: string;
 		hasMore: boolean;
 		loadingMore: boolean;
 		/** The last read of more songs failed: no more reads until Retry. */
@@ -43,7 +45,7 @@
 		onplay: (index: number) => void;
 	}
 
-	let { tracks, hasMore, loadingMore, loadMoreError, onmore, onplay }: Props = $props();
+	let { tracks, sortLabel, hasMore, loadingMore, loadMoreError, onmore, onplay }: Props = $props();
 
 	const ids = $derived(tracks.map((track) => track.id));
 	const ratings = $derived(cachedTrackRatings(ids));
@@ -84,7 +86,7 @@
 
 <PaperPanel>
 	{#snippet head()}
-		<p class="sp-head">Your library · by title</p>
+		<p class="sp-head">Your library · {sortLabel}</p>
 	{/snippet}
 	<VirtualRows
 		count={tracks.length}

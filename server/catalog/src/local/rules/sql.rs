@@ -9,6 +9,8 @@
 
 use droppedneedle_kernel::db::statement::ListLen;
 
+use super::SmartPlaylistSort;
+use crate::collections::sql::preferred_album_cover_expr;
 use crate::local::sql::{
     FAVORITE_TRACKS, LETTER_BUCKET, LIVE_TRACK_WALK, SHUFFLE_SEED, TRACK_COLUMNS, TRACK_LIKE,
     TRACK_LOOKUPS, TRACK_SCOPE, TRACK_TEXT_LIKE, after, key_at, key_columns, live_track_words,
@@ -86,7 +88,7 @@ droppedneedle_kernel::sql! {
             UNION \
             SELECT ur.item_id \
             FROM json_each(?) rr \
-            CROSS JOIN catalog_user_ratings ur \
+            CROSS JOIN catalog_user_ratings ur INDEXED BY idx_catalog_user_ratings_user_kind_rating \
                 ON ur.user_id = ? AND ur.item_kind = 'track' \
                AND ur.rating BETWEEN CAST(json_extract(rr.value, '$.n1') AS INTEGER) \
                                  AND CAST(json_extract(rr.value, '$.n2') AS INTEGER) \
@@ -179,6 +181,41 @@ droppedneedle_kernel::sql! {
     family SMART_TRACK_CATALOG_COUNT_LIKE = smart_track_catalog_count_like;
     family SMART_TRACK_CATALOG_COUNT_WORDS = smart_track_catalog_count_words;
 
+    /// Seeded live-track count used by the single-rule complement fast-path
+    /// for saved smart playlist summaries.
+    pub(crate) SMART_PLAYLIST_SEEDED_COUNT = TRACK_SEED_WITH
+        + "SELECT COUNT(*) \
+        FROM seed \
+        CROSS JOIN local_tracks t ON t.id = seed.track_id AND +t.availability = 'indexed' \
+        CROSS JOIN local_albums a ON a.id = t.local_album_id AND a.retired_into_album_id IS NULL";
+
+    /// Single-pass count + top-8 distinct album covers for a seeded (`<= 5,000`)
+    /// saved smart playlist.
+    family SMART_PLAYLIST_SUMMARY_SEEDED = smart_playlist_summary_seeded;
+
+    /// Row returned by [`SMART_PLAYLIST_SUMMARY_SEEDED`].
+    pub(crate) row SmartPlaylistSummaryRow for family [smart_playlist_summary_seeded] {
+        row_kind: i64,
+        track_count: i64,
+        cover_url: Option<String>,
+        release_group_mbid: Option<String>,
+        first_pos: i64,
+    }
+
+    /// Streaming track count for a `Catalog` saved smart playlist.
+    family SMART_PLAYLIST_CATALOG_COUNT = smart_playlist_catalog_count;
+
+    /// Sort-index cover walk for a `Catalog` saved smart playlist (stopped in
+    /// Rust once 8 distinct album cover candidates or `item_limit` tracks are
+    /// seen).
+    family SMART_PLAYLIST_CATALOG_COVERS = smart_playlist_catalog_covers;
+
+    /// Row returned by [`SMART_PLAYLIST_CATALOG_COVERS`].
+    pub(crate) row SmartPlaylistCoverRow for family [smart_playlist_catalog_covers] {
+        cover_url: Option<String>,
+        release_group_mbid: Option<String>,
+    }
+
     /// Letter counts returned by the smart track letters families.
     pub(crate) row SmartLetterCount for family [
         smart_track_seeded_letters_like,
@@ -203,7 +240,7 @@ pub(crate) fn track_seed_probe(probe: TrackSeedProbe) -> String {
         .to_owned(),
         TrackSeedProbe::Rating => "SELECT COUNT(*) FROM ( \
             SELECT ur.item_id \
-            FROM catalog_user_ratings ur \
+            FROM catalog_user_ratings ur INDEXED BY idx_catalog_user_ratings_user_kind_rating \
             WHERE ur.user_id = ? AND ur.item_kind = 'track' \
               AND ur.rating BETWEEN ? AND ? \
             LIMIT 5001 \
@@ -483,5 +520,93 @@ pub(crate) fn smart_track_catalog_count_words(short: ListLen, mode: MatchMode) -
     format!(
         "{TRACK_CATALOG_WITH}SELECT COUNT(*) FROM local_tracks t WHERE {}{TRACK_SCOPE}{EFFECTIVE_FAV_PRED}{residual}",
         track_words(short)
+    )
+}
+
+pub(crate) fn smart_playlist_summary_seeded(
+    mode: MatchMode,
+    sort: SmartPlaylistSort,
+    descending: bool,
+    has_limit: bool,
+) -> String {
+    let keys = track_keys(sort.to_track_sort(), descending);
+    let order = order_by(&keys);
+    let residual = residual_clause(mode);
+    let cover_expr = preferred_album_cover_expr!("a", "w", "ae");
+    let limit_clause = if has_limit { " LIMIT ?" } else { "" };
+    format!(
+        "{TRACK_SEED_WITH}, \
+        matched AS MATERIALIZED ( \
+            SELECT \
+                {cover_expr} AS cover_url, \
+                CASE \
+                    WHEN w.local_album_id IS NULL AND trim(COALESCE(ae.release_group_mbid, '')) != '' \
+                        THEN lower(trim(ae.release_group_mbid)) \
+                    ELSE NULL \
+                END AS release_group_mbid, \
+                ROW_NUMBER() OVER (ORDER BY {order}) AS pos \
+            FROM seed \
+            CROSS JOIN local_tracks t ON t.id = seed.track_id AND +t.availability = 'indexed' \
+            CROSS JOIN local_albums a ON a.id = t.local_album_id AND a.retired_into_album_id IS NULL \
+            LEFT JOIN local_album_artwork w \
+                ON w.local_album_id = a.id AND w.source IN ('folder', 'embedded') \
+            LEFT JOIN local_album_external_identities ae \
+                ON ae.local_album_id = a.id AND ae.provider = 'musicbrainz' \
+            WHERE 1=1{residual} \
+            ORDER BY {order}{limit_clause} \
+        ), \
+        distinct_covers AS ( \
+            SELECT cover_url, release_group_mbid, MIN(pos) AS first_pos \
+            FROM matched \
+            WHERE cover_url IS NOT NULL \
+            GROUP BY cover_url, release_group_mbid \
+        ), \
+        top_covers AS ( \
+            SELECT cover_url, release_group_mbid, first_pos \
+            FROM distinct_covers \
+            ORDER BY first_pos ASC, cover_url ASC \
+            LIMIT 8 \
+        ) \
+        SELECT 0 AS row_kind, COUNT(*) AS track_count, NULL AS cover_url, NULL AS release_group_mbid, 0 AS first_pos \
+            FROM matched \
+        UNION ALL \
+        SELECT 1 AS row_kind, 0 AS track_count, cover_url, release_group_mbid, first_pos \
+            FROM top_covers \
+        ORDER BY row_kind ASC, first_pos ASC, cover_url ASC"
+    )
+}
+
+pub(crate) fn smart_playlist_catalog_count(mode: MatchMode) -> String {
+    let residual = residual_clause(mode);
+    format!(
+        "{TRACK_CATALOG_WITH}SELECT COUNT(*) FROM local_tracks t WHERE {LIVE_TRACK_WALK}{residual}"
+    )
+}
+
+pub(crate) fn smart_playlist_catalog_covers(
+    mode: MatchMode,
+    sort: SmartPlaylistSort,
+    descending: bool,
+) -> String {
+    let keys = track_keys(sort.to_track_sort(), descending);
+    let order = order_by(&keys);
+    let residual = residual_clause(mode);
+    let cover_expr = preferred_album_cover_expr!("a", "w", "ae");
+    format!(
+        "{TRACK_CATALOG_WITH}SELECT \
+            {cover_expr} AS cover_url, \
+            CASE \
+                WHEN w.local_album_id IS NULL AND trim(COALESCE(ae.release_group_mbid, '')) != '' \
+                    THEN lower(trim(ae.release_group_mbid)) \
+                ELSE NULL \
+            END AS release_group_mbid \
+        FROM local_tracks t \
+        CROSS JOIN local_albums a ON a.id = t.local_album_id AND +a.retired_into_album_id IS NULL \
+        LEFT JOIN local_album_artwork w \
+            ON w.local_album_id = a.id AND w.source IN ('folder', 'embedded') \
+        LEFT JOIN local_album_external_identities ae \
+            ON ae.local_album_id = a.id AND ae.provider = 'musicbrainz' \
+        WHERE t.availability = 'indexed'{residual} \
+        ORDER BY {order}"
     )
 }

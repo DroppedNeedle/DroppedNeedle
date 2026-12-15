@@ -16,17 +16,34 @@ import { PlaylistQueryKeyFactory as keys } from './PlaylistQueryKeyFactory';
 
 export type SmartPlaylist = components['schemas']['SmartPlaylist'];
 export type SmartTracksPage = components['schemas']['Page_TrackView'];
-type SmartPlaylistInput = components['schemas']['SmartPlaylistInput'];
+export type SmartPlaylistInput = components['schemas']['SmartPlaylistInput'];
+export type CreateSmartPlaylist = components['schemas']['CreateSmartPlaylist'];
+export type SmartPlaylistSort = components['schemas']['SmartPlaylistSort'];
+export type ListOrder = components['schemas']['ListOrder'];
 const userId = () => authStore.user?.id;
 
 /** Songs shown per read as the list scrolls. */
 const SHOWN_PAGE = 100;
 
-/** "5 stars" for the top rule, else "4+ stars". */
-export const ruleLabel = (minRating: number) =>
-	minRating >= 5 ? '5 stars' : `${minRating}+ stars`;
+const SORT_LABELS: Record<SmartPlaylistSort, string> = {
+	title: 'Title',
+	date_added: 'Date added',
+	artist: 'Artist',
+	album: 'Album'
+};
 
-/** One page of a smart playlist's matching songs, in title order. */
+/** Short sort label for smart playlist facts lines (e.g. "Date added (desc)"). */
+export function formatSmartPlaylistSort(sort: SmartPlaylistSort, order: ListOrder): string {
+	return `${SORT_LABELS[sort]} (${order})`;
+}
+
+/** Fetch the latest server definition for one smart playlist (used on 409 reload). */
+export const fetchSmartPlaylist = (id: string, signal?: AbortSignal) =>
+	api.v3.GET(v3('/api/v3/smart-playlists/{playlist_id}', { path: { playlist_id: id } }), {
+		signal
+	});
+
+/** One page of a smart playlist's matching tracks, in its saved order. */
 export const fetchSmartTracks = (
 	id: string,
 	cursor: string | null,
@@ -63,14 +80,11 @@ export const getSmartPlaylistQuery = (getId: Getter<string>) =>
 			queryKey: keys.smartDetail(userId(), id),
 			enabled: Boolean(userId()),
 			staleTime: STALE_LIVE,
-			queryFn: ({ signal }) =>
-				api.v3.GET(v3('/api/v3/smart-playlists/{playlist_id}', { path: { playlist_id: id } }), {
-					signal
-				})
+			queryFn: ({ signal }) => fetchSmartPlaylist(id, signal)
 		};
 	});
 
-/** The matching songs, read a page at a time as the list scrolls. */
+/** The matching tracks, read a page at a time as the list scrolls. */
 export const getSmartTracksQuery = (getId: Getter<string>) =>
 	createInfiniteQuery(() => {
 		const id = getId();
@@ -102,10 +116,12 @@ export const createSaveSmartPlaylistMutation = () => {
 				id,
 				input,
 				revision,
+				idempotencyKey,
 				userId
 			}: {
 				id?: string;
 				revision?: number;
+				idempotencyKey?: string;
 				userId: string;
 				input: SmartPlaylistInput;
 			}) => {
@@ -118,7 +134,10 @@ export const createSaveSmartPlaylistMutation = () => {
 							}),
 							input
 						)
-					: api.v3.POST(v3('/api/v3/smart-playlists'), input);
+					: api.v3.POST(v3('/api/v3/smart-playlists'), {
+							...input,
+							...(idempotencyKey ? { idempotency_key: idempotencyKey } : {})
+						});
 			},
 			onError: (error, variables) => refreshOnConflict(client, error, variables),
 			effects: (saved, variables) => [smartPlaylistChanged(variables.userId, saved.id)]

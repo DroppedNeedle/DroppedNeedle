@@ -1268,6 +1268,61 @@ pub async fn list_tracks(
     })
 }
 
+/// One page of streamable tracks matching an already-parsed [`TrackRuleGroup`],
+/// used directly by saved smart playlists without re-serializing JSON.
+pub(crate) async fn list_smart_tracks(
+    deps: &LibraryDeps,
+    user_id: &str,
+    rule_group: &TrackRuleGroup,
+    sort: TrackSort,
+    descending: bool,
+    limit: u64,
+    after: Option<String>,
+) -> Result<TrackListPage, LibraryFailure> {
+    let filter = TrackFilter {
+        rules: Some(TrackRulesFilter {
+            user_id: user_id.to_owned(),
+            group: rule_group.clone(),
+        }),
+        ..Default::default()
+    };
+    let rule_tag = format!("/rg:{}", rule_group.canonical_hash());
+    let order = list_order(format!("tracks/{sort:?}/{descending}{rule_tag}"), false);
+    let paging = ListPageQuery {
+        limit: Some(limit as i64),
+        after,
+        ..Default::default()
+    };
+    let after = start(
+        &paging,
+        &order,
+        sql::track_keys(sort, descending).len(),
+        sort == TrackSort::Random,
+    )?;
+    let page = deps
+        .catalog
+        .list_tracks(&filter, sort, descending, limit, &after)
+        .await?;
+    let ids: Vec<String> = page.items.iter().map(|record| record.id.clone()).collect();
+    let favorites = favorites_for(deps, user_id, "track", &ids).await?;
+    let missing = track_albums_missing_art(deps, &page.items).await?;
+    Ok(TrackListPage {
+        server_plays: None,
+        play_stats: None,
+        items: page
+            .items
+            .into_iter()
+            .map(|record| {
+                let favorite = favorites.contains(&record.id);
+                let art_missing = missing.contains(&record.album_id);
+                TrackView::from((record, favorite, art_missing))
+            })
+            .collect(),
+        total: page.total,
+        next: next_cursor(order, &after, page.next),
+    })
+}
+
 /// Library totals plus the caller's favorite counts, lossless track count,
 /// caller play count, the review queue, unidentified albums and the last
 /// finished scan.

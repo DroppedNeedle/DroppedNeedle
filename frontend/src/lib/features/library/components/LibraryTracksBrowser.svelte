@@ -55,7 +55,11 @@
 	} from 'lucide-svelte';
 	import ActiveRuleStrip from '$lib/features/library/components/rules/ActiveRuleStrip.svelte';
 	import RuleFilterSheet from '$lib/features/library/components/rules/RuleFilterSheet.svelte';
-	import type { ArtistOption, TrackRuleGroup } from '$lib/features/library/state/rules/types';
+	import type {
+		ArtistOption,
+		SmartPlaylistSeed,
+		TrackRuleGroup
+	} from '$lib/features/library/state/rules/types';
 	import {
 		encodeTrackRuleGroupParam,
 		parseTrackRuleGroupParam
@@ -80,9 +84,17 @@
 		restoreTop?: number | null;
 		ontopchange?: (top: number) => void;
 		onrestorehandled?: () => void;
+		onSaveSmartPlaylist?: (seed: SmartPlaylistSeed) => void;
 	}
 
-	let { mode, tabs, restoreTop = null, ontopchange, onrestorehandled }: Props = $props();
+	let {
+		mode,
+		tabs,
+		restoreTop = null,
+		ontopchange,
+		onrestorehandled,
+		onSaveSmartPlaylist
+	}: Props = $props();
 
 	// Rows are read in blocks by their position in the list.
 	const BLOCK = 100;
@@ -525,6 +537,20 @@
 		setParams({ rules: null });
 	}
 
+	const hasUnsavedToolbarFilters = $derived(
+		Boolean(browse.q.trim()) || browse.formats.length > 0 || browse.rating > 0
+	);
+
+	function handleSaveSmartPlaylist(group: TrackRuleGroup, artists: Record<string, ArtistOption>) {
+		if (!onSaveSmartPlaylist) return;
+		onSaveSmartPlaylist({
+			ruleGroup: group,
+			artists,
+			favoritesActive: browse.favorites,
+			hasUnsavedToolbarFilters
+		});
+	}
+
 	// Plays from the row's position in the list to the end.
 	function playTrack(index: number) {
 		void queue.playFrom(index, browse.sort, browse.q, browse.favorites, filters);
@@ -816,6 +842,9 @@
 			onedit={() => (rulesOpen = true)}
 			onremove={removeRuleAt}
 			onclear={clearRules}
+			onSaveSmartPlaylist={onSaveSmartPlaylist
+				? () => handleSaveSmartPlaylist(ruleGroup, artistCache)
+				: undefined}
 		/>
 	{/if}
 
@@ -938,4 +967,5 @@
 	{artistCache}
 	baseTrackParams={params}
 	onapply={applyRules}
+	onSaveSmartPlaylist={onSaveSmartPlaylist ? handleSaveSmartPlaylist : undefined}
 />

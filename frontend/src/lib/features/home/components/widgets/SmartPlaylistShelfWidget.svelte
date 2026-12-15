@@ -4,11 +4,11 @@
 	covers, its rule and its song count. A list that has gone is left out.
 -->
 <script lang="ts">
+	import { summarizeRuleGroup } from '$lib/features/library/state/rules/summary';
 	import MediaTile from '$lib/media/MediaTile.svelte';
 	import PlaylistMosaic from '$lib/media/PlaylistMosaic.svelte';
 	import {
 		getSmartPlaylistsQuery,
-		ruleLabel,
 		type SmartPlaylist
 	} from '$lib/features/playlists/queries/smart.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
@@ -25,7 +25,7 @@
 	const picked = (all: SmartPlaylist[]): SmartPlaylist[] =>
 		config.smart_playlist_ids.flatMap((id) => all.filter((list) => list.id === id));
 	const facts = (list: SmartPlaylist) =>
-		`${ruleLabel(list.min_rating)} · ${list.track_count} song${list.track_count === 1 ? '' : 's'}`;
+		`${list.track_count.toLocaleString()} ${list.track_count === 1 ? 'track' : 'tracks'} · ${summarizeRuleGroup(list.rule_group, list.artist_names)}`;
 	const href = (list: SmartPlaylist) => withBasePath(`/playlists/smart/${list.id}`);
 </script>
 

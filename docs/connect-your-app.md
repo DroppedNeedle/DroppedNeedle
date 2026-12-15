@@ -101,28 +101,28 @@ A client signed in to the native v3 API reads and replaces the same queue with `
 
 Saved smart playlists are available over the native v3 API only and are not exposed in OpenSubsonic or Jellyfin apps.
 
-A client signed in to the native v3 API can save a private playlist of library tracks rated by that listener (up to 100 per account).
-Send `{"name":"Five stars","min_rating":5}` to `POST /api/v3/smart-playlists`.
-A minimum of 1 through 5 stars is supported. The response includes the new playlist's
-`id`. List the listener's definitions with `GET /api/v3/smart-playlists`, or use
-`GET`, `PUT` and `DELETE` on `/api/v3/smart-playlists/{id}` to read, replace or
-remove a definition.
+A client signed in to the native v3 API can save up to 100 private smart playlists built from track rule groups. Send a `name`, a `rule_group` (`match`: `"all"` or `"any"`, with 1 to 8 rules across `rating`, `favorite`, `artist`, and `genre`), an optional `sort` (`title`, `date_added`, `artist`, or `album`; default `title`), an optional `order` (`asc` or `desc`; default `asc`), and an optional `limit` (`1` to `10000`) to `POST /api/v3/smart-playlists`. For example:
 
-Each definition has a `revision` starting at 1. Send the revision you read as
-`expected_revision` on a `PUT` or `DELETE` to guard against edits from another
-device. A stale revision returns HTTP 409; read the current definition before
-retrying a change.
+```json
+{
+  "name": "Five stars",
+  "rule_group": {
+    "match": "all",
+    "rules": [{ "field": "rating", "op": "at_least", "value": 5 }]
+  },
+  "sort": "title",
+  "order": "asc",
+  "limit": null
+}
+```
 
-Clients can send a UUID as `idempotency_key` on create. Retrying the same
-request returns its existing playlist with HTTP 200. Reusing that key with a
-different request, or for a deleted playlist within 30 days of the original
-create, returns HTTP 409. Deleted playlist receipts expire 30 days after the
-original create so keys are not held forever.
+The response includes the playlist's `id`, `revision`, live `track_count` (capped at `limit`), up to 4 distinct album `cover_urls`, and `artist_names` for any artist rules. List the listener's definitions with `GET /api/v3/smart-playlists`, or use `GET`, `PUT` and `DELETE` on `/api/v3/smart-playlists/{id}` to read, replace or remove a definition.
 
-Read matching tracks at `GET /api/v3/smart-playlists/{id}/tracks?limit=50`.
-Follow `next_cursor` as the next request's `cursor` until it is null. A page holds at most
-500 tracks. The playlist can span any number of pages, and reads reflect current
-ratings and file availability. Start at the first page again after editing the rule.
+Each definition has a `revision` starting at 1. Send the revision you read as `expected_revision` on a `PUT` or `DELETE` to guard against edits from another device. A stale revision returns HTTP 409; read the current definition before retrying a change.
+
+Clients can send a UUID as `idempotency_key` on create. Retrying the same request returns its existing playlist with HTTP 200. Reusing that key with a different request, or for a deleted playlist within 30 days of the original create, returns HTTP 409. Deleted playlist receipts expire 30 days after the original create so keys are not held forever.
+
+Read matching tracks at `GET /api/v3/smart-playlists/{id}/tracks?limit=50`. Follow `next_cursor` as the next request's `cursor` until it is null. A page holds at most 500 tracks, ordered by the playlist's saved `sort` and `order` and capped at its `limit`. Reads reflect current ratings, favourites, artist merges and file availability. Start at the first page again after editing the playlist.
 
 ## Share links
 

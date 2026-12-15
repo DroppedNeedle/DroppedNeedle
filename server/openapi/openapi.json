@@ -43602,7 +43602,7 @@
         "tags": [
           "collections"
         ],
-        "summary": "List the caller's private rules, ordered by name.",
+        "summary": "List the caller's private smart playlists, ordered by name.",
         "operationId": "list_smart_playlists",
         "responses": {
           "200": {
@@ -43641,7 +43641,7 @@
         "tags": [
           "collections"
         ],
-        "summary": "Save a new private rule.",
+        "summary": "Save a new private smart playlist.",
         "operationId": "create_smart_playlist",
         "requestBody": {
           "content": {
@@ -43719,7 +43719,7 @@
         "tags": [
           "collections"
         ],
-        "summary": "Get one saved rule.",
+        "summary": "Get one saved smart playlist.",
         "operationId": "get_smart_playlist",
         "parameters": [
           {
@@ -43776,7 +43776,7 @@
         "tags": [
           "collections"
         ],
-        "summary": "Replace a saved rule without changing its id.",
+        "summary": "Replace a saved smart playlist without changing its id.",
         "operationId": "update_smart_playlist",
         "parameters": [
           {
@@ -43874,7 +43874,7 @@
         "tags": [
           "collections"
         ],
-        "summary": "Delete a saved rule.",
+        "summary": "Delete a saved smart playlist.",
         "operationId": "delete_smart_playlist",
         "parameters": [
           {
@@ -43957,7 +43957,7 @@
         "tags": [
           "collections"
         ],
-        "summary": "Page through the current matching library tracks in title order.",
+        "summary": "Page through the current matching library tracks in the playlist's saved order.",
         "operationId": "smart_playlist_tracks",
         "parameters": [
           {
@@ -54348,7 +54348,7 @@
         "description": "Create a playlist with an optional key for retrying the same request.",
         "required": [
           "name",
-          "min_rating"
+          "rule_group"
         ],
         "properties": {
           "idempotency_key": {
@@ -54358,16 +54358,31 @@
             ],
             "description": "A client-generated UUID scoped to this listener."
           },
-          "min_rating": {
-            "type": "integer",
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
-            "description": "Minimum rating, inclusive. Unrated tracks are excluded.",
-            "maximum": 5,
+            "description": "Optional cap on matching tracks (`1..=10000`).",
+            "maximum": 10000,
             "minimum": 1
           },
           "name": {
             "type": "string",
             "description": "Display name, up to 200 UTF-8 bytes after trimming."
+          },
+          "order": {
+            "$ref": "#/components/schemas/ListOrder",
+            "description": "Sort direction (defaults to `asc`)."
+          },
+          "rule_group": {
+            "$ref": "#/components/schemas/TrackRuleGroup",
+            "description": "Compound track rule group (1-8 rules)."
+          },
+          "sort": {
+            "$ref": "#/components/schemas/SmartPlaylistSort",
+            "description": "Deterministic sort field (defaults to `title`)."
           }
         },
         "additionalProperties": false
@@ -86555,16 +86570,29 @@
       },
       "SmartPlaylist": {
         "type": "object",
-        "description": "A saved rule. Track membership is evaluated when a client requests a page.",
+        "description": "A saved rule-group smart playlist. Track membership is evaluated live.",
         "required": [
           "id",
           "revision",
           "name",
-          "min_rating",
+          "rule_group",
+          "sort",
+          "order",
           "track_count",
-          "cover_urls"
+          "cover_urls",
+          "artist_names"
         ],
         "properties": {
+          "artist_names": {
+            "type": "object",
+            "description": "Live display names keyed by stored `artist_id` for any artist rules in `rule_group`.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "cover_urls": {
             "type": "array",
             "items": {
@@ -86576,16 +86604,23 @@
             "type": "string",
             "description": "Stable playlist id."
           },
-          "min_rating": {
-            "type": "integer",
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
-            "description": "Include tracks this listener rated at least this many stars.",
-            "maximum": 5,
+            "description": "Optional cap on matching tracks included (`1..=10000`).",
+            "maximum": 10000,
             "minimum": 1
           },
           "name": {
             "type": "string",
             "description": "Listener-chosen display name."
+          },
+          "order": {
+            "$ref": "#/components/schemas/ListOrder",
+            "description": "Sort direction for matching tracks."
           },
           "revision": {
             "type": "integer",
@@ -86593,35 +86628,68 @@
             "description": "Current definition revision for conditional edits and deletes.",
             "minimum": 1
           },
+          "rule_group": {
+            "$ref": "#/components/schemas/TrackRuleGroup",
+            "description": "Compound track rule group (1-8 rules)."
+          },
+          "sort": {
+            "$ref": "#/components/schemas/SmartPlaylistSort",
+            "description": "Deterministic sort field for matching tracks."
+          },
           "track_count": {
             "type": "integer",
             "format": "int64",
-            "description": "Current number of streamable library tracks matching this rule.",
+            "description": "Current number of streamable library tracks matching this rule group (clamped to `limit`).",
             "minimum": 0
           }
         }
       },
       "SmartPlaylistInput": {
         "type": "object",
-        "description": "Create or replace a private rule.",
+        "description": "Create or replace a private smart playlist.",
         "required": [
           "name",
-          "min_rating"
+          "rule_group"
         ],
         "properties": {
-          "min_rating": {
-            "type": "integer",
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
-            "description": "Minimum rating, inclusive. Unrated tracks are excluded.",
-            "maximum": 5,
+            "description": "Optional cap on matching tracks (`1..=10000`).",
+            "maximum": 10000,
             "minimum": 1
           },
           "name": {
             "type": "string",
             "description": "Display name, up to 200 UTF-8 bytes after trimming."
+          },
+          "order": {
+            "$ref": "#/components/schemas/ListOrder",
+            "description": "Sort direction (defaults to `asc`)."
+          },
+          "rule_group": {
+            "$ref": "#/components/schemas/TrackRuleGroup",
+            "description": "Compound track rule group (1-8 rules)."
+          },
+          "sort": {
+            "$ref": "#/components/schemas/SmartPlaylistSort",
+            "description": "Deterministic sort field (defaults to `title`)."
           }
         },
         "additionalProperties": false
+      },
+      "SmartPlaylistSort": {
+        "type": "string",
+        "description": "Deterministic track order for a saved smart playlist.",
+        "enum": [
+          "title",
+          "date_added",
+          "artist",
+          "album"
+        ]
       },
       "SoundAnalysisSettings": {
         "type": "object",

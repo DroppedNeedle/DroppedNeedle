@@ -10,7 +10,7 @@ vi.mock('$app/navigation', async () => ({
 }));
 
 import TracksPage from './+page.svelte';
-import { testPage } from '$lib/test/page.svelte';
+import { testGoto, testPage } from '$lib/test/page.svelte';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 
@@ -659,5 +659,107 @@ describe('library tracks page', () => {
 		expect(testPage.url.searchParams.get('rules')).toBe('{broken');
 		expect(apiBad.calls('GET /api/v3/library/tracks').at(-1)?.query.get('rule_group')).toBeNull();
 		await expect.element(page.getByText('Match all')).not.toBeInTheDocument();
+	});
+
+	it('saves active smart rules as a smart playlist, auto-seeding Favourite Tracks and warning on unsaved toolbar filters', async () => {
+		await screen(1280, 800);
+		const rulesAll = JSON.stringify({
+			match: 'all',
+			rules: [{ field: 'rating', op: 'at_least', value: 4 }]
+		});
+		testPage.url = new URL(
+			`http://localhost/library/tracks?favorites=1&formats=flac&rules=${encodeURIComponent(rulesAll)}`
+		);
+		const api = fakeApi({
+			'GET /api/v3/library/tracks': {
+				items: [track('t1', 'Starred Cut', 'Aurora')],
+				total: 1,
+				next: null
+			},
+			'GET /api/v3/library/stats': stats,
+			'POST /api/v3/smart-playlists': ({ body }) => {
+				const payload = body as {
+					name: string;
+					rule_group: RouteData<'GET /api/v3/smart-playlists'>[number]['rule_group'];
+					sort: RouteData<'GET /api/v3/smart-playlists'>[number]['sort'];
+					order: RouteData<'GET /api/v3/smart-playlists'>[number]['order'];
+					limit?: number | null;
+				};
+				return {
+					id: 'saved-fav-cut',
+					name: payload.name,
+					revision: 1,
+					rule_group: payload.rule_group,
+					sort: payload.sort,
+					order: payload.order,
+					limit: payload.limit ?? null,
+					track_count: 1,
+					cover_urls: [],
+					artist_names: {}
+				};
+			}
+		});
+		const view = await renderWithQuery(TracksPage, {});
+
+		await page.getByRole('button', { name: 'Save as smart playlist' }).click();
+		const dialog = page.getByRole('dialog', { name: 'New smart playlist' });
+		await expect.element(dialog).toBeVisible();
+		// Toolbar format filter triggers amber notice; favorites=1 auto-prepends Favourite rule.
+		await expect
+			.element(
+				dialog.getByText(
+					'Search, format, and toolbar filters are not saved - only the rules below are saved.'
+				)
+			)
+			.toBeVisible();
+		await expect.element(dialog.getByText('2 / 8 rules')).toBeVisible();
+		await dialog.getByRole('textbox', { name: 'Playlist name' }).fill('Fav 4+');
+		await dialog.getByRole('button', { name: 'Create playlist' }).click();
+
+		await expect.poll(() => testGoto.mock.calls.at(-1)?.[0]).toBe('/playlists/smart/saved-fav-cut');
+		expect(api.calls('POST /api/v3/smart-playlists')[0]?.body).toEqual({
+			name: 'Fav 4+',
+			rule_group: {
+				match: 'all',
+				rules: [
+					{ field: 'favorite', value: true },
+					{ field: 'rating', op: 'at_least', value: 4 }
+				]
+			},
+			sort: 'title',
+			order: 'asc',
+			limit: null,
+			idempotency_key: expect.any(String)
+		});
+
+		view.unmount();
+
+		// When match === 'any' with favorites=1, Favourite cannot be auto-prepended; warn instead.
+		queryClient.clear();
+		const rulesAny = JSON.stringify({
+			match: 'any',
+			rules: [{ field: 'rating', op: 'at_least', value: 4 }]
+		});
+		testPage.url = new URL(
+			`http://localhost/library/tracks?favorites=1&rules=${encodeURIComponent(rulesAny)}`
+		);
+		fakeApi({
+			'GET /api/v3/library/tracks': {
+				items: [track('t1', 'Starred Cut', 'Aurora')],
+				total: 1,
+				next: null
+			},
+			'GET /api/v3/library/stats': stats
+		});
+		await renderWithQuery(TracksPage, {});
+		await page.getByRole('button', { name: 'Save as smart playlist' }).click();
+		await expect
+			.element(
+				dialog.getByText(
+					'Favourites filter could not be added automatically - only the rules below are saved.'
+				)
+			)
+			.toBeVisible();
+		await expect.element(dialog.getByText('1 / 8 rules')).toBeVisible();
 	});
 });
