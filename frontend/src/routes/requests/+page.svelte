@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { HistoryRequester } from '$lib/features/requests/queries/historyQuery';
 	import { goto } from '$app/navigation';
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
 	import { page } from '$app/state';
@@ -35,6 +36,7 @@
 	// The URL names the open tab, so a sidebar link or a reload lands on it.
 	// A click switches at once and rewrites the URL to match, through `goto`:
 	// `replaceState` leaves `page.url` behind, and the sidebar highlights from it.
+	let requester = $state<HistoryRequester | ''>('');
 	let activeTab = $derived(tabFromUrl(page.url.searchParams.get('tab')));
 
 	function switchTab(tab: RequestsTab) {
@@ -173,8 +175,12 @@
 			{/each}
 		</div>
 
-		<ActiveTab active={activeTab === 'active'} />
-		<HistoryTab active={activeTab === 'history'} oncount={(n) => (counts.history = n)} />
+		<ActiveTab bind:requester active={activeTab === 'active'} />
+		<HistoryTab
+			bind:requester
+			active={activeTab === 'history'}
+			oncount={(n) => (counts.history = n)}
+		/>
 		<WantedTab active={activeTab === 'wanted'} oncount={(n) => (counts.wanted = n)} />
 		{#if authStore.isAdmin}
 			<ApprovalsTab

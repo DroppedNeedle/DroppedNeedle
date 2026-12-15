@@ -11,7 +11,7 @@ use super::super::ledger::{
     BeginOutcome, CancelDecision, QuotaGate, QuotaRefusal, RequestRecord, RequestStatus, Requester,
     RetryClaim,
 };
-use super::super::models::RequestKind;
+use super::super::models::{HistoryRequester, HistoryScope, RequestKind};
 use super::super::settle::{self, Fulfilled};
 use super::super::sql;
 use super::{lane_error, ms_from_secs, read, secs_from_ms, unknown_value};
@@ -1312,24 +1312,32 @@ impl RequestStore {
 
     /// One page of history rows with the status filter and sort, plus the
     /// total row count.
-    pub async fn history(
+    pub(crate) async fn history(
         &self,
-        user_id: Option<&str>,
+        scope: HistoryScope<'_>,
         kind: Option<RequestKind>,
         status: Option<&str>,
         sort: &str,
         offset: u32,
         limit: u32,
     ) -> Result<(Vec<RequestRecord>, u32), RequestsError> {
-        let page = sql::history_page(HistoryOrder::from_param(sort));
-        let user = user_id.map(str::to_owned);
+        use sql::HistoryFilter;
+        let (user, filter) = match scope {
+            HistoryScope::All => (None, HistoryFilter::Member),
+            HistoryScope::Member(id) => (Some(id.to_owned()), HistoryFilter::Member),
+            HistoryScope::Owner(id, HistoryRequester::Mine) => {
+                (Some(id.to_owned()), HistoryFilter::Mine)
+            }
+            HistoryScope::Owner(id, HistoryRequester::Others) => {
+                (Some(id.to_owned()), HistoryFilter::Others)
+            }
+        };
+        let page = sql::history_page(HistoryOrder::from_param(sort), filter);
+        let count = sql::history_count(filter);
         let status = status.map(str::to_owned);
         let (rows, total) = read(&self.db, "requests.history", move |conn| {
-            let total: i64 = conn.query_row(
-                sql::HISTORY_COUNT.text(),
-                params![user, kind, status],
-                |row| row.get(0),
-            )?;
+            let total: i64 =
+                conn.query_row(&count, params![user, kind, status], |row| row.get(0))?;
             let rows = read_records(
                 conn,
                 &page,
