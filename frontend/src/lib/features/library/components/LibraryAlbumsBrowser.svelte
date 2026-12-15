@@ -16,6 +16,10 @@
 		type RatingMode,
 		type TracksMode
 	} from '$lib/features/library/components/LibraryFilterMenu.svelte';
+	import RuleFilterSheet from './rules/RuleFilterSheet.svelte';
+	import { parseTrackRuleGroupParam, encodeTrackRuleGroupParam } from '../state/rules/url';
+	import Button from '$lib/ui/Button.svelte';
+	import { SlidersHorizontal } from 'lucide-svelte';
 	import {
 		keepFilter,
 		keptFilter,
@@ -53,6 +57,8 @@
 	const BLOCK = 60;
 	const LINE_PITCH = 290;
 	const SEARCH_DEBOUNCE_MS = 300;
+	let smartFiltersOpen = $state(false);
+	const ruleGroup = $derived(parseTrackRuleGroupParam(page.url.searchParams.get('rules')));
 	// `hearted` is the favourites' own order: the newest heart first.
 	const SORTS = {
 		recent: 'Recently added',
@@ -163,6 +169,7 @@
 			formatMode: (sp.get('format_mode') === 'without' ? 'without' : 'with') as FormatMode,
 			minTracks: Math.max(1, Number(sp.get('min_tracks')) || 1),
 			missingTracks: sp.get('missing_tracks') === '1',
+			rules: encodeTrackRuleGroupParam(ruleGroup),
 			tracksMode: (sp.get('tracks_mode') === 'below' ? 'below' : 'atLeast') as TracksMode,
 			rating: Math.min(5, Math.max(0, Number(sp.get('rating')) || 0)),
 			ratingMode: (sp.get('rating_mode') === 'at_most' ? 'atMost' : 'atLeast') as RatingMode,
@@ -201,7 +208,8 @@
 				}
 			: {}),
 		...(params.favorites ? { favorites: true } : {}),
-		...(params.missingTracks ? { missingTracks: true } : {})
+		...(params.missingTracks ? { missingTracks: true } : {}),
+		...(params.rules ? { ruleGroup: params.rules } : {})
 	});
 	const named = $derived(albumParams.sort === 'name' || albumParams.sort === 'artist');
 
@@ -239,10 +247,15 @@
 		'rating',
 		'rating_mode',
 		'layout',
-		'columns'
+		'columns',
+		'rules'
 	]);
 	const filtered = $derived(
-		params.formats.length > 0 || params.minTracks > 1 || params.rating > 0 || params.missingTracks
+		params.formats.length > 0 ||
+			params.minTracks > 1 ||
+			params.rating > 0 ||
+			params.missingTracks ||
+			!!params.rules
 	);
 	const total = $derived(firstBlock?.data?.total ?? 0);
 
@@ -339,6 +352,7 @@
 			formats: null,
 			format_mode: null,
 			missing_tracks: null,
+			rules: null,
 			...(mode === 'all' ? { favorites: null } : {}),
 			...(mode === 'all' && params.favorites ? { sort: null } : {})
 		});
@@ -461,8 +475,24 @@
 				onMissingTracks={(value) => setParams({ missing_tracks: value ? '1' : null })}
 				onReset={resetFilters}
 			/>
+			<Button
+				variant="outline"
+				icon={SlidersHorizontal}
+				aria-label={ruleGroup ? `Smart filters, ${ruleGroup.rules.length} active` : 'Smart filters'}
+				onclick={() => (smartFiltersOpen = true)}
+			>
+				<span class="max-sm:sr-only">Rules</span>
+				{#if ruleGroup}{ruleGroup.rules.length}{/if}
+			</Button>
 		</div>
 	</div>
+
+	<RuleFilterSheet
+		bind:open={smartFiltersOpen}
+		entity="albums"
+		activeGroup={ruleGroup}
+		onapply={(group) => setParams({ rules: encodeTrackRuleGroupParam(group) })}
+	/>
 
 	<QueryBoundary query={firstBlock} what="your albums" isEmpty={(data) => data.items.length === 0}>
 		{#snippet loading()}

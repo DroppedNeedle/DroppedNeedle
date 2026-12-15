@@ -118,10 +118,25 @@ pub enum MembershipOperator {
     IsNot,
 }
 
+/// Inclusive numeric comparisons used by release year rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NumberOperator {
+    Is,
+    AtLeast,
+    AtMost,
+}
+
 /// One smart filter rule evaluated against a library track.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "field", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TrackRule {
+    /// The year used to sort this album.
+    Year {
+        op: NumberOperator,
+        #[schema(minimum = 1, maximum = 9999)]
+        value: u16,
+    },
     /// Filter by the caller's star rating on the track.
     Rating {
         op: RatingOperator,
@@ -219,6 +234,10 @@ impl TrackRuleGroup {
 fn validate_track_rule(rule: TrackRule, index: usize) -> Result<TrackRule, String> {
     let slot = index + 1;
     match rule {
+        TrackRule::Year {
+            value: 1..=9999, ..
+        } => Ok(rule),
+        TrackRule::Year { .. } => Err(format!("rule {slot}: year must be between 1 and 9999")),
         TrackRule::Rating { op, value } => match (op, value) {
             (RatingOperator::IsUnrated, None) => Ok(TrackRule::Rating { op, value: None }),
             (RatingOperator::IsUnrated, Some(_)) => Err(format!(

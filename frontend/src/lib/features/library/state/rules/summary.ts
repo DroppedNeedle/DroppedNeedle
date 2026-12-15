@@ -17,6 +17,8 @@ export function formatRule(
 			if (rule.op === 'at_most') return `Up to ${stars(value)}`;
 			return stars(value);
 		}
+		case 'year':
+			return `Released ${rule.op === 'at_most' ? 'by' : rule.op === 'at_least' ? 'from' : 'in'} ${rule.value}`;
 		case 'favorite':
 			return rule.value ? 'Favourite' : 'Not favourite';
 		case 'artist': {

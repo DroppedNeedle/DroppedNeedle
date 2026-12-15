@@ -129,6 +129,7 @@ export const getLibraryAlbumFormatsQuery = (getEnabled: Getter<boolean> = () => 
 	}));
 
 export interface LibraryArtistsParams {
+	ruleGroup?: string;
 	/** `hearted` is the favourites' own order: the newest heart first. */
 	sortBy: ArtistSort | 'hearted';
 	sortOrder: components['schemas']['ListOrder'];
@@ -157,6 +158,7 @@ export function libraryArtistParams(
 		...(params.sortBy === 'hearted' ? {} : { sort: params.sortBy, order: params.sortOrder }),
 		q: params.q || undefined,
 		scope: params.scope,
+		...(params.ruleGroup ? { ruleGroup: params.ruleGroup } : {}),
 		...(params.minTracks && params.minTracks > 1
 			? { minTracks: params.minTracks, ...(params.tracksBelow ? { tracksBelow: true } : {}) }
 			: {}),
@@ -230,7 +232,9 @@ export const getLibraryAlbumBlocksQuery = (
 	createQueries(() => ({
 		queries: getOffsets().map((offset) => ({
 			...libraryAlbumBlockQueryOptions(userId(), getParams(), offset),
-			...(offset === 0 ? { meta: PERSIST, placeholderData: keepPreviousData } : {})
+			...(offset === 0
+				? { ...(getParams().ruleGroup ? {} : { meta: PERSIST }), placeholderData: keepPreviousData }
+				: {})
 		}))
 	}));
 
@@ -262,7 +266,9 @@ export const getLibraryArtistBlocksQuery = (
 	createQueries(() => ({
 		queries: getOffsets().map((offset) => ({
 			...libraryArtistBlockQueryOptions(userId(), getParams(), offset),
-			...(offset === 0 ? { meta: PERSIST, placeholderData: keepPreviousData } : {})
+			...(offset === 0
+				? { ...(getParams().ruleGroup ? {} : { meta: PERSIST }), placeholderData: keepPreviousData }
+				: {})
 		}))
 	}));
 
@@ -307,7 +313,7 @@ export const getLibraryAlbumLettersQuery = (
 		const { includeServerPlays: _serverPlays, ...params } = lettersParams(getParams());
 		return queryOptions({
 			enabled: getEnabled(),
-			meta: PERSIST,
+			...(params.ruleGroup ? {} : { meta: PERSIST }),
 			queryKey: LibraryQueryKeyFactory.catalog.albumLetters(userId(), params),
 			queryFn: ({ signal }): Promise<LetterIndex> => {
 				const { limit: _limit, ...query } = albumsQuery({ ...params, limit: 0 }, null);
@@ -330,7 +336,7 @@ export const getLibraryArtistLettersQuery = (
 		} = lettersParams(getParams());
 		return queryOptions({
 			enabled: getEnabled(),
-			meta: PERSIST,
+			...(params.ruleGroup ? {} : { meta: PERSIST }),
 			queryKey: LibraryQueryKeyFactory.catalog.artistLetters(userId(), params),
 			queryFn: ({ signal }): Promise<LetterIndex> => {
 				const { limit: _limit, ...query } = artistsQuery({ ...params, limit: 0 }, null);

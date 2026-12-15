@@ -71,9 +71,10 @@ and omits items with zero plays.
 Clients using the native v3 API can also filter `GET /api/v3/library/tracks`
 and `GET /api/v3/library/tracks/letters` with a JSON-encoded `rule_group`
 query parameter (`TrackRuleGroup`, up to 8 rules and 4096 bytes) combining
-`rating`, `favorite`, `artist`, and `genre` rules with `match: "all"` or
+`rating`, `favorite`, `artist`, `genre`, and `year` rules with `match: "all"` or
 `match: "any"`. Cursors returned with a `rule_group` are bound to that rule
 group and return HTTP 400 if reused after changing the rules.
+The album and artist lists and their letter indexes accept the same parameter. Artists support only ratings and favourites. Year compares the album release year with `is`, `at_least` or `at_most` (1 to 9999).
 
 Discover keeps playlists for you in your apps: "This week's set" (the albums of your weekly set your library holds), "From your shelves" (your own albums played a lot but not lately, and the ones you asked for and never played) and one for each of your Daily Mixes (its tracks your library holds, named as the mix). The app makes them and changes them by itself; you can play them in your apps but not edit them, and the web UI doesn't list them, as Discover shows them there already. A list whose section you switched off on Discover is left out, and "Discover playlists in apps" under Profile > Scrobbling & Discovery turns them all off. "Forget my history" removes them.
 
@@ -101,7 +102,7 @@ A client signed in to the native v3 API reads and replaces the same queue with `
 
 Saved smart playlists are available over the native v3 API only and are not exposed in OpenSubsonic or Jellyfin apps.
 
-A client signed in to the native v3 API can save up to 100 private smart playlists built from track rule groups. Send a `name`, a `rule_group` (`match`: `"all"` or `"any"`, with 1 to 8 rules across `rating`, `favorite`, `artist`, and `genre`), an optional `sort` (`title`, `date_added`, `artist`, or `album`; default `title`), an optional `order` (`asc` or `desc`; default `asc`), and an optional `limit` (`1` to `10000`) to `POST /api/v3/smart-playlists`. For example:
+A client signed in to the native v3 API can save up to 100 private smart playlists built from track rule groups. Send a `name`, a `rule_group` (`match`: `"all"` or `"any"`, with 1 to 8 rules across `rating`, `favorite`, `artist`, `genre`, and `year`), an optional `sort` (`title`, `date_added`, `artist`, or `album`; default `title`), an optional `order` (`asc` or `desc`; default `asc`), and an optional `limit` (`1` to `10000`) to `POST /api/v3/smart-playlists`. For example:
 
 ```json
 {

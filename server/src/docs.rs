@@ -44,6 +44,7 @@ use droppedneedle_kernel::{
         // Smart library filter rule schemas: query parameters carry them as JSON strings.
         droppedneedle_catalog::local::rules::RuleMatch,
         droppedneedle_catalog::local::rules::RatingOperator,
+        droppedneedle_catalog::local::rules::NumberOperator,
         droppedneedle_catalog::local::rules::MembershipOperator,
         droppedneedle_catalog::local::rules::TrackRule,
         droppedneedle_catalog::local::rules::TrackRuleGroup,

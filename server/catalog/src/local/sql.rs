@@ -345,7 +345,29 @@ droppedneedle_kernel::sql! {
          )) \
          AND (? IS NULL OR " + ALBUM_RELEASE_YEAR + " >= ?) \
          AND (? IS NULL OR " + ALBUM_RELEASE_YEAR + " <= ?) \
-         AND (? IS NULL OR (instr(?, ',' || LOWER(COALESCE(a.primary_format, '')) || ',') > 0) = ?)";
+         AND (? IS NULL OR (instr(?, ',' || LOWER(COALESCE(a.primary_format, '')) || ',') > 0) = ?) \
+         /* album rules */";
+    /// Read the bound rule list once for the statement, before checking albums.
+    fragment ALBUM_RULE_INPUTS = "WITH album_rules AS MATERIALIZED ( \
+         SELECT json_extract(value, '$.field') AS field, json_extract(value, '$.op') AS op, \
+            coalesce(json_extract(value, '$.value'), json_extract(value, '$.artist_id')) AS argument FROM json_each(?, '$.rules') \
+       ), album_rule_account(user_id, required_matches) AS (VALUES (?, ?)) ";
+    fragment ALBUM_RULES = " AND (SELECT COUNT(*) FROM album_rules WHERE CASE field \
+             WHEN 'rating' THEN (op <> 'is_unrated') = EXISTS (SELECT 1 FROM catalog_user_ratings r \
+                WHERE r.user_id = (SELECT user_id FROM album_rule_account) AND r.item_kind = 'album' \
+                  AND r.item_id = a.id AND CASE op WHEN 'is_unrated' THEN 1 WHEN 'is' THEN r.rating = argument \
+                    WHEN 'at_least' THEN r.rating >= argument ELSE r.rating <= argument END) \
+             WHEN 'favorite' THEN argument = EXISTS (SELECT 1 FROM catalog_user_favorites f \
+                WHERE f.user_id = (SELECT user_id FROM album_rule_account) AND f.item_kind = 'album' AND f.item_id = a.id) \
+             WHEN 'year' THEN " + ALBUM_RELEASE_YEAR + " BETWEEN CASE WHEN op = 'at_most' THEN 1 ELSE argument END \
+                AND CASE WHEN op = 'at_least' THEN 9999 ELSE argument END \
+             WHEN 'artist' THEN (op = 'is') = (a.album_artist_id IS argument OR EXISTS (SELECT 1 FROM local_album_artists laa \
+                WHERE laa.local_album_id = a.id AND laa.local_artist_id = argument)) \
+             WHEN 'genre' THEN (op = 'is') = EXISTS (SELECT 1 FROM local_tracks gt \
+                WHERE gt.local_album_id = a.id AND +gt.availability = 'indexed' \
+                AND (gt.genre_folded = argument OR EXISTS (SELECT 1 FROM local_track_genres g \
+                    WHERE g.local_track_id = gt.id AND g.folded_name = argument))) \
+         END) >= (SELECT required_matches FROM album_rule_account)";
     /// Owned copies whose edition is accepted (a release, no match flag,
     /// no custom edition), so a guess never counts tracks of a release the
     /// files may not be: each copy's release and indexed file count, in
@@ -1708,6 +1730,16 @@ fn album_list_page(
     )
 }
 
+/// Add the smart predicates only on requests that carry them.
+pub(crate) fn album_rules_sql(text: String, active: bool) -> String {
+    if active && let Some((before, after)) = text.split_once("/* album rules */") {
+        return format!("{ALBUM_RULE_INPUTS}{before}{ALBUM_RULES}{after}");
+    }
+    // Keep the rule inputs and predicate together. A missing slot then
+    // fails parameter binding instead of returning unfiltered albums.
+    text
+}
+
 /// A first page's walk made to answer the key of the row at a position: one
 /// row (bind 1 as the limit) past that many (bind the position).
 pub(crate) fn key_at(walk: String) -> String {
@@ -2161,6 +2193,7 @@ pub(crate) fn artist_page(
     after_cursor: bool,
     min_tracks: bool,
     rated: bool,
+    smart: bool,
 ) -> String {
     let keys = artist_keys(scope, sort, descending);
     if server_plays_counts_drive(scope, sort) {
@@ -2181,10 +2214,10 @@ pub(crate) fn artist_page(
                 order_by(&keys)
             )
         };
-        return if min_tracks || rated {
+        return if min_tracks || rated || smart {
             with_min_tracks(
                 &keys,
-                &artist_tests(scope, ArtistIdCol::Walk, min_tracks, rated),
+                &artist_tests(scope, ArtistIdCol::Walk, min_tracks, rated, smart),
                 |lead| page(lead, "-1"),
             )
         } else {
@@ -2196,10 +2229,13 @@ pub(crate) fn artist_page(
             scope,
             sort,
             descending,
-            after_cursor,
             false,
-            min_tracks,
-            rated,
+            ArtistPageShape {
+                after_cursor,
+                min_tracks,
+                rated,
+                smart,
+            },
         );
     }
     let page = |lead: &str, limit: &str| {
@@ -2212,10 +2248,10 @@ pub(crate) fn artist_page(
             order_by(&keys)
         )
     };
-    if min_tracks || rated {
+    if min_tracks || rated || smart {
         with_min_tracks(
             &keys,
-            &artist_tests(scope, ArtistIdCol::Walk, min_tracks, rated),
+            &artist_tests(scope, ArtistIdCol::Walk, min_tracks, rated, smart),
             |lead| page(lead, "-1"),
         )
     } else {
@@ -2317,13 +2353,39 @@ fn rating_test(id_col: ArtistIdCol) -> &'static str {
 /// An artist list's tests after its walk or in its count, `AND`ed: the
 /// track bound ([`min_tracks_test`]) first, then the rating
 /// ([`rating_test`]). Empty when neither filters.
-fn artist_tests(scope: ArtistScope, id_col: ArtistIdCol, min_tracks: bool, rated: bool) -> String {
+fn artist_tests(
+    scope: ArtistScope,
+    id_col: ArtistIdCol,
+    min_tracks: bool,
+    rated: bool,
+    smart: bool,
+) -> String {
     let mut tests = Vec::new();
     if min_tracks {
-        tests.push(min_tracks_test(scope, id_col));
+        tests.push(min_tracks_test(scope, id_col).to_owned());
     }
     if rated {
-        tests.push(rating_test(id_col));
+        tests.push(rating_test(id_col).to_owned());
+    }
+    if smart {
+        let id = match id_col {
+            ArtistIdCol::Walk => "min_artist",
+            ArtistIdCol::ArtistRow => "r.id",
+            ArtistIdCol::CountsRow => "s.local_artist_id",
+        };
+        tests.push(format!(
+            "((SELECT COUNT(*) FROM json_each(?, '$.rules') j CROSS JOIN (SELECT ? AS user_id) account \
+            WHERE CASE json_extract(j.value, '$.field') \
+            WHEN 'rating' THEN (json_extract(j.value, '$.op') <> 'is_unrated') = EXISTS (SELECT 1 FROM catalog_user_ratings v \
+                WHERE v.user_id = account.user_id AND v.item_kind = 'artist' AND v.item_id = {id} \
+                AND CASE json_extract(j.value, '$.op') \
+                    WHEN 'is_unrated' THEN 1 WHEN 'is' THEN v.rating = json_extract(j.value, '$.value') \
+                    WHEN 'at_least' THEN v.rating >= json_extract(j.value, '$.value') \
+                    WHEN 'at_most' THEN v.rating <= json_extract(j.value, '$.value') END) \
+            WHEN 'favorite' THEN (EXISTS (SELECT 1 FROM catalog_user_favorites f \
+                WHERE f.user_id = account.user_id AND f.item_kind = 'artist' AND f.item_id = {id})) \
+                = json_extract(j.value, '$.value') END) >= ?)"
+        ));
     }
     tests.join(" AND ")
 }
@@ -2336,6 +2398,7 @@ droppedneedle_kernel::sql_choice! {
         pub(crate) after_cursor: bool,
         pub(crate) min_tracks: bool,
         pub(crate) rated: bool,
+        pub(crate) smart: bool,
     }
 }
 
@@ -2353,6 +2416,7 @@ pub(crate) fn artist_page_shapes(
         shape.after_cursor,
         shape.min_tracks,
         shape.rated,
+        shape.smart,
     )
 }
 
@@ -2371,6 +2435,7 @@ pub(crate) fn favorite_artist_page_shapes(
         shape.after_cursor,
         shape.min_tracks,
         shape.rated,
+        shape.smart,
     )
 }
 
@@ -2381,17 +2446,18 @@ droppedneedle_kernel::sql_choice! {
         pub(crate) favorites: bool,
         pub(crate) min_tracks: bool,
         pub(crate) rated: bool,
+        pub(crate) smart: bool,
     }
 }
 
 /// The first page of artists [`artist_page`] or [`favorite_artist_page`]
 /// reads for `walk`.
 fn artist_walk(scope: ArtistScope, sort: ArtistSort, descending: bool, walk: ArtistWalk) -> String {
-    let (min_tracks, rated) = (walk.min_tracks, walk.rated);
+    let (min_tracks, rated, smart) = (walk.min_tracks, walk.rated, walk.smart);
     if walk.favorites {
-        favorite_artist_page(scope, sort, descending, false, min_tracks, rated)
+        favorite_artist_page(scope, sort, descending, false, min_tracks, rated, smart)
     } else {
-        artist_page(scope, sort, descending, false, min_tracks, rated)
+        artist_page(scope, sort, descending, false, min_tracks, rated, smart)
     }
 }
 
@@ -2429,15 +2495,19 @@ pub(crate) fn favorite_artist_page(
     after_cursor: bool,
     min_tracks: bool,
     rated: bool,
+    smart: bool,
 ) -> String {
     artist_list_page(
         scope,
         sort,
         descending,
-        after_cursor,
         true,
-        min_tracks,
-        rated,
+        ArtistPageShape {
+            after_cursor,
+            min_tracks,
+            rated,
+            smart,
+        },
     )
 }
 
@@ -2445,11 +2515,15 @@ fn artist_list_page(
     scope: ArtistScope,
     sort: ArtistSort,
     descending: bool,
-    after_cursor: bool,
     favorites: bool,
-    min_tracks: bool,
-    rated: bool,
+    shape: ArtistPageShape,
 ) -> String {
+    let ArtistPageShape {
+        after_cursor,
+        min_tracks,
+        rated,
+        smart,
+    } = shape;
     let keys = if favorites {
         favorite_artist_keys(sort, descending)
     } else {
@@ -2467,10 +2541,10 @@ fn artist_list_page(
             order_by(&keys)
         )
     };
-    if min_tracks || rated {
+    if min_tracks || rated || smart {
         with_min_tracks(
             &keys,
-            &artist_tests(scope, ArtistIdCol::Walk, min_tracks, rated),
+            &artist_tests(scope, ArtistIdCol::Walk, min_tracks, rated, smart),
             |lead| page(lead, "-1"),
         )
     } else {
@@ -2534,18 +2608,23 @@ fn counts_scope_filter(scope: ArtistScope) -> Option<&'static str> {
 /// How many artists of one scope match the name filter (bound twice) and,
 /// with `min_tracks`, hold the scope's minimum tracks as
 /// [`min_tracks_test`] binds it.
-pub(crate) fn artist_scope_count(scope: ArtistScope, min_tracks: bool, rated: bool) -> String {
+pub(crate) fn artist_scope_count(
+    scope: ArtistScope,
+    min_tracks: bool,
+    rated: bool,
+    smart: bool,
+) -> String {
     if let Some(filter) = counts_scope_filter(scope) {
         format!(
             "SELECT COUNT(*) FROM library_artist_counts s \
              WHERE (? IS NULL OR s.folded_name LIKE ? ESCAPE '\\'){filter}{}",
-            scope_min_tracks(scope, ArtistIdCol::CountsRow, min_tracks, rated)
+            scope_min_tracks(scope, ArtistIdCol::CountsRow, min_tracks, rated, smart)
         )
     } else {
         format!(
             "SELECT COUNT(*) FROM local_artists r{ARTIST_NAME_FILTER} AND ({}){}",
             artist_scope_predicate(scope),
-            scope_min_tracks(scope, ArtistIdCol::ArtistRow, min_tracks, rated)
+            scope_min_tracks(scope, ArtistIdCol::ArtistRow, min_tracks, rated, smart)
         )
     }
 }
@@ -2556,6 +2635,7 @@ pub(crate) fn favorite_artist_scope_count(
     scope: ArtistScope,
     min_tracks: bool,
     rated: bool,
+    smart: bool,
 ) -> String {
     if let Some(filter) = counts_scope_filter(scope) {
         format!(
@@ -2563,13 +2643,13 @@ pub(crate) fn favorite_artist_scope_count(
              CROSS JOIN library_artist_counts s ON s.local_artist_id = fav.item_id \
              WHERE fav.item_kind = 'artist' AND fav.user_id = ? \
              AND (? IS NULL OR s.folded_name LIKE ? ESCAPE '\\'){filter}{}",
-            scope_min_tracks(scope, ArtistIdCol::CountsRow, min_tracks, rated)
+            scope_min_tracks(scope, ArtistIdCol::CountsRow, min_tracks, rated, smart)
         )
     } else {
         format!(
             "SELECT COUNT(*) FROM {FAVORITE_ARTISTS}{ARTIST_NAME_FILTER} AND ({}){}",
             artist_scope_predicate(scope),
-            scope_min_tracks(scope, ArtistIdCol::ArtistRow, min_tracks, rated)
+            scope_min_tracks(scope, ArtistIdCol::ArtistRow, min_tracks, rated, smart)
         )
     }
 }
@@ -2580,9 +2660,13 @@ fn scope_min_tracks(
     id_col: ArtistIdCol,
     min_tracks: bool,
     rated: bool,
+    smart: bool,
 ) -> String {
-    if min_tracks || rated {
-        format!(" AND {}", artist_tests(scope, id_col, min_tracks, rated))
+    if min_tracks || rated || smart {
+        format!(
+            " AND {}",
+            artist_tests(scope, id_col, min_tracks, rated, smart)
+        )
     } else {
         String::new()
     }

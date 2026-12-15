@@ -23431,6 +23431,11 @@ export interface components {
          */
         NowPlayingVisibility: "full" | "track_hidden" | "offline";
         /**
+         * @description Inclusive numeric comparisons used by release year rules.
+         * @enum {string}
+         */
+        NumberOperator: "is" | "at_least" | "at_most";
+        /**
          * @description NZBGet connection. NZBGet has no "all categories" wildcard, so an empty
          *     category lets NZBGet apply its own default. There is no post-processing
          *     field: NZBGet decides unpack and repair per category, not per job.
@@ -31723,6 +31728,12 @@ export interface components {
         };
         /** @description One smart filter rule evaluated against a library track. */
         TrackRule: {
+            /** @enum {string} */
+            field: "year";
+            op: components["schemas"]["NumberOperator"];
+            /** Format: int32 */
+            value: number;
+        } | {
             /** @enum {string} */
             field: "rating";
             op: components["schemas"]["RatingOperator"];
@@ -43574,6 +43585,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description A JSON-encoded rule group for album ratings, favourites, artists, genres and years. */
+                rule_group?: string;
                 /** @description Include this page's server play counts. Administrators only. */
                 include_server_plays?: boolean;
             };
@@ -43714,6 +43727,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description A JSON-encoded rule group for album ratings, favourites, artists, genres and years. */
+                rule_group?: string;
             };
             header?: never;
             path?: never;
@@ -46588,6 +46603,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description A URL-encoded TrackRuleGroup using artist ratings and favourites. */
+                rule_group?: string;
                 /**
                  * @description Include the caller's play count and most recent play time for each
                  *     item on this page.
@@ -46908,6 +46925,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description A URL-encoded TrackRuleGroup using artist ratings and favourites. */
+                rule_group?: string;
             };
             header?: never;
             path?: never;

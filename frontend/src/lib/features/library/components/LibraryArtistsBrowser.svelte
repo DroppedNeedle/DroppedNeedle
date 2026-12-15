@@ -12,6 +12,10 @@
 	import MediaTile from '$lib/media/MediaTile.svelte';
 	import ColumnHeading from '$lib/ui/ColumnHeading.svelte';
 	import LibraryColumns, { readColumns } from './LibraryColumns.svelte';
+	import RuleFilterSheet from './rules/RuleFilterSheet.svelte';
+	import { parseTrackRuleGroupParam, encodeTrackRuleGroupParam } from '../state/rules/url';
+	import Button from '$lib/ui/Button.svelte';
+	import { SlidersHorizontal } from 'lucide-svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Input from '$lib/ui/Input.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
@@ -122,6 +126,7 @@
 			scope,
 			favorites,
 			q: page.url.searchParams.get('q') ?? '',
+			rules: encodeTrackRuleGroupParam(ruleGroup),
 			minTracks: Math.max(1, Number(page.url.searchParams.get('min_tracks')) || 1),
 			tracksMode: (page.url.searchParams.get('tracks_mode') === 'below'
 				? 'below'
@@ -154,6 +159,7 @@
 		sortBy: browse.sortBy,
 		sortOrder: browse.sortOrder,
 		q: browse.q,
+		ruleGroup: browse.rules ?? undefined,
 		scope: browse.scope,
 		minTracks: browse.minTracks,
 		tracksBelow: browse.tracksMode === 'below',
@@ -165,6 +171,7 @@
 		includeServerPlays: tableLayout && canSeeServerPlays
 	});
 	rememberFilters(initialMode === 'favorites' ? 'favorite-artists' : 'artists', [
+		'rules',
 		'min_tracks',
 		'tracks_mode',
 		'rating',
@@ -172,7 +179,9 @@
 		'layout',
 		'columns'
 	]);
-	const filtered = $derived(browse.minTracks > 1 || browse.rating > 0);
+	const filtered = $derived(browse.minTracks > 1 || browse.rating > 0 || !!browse.rules);
+	let smartFiltersOpen = $state(false);
+	const ruleGroup = $derived(parseTrackRuleGroupParam(page.url.searchParams.get('rules')));
 
 	const artistParams = $derived(libraryArtistParams(params, BLOCK));
 	const named = $derived(browse.sortBy === 'name');
@@ -365,6 +374,7 @@
 			tracks_mode: null,
 			rating: null,
 			rating_mode: null,
+			rules: null,
 			...(mode === 'all' ? { favorites: null } : {}),
 			...(mode === 'all' && browse.favorites ? { sort: null, order: null } : {})
 		});
@@ -474,8 +484,26 @@
 						: undefined}
 					onReset={resetFilters}
 				/>
+				<Button
+					variant="outline"
+					icon={SlidersHorizontal}
+					aria-label={ruleGroup
+						? `Smart filters, ${ruleGroup.rules.length} active`
+						: 'Smart filters'}
+					onclick={() => (smartFiltersOpen = true)}
+				>
+					<span class="max-sm:sr-only">Rules</span>
+					{#if ruleGroup}{ruleGroup.rules.length}{/if}
+				</Button>
 			</div>
 		{/snippet}
+
+		<RuleFilterSheet
+			bind:open={smartFiltersOpen}
+			entity="artists"
+			activeGroup={ruleGroup}
+			onapply={(group) => setParams({ rules: encodeTrackRuleGroupParam(group) })}
+		/>
 
 		<p class="mb-4 font-mono text-xs tracking-wider text-muted uppercase">
 			{browse.scope === 'album_artists'

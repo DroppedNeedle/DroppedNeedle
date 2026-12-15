@@ -91,6 +91,7 @@ impl ResidualRuleJson {
 
 #[derive(Debug, Clone)]
 enum CompiledRule {
+    Year(i64, i64),
     RatingRange(u8, u8),
     RatingUnrated,
     Favorite(bool),
@@ -108,7 +109,8 @@ impl CompiledRule {
             }),
             Self::Artist(true, id) => Some(SeedArm::Artist(id.clone())),
             Self::Genre(true, folded) => Some(SeedArm::Genre(folded.clone())),
-            Self::RatingUnrated
+            Self::Year(..)
+            | Self::RatingUnrated
             | Self::Favorite(false)
             | Self::Artist(false, _)
             | Self::Genre(false, _) => None,
@@ -127,6 +129,9 @@ impl CompiledRule {
 
     fn to_residual_json(&self) -> ResidualRuleJson {
         match self {
+            Self::Year(low, high) => {
+                ResidualRuleJson::new("year", "range", *low, *high, String::new())
+            }
             Self::RatingRange(low, high) => ResidualRuleJson::new(
                 "rating",
                 "range",
@@ -238,6 +243,15 @@ fn compile_rules(
                 RatingOperator::AtLeast => CompiledRule::RatingRange(value.unwrap_or(1), 5),
                 RatingOperator::AtMost => CompiledRule::RatingRange(1, value.unwrap_or(5)),
             },
+            TrackRule::Year { op, value } => {
+                use super::NumberOperator;
+                let year = i64::from(*value);
+                match op {
+                    NumberOperator::Is => CompiledRule::Year(year, year),
+                    NumberOperator::AtLeast => CompiledRule::Year(year, 9999),
+                    NumberOperator::AtMost => CompiledRule::Year(1, year),
+                }
+            }
             TrackRule::Favorite { value } => CompiledRule::Favorite(*value),
             TrackRule::Artist { op, artist_id } => CompiledRule::Artist(
                 *op == MembershipOperator::Is,

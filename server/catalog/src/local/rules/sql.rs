@@ -12,9 +12,9 @@ use droppedneedle_kernel::db::statement::ListLen;
 use super::SmartPlaylistSort;
 use crate::collections::sql::preferred_album_cover_expr;
 use crate::local::sql::{
-    FAVORITE_TRACKS, LETTER_BUCKET, LIVE_TRACK_WALK, SHUFFLE_SEED, TRACK_COLUMNS, TRACK_LIKE,
-    TRACK_LOOKUPS, TRACK_SCOPE, TRACK_TEXT_LIKE, after, key_at, key_columns, live_track_words,
-    order_by, track_keys, track_play_sort_join, track_words,
+    ALBUM_RELEASE_YEAR, FAVORITE_TRACKS, LETTER_BUCKET, LIVE_TRACK_WALK, SHUFFLE_SEED,
+    TRACK_COLUMNS, TRACK_LIKE, TRACK_LOOKUPS, TRACK_SCOPE, TRACK_TEXT_LIKE, after, key_at,
+    key_columns, live_track_words, order_by, track_keys, track_play_sort_join, track_words,
 };
 use crate::local::stores::TrackSort;
 
@@ -145,6 +145,8 @@ droppedneedle_kernel::sql! {
             SELECT 1 FROM catalog_user_favorites fav_r \
             WHERE fav_r.user_id = ? AND fav_r.item_kind = 'track' AND fav_r.item_id = t.id \
         ) = r.n1) \
+        WHEN 'year' THEN EXISTS (SELECT 1 FROM local_albums a WHERE a.id = t.local_album_id \
+            AND " + ALBUM_RELEASE_YEAR + " BETWEEN r.n1 AND r.n2) \
         WHEN 'artist' THEN (EXISTS ( \
             SELECT 1 FROM local_track_artists ta_r \
             WHERE ta_r.local_track_id = t.id AND ta_r.local_artist_id = r.s \

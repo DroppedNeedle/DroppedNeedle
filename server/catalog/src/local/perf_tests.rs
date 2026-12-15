@@ -1657,7 +1657,7 @@ async fn assert_hot_plans(db: &Db) {
             ] {
                 for sort in ARTIST_SORTS {
                     lists.push(sql::artist_page(
-                        scope, sort, descending, after, false, false,
+                        scope, sort, descending, after, false, false, false,
                     ));
                 }
             }
@@ -1866,7 +1866,7 @@ async fn assert_hot_plans(db: &Db) {
                         && matches!(scope, ArtistScope::AlbumArtists);
                     let plan = explain_unbound(
                         db,
-                        &sql::artist_page(scope, sort, descending, after, false, false),
+                        &sql::artist_page(scope, sort, descending, after, false, false, false),
                     )
                     .await;
                     let walk = if after || bounded {
@@ -1924,6 +1924,7 @@ async fn assert_hot_plans(db: &Db) {
                         ArtistSort::ServerPlays,
                         descending,
                         after,
+                        false,
                         false,
                         false,
                     ),
@@ -2157,6 +2158,7 @@ async fn assert_hot_plans(db: &Db) {
             false,
             false,
             false,
+            false,
         ),
     )
     .await;
@@ -2174,6 +2176,7 @@ async fn assert_hot_plans(db: &Db) {
         &sql::artist_page(
             ArtistScope::All,
             ArtistSort::Name,
+            false,
             false,
             false,
             false,
@@ -2232,7 +2235,7 @@ async fn assert_hot_plans(db: &Db) {
         ),
         (
             "artist scope count",
-            sql::artist_scope_count(ArtistScope::AlbumArtists, false, false),
+            sql::artist_scope_count(ArtistScope::AlbumArtists, false, false, false),
             vec![ExplainBind::Text(None), ExplainBind::Text(None)],
         ),
     ] {
@@ -2531,7 +2534,7 @@ async fn assert_filter_plans(db: &Db) {
             }) {
                 let plan = explain_unbound(
                     db,
-                    &sql::artist_page(scope, sort, true, after, min_tracks, rated),
+                    &sql::artist_page(scope, sort, true, after, min_tracks, rated, false),
                 )
                 .await;
                 assert!(
@@ -2545,7 +2548,7 @@ async fn assert_filter_plans(db: &Db) {
                 };
                 let unfiltered = explain_unbound(
                     db,
-                    &sql::artist_page(scope, sort, true, after, false, false),
+                    &sql::artist_page(scope, sort, true, after, false, false, false),
                 )
                 .await;
                 // The minimum is tested on the walk's rows as they come, so
@@ -2566,8 +2569,11 @@ async fn assert_filter_plans(db: &Db) {
             }
         }
         for (min_tracks, rated) in [(true, false), (false, true), (true, true)] {
-            let plan =
-                explain_unbound(db, &sql::artist_scope_count(scope, min_tracks, rated)).await;
+            let plan = explain_unbound(
+                db,
+                &sql::artist_scope_count(scope, min_tracks, rated, false),
+            )
+            .await;
             assert!(
                 by_key(&plan, &artist_aliases),
                 "{scope:?} counted by tracks or rating reaches them by key: {plan:?}"
@@ -4461,6 +4467,7 @@ async fn assert_history_plans(db: &Db, state: &str) {
             ArtistSort::MyPlays,
             true,
             after,
+            false,
             false,
             false,
         );

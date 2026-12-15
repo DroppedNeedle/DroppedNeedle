@@ -217,6 +217,41 @@ fn list_order(order: String, favorites: bool) -> String {
     }
 }
 
+fn list_rules(
+    raw: Option<&str>,
+    user_id: &str,
+    artists: bool,
+) -> Result<Option<TrackRulesFilter>, LibraryFailure> {
+    use super::rules::TrackRule;
+    let Some(raw) = raw else { return Ok(None) };
+    let mut group = TrackRuleGroup::parse_query(raw).map_err(LibraryFailure::InvalidInput)?;
+    for rule in &mut group.rules {
+        match rule {
+            TrackRule::Rating { .. } | TrackRule::Favorite { .. } => {}
+            TrackRule::Genre { value, .. } if !artists => {
+                *value = droppedneedle_kernel::db::fold_text(value)
+            }
+            TrackRule::Artist { .. } | TrackRule::Year { .. } if !artists => {}
+            _ => {
+                return Err(LibraryFailure::InvalidInput(
+                    "Unsupported rule for this list".to_owned(),
+                ));
+            }
+        }
+    }
+    Ok(Some(TrackRulesFilter {
+        group,
+        user_id: user_id.to_owned(),
+    }))
+}
+
+fn smart_rule_order(order: String, rules: Option<&TrackRulesFilter>) -> String {
+    match rules {
+        Some(rules) => format!("{order}/rg:{}", rules.group.canonical_hash()),
+        None => order,
+    }
+}
+
 fn album_sort(sort: Option<AlbumListSort>, favorites: bool) -> AlbumSort {
     match sort {
         None if favorites => AlbumSort::Favorited,
@@ -676,6 +711,7 @@ fn album_filter(query: &AlbumQuery, user_id: &str) -> Result<AlbumFilter, Librar
         tracks_below: query.tracks_mode == Some(TracksMode::Below),
         rating: rating_bound(query.rating, query.rating_mode, user_id)?,
         favorites_of: favorites_of(query.favorites, user_id),
+        smart: list_rules(query.rule_group.as_deref(), user_id, false)?,
     })
 }
 
@@ -710,6 +746,7 @@ pub async fn list_albums(
         ""
     };
     let order = list_order(format!("albums/{sort:?}/{descending}{mode}"), favorites);
+    let order = smart_rule_order(order, filter.smart.as_ref());
     let after = start(
         paging,
         &order,
@@ -881,6 +918,7 @@ fn artist_bounds(query: &ArtistQuery, user_id: &str) -> Result<ArtistBounds, Lib
         min_tracks: check_min_tracks(query.min_tracks)?,
         below: query.tracks_mode == Some(TracksMode::Below),
         rating: rating_bound(query.rating, query.rating_mode, user_id)?,
+        smart: list_rules(query.rule_group.as_deref(), user_id, true)?,
     })
 }
 
@@ -940,10 +978,12 @@ pub async fn list_artists(
         | ArtistSort::MyPlays
         | ArtistSort::ServerPlays => "",
     };
+    let bounds = artist_bounds(query, user_id)?;
     let order = list_order(
         format!("artists/{scope:?}/{sort:?}/{descending}{kept}"),
         favorites,
     );
+    let order = smart_rule_order(order, bounds.smart.as_ref());
     let keys = if favorites {
         sql::favorite_artist_keys(sort, descending)
     } else {
@@ -960,7 +1000,7 @@ pub async fn list_artists(
             descending,
             limit,
             &after,
-            &artist_bounds(query, user_id)?,
+            &bounds,
             user_id,
         )
         .await?;

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { X } from 'lucide-svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
+	import Input from '$lib/ui/Input.svelte';
 	import TrackRuleGenrePicker from '../TrackRuleGenrePicker.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import LibraryArtistPicker from './LibraryArtistPicker.svelte';
@@ -46,7 +47,11 @@
 			{ value: 'favorite', label: 'Favourite' }
 		];
 		if (entity !== 'artists') {
-			base.push({ value: 'artist', label: 'Artist' }, { value: 'genre', label: 'Genre' });
+			base.push(
+				{ value: 'year', label: 'Release year' },
+				{ value: 'artist', label: 'Artist' },
+				{ value: 'genre', label: 'Genre' }
+			);
 		}
 		return base;
 	});
@@ -186,6 +191,24 @@
 						() => (row.rule.field === 'artist' ? row.rule.op : 'is'), handleArtistOpChange
 					}
 				/>
+			{:else if row.rule.field === 'year'}
+				<SelectField
+					label="{ruleLabel} year operator"
+					bare
+					size="sm"
+					class="w-full"
+					options={ratingOpOptions.filter((option) => option.value !== 'is_unrated')}
+					bind:value={
+						() => (row.rule.field === 'year' ? row.rule.op : 'is'),
+						(op) => {
+							if (
+								row.rule.field === 'year' &&
+								(op === 'is' || op === 'at_least' || op === 'at_most')
+							)
+								onchange({ ...row.rule, op });
+						}
+					}
+				/>
 			{:else if row.rule.field === 'genre'}
 				<SelectField
 					label="{ruleLabel} genre operator"
@@ -226,6 +249,22 @@
 					bind:value={
 						() => (row.rule.field === 'favorite' && row.rule.value ? 'yes' : 'no'),
 						handleFavoriteChange
+					}
+				/>
+			{:else if row.rule.field === 'year'}
+				<Input
+					type="number"
+					label="Release year"
+					min={1}
+					max={9999}
+					size="sm"
+					class="w-full"
+					error={Boolean(error)}
+					bind:value={
+						() => (row.rule.field === 'year' ? row.rule.value : 0),
+						(value) => {
+							if (row.rule.field === 'year') onchange({ ...row.rule, value: Number(value) });
+						}
 					}
 				/>
 			{:else if row.rule.field === 'artist'}

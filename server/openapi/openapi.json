@@ -14038,6 +14038,15 @@
             }
           },
           {
+            "name": "rule_group",
+            "in": "query",
+            "description": "A JSON-encoded rule group for album ratings, favourites, artists, genres and years.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "include_server_plays",
             "in": "query",
             "description": "Include this page's server play counts. Administrators only.",
@@ -14312,6 +14321,15 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "rule_group",
+            "in": "query",
+            "description": "A JSON-encoded rule group for album ratings, favourites, artists, genres and years.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -18389,6 +18407,15 @@
             }
           },
           {
+            "name": "rule_group",
+            "in": "query",
+            "description": "A URL-encoded TrackRuleGroup using artist ratings and favourites.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "include_play_stats",
             "in": "query",
             "description": "Include the caller's play count and most recent play time for each\nitem on this page.",
@@ -18894,6 +18921,15 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "rule_group",
+            "in": "query",
+            "description": "A URL-encoded TrackRuleGroup using artist ratings and favourites.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -70702,6 +70738,15 @@
           "offline"
         ]
       },
+      "NumberOperator": {
+        "type": "string",
+        "description": "Inclusive numeric comparisons used by release year rules.",
+        "enum": [
+          "is",
+          "at_least",
+          "at_most"
+        ]
+      },
       "NzbgetConnection": {
         "type": "object",
         "description": "NZBGet connection. NZBGet has no \"all categories\" wildcard, so an empty\ncategory lets NZBGet apply its own default. There is no post-processing\nfield: NZBGet decides unpack and repair per category, not per job.",
@@ -89695,6 +89740,32 @@
       },
       "TrackRule": {
         "oneOf": [
+          {
+            "type": "object",
+            "description": "The year used to sort this album.",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "year"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/NumberOperator"
+              },
+              "value": {
+                "type": "integer",
+                "format": "int32",
+                "maximum": 9999,
+                "minimum": 1
+              }
+            }
+          },
           {
             "type": "object",
             "description": "Filter by the caller's star rating on the track.",

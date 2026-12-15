@@ -56,6 +56,8 @@ function hasControlChars(value: string): boolean {
 /** Normalize a rule before serializing to the URL or API. */
 export function normalizeTrackRule(rule: TrackRule): TrackRule {
 	switch (rule.field) {
+		case 'year':
+			return { field: 'year', op: rule.op, value: rule.value };
 		case 'rating':
 			return rule.op === 'is_unrated'
 				? { field: 'rating', op: 'is_unrated' }
@@ -72,6 +74,10 @@ export function normalizeTrackRule(rule: TrackRule): TrackRule {
 /** Plain-English inline error for one rule, or `null` when valid. */
 export function validateTrackRule(rule: TrackRule): string | null {
 	switch (rule.field) {
+		case 'year':
+			return Number.isInteger(rule.value) && rule.value > 0 && rule.value <= 9999
+				? null
+				: 'Enter a year from 1 to 9999.';
 		case 'rating':
 			if (rule.op === 'is_unrated') return null;
 			if (
@@ -107,6 +113,8 @@ export function validateTrackRule(rule: TrackRule): string | null {
 /** Default starter rule for a given field when switching fields or adding a rule. */
 export function defaultRuleForField(field: TrackRule['field']): TrackRule {
 	switch (field) {
+		case 'year':
+			return { field: 'year', op: 'is', value: new Date().getFullYear() };
 		case 'rating':
 			return { field: 'rating', op: 'at_least', value: 4 };
 		case 'favorite':

@@ -36,6 +36,8 @@ Tracks, and Favourites > Tracks, sort by date added, title, artist (then album a
 
 In smart filters, search the genres in your library and pick a tag by name and track count. Saved rules keep their genre even when it no longer appears in the library.
 
+Use **Rules** on Albums to combine ratings, favourites, album artists, release years and genres. On Artists, combine ratings and favourites. Tracks and saved smart playlists can also filter by the album’s release year.
+
 To find incomplete albums, open the filter menu on the Albums list and turn on **Missing tracks**. It lists each copy whose confirmed edition has tracks you don't have, checked against the release details already on file, and each card says how many are missing, the same count the album page gives. A guessed edition is never listed, a video disc's tracks don't count, and a copy needs at least one file on the edition. A card opens that copy, where **Get the N missing tracks** requests them.
 
 An artist's page also has an "Appears on" section when they are credited on albums someone else leads, such as a guest or featured spot. It shows those albums and tracks, whether or not the artist has albums of their own, and the Contributors view of the Artists list counts them: an artist with albums of their own is listed there too. Albums credited to multiple album artists belong to each of those album artists rather than appearing under Contributors or "Appears on", while track-level guest spots remain under Contributors and "Appears on". When an album has an identification review waiting, curators see "Needs you: open its review" under its edition plate.
