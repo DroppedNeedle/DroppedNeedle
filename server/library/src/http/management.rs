@@ -52,6 +52,7 @@ pub fn routes() -> Routes<LibraryServices> {
         .admin(routes!(apply_management_preview))
         .admin(routes!(reissue_management_preview))
         .admin(routes!(replan_failed_management_job))
+        .admin(routes!(replan_blocked_management_operation))
         .admin(routes!(direct_organize_management))
         .admin(routes!(preview_management_sample))
         .admin(routes!(list_management_operations))
@@ -350,11 +351,19 @@ impl From<PlannedItem> for ManagementPlanItemView {
                     "SIDECAR_COLLISION" => "sidecar_collision",
                     _ => return None,
                 };
+                let dest_rel = if reason.code == "SIDECAR_COLLISION" {
+                    item.facts.collision_relative_path.clone()
+                } else {
+                    item.facts
+                        .collision_relative_path
+                        .clone()
+                        .or_else(|| item.dest_rel.clone())
+                };
                 Some(serde_json::json!({
                     "classification": classification,
                     "code": reason.code,
                     "destination_root_id": item.dest_root,
-                    "destination_relative_path": item.dest_rel,
+                    "destination_relative_path": dest_rel,
                     "message": reason.message,
                 }))
             })
@@ -1100,6 +1109,36 @@ pub async fn replan_failed_management_job(
 ) -> Result<Json<ManagementPreviewCreatedResponse>, ApiError> {
     let handle = blocking(move || {
         management.replan_failed(&job_id, &body.idempotency_key, caller.user_id())
+    })
+    .await?;
+    Ok(Json(handle.into()))
+}
+
+/// Spawn a fresh editable preview containing only the live albums that were
+/// blocked or stale in a management job.
+#[utoipa::path(
+    post,
+    tag = "library management",
+    path = "/api/v3/library/management/operations/{job_id}/replan-blocked",
+    params(("job_id" = String, Path, description = "Management job id")),
+    request_body = ManagementReplanFailedBody,
+    responses(
+        (status = 200, description = "Re-plan preview queued", body = ManagementPreviewCreatedResponse),
+        (status = 400, description = "Bad body"),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Admin role required"),
+        (status = 404, description = "Unknown job"),
+        (status = 409, description = "Job still running, no blocked live albums remain, or library off"),
+    )
+)]
+pub async fn replan_blocked_management_operation(
+    State(management): State<Management>,
+    caller: Admin,
+    Path(job_id): Path<String>,
+    ValidJson(body): ValidJson<ManagementReplanFailedBody>,
+) -> Result<Json<ManagementPreviewCreatedResponse>, ApiError> {
+    let handle = blocking(move || {
+        management.replan_blocked(&job_id, &body.idempotency_key, caller.user_id())
     })
     .await?;
     Ok(Json(handle.into()))

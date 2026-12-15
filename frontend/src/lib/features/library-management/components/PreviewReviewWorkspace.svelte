@@ -196,6 +196,9 @@
 		)
 	);
 
+	// A run that already wrote its files is only looked at: nothing to select, re-plan or refresh.
+	const settledRun = $derived(preview?.mode === 'apply' || preview?.mode === 'automatic_apply');
+
 	const readyTotalCount = $derived(Math.max(0, preview?.summary?.ready_bundle_count ?? 0));
 	const planAlbumCount = $derived(Math.max(0, preview?.summary?.bundle_count ?? 0));
 	const needsCallCount = $derived(Math.max(0, preview?.summary?.needs_call_bundle_count ?? 0));
@@ -594,7 +597,7 @@
 			{#if isPlanning}
 				{@render planningCard(true)}
 			{:else}
-				{#if loadedPreview.stale || loadedPreview.expired}
+				{#if !settledRun && (loadedPreview.stale || loadedPreview.expired)}
 					{@const canRebuild = loadedPreview.mode === 'preview' && Boolean(onrefresh)}
 					{@const staleMessage =
 						loadedPreview.mode === 'undo'
@@ -732,7 +735,7 @@
 										<p class="mt-0.5 text-xs text-muted">{readyBreakdownNote}</p>
 									{/if}
 								</div>
-								{#if readyTotalCount > 0}
+								{#if readyTotalCount > 0 && !settledRun}
 									<label
 										class="flex cursor-pointer items-center gap-2 text-xs font-medium text-title"
 									>
@@ -833,7 +836,9 @@
 												checked={isAlbumSelected(album.bundle_ordinal)}
 												hiddenWarnings={listWarnings}
 												expanded={expandedBundle === album.bundle_ordinal}
-												ontogglecheck={() => toggleAlbumSelection(album.bundle_ordinal)}
+												ontogglecheck={settledRun
+													? undefined
+													: () => toggleAlbumSelection(album.bundle_ordinal)}
 												ontoggleexpand={() =>
 													(expandedBundle =
 														expandedBundle === album.bundle_ordinal ? null : album.bundle_ordinal)}
@@ -873,7 +878,9 @@
 												checked={isAlbumSelected(album.bundle_ordinal)}
 												hiddenWarnings={listWarnings}
 												expanded={expandedBundle === album.bundle_ordinal}
-												ontogglecheck={() => toggleAlbumSelection(album.bundle_ordinal)}
+												ontogglecheck={settledRun
+													? undefined
+													: () => toggleAlbumSelection(album.bundle_ordinal)}
 												ontoggleexpand={() =>
 													(expandedBundle =
 														expandedBundle === album.bundle_ordinal ? null : album.bundle_ordinal)}
@@ -896,8 +903,10 @@
 											(expandedBundle =
 												expandedBundle === album.bundle_ordinal ? null : album.bundle_ordinal)}
 										onselecttrack={(item) => openTrackDrawer(album, item)}
-										onresolveedition={bucket === 'needs_call' ? openResolveEdition : undefined}
-										onreplan={bucket === 'needs_call' ? handleReplan : undefined}
+										onresolveedition={bucket === 'needs_call' && !settledRun
+											? openResolveEdition
+											: undefined}
+										onreplan={bucket === 'needs_call' && !settledRun ? handleReplan : undefined}
 									/>
 								{/each}
 							{/if}

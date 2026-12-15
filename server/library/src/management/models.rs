@@ -424,6 +424,10 @@ pub struct JobIntent {
     /// so post-queue `enabled: false` checks still apply during planning and staleness checks.
     #[serde(default)]
     pub enforce_enabled_roots: bool,
+    /// Subset kind (`"failed"` or `"blocked"`) recorded by `replan_subset` so
+    /// replaying the same idempotency key across the two endpoints is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replan_subset_kind: Option<String>,
 }
 
 /// Mode for undoing an applied management operation.
@@ -688,6 +692,10 @@ pub struct ItemFacts {
     pub catalog_track_number: Option<i64>,
     pub catalog_disc_number: Option<i64>,
     pub reason: Option<ItemReason>,
+    /// Actual library-relative path that collided (for example a sidecar path
+    /// rather than the audio file's destination).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collision_relative_path: Option<String>,
 }
 
 /// One desired field value.
@@ -806,6 +814,10 @@ pub struct Summary {
     #[schema(required = true)]
     #[serde(default)]
     pub organized_bundle_count: i64,
+    /// Unfiltered album bundles without blockers that had at least one deferred enrichment source.
+    #[schema(required = true)]
+    #[serde(default)]
+    pub deferred_bundle_count: i64,
     #[schema(required = true)]
     #[serde(default)]
     pub eligible_count: i64,

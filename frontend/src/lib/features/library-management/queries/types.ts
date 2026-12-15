@@ -178,6 +178,8 @@ export type ScriptPreviewFault = Schemas['ScriptPreviewFault'];
 export type ExampleAlbum = Schemas['ExampleAlbum'];
 
 export type ManagementOverviewResponse = Schemas['ManagementOverviewResponse'];
+/** The newest manual Direct Organize run, while it left albums to look at. */
+export type ManagementRecentDirectRun = Schemas['OverviewRecentDirectRun'];
 export type AlbumBucket = Schemas['AlbumBucket'];
 export type AlbumRiskTier = Schemas['AlbumRiskTier'];
 export type ApplySelection = Schemas['ApplySelection'];

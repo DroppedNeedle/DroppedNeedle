@@ -48,6 +48,7 @@ pub mod script_preview;
 pub mod selection;
 pub mod service;
 pub mod settings;
+pub(crate) mod sidecars;
 pub(crate) mod sql;
 pub mod store;
 pub mod tag_edit;

@@ -177,6 +177,8 @@ impl Management {
                 let pinned = Self::pinned(snapshot).ok();
                 let (fallback_profile_id, _) = snapshot.profile_label();
                 let sandbox = self.parts.publishing.publish_sandbox().ok();
+                let prefer_local_cover_art = self.parts.settings.prefer_local_cover_art();
+                let mut applied_scripts = super::organized::AppliedScripts::default();
                 struct Mark {
                     track_id: String,
                     album_id: String,
@@ -189,83 +191,115 @@ impl Management {
                     found: Option<String>,
                     sources_deferred: bool,
                 }
-                let marks: Vec<Mark> = written
-                    .filter_map(|item| {
-                        let track_id = item.track_id.clone()?;
-                        let root = item.dest_root.clone().unwrap_or(item.source_root.clone());
-                        let rel = item.dest_rel.clone().unwrap_or(item.source_rel.clone());
-                        let (profile_id, profile_revision, naming_revision) = match pinned.as_ref()
-                        {
-                            Some(p) if p.has_root_profiles() => {
-                                let root_pinned = p.for_root(&item.source_root);
-                                (
-                                    root_pinned.profile.id.clone(),
-                                    root_pinned.profile.revision.clone(),
-                                    crate::management::settings::naming_policy_revision(
-                                        &root_pinned.naming_script,
-                                        root_pinned.multi_disc_naming_script.as_ref(),
-                                    ),
-                                )
-                            }
-                            Some(p) => (
-                                p.profile.id.clone(),
-                                snapshot.profile_revision.clone(),
-                                snapshot.naming_revision.clone(),
-                            ),
-                            None => (
-                                fallback_profile_id.clone(),
-                                snapshot.profile_revision.clone(),
-                                snapshot.naming_revision.clone(),
-                            ),
+                let mut marks: Vec<Mark> = Vec::new();
+                for item in written {
+                    let Some(track_id) = item.track_id.clone() else {
+                        continue;
+                    };
+                    let root = item.dest_root.clone().unwrap_or(item.source_root.clone());
+                    let rel = item.dest_rel.clone().unwrap_or(item.source_rel.clone());
+                    let sources_deferred = !item.diff.deferred_sources.is_empty();
+                    // Re-running an already-succeeded track during a transient
+                    // outage that planned zero changes must not downgrade its
+                    // `'succeeded'` state row to `'managed'` or queue a retry.
+                    if item.desired.plan.is_none()
+                        && sources_deferred
+                        && let (Some(p), Some(sb)) = (pinned.as_ref(), sandbox.as_ref())
+                    {
+                        let root_pinned = p.for_root(&item.source_root);
+                        let org_pins = super::service::RootOrganizedPins::from_pinned(
+                            root_pinned,
+                            prefer_local_cover_art,
+                        );
+                        let pins = org_pins.as_pins(snapshot.target_root_id.as_deref());
+                        let file = super::organized::FileAt {
+                            track_id: &track_id,
+                            root_id: &root,
+                            relative_path: &rel,
                         };
-                        let (path, found) =
-                            if item.desired.plan.is_none() && item.fingerprint.is_empty() {
-                                // Unchanged sibling whose source hash was deferred:
-                                // hash once and derive both path_revision and
-                                // written_sha256 from that same Hashed snapshot.
-                                match sandbox.as_ref().and_then(|sandbox| {
-                                    sandbox.resolve_no_symlink(&root, &rel).ok().and_then(
-                                        |file_path| {
-                                            crate::publish::paths::hash_regular_file(&file_path)
-                                                .ok()
-                                        },
-                                    )
-                                }) {
-                                    Some(hashed) => (
-                                        (hashed.stat.mtime_ns >= 0).then(|| {
-                                            super::automatic::path_revision_from_stat(
-                                                &root,
-                                                &rel,
-                                                hashed.stat,
-                                            )
-                                        }),
-                                        Some(hashed.sha256),
-                                    ),
-                                    None => (None, None),
-                                }
-                            } else {
-                                (
-                                    sandbox.as_ref().and_then(|sandbox| {
-                                        super::automatic::path_revision(sandbox, &root, &rel)
+                        if self
+                            .already_organized(
+                                &item.album_id,
+                                std::slice::from_ref(&file),
+                                &pins,
+                                sb,
+                                &mut applied_scripts,
+                            )
+                            .unwrap_or(false)
+                        {
+                            continue;
+                        }
+                    }
+                    let (profile_id, profile_revision, naming_revision) = match pinned.as_ref() {
+                        Some(p) if p.has_root_profiles() => {
+                            let root_pinned = p.for_root(&item.source_root);
+                            (
+                                root_pinned.profile.id.clone(),
+                                root_pinned.profile.revision.clone(),
+                                crate::management::settings::naming_policy_revision(
+                                    &root_pinned.naming_script,
+                                    root_pinned.multi_disc_naming_script.as_ref(),
+                                ),
+                            )
+                        }
+                        Some(p) => (
+                            p.profile.id.clone(),
+                            snapshot.profile_revision.clone(),
+                            snapshot.naming_revision.clone(),
+                        ),
+                        None => (
+                            fallback_profile_id.clone(),
+                            snapshot.profile_revision.clone(),
+                            snapshot.naming_revision.clone(),
+                        ),
+                    };
+                    let (path, found) =
+                        if item.desired.plan.is_none() && item.fingerprint.is_empty() {
+                            // Unchanged sibling whose source hash was deferred:
+                            // hash once and derive both path_revision and
+                            // written_sha256 from that same Hashed snapshot.
+                            match sandbox.as_ref().and_then(|sandbox| {
+                                sandbox
+                                    .resolve_no_symlink(&root, &rel)
+                                    .ok()
+                                    .and_then(|file_path| {
+                                        crate::publish::paths::hash_regular_file(&file_path).ok()
+                                    })
+                            }) {
+                                Some(hashed) => (
+                                    (hashed.stat.mtime_ns >= 0).then(|| {
+                                        super::automatic::path_revision_from_stat(
+                                            &root,
+                                            &rel,
+                                            hashed.stat,
+                                        )
                                     }),
-                                    (item.desired.plan.is_none() && !item.fingerprint.is_empty())
-                                        .then(|| item.fingerprint.clone()),
-                                )
-                            };
-                        Some(Mark {
-                            override_revision: self.override_revision(&item.album_id, &track_id),
-                            album_id: item.album_id.clone(),
-                            profile_id,
-                            profile_revision,
-                            naming_revision,
-                            path,
-                            found,
-                            sources_deferred: !item.diff.deferred_sources.is_empty(),
-                            track_id,
-                            root,
-                        })
-                    })
-                    .collect();
+                                    Some(hashed.sha256),
+                                ),
+                                None => (None, None),
+                            }
+                        } else {
+                            (
+                                sandbox.as_ref().and_then(|sandbox| {
+                                    super::automatic::path_revision(sandbox, &root, &rel)
+                                }),
+                                (item.desired.plan.is_none() && !item.fingerprint.is_empty())
+                                    .then(|| item.fingerprint.clone()),
+                            )
+                        };
+                    marks.push(Mark {
+                        override_revision: self.override_revision(&item.album_id, &track_id),
+                        album_id: item.album_id.clone(),
+                        profile_id,
+                        profile_revision,
+                        naming_revision,
+                        path,
+                        found,
+                        sources_deferred,
+                        track_id,
+                        root,
+                    });
+                }
                 let written_external_cover_hash: Option<String> = items
                     .iter()
                     .filter(|item| item.eligibility.writes())
@@ -318,8 +352,9 @@ impl Management {
                                 &mark.album_id,
                                 album.as_ref(),
                             )?;
-                            let is_local = release.as_deref().is_some_and(|release| {
+                            let is_synthetic = release.as_deref().is_some_and(|release| {
                                 release.starts_with(super::custom::LOCAL_PREFIX)
+                                    || release.starts_with(super::custom::CUSTOM_PREFIX)
                             });
                             let track = read_track_identity(tx, &mark.track_id)?;
                             let release_track = super::organized::applied_release_track(
@@ -328,10 +363,10 @@ impl Management {
                             );
                             let album_identity = album
                                 .map(|identity| identity.row_revision)
-                                .or_else(|| is_local.then_some(0));
+                                .or_else(|| is_synthetic.then_some(0));
                             let track_identity = track
                                 .map(|identity| identity.row_revision)
-                                .or_else(|| is_local.then_some(0));
+                                .or_else(|| is_synthetic.then_some(0));
                             let folder_artwork_hash = if let Some(hash) =
                                 written_external_cover_hash.as_ref()
                             {

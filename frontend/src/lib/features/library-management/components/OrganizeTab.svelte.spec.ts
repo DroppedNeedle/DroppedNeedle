@@ -82,6 +82,8 @@ const h = vi.hoisted(() => ({
 	directOrganize: vi.fn(),
 	createPreview: vi.fn(),
 	replanFailed: vi.fn(),
+	replanBlocked: vi.fn(),
+	workspace: {} as { initialBucket?: string },
 	undoRun: vi.fn(),
 	rememberToken: vi.fn(),
 	onPreviewChange: vi.fn()
@@ -93,9 +95,10 @@ vi.mock('$lib/stores/authStore.svelte', () => ({
 }));
 vi.mock('./NeedsCallQueue.svelte', () => ({ default: () => null }));
 vi.mock('./PreviewReviewWorkspace.svelte', () => ({
-	default: (_anchor: unknown, props: { ondiscard?: () => void }) => ({
-		close: async () => props.ondiscard?.()
-	})
+	default: (_anchor: unknown, props: { ondiscard?: () => void; initialBucket?: string }) => {
+		h.workspace = props;
+		return { close: async () => props.ondiscard?.() };
+	}
 }));
 vi.mock('$lib/utils/uuid', () => ({ createUuid: () => 'uuid-1' }));
 vi.mock('$lib/features/library-management/queries/LibraryManagementPreviewTokens', () => ({
@@ -119,6 +122,10 @@ vi.mock('$lib/features/library-management/queries/LibraryManagementMutations.sve
 	}),
 	createReplanFailedManagementJobMutation: () => ({
 		mutateAsync: h.replanFailed,
+		isPending: false
+	}),
+	createReplanBlockedManagementOperationMutation: () => ({
+		mutateAsync: h.replanBlocked,
 		isPending: false
 	}),
 	createUndoLibraryManagementOperationMutation: () => ({
@@ -150,6 +157,8 @@ const settingsFixture = h.settings.data;
 beforeEach(() => {
 	vi.clearAllMocks();
 	sessionStorage.clear();
+	localStorage.clear();
+	h.workspace = {};
 	h.shownPreview.data = undefined;
 	(h.settings as Record<string, unknown>).data = settingsFixture;
 	h.settings.isError = false;
@@ -208,7 +217,27 @@ beforeEach(() => {
 		preview_token: 'tok-1'
 	});
 	h.undoRun.mockResolvedValue({ status: 'applied', bundle_count: 5 });
+	h.replanBlocked.mockResolvedValue({ job_id: 'replan-1', preview_token: 'tok-r' });
+	h.replanFailed.mockResolvedValue({ job_id: 'retry-1', preview_token: 'tok-f' });
 });
+
+function lastRun(fields: Record<string, unknown>): Record<string, unknown> {
+	return {
+		job_id: 'run-1',
+		mode: 'apply',
+		phase: 'complete',
+		state: 'succeeded',
+		written_albums: 0,
+		organized_albums: 0,
+		failed_albums: 0,
+		blocked_albums: 0,
+		deferred_albums: 0,
+		stale_albums: 0,
+		stale: false,
+		updated_at: 1,
+		...fields
+	};
+}
 
 describe('OrganizeTab', () => {
 	it('confirms Try it on 5 albums with a paper dialog and sends live revision on confirmed Undo', async () => {
@@ -274,6 +303,149 @@ describe('OrganizeTab', () => {
 		await expect
 			.element(page.getByText(/Could not check the sample run status/))
 			.not.toBeInTheDocument();
+	});
+
+	it("shows the last run's blocked, failed and deferred albums in one bar with their actions", async () => {
+		(h.overview.data as Record<string, unknown>).last_direct_run = lastRun({
+			written_albums: 180,
+			organized_albums: 4,
+			failed_albums: 2,
+			blocked_albums: 4,
+			deferred_albums: 12
+		});
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+
+		await expect.element(page.getByText('Last run organized 184 albums.')).toBeVisible();
+		await expect.element(page.getByText('4 blocked', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('2 failed', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('12 finish later', { exact: true })).toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: 'View run' }))
+			.toHaveAttribute('href', expect.stringContaining('/library/management/operations/run-1'));
+
+		await page.getByRole('button', { name: 'Re-plan failed' }).click();
+		expect(h.replanFailed).toHaveBeenCalledWith({
+			jobId: 'run-1',
+			request: { idempotency_key: 'uuid-1' }
+		});
+
+		await page.getByRole('button', { name: 'Review blocked' }).click();
+		expect(h.replanBlocked).toHaveBeenCalledWith({
+			jobId: 'run-1',
+			request: { idempotency_key: 'uuid-1' }
+		});
+		expect(h.rememberToken).toHaveBeenCalledWith('replan-1', 'tok-r');
+		expect(h.onPreviewChange).toHaveBeenLastCalledWith('replan-1');
+		expect(h.workspace.initialBucket).toBe('needs_call');
+
+		await page.getByRole('button', { name: 'Dismiss' }).click();
+		await expect.element(page.getByText('Last run organized 184 albums.')).not.toBeInTheDocument();
+	});
+
+	it('opens a parked run on its blocked albums as it is, or reviews again when it went out of date', async () => {
+		(h.overview.data as Record<string, unknown>).last_direct_run = lastRun({
+			state: 'ready',
+			phase: 'ready',
+			blocked_albums: 4
+		});
+		const parked = await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+
+		await expect
+			.element(page.getByText('Nothing was organized. 4 albums are blocked.'))
+			.toBeVisible();
+		await expect.element(page.getByRole('link', { name: 'View run' })).not.toBeInTheDocument();
+		await page.getByRole('button', { name: 'Review blocked' }).click();
+		expect(h.replanBlocked).not.toHaveBeenCalled();
+		expect(h.onPreviewChange).toHaveBeenLastCalledWith('run-1');
+		expect(h.workspace.initialBucket).toBe('needs_call');
+		parked.unmount();
+
+		(h.overview.data as Record<string, unknown>).last_direct_run = lastRun({
+			state: 'ready',
+			phase: 'ready',
+			stale: true
+		});
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+		await expect
+			.element(page.getByText('Nothing was organized: the plan went out of date.'))
+			.toBeVisible();
+		await page.getByRole('button', { name: 'Review changes', exact: true }).click();
+		expect(h.createPreview).toHaveBeenCalled();
+	});
+
+	it.each([
+		[
+			{ state: 'ready', phase: 'ready', stale: false, blocked_albums: 0, stale_albums: 0 },
+			'Nothing was organized. Check that the library is turned on, then try again.',
+			['Review changes', 'Dismiss']
+		],
+		[
+			{ state: 'ready', phase: 'ready', organized_albums: 3, blocked_albums: 2 },
+			'Last run organized 3 albums.',
+			['Review blocked', 'Dismiss']
+		],
+		[
+			{ state: 'failed', phase: 'planning' },
+			'Last run failed before applying changes.',
+			['View run', 'Dismiss']
+		],
+		[
+			{ state: 'failed', written_albums: 7 },
+			'Last run organized 7 albums before it stopped.',
+			['View run', 'Dismiss']
+		]
+	])(
+		'says what held a parked or failed run back without claiming nothing changed',
+		async (run, text, actions) => {
+			(h.overview.data as Record<string, unknown>).last_direct_run = lastRun(run);
+			await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+
+			const bar = page.getByRole('status').filter({ hasText: text });
+			await expect.element(bar).toBeVisible();
+			if (!text.startsWith('Nothing')) {
+				await expect.element(page.getByText(/Nothing was organized/)).not.toBeInTheDocument();
+			}
+			for (const name of actions) {
+				const role = name === 'View run' ? 'link' : 'button';
+				await expect.element(bar.getByRole(role, { name, exact: true })).toBeVisible();
+			}
+		}
+	);
+
+	it('stops the Try-5 spinner when the run parks with every album blocked, showing one bar', async () => {
+		h.tryFiveOp.data = {
+			job_id: 'job-try-5',
+			state: 'ready',
+			operation_row_revision: 4,
+			succeeded_count: 0,
+			failed_count: 0,
+			undo_available_count: 0,
+			summary: { bundle_count: 5, needs_call_bundle_count: 5 }
+		};
+		(h.overview.data as Record<string, unknown>).last_direct_run = lastRun({
+			job_id: 'job-try-5',
+			state: 'ready',
+			phase: 'ready',
+			blocked_albums: 5
+		});
+		sessionStorage.setItem('dn:mgmt:try-five', JSON.stringify({ jobId: 'job-try-5', count: 5 }));
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+
+		await expect
+			.element(page.getByText('None of the 5 could be organized. 5 are blocked.'))
+			.toBeVisible();
+		await expect.element(page.getByText('Organizing 5 albums...')).not.toBeInTheDocument();
+		await expect.element(page.getByText(/^Nothing was organized/)).not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('button', { name: /Organize the other/ }))
+			.not.toBeInTheDocument();
+		await page.getByRole('button', { name: 'Review blocked' }).click();
+		expect(h.onPreviewChange).toHaveBeenLastCalledWith('job-try-5');
+		expect(h.workspace.initialBucket).toBe('needs_call');
+
+		await page.getByRole('button', { name: 'Dismiss' }).click();
+		await expect.element(page.getByText(/could be organized/)).not.toBeInTheDocument();
+		await expect.element(page.getByText(/^Nothing was organized/)).not.toBeInTheDocument();
 	});
 
 	it('disables Undo while Try-5 is still running and opens MixedUndoSheet on needs_review', async () => {

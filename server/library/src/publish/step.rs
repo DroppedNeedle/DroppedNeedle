@@ -436,7 +436,8 @@ fn unplaced_destination_taken(journal: &FileJournal) -> RowStep {
                 journal.dest_root, journal.dest_rel
             )
             .into(),
-        ),
+        )
+        .file(&journal.dest_root, &journal.dest_rel),
     })
 }
 
@@ -451,7 +452,8 @@ fn taken_or_changed(journal: &FileJournal, what: &str) -> RowStep {
         ),
         error: PublishError::Collision(
             format!("{}:{} {what}", journal.dest_root, journal.dest_rel).into(),
-        ),
+        )
+        .file(&journal.dest_root, &journal.dest_rel),
     })
 }
 
@@ -1610,7 +1612,8 @@ impl Run<'_> {
                         reason: format!("journal {} temp dir name is taken", journal.id),
                         error: PublishError::Collision(
                             format!("dir rename temp collision: {}", journal.dest_rel).into(),
-                        ),
+                        )
+                        .file(&journal.dest_root, &journal.dest_rel),
                     }));
                 }
                 return Err(PublishError::from(error));
@@ -1629,7 +1632,8 @@ impl Run<'_> {
                         reason: format!("journal {} destination dir name is taken", journal.id),
                         error: PublishError::Collision(
                             format!("dir rename dest collision: {}", journal.dest_rel).into(),
-                        ),
+                        )
+                        .file(&journal.dest_root, &journal.dest_rel),
                     }));
                 }
                 return Err(PublishError::from(error));

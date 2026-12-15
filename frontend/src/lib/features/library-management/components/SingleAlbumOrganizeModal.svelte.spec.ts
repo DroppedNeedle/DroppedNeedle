@@ -24,6 +24,13 @@ const SECOND_PROFILE_ID = 'd3852334-eb8d-6342-cdf6-8dfbe38c18ea';
 const TAKEN_OVER_WARNING =
 	'This album is left unmanaged because its files were changed outside DroppedNeedle. Applying this preview overwrites those changes.';
 
+const UNREADABLE_TRACKS = [
+	'Radiohead/In Rainbows/06 - Faust Arp.flac',
+	'Radiohead/In Rainbows/07 - Reckoner.flac',
+	'Radiohead/In Rainbows/08 - House of Cards.flac',
+	'Radiohead/In Rainbows/09 - Jigsaw Falling Into Place.flac'
+];
+
 const rootOverrides: LibraryManagementRootOverrides = {
 	metadata_enabled: true,
 	genres_enabled: false,
@@ -441,6 +448,37 @@ describe('SingleAlbumOrganizeModal', () => {
 						code: 'PATH_COLLISION_DIFFERENT',
 						message: 'A different file is already at that path.',
 						action: 'Open the full preview to resolve the collision.'
+					},
+					capability: {
+						...samplePlanItem.capability,
+						blockers: ['A different file is already at that path.']
+					}
+				},
+				...UNREADABLE_TRACKS.map((path, index) => ({
+					...samplePlanItem,
+					ordinal: 10 + index,
+					local_track_id: `track-unreadable-${index}`,
+					source_relative_path: path,
+					eligibility: 'blocked',
+					reason_code: 'FILE_UNREADABLE',
+					reason: {
+						code: 'FILE_UNREADABLE',
+						message: `The file ${path} could not be read, so its tags are unknown.`,
+						action:
+							'Check that the file exists and the server can read it, then rescan the library.'
+					}
+				})),
+				{
+					...samplePlanItem,
+					ordinal: 3,
+					local_track_id: 'track-4',
+					source_relative_path: 'Unsorted/02 Paranoid Android.flac',
+					eligibility: 'blocked',
+					reason_code: 'BUNDLE_BLOCKED',
+					reason: {
+						code: 'BUNDLE_BLOCKED',
+						message: 'Another file in this album is blocked.',
+						action: ''
 					}
 				}
 			]),
@@ -459,6 +497,24 @@ describe('SingleAlbumOrganizeModal', () => {
 		await expect.element(page.getByText(TAKEN_OVER_WARNING)).toBeVisible();
 		expect(page.getByText(TAKEN_OVER_WARNING).elements()).toHaveLength(1);
 		await expect.element(page.getByText(/Different file already at the destination/)).toBeVisible();
+		const blocked = page.getByRole('status').filter({ hasText: '5 files stop this album' });
+		await expect.element(blocked.getByText('The other file waits with it.')).toBeVisible();
+		expect(blocked.getByText('A different file is already at that path.').elements()).toHaveLength(
+			1
+		);
+		await expect.element(blocked.getByText('Unsorted/01 Airbag.flac')).toBeVisible();
+		await expect.element(blocked.getByText(/Another file in this album/)).not.toBeInTheDocument();
+		expect(blocked.getByText('File metadata could not be read').elements()).toHaveLength(1);
+		expect(blocked.getByText(/Check that the file exists/).elements()).toHaveLength(1);
+		await expect
+			.element(blocked.getByText(/could not be read, so its tags/))
+			.not.toBeInTheDocument();
+		for (const path of UNREADABLE_TRACKS.slice(0, 3)) {
+			await expect.element(blocked.getByText(path, { exact: true })).toBeVisible();
+		}
+		await expect.element(blocked.getByText(UNREADABLE_TRACKS[3])).not.toBeVisible();
+		await blocked.getByText('and 1 more file').click();
+		await expect.element(blocked.getByText(UNREADABLE_TRACKS[3])).toBeVisible();
 		await expect
 			.element(page.getByRole('link', { name: /Full preview/i }).first())
 			.toHaveAttribute(
@@ -548,6 +604,74 @@ describe('SingleAlbumOrganizeModal', () => {
 		await expect
 			.element(page.getByRole('link', { name: /View operation/i }))
 			.toHaveAttribute('href', expect.stringContaining('/library/management/operations/op-42'));
+	});
+
+	it("names each failed file's own reason when organizing fails", async () => {
+		fakeApi({
+			'GET /api/v3/settings/library-management': baseSettings(),
+			'GET /api/v3/settings/library/policy-tree': singleRootTree(),
+			'POST /api/v3/library/management/previews': {
+				job_id: 'preview-1',
+				preview_token: 'token-1',
+				created_at: 1700000000,
+				expires_at: 1700086400,
+				existing: false
+			},
+			'GET /api/v3/library/management/previews/{job_id}': previewDetail(),
+			'GET /api/v3/library/management/previews/{job_id}/items': planItems([samplePlanItem]),
+			'POST /api/v3/library/management/previews/{job_id}/apply': {
+				id: 'op-9',
+				kind: 'library_management',
+				state: 'queued',
+				row_revision: 1,
+				created_at: 1700000010,
+				updated_at: 1700000010,
+				progress: null
+			} as unknown as RouteData<'POST /api/v3/library/management/previews/{job_id}/apply'>,
+			'GET /api/v3/library/management/operations/{job_id}': previewDetail({
+				job_id: 'op-9',
+				mode: 'apply',
+				phase: 'complete',
+				state: 'failed',
+				ready_for_confirmation: false,
+				failed_count: 1,
+				terminal_code: 'APPLY_FAILED'
+			}),
+			'GET /api/v3/library/management/operations/{job_id}/results': {
+				items: [
+					{
+						work_state: 'failed',
+						failure_code: 'SIDECAR_COLLISION',
+						failure_reason: {
+							code: 'SIDECAR_COLLISION',
+							message:
+								'Radiohead/OK Computer (1997)/01 - Airbag.lrc already exists at the destination, and files are never overwritten.',
+							action: ''
+						},
+						journal_states: [],
+						plan: samplePlanItem,
+						result: {}
+					}
+				],
+				next_cursor: null
+			} as unknown as RouteData<'GET /api/v3/library/management/operations/{job_id}/results'>
+		});
+
+		await renderWithQuery(SingleAlbumOrganizeModal, {
+			open: true,
+			albumId: 'album-1',
+			albumTitle: 'OK Computer'
+		});
+		await page.getByRole('button', { name: 'Apply changes' }).click();
+
+		const failed = page.getByRole('alert');
+		await expect.element(failed.getByText('Organizing failed')).toBeVisible();
+		await expect
+			.element(failed.getByText(/01 - Airbag\.lrc already exists at the destination/))
+			.toBeVisible();
+		await expect
+			.element(failed.getByRole('link', { name: 'View run' }))
+			.toHaveAttribute('href', expect.stringContaining('/library/management/operations/op-9'));
 	});
 
 	it('respects folder artwork overrides and hasMusicBrainzLink for Refresh cover visibility', async () => {
@@ -1054,7 +1178,7 @@ describe('SingleAlbumOrganizeModal', () => {
 		await expect.element(page.getByRole('button', { name: 'Refresh cover' })).toBeVisible();
 		blockedAfterRefresh = true;
 		await page.getByRole('button', { name: 'Refresh cover' }).click();
-		await vi.waitFor(() => expect(page.getByText('1 file blocked')).toBeVisible());
+		await vi.waitFor(() => expect(page.getByText('1 file stops this album')).toBeVisible());
 		await expect
 			.element(page.getByText('Archive cover fetched, but this rule set keeps existing local art.'))
 			.not.toBeInTheDocument();

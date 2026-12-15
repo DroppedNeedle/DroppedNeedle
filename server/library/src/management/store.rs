@@ -510,6 +510,8 @@ pub struct PreviewBucketCounts {
     pub ready: i64,
     pub needs_call: i64,
     pub organized: i64,
+    pub deferred: i64,
+    pub stale: i64,
 }
 
 /// Count album bundles in each review bucket for `job_id` without view filters.
@@ -525,6 +527,8 @@ pub fn preview_album_bucket_counts(
                 ready: row.get(0)?,
                 needs_call: row.get(1)?,
                 organized: row.get(2)?,
+                deferred: row.get(3)?,
+                stale: row.get(4)?,
             })
         },
     )
@@ -721,10 +725,23 @@ pub fn failed_live_albums(conn: &Connection, job_id: &str) -> rusqlite::Result<V
     rows.collect()
 }
 
-/// True when `album_id` is live, has an accepted match, is not excluded, and
-/// is not taken over.
+/// Distinct live album ids with at least one blocked or stale plan item in `job_id`.
+pub fn blocked_live_albums(conn: &Connection, job_id: &str) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare_cached(sql::BLOCKED_LIVE_ALBUMS.text())?;
+    let rows = stmt.query_map(params![job_id], |row| row.get(0))?;
+    rows.collect()
+}
+
+/// True when `album_id` is live, has an accepted match or unflagged custom
+/// edition, is not excluded, is not taken over, and has no non-deferred queue error.
 pub fn album_clean_confirmed(conn: &Connection, album_id: &str) -> rusqlite::Result<bool> {
     conn.prepare_cached(sql::ALBUM_CLEAN_CONFIRMED.text())?
+        .query_row(params![album_id], |row| row.get(0))
+}
+
+/// True when `album_id` currently has an active `SOURCES_DEFERRED` automatic retry row.
+pub fn album_has_deferred_retry(conn: &Connection, album_id: &str) -> rusqlite::Result<bool> {
+    conn.prepare_cached(sql::ALBUM_HAS_DEFERRED_RETRY.text())?
         .query_row(params![album_id], |row| row.get(0))
 }
 

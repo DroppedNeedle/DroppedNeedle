@@ -502,3 +502,79 @@ export function sharedWarnings(perAlbum: string[][]): string[] {
 	const [first, ...rest] = perAlbum;
 	return first.filter((warning) => rest.every((list) => list.includes(warning)));
 }
+
+/** A file a plan writes beside an album's tracks. */
+export interface ManagementGeneratedFile {
+	kind: string;
+	path: string;
+}
+
+export function managementGeneratedFiles(
+	item: LibraryManagementPlanItem
+): ManagementGeneratedFile[] {
+	const raw = item.diff.generated;
+	if (!Array.isArray(raw)) return [];
+	return raw.flatMap((entry) => {
+		if (!isRecord(entry) || typeof entry.destination_relative_path !== 'string') return [];
+		const kind = typeof entry.kind === 'string' ? entry.kind : 'file';
+		return [{ kind, path: entry.destination_relative_path }];
+	});
+}
+
+export function managementSidecarLine(sidecar: Record<string, unknown>): string {
+	const src = sidecar.source_relative_path;
+	const dst = sidecar.destination_relative_path;
+	if (typeof src === 'string' && typeof dst === 'string') {
+		return `${src} -> ${dst}`;
+	}
+	return formatManagementValue(sidecar);
+}
+
+export function managementArtworkLine(choice: Record<string, unknown>): string {
+	const kind =
+		typeof choice.output_kind === 'string' ? titleManagementValue(choice.output_kind) : 'Artwork';
+	const imageType =
+		typeof choice.image_type === 'string' ? titleManagementValue(choice.image_type) : null;
+	const dims =
+		typeof choice.width === 'number' && typeof choice.height === 'number'
+			? `${choice.width.toLocaleString()} x ${choice.height.toLocaleString()} px`
+			: null;
+	const destination =
+		typeof choice.destination_relative_path === 'string' ? choice.destination_relative_path : null;
+	return [[kind, imageType].filter(Boolean).join(' · '), dims, destination]
+		.filter(Boolean)
+		.join(' · ');
+}
+
+export function compactManagementValue(value: unknown): { display: string; full: string } {
+	const full = formatManagementValue(value);
+	if (full.length <= 72) return { display: full, full };
+	return {
+		display: `${full.slice(0, 44)}... (${full.length.toLocaleString()} chars)`,
+		full
+	};
+}
+
+export function managementPathChanged(item: LibraryManagementPlanItem): boolean {
+	return Boolean(
+		item.destination_relative_path &&
+		(item.destination_relative_path !== item.source_relative_path ||
+			item.destination_root_id !== item.source_root_id)
+	);
+}
+
+export function managementTagChanges(item: LibraryManagementPlanItem) {
+	return [...managementFieldDiffs(item), ...managementCustomTagDiffs(item)].filter(
+		(diff) => diff.operation !== 'unchanged' && diff.operation !== 'preserve'
+	);
+}
+
+export function managementDetailSummary(item: LibraryManagementPlanItem): string {
+	const parts: string[] = [];
+	const tagCount = managementTagChanges(item).length + managementScrubbedRawTags(item).length;
+	if (tagCount > 0) parts.push(managementQuantity(tagCount, 'tag'));
+	if (item.artwork_choices.length > 0) parts.push('artwork');
+	const sidecarCount = managementSidecars(item).length + managementGeneratedFiles(item).length;
+	if (sidecarCount > 0) parts.push(managementQuantity(sidecarCount, 'sidecar'));
+	return parts.length ? `Details (${parts.join(', ')})` : 'Details';
+}

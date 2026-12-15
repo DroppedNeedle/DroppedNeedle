@@ -5680,6 +5680,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/library/management/operations/{job_id}/replan-blocked": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Spawn a fresh editable preview containing only the live albums that were
+         *     blocked or stale in a management job.
+         */
+        post: operations["replan_blocked_management_operation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/library/management/operations/{job_id}/results": {
         parameters: {
             query?: never;
@@ -22130,11 +22150,12 @@ export interface components {
          * @enum {string}
          */
         ManagementOverrideMode: "replace" | "preserve" | "clear";
-        /** @description Pipeline counts, per-root breakdown, active job, and recent undoable apply. */
+        /** @description Pipeline counts, per-root breakdown, active job, recent direct run, and recent undoable apply. */
         ManagementOverviewResponse: {
             active_job?: null | components["schemas"]["OverviewActiveJob"];
             /** Format: int64 */
             excluded_albums: number;
+            last_direct_run?: null | components["schemas"]["OverviewRecentDirectRun"];
             /** Format: int64 */
             matched_albums: number;
             /** Format: int64 */
@@ -22480,6 +22501,11 @@ export interface components {
             blocked_count: number;
             /** Format: int64 */
             bundle_count: number;
+            /**
+             * Format: int64
+             * @description Unfiltered album bundles without blockers that had at least one deferred enrichment source.
+             */
+            deferred_bundle_count: number;
             deferred_sources: {
                 [key: string]: number;
             };
@@ -23843,6 +23869,31 @@ export interface components {
             succeeded_count: number;
             /** Format: double */
             updated_at: number;
+        };
+        /**
+         * @description Most recent manual Direct Organize run when it left blocked, failed,
+         *     deferred, or review-parked albums for the administrator to see.
+         */
+        OverviewRecentDirectRun: {
+            /** Format: int64 */
+            blocked_albums: number;
+            /** Format: int64 */
+            deferred_albums: number;
+            /** Format: int64 */
+            failed_albums: number;
+            job_id: string;
+            mode: string;
+            /** Format: int64 */
+            organized_albums: number;
+            phase: components["schemas"]["ManagementPhase"];
+            stale: boolean;
+            /** Format: int64 */
+            stale_albums: number;
+            state: components["schemas"]["OperationState"];
+            /** Format: double */
+            updated_at: number;
+            /** Format: int64 */
+            written_albums: number;
         };
         /** @description Per-root summary in the Library Management overview. */
         OverviewRootSummary: {
@@ -49521,6 +49572,78 @@ export interface operations {
             };
             /** @description Unknown job */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    replan_blocked_management_operation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Management job id */
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManagementReplanFailedBody"];
+            };
+        };
+        responses: {
+            /** @description Re-plan preview queued */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagementPreviewCreatedResponse"];
+                };
+            };
+            /** @description Bad body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown job */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Job still running, no blocked live albums remain, or library off */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

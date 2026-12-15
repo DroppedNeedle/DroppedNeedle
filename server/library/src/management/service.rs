@@ -13,13 +13,13 @@ use droppedneedle_kernel::db::Lane;
 
 use super::enrich::PlanEnrichmentMode;
 use super::models::{
-    AlbumFilter, AlbumPage, ApplySelection, HistoryFilter, HistoryItem, ItemFilter, ItemPage,
-    ItemScope, JobDetail, JobIntent, JobMode, MAX_SELECTION_IDS, ManagementError, Origin,
-    PinnedProfile, PlannedItem, PreviewHandle, ResultPage, Revisions, Selection, SelectionKind,
-    Summary, TagEditMode, TagScope, UndoBlockedBundle, UndoCleanBundle, UndoMode, UndoOutcome,
-    UndoRequest,
+    AlbumBucket, AlbumFilter, AlbumPage, ApplySelection, Eligibility, HistoryFilter, HistoryItem,
+    ItemFilter, ItemPage, ItemScope, JobDetail, JobIntent, JobMode, MAX_SELECTION_IDS,
+    ManagementError, Origin, PinnedProfile, PlannedItem, PreviewHandle, ResultPage, Revisions,
+    Selection, SelectionKind, Summary, TagEditMode, TagScope, UndoBlockedBundle, UndoCleanBundle,
+    UndoMode, UndoOutcome, UndoRequest, classify_album_bucket,
 };
-use super::organized::{self, AppliedScripts, FileAt, OrganizedPins};
+use super::organized::{self, AppliedScripts, FileAt, OrganizedPins, RecordMode};
 use super::planner::{self, PlanContext};
 use super::profile::{self, CompiledScripts};
 use super::reasons::{self, ItemReason};
@@ -185,9 +185,40 @@ pub const NO_MANAGED_FOLDERS: crate::reasons::Reason = crate::reasons::Reason {
     action: "Turn on at least one folder in Rules first.",
 };
 
+/// Which subset of albums to carry into a fresh preview from an existing job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplanSubsetKind {
+    Failed,
+    Blocked,
+}
+
+impl ReplanSubsetKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Failed => "failed",
+            Self::Blocked => "blocked",
+        }
+    }
+}
+
+enum DirectPark {
+    Off,
+    Stale(Vec<String>),
+}
+
+enum DirectFinish {
+    None,
+    Applied,
+    Unchanged(Vec<i64>),
+    ParkedOff,
+    ParkedStale(Vec<String>),
+    ParkedExpired,
+    ParkedBlocked,
+}
+
 /// Owned per-root pin values used to build [`OrganizedPins`] without repeated
 /// hashing or cloning across albums.
-struct RootOrganizedPins {
+pub(super) struct RootOrganizedPins {
     profile_id: String,
     profile_revision: String,
     older_profile_revisions: Vec<String>,
@@ -198,7 +229,7 @@ struct RootOrganizedPins {
 }
 
 impl RootOrganizedPins {
-    fn from_pinned(pinned: &PinnedProfile, prefer_local_cover_art: bool) -> Self {
+    pub(super) fn from_pinned(pinned: &PinnedProfile, prefer_local_cover_art: bool) -> Self {
         let embedded_enabled = pinned.profile.artwork.embedded_enabled;
         Self {
             profile_id: pinned.profile.id.clone(),
@@ -216,7 +247,7 @@ impl RootOrganizedPins {
         }
     }
 
-    fn as_pins<'a>(&'a self, expected_root: Option<&'a str>) -> OrganizedPins<'a> {
+    pub(super) fn as_pins<'a>(&'a self, expected_root: Option<&'a str>) -> OrganizedPins<'a> {
         OrganizedPins {
             profile_id: &self.profile_id,
             profile_revision: &self.profile_revision,
@@ -1187,9 +1218,14 @@ impl Management {
             .read_blocking("management.preview_bucket_counts", |conn| {
                 Ok::<_, ManagementError>(store::preview_album_bucket_counts(conn, job_id)?)
             })?;
-        summary.ready_bundle_count = buckets.ready;
-        summary.needs_call_bundle_count = buckets.needs_call;
-        summary.organized_bundle_count = buckets.organized;
+        if buckets.ready + buckets.needs_call + buckets.organized + buckets.deferred > 0
+            || summary.bundle_count == 0
+        {
+            summary.ready_bundle_count = buckets.ready;
+            summary.needs_call_bundle_count = buckets.needs_call;
+            summary.organized_bundle_count = buckets.organized;
+            summary.deferred_bundle_count = buckets.deferred;
+        }
         let plan_cleared = expired_unapplied(&snapshot, now)
             && !matches!(
                 snapshot.job.state,
@@ -1700,6 +1736,27 @@ impl Management {
         idempotency_key: &str,
         actor: &str,
     ) -> Result<PreviewHandle, ManagementError> {
+        self.replan_subset(job_id, ReplanSubsetKind::Failed, idempotency_key, actor)
+    }
+
+    /// Spawn a fresh editable preview containing only the live albums that were
+    /// blocked or stale in job `job_id`. Blocking.
+    pub fn replan_blocked(
+        &self,
+        job_id: &str,
+        idempotency_key: &str,
+        actor: &str,
+    ) -> Result<PreviewHandle, ManagementError> {
+        self.replan_subset(job_id, ReplanSubsetKind::Blocked, idempotency_key, actor)
+    }
+
+    fn replan_subset(
+        &self,
+        job_id: &str,
+        kind: ReplanSubsetKind,
+        idempotency_key: &str,
+        actor: &str,
+    ) -> Result<PreviewHandle, ManagementError> {
         if idempotency_key.trim().is_empty() {
             return Err(ManagementError::Invalid(
                 "A request key is required.".to_owned(),
@@ -1712,16 +1769,29 @@ impl Management {
                 "Undo and restore jobs cannot be re-planned as profile previews.",
             ));
         }
-        if source.phase != ManagementPhase::Complete {
-            return Err(stale(
-                "Wait for this job to finish before re-planning its failed albums.",
-            ));
+        let phase_ok = match kind {
+            ReplanSubsetKind::Failed => source.phase == ManagementPhase::Complete,
+            ReplanSubsetKind::Blocked => {
+                matches!(
+                    source.phase,
+                    ManagementPhase::Complete | ManagementPhase::Ready
+                )
+            }
+        };
+        if !phase_ok {
+            let label = match kind {
+                ReplanSubsetKind::Failed => "failed",
+                ReplanSubsetKind::Blocked => "blocked",
+            };
+            return Err(stale(&format!(
+                "Wait for this job to finish before re-planning its {label} albums."
+            )));
         }
-        // Idempotent replay before re-querying failed albums or current settings.
+        // Idempotent replay before re-querying subset albums or current settings.
         if let Some(existing_id) = self
             .parts
             .db
-            .read_blocking("management.replan_failed_key", |conn| {
+            .read_blocking("management.replan_subset_key", |conn| {
                 Ok::<_, ManagementError>(store::job_for_key(conn, idempotency_key)?)
             })?
         {
@@ -1729,6 +1799,7 @@ impl Management {
             if existing.mode != JobMode::Preview.as_str()
                 || existing.linked_job_id.as_deref() != Some(job_id)
                 || existing.job.requested_by_user_id.as_deref() != Some(actor)
+                || existing.intent().replan_subset_kind.as_deref() != Some(kind.as_str())
             {
                 return Err(stale(
                     "This request key was already used for a different preview. Make the preview again.",
@@ -1750,17 +1821,26 @@ impl Management {
         let album_ids = self
             .parts
             .db
-            .read_blocking("management.failed_live_albums", |conn| {
-                Ok::<_, ManagementError>(store::failed_live_albums(conn, job_id)?)
+            .read_blocking("management.replan_subset_albums", |conn| match kind {
+                ReplanSubsetKind::Failed => {
+                    Ok::<_, ManagementError>(store::failed_live_albums(conn, job_id)?)
+                }
+                ReplanSubsetKind::Blocked => {
+                    Ok::<_, ManagementError>(store::blocked_live_albums(conn, job_id)?)
+                }
             })?;
+        let label = match kind {
+            ReplanSubsetKind::Failed => "failed",
+            ReplanSubsetKind::Blocked => "blocked",
+        };
         if album_ids.is_empty() {
-            return Err(ManagementError::Conflict(
-                "No failed live albums remain in this job to re-plan.".to_owned(),
-            ));
+            return Err(ManagementError::Conflict(format!(
+                "No {label} live albums remain in this job to re-plan."
+            )));
         }
         if album_ids.len() > MAX_SELECTION_IDS {
             return Err(ManagementError::Conflict(format!(
-                "Too many failed albums ({}) to re-plan in one preview (maximum {MAX_SELECTION_IDS}).",
+                "Too many {label} albums ({}) to re-plan in one preview (maximum {MAX_SELECTION_IDS}).",
                 album_ids.len()
             )));
         }
@@ -1806,6 +1886,7 @@ impl Management {
                 } else {
                     None
                 },
+                replan_subset_kind: Some(kind.as_str().to_owned()),
                 ..JobIntent::default()
             },
             proposed_settings_revision: None,
@@ -1949,17 +2030,19 @@ impl Management {
             if candidate_ids.len() >= cap {
                 break;
             }
-            let (clean, tracks) =
+            let (clean, has_deferred_retry, tracks) =
                 self.parts
                     .db
                     .read_blocking("management.direct_organize_candidate", |conn| {
                         let clean = store::album_clean_confirmed(conn, &scope.album_id)?
                             && !crate::scan::sqlite_store::holds_new_files(conn, &scope.album_id)?;
                         if !clean {
-                            return Ok::<_, ManagementError>((false, Vec::new()));
+                            return Ok::<_, ManagementError>((false, false, Vec::new()));
                         }
+                        let has_deferred_retry =
+                            store::album_has_deferred_retry(conn, &scope.album_id)?;
                         let tracks = selection::tracks(conn, &scope)?;
-                        Ok((true, tracks))
+                        Ok((true, has_deferred_retry, tracks))
                     })?;
             if !clean || tracks.is_empty() {
                 continue;
@@ -2002,6 +2085,19 @@ impl Management {
                 &sandbox,
                 &mut applied_scripts,
             )? {
+                continue;
+            }
+            if has_deferred_retry
+                && self
+                    .organized_but_for_sources_cached(
+                        &scope.album_id,
+                        &at,
+                        &album_pins,
+                        &sandbox,
+                        &mut applied_scripts,
+                    )?
+                    .is_some()
+            {
                 continue;
             }
             candidate_ids.push(scope.album_id);
@@ -3033,13 +3129,36 @@ impl Management {
             counted: changed,
             accepted,
         } = changed;
+        // For direct_apply jobs, prepare all non-write checks and read writable
+        // bundles before entering the single `management.finish_planning` write
+        // transaction so no transient `state = 'ready'` window is ever exposed.
+        let direct_prep = if !automatic && snapshot.intent().direct_apply {
+            if self.library_off() {
+                Some(Err(DirectPark::Off))
+            } else {
+                let stale_reasons = self.stale_reasons(&snapshot);
+                if !stale_reasons.is_empty() {
+                    Some(Err(DirectPark::Stale(stale_reasons)))
+                } else {
+                    let writable = self
+                        .parts
+                        .db
+                        .read_blocking("management.writable_bundles", |conn| {
+                            Ok::<_, ManagementError>(store::writable_bundles(conn, job_id)?)
+                        })?;
+                    Some(Ok(writable))
+                }
+            }
+        } else {
+            None
+        };
         let now = self.parts.clock.now_secs();
-        let (finished, stepped_back) =
+        let (finished, stepped_back, direct_finish) =
             self.parts
                 .db
                 .write_blocking(Lane::Background, "management.finish_planning", |tx| {
                     if !store::finish_planning(tx, job_id, worker, &summary, now)? {
-                        return Ok::<_, ManagementError>((false, false));
+                        return Ok::<_, ManagementError>((false, false, DirectFinish::None));
                     }
                     // An album marked after this run was queued (an undo, or a
                     // second run after a crash) is never written by it, nor one a
@@ -3051,7 +3170,7 @@ impl Management {
                         {
                             store::set_mode(tx, job_id, JobMode::AutomaticApply.as_str())?;
                             store::complete_without_work(tx, job_id, takeover::TAKEN_OVER, now)?;
-                            return Ok((true, true));
+                            return Ok((true, true, DirectFinish::None));
                         }
                     }
                     if changed.is_empty() {
@@ -3059,7 +3178,54 @@ impl Management {
                         // bytes are now as the app wants them, so this run's own
                         // write records what it places.
                         takeover::accept(tx, &accepted)?;
-                        return Ok((true, false));
+                        if let Some(prep) = direct_prep {
+                            let finish = if snapshot.preview_expires_at.is_some_and(|at| at <= now)
+                            {
+                                DirectFinish::ParkedExpired
+                            } else {
+                                match prep {
+                                    Err(DirectPark::Off) => DirectFinish::ParkedOff,
+                                    Err(DirectPark::Stale(reasons)) => {
+                                        DirectFinish::ParkedStale(reasons)
+                                    }
+                                    Ok(writable) if !writable.is_empty() => {
+                                        let mut updated_intent = store::snapshot(tx, job_id)?
+                                            .map(|s| s.intent())
+                                            .unwrap_or_else(|| snapshot.intent());
+                                        updated_intent.applied_selection =
+                                            Some(ApplySelection::default());
+                                        store::set_intent(tx, job_id, &updated_intent, now)?;
+                                        store::begin_apply(
+                                            tx,
+                                            job_id,
+                                            JobMode::Apply.as_str(),
+                                            ManagementPhase::Applying,
+                                            &format!("direct-apply:{job_id}"),
+                                            &writable,
+                                            now,
+                                        )?;
+                                        DirectFinish::Applied
+                                    }
+                                    Ok(_) => {
+                                        if summary.blocked_count == 0 && summary.stale_count == 0 {
+                                            store::set_mode(tx, job_id, JobMode::Apply.as_str())?;
+                                            store::complete_without_work(
+                                                tx,
+                                                job_id,
+                                                "MANAGEMENT_UNCHANGED",
+                                                now,
+                                            )?;
+                                            let ordinals = store::bundle_ordinals(tx, job_id)?;
+                                            DirectFinish::Unchanged(ordinals)
+                                        } else {
+                                            DirectFinish::ParkedBlocked
+                                        }
+                                    }
+                                }
+                            };
+                            return Ok((true, false, finish));
+                        }
+                        return Ok((true, false, DirectFinish::None));
                     }
                     // A file the app wrote was changed outside it, and this run
                     // would write over that change. The run ends here with nothing
@@ -3086,7 +3252,7 @@ impl Management {
                             now,
                         )?;
                     }
-                    Ok((true, true))
+                    Ok((true, true, DirectFinish::None))
                 })?;
         if stepped_back {
             tracing::info!(
@@ -3137,12 +3303,47 @@ impl Management {
                     );
                 }
             }
-        } else if finished
-            && !automatic
-            && snapshot.intent().direct_apply
-            && let Err(error) = self.apply_direct(job_id, &summary)
-        {
-            tracing::warn!(%error, job_id, "direct organize apply could not start");
+        } else if finished {
+            match direct_finish {
+                DirectFinish::None => {}
+                DirectFinish::Applied => {
+                    jobs::wake(&self.parts.wakeups, OperationKind::LibraryManagement);
+                    tracing::info!(job_id, "direct organize applies clean bundles");
+                }
+                DirectFinish::Unchanged(ordinals) => {
+                    tracing::info!(job_id, "direct organize had nothing to write");
+                    if let Err(error) = self.record_unchanged_bundles(job_id, &ordinals, true) {
+                        tracing::warn!(%error, job_id, "unchanged direct organize run not recorded");
+                    }
+                }
+                DirectFinish::ParkedOff => {
+                    tracing::info!(
+                        job_id,
+                        "the library is switched off; direct organize waits for review"
+                    );
+                }
+                DirectFinish::ParkedStale(reasons) => {
+                    tracing::info!(
+                        job_id,
+                        ?reasons,
+                        "direct organize plan became stale before apply; waiting for review"
+                    );
+                }
+                DirectFinish::ParkedExpired => {
+                    tracing::info!(
+                        job_id,
+                        "direct organize plan expired before apply; waiting for review"
+                    );
+                }
+                DirectFinish::ParkedBlocked => {
+                    tracing::info!(
+                        job_id,
+                        blocked = summary.blocked_count,
+                        stale = summary.stale_count,
+                        "direct organize left blocked bundles waiting for review"
+                    );
+                }
+            }
         }
         Ok(())
     }
@@ -3225,7 +3426,7 @@ impl Management {
             // profile wants them.
             Err(ManagementError::Conflict(reason)) => {
                 tracing::info!(job_id, reason, "automatic management had nothing to apply");
-                match self.finish_unchanged(job_id) {
+                match self.finish_unchanged_as(job_id, JobMode::AutomaticApply, false) {
                     Err(error @ ManagementError::Busy(_)) => return Err(error),
                     Err(error) => {
                         tracing::warn!(%error, job_id, "unchanged automatic run not recorded");
@@ -3251,15 +3452,19 @@ impl Management {
         }
     }
 
-    /// An automatic run whose files already look the way the profile
-    /// wants: it ends as done, and its files count as managed, so the
-    /// album is not looked at again for nothing.
-    fn finish_unchanged(&self, job_id: &str) -> Result<(), ManagementError> {
+    /// Finish a ready run whose files already look the way the profile wants:
+    /// it ends as done and its bundles count as managed.
+    fn finish_unchanged_as(
+        &self,
+        job_id: &str,
+        mode: JobMode,
+        skip_already_recorded: bool,
+    ) -> Result<(), ManagementError> {
         let ordinals = self.parts.db.write_blocking(
             Lane::Background,
             "management.finish_unchanged",
             |tx| {
-                store::set_mode(tx, job_id, JobMode::AutomaticApply.as_str())?;
+                store::set_mode(tx, job_id, mode.as_str())?;
                 store::complete_without_work(
                     tx,
                     job_id,
@@ -3269,81 +3474,48 @@ impl Management {
                 Ok::<_, ManagementError>(store::bundle_ordinals(tx, job_id)?)
             },
         )?;
-        let snapshot = self.snapshot(job_id)?;
-        for ordinal in ordinals {
-            self.after_album(&snapshot, ordinal);
-        }
-        Ok(())
+        self.record_unchanged_bundles(job_id, &ordinals, skip_already_recorded)
     }
 
-    /// Transition a direct-organize job from its ready plan into `JobMode::Apply`
-    /// for all clean writable bundles, leaving any blocked bundles untouched for
-    /// review.
-    fn apply_direct(&self, job_id: &str, summary: &Summary) -> Result<(), ManagementError> {
-        if self.library_off() {
-            tracing::info!(
-                job_id,
-                "the library is switched off; direct organize waits for review"
-            );
-            return Ok(());
-        }
+    /// Run `after_album` on unchanged bundles of a completed run, optionally
+    /// skipping bundles whose tracks were already recorded `'succeeded'` by
+    /// `job_id` during planning.
+    fn record_unchanged_bundles(
+        &self,
+        job_id: &str,
+        ordinals: &[i64],
+        skip_already_recorded: bool,
+    ) -> Result<(), ManagementError> {
         let snapshot = self.snapshot(job_id)?;
-        let stale_reasons = self.stale_reasons(&snapshot);
-        if !stale_reasons.is_empty() {
-            tracing::info!(
-                job_id,
-                reasons = ?stale_reasons,
-                "direct organize plan became stale before apply; waiting for review"
-            );
-            return Ok(());
-        }
-        let outcome = self.begin(
-            job_id,
-            JobMode::Apply,
-            snapshot.job.row_revision,
-            &format!("direct-apply:{job_id}"),
-            None,
-        );
-        match outcome {
-            Ok(_) => {
-                tracing::info!(job_id, "direct organize applies clean bundles");
-                Ok(())
-            }
-            Err(ManagementError::Conflict(reason)) => {
-                if summary.blocked_count == 0 && summary.stale_count == 0 {
-                    tracing::info!(job_id, reason, "direct organize had nothing to write");
-                    self.finish_direct_unchanged(job_id)?;
-                } else {
-                    tracing::info!(
-                        job_id,
-                        blocked = summary.blocked_count,
-                        stale = summary.stale_count,
-                        "direct organize left blocked bundles waiting for review"
-                    );
+        for &ordinal in ordinals {
+            if skip_already_recorded {
+                let already_recorded = self.parts.db.read_blocking(
+                    "management.unchanged_already_recorded",
+                    |conn| {
+                        let items = store::bundle_items(conn, job_id, ordinal)?;
+                        if items.is_empty() {
+                            return Ok::<_, ManagementError>(true);
+                        }
+                        for item in &items {
+                            let Some(track_id) = item.track_id.as_deref() else {
+                                return Ok(false);
+                            };
+                            let recorded =
+                                store::track_state(conn, track_id)?.is_some_and(|state| {
+                                    state.last_operation_job_id.as_deref() == Some(job_id)
+                                        && state.last_run_succeeded()
+                                });
+                            if !recorded {
+                                return Ok(false);
+                            }
+                        }
+                        Ok(true)
+                    },
+                )?;
+                if already_recorded {
+                    continue;
                 }
-                Ok(())
             }
-            Err(error) => Err(error),
-        }
-    }
-
-    fn finish_direct_unchanged(&self, job_id: &str) -> Result<(), ManagementError> {
-        let ordinals = self.parts.db.write_blocking(
-            Lane::Background,
-            "management.finish_direct_unchanged",
-            |tx| {
-                store::set_mode(tx, job_id, JobMode::Apply.as_str())?;
-                store::complete_without_work(
-                    tx,
-                    job_id,
-                    "MANAGEMENT_UNCHANGED",
-                    self.parts.clock.now_secs(),
-                )?;
-                Ok::<_, ManagementError>(store::bundle_ordinals(tx, job_id)?)
-            },
-        )?;
-        let snapshot = self.snapshot(job_id)?;
-        for ordinal in ordinals {
             self.after_album(&snapshot, ordinal);
         }
         Ok(())
@@ -3619,6 +3791,8 @@ impl Management {
                     relative_path: &track.relative_path,
                 })
                 .collect();
+            let capture_before_plan =
+                !is_activation_dry_run && (skip_organized || intent.direct_apply);
             let before_plan = if skip_organized {
                 if self.already_organized(
                     &effective_scope.album_id,
@@ -3652,6 +3826,10 @@ impl Management {
                     }
                     continue;
                 }
+                capture_before_plan
+                    .then(|| self.before_plan(&effective_scope.album_id, &at, &sandbox))
+                    .transpose()?
+            } else if capture_before_plan {
                 Some(self.before_plan(&effective_scope.album_id, &at, &sandbox)?)
             } else {
                 None
@@ -3699,6 +3877,11 @@ impl Management {
             // Unconfirmed activation dry runs preview proposed settings and
             // must never mark albums organized.
             if !is_activation_dry_run && let Some(before_plan) = &before_plan {
+                let record_mode = if intent.direct_apply {
+                    RecordMode::DirectApply
+                } else {
+                    RecordMode::Preview
+                };
                 let recorded = self.record_organized(
                     &effective_scope.album_id,
                     &at,
@@ -3707,6 +3890,7 @@ impl Management {
                     &album_org_pins,
                     &snapshot.job.id,
                     &sandbox,
+                    record_mode,
                 )?;
                 if !recorded {
                     self.advance_folder_artwork_hash(
@@ -3720,6 +3904,24 @@ impl Management {
             }
             ordinal += items.len() as i64;
             summary.bundle_count += 1;
+            let has_deferred = !items
+                .iter()
+                .any(|item| matches!(item.eligibility, Eligibility::Blocked | Eligibility::Stale))
+                && items
+                    .iter()
+                    .any(|item| !item.diff.deferred_sources.is_empty());
+            match classify_album_bucket(&items) {
+                AlbumBucket::Ready => summary.ready_bundle_count += 1,
+                AlbumBucket::NeedsCall => summary.needs_call_bundle_count += 1,
+                AlbumBucket::Organized => {
+                    if !has_deferred {
+                        summary.organized_bundle_count += 1;
+                    }
+                }
+            }
+            if has_deferred {
+                summary.deferred_bundle_count += 1;
+            }
             for item in &items {
                 summary.count(item);
             }
