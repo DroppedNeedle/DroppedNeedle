@@ -178,17 +178,14 @@ impl VerifyProbes for FakeProbes {
         })
     }
 
-    fn ticketmaster<'a>(&'a self, key: &'a str) -> BoxFuture<'a, ProbeVerdict> {
+    fn events_source<'a>(
+        &'a self,
+        source: droppedneedle_kernel::runtime_config::secret_sections::EventSource,
+        key: &'a str,
+    ) -> BoxFuture<'a, ProbeVerdict> {
         Box::pin(async move {
-            self.recorded("ticketmaster", &[key]);
-            self.verdict("ticketmaster")
-        })
-    }
-
-    fn skiddle<'a>(&'a self, key: &'a str) -> BoxFuture<'a, ProbeVerdict> {
-        Box::pin(async move {
-            self.recorded("skiddle", &[key]);
-            self.verdict("skiddle")
+            self.recorded(source.as_str(), &[key]);
+            self.verdict(source.as_str())
         })
     }
 
@@ -791,6 +788,51 @@ async fn verify_resolves_masks_and_maps_verdicts() {
         rig.probes.calls()
     );
 
+    // Live-events key test routes through the unified {source} path and
+    // returns the JSON ApiError envelope on unknown source names.
+    let (status, saved) = call(
+        rig.admin_app(),
+        "PUT",
+        "/api/v3/settings/events",
+        Some(json!({
+            "enabled": true,
+            "jambase_enabled": true,
+            "jambase_api_key": "jb-live",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["jambase_api_key"], SECRET_MASK);
+    let (status, verdict) = call(
+        rig.admin_app(),
+        "POST",
+        "/api/v3/settings/events/test/jambase",
+        Some(saved.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(verdict["valid"], true);
+    assert!(
+        rig.probes
+            .calls()
+            .iter()
+            .any(|call| call == "jambase(jb-live)"),
+        "probe saw the stored JamBase key: {:?}",
+        rig.probes.calls()
+    );
+    let (status, bogus) = call(
+        rig.admin_app(),
+        "POST",
+        "/api/v3/settings/events/test/bogus",
+        Some(saved),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bogus}");
+    assert_eq!(
+        bogus["error"]["code"], "INVALID_INPUT",
+        "unknown events source must answer in JSON ApiError envelope: {bogus}"
+    );
+
     // A failing probe maps to a body verdict, never an error status.
     let rig = Rig::open(false).await;
     let (status, verdict) = call(
@@ -1160,6 +1202,25 @@ fn stub_app(lastfm_hits: Arc<std::sync::atomic::AtomicUsize>) -> Router {
             }),
         )
         .route(
+            "/quota",
+            axum::routing::get(|headers: HeaderMap| async move {
+                if headers
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok())
+                    == Some("Bearer bad")
+                {
+                    StatusCode::UNAUTHORIZED.into_response()
+                } else {
+                    (
+                        StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        include_str!("../fixtures/jambase/quota.json"),
+                    )
+                        .into_response()
+                }
+            }),
+        )
+        .route(
             "/api/v0/application",
             axum::routing::get(|headers: HeaderMap| async move {
                 if headers
@@ -1251,6 +1312,7 @@ async fn live_probes_answer_honest_verdicts() {
                 youtube: base.clone(),
                 ticketmaster: base.clone(),
                 skiddle: base.clone(),
+                jambase: base.clone(),
                 lastfm: format!("{base}/2.0/"),
                 ..droppedneedle_providers::ProviderEndpoints::closed()
             },
@@ -1310,20 +1372,73 @@ async fn live_probes_answer_honest_verdicts() {
         "API key is invalid or YouTube Data API is not enabled."
     );
 
-    assert!(probes.ticketmaster("key").await.valid);
-    assert!(!unreachable.ticketmaster("key").await.valid);
+    use droppedneedle_kernel::runtime_config::secret_sections::EventSource;
+    assert!(
+        probes
+            .events_source(EventSource::Ticketmaster, "key")
+            .await
+            .valid
+    );
+    assert!(
+        !unreachable
+            .events_source(EventSource::Ticketmaster, "key")
+            .await
+            .valid
+    );
     // A rate limit says to wait, not that the key is bad; while the row
     // rests, a check of another key gets the same answer without sending.
     for key in ["limited", "key"] {
-        let resting = probes.ticketmaster(key).await;
+        let resting = probes.events_source(EventSource::Ticketmaster, key).await;
         assert!(!resting.valid);
         assert_eq!(
             resting.message,
             "Ticketmaster asked us to wait; try again in about 2 minutes."
         );
     }
-    assert!(probes.skiddle("key").await.valid);
-    assert!(!probes.skiddle("bad").await.valid);
+    assert!(
+        probes
+            .events_source(EventSource::Skiddle, "key")
+            .await
+            .valid
+    );
+    assert!(
+        !probes
+            .events_source(EventSource::Skiddle, "bad")
+            .await
+            .valid
+    );
+    assert_eq!(
+        probes
+            .events_source(EventSource::Skiddle, " ")
+            .await
+            .message,
+        "An API key is required."
+    );
+    assert!(
+        probes
+            .events_source(EventSource::Jambase, "key")
+            .await
+            .valid
+    );
+    assert!(
+        !probes
+            .events_source(EventSource::Jambase, "bad")
+            .await
+            .valid
+    );
+    assert!(
+        !unreachable
+            .events_source(EventSource::Jambase, "key")
+            .await
+            .valid
+    );
+    assert_eq!(
+        probes
+            .events_source(EventSource::Jambase, " ")
+            .await
+            .message,
+        "An API key is required."
+    );
 
     let slskd = probes.slskd(&base, "key").await;
     assert!(slskd.valid, "{}", slskd.message);

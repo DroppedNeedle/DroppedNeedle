@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 230);
+    assert_eq!(table_names(&connection).len(), 229);
     assert_eq!(
         scalar(
             &connection,
@@ -654,7 +654,135 @@ const SHIPPED: &[(&str, &str)] = &[
         "0220_smart_playlist_rules.sql",
         "5f36c784605a05f2cccac07d360a06ffd6af79f5395f63df2e013cc68e5db5f2",
     ),
+    (
+        "0221_live_event_providers.sql",
+        "ef4e8648ca0c5a63fdc1e920ed778fe8314c8ed5d8fbb1d78ebe1ce25f597486",
+    ),
 ];
+
+/// 0221 keys live-event cursors and resolutions by source and admits
+/// 'jambase' across all four source-keyed tables in one pass: existing
+/// cursors copy only to sources that already held resolution or feed data
+/// for that artist, TM and Skiddle resolutions fold into the unified pair,
+/// old tables drop, foreign keys stay clean, and both feed indexes survive.
+#[test]
+fn live_event_providers_upgrade_keys_cursor_and_resolutions_by_source() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 221)
+        .expect("migration 221");
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO catalog_artist_event_checks (artist_mbid_lower, last_checked_at, last_status, last_error)
+             VALUES ('a', 10, 'ok', NULL),
+                    ('only_tm', 11, 'error', 'tm down'),
+                    ('orphan_err', 12, 'error', 'stale');
+         INSERT INTO catalog_artist_tm_attractions (artist_mbid_lower, attraction_id, match_basis, resolved_at)
+             VALUES ('a', 'K1', 'mbid', 20), ('b', NULL, 'none', 21), ('only_tm', 'K2', 'exact_name', 22);
+         INSERT INTO catalog_artist_skiddle_resolutions (artist_mbid_lower, resolved_at)
+             VALUES ('a', 30), ('b', 31);
+         INSERT INTO catalog_artist_skiddle_ids (artist_mbid_lower, skiddle_artistid)
+             VALUES ('a', '55'), ('a', '56'), ('orphan', '99');
+         INSERT INTO catalog_live_event_feed (source, source_event_id, artist_mbid_lower,
+             artist_name, event_name, local_date, match_confidence, discovered_at, updated_at)
+             VALUES ('skiddle', 'e1', 'a', 'A', 'Gig', '2027-01-01', 'name', 1, 2);",
+    )
+    .unwrap();
+
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let rows = |sql: &str| -> Vec<String> {
+        conn.prepare(sql)
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    // Cursors copy only to sources that actually held data for that artist.
+    assert_eq!(
+        rows(
+            "SELECT source || ':' || artist_mbid_lower || ':' || last_checked_at || ':' || last_status \
+              FROM catalog_artist_event_checks ORDER BY 1"
+        ),
+        [
+            "skiddle:a:10:ok",
+            "ticketmaster:a:10:ok",
+            "ticketmaster:only_tm:11:error"
+        ]
+    );
+    assert_eq!(
+        rows(
+            "SELECT source || ':' || artist_mbid_lower || ':' || match_basis || ':' || resolved_at \
+              FROM catalog_artist_event_resolutions ORDER BY 1"
+        ),
+        [
+            "skiddle:a:exact_name:30",
+            "skiddle:b:none:31",
+            "ticketmaster:a:mbid:20",
+            "ticketmaster:b:none:21",
+            "ticketmaster:only_tm:exact_name:22"
+        ]
+    );
+    assert_eq!(
+        rows(
+            "SELECT source || ':' || artist_mbid_lower || ':' || source_artist_id \
+              FROM catalog_artist_event_source_ids ORDER BY 1"
+        ),
+        [
+            "skiddle:a:55",
+            "skiddle:a:56",
+            "ticketmaster:a:K1",
+            "ticketmaster:only_tm:K2"
+        ]
+    );
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('catalog_artist_tm_attractions', \
+             'catalog_artist_skiddle_ids', 'catalog_artist_skiddle_resolutions')"
+        ),
+        0
+    );
+    assert_eq!(
+        rows("SELECT source || ':' || source_event_id FROM catalog_live_event_feed"),
+        ["skiddle:e1"]
+    );
+    // Both feed indexes survive the rebuild.
+    assert_eq!(
+        rows(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'catalog_live_event_feed' \
+              AND name NOT LIKE 'sqlite_autoindex_%' ORDER BY name"
+        ),
+        [
+            "idx_catalog_live_event_feed_artist",
+            "idx_catalog_live_event_feed_date"
+        ]
+    );
+    // Foreign keys stay clean after the migration.
+    assert!(
+        rows(
+            "SELECT table_name FROM (SELECT \"table\" AS table_name FROM pragma_foreign_key_check)"
+        )
+        .is_empty(),
+        "PRAGMA foreign_key_check must return 0 rows"
+    );
+    // 'jambase' is accepted by all four source-keyed tables.
+    conn.execute_batch(
+        "INSERT INTO catalog_artist_event_checks (source, artist_mbid_lower) VALUES ('jambase', 'a');
+         INSERT INTO catalog_artist_event_resolutions (source, artist_mbid_lower, match_basis, resolved_at)
+             VALUES ('jambase', 'a', 'mbid', 40);
+         INSERT INTO catalog_artist_event_source_ids (source, artist_mbid_lower, source_artist_id)
+             VALUES ('jambase', 'a', 'jambase:1');
+         INSERT INTO catalog_live_event_feed (source, source_event_id, artist_mbid_lower,
+             artist_name, event_name, local_date, match_confidence, discovered_at, updated_at)
+             VALUES ('jambase', 'e2', 'a', 'A', 'Gig', '2027-01-01', 'mbid', 1, 2);",
+    )
+    .expect("0221 lets jambase through");
+}
 
 /// 0219 adds optimistic revision tracking and time-bounded create-retry
 /// receipts: existing smart playlists keep their rows at revision 1, deleted
@@ -6773,6 +6901,12 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("auth_tokens", "user_id", "auth_users", "CASCADE"),
     ("auto_download_approvals", "reviewed_by_id", "auth_users", "SET NULL"),
     ("auto_download_approvals", "user_id", "auth_users", "CASCADE"),
+    (
+        "catalog_artist_event_source_ids",
+        "source, artist_mbid_lower",
+        "catalog_artist_event_resolutions",
+        "CASCADE",
+    ),
     ("catalog_cached_pages", "user_id", "auth_users", "CASCADE"),
     ("catalog_discover_activity", "user_id", "auth_users", "CASCADE"),
     ("catalog_discover_candidate_paths", "user_id", "auth_users", "CASCADE"),
@@ -7389,7 +7523,7 @@ fn state_columns() -> Vec<StateColumn> {
     use droppedneedle_catalog::collections::rotation::RotationIdea;
     use droppedneedle_catalog::collections::store::favorites::FavoriteKind;
     use droppedneedle_catalog::collections::store::ratings::RatedKind;
-    use droppedneedle_catalog::concerts::matching::{Confidence, TmBasis};
+    use droppedneedle_catalog::concerts::matching::{Confidence, MatchBasis};
     use droppedneedle_catalog::concerts::models::{ConcertStatus, EventSource};
     use droppedneedle_catalog::concerts::store::CheckOutcome;
     use droppedneedle_catalog::discover::cache::PageKind;
@@ -7486,11 +7620,14 @@ fn state_columns() -> Vec<StateColumn> {
         state("wanted_watches", "state", &WatchState::ALL, WatchState::as_str),
         // catalog
         state("catalog_artist_event_checks", "last_status", &CheckOutcome::ALL, CheckOutcome::as_str),
+        state("catalog_artist_event_checks", "source", &EventSource::ALL, EventSource::as_str),
+        state("catalog_artist_event_resolutions", "match_basis", &MatchBasis::ALL, MatchBasis::as_str),
+        state("catalog_artist_event_resolutions", "source", &EventSource::ALL, EventSource::as_str),
+        state("catalog_artist_event_source_ids", "source", &EventSource::ALL, EventSource::as_str),
         state("catalog_artist_neighbours", "source", &ListSource::ALL, ListSource::as_str),
         state("catalog_background_read_days", "source", &MeteredSource::ALL, MeteredSource::as_str),
         state("catalog_band_links", "direction", &LinkDirection::ALL, LinkDirection::as_str),
         state("catalog_band_links", "kind", &BandLinkKind::ALL, BandLinkKind::as_str),
-        state("catalog_artist_tm_attractions", "match_basis", &TmBasis::ALL, TmBasis::as_str),
         state("catalog_cached_pages", "page", &PageKind::ALL, PageKind::as_str),
         state("catalog_mix_tracks", "kind", &MixTrackKind::ALL, MixTrackKind::as_str),
         state("catalog_discover_activity", "feature", &Feature::ALL, Feature::as_str),

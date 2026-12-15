@@ -36,6 +36,8 @@
 	const releaseTotal = $derived(recentReleasesQuery.data?.total ?? 0);
 	const concerts = $derived((concertsQuery.data?.items ?? []).slice(0, GIG_ROWS));
 	const concertTotal = $derived(concertsQuery.data?.total ?? 0);
+	// JamBase's terms ask for a credit wherever its listings show.
+	const fromJambase = $derived(concerts.some((concert) => concert.source === 'jambase'));
 	const eventsConfigured = $derived(concertsQuery.data?.configured ?? true);
 	const loading = $derived(
 		artistsQuery.isPending || recentReleasesQuery.isPending || concertsQuery.isPending
@@ -194,6 +196,19 @@
 								</li>
 							{/each}
 						</ul>
+						{#if fromJambase}
+							<p class="fl-credit">
+								Concert data by
+								<a
+									href={outsideLink('https://www.jambase.com/')}
+									target="_blank"
+									rel="noopener noreferrer"
+									class="dn-follow-over"
+								>
+									JamBase
+								</a>
+							</p>
+						{/if}
 					{:else if eventsConfigured}
 						<FollowEmpty
 							look="dark"
@@ -390,6 +405,23 @@
 		color: var(--color-muted);
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+
+	.fl-credit {
+		margin-top: auto;
+		padding: 0.625rem 0.25rem 0;
+		border-top: 1px solid var(--dn-line);
+		font-size: 0.75rem;
+		color: var(--color-muted);
+	}
+	.fl-credit a {
+		text-decoration: underline;
+		text-underline-offset: 0.18em;
+		transition: color 150ms;
+	}
+	.fl-credit a:hover,
+	.fl-credit a:focus-visible {
+		color: var(--dn-title);
 	}
 
 	.fl-faces {

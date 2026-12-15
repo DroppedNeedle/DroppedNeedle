@@ -147,6 +147,32 @@ pub enum EventsSweepScope {
     Library,
 }
 
+/// Where a live-event listing came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EventSource {
+    /// JamBase, matched by MusicBrainz artist id.
+    Jambase,
+    /// Ticketmaster Discovery.
+    Ticketmaster,
+    /// Skiddle (UK and Ireland).
+    Skiddle,
+}
+
+crate::spelled!(EventSource {
+    Jambase => "jambase",
+    Ticketmaster => "ticketmaster",
+    Skiddle => "skiddle",
+});
+
+impl std::str::FromStr for EventSource {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or(())
+    }
+}
+
 /// Upcoming-events sources. The sweep runs daily at `poll_time`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
@@ -163,10 +189,19 @@ pub struct EventsSettings {
     /// Skiddle key (encrypted at rest).
     #[schema(value_type = String)]
     pub skiddle_api_key: Secret,
+    /// JamBase switch.
+    pub jambase_enabled: bool,
+    /// JamBase key (encrypted at rest).
+    #[schema(value_type = String)]
+    pub jambase_api_key: Secret,
     /// Daily sweep time, server-local `HH:MM`.
     pub poll_time: String,
     /// Sweep scope.
     pub sweep_scope: EventsSweepScope,
+    /// Which source's listing wins when two sources list the same gig
+    /// with equally strong artist matches, first wins. Always holds every
+    /// source once.
+    pub source_order: Vec<EventSource>,
 }
 
 impl Default for EventsSettings {
@@ -177,8 +212,23 @@ impl Default for EventsSettings {
             ticketmaster_api_key: Secret::default(),
             skiddle_enabled: false,
             skiddle_api_key: Secret::default(),
+            jambase_enabled: false,
+            jambase_api_key: Secret::default(),
             poll_time: "06:00".to_owned(),
             sweep_scope: EventsSweepScope::Followed,
+            source_order: EventSource::ALL.to_vec(),
+        }
+    }
+}
+
+impl EventsSettings {
+    /// Whether `source` is switched on, and its key.
+    #[must_use]
+    pub fn source(&self, source: EventSource) -> (bool, &Secret) {
+        match source {
+            EventSource::Jambase => (self.jambase_enabled, &self.jambase_api_key),
+            EventSource::Ticketmaster => (self.ticketmaster_enabled, &self.ticketmaster_api_key),
+            EventSource::Skiddle => (self.skiddle_enabled, &self.skiddle_api_key),
         }
     }
 }
@@ -197,6 +247,18 @@ impl Section for EventsSettings {
         }
         Ok(())
     }
+
+    /// Drop repeated sources and append any missing one in the default
+    /// order, so a source added in a later release joins at the end.
+    fn normalize(&mut self) {
+        let mut order = Vec::with_capacity(EventSource::ALL.len());
+        for source in self.source_order.iter().chain(EventSource::ALL.iter()) {
+            if !order.contains(source) {
+                order.push(*source);
+            }
+        }
+        self.source_order = order;
+    }
 }
 
 impl SecretSection for EventsSettings {
@@ -208,6 +270,10 @@ impl SecretSection for EventsSettings {
             },
             SecretField {
                 value: &mut self.skiddle_api_key,
+                strip: true,
+            },
+            SecretField {
+                value: &mut self.jambase_api_key,
                 strip: true,
             },
         ]

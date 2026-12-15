@@ -287,6 +287,29 @@ async fn event_answers_tell_absence_from_failure() {
         assert!(typed, "jambase, {status}: {failed:?}");
     }
 
+    // Billed artist lookups are not auto-retried on 503, so a server
+    // hiccup never multiplies monthly spend.
+    let (wire, providers) = scripted();
+    wire.answer(
+        &url(JAMBASE_ARTIST),
+        503,
+        &[],
+        json!({"success": false}).to_string(),
+    );
+    let failed = providers
+        .jambase
+        .artist_with_events("k", JAMBASE_MBID, USER)
+        .await;
+    assert!(
+        matches!(failed, Err(ProviderError::Unavailable { .. })),
+        "jambase, 503: {failed:?}"
+    );
+    assert_eq!(
+        sent_to(&wire, JAMBASE_ARTIST).len(),
+        1,
+        "jambase billed lookup must not retry on 503"
+    );
+
     // A key that cannot ride in a header is refused before anything is sent.
     let (wire, providers) = scripted();
     let unsafe_key = providers

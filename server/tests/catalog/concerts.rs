@@ -1,14 +1,20 @@
 //! Concerts end to end: a sweep against scripted Ticketmaster and Skiddle
-//! fakes fills the feed, the routes narrow it to the user's city, the seen
-//! marker clears the badge, a second sweep keeps first-seen times and
-//! deletes what vanished upstream, and a sweep while Ticketmaster's daily
-//! allowance is spent fails the artist without touching its listings.
+//! fakes fills the feed, the routes narrow it to the user's city and fold a
+//! gig both sources list into the MBID-grade row, the seen marker clears
+//! the badge, a second sweep keeps first-seen times and deletes what
+//! vanished upstream, a sweep while Ticketmaster's daily allowance is spent
+//! fails the artist without touching its listings, and switching a source
+//! off hides its gigs immediately while keeping its stored rows so
+//! re-enabling restores them without refetching. JamBase spends only its
+//! day's share of the monthly quota, its MBID-grade row wins over Skiddle's
+//! copy of a gig, and an unreadable quota sits JamBase alone out.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::Body;
+use axum::extract::Path as AxumPath;
 use axum::http::{Request, StatusCode};
 use axum::response::IntoResponse as _;
 use axum::routing::get;
@@ -18,9 +24,11 @@ use tower::ServiceExt as _;
 use droppedneedle_auth::Role;
 use droppedneedle_auth::session::store::SessionKind;
 use droppedneedle_catalog::concerts::{ConcertsEvents, ConcertsNew, ConcertsSetup};
+use droppedneedle_kernel::clock::Clock as _;
 use droppedneedle_kernel::db::Lane;
-use droppedneedle_kernel::runtime_config::secret_sections::EventsSettings;
+use droppedneedle_kernel::runtime_config::secret_sections::{EventsSettings, EventsSweepScope};
 use droppedneedle_kernel::runtime_config::{ConfigStore, Crypto, Secret};
+use droppedneedle_kernel::test_support::ManualClock;
 use droppedneedle_providers::{ProviderEndpoints, Providers, ReqwestWire};
 
 use crate::common::ScratchDir;
@@ -130,7 +138,8 @@ fn fakes(
             "/sk/events/search/",
             get(|| async {
                 axum::Json(json!({"error": 0, "totalcount": "2", "results": [
-                    // Same gig as Ticketmaster's: dropped by the dedupe.
+                    // Same gig as Ticketmaster's: stored, folded into
+                    // Ticketmaster's MBID-grade row when listed.
                     {"id": "sk-o2", "eventname": "The Band", "date": day(10),
                      "cancelled": "0", "rescheduledDate": "", "ticketUrl": "",
                      "link": "https://sk.example/o2",
@@ -142,6 +151,53 @@ fn fakes(
                      "link": "https://sk.example/cavern",
                      "venue": {"name": "The Cavern", "town": "liverpool", "country": "GB"}}
                 ]}))
+            }),
+        )
+}
+
+/// JamBase under `/jb`: `remaining` is the quota's calls left, and below
+/// zero the key is refused. `lookups` counts artist lookups.
+fn jambase_fake(remaining: Arc<AtomicI64>, lookups: Arc<AtomicUsize>) -> Router {
+    Router::new()
+        .route(
+            "/jb/quota",
+            get(move || {
+                let left = remaining.load(Ordering::SeqCst);
+                let period_end = time::OffsetDateTime::now_utc() + time::Duration::hours(12);
+                let period_end = period_end
+                    .format(&time::format_description::well_known::Rfc3339)
+                    .unwrap();
+                std::future::ready(if left < 0 {
+                    StatusCode::UNAUTHORIZED.into_response()
+                } else {
+                    axum::Json(json!({"success": true, "remainingCalls": left,
+                                      "periodEnd": period_end}))
+                    .into_response()
+                })
+            }),
+        )
+        .route(
+            "/jb/artists/id/{id}",
+            get(move || {
+                lookups.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    axum::Json(json!({"success": true, "artist": {
+                        "identifier": "jambase:1", "name": "The Band",
+                        "events": [{
+                            // Skiddle's Liverpool gig, matched by MBID here.
+                            "@type": "Concert", "identifier": "jambase:o2",
+                            "name": "The Band at O2 Academy Liverpool",
+                            "startDate": format!("{}T19:30:00", day(10)),
+                            "eventStatus": "scheduled",
+                            "location": {"name": "O2 Academy Liverpool",
+                                "address": {"addressLocality": "Liverpool",
+                                            "addressCountry": {"identifier": "GB"}},
+                                "geo": {"latitude": 53.4001, "longitude": -2.9801}},
+                            "offers": [{"category": "ticketingLinkPrimary",
+                                        "url": "https://tix.example/o2?aff=dn"}]
+                        }]
+                    }}))
+                }
             }),
         )
 }
@@ -224,6 +280,9 @@ async fn sweep_fills_feed_and_routes_narrow_it_to_saved_cities() {
         Arc::clone(&spent),
         Arc::clone(&event_calls),
     );
+    let remaining = Arc::new(AtomicI64::new(20));
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let fake = fake.merge(jambase_fake(Arc::clone(&remaining), Arc::clone(&lookups)));
     tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
 
     let recorder = Arc::new(Recorder::default());
@@ -233,6 +292,7 @@ async fn sweep_fills_feed_and_routes_narrow_it_to_saved_cities() {
         ProviderEndpoints {
             ticketmaster: format!("{base}/tm"),
             skiddle: format!("{base}/sk"),
+            jambase: format!("{base}/jb"),
             ..ProviderEndpoints::closed()
         },
     );
@@ -252,10 +312,12 @@ async fn sweep_fills_feed_and_routes_narrow_it_to_saved_cities() {
     let stop = droppedneedle_kernel::jobs::CancellationToken::new();
     let sweep = setup.sweep().without_delay();
 
+    // One check per source. Skiddle's copy of the Liverpool gig is not new:
+    // Ticketmaster, swept first, already holds it.
     let (_, first) = sweep.run(None, &stop).await.unwrap();
     assert_eq!(
         (first.artists_swept, first.events_new, first.errors),
-        (1, 3, 0)
+        (2, 3, 0)
     );
     let notified: Vec<(String, usize)> = recorder
         .0
@@ -264,7 +326,15 @@ async fn sweep_fills_feed_and_routes_narrow_it_to_saved_cities() {
         .iter()
         .map(|(user, event)| (user.clone(), event.new_events))
         .collect();
-    assert_eq!(notified, [("u1".to_owned(), 3), ("u2".to_owned(), 3)]);
+    assert_eq!(
+        notified,
+        [
+            ("u1".to_owned(), 2),
+            ("u2".to_owned(), 2),
+            ("u1".to_owned(), 1),
+            ("u2".to_owned(), 1)
+        ]
+    );
 
     // No cities yet: nothing to show, nothing unseen.
     let (status, body) = call(&app, "GET", "/api/v3/following/concerts", None).await;
@@ -311,12 +381,11 @@ async fn sweep_fills_feed_and_routes_narrow_it_to_saved_cities() {
     assert_eq!(body, json!({"count": 0}));
 
     // Second sweep: resolutions come from the cache and the vanished
-    // Ticketmaster gig goes. Skiddle's copy of it is no longer a duplicate,
-    // so it is the one new row; the surviving row keeps its first-seen time,
-    // so the badge counts only the new one.
+    // Ticketmaster gig goes. Skiddle's copy of it now shows, but it was
+    // stored, and seen, with the first sweep, so nothing is new.
     drop_o2.store(true, Ordering::SeqCst);
     let (_, second) = sweep.run(None, &stop).await.unwrap();
-    assert_eq!((second.events_new, second.errors), (1, 0));
+    assert_eq!((second.events_new, second.errors), (0, 0));
     assert_eq!(attraction_calls.load(Ordering::SeqCst), 1);
     let (_, body) = call(&app, "GET", "/api/v3/following/concerts", None).await;
     let ids: Vec<&str> = body["items"]
@@ -327,7 +396,7 @@ async fn sweep_fills_feed_and_routes_narrow_it_to_saved_cities() {
         .collect();
     assert_eq!(ids, ["sk-cavern", "sk-o2"]);
     let (_, body) = call(&app, "GET", "/api/v3/following/concerts/unseen-count", None).await;
-    assert_eq!(body, json!({"count": 1}));
+    assert_eq!(body, json!({"count": 0}));
 
     // Ticketmaster's daily allowance runs out, resetting in two minutes.
     // The sweep counts the artist as failed and keeps every listing it had;
@@ -348,6 +417,96 @@ async fn sweep_fills_feed_and_routes_narrow_it_to_saved_cities() {
         .filter_map(|item| item["source_event_id"].as_str())
         .collect();
     assert_eq!(kept, ["sk-cavern", "sk-o2"]);
+
+    // Skiddle switched off: its rows stay in SQLite, but list() and
+    // unseen_count() hide them immediately while only active sources show.
+    config
+        .save_secret_blocking(EventsSettings {
+            enabled: true,
+            ticketmaster_enabled: true,
+            ticketmaster_api_key: Secret::new("tm-key"),
+            skiddle_enabled: false,
+            skiddle_api_key: Secret::new("sk-key"),
+            ..EventsSettings::default()
+        })
+        .unwrap();
+    let (_, body) = call(&app, "GET", "/api/v3/following/concerts", None).await;
+    assert_eq!(
+        body["total"], 0,
+        "disabled Skiddle gigs must be hidden immediately: {body}"
+    );
+    let (_, body) = call(&app, "GET", "/api/v3/following/concerts/unseen-count", None).await;
+    assert_eq!(body, json!({"count": 0}));
+
+    // Re-enabling Skiddle brings its kept rows back without another sweep.
+    config
+        .save_secret_blocking(EventsSettings {
+            enabled: true,
+            ticketmaster_enabled: true,
+            ticketmaster_api_key: Secret::new("tm-key"),
+            skiddle_enabled: true,
+            skiddle_api_key: Secret::new("sk-key"),
+            ..EventsSettings::default()
+        })
+        .unwrap();
+    let (_, body) = call(&app, "GET", "/api/v3/following/concerts", None).await;
+    assert_eq!(
+        body["total"], 2,
+        "re-enabling Skiddle must restore its kept rows: {body}"
+    );
+
+    // JamBase alone (Skiddle off). A quota down to the reserve leaves no
+    // budget, so nothing is looked up.
+    let jambase_only = EventsSettings {
+        enabled: true,
+        jambase_enabled: true,
+        jambase_api_key: Secret::new("jb-key"),
+        ..EventsSettings::default()
+    };
+    config.save_secret_blocking(jambase_only.clone()).unwrap();
+    let (_, sixth) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!((sixth.artists_swept, sixth.errors), (0, 0));
+    assert_eq!(lookups.load(Ordering::SeqCst), 0);
+
+    // One call past the reserve: one artist. Because Skiddle is off, its
+    // hidden row does not suppress JamBase's new-gig count.
+    remaining.store(21, Ordering::SeqCst);
+    let (_, seventh) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (seventh.artists_swept, seventh.events_new, seventh.errors),
+        (1, 1, 0)
+    );
+    assert_eq!(lookups.load(Ordering::SeqCst), 1);
+    let (_, body) = call(&app, "GET", "/api/v3/following/concerts", None).await;
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(body["total"], 1, "{body}");
+    assert_eq!(items[0]["source_event_id"], "jambase:o2");
+    assert_eq!(items[0]["source"], "jambase");
+    assert_eq!(items[0]["ticket_url"], "https://tix.example/o2?aff=dn");
+
+    // The day's budget is spent: a sweep kicked again sends nothing.
+    let (_, eighth) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(eighth.artists_swept, 0);
+    assert_eq!(lookups.load(Ordering::SeqCst), 1);
+
+    // An unreadable quota sits JamBase out; Skiddle still sweeps and both
+    // active sources show (JamBase's MBID-grade row winning over Skiddle's).
+    remaining.store(-1, Ordering::SeqCst);
+    config
+        .save_secret_blocking(EventsSettings {
+            skiddle_enabled: true,
+            skiddle_api_key: Secret::new("sk-key"),
+            ..jambase_only
+        })
+        .unwrap();
+    let (_, ninth) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!((ninth.artists_swept, ninth.errors), (1, 1));
+    assert_eq!(lookups.load(Ordering::SeqCst), 1);
+    let (_, body) = call(&app, "GET", "/api/v3/following/concerts", None).await;
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(body["total"], 2, "{body}");
+    assert_eq!(items[0]["source_event_id"], "sk-cavern");
+    assert_eq!(items[1]["source_event_id"], "jambase:o2");
 
     // Bad input stays a 400 in the shared envelope.
     let (status, body) = call(
@@ -436,5 +595,369 @@ async fn city_search_caches_repeat_queries() {
         geo_calls.load(Ordering::SeqCst),
         1,
         "case-insensitive repeat city search must hit cache"
+    );
+}
+
+/// Consecutive daily sweeps 24 hours apart must not black out Day 2 when
+/// Day 1 stamped artists a couple of minutes after the daily poll slot.
+#[tokio::test]
+async fn daily_sweeps_24h_apart_do_not_black_out_next_day() {
+    let scratch = ScratchDir::new("concerts-daily-window");
+    let runtime = crate::common::scratch_runtime(&scratch.join("app.db")).await;
+    let config = Arc::new(
+        ConfigStore::scratch(&scratch, Crypto::from_key_bytes(&[11u8; 32]).unwrap()).unwrap(),
+    );
+    config
+        .save_secret_blocking(EventsSettings {
+            enabled: true,
+            jambase_enabled: true,
+            jambase_api_key: Secret::new("jb-key"),
+            ..EventsSettings::default()
+        })
+        .unwrap();
+    runtime
+        .db()
+        .write(Lane::Foreground, "seed follow", |tx| {
+            tx.execute(
+                "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'u1', 0)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO acquire_followed_artists (user_id, artist_mbid, artist_mbid_lower, \
+                 artist_name, followed_at, updated_at) VALUES ('u1', ?1, ?2, 'The Band', 1, 1)",
+                [MBID, &MBID.to_lowercase()],
+            )?;
+            Ok::<_, droppedneedle_kernel::db::DbError>(())
+        })
+        .await
+        .unwrap();
+
+    // Fixed UTC clock: Day 1 starts at 06:00, finishes stamping at 06:02.
+    let day1_start = time::OffsetDateTime::parse(
+        "2026-12-10T06:00:00Z",
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap();
+    let day1_start_ms = i64::try_from(day1_start.unix_timestamp_nanos() / 1_000_000).unwrap();
+    let clock = Arc::new(ManualClock::at(day1_start_ms));
+    let clock_for_fake = Arc::clone(&clock);
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let lookups_for_fake = Arc::clone(&lookups);
+    let fake = Router::new()
+        .route(
+            "/jb/quota",
+            get(move || {
+                let now =
+                    time::OffsetDateTime::from_unix_timestamp(clock_for_fake.now_unix()).unwrap();
+                let period_end = (now + time::Duration::hours(12))
+                    .format(&time::format_description::well_known::Rfc3339)
+                    .unwrap();
+                std::future::ready(axum::Json(json!({
+                    "success": true,
+                    "remainingCalls": 21,
+                    "periodEnd": period_end
+                })))
+            }),
+        )
+        .route(
+            "/jb/artists/id/{id}",
+            get(move || {
+                lookups_for_fake.fetch_add(1, Ordering::SeqCst);
+                async {
+                    axum::Json(json!({"success": true, "artist": {
+                        "identifier": "jambase:1", "name": "The Band", "events": []
+                    }}))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+
+    let http = droppedneedle_kernel::http_client::HttpClientFactory::new().unwrap();
+    let providers = Providers::unpaced_at(
+        Arc::new(ReqwestWire::new(&http)),
+        ProviderEndpoints {
+            jambase: format!("{base}/jb"),
+            ..ProviderEndpoints::closed()
+        },
+    );
+    let setup = ConcertsSetup::new(
+        runtime.db().clone(),
+        config.live(),
+        &providers,
+        Arc::new(Recorder::default()),
+        clock.clone(),
+    );
+    let sweep = setup.sweep().without_delay();
+    let stop = droppedneedle_kernel::jobs::CancellationToken::new();
+
+    // Day 1: artist stamped at 06:02.
+    clock.advance(120_000);
+    let (_, day1) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(day1.artists_swept, 1);
+
+    // Day 2: daily poll fires at 06:00 (23h 58m after Day 1's stamp).
+    clock.set(day1_start_ms + 86_400_000);
+    let (_, day2) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        day2.artists_swept, 1,
+        "Day 2 daily sweep must not be blacked out by Day 1 finishing 2m after poll_time"
+    );
+    assert_eq!(lookups.load(Ordering::SeqCst), 2);
+}
+
+/// Overlapping sweep triggers (e.g. events-watcher + events-kick) must not
+/// run concurrently and double-spend JamBase's soft-limit quota.
+#[tokio::test]
+async fn overlapping_sweeps_do_not_double_spend_quota() {
+    let scratch = ScratchDir::new("concerts-overlap-lock");
+    let runtime = crate::common::scratch_runtime(&scratch.join("app.db")).await;
+    let config = Arc::new(
+        ConfigStore::scratch(&scratch, Crypto::from_key_bytes(&[12u8; 32]).unwrap()).unwrap(),
+    );
+    config
+        .save_secret_blocking(EventsSettings {
+            enabled: true,
+            jambase_enabled: true,
+            jambase_api_key: Secret::new("jb-key"),
+            ..EventsSettings::default()
+        })
+        .unwrap();
+    runtime
+        .db()
+        .write(Lane::Foreground, "seed follow", |tx| {
+            tx.execute(
+                "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'u1', 0)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO acquire_followed_artists (user_id, artist_mbid, artist_mbid_lower, \
+                 artist_name, followed_at, updated_at) VALUES ('u1', ?1, ?2, 'The Band', 1, 1)",
+                [MBID, &MBID.to_lowercase()],
+            )?;
+            Ok::<_, droppedneedle_kernel::db::DbError>(())
+        })
+        .await
+        .unwrap();
+
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let lookups_fake = Arc::clone(&lookups);
+    let entered_fake = Arc::clone(&entered);
+    let release_fake = Arc::clone(&release);
+    let fake = Router::new()
+        .route(
+            "/jb/quota",
+            get(|| async {
+                let period_end = (time::OffsetDateTime::now_utc() + time::Duration::hours(12))
+                    .format(&time::format_description::well_known::Rfc3339)
+                    .unwrap();
+                axum::Json(json!({
+                    "success": true,
+                    "remainingCalls": 21,
+                    "periodEnd": period_end
+                }))
+            }),
+        )
+        .route(
+            "/jb/artists/id/{id}",
+            get(move || {
+                let lookups = Arc::clone(&lookups_fake);
+                let entered = Arc::clone(&entered_fake);
+                let release = Arc::clone(&release_fake);
+                async move {
+                    if lookups.fetch_add(1, Ordering::SeqCst) == 0 {
+                        entered.notify_one();
+                        release.notified().await;
+                    }
+                    axum::Json(json!({"success": true, "artist": {
+                        "identifier": "jambase:1", "name": "The Band", "events": []
+                    }}))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+
+    let http = droppedneedle_kernel::http_client::HttpClientFactory::new().unwrap();
+    let providers = Providers::unpaced_at(
+        Arc::new(ReqwestWire::new(&http)),
+        ProviderEndpoints {
+            jambase: format!("{base}/jb"),
+            ..ProviderEndpoints::closed()
+        },
+    );
+    let setup = ConcertsSetup::new(
+        runtime.db().clone(),
+        config.live(),
+        &providers,
+        Arc::new(Recorder::default()),
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
+    );
+    let sweep1 = setup.sweep().without_delay();
+    let sweep2 = setup.sweep().without_delay();
+    let stop = droppedneedle_kernel::jobs::CancellationToken::new();
+
+    let stop1 = stop.clone();
+    let first_task = tokio::spawn(async move { sweep1.run(None, &stop1).await.unwrap() });
+    // Wait until the first sweep is in-flight inside JamBase lookup.
+    entered.notified().await;
+
+    // Trigger a second overlapping sweep while the first is still running.
+    let (_, second) = sweep2.run(None, &stop).await.unwrap();
+    release.notify_waiters();
+    let (_, first) = first_task.await.unwrap();
+
+    assert_eq!(first.artists_swept, 1);
+    assert_eq!(
+        second.artists_swept, 0,
+        "overlapping sweep must skip instead of double-spending"
+    );
+    assert_eq!(
+        lookups.load(Ordering::SeqCst),
+        1,
+        "JamBase must only be called once across overlapping sweeps"
+    );
+}
+
+/// In Library scope under a tight JamBase budget, followed artists are swept
+/// ahead of never-checked unfollowed library artists; once followed artists
+/// are fresh (< 7 days), remaining budget advances into unfollowed library
+/// artists.
+#[tokio::test]
+async fn library_scope_prioritizes_followed_artists_over_unfollowed() {
+    let scratch = ScratchDir::new("concerts-followed-first");
+    let runtime = crate::common::scratch_runtime(&scratch.join("app.db")).await;
+    let config = Arc::new(
+        ConfigStore::scratch(&scratch, Crypto::from_key_bytes(&[13u8; 32]).unwrap()).unwrap(),
+    );
+    config
+        .save_secret_blocking(EventsSettings {
+            enabled: true,
+            jambase_enabled: true,
+            jambase_api_key: Secret::new("jb-key"),
+            sweep_scope: EventsSweepScope::Library,
+            ..EventsSettings::default()
+        })
+        .unwrap();
+
+    // Unfollowed library artist sorts alphabetically BEFORE followed artist.
+    let unfollowed_mbid = "00000000-0000-4000-8000-000000000001";
+    let followed_mbid = "ffffffff-0000-4000-8000-000000000002";
+    runtime
+        .db()
+        .write(Lane::Foreground, "seed library and follow", move |tx| {
+            tx.execute_batch(&format!(
+                "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'u1', 0);
+                 INSERT INTO acquire_followed_artists (user_id, artist_mbid, artist_mbid_lower,
+                     artist_name, followed_at, updated_at)
+                     VALUES ('u1', '{followed_mbid}', '{followed_mbid}', 'Followed Act', 1, 1);
+                 INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+                     VALUES ('la1', 'Unfollowed Act', 'unfollowed act', 'group', 1, 1);
+                 INSERT INTO local_artist_external_identities (local_artist_id, provider,
+                     provider_artist_id, decision_source, selected_at)
+                     VALUES ('la1', 'musicbrainz', '{unfollowed_mbid}', 'manual', 1);
+                 INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                     album_artist_name, album_artist_name_folded, album_artist_id, grouping_source,
+                     created_at, updated_at)
+                     VALUES ('al1', 'r1', 'g1', 'Album', 'album', 'Unfollowed Act', 'unfollowed act',
+                     'la1', 'automatic', 1, 1);
+                 INSERT INTO local_album_artists (local_album_id, position, local_artist_id, role)
+                     VALUES ('al1', 0, 'la1', 'main');
+                 INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+                     path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                     album_title, album_title_folded, file_format, availability, ingest_source,
+                     imported_at, membership_source)
+                     VALUES ('t1', 'al1', 'r1', '/music/t1.flac', 't1.flac', 'h1', 1, 1, 's1',
+                     'Track', 'track', 'Album', 'album', 'flac', 'indexed', 'scan', 1, 'automatic');"
+            ))?;
+            Ok::<_, droppedneedle_kernel::db::DbError>(())
+        })
+        .await
+        .unwrap();
+
+    let day1 = time::OffsetDateTime::parse(
+        "2026-12-10T06:00:00Z",
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap();
+    let day1_ms = i64::try_from(day1.unix_timestamp_nanos() / 1_000_000).unwrap();
+    let clock = Arc::new(ManualClock::at(day1_ms));
+    let clock_fake = Arc::clone(&clock);
+    let called: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let called_fake = Arc::clone(&called);
+    let fake = Router::new()
+        .route(
+            "/jb/quota",
+            get(move || {
+                let now = time::OffsetDateTime::from_unix_timestamp(clock_fake.now_unix()).unwrap();
+                let period_end = (now + time::Duration::hours(12))
+                    .format(&time::format_description::well_known::Rfc3339)
+                    .unwrap();
+                // Budget = 1 artist per day (21 - 20 = 1).
+                std::future::ready(axum::Json(json!({
+                    "success": true,
+                    "remainingCalls": 21,
+                    "periodEnd": period_end
+                })))
+            }),
+        )
+        .route(
+            "/jb/artists/id/{id}",
+            get(move |AxumPath(id): AxumPath<String>| {
+                let called = Arc::clone(&called_fake);
+                async move {
+                    called.lock().unwrap().push(id);
+                    axum::Json(json!({"success": true, "artist": {
+                        "identifier": "jambase:1", "name": "Act", "events": []
+                    }}))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+
+    let http = droppedneedle_kernel::http_client::HttpClientFactory::new().unwrap();
+    let providers = Providers::unpaced_at(
+        Arc::new(ReqwestWire::new(&http)),
+        ProviderEndpoints {
+            jambase: format!("{base}/jb"),
+            ..ProviderEndpoints::closed()
+        },
+    );
+    let setup = ConcertsSetup::new(
+        runtime.db().clone(),
+        config.live(),
+        &providers,
+        Arc::new(Recorder::default()),
+        clock.clone(),
+    );
+    let sweep = setup.sweep().without_delay();
+    let stop = droppedneedle_kernel::jobs::CancellationToken::new();
+
+    // Day 1 (budget 1): followed artist must go before unfollowed library artist.
+    let (_, run1) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(run1.artists_swept, 1);
+    assert_eq!(
+        called.lock().unwrap().as_slice(),
+        &[format!("musicbrainz:{followed_mbid}")],
+        "followed artist must be swept before unfollowed library artist"
+    );
+
+    // Day 2 (budget 1, followed artist is fresh < 7d): advances into unfollowed library artist.
+    clock.set(day1_ms + 86_400_000);
+    let (_, run2) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(run2.artists_swept, 1);
+    assert_eq!(
+        called.lock().unwrap().as_slice(),
+        &[
+            format!("musicbrainz:{followed_mbid}"),
+            format!("musicbrainz:{unfollowed_mbid}")
+        ],
+        "once followed artist is fresh, remaining budget must advance into unfollowed library artists"
     );
 }
