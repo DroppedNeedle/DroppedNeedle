@@ -106,6 +106,7 @@ pub static MIGRATIONS: &[Migration<'static>] = &[
     migration!(218, "0218_split_joined_genres.sql"),
     migration!(219, "0219_smart_playlist_sync.sql"),
     migration!(220, "0220_smart_playlist_rules.sql"),
+    migration!(222, "0222_equalizer_presets.sql"),
 ];
 
 /// The stamp of a database made by the migration chain the baseline

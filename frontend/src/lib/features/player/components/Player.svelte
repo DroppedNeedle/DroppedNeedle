@@ -15,6 +15,7 @@
 -->
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import { useAdaptiveEqualizerPlayback } from '../state/adaptiveEqualizer.svelte';
 	import { formatDurationSec, isValidMbid } from '$lib/utils/formatting';
 	import { part } from '$lib/ui/parts';
 	import { formatLabel } from '$lib/features/player/state/failureNotes';
@@ -85,6 +86,8 @@
 		Ban,
 		Download
 	} from 'lucide-svelte';
+
+	useAdaptiveEqualizerPlayback();
 
 	// the cover and the title open the Listening Room while it has a navigation entry
 	const services = useServiceEntries();

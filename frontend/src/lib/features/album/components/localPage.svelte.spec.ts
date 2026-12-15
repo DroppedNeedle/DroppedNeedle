@@ -708,6 +708,12 @@ describe('refreshing album cover from the local album menu', () => {
 		});
 		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
 		await expect.element(page.getByText('Unmatched Song', { exact: true })).toBeVisible();
-		await expect.element(page.getByLabelText('More album actions')).not.toBeInTheDocument();
+		await page.getByLabelText('More album actions').click();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Refresh cover' }))
+			.not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Assign equalizer preset' }))
+			.toBeVisible();
 	});
 });

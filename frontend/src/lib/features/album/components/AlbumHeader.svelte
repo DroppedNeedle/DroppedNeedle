@@ -14,6 +14,7 @@
 		FolderSync,
 		FolderTree,
 		Image as ImageIcon,
+		SlidersHorizontal,
 		Link,
 		Play,
 		Plus,
@@ -78,6 +79,7 @@
 		/** True when the open local copy has zero files, even when `localCopies` is filtered empty. */
 		noLocalFiles?: boolean;
 		/** Offered in the `...` menu after Start radio: a share link to the open local copy. */
+		onassignpreset?: () => void;
 		onshare?: () => void;
 		/** Offered to admins in the `...` menu on an empty, forgettable local copy. */
 		onforget?: () => void;
@@ -136,6 +138,7 @@
 		localAlbumId = '',
 		localCopies = [],
 		noLocalFiles = false,
+		onassignpreset,
 		onshare,
 		onforget,
 		onorganize,
@@ -284,9 +287,16 @@
 				onclick: () => void startRadio({ seed_type: 'album', seed_id: album.musicbrainz_id })
 			});
 		}
+
 		if (onshare) {
 			items.push({ label: 'Share link', icon: Link, onclick: onshare });
 		}
+		if (onassignpreset)
+			items.push({
+				label: 'Assign equalizer preset',
+				icon: SlidersHorizontal,
+				onclick: onassignpreset
+			});
 		if (inLibrary || isRequested) {
 			items.push({
 				label: refreshing ? 'Refreshing...' : 'Refresh album status',

@@ -37,6 +37,9 @@ use droppedneedle_kernel::jobs::queue::{JobError, JobQueue};
 use droppedneedle_library::repairs::plays::{Matched, PlayKeys, match_play};
 use rusqlite::OptionalExtension;
 
+use super::equalizer::{
+    EqualizerContext, EqualizerMatch, EqualizerPreset, EqualizerPresets, PresetError,
+};
 use super::events::PlaybackEvent;
 use super::forwarding::{ScrobblePayload, Service};
 use super::listening::{LastFmSession, ListeningStore, ScrobblePrefs};
@@ -87,6 +90,121 @@ impl PlaybackStore {
             listening,
             jobs,
         }
+    }
+
+    pub(super) async fn equalizer_presets(&self, user: &str) -> Result<EqualizerPresets, DbError> {
+        let user = user.to_owned();
+        self.db
+            .read("equalizer.read", move |conn| {
+                let row = conn
+                    .query_row(sql::EQ_PRESETS.text(), [user], sql::EqPresetsRow::read)
+                    .optional()?;
+                match row {
+                    None => Ok(EqualizerPresets::default()),
+                    Some(row) => Ok(EqualizerPresets {
+                        revision: Some(row.revision),
+                        presets: serde_json::from_str(&row.presets)?,
+                    }),
+                }
+            })
+            .await
+    }
+
+    pub(super) async fn resolve_equalizer(
+        &self,
+        user: &str,
+        tracks: Vec<String>,
+        playlist: Option<String>,
+    ) -> Result<Vec<EqualizerMatch>, DbError> {
+        let user = user.to_owned();
+        // Read the presets and their target identities from one snapshot.
+        self.db
+            .read("equalizer.resolve", move |conn| {
+                let row = conn
+                    .query_row(sql::EQ_PRESETS.text(), [user], sql::EqPresetsRow::read)
+                    .optional()?;
+                let list = match row {
+                    Some(row) => EqualizerPresets {
+                        revision: Some(row.revision),
+                        presets: serde_json::from_str(&row.presets)?,
+                    },
+                    None => EqualizerPresets::default(),
+                };
+                let mut statement = conn.prepare_cached(sql::EQ_TRACKS.text())?;
+                let rows = statement
+                    .query_map([serde_json::to_string(&tracks)?], sql::EqTrackRow::read)?;
+                let mut matches = Vec::with_capacity(tracks.len());
+                for row in rows {
+                    let track = row?;
+                    let mut genres: Vec<String> = serde_json::from_str(&track.genres)?;
+                    if genres.is_empty() {
+                        genres.extend(track.genre.filter(|g| !g.trim().is_empty()));
+                    }
+                    matches.push(list.resolve(
+                        track.requested,
+                        EqualizerContext {
+                            track_id: track.id,
+                            track_aliases: serde_json::from_str(&track.track_aliases)?,
+                            album_id: track.album_id,
+                            album_aliases: serde_json::from_str(&track.album_aliases)?,
+                            playlist_id: playlist.as_deref(),
+                            genres,
+                        },
+                    ));
+                }
+                Ok(matches)
+            })
+            .await
+    }
+
+    pub(super) async fn save_equalizer_presets(
+        &self,
+        user: &str,
+        mut list: EqualizerPresets,
+    ) -> Result<EqualizerPresets, PresetError> {
+        list.validate()?;
+        let user = user.to_owned();
+        let next = self.ids.new_id();
+        self.db
+            .write(Lane::Foreground, "equalizer.save", move |tx| {
+                if let Some(revision) = &list.revision {
+                    let old = tx
+                        .query_row(sql::EQ_PRESETS.text(), [&user], sql::EqPresetsRow::read)
+                        .optional()
+                        .map_err(DbError::from)?;
+                    let old = old
+                        .filter(|r| &r.revision == revision)
+                        .ok_or(PresetError::Conflict)?;
+                    let previous: Vec<EqualizerPreset> =
+                        serde_json::from_str(&old.presets).map_err(DbError::from)?;
+                    for preset in &mut list.presets {
+                        if preset.targets.is_none() {
+                            preset.targets = previous
+                                .iter()
+                                .find(|p| p.id == preset.id)
+                                .and_then(|p| p.targets.clone());
+                        }
+                    }
+                    // The request was valid before restoring omitted assignments.
+                    list.validate()
+                        .map_err(|_| PresetError::RetainedAssignment)?;
+                }
+                let curves = serde_json::to_string(&list.presets).map_err(DbError::from)?;
+                let count = match &list.revision {
+                    Some(previous) => tx.execute(
+                        sql::SET_EQ_PRESETS.text(),
+                        [&user, &curves, &next, previous],
+                    ),
+                    None => tx.execute(sql::ADD_EQ_PRESETS.text(), [&user, &curves, &next]),
+                }
+                .map_err(DbError::from)?;
+                if count == 0 {
+                    return Err(PresetError::Conflict);
+                }
+                list.revision = Some(next);
+                Ok(list)
+            })
+            .await
     }
 
     /// The listening preferences and links this store reads.
