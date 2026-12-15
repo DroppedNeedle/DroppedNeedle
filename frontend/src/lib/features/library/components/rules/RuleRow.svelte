@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { X } from 'lucide-svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
-	import Input from '$lib/ui/Input.svelte';
 	import NumberField from '$lib/ui/NumberField.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import LibraryArtistPicker from './LibraryArtistPicker.svelte';
+	import LibraryGenrePicker from './LibraryGenrePicker.svelte';
 	import {
 		defaultRuleForField,
 		MAX_YEAR,
@@ -292,16 +292,12 @@
 					onclear={handleArtistClear}
 				/>
 			{:else if row.rule.field === 'genre'}
-				<Input
-					label="{ruleLabel} genre"
-					placeholder="Enter a genre..."
-					size="sm"
-					class="w-full"
+				<LibraryGenrePicker
+					value={row.rule.value}
+					countKind={entity === 'albums' ? 'albums' : 'tracks'}
 					error={Boolean(error)}
-					bind:value={
-						() => (row.rule.field === 'genre' ? row.rule.value : ''),
-						(next) => handleGenreValueChange(String(next ?? ''))
-					}
+					onselect={handleGenreValueChange}
+					onclear={() => handleGenreValueChange('')}
 				/>
 			{:else if row.rule.field === 'year'}
 				{#if row.rule.op === 'between'}

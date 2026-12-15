@@ -450,6 +450,12 @@ describe('library albums page', () => {
 			},
 			'GET /api/v3/library/albums/letters': { letters: [{ key: 'F', position: 0, count: 1 }] },
 			'GET /api/v3/library/albums/formats': { items: [] },
+			'GET /api/v3/library/genres': {
+				items: [
+					{ name: 'Holiday', track_count: 14, album_count: 2 },
+					{ name: 'Single Track Only', track_count: 5, album_count: 0 }
+				]
+			},
 			'GET /api/v3/library/artists': {
 				items: [
 					{
@@ -499,7 +505,11 @@ describe('library albums page', () => {
 		await sheet.getByRole('combobox', { name: 'Rule 2 field' }).selectOptions('genre');
 		await sheet.getByRole('combobox', { name: 'Rule 2 genre operator' }).selectOptions('is_not');
 		await expect.element(sheet.getByText('Includes untagged albums.')).toBeVisible();
-		await sheet.getByRole('textbox', { name: 'Rule 2 genre' }).fill('Holiday');
+		await sheet.getByRole('textbox', { name: 'Search genres' }).fill('hol');
+		await expect
+			.element(sheet.getByRole('button', { name: /Holiday/ }))
+			.toHaveTextContent('2 albums');
+		await sheet.getByRole('button', { name: /Holiday/ }).click();
 
 		// Rule 3: Artist is Aurora.
 		await sheet.getByRole('button', { name: 'Add rule' }).click();

@@ -21,7 +21,8 @@
 	import { Search } from 'lucide-svelte';
 	import {
 		getLibraryAlbumFormatsQuery,
-		getLibraryArtistDetailQuery
+		getLibraryArtistDetailQuery,
+		getLibraryGenresQuery
 	} from '$lib/features/library/queries/LibraryQueries.svelte';
 	import { getPlaylistListV3Query } from '$lib/features/playlists/queries/PlaylistV3Queries.svelte';
 	import { getSmartPlaylistsQuery } from '$lib/features/playlists/queries/smart.svelte';
@@ -33,7 +34,7 @@
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import { coversAcross, perRowFor, resolveLook, spanFor } from '$lib/ui/board/layout';
 	import CustomWidget from '../components/CustomWidget.svelte';
-	import { getArtistChoicesQuery, getLibraryGenresQuery } from '../queries/widgetData.svelte';
+	import { getArtistChoicesQuery } from '../queries/widgetData.svelte';
 	import { SHORTCUT_TARGETS, shortcutFor } from '../state/shortcuts';
 	import { STAT_METRICS } from '../state/stats';
 	import { CUSTOM_RULES } from '../state/widgets';

@@ -501,6 +501,12 @@ describe('library tracks page', () => {
 				};
 			},
 			'GET /api/v3/library/tracks/letters': { letters: [{ key: 'F', position: 0, count: 1 }] },
+			'GET /api/v3/library/genres': {
+				items: [
+					{ name: 'Indie rock', track_count: 42, album_count: 4 },
+					{ name: 'Holiday', track_count: 14, album_count: 2 }
+				]
+			},
 			'GET /api/v3/library/stats': stats
 		});
 		await renderWithQuery(TracksPage, {});
@@ -534,9 +540,10 @@ describe('library tracks page', () => {
 		await sheet.getByRole('combobox', { name: 'Rule 2 genre operator' }).selectOptions('is_not');
 		await expect.element(sheet.getByText('Includes untagged tracks.')).toBeVisible();
 		await sheet.getByRole('button', { name: 'Apply' }).click();
-		await expect.element(sheet.getByRole('alert')).toHaveTextContent('Enter a genre.');
+		await expect.element(sheet.getByRole('alert')).toHaveTextContent('Choose a genre.');
 		await expect.element(sheet).toBeVisible();
-		await sheet.getByRole('textbox', { name: 'Rule 2 genre' }).fill('Holiday');
+		await sheet.getByRole('textbox', { name: 'Search genres' }).fill('hol');
+		await sheet.getByRole('button', { name: /Holiday/ }).click();
 
 		// Add a third rule: Track year between, checking invalid reversed range alert before fixing.
 		await sheet.getByRole('button', { name: 'Add rule' }).click();

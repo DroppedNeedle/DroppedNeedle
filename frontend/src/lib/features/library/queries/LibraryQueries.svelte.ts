@@ -119,6 +119,17 @@ export const getLibraryAlbumFormatsQuery = (getEnabled: Getter<boolean> = () => 
 			(await api.v3.GET(v3('/api/v3/library/albums/formats'), { signal })).items
 	}));
 
+export type GenreView = components['schemas']['GenreView'];
+
+/** The library's genres, most tracks first. */
+export const getLibraryGenresQuery = (getEnabled: () => boolean = () => true) =>
+	createQuery(() => ({
+		queryKey: LibraryQueryKeyFactory.catalog.genres(userId()),
+		enabled: getEnabled() && Boolean(userId()),
+		queryFn: ({ signal }) =>
+			api.v3.GET(v3('/api/v3/library/genres'), { signal }).then((answer) => answer.items)
+	}));
+
 export interface LibraryArtistsParams {
 	/** `hearted` is the favourites' own order: the newest heart first. */
 	sortBy: ArtistSort | 'hearted';
