@@ -61,6 +61,7 @@ export type LibraryStatusTrack = Schemas['LibraryStatusTrack'];
 
 export type LocalTrackInfo = {
 	track_file_id: string;
+	recording_mbid?: string | null;
 	/** Server-selected cover of the track's local album, when resolved. */
 	cover_url?: string | null;
 	/** What removing this file sends back. Absent where the view offers no removal. */

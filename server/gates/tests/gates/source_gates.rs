@@ -432,6 +432,14 @@ const IDENTITY_USES: &[(&str, &str)] = &[
         "its own SQL definition, exported at the crate root for the areas above",
     ),
     (
+        "match_flagged",
+        "its own SQL definition, excluding flagged albums from recording proof",
+    ),
+    (
+        "holds_recording",
+        "its own SQL definition, shared by the verified recording lookup",
+    ),
+    (
         "mbid_shape",
         "its own SQL definition, exported at the crate root for the areas above",
     ),
