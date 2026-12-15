@@ -106,6 +106,14 @@ function createEqStore() {
 		schedulePersist();
 	}
 
+	function applyGains(curve: readonly number[]): void {
+		if (curve.length !== EQ_BAND_COUNT || !curve.every(Number.isFinite)) return;
+		gains = curve.map(clampGain);
+		detectPreset();
+		syncToEngine();
+		schedulePersist();
+	}
+
 	function resetToFlat(): void {
 		applyPreset('Flat');
 	}
@@ -130,6 +138,7 @@ function createEqStore() {
 		toggleEq,
 		setBandGain,
 		applyPreset,
+		applyGains,
 		resetToFlat,
 		replayToEngine
 	};
