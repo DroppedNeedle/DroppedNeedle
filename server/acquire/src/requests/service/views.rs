@@ -13,7 +13,7 @@ use crate::requests::batches::store::BatchStore;
 use crate::requests::error::RequestsError;
 use crate::requests::ledger::{RequestRecord, RequestStatus, validate_mbid};
 use crate::requests::models::{
-    ActiveCountResponse, ActiveRequestsResponse, HistoryQuery, HistoryResponse,
+    ActiveCountResponse, ActiveRequestsResponse, HistoryQuery, HistoryResponse, HistoryScope,
     REIMPORTABLE_FILTER, RequestItem, RequestKind, RequestTaskState, WaitingReason,
     WantedActionResponse, WantedItem, WantedRemovalResponse, WantedResponse, WantedRetryingItem,
 };
@@ -145,12 +145,21 @@ impl RequestsService {
                 message: "Only admins can filter on reimportable requests".to_owned(),
             });
         }
-        let owner = (!principal.is_admin()).then_some(principal.user_id());
+        let scope = match (principal.is_admin(), query.requester) {
+            (true, Some(requester)) => HistoryScope::Owner(principal.user_id(), requester),
+            (true, None) => HistoryScope::All,
+            (false, None) => HistoryScope::Member(principal.user_id()),
+            (false, Some(_)) => {
+                return Err(RequestsError::Forbidden {
+                    message: "Only admins can filter request history by requester".to_owned(),
+                });
+            }
+        };
         let offset = page.saturating_sub(1).saturating_mul(page_size);
         let (rows, total) = self
             .store
             .history(
-                owner,
+                scope,
                 kind,
                 query.status.as_deref(),
                 sort,
