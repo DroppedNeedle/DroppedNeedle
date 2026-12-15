@@ -282,7 +282,9 @@
 
 		<div class="min-w-0 flex-1 space-y-1">
 			{#if bucket === 'needs_call' && blockedMessage}
-				<p class="text-xs font-medium text-warning">{blockedMessage}</p>
+				<p class="text-xs font-medium break-words text-warning [overflow-wrap:anywhere]">
+					{blockedMessage}
+				</p>
 			{:else if sourceFolder || destFolder}
 				<p class="truncate font-mono text-xs">
 					<span class="text-muted">{sourceFolder || '/'}</span>

@@ -204,6 +204,7 @@ describe('ActivationSampleSheet', () => {
 					ready_bundle_count: 18,
 					needs_call_bundle_count: 2,
 					organized_bundle_count: 100,
+					deferred_bundle_count: 0,
 					organized_album_count: 100,
 					organized_file_count: 1000,
 					eligible_count: 180,

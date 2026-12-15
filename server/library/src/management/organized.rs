@@ -155,9 +155,9 @@ fn read_identities(
 ) -> rusqlite::Result<Identities> {
     let album = read_album_identity(conn, album_id)?;
     let release = applied_release(conn, album_id, album.as_ref())?;
-    let is_local = release
-        .as_deref()
-        .is_some_and(|release| release.starts_with(custom::LOCAL_PREFIX));
+    let is_synthetic = release.as_deref().is_some_and(|release| {
+        release.starts_with(custom::LOCAL_PREFIX) || release.starts_with(custom::CUSTOM_PREFIX)
+    });
     let mut identities = Vec::with_capacity(files.len());
     for file in files {
         let track = read_track_identity(conn, file.track_id)?;
@@ -165,7 +165,7 @@ fn read_identities(
             track_revision: track
                 .as_ref()
                 .map(|track| track.row_revision)
-                .or_else(|| is_local.then_some(0)),
+                .or_else(|| is_synthetic.then_some(0)),
             release_track: applied_release_track(track.as_ref(), release.as_deref()),
             override_revision: planner::overrides(conn, album_id, file.track_id)?.revision,
         });
@@ -173,7 +173,7 @@ fn read_identities(
     Ok(Identities {
         album_revision: album
             .map(|album| album.row_revision)
-            .or_else(|| is_local.then_some(0)),
+            .or_else(|| is_synthetic.then_some(0)),
         release,
         files: identities,
     })
@@ -232,6 +232,20 @@ fn file_organized(
             }))
 }
 
+/// How strictly [`Management::record_organized`] decides whether an unchanged
+/// planned album can be recorded as organized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RecordMode {
+    /// Wide preview: requires `Eligibility::Eligible` (no warnings) and never
+    /// overwrites files restored to their originals.
+    Preview,
+    /// Direct Organize: also records unchanged albums carrying only lasting
+    /// non-outage warnings (with no deferred sources, no blockers, and no
+    /// taken-over warning), and allows recording restored tracks once the user
+    /// explicitly asked to organize them.
+    DirectApply,
+}
+
 /// Whether a planned file is left exactly as it is: eligible with no
 /// warning (an outside source that could not be read plans with one), no
 /// source left unread, no reason, nothing to change and nothing to move.
@@ -241,6 +255,7 @@ fn plans_no_change(item: &PlannedItem, file: &FileAt<'_>) -> bool {
         && item.reason().is_none()
         && item.facts.blockers.is_empty()
         && !item.diff.changes_anything()
+        && !item.desired.recycle_incoming
         && item.source_root == file.root_id
         && item.source_rel == file.relative_path
         && item
@@ -251,6 +266,36 @@ fn plans_no_change(item: &PlannedItem, file: &FileAt<'_>) -> bool {
             .dest_rel
             .as_deref()
             .is_none_or(|rel| rel == file.relative_path)
+}
+
+/// Mode-aware no-change check used by [`Management::record_organized`].
+fn plans_no_change_for(item: &PlannedItem, file: &FileAt<'_>, mode: RecordMode) -> bool {
+    match mode {
+        RecordMode::Preview => plans_no_change(item, file),
+        RecordMode::DirectApply => {
+            item.eligibility.writes()
+                && item.diff.deferred_sources.is_empty()
+                && item.reason().is_none()
+                && item.facts.blockers.is_empty()
+                && !item
+                    .facts
+                    .warnings
+                    .iter()
+                    .any(|w| w == super::reasons::TAKEN_OVER_WARNING)
+                && !item.diff.changes_anything()
+                && !item.desired.recycle_incoming
+                && item.source_root == file.root_id
+                && item.source_rel == file.relative_path
+                && item
+                    .dest_root
+                    .as_deref()
+                    .is_none_or(|root| root == file.root_id)
+                && item
+                    .dest_rel
+                    .as_deref()
+                    .is_none_or(|rel| rel == file.relative_path)
+        }
+    }
 }
 
 /// The tagging scripts job `job_id` was pinned with for `root_id` (falling back
@@ -318,12 +363,31 @@ impl Management {
         pins: &OrganizedPins<'_>,
         sandbox: &Sandbox,
     ) -> Result<Option<f64>, ManagementError> {
-        self.organized_as(
+        self.organized_but_for_sources_cached(
             album_id,
             files,
             pins,
             sandbox,
             &mut AppliedScripts::default(),
+        )
+    }
+
+    /// Cached variant of [`Self::organized_but_for_sources`] reusing an
+    /// [`AppliedScripts`] map across albums. Blocking.
+    pub(super) fn organized_but_for_sources_cached(
+        &self,
+        album_id: &str,
+        files: &[FileAt<'_>],
+        pins: &OrganizedPins<'_>,
+        sandbox: &Sandbox,
+        applied: &mut AppliedScripts,
+    ) -> Result<Option<f64>, ManagementError> {
+        self.organized_as(
+            album_id,
+            files,
+            pins,
+            sandbox,
+            applied,
             TrackState::last_run_wrote,
         )
     }
@@ -470,6 +534,7 @@ impl Management {
         pins: &OrganizedPins<'_>,
         job_id: &str,
         sandbox: &Sandbox,
+        mode: RecordMode,
     ) -> Result<bool, ManagementError> {
         if files.is_empty() || items.len() != files.len() {
             return Ok(false);
@@ -483,7 +548,7 @@ impl Management {
                 return Ok(false);
             };
             let now = automatic::path_revision(sandbox, file.root_id, file.relative_path);
-            if !plans_no_change(item, file) || path.is_none() || now != *path {
+            if !plans_no_change_for(item, file, mode) || path.is_none() || now != *path {
                 return Ok(false);
             }
             matched_items.push(item);
@@ -525,10 +590,13 @@ impl Management {
                 {
                     return Ok::<_, ManagementError>(false);
                 }
-                for file in files {
-                    if store::track_state(tx, file.track_id)?.is_some_and(|state| state.restored())
-                    {
-                        return Ok(false);
+                if mode == RecordMode::Preview {
+                    for file in files {
+                        if store::track_state(tx, file.track_id)?
+                            .is_some_and(|state| state.restored())
+                        {
+                            return Ok(false);
+                        }
                     }
                 }
                 let identities = &before.identities;
@@ -559,6 +627,9 @@ impl Management {
                         },
                         now,
                     )?;
+                }
+                if mode == RecordMode::DirectApply {
+                    super::automatic::after_run(tx, album_id, false, now)?;
                 }
                 Ok(true)
             })
@@ -912,5 +983,37 @@ mod tests {
             !plans_no_change(&unread, &file),
             "a source left unread is looked at again"
         );
+        // DirectApply accepts lasting non-outage warnings, still rejects
+        // deferred sources and TAKEN_OVER_WARNING.
+        let mut benign_warn = item(Eligibility::Warning);
+        benign_warn
+            .facts
+            .warnings
+            .push("cover.jpg is larger than the archive's cover, so it is kept.".to_owned());
+        assert!(plans_no_change_for(
+            &benign_warn,
+            &file,
+            RecordMode::DirectApply
+        ));
+        assert!(!plans_no_change_for(
+            &benign_warn,
+            &file,
+            RecordMode::Preview
+        ));
+        assert!(!plans_no_change_for(
+            &unread,
+            &file,
+            RecordMode::DirectApply
+        ));
+        let mut taken_over = item(Eligibility::Warning);
+        taken_over
+            .facts
+            .warnings
+            .push(super::super::reasons::TAKEN_OVER_WARNING.to_owned());
+        assert!(!plans_no_change_for(
+            &taken_over,
+            &file,
+            RecordMode::DirectApply
+        ));
     }
 }

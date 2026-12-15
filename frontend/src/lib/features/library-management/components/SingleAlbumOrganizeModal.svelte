@@ -7,12 +7,12 @@
 -->
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
-	import { SvelteSet } from 'svelte/reactivity';
 	import { useQueryClient } from '@tanstack/svelte-query';
 	import {
 		AlertTriangle,
 		ArrowRight,
 		CheckCircle2,
+		ChevronRight,
 		ExternalLink,
 		FolderCog,
 		Image as ImageIcon,
@@ -50,24 +50,24 @@
 	} from '$lib/features/library-management/queries/LibraryManagementPreviewTokens';
 	import {
 		getLibraryManagementOperationQuery,
+		getLibraryManagementOperationResultsQuery,
 		getLibraryManagementPlanItemsQuery,
 		getLibraryManagementPreviewQuery,
 		getLibraryManagementSettingsQuery
 	} from '$lib/features/library-management/queries/LibraryManagementQueries.svelte';
 	import { getLibraryPolicyTreeQuery } from '$lib/features/library-management/queries/LibraryPolicyQueries.svelte';
 	import type {
-		LibraryManagementPlanItem,
 		LibraryManagementRootOverrides,
 		LibraryManagementSettingsResponse
 	} from '$lib/features/library-management/queries/types';
 	import {
-		firstDeferredSource,
-		formatManagementValue,
-		isRecord,
+		compactManagementValue,
 		isTagLayoutOnlyChange,
+		managementArtworkLine,
 		managementAudioFormat,
-		managementCustomTagDiffs,
-		managementFieldDiffs,
+		managementDetailSummary,
+		managementGeneratedFiles,
+		managementPathChanged,
 		managementPlanChanges,
 		managementPlanTitle,
 		managementPlanTrackLabel,
@@ -75,13 +75,15 @@
 		managementReasonLabel,
 		managementScopeCounts,
 		managementScrubbedRawTags,
+		managementSidecarLine,
 		managementSidecars,
 		managementStaleBannerDetail,
-		managementStringList,
+		managementTagChanges,
 		qualifiedManagementReasonLabel,
 		TAG_LAYOUT_ONLY_NOTE,
 		titleManagementValue
 	} from './LibraryManagementDisplay';
+	import { albumBlockers, albumWarningLines, type AlbumBlocker } from './singleAlbumBlockers';
 
 	interface Props {
 		open?: boolean;
@@ -95,18 +97,6 @@
 	interface InitialProfileSelection {
 		profileId: string;
 		overrides: LibraryManagementRootOverrides | null;
-	}
-
-	interface GeneratedFileEntry {
-		kind: string;
-		path: string;
-	}
-
-	interface BlockerSummary {
-		key: string;
-		label: string;
-		message: string | null;
-		action: string | null;
 	}
 
 	const TERMINAL_STATES = new Set(['succeeded', 'failed', 'cancelled', 'stopped', 'discarded']);
@@ -258,6 +248,35 @@
 	const canApply = $derived(Boolean(showApplyAction && !refreshCover.isPending));
 	const operationTerminal = $derived(Boolean(operation && TERMINAL_STATES.has(operation.state)));
 	const applyingInFlight = $derived(Boolean(applyJobId && !operationTerminal));
+	// A run that failed files reads its first page of results for the files' own reasons.
+	const failuresWanted = $derived(
+		Boolean(
+			open &&
+			operationTerminal &&
+			(operation?.state === 'failed' || (operation?.failed_count ?? 0) > 0)
+		)
+	);
+	const resultsQuery = getLibraryManagementOperationResultsQuery(
+		() => authStore.user?.id,
+		() => (failuresWanted ? applyJobId : null),
+		() => 100,
+		() => operation?.state ?? null
+	);
+	// Nothing is said while the files' own reasons load, so the line never swaps.
+	const failuresLoading = $derived(failuresWanted && resultsQuery.isPending);
+	const failureMessages = $derived.by((): string[] => {
+		if (failuresLoading) return [];
+		const list: string[] = [];
+		for (const result of resultsQuery.data?.pages[0]?.items ?? []) {
+			const message = result.failure_reason?.message?.trim();
+			if (message && !list.includes(message)) list.push(message);
+		}
+		if (list.length > 0) return list;
+		const fallback =
+			operation?.terminal_reason?.message ??
+			(operation?.terminal_code ? managementReasonLabel(operation.terminal_code) : null);
+		return fallback ? [fallback] : [];
+	});
 
 	function resolveInitialProfile(
 		currentSettings: LibraryManagementSettingsResponse,
@@ -546,161 +565,33 @@
 		onclose?.();
 	}
 
-	function formatWarningText(value: string): string {
-		if (/^[A-Z0-9_]+$/.test(value)) return managementReasonLabel(value);
-		if (/^[a-z0-9_]+$/.test(value)) return titleManagementValue(value);
-		return value;
-	}
-
-	function generatedFiles(item: LibraryManagementPlanItem): GeneratedFileEntry[] {
-		const raw = item.diff.generated;
-		if (!Array.isArray(raw)) return [];
-		return raw.flatMap((entry) => {
-			if (!isRecord(entry) || typeof entry.destination_relative_path !== 'string') return [];
-			const kind = typeof entry.kind === 'string' ? entry.kind : 'file';
-			return [{ kind, path: entry.destination_relative_path }];
-		});
-	}
-
-	function sidecarLine(sidecar: Record<string, unknown>): string {
-		const src = sidecar.source_relative_path;
-		const dst = sidecar.destination_relative_path;
-		if (typeof src === 'string' && typeof dst === 'string') {
-			return `${src} -> ${dst}`;
-		}
-		return formatManagementValue(sidecar);
-	}
-
-	function artworkLine(choice: Record<string, unknown>): string {
-		const kind =
-			typeof choice.output_kind === 'string' ? titleManagementValue(choice.output_kind) : 'Artwork';
-		const imageType =
-			typeof choice.image_type === 'string' ? titleManagementValue(choice.image_type) : null;
-		const dims =
-			typeof choice.width === 'number' && typeof choice.height === 'number'
-				? `${choice.width.toLocaleString()} x ${choice.height.toLocaleString()} px`
-				: null;
-		const destination =
-			typeof choice.destination_relative_path === 'string'
-				? choice.destination_relative_path
-				: null;
-		return [[kind, imageType].filter(Boolean).join(' · '), dims, destination]
-			.filter(Boolean)
-			.join(' · ');
-	}
-
-	function formatCompactTagValue(value: unknown): { display: string; full: string } {
-		const full = formatManagementValue(value);
-		if (full.length <= 72) return { display: full, full };
-		return {
-			display: `${full.slice(0, 44)}... (${full.length.toLocaleString()} chars)`,
-			full
-		};
-	}
-
-	function itemHasPathChange(item: LibraryManagementPlanItem): boolean {
-		return Boolean(
-			item.destination_relative_path &&
-			(item.destination_relative_path !== item.source_relative_path ||
-				item.destination_root_id !== item.source_root_id)
-		);
-	}
-
-	function itemTagDiffs(item: LibraryManagementPlanItem) {
-		return [...managementFieldDiffs(item), ...managementCustomTagDiffs(item)].filter(
-			(diff) => diff.operation !== 'unchanged' && diff.operation !== 'preserve'
-		);
-	}
-
-	function itemDetailSummary(item: LibraryManagementPlanItem): string {
-		const parts: string[] = [];
-		const tagCount = itemTagDiffs(item).length + managementScrubbedRawTags(item).length;
-		if (tagCount > 0) parts.push(managementQuantity(tagCount, 'tag'));
-		if (item.artwork_choices.length > 0) parts.push('artwork');
-		const sidecarCount = managementSidecars(item).length + generatedFiles(item).length;
-		if (sidecarCount > 0) parts.push(managementQuantity(sidecarCount, 'sidecar'));
-		return parts.length ? `Details (${parts.join(', ')})` : 'Details';
-	}
-
 	const changedItems = $derived(
 		items.filter((item) => {
 			if (item.eligibility !== 'eligible' && item.eligibility !== 'warning') return false;
 			return (
 				managementPlanChanges(item).length > 0 ||
-				generatedFiles(item).length > 0 ||
+				managementGeneratedFiles(item).length > 0 ||
 				managementScrubbedRawTags(item).length > 0
 			);
 		})
 	);
 
-	const dedupedWarnings = $derived.by(() => {
-		const seen = new SvelteSet<string>();
-		const list: string[] = [];
-		const add = (text: string) => {
-			const trimmed = text.trim();
-			if (!trimmed || seen.has(trimmed)) return;
-			seen.add(trimmed);
-			list.push(trimmed);
-		};
-		for (const item of items) {
-			for (const warning of managementStringList(item.capability.warnings)) {
-				add(formatWarningText(warning));
-			}
-			for (const loss of managementStringList(item.capability.representation_losses)) {
-				add(formatWarningText(loss));
-			}
-			if (item.eligibility === 'warning' && item.reason_code) {
-				add(
-					item.reason?.message ||
-						qualifiedManagementReasonLabel(item.reason_code, firstDeferredSource(item))
-				);
-			}
-		}
-		return list;
-	});
+	const dedupedWarnings = $derived(albumWarningLines(items));
 
-	const dedupedBlockers = $derived.by((): BlockerSummary[] => {
-		const seen = new SvelteSet<string>();
-		const list: BlockerSummary[] = [];
-		for (const item of items) {
-			if (item.eligibility !== 'blocked' && item.eligibility !== 'stale') continue;
-			if (item.reason_code) {
-				const key = `code:${item.reason_code}`;
-				if (!seen.has(key)) {
-					seen.add(key);
-					list.push({
-						key,
-						label: qualifiedManagementReasonLabel(item.reason_code, firstDeferredSource(item)),
-						message: item.reason?.message ?? null,
-						action: item.reason?.action ?? null
-					});
-				}
-			}
-			for (const blocker of managementStringList(item.capability.blockers)) {
-				const text = formatWarningText(blocker);
-				const key = `text:${text}`;
-				if (!seen.has(key)) {
-					seen.add(key);
-					list.push({ key, label: text, message: null, action: null });
-				}
-			}
-		}
-		if (list.length === 0 && blockedCount > 0 && preview) {
-			for (const [code] of Object.entries(preview.summary.reasons)) {
-				const key = `summary:${code}`;
-				if (!seen.has(key)) {
-					seen.add(key);
-					list.push({
-						key,
-						label: qualifiedManagementReasonLabel(code),
-						message: null,
-						action: null
-					});
-				}
-			}
-		}
-		return list;
+	const blockers = $derived(albumBlockers(items));
+	// Before the files load, the summary's reason codes say what stops the album.
+	const blockerGroups = $derived.by((): AlbumBlocker[] => {
+		if (blockers.groups.length > 0 || blockedCount === 0 || !preview) return blockers.groups;
+		return Object.keys(preview.summary.reasons).map((code) => ({
+			key: `summary:${code}`,
+			code,
+			label: qualifiedManagementReasonLabel(code),
+			message: null,
+			action: null,
+			paths: []
+		}));
 	});
+	const stopCount = $derived(blockers.primaryCount || blockedCount);
 
 	const fullPreviewHref = $derived(
 		previewJobId
@@ -715,6 +606,16 @@
 	const historyHref = withBasePath('/library/management?tab=activity');
 	const managementSettingsHref = withBasePath('/library/management?tab=rules');
 </script>
+
+{#snippet blockerPaths(paths: string[])}
+	{#if paths.length > 0}
+		<ul class="mt-1.5 min-w-0 font-mono text-xs break-words text-muted [overflow-wrap:anywhere]">
+			{#each paths as path (path)}
+				<li>{path}</li>
+			{/each}
+		</ul>
+	{/if}
+{/snippet}
 
 <Modal
 	bind:open
@@ -804,6 +705,9 @@
 										{` ${managementQuantity(operation.failed_count, 'file')} failed.`}
 									{/if}
 								</p>
+								{#if operation.failed_count > 0 && failureMessages[0]}
+									<p class="text-xs break-words [overflow-wrap:anywhere]">{failureMessages[0]}</p>
+								{/if}
 								<div class="flex flex-wrap items-center gap-3 text-xs">
 									{#if operationHref}
 										<a class="link font-medium" href={operationHref} onclick={closeModal}>
@@ -818,22 +722,31 @@
 						</div>
 					</div>
 				{:else if operation}
-					<div class="alert alert-error items-start text-sm" role="alert">
-						<ShieldAlert class="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
-						<div class="min-w-0 flex-1 space-y-1">
-							<p class="font-semibold">Organization {operation.state}</p>
-							{#if operation.terminal_code}
-								<p class="text-xs">{managementReasonLabel(operation.terminal_code)}</p>
-							{/if}
-							<div class="flex flex-wrap items-center gap-3 pt-1 text-xs">
-								{#if operationHref}
-									<a class="link font-medium" href={operationHref} onclick={closeModal}>
-										View operation
-									</a>
+					<div class="rounded-box border border-error bg-base-200 p-3 text-sm" role="alert">
+						<div class="flex items-start gap-2.5">
+							<ShieldAlert class="mt-0.5 size-4.5 shrink-0 text-error" aria-hidden="true" />
+							<div class="min-w-0 flex-1 space-y-1">
+								<p class="font-semibold">
+									{operation.state === 'stopped'
+										? 'Organizing stopped'
+										: operation.state === 'failed'
+											? 'Organizing failed'
+											: 'Organizing was cancelled'}
+								</p>
+								{#if failuresLoading}
+									<p class="text-xs text-muted">Reading which files failed...</p>
 								{/if}
-								<a class="link font-medium" href={historyHref} onclick={closeModal}>
-									Organization history
-								</a>
+								{#each failureMessages as message (message)}
+									<p class="break-words [overflow-wrap:anywhere]">{message}</p>
+								{/each}
+								<div class="flex flex-wrap items-center gap-3.5 pt-1 text-xs">
+									{#if operationHref}
+										<a class="link font-medium" href={operationHref} onclick={closeModal}>
+											View run
+										</a>
+									{/if}
+									<a class="link font-medium" href={historyHref} onclick={closeModal}> Activity </a>
+								</div>
 							</div>
 						</div>
 					</div>
@@ -1003,40 +916,69 @@
 						</div>
 					{/if}
 
-					{#if dedupedBlockers.length > 0}
-						<div class="alert alert-error items-start text-sm" role="alert">
-							<ShieldAlert class="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
-							<div class="min-w-0 flex-1 space-y-1.5">
-								<p class="font-semibold">
-									{managementQuantity(blockedCount, 'file')} blocked
-								</p>
-								<ul class="space-y-1 text-xs">
-									{#each dedupedBlockers as blocker (blocker.key)}
-										<li>
-											<span class="font-medium">{blocker.label}</span>
-											{#if blocker.message}
-												<span> - {blocker.message}</span>
-											{/if}
-											{#if blocker.action}
-												<span class="block opacity-80">{blocker.action}</span>
-											{/if}
-										</li>
-									{/each}
-								</ul>
-								<div class="flex flex-wrap items-center gap-3 pt-1 text-xs">
-									{#if fullPreviewHref}
-										<a
-											class="link font-medium"
-											href={fullPreviewHref}
-											onclick={handleOpenFullPreview}
-										>
-											Full preview
-										</a>
+					{#if blockerGroups.length > 0}
+						<div class="rounded-box border border-warning bg-base-200 p-3 text-sm" role="status">
+							<div class="flex items-start gap-2.5">
+								<ShieldAlert class="mt-0.5 size-4.5 shrink-0 text-warning" aria-hidden="true" />
+								<div class="min-w-0">
+									<p class="font-semibold">
+										{managementQuantity(stopCount, 'file')}
+										{stopCount === 1 ? 'stops' : 'stop'} this album
+									</p>
+									{#if blockers.waitingCount > 0}
+										<p class="text-xs text-muted">
+											{blockers.waitingCount === 1
+												? 'The other file waits with it.'
+												: `The other ${blockers.waitingCount.toLocaleString()} files wait with it.`}
+										</p>
 									{/if}
-									<a class="link font-medium" href={managementSettingsHref} onclick={closeModal}>
-										Library Management settings
-									</a>
 								</div>
+							</div>
+							<ul>
+								{#each blockerGroups as blocker (blocker.key)}
+									<li class="mt-2.5 border-t border-line pt-2.5 sm:pl-7">
+										<p class="font-semibold">{blocker.label}</p>
+										{#if blocker.message}
+											<p class="mt-0.5 text-xs break-words [overflow-wrap:anywhere]">
+												{blocker.message}
+											</p>
+										{/if}
+										{@render blockerPaths(blocker.paths.slice(0, 3))}
+										{#if blocker.paths.length > 3}
+											<details class="mt-1 text-xs text-muted">
+												<summary class="cursor-pointer font-semibold text-base-content">
+													and {managementQuantity(
+														blocker.paths.length - 3,
+														'more file',
+														'more files'
+													)}
+												</summary>
+												{@render blockerPaths(blocker.paths.slice(3))}
+											</details>
+										{/if}
+										{#if blocker.action}
+											<p class="mt-1 text-xs text-muted">{blocker.action}</p>
+										{/if}
+									</li>
+								{/each}
+							</ul>
+							<div class="mt-2.5 flex flex-wrap items-center gap-3.5 text-xs sm:pl-7">
+								{#if fullPreviewHref}
+									<a
+										class="link inline-flex items-center gap-0.5 font-medium"
+										href={fullPreviewHref}
+										onclick={handleOpenFullPreview}
+									>
+										Full preview <ChevronRight class="size-3.5" aria-hidden="true" />
+									</a>
+								{/if}
+								<a
+									class="link inline-flex items-center gap-0.5 font-medium"
+									href={managementSettingsHref}
+									onclick={closeModal}
+								>
+									Rules <ChevronRight class="size-3.5" aria-hidden="true" />
+								</a>
 							</div>
 						</div>
 					{/if}
@@ -1053,11 +995,11 @@
 					{:else if changedItems.length > 0}
 						<ul class="max-h-80 space-y-2 overflow-y-auto pr-1" aria-label="Planned file changes">
 							{#each changedItems as item (item.ordinal)}
-								{@const pathChanges = itemHasPathChange(item)}
-								{@const tagDiffs = itemTagDiffs(item)}
+								{@const pathChanges = managementPathChanged(item)}
+								{@const tagDiffs = managementTagChanges(item)}
 								{@const scrubbed = managementScrubbedRawTags(item)}
 								{@const sidecars = managementSidecars(item)}
-								{@const generated = generatedFiles(item)}
+								{@const generated = managementGeneratedFiles(item)}
 								{@const hasDetails =
 									tagDiffs.length > 0 ||
 									scrubbed.length > 0 ||
@@ -1098,14 +1040,14 @@
 											<summary
 												class="cursor-pointer text-xs font-medium text-muted hover:text-base-content"
 											>
-												{itemDetailSummary(item)}
+												{managementDetailSummary(item)}
 											</summary>
 											<div class="mt-2 space-y-2 border-t border-base-content/10 pt-2 text-xs">
 												{#if tagDiffs.length > 0}
 													<dl class="grid grid-cols-[minmax(0,8rem)_minmax(0,1fr)] gap-x-2 gap-y-1">
 														{#each tagDiffs as diff (`${diff.name}:${diff.operation}`)}
-															{@const beforeValue = formatCompactTagValue(diff.before)}
-															{@const afterValue = formatCompactTagValue(diff.after)}
+															{@const beforeValue = compactManagementValue(diff.before)}
+															{@const afterValue = compactManagementValue(diff.after)}
 															<dt class="truncate text-muted">
 																{titleManagementValue(diff.name)}
 															</dt>
@@ -1141,14 +1083,14 @@
 												{#if item.artwork_choices.length > 0}
 													<ul class="space-y-0.5">
 														{#each item.artwork_choices as choice, index (index)}
-															<li class="text-muted">{artworkLine(choice)}</li>
+															<li class="text-muted">{managementArtworkLine(choice)}</li>
 														{/each}
 													</ul>
 												{/if}
 												{#if sidecars.length > 0 || generated.length > 0}
 													<ul class="space-y-0.5 font-mono text-muted">
 														{#each sidecars as sidecar, index (index)}
-															<li class="break-all">{sidecarLine(sidecar)}</li>
+															<li class="break-all">{managementSidecarLine(sidecar)}</li>
 														{/each}
 														{#each generated as file, index (index)}
 															<li class="break-all">

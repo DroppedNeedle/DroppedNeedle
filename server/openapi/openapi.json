@@ -22440,6 +22440,105 @@
         ]
       }
     },
+    "/api/v3/library/management/operations/{job_id}/replan-blocked": {
+      "post": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Spawn a fresh editable preview containing only the live albums that were\nblocked or stale in a management job.",
+        "operationId": "replan_blocked_management_operation",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "description": "Management job id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagementReplanFailedBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Re-plan preview queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagementPreviewCreatedResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Job still running, no blocked live albums remain, or library off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/library/management/operations/{job_id}/results": {
       "get": {
         "tags": [
@@ -67819,7 +67918,7 @@
       },
       "ManagementOverviewResponse": {
         "type": "object",
-        "description": "Pipeline counts, per-root breakdown, active job, and recent undoable apply.",
+        "description": "Pipeline counts, per-root breakdown, active job, recent direct run, and recent undoable apply.",
         "required": [
           "total_albums",
           "matched_albums",
@@ -67845,6 +67944,16 @@
           "excluded_albums": {
             "type": "integer",
             "format": "int64"
+          },
+          "last_direct_run": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OverviewRecentDirectRun"
+              }
+            ]
           },
           "matched_albums": {
             "type": "integer",
@@ -68810,6 +68919,7 @@
           "ready_bundle_count",
           "needs_call_bundle_count",
           "organized_bundle_count",
+          "deferred_bundle_count",
           "eligible_count",
           "warning_count",
           "blocked_count",
@@ -68841,6 +68951,11 @@
           "bundle_count": {
             "type": "integer",
             "format": "int64"
+          },
+          "deferred_bundle_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unfiltered album bundles without blockers that had at least one deferred enrichment source."
           },
           "deferred_sources": {
             "type": "object",
@@ -71667,6 +71782,69 @@
           "updated_at": {
             "type": "number",
             "format": "double"
+          }
+        }
+      },
+      "OverviewRecentDirectRun": {
+        "type": "object",
+        "description": "Most recent manual Direct Organize run when it left blocked, failed,\ndeferred, or review-parked albums for the administrator to see.",
+        "required": [
+          "job_id",
+          "mode",
+          "phase",
+          "state",
+          "written_albums",
+          "organized_albums",
+          "failed_albums",
+          "blocked_albums",
+          "deferred_albums",
+          "stale_albums",
+          "stale",
+          "updated_at"
+        ],
+        "properties": {
+          "blocked_albums": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "deferred_albums": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "failed_albums": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "organized_albums": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/ManagementPhase"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "stale_albums": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "state": {
+            "$ref": "#/components/schemas/OperationState"
+          },
+          "updated_at": {
+            "type": "number",
+            "format": "double"
+          },
+          "written_albums": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },

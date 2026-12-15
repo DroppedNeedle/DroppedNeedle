@@ -1095,9 +1095,13 @@ impl CollisionGate {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        Err(PublishError::Collision(
+        let mut err = PublishError::Collision(
             format!("{} occupied destination(s): {summary}", blockers.len()).into(),
-        ))
+        );
+        if let Some(first) = blockers.first() {
+            err = err.file(&first.root_id, &first.rel_path);
+        }
+        Err(err)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1127,7 +1131,8 @@ impl CollisionGate {
                 if meta.file_type().is_symlink() {
                     return Err(PublishError::UnsafePath(
                         format!("destination is a symlink: {dest_root}:{dest_rel}").into(),
-                    ));
+                    )
+                    .file(dest_root, dest_rel));
                 }
                 if (meta.file_type().is_file() && freed.contains_path(&dest))
                     || same_path_self.is_self_destination(dest_root, dest_rel)
@@ -1139,7 +1144,8 @@ impl CollisionGate {
                 if same_path_self.stale_if_changed {
                     return Err(PublishError::Validation(
                         format!("the file at {dest_root}:{dest_rel} changed after planning").into(),
-                    ));
+                    )
+                    .file(dest_root, dest_rel));
                 }
                 let identical = same_path_self.bytes_match_if_regular(&dest);
                 blockers.push(CollisionEvidence {

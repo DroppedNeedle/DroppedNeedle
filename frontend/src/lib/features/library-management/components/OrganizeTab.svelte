@@ -13,6 +13,7 @@
 	import {
 		createDirectOrganizeMutation,
 		createLibraryManagementPreviewMutation,
+		createReplanBlockedManagementOperationMutation,
 		createReplanFailedManagementJobMutation,
 		createUndoLibraryManagementOperationMutation
 	} from '$lib/features/library-management/queries/LibraryManagementMutations.svelte';
@@ -26,14 +27,16 @@
 	} from '$lib/features/library-management/queries/LibraryManagementQueries.svelte';
 	import { getTargetLibrarySettingsQuery } from '$lib/features/library-management/queries/LibraryPolicyQueries.svelte';
 	import type {
+		AlbumBucket,
 		LibraryManagementSelection,
 		LibraryManagementUndoBlockedBundle,
 		LibraryManagementUndoCleanBundle
 	} from '$lib/features/library-management/queries/types';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
+	import { createUserChoice } from '$lib/stores/userChoice.svelte';
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
-	import Button from '$lib/ui/Button.svelte';
+	import Button, { type KitIcon } from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import Popover from '$lib/ui/Popover.svelte';
@@ -54,6 +57,17 @@
 	import MixedUndoSheet from './MixedUndoSheet.svelte';
 	import NeedsCallQueue from './NeedsCallQueue.svelte';
 	import { distinctProfileIds, setupBand, type SetupCell, type SetupFolder } from './organizeSetup';
+	import {
+		albumCount,
+		detailCounts,
+		lastRunStatus,
+		tryFiveStatus,
+		type RunAction,
+		type RunChip,
+		type RunIcon,
+		type RunStatus,
+		type TryFiveState
+	} from './organizeRunStatus';
 	import PreviewReviewWorkspace from './PreviewReviewWorkspace.svelte';
 
 	const TRY_FIVE_STORAGE_KEY = 'dn:mgmt:try-five';
@@ -89,6 +103,29 @@
 		}
 	}
 
+	/** One action on a status bar: an outline or ghost button, or a ghost link. */
+	interface BarAction {
+		label: string;
+		variant: 'outline' | 'ghost';
+		icon?: KitIcon;
+		href?: string;
+		disabled?: boolean;
+		pending?: boolean;
+		run?: () => unknown;
+	}
+
+	/** A bordered status bar under the run buttons; the icon and chips carry its tone. */
+	interface StatusBarView {
+		icon: RunIcon;
+		/** A bold lead-in before the text. */
+		label?: string;
+		text: string;
+		chips?: RunChip[];
+		actions: BarAction[];
+		/** Announced as a status; off for a standing note. */
+		live?: boolean;
+	}
+
 	interface Props {
 		activePreviewId?: string | null;
 		onpreviewchange?: (jobId: string | null) => void;
@@ -109,7 +146,15 @@
 	const directOrganize = createDirectOrganizeMutation();
 	const createPreview = createLibraryManagementPreviewMutation();
 	const replanFailed = createReplanFailedManagementJobMutation();
+	const replanBlocked = createReplanBlockedManagementOperationMutation();
 	const undoRun = createUndoLibraryManagementOperationMutation();
+	// The last run whose status bar was dismissed, kept per person.
+	const dismissedRun = createUserChoice<string | null>({
+		keyPrefix: 'dn:mgmt:dismissed-run',
+		fallback: null,
+		parse: (raw) => raw || null,
+		serialize: (value) => value ?? ''
+	});
 
 	let selectedRootId = $state('');
 	let selectedProfileId = $state('');
@@ -126,6 +171,8 @@
 	let errorMessage = $state<string | null>(null);
 	/** The review plan built from "Review updates", and how many albums it set out to check. */
 	let staleReview = $state<{ jobId: string; count: number } | null>(null);
+	/** The tab the inline review opens on. */
+	let previewBucket = $state<AlbumBucket>('ready');
 
 	const overview = $derived(overviewQuery.data ?? null);
 	const roots = $derived(policyQuery.data?.library_roots ?? []);
@@ -337,10 +384,6 @@
 					? 'Turn on a folder in Rules first.'
 					: undefined)
 	);
-	const activeJobHasFailures = $derived(
-		Boolean(activeJob && activeJob.failed_count > 0 && !activeJobRunning)
-	);
-
 	const activeTryFive = $derived(tryFiveLocal);
 
 	const tryFiveOpQuery = getLibraryManagementOperationQuery(
@@ -355,7 +398,7 @@
 		Boolean(
 			activeTryFive &&
 			!tryFiveError &&
-			!['succeeded', 'failed', 'cancelled', 'discarded', 'stopped'].includes(tryFiveState)
+			!['succeeded', 'failed', 'cancelled', 'discarded', 'stopped', 'ready'].includes(tryFiveState)
 		)
 	);
 	const tryFiveFailed = $derived(
@@ -379,6 +422,131 @@
 	const tryFiveAlbumCount = $derived(
 		activeTryFive?.count ?? tryFiveDetail?.summary?.bundle_count ?? null
 	);
+	const tryFiveUndoCount = $derived(tryFiveDetail?.succeeded_count || (tryFiveAlbumCount ?? 5));
+
+	function barActions(actions: RunAction[], jobId: string, dismiss: () => void): BarAction[] {
+		return actions.map((action): BarAction => {
+			switch (action) {
+				case 'review_parked':
+					return {
+						label: 'Review blocked',
+						variant: 'outline',
+						run: () => reviewBlocked(jobId, true)
+					};
+				case 'review_blocked':
+					return {
+						label: 'Review blocked',
+						variant: 'outline',
+						pending: replanBlocked.isPending,
+						run: () => reviewBlocked(jobId, false)
+					};
+				case 'replan_failed':
+					return {
+						label: 'Re-plan failed',
+						variant: 'outline',
+						icon: RotateCcw,
+						pending: replanFailed.isPending,
+						run: () => handleReplanFailed(jobId)
+					};
+				case 'review_changes':
+					return {
+						label: 'Review changes',
+						variant: 'outline',
+						disabled: !hasScopeRoots,
+						pending: createPreview.isPending,
+						run: () => runReviewFirst()
+					};
+				case 'view_run':
+					return {
+						label: 'View run',
+						variant: 'ghost',
+						href: withBasePath(`/library/management/operations/${encodeURIComponent(jobId)}`)
+					};
+				case 'undo':
+				case 'undo_waiting':
+					return {
+						label: 'Undo',
+						variant: 'outline',
+						disabled: action === 'undo_waiting' || !tryFiveCanUndo,
+						pending: undoRun.isPending,
+						run: () => (tryFiveUndoConfirmOpen = true)
+					};
+				case 'dismiss':
+					return { label: 'Dismiss', variant: 'ghost', run: dismiss };
+			}
+		});
+	}
+
+	function runBarView(status: RunStatus, jobId: string, dismiss: () => void): StatusBarView {
+		return { ...status, actions: barActions(status.actions, jobId, dismiss), live: true };
+	}
+
+	// One slot under the run buttons: a Try it on 5 run, else the newest manual
+	// run that left albums to look at, until it is dismissed.
+	const runBar = $derived.by((): StatusBarView | null => {
+		if (activeTryFive) {
+			const state: TryFiveState = tryFiveError
+				? 'unknown'
+				: tryFiveRunning || !tryFiveDetail
+					? 'running'
+					: tryFiveFailed
+						? 'failed'
+						: tryFiveState === 'ready'
+							? 'parked'
+							: 'done';
+			const status = tryFiveStatus(
+				state,
+				tryFiveAlbumCount ?? 5,
+				tryFiveDetail ? detailCounts(tryFiveDetail) : null
+			);
+			return runBarView(status, activeTryFive.jobId, clearTryFive);
+		}
+		const run = overview?.last_direct_run;
+		if (!run || activeJobRunning || dismissedRun.value === run.job_id) return null;
+		return runBarView(lastRunStatus(run), run.job_id, () => dismissedRun.set(run.job_id));
+	});
+
+	// Albums that follow older rules, or how their review went.
+	const staleBar = $derived.by((): StatusBarView | null => {
+		const reviewAgain: BarAction = {
+			label: 'Review updates',
+			variant: 'outline',
+			run: () => runReviewFirst({ staleRulesOnly: true })
+		};
+		if (staleReview && staleReviewOutcome) {
+			const outcome = staleReviewOutcome;
+			const text =
+				outcome.kind === 'done'
+					? outcome.text
+					: outcome.kind === 'stopped'
+						? 'Review updates stopped.'
+						: outcome.kind === 'failed'
+							? 'Review updates failed.'
+							: outcome.kind === 'out_of_date'
+								? 'This review is out of date.'
+								: `Checking ${albumCount(staleReview.count)} that follow older rules...`;
+			return {
+				icon:
+					outcome.kind === 'failed'
+						? 'error'
+						: outcome.kind === 'done' && outcome.needsCall === 0
+							? 'done'
+							: 'refresh',
+				label: outcome.kind === 'done' ? 'Review updates:' : undefined,
+				text,
+				actions: staleReviewEnded ? [reviewAgain] : [],
+				live: true
+			};
+		}
+		if (staleRulesCount > 0) {
+			return {
+				icon: 'refresh',
+				text: `${staleRulesCount.toLocaleString()} ${staleRulesCount === 1 ? 'album follows' : 'albums follow'} older rules.`,
+				actions: [reviewAgain]
+			};
+		}
+		return null;
+	});
 
 	const scopeCount = $derived(
 		Number(Boolean(selectedRootId)) + Number(Boolean(selectedProfileId)) + Number(includeOrganized)
@@ -389,15 +557,41 @@
 		return { kind: 'roots', ids: rootIds };
 	}
 
-	function setPreview(jobId: string | null): void {
+	function setPreview(jobId: string | null, bucket: AlbumBucket = 'ready'): void {
 		if (staleReview?.jobId !== jobId) staleReview = null;
+		previewBucket = bucket;
 		activePreviewId = jobId;
 		onpreviewchange?.(jobId);
 	}
 
+	// Once a sample run's bar goes, the same run does not come back as the last run.
 	function clearTryFive(): void {
+		if (tryFiveLocal) dismissedRun.set(tryFiveLocal.jobId);
 		tryFiveLocal = null;
 		writeStoredTryFive(null);
+	}
+
+	// A parked run is still a plan, opened as it is; a finished run's blocked
+	// albums are planned again on their own.
+	async function reviewBlocked(jobId: string, parked: boolean): Promise<void> {
+		errorMessage = null;
+		if (parked) {
+			setPreview(jobId, 'needs_call');
+			return;
+		}
+		try {
+			const created = await replanBlocked.mutateAsync({
+				jobId,
+				request: { idempotency_key: createUuid() }
+			});
+			rememberLibraryManagementPreviewToken(created.job_id, created.preview_token);
+			setPreview(created.job_id, 'needs_call');
+		} catch (error) {
+			errorMessage =
+				error instanceof Error && error.message
+					? error.message
+					: 'Could not review the blocked albums.';
+		}
 	}
 
 	async function runTryFive(): Promise<void> {
@@ -536,11 +730,10 @@
 		}
 	}
 
-	async function handleReplanFailed(): Promise<void> {
-		if (!activeJob) return;
+	async function handleReplanFailed(jobId: string): Promise<void> {
 		try {
 			const created = await replanFailed.mutateAsync({
-				jobId: activeJob.job_id,
+				jobId,
 				request: { idempotency_key: createUuid() }
 			});
 			rememberLibraryManagementPreviewToken(created.job_id, created.preview_token);
@@ -558,6 +751,60 @@
 		>
 			{wide}
 		</span>{/if}
+{/snippet}
+
+{#snippet statusBar(bar: StatusBarView)}
+	<div
+		class="mt-4 flex flex-wrap items-center gap-x-2.5 gap-y-2 rounded-box border border-line bg-base-200 px-3.5 py-2.5 text-sm"
+		role={bar.live ? 'status' : undefined}
+	>
+		<span class="flex min-w-0 items-center gap-2">
+			{#if bar.icon === 'busy'}
+				<span class="loading loading-spinner loading-xs shrink-0" aria-hidden="true"></span>
+			{:else if bar.icon === 'error' || bar.icon === 'warning'}
+				<TriangleAlert
+					class="size-4 shrink-0 {bar.icon === 'error' ? 'text-error' : 'text-warning'}"
+					aria-hidden="true"
+				/>
+			{:else if bar.icon === 'success' || bar.icon === 'done'}
+				<Check
+					class="size-4 shrink-0 {bar.icon === 'success' ? 'text-success' : 'text-muted'}"
+					aria-hidden="true"
+				/>
+			{:else}
+				<RefreshCw class="size-4 shrink-0 text-muted" aria-hidden="true" />
+			{/if}
+			<span class="min-w-0">
+				{#if bar.label}<strong>{`${bar.label} `}</strong>{/if}{bar.text}
+			</span>
+		</span>
+		{#each bar.chips ?? [] as chip (chip.label)}
+			<StatusChip size="xs" tone={chip.tone}>{chip.label}</StatusChip>
+		{/each}
+		{#if bar.actions.length > 0}
+			<span class="ml-auto flex flex-wrap items-center gap-1.5 max-sm:ml-0">
+				{#each bar.actions as action (action.label)}
+					{#if action.href}
+						<Button variant={action.variant} size="xs" class="max-sm:min-h-11" href={action.href}>
+							{action.label}
+						</Button>
+					{:else}
+						<AsyncButton
+							variant={action.variant}
+							size="xs"
+							class="max-sm:min-h-11"
+							icon={action.icon}
+							disabled={action.disabled}
+							pending={action.pending}
+							onclick={action.run}
+						>
+							{action.label}
+						</AsyncButton>
+					{/if}
+				{/each}
+			</span>
+		{/if}
+	</div>
 {/snippet}
 
 {#snippet setupCell(cell: SetupCell)}
@@ -695,147 +942,11 @@
 				<!-- One reserved line: why the run buttons wait -->
 				<p class="mt-3 min-h-4 text-xs text-muted" role="status">{waitReason ?? ''}</p>
 
-				{#if staleReview && staleReviewOutcome}
-					<div
-						class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-box border border-line bg-base-200 px-3.5 py-2.5 text-sm"
-						role="status"
-					>
-						<div class="flex items-center gap-2">
-							{#if staleReviewOutcome.kind === 'failed'}
-								<TriangleAlert class="size-4 shrink-0 text-error" aria-hidden="true" />
-							{:else if staleReviewOutcome.kind === 'done' && staleReviewOutcome.needsCall === 0}
-								<Check class="size-4 shrink-0 text-muted" aria-hidden="true" />
-							{:else}
-								<RefreshCw class="size-4 shrink-0 text-muted" aria-hidden="true" />
-							{/if}
-							<span>
-								{#if staleReviewOutcome.kind === 'done'}
-									<strong>Review updates:</strong> {staleReviewOutcome.text}
-								{:else if staleReviewOutcome.kind === 'stopped'}
-									Review updates stopped.
-								{:else if staleReviewOutcome.kind === 'failed'}
-									Review updates failed.
-								{:else if staleReviewOutcome.kind === 'out_of_date'}
-									This review is out of date.
-								{:else}
-									Checking {staleReview.count.toLocaleString()}
-									{staleReview.count === 1 ? 'album' : 'albums'} that follow older rules...
-								{/if}
-							</span>
-						</div>
-						{#if staleReviewEnded}
-							<Button
-								variant="outline"
-								size="xs"
-								onclick={() => void runReviewFirst({ staleRulesOnly: true })}
-							>
-								Review updates
-							</Button>
-						{/if}
-					</div>
-				{:else if staleRulesCount > 0}
-					<div
-						class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-box border border-line bg-base-200 px-3.5 py-2.5 text-sm"
-					>
-						<div class="flex items-center gap-2">
-							<RefreshCw class="size-4 shrink-0 text-muted" aria-hidden="true" />
-							<span>
-								<strong>{staleRulesCount.toLocaleString()}</strong>
-								{staleRulesCount === 1 ? 'album follows' : 'albums follow'} older rules.
-							</span>
-						</div>
-						<Button
-							variant="outline"
-							size="xs"
-							onclick={() => void runReviewFirst({ staleRulesOnly: true })}
-						>
-							Review updates
-						</Button>
-					</div>
+				{#if runBar}
+					{@render statusBar(runBar)}
 				{/if}
-
-				{#if activeTryFive}
-					<div
-						class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-box border px-3.5 py-2.5 text-sm {tryFiveFailed ||
-						tryFiveError
-							? 'border-error/40 bg-error/5'
-							: tryFiveRunning
-								? 'border-line bg-base-200/40'
-								: 'border-success/35 bg-success/5'}"
-						role="status"
-					>
-						<div class="flex items-center gap-2">
-							{#if tryFiveRunning}
-								<span class="loading loading-spinner loading-xs" aria-hidden="true"></span>
-								<span>
-									Organizing {tryFiveAlbumCount ?? 5}
-									{(tryFiveAlbumCount ?? 5) === 1 ? 'album' : 'albums'}...
-								</span>
-							{:else if tryFiveError}
-								<TriangleAlert class="size-4 shrink-0 text-error" aria-hidden="true" />
-								<span>Could not check the sample run status. Check Activity for details.</span>
-							{:else if tryFiveFailed}
-								<TriangleAlert class="size-4 shrink-0 text-error" aria-hidden="true" />
-								<span>Sample organize run did not complete. Check Activity for details.</span>
-							{:else}
-								<Check class="size-4 shrink-0 text-success" aria-hidden="true" />
-								<span>
-									Organized {tryFiveAlbumCount !== null
-										? `${tryFiveAlbumCount} ${tryFiveAlbumCount === 1 ? 'album' : 'albums'}`
-										: 'your sample albums'}. Check them in your player before doing the rest.
-								</span>
-							{/if}
-						</div>
-						<div class="flex items-center gap-2">
-							{#if tryFiveError || tryFiveFailed}
-								<Button variant="ghost" size="xs" onclick={clearTryFive}>Dismiss</Button>
-							{:else}
-								<Button
-									variant="outline"
-									size="xs"
-									disabled={tryFiveRunning || !tryFiveCanUndo}
-									loading={undoRun.isPending}
-									onclick={() => (tryFiveUndoConfirmOpen = true)}
-								>
-									Undo
-								</Button>
-								{#if !tryFiveRunning}
-									<Button variant="ghost" size="xs" onclick={clearTryFive}>Dismiss</Button>
-								{/if}
-							{/if}
-							{#if waitingCount > 0}
-								<Button
-									variant="warning"
-									size="xs"
-									disabled={tryFiveRunning || activeJobRunning || !hasScopeRoots}
-									onclick={() => (organizeConfirmOpen = true)}
-								>
-									Organize the other {waitingCount.toLocaleString()}
-								</Button>
-							{/if}
-						</div>
-					</div>
-				{/if}
-
-				{#if activeJobHasFailures && activeJob}
-					<div
-						class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-box border border-error/40 bg-error/5 px-3.5 py-2.5 text-sm"
-						role="status"
-					>
-						<span>
-							Last run finished with <strong>{activeJob.failed_count}</strong> failed
-							{activeJob.failed_count === 1 ? 'file' : 'files'}.
-						</span>
-						<AsyncButton
-							variant="outline"
-							size="xs"
-							icon={RotateCcw}
-							pending={replanFailed.isPending}
-							onclick={handleReplanFailed}
-						>
-							Re-plan failed
-						</AsyncButton>
-					</div>
+				{#if staleBar}
+					{@render statusBar(staleBar)}
 				{/if}
 			{/snippet}
 		</QueryBoundary>
@@ -934,6 +1045,7 @@
 			bind:this={workspace}
 			headerClose
 			jobId={activePreviewId}
+			initialBucket={previewBucket}
 			ondiscard={() => setPreview(null)}
 			onapplied={() => {
 				setPreview(null);
@@ -965,7 +1077,7 @@
 
 <ConfirmDialog
 	bind:open={tryFiveUndoConfirmOpen}
-	title="Undo those {tryFiveAlbumCount ?? 5} {(tryFiveAlbumCount ?? 5) === 1 ? 'album' : 'albums'}?"
+	title="Undo those {albumCount(tryFiveUndoCount)}?"
 	message="Moves those files back to their previous paths and restores their earlier tags and artwork."
 	confirmLabel="Undo changes"
 	tone="warning"

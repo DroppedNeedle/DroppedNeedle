@@ -425,6 +425,7 @@ impl Management {
                 summary.ready_bundle_count = buckets.ready;
                 summary.needs_call_bundle_count = buckets.needs_call;
                 summary.organized_bundle_count = buckets.organized;
+                summary.deferred_bundle_count = buckets.deferred;
                 store::update_snapshot_summary(tx, job_id, &summary, commit_now)?;
                 store::bump_plan_changed(tx, job_id)?;
 
@@ -495,7 +496,7 @@ impl Management {
                 continue;
             };
             if !seen.insert(collision_key(&plan.dest_root, &plan.dest_rel)) {
-                item.block(reasons::position_collision());
+                item.block(reasons::position_collision(Some(&plan.dest_rel)));
                 continue;
             }
             if plan.kind == PlanKind::SamePath
@@ -518,7 +519,7 @@ impl Management {
                 Err(PublishError::Collision(_)) => {
                     collided_indices.push(idx);
                 }
-                Err(error) => item.block(planner::path_reason_for(&error)),
+                Err(error) => item.block(planner::path_reason_for(&error, Some(&plan.dest_rel))),
             }
         }
 
@@ -530,7 +531,8 @@ impl Management {
                 DuplicateAction::KeepExisting => apply_keep_existing(item),
                 DuplicateAction::KeepIncomingAlternate => {
                     if multi_collide {
-                        item.block(reasons::position_collision());
+                        let dest_rel = item.dest_rel.clone();
+                        item.block(reasons::position_collision(dest_rel.as_deref()));
                         continue;
                     }
                     let alternate = alternate_relative_path.unwrap_or_default().to_owned();
@@ -541,7 +543,7 @@ impl Management {
                         let new_key = collision_key(&plan.dest_root, &alternate);
                         let changed_key = new_key != old_key;
                         if changed_key && !seen.insert(new_key) {
-                            item.block(reasons::position_collision());
+                            item.block(reasons::position_collision(Some(&alternate)));
                         } else {
                             if changed_key {
                                 seen.remove(&old_key);
@@ -565,7 +567,7 @@ impl Management {
                     let dest_rel = plan.dest_rel.clone();
                     let Some(hashed) = hash_existing_file(ctx.sandbox, &dest_root, &dest_rel)
                     else {
-                        item.block(reasons::path_collision(false));
+                        item.block(reasons::path_collision(false, Some(&dest_rel)));
                         continue;
                     };
                     let tracked = self.parts.db.read_blocking(

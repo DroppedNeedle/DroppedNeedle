@@ -7,9 +7,80 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::publish::PublishError;
 use crate::publish::undo::UndoBlock;
+use crate::publish::{Detail, PublishError};
 use crate::reasons::Reason;
+
+/// True when `path` is a clean, normalized library-relative path safe to show
+/// to users (no leading slashes, backslashes, Windows drive letters, NUL or
+/// control characters, or traversal segments).
+pub(crate) fn is_safe_relative_display(path: &str) -> bool {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed != path {
+        return false;
+    }
+    let bytes = path.as_bytes();
+    if bytes[0] == b'/' || bytes[0] == b'\\' {
+        return false;
+    }
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return false;
+    }
+    if path.contains('\\') || path.chars().any(char::is_control) {
+        return false;
+    }
+    !path
+        .split('/')
+        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+}
+
+/// Extract a strictly validated library-relative path from a publisher
+/// [`Detail`], preferring its structured `file.rel` and otherwise stripping
+/// known internal prefixes (`<kind>:<root_id>:`, `late occupier at <root_id>:`,
+/// `destination is a symlink: <root_id>:`, `dir rename ... collision: `).
+/// Never returns raw diagnostics, host paths, or internal UUIDs.
+pub(crate) fn extract_safe_rel_path(detail: &Detail) -> Option<String> {
+    if let Some(file) = detail.file.as_ref()
+        && is_safe_relative_display(&file.rel)
+    {
+        return Some(file.rel.clone());
+    }
+    let msg = detail.message.trim();
+    let candidate = if let Some(rest) = msg
+        .find("occupied destination(s): ")
+        .map(|idx| &msg[idx + "occupied destination(s): ".len()..])
+    {
+        let first = rest.split(", ").next().unwrap_or(rest);
+        let mut parts = first.splitn(3, ':');
+        let subject = parts.next()?;
+        let _root_id = parts.next()?;
+        let rel = parts.next()?;
+        matches!(subject, "audio" | "sidecar" | "artwork" | "lyrics").then_some(rel)
+    } else if let Some(rest) = msg.strip_prefix("late occupier at ") {
+        rest.split_once(':').map(|(_, rel)| rel)
+    } else if let Some(rest) = msg.strip_prefix("destination is a symlink: ") {
+        rest.split_once(':').map(|(_, rel)| rel)
+    } else if let Some(rest) = msg.strip_prefix("dir rename dest collision: ") {
+        Some(rest)
+    } else if let Some(rest) = msg.strip_prefix("dir rename temp collision: ") {
+        Some(rest)
+    } else {
+        None
+    };
+    candidate
+        .filter(|rel| is_safe_relative_display(rel))
+        .map(str::to_owned)
+}
+
+/// Why a sidecar file or folder could not be handled safely during planning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidecarUnreadableKind {
+    Symlink,
+    Unreadable,
+    Unresolvable,
+    TooManyEntries,
+    TooManySidecars,
+}
 
 /// One reason, as the user reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,10 +220,15 @@ pub fn match_unreadable() -> ItemReason {
     )
 }
 
-pub fn file_unreadable() -> ItemReason {
+pub fn file_unreadable(path: Option<&str>) -> ItemReason {
+    let path = path.filter(|p| is_safe_relative_display(p));
+    let message = match path {
+        Some(p) => format!("The file {p} could not be read, so its tags are unknown."),
+        None => "The file could not be read, so its tags are unknown.".to_owned(),
+    };
     ItemReason::new(
         "FILE_UNREADABLE",
-        "The file could not be read, so its tags are unknown.",
+        message,
         "Check that the file exists and the server can read it, then rescan the library.",
     )
 }
@@ -177,10 +253,20 @@ pub fn keeps_own_tags() -> ItemReason {
     KEEPS_OWN_TAGS.into()
 }
 
-pub fn symlink_unsupported() -> ItemReason {
+pub fn symlink_unsupported(path: Option<&str>) -> ItemReason {
+    let path = path.filter(|p| is_safe_relative_display(p));
+    let message = match path {
+        Some(p) => format!(
+            "The path {p} is or passes through a symbolic link, and links are never written through."
+        ),
+        None => {
+            "This file or its destination is a symbolic link, and links are never written through."
+                .to_owned()
+        }
+    };
     ItemReason::new(
         "SYMLINK_UNSUPPORTED",
-        "This file or its destination is a symbolic link, and links are never written through.",
+        message,
         "Replace the link with the real file, or exclude it from the library.",
     )
 }
@@ -209,42 +295,101 @@ pub fn path_too_long() -> ItemReason {
     )
 }
 
-pub fn path_collision(identical: bool) -> ItemReason {
+pub fn path_collision(identical: bool, path: Option<&str>) -> ItemReason {
+    let path = path.filter(|p| is_safe_relative_display(p));
     if identical {
+        let message = match path {
+            Some(p) => format!("A copy of this exact file already sits at {p}."),
+            None => "A copy of this exact file already sits where it would go.".to_owned(),
+        };
         ItemReason::new(
             "PATH_COLLISION_IDENTICAL",
-            "A copy of this exact file already sits where it would go.",
+            message,
             "Remove one of the copies, then make a new preview.",
         )
     } else {
+        let message = match path {
+            Some(p) => {
+                format!("Another file already sits at {p}, and files are never overwritten.")
+            }
+            None => "Another file already sits where this file would go, and files are never overwritten."
+                .to_owned(),
+        };
         ItemReason::new(
             "PATH_COLLISION_DIFFERENT",
-            "Another file already sits where this file would go, and files are never overwritten.",
+            message,
             "Move or remove the other file, or change the naming script, then make a new preview.",
         )
     }
 }
 
-pub fn position_collision() -> ItemReason {
+pub fn position_collision(path: Option<&str>) -> ItemReason {
+    let path = path.filter(|p| is_safe_relative_display(p));
+    let message = match path {
+        Some(p) => format!("Two files in this run would end up at {p}."),
+        None => "Two files in this run would end up at the same path.".to_owned(),
+    };
     ItemReason::new(
         "POSITION_COLLISION",
-        "Two files in this run would end up at the same path.",
+        message,
         "Check the album for duplicate tracks, or add the disc or track number to the naming script.",
     )
 }
 
-pub fn sidecar_collision() -> ItemReason {
+pub fn sidecar_collision(path: Option<&str>) -> ItemReason {
+    let path = path.filter(|p| is_safe_relative_display(p));
+    let message = match path {
+        Some(p) => format!(
+            "A file that travels with this album already exists at {p}, and files are never overwritten."
+        ),
+        None => "A file that travels with this album (such as cover.jpg or a .cue sheet) already exists where the album would go, and files are never overwritten."
+            .to_owned(),
+    };
     ItemReason::new(
         "SIDECAR_COLLISION",
-        "A file that travels with this album (such as cover.jpg or a .cue sheet) already exists where the album would go, and files are never overwritten.",
+        message,
         "Move or remove the file at the destination, or turn off moving sidecar files in the profile, then make a new preview.",
     )
 }
 
-pub fn sidecar_unreadable() -> ItemReason {
+pub fn sidecar_unreadable_path(path: Option<&str>, kind: SidecarUnreadableKind) -> ItemReason {
+    let path = path.filter(|p| is_safe_relative_display(p));
+    let message = match (kind, path) {
+        (SidecarUnreadableKind::Symlink, Some(p)) => format!(
+            "The sidecar path {p} is or passes through a symbolic link, and links are never moved or written through."
+        ),
+        (SidecarUnreadableKind::Symlink, None) => {
+            "A file that travels with this album is a symbolic link, and links are never moved or written through."
+                .to_owned()
+        }
+        (SidecarUnreadableKind::Unreadable, Some(p)) => {
+            format!("The sidecar file {p} could not be read.")
+        }
+        (SidecarUnreadableKind::Unreadable, None) => {
+            "A file that travels with this album could not be read.".to_owned()
+        }
+        (SidecarUnreadableKind::Unresolvable, Some(p)) => format!(
+            "The sidecar path {p} could not be resolved safely inside the library folder."
+        ),
+        (SidecarUnreadableKind::Unresolvable, None) => {
+            "A sidecar path could not be resolved safely inside the library folder.".to_owned()
+        }
+        (SidecarUnreadableKind::TooManyEntries, Some(p)) => {
+            format!("The folder {p} has too many files to scan for sidecars safely.")
+        }
+        (SidecarUnreadableKind::TooManyEntries, None) => {
+            "The album folder has too many files to scan for sidecars safely.".to_owned()
+        }
+        (SidecarUnreadableKind::TooManySidecars, Some(p)) => {
+            format!("The folder {p} has too many sidecar files to move safely.")
+        }
+        (SidecarUnreadableKind::TooManySidecars, None) => {
+            "This album has too many sidecar files to move safely.".to_owned()
+        }
+    };
     ItemReason::new(
         "SIDECAR_UNREADABLE",
-        "A file that travels with this album could not be read, is a symbolic link, or there are too many of them to move safely.",
+        message,
         "Check the album folder, or turn off moving sidecar files in the profile, then make a new preview.",
     )
 }
@@ -303,11 +448,21 @@ pub fn insufficient_space() -> ItemReason {
 }
 
 pub fn file_changed() -> ItemReason {
-    ItemReason::new(
-        "FILE_CHANGED",
-        "The file, its match or its place in the library changed after this preview was made.",
-        "Make a new preview.",
-    )
+    file_changed_at(None)
+}
+
+pub fn file_changed_at(path: Option<&str>) -> ItemReason {
+    let path = path.filter(|p| is_safe_relative_display(p));
+    let message = match path {
+        Some(p) => format!(
+            "The file {p}, its match or its place in the library changed after this preview was made."
+        ),
+        None => {
+            "The file, its match or its place in the library changed after this preview was made."
+                .to_owned()
+        }
+    };
+    ItemReason::new("FILE_CHANGED", message, "Make a new preview.")
 }
 
 pub fn catalog_changed() -> ItemReason {
@@ -417,6 +572,7 @@ pub fn undo_block(block: &UndoBlock) -> ItemReason {
 }
 
 /// A publish failure as the reason for every file in its album.
+/// Never echoes raw upstream diagnostics, host paths, or internal IDs.
 pub fn from_publish(error: &PublishError) -> ItemReason {
     match error {
         PublishError::Capability(_) => ItemReason::new(
@@ -424,9 +580,27 @@ pub fn from_publish(error: &PublishError) -> ItemReason {
             "One of the album's files is in a format that cannot be changed this way.",
             "Turn off tag writing for this run, or convert the file to a supported format.",
         ),
-        PublishError::TagRefused(detail) => tags_not_kept(&detail.message),
-        PublishError::Collision(_) => path_collision(false),
-        PublishError::Validation(_) => file_changed(),
+        PublishError::TagRefused(detail) => {
+            let message = match extract_safe_rel_path(detail) {
+                Some(p) => format!(
+                    "Tags on {p} could not be written safely, so the file was left alone."
+                ),
+                None => "Tags on one of the album's files could not be written safely, so the file was left alone."
+                    .to_owned(),
+            };
+            tags_not_kept(&message)
+        }
+        PublishError::Collision(detail) => {
+            let rel = extract_safe_rel_path(detail);
+            if detail.message.contains("occupied destination(s): sidecar:") {
+                sidecar_collision(rel.as_deref())
+            } else {
+                path_collision(false, rel.as_deref())
+            }
+        }
+        PublishError::Validation(detail) => {
+            file_changed_at(extract_safe_rel_path(detail).as_deref())
+        }
         PublishError::Space { .. } => insufficient_space(),
         PublishError::Catalog(_) | PublishError::JoinChanged(_) => catalog_changed(),
         PublishError::Journal(_) => recovery_needs_attention(),
@@ -435,7 +609,9 @@ pub fn from_publish(error: &PublishError) -> ItemReason {
             "This file's original state from v2 did not come across with the migration.",
             "Restore the v2 library-management cache from a backup and migrate again before managing it.",
         ),
-        PublishError::UnsafePath(_) => symlink_unsupported(),
+        PublishError::UnsafePath(detail) => {
+            symlink_unsupported(extract_safe_rel_path(detail).as_deref())
+        }
         PublishError::FolderMissing => root_unavailable(),
         PublishError::NoSafePlacement(detail) => no_safe_placement(&detail.message),
         PublishError::NotLinkable(detail) => file_not_linkable(&detail.message),
@@ -447,5 +623,74 @@ pub fn from_publish(error: &PublishError) -> ItemReason {
         | PublishError::TimedOut(_)
         | PublishError::Io(_)
         | PublishError::InjectedCrash(_) => write_failed(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::publish::FileAt;
+
+    #[test]
+    fn safe_relative_display_rejects_host_paths_and_traversal() {
+        assert!(is_safe_relative_display("Artist/Album/01.lrc"));
+        assert!(is_safe_relative_display("cover.jpg"));
+        assert!(!is_safe_relative_display(""));
+        assert!(!is_safe_relative_display("/srv/music/Artist/01.flac"));
+        assert!(!is_safe_relative_display("\\srv\\music\\01.flac"));
+        assert!(!is_safe_relative_display("C:/Music/01.flac"));
+        assert!(!is_safe_relative_display("Artist/../escape.lrc"));
+        assert!(!is_safe_relative_display("Artist/./01.lrc"));
+        assert!(!is_safe_relative_display("Artist//01.lrc"));
+        assert!(!is_safe_relative_display("Artist/01.lrc\n"));
+    }
+
+    #[test]
+    fn from_publish_extracts_relative_path_and_never_leaks_internal_ids_or_raw_errors() {
+        let collision = PublishError::Collision(
+            "1 occupied destination(s): sidecar:root-uuid-1234:Artist/Album/01 - Track.lrc".into(),
+        )
+        .file("root-uuid-1234", "Artist/Album/01 - Track.lrc");
+        let reason = from_publish(&collision);
+        assert_eq!(reason.code, "SIDECAR_COLLISION");
+        assert!(reason.message.contains("Artist/Album/01 - Track.lrc"));
+        assert!(!reason.message.contains("root-uuid-1234"));
+
+        let late =
+            PublishError::Collision("late occupier at root-uuid-9999:Artist/Album/02.flac".into());
+        let late_reason = from_publish(&late);
+        assert_eq!(late_reason.code, "PATH_COLLISION_DIFFERENT");
+        assert!(late_reason.message.contains("Artist/Album/02.flac"));
+        assert!(!late_reason.message.contains("root-uuid-9999"));
+
+        let tag_refused = PublishError::TagRefused(Detail {
+            message: "tag write refused for '.droppedneedle-management-abc': lofty error at /srv/secret/file.mp3"
+                .to_owned(),
+            track_id: Some("track-uuid-1".to_owned()),
+            file: Some(FileAt {
+                root_id: "root-uuid-1".to_owned(),
+                rel: "Artist/Album/01.mp3".to_owned(),
+            }),
+        });
+        let tag_reason = from_publish(&tag_refused);
+        assert_eq!(tag_reason.code, "WRITE_FAILED");
+        assert!(tag_reason.message.contains("Artist/Album/01.mp3"));
+        assert!(!tag_reason.message.contains("lofty"));
+        assert!(!tag_reason.message.contains("/srv/secret"));
+        assert!(!tag_reason.message.contains(".droppedneedle-management"));
+        assert!(!tag_reason.message.contains("root-uuid-1"));
+
+        let unsafe_host = PublishError::UnsafePath(Detail {
+            message: "destination is a symlink: root-uuid-1:/etc/passwd".to_owned(),
+            track_id: None,
+            file: Some(FileAt {
+                root_id: "root-uuid-1".to_owned(),
+                rel: "/etc/passwd".to_owned(),
+            }),
+        });
+        let unsafe_reason = from_publish(&unsafe_host);
+        assert_eq!(unsafe_reason.code, "SYMLINK_UNSUPPORTED");
+        assert!(!unsafe_reason.message.contains("/etc/passwd"));
+        assert!(!unsafe_reason.message.contains("root-uuid-1"));
     }
 }

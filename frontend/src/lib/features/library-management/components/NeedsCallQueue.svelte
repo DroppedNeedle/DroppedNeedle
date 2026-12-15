@@ -6,7 +6,8 @@
 	import type { AlbumView } from '$lib/features/library/queries/types';
 	import {
 		createHandBackAllLibraryAlbumsMutation,
-		createHandBackLibraryAlbumMutation
+		createHandBackLibraryAlbumMutation,
+		handBackRefusalMessage
 	} from '$lib/features/library-management/queries/LibraryManagementMutations.svelte';
 	import {
 		getLibraryManagementAutomaticSkippedQuery,
@@ -17,6 +18,7 @@
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
+	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
@@ -58,27 +60,27 @@
 	let resolveCopies = $state<AlbumView[]>([]);
 	let resolveGroupMbid = $state('');
 	let handingBackAlbumId = $state<string | null>(null);
+	let confirmAllOpen = $state(false);
+	let confirmOneOpen = $state(false);
+	let confirmAlbum = $state<{ albumId: string; title: string; artist: string | null } | null>(null);
 
-	async function handleHandBackAll(): Promise<void> {
+	// The row confirm stays open on a refusal and says why, unreadable files included.
+	async function handBackOneConfirmed(): Promise<void> {
+		const target = confirmAlbum;
+		if (!target) return;
+		handingBackAlbumId = target.albumId;
 		try {
-			await handBackAll.mutateAsync();
-		} catch {
-			// Mutation onError reports feedback.
-		}
-	}
-
-	async function handleHandBackOne(albumId: string): Promise<void> {
-		handingBackAlbumId = albumId;
-		try {
-			await handBackOne.mutateAsync({ albumId });
-		} catch {
-			// Mutation onError reports feedback.
+			await handBackOne.mutateAsync({ albumId: target.albumId });
+		} catch (error) {
+			const refusal = handBackRefusalMessage(error);
+			throw refusal ? new Error(refusal, { cause: error }) : error;
 		} finally {
-			if (handingBackAlbumId === albumId) handingBackAlbumId = null;
+			if (handingBackAlbumId === target.albumId) handingBackAlbumId = null;
 		}
 	}
 
 	const takeovers = $derived(takeoversQuery.data?.items ?? []);
+	const takeoverTotal = $derived(takeoversQuery.data?.total ?? takeovers.length);
 	const handingBackCount = $derived(takeoversQuery.data?.handing_back ?? 0);
 	const skipped = $derived(skippedQuery.data?.items ?? []);
 	const retagPairs = $derived(retagPairsQuery.data?.items ?? []);
@@ -165,7 +167,7 @@
 					{displayCount > 0 ? `Needs your call (${displayCount})` : 'Needs your call'}
 				</h2>
 				<p class="text-xs text-muted">
-					Albums paused until you confirm an edition, keep their files as is, or resolve a hold.
+					These wait for you: an edition to pick, a hand-back, or a hold.
 				</p>
 			</div>
 			<Button
@@ -206,20 +208,21 @@
 						<div class="flex items-center gap-2">
 							<TriangleAlert class="size-4 text-warning" aria-hidden="true" />
 							<h3 class="text-sm font-semibold text-title">
-								Changed outside DroppedNeedle ({takeovers.length})
+								Changed outside DroppedNeedle ({takeoverTotal.toLocaleString()})
 							</h3>
 						</div>
 						<AsyncButton
 							variant="outline"
 							size="xs"
 							icon={RotateCcw}
+							class="max-sm:min-h-11 max-sm:w-full"
 							pending={handBackAll.isPending || handingBackCount > 0}
 							pendingLabel={handingBackCount > 0
 								? `Handing back ${handingBackCount}...`
 								: 'Handing back...'}
-							onclick={handleHandBackAll}
+							onclick={() => (confirmAllOpen = true)}
 						>
-							Keep all as is
+							Manage all again
 						</AsyncButton>
 					</div>
 					<ul class="divide-y divide-line">
@@ -232,8 +235,10 @@
 									>
 										{item.album_title}
 									</a>
-									<p class="break-words text-xs text-muted">
-										{item.artist_name ?? 'Unknown artist'} · {item.cause === 'run_undone'
+									<p class="text-xs break-words text-muted [overflow-wrap:anywhere]">
+										{item.artist_name ?? 'Unknown artist'}<span aria-hidden="true">
+											&nbsp;·&nbsp;
+										</span>{item.cause === 'run_undone'
 											? 'Left alone after Undo'
 											: item.cause === 'retag_followed'
 												? 'Retagged outside DroppedNeedle'
@@ -243,10 +248,18 @@
 								<AsyncButton
 									variant="outline"
 									size="xs"
+									class="max-sm:min-h-11"
 									pending={handingBackAlbumId === item.album_id}
-									onclick={() => handleHandBackOne(item.album_id)}
+									onclick={() => {
+										confirmAlbum = {
+											albumId: item.album_id,
+											title: item.album_title,
+											artist: item.artist_name ?? null
+										};
+										confirmOneOpen = true;
+									}}
 								>
-									Keep as is
+									Manage again
 								</AsyncButton>
 							</li>
 						{/each}
@@ -279,8 +292,9 @@
 											{waiting.state === 'unconfirmed' ? 'Best guess' : 'Unmatched'}
 										</StatusChip>
 									</div>
-									<p class="break-words text-xs text-muted">
-										{waiting.artist_name} · {waiting.reason.message}
+									<p class="text-xs break-words text-muted [overflow-wrap:anywhere]">
+										{waiting.artist_name}<span aria-hidden="true">&nbsp;·&nbsp;</span>{waiting
+											.reason.message}
 									</p>
 								</div>
 								<Button
@@ -320,8 +334,10 @@
 									>
 										{item.album_title}
 									</a>
-									<p class="break-words text-xs text-muted">
-										{item.artist_name ?? 'Unknown artist'} · {item.reason.message}
+									<p class="text-xs break-words text-muted [overflow-wrap:anywhere]">
+										{item.artist_name ?? 'Unknown artist'}<span aria-hidden="true">
+											&nbsp;·&nbsp;
+										</span>{item.reason.message}
 									</p>
 								</div>
 								<Button variant="ghost" size="xs" href={albumHref(item.album_id)}>
@@ -348,6 +364,49 @@
 		</QueryBoundary>
 	</section>
 {/if}
+
+{#snippet filesWillChange()}
+	<p class="mt-2 flex items-center gap-1.5 text-sm font-semibold text-warning">
+		<TriangleAlert class="size-3.5 shrink-0" aria-hidden="true" />
+		Files on disk will change.
+	</p>
+{/snippet}
+
+<ConfirmDialog
+	bind:open={confirmAllOpen}
+	title={takeoverTotal === 1
+		? 'Manage 1 album again?'
+		: `Manage ${takeoverTotal.toLocaleString()} albums again?`}
+	message="DroppedNeedle will rename, move and retag {takeoverTotal === 1
+		? 'this album'
+		: `these ${takeoverTotal.toLocaleString()} albums`} to match your rules. Edits made outside it will be overwritten."
+	confirmLabel={takeoverTotal === 1
+		? 'Manage 1 album again'
+		: `Manage ${takeoverTotal.toLocaleString()} albums again`}
+	cancelLabel={takeoverTotal === 1 ? 'Keep as it is' : 'Keep as they are'}
+	tone="warning"
+	paper
+	focusTitle
+	onconfirm={() => handBackAll.mutateAsync()}
+>
+	{@render filesWillChange()}
+</ConfirmDialog>
+
+<ConfirmDialog
+	bind:open={confirmOneOpen}
+	title="Manage this album again?"
+	message="{confirmAlbum?.title ?? 'This album'}{confirmAlbum?.artist
+		? ` by ${confirmAlbum.artist}`
+		: ''} goes back to your rules. Edits made outside DroppedNeedle will be overwritten."
+	confirmLabel="Manage again"
+	cancelLabel="Keep as it is"
+	tone="warning"
+	paper
+	focusTitle
+	onconfirm={handBackOneConfirmed}
+>
+	{@render filesWillChange()}
+</ConfirmDialog>
 
 <EditionSheet
 	bind:open={editionSheetOpen}

@@ -133,14 +133,16 @@
 						<div class="flex items-start gap-2">
 							<TriangleAlert class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
 							<div class="min-w-0">
-								<p class="font-medium text-title">
+								<p class="font-medium break-words text-title [overflow-wrap:anywhere]">
 									{item.reason?.message ??
 										(item.reason_code
 											? managementReasonLabel(item.reason_code)
 											: 'Needs attention')}
 								</p>
 								{#if item.reason?.action}
-									<p class="mt-0.5 text-xs text-muted">{item.reason.action}</p>
+									<p class="mt-0.5 text-xs break-words text-muted [overflow-wrap:anywhere]">
+										{item.reason.action}
+									</p>
 								{/if}
 							</div>
 						</div>

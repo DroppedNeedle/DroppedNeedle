@@ -245,6 +245,23 @@ export const createReplanFailedManagementJobMutation = () =>
 		onError: showActionError('Could not prepare a retry for failed albums')
 	}));
 
+// A fresh preview of only the albums a run left blocked, opened for review.
+export const createReplanBlockedManagementOperationMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: (input: {
+			jobId: string;
+			request: LibraryManagementReplanFailedRequest;
+		}): Promise<LibraryManagementPreviewCreatedResponse> =>
+			api.v3.POST(
+				v3('/api/v3/library/management/operations/{job_id}/replan-blocked', {
+					path: { job_id: input.jobId }
+				}),
+				input.request
+			),
+		effects: catalog,
+		onError: showActionError('Could not review the blocked albums')
+	}));
+
 export const createDirectOrganizeMutation = (options?: { silent?: boolean }) =>
 	createAppMutation(() => ({
 		mutationFn: (
@@ -418,12 +435,11 @@ export const createHandBackLibraryAlbumMutation = () =>
 	}));
 
 // Hands back every album the app stepped back from. The server works
-// through them in the background.
+// through them in the background. Its confirm shows a refusal.
 export const createHandBackAllLibraryAlbumsMutation = () =>
 	createAppMutation(() => ({
 		mutationFn: () => api.v3.POST(v3('/api/v3/library/management/hand-back')),
-		effects: catalog,
-		onError: showActionError('Could not hand these albums back')
+		effects: catalog
 	}));
 
 export const createControlLibraryManagementOperationMutation = (
