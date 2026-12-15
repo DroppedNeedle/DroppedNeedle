@@ -120,7 +120,7 @@ services:
 | Last.fm scrobbling switch and app key (admin, once per instance; existing keys scrobble free, new keys require Last.fm Pro once) | Settings > Last.fm |
 | YouTube API key | Settings > YouTube |
 | Spotify client ID and secret | Settings > Spotify |
-| Ticketmaster and Skiddle keys, sweep scope | Settings > Live Events |
+| JamBase, Ticketmaster and Skiddle keys, sweep scope and source tie-break order (defaults to JamBase, Ticketmaster, Skiddle). A JamBase Developer key is personal and non-commercial with a soft limit of 1,000 calls a month where JamBase bills overage; DroppedNeedle reads the free `/quota` endpoint (sitting JamBase out if unreadable), holds back a 20-call reserve, paces calls across the days left in the period, serializes sweeps so overlapping triggers cannot double-spend, and never auto-retries billed lookups. Turning a source off hides its gigs immediately (re-enabling restores them without extra calls). Saving starts a sweep of artists not checked in the last 20 hours | Settings > Live Events |
 | ListenBrainz recommendations, on by default (admin) | Settings > ListenBrainz |
 | Buy links | Settings > Get it |
 | Scrobbling and discovery accounts | Profile > Scrobbling & Discovery |

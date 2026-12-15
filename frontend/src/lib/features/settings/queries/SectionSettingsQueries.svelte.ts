@@ -22,6 +22,7 @@ import {
 type Schemas = components['schemas'];
 export type AdvancedSettings = Schemas['AdvancedSettings'];
 export type EditionPreferences = Schemas['EditionPreferences'];
+export type EventSource = Schemas['EventSource'];
 export type EventsSettings = Schemas['EventsSettings'];
 export type GetItSettings = Schemas['GetIt'];
 export type ImportFolderSettings = Schemas['ImportFolder'];
@@ -292,19 +293,8 @@ export const createVerifyHibpMutation = () =>
 export const createTestEventsSourceMutation = () =>
 	createAppMutation(() => ({
 		effects: () => [],
-		mutationFn: ({
-			provider,
-			body
-		}: {
-			provider: 'ticketmaster' | 'skiddle';
-			body: EventsSettings;
-		}) => {
-			const endpoint =
-				provider === 'ticketmaster'
-					? v3('/api/v3/settings/events/test-ticketmaster')
-					: v3('/api/v3/settings/events/test-skiddle');
-			return api.v3.POST(endpoint, body);
-		}
+		mutationFn: ({ source, body }: { source: EventSource; body: EventsSettings }) =>
+			api.v3.POST(v3('/api/v3/settings/events/test/{source}', { path: { source } }), body)
 	}));
 
 /** Writes the playlists to Navidrome, from the saved settings. */

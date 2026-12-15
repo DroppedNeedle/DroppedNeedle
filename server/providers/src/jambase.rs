@@ -106,7 +106,8 @@ impl JamBaseClient {
     }
 
     /// The artist with MusicBrainz id `mbid` and its upcoming events, in
-    /// one billed call. `None` means JamBase knows no such artist.
+    /// one billed call (never auto-retried, so a transient failure cannot
+    /// multiply monthly spend). `None` means JamBase knows no such artist.
     ///
     /// # Errors
     ///
@@ -118,11 +119,13 @@ impl JamBaseClient {
         priority: RequestPriority,
     ) -> Result<Option<JbArtist>, ProviderError> {
         let id = format!("musicbrainz:{mbid}");
-        let request = self.request(
-            key,
-            &["artists", "id", &id],
-            &[("expandUpcomingEvents", "true")],
-        )?;
+        let request = self
+            .request(
+                key,
+                &["artists", "id", &id],
+                &[("expandUpcomingEvents", "true")],
+            )?
+            .idempotent(false);
         let reply = self.executor.send(request, priority).await?;
         // Only the unknown-identifier 400 gets past `classify`.
         if reply.status() == 400 {

@@ -2,7 +2,7 @@
 
 use droppedneedle_kernel::db::time::Millis;
 
-use super::matching::{Confidence, TmBasis};
+use super::matching::{Confidence, MatchBasis};
 use super::models::{ConcertStatus, EventSource};
 
 droppedneedle_kernel::sql! {
@@ -32,9 +32,9 @@ droppedneedle_kernel::sql! {
         mbid: String,
         name: String,
     }
-    /// Last check time per checked artist.
+    /// Last check time per artist checked on one source.
     pub(super) CURSOR_AGES = "SELECT artist_mbid_lower, last_checked_at FROM catalog_artist_event_checks \
-             WHERE last_checked_at IS NOT NULL";
+             WHERE source = ?1 AND last_checked_at IS NOT NULL";
     pub(super) row CursorAge for [CURSOR_AGES] {
         artist_mbid_lower: String,
         last_checked_at: Millis,
@@ -42,40 +42,30 @@ droppedneedle_kernel::sql! {
     /// Users following an artist.
     pub(super) FOLLOWERS = "SELECT user_id FROM acquire_followed_artists WHERE artist_mbid_lower = ? \
              ORDER BY user_id";
-    /// Cached Ticketmaster resolution.
-    pub(super) TM_RESOLUTION = "SELECT attraction_id, match_basis, resolved_at FROM catalog_artist_tm_attractions \
-             WHERE artist_mbid_lower = ?";
-    pub(super) row TmColumns for [TM_RESOLUTION] {
-        attraction_id: Option<String>,
-        match_basis: TmBasis,
+    /// An artist's cached resolution on one source.
+    pub(super) RESOLUTION = "SELECT match_basis, resolved_at FROM catalog_artist_event_resolutions \
+             WHERE source = ?1 AND artist_mbid_lower = ?2";
+    pub(super) row ResolutionColumns for [RESOLUTION] {
+        match_basis: MatchBasis,
         resolved_at: Millis,
     }
-    /// When the Skiddle resolution was cached.
-    pub(super) SKIDDLE_RESOLVED_AT = "SELECT resolved_at FROM catalog_artist_skiddle_resolutions WHERE artist_mbid_lower = ?";
-    /// Cached Skiddle artist ids.
-    pub(super) SKIDDLE_IDS = "SELECT skiddle_artistid FROM catalog_artist_skiddle_ids WHERE artist_mbid_lower = ? \
-             ORDER BY skiddle_artistid";
-    /// Cache a Ticketmaster resolution.
-    pub(super) SAVE_TM_RESOLUTION = "INSERT INTO catalog_artist_tm_attractions \
-                     (artist_mbid_lower, attraction_id, match_basis, resolved_at) \
-                     VALUES (?1, ?2, ?3, ?4) ON CONFLICT(artist_mbid_lower) DO UPDATE SET \
-                     attraction_id = excluded.attraction_id, \
+    /// The source artist ids of a cached resolution.
+    pub(super) RESOLUTION_IDS = "SELECT source_artist_id FROM catalog_artist_event_source_ids \
+             WHERE source = ?1 AND artist_mbid_lower = ?2 ORDER BY source_artist_id";
+    /// Cache a resolution; its ids are replaced beside it.
+    pub(super) SAVE_RESOLUTION = "INSERT INTO catalog_artist_event_resolutions \
+                     (source, artist_mbid_lower, match_basis, resolved_at) VALUES (?1, ?2, ?3, ?4) \
+                     ON CONFLICT(source, artist_mbid_lower) DO UPDATE SET \
                      match_basis = excluded.match_basis, resolved_at = excluded.resolved_at";
-    /// Forget an artist's Skiddle ids.
-    pub(super) DELETE_SKIDDLE_IDS = "DELETE FROM catalog_artist_skiddle_ids WHERE artist_mbid_lower = ?1";
-    /// Cache one Skiddle id.
-    pub(super) INSERT_SKIDDLE_ID = "INSERT OR IGNORE INTO catalog_artist_skiddle_ids \
-                         (artist_mbid_lower, skiddle_artistid) VALUES (?1, ?2)";
-    /// Stamp the Skiddle resolution.
-    pub(super) SAVE_SKIDDLE_RESOLUTION = "INSERT INTO catalog_artist_skiddle_resolutions (artist_mbid_lower, resolved_at) \
-                     VALUES (?1, ?2) ON CONFLICT(artist_mbid_lower) DO UPDATE SET \
-                     resolved_at = excluded.resolved_at";
-    /// The (source, listing) keys stored for one artist.
-    pub(super) EVENT_KEYS = "SELECT source, source_event_id FROM catalog_live_event_feed WHERE artist_mbid_lower = ?";
-    pub(super) row EventKey for [EVENT_KEYS] {
-        source: EventSource,
-        source_event_id: String,
-    }
+    /// Forget a resolution's ids.
+    pub(super) DELETE_RESOLUTION_IDS = "DELETE FROM catalog_artist_event_source_ids \
+                     WHERE source = ?1 AND artist_mbid_lower = ?2";
+    /// Cache one source artist id.
+    pub(super) INSERT_RESOLUTION_ID = "INSERT OR IGNORE INTO catalog_artist_event_source_ids \
+                     (source, artist_mbid_lower, source_artist_id) VALUES (?1, ?2, ?3)";
+    /// Every source's rows for one artist.
+    pub(super) ARTIST_EVENTS = "SELECT " + FEED_COLUMNS + ", f.artist_mbid_lower AS link_mbid \
+             FROM catalog_live_event_feed f WHERE f.artist_mbid_lower = ?1";
     /// Delete one feed row.
     pub(super) DELETE_EVENT = "DELETE FROM catalog_live_event_feed WHERE source = ?1 AND source_event_id = ?2 \
                          AND artist_mbid_lower = ?3";
@@ -120,28 +110,24 @@ droppedneedle_kernel::sql! {
     pub(super) MARK_SEEN = "INSERT INTO catalog_event_seen_marks (user_id, seen_at) VALUES (?1, ?2) \
                      ON CONFLICT(user_id) DO UPDATE SET seen_at = excluded.seen_at";
     /// Stamp an artist's sweep cursor.
-    pub(super) UPSERT_CURSOR = "INSERT INTO catalog_artist_event_checks (artist_mbid_lower, last_checked_at, last_status, \
-         last_error) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(artist_mbid_lower) DO UPDATE SET \
+    pub(super) UPSERT_CURSOR = "INSERT INTO catalog_artist_event_checks (source, artist_mbid_lower, \
+         last_checked_at, last_status, last_error) VALUES (?1, ?2, ?3, ?4, ?5) \
+         ON CONFLICT(source, artist_mbid_lower) DO UPDATE SET \
          last_checked_at = excluded.last_checked_at, last_status = excluded.last_status, \
          last_error = excluded.last_error";
     /// The feed row columns.
     fragment FEED_COLUMNS = "f.source, f.source_event_id, f.artist_mbid_lower, f.artist_name, \
     f.event_name, f.venue_name, f.city, f.region, f.country_code, f.latitude, f.longitude, \
-    f.start_text, f.local_date, f.status, f.ticket_url, f.match_confidence";
-    /// Feed rows for one user's follows, carrying the follow's MBID.
-    fragment FOLLOWED_FEED = "SELECT " + FEED_COLUMNS + ", u.artist_mbid AS link_mbid FROM catalog_live_event_feed f \
+    f.start_text, f.local_date, f.status, f.ticket_url, f.match_confidence, f.discovered_at";
+    /// Feed rows on or after a day for one user's follows, carrying the
+    /// follow's MBID, oldest first.
+    pub(super) FOLLOWED_FEED = "SELECT " + FEED_COLUMNS + ", u.artist_mbid AS link_mbid FROM catalog_live_event_feed f \
                  JOIN acquire_followed_artists u ON u.artist_mbid_lower = f.artist_mbid_lower \
-                 AND u.user_id = ? WHERE f.local_date >= ?";
-    /// The whole feed, with lowercase MBIDs.
-    fragment WHOLE_FEED = "SELECT " + FEED_COLUMNS + ", f.artist_mbid_lower AS link_mbid FROM catalog_live_event_feed f \
-                 WHERE f.local_date >= ?";
-    /// Only rows first seen after a time.
-    fragment DISCOVERED_AFTER = " AND f.discovered_at > ?";
-    /// Oldest first.
-    fragment FEED_ORDER = " ORDER BY f.local_date ASC, f.event_name ASC";
-    /// Feed rows on or after a day.
-    family FEED = feed;
-    pub(super) row FeedColumns for family [feed] {
+                 AND u.user_id = ?1 WHERE f.local_date >= ?2 ORDER BY f.local_date ASC, f.event_name ASC";
+    /// The whole feed on or after a day, with lowercase MBIDs, oldest first.
+    pub(super) WHOLE_FEED = "SELECT " + FEED_COLUMNS + ", f.artist_mbid_lower AS link_mbid FROM catalog_live_event_feed f \
+                 WHERE f.local_date >= ?1 ORDER BY f.local_date ASC, f.event_name ASC";
+    pub(super) row FeedColumns for [FOLLOWED_FEED, WHOLE_FEED, ARTIST_EVENTS] {
         source: EventSource,
         source_event_id: String,
         artist_mbid_lower: String,
@@ -158,17 +144,7 @@ droppedneedle_kernel::sql! {
         status: ConcertStatus,
         ticket_url: Option<String>,
         match_confidence: Confidence,
+        discovered_at: Millis,
         link_mbid: String,
     }
-}
-
-/// Feed rows on or after a day, oldest first: one user's follows or the
-/// whole feed, and optionally only rows first seen after a time.
-pub(super) fn feed(for_user: bool, discovered_after: bool) -> String {
-    let mut sql = String::from(if for_user { FOLLOWED_FEED } else { WHOLE_FEED });
-    if discovered_after {
-        sql.push_str(DISCOVERED_AFTER);
-    }
-    sql.push_str(FEED_ORDER);
-    sql
 }

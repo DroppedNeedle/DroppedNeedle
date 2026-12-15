@@ -7,9 +7,11 @@
 //! through the supervisor under [`JOB_NAME`]: a kick while one is already
 //! running is skipped (the sweep is idempotent and a rare overlap with the
 //! periodic loop is harmless, since store writes serialize), and the row
-//! records the run either way.
+//! records the run either way. A kick skips artists swept within
+//! [`SKIP_RECENT_HOURS`], so saving settings again never re-spends a
+//! source's quota on artists it already checked today.
 
-use super::events_watcher::{EventsWatcher, FAILED};
+use super::events_watcher::{EventsWatcher, FAILED, SKIP_RECENT_HOURS};
 use super::supervisor::{Supervisor, TickError};
 
 /// The settings-save hook. Firing never blocks the save; implementations
@@ -43,12 +45,12 @@ pub enum KickOutcome {
     AlreadyRunning,
 }
 
-/// Start one full sweep (no catch-up window) under [`JOB_NAME`], unless one
-/// is already running.
+/// Start one sweep under [`JOB_NAME`], skipping recently swept artists,
+/// unless one is already running.
 pub fn kick<W: EventsWatcher>(supervisor: &Supervisor, watcher: W) -> KickOutcome {
     let started = supervisor.one_shot(JOB_NAME, move |ctx| async move {
         watcher
-            .run_sweep(None, ctx.token().clone())
+            .run_sweep(Some(SKIP_RECENT_HOURS), ctx.token().clone())
             .await
             .map(|_| ())
             .map_err(|cause| TickError::new(FAILED, cause))

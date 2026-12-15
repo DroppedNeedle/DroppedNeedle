@@ -19,14 +19,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use droppedneedle_acquire::usenet::queue::UsenetQueue;
+use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
 
 use droppedneedle_auth::federated::settings::InstallIds;
 use droppedneedle_kernel::clock::Clock;
+use droppedneedle_kernel::runtime_config::secret_sections::EventSource;
 use droppedneedle_kernel::runtime_config::settings_error::SettingsError;
 use droppedneedle_media::remotes::connections::{ConnectionResolver, ResolvedConnection};
 use droppedneedle_media::remotes::models::SourceName;
 use droppedneedle_media::remotes::source::RemoteHandle;
+use droppedneedle_providers::jambase::JamBaseClient;
 use droppedneedle_providers::lastfm::{self, LastFmClient, LastFmCredentials};
 use droppedneedle_providers::musicbrainz::{MbSource, MusicBrainzClient};
 use droppedneedle_providers::oidc::OidcClient;
@@ -205,10 +208,12 @@ pub trait VerifyProbes: Send + Sync {
     fn lastfm<'a>(&'a self, key: &'a str, secret: &'a str) -> BoxFuture<'a, ProbeVerdict>;
     /// YouTube Data API key check.
     fn youtube<'a>(&'a self, key: &'a str) -> BoxFuture<'a, ProbeVerdict>;
-    /// Ticketmaster Discovery key check.
-    fn ticketmaster<'a>(&'a self, key: &'a str) -> BoxFuture<'a, ProbeVerdict>;
-    /// Skiddle events key check.
-    fn skiddle<'a>(&'a self, key: &'a str) -> BoxFuture<'a, ProbeVerdict>;
+    /// Live-events source key check.
+    fn events_source<'a>(
+        &'a self,
+        source: EventSource,
+        key: &'a str,
+    ) -> BoxFuture<'a, ProbeVerdict>;
     /// slskd session health.
     fn slskd<'a>(&'a self, url: &'a str, key: &'a str) -> BoxFuture<'a, VersionVerdict>;
     /// SABnzbd version plus categories, completed dir, and the mount
@@ -267,6 +272,8 @@ pub struct LiveProbes {
     pub newznab: droppedneedle_providers::newznab::NewznabIndexers,
     /// The Skiddle client.
     pub skiddle: SkiddleClient,
+    /// The JamBase client.
+    pub jambase: JamBaseClient,
     /// The OIDC client, which reads the issuer's discovery document.
     pub oidc: OidcClient,
     /// The install ids presented to Plex.
@@ -298,6 +305,7 @@ impl LiveProbes {
             ticketmaster: providers.ticketmaster.clone(),
             newznab: providers.newznab.clone(),
             skiddle: providers.skiddle.clone(),
+            jambase: providers.jambase.clone(),
             oidc: providers.oidc.clone(),
             install,
             clock,
@@ -620,48 +628,43 @@ impl VerifyProbes for LiveProbes {
         })
     }
 
-    fn ticketmaster<'a>(&'a self, key: &'a str) -> BoxFuture<'a, ProbeVerdict> {
+    fn events_source<'a>(
+        &'a self,
+        source: EventSource,
+        key: &'a str,
+    ) -> BoxFuture<'a, ProbeVerdict> {
         Box::pin(async move {
-            if key.trim().is_empty() {
+            let key = key.trim();
+            if key.is_empty() {
                 return ProbeVerdict::failed("An API key is required.");
             }
-            let checked = tokio::time::timeout(
-                PROBE_TIMEOUT,
-                self.ticketmaster
-                    .check_key(key.trim(), RequestPriority::UserInitiated),
-            )
-            .await;
-            match checked {
-                Ok(Ok(())) => ProbeVerdict::ok("Connected to Ticketmaster."),
-                Err(_) => ProbeVerdict::failed("Ticketmaster did not answer in time."),
-                Ok(Err(error)) => {
-                    ProbeVerdict::failed(asked_to_wait("Ticketmaster", &error).unwrap_or_else(
-                        || "Ticketmaster rejected the key or is unreachable.".to_owned(),
-                    ))
-                }
-            }
-        })
-    }
-
-    fn skiddle<'a>(&'a self, key: &'a str) -> BoxFuture<'a, ProbeVerdict> {
-        Box::pin(async move {
-            if key.trim().is_empty() {
-                return ProbeVerdict::failed("An API key is required.");
-            }
-            let checked = tokio::time::timeout(
-                PROBE_TIMEOUT,
-                self.skiddle
-                    .check_key(key.trim(), RequestPriority::UserInitiated),
-            )
-            .await;
-            match checked {
-                Ok(Ok(())) => ProbeVerdict::ok("Connected to Skiddle."),
-                Err(_) => ProbeVerdict::failed("Skiddle did not answer in time."),
-                Ok(Err(error)) => {
-                    ProbeVerdict::failed(asked_to_wait("Skiddle", &error).unwrap_or_else(|| {
-                        "Skiddle rejected the key or is unreachable.".to_owned()
-                    }))
-                }
+            let (name, check) = match source {
+                EventSource::Ticketmaster => (
+                    "Ticketmaster",
+                    self.ticketmaster
+                        .check_key(key, RequestPriority::UserInitiated)
+                        .boxed(),
+                ),
+                EventSource::Jambase => (
+                    "JamBase",
+                    self.jambase
+                        .check_key(key, RequestPriority::UserInitiated)
+                        .boxed(),
+                ),
+                EventSource::Skiddle => (
+                    "Skiddle",
+                    self.skiddle
+                        .check_key(key, RequestPriority::UserInitiated)
+                        .boxed(),
+                ),
+            };
+            match tokio::time::timeout(PROBE_TIMEOUT, check).await {
+                Ok(Ok(())) => ProbeVerdict::ok(format!("Connected to {name}.")),
+                Err(_) => ProbeVerdict::failed(format!("{name} did not answer in time.")),
+                Ok(Err(error)) => ProbeVerdict::failed(
+                    asked_to_wait(name, &error)
+                        .unwrap_or_else(|| format!("{name} rejected the key or is unreachable.")),
+                ),
             }
         })
     }

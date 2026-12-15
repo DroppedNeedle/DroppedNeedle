@@ -2,19 +2,20 @@
 //!
 //! Concerts are feed rows for the user's follows (or the whole feed in
 //! library sweep scope, where the shared library's gigs belong to
-//! everyone), narrowed to the user's saved cities. One user's candidates
-//! number in the hundreds at most, so the city filter runs here rather
-//! than in SQL. A user with no cities sees nothing; the page walks them
+//! everyone), narrowed to the user's saved cities, with one gig listed by
+//! several sources folded into one. One user's candidates number in the
+//! hundreds at most, so the city filter and the fold run here rather than
+//! in SQL. A user with no cities sees nothing; the page walks them
 //! into adding one.
 
 use std::sync::Arc;
 
-use super::matching::{MatchedConcert, filter_to_cities};
+use super::matching::{MatchedConcert, dedupe, filter_to_cities};
 use super::models::{
     CitySearchResponse, CitySearchResult, Concert, ConcertsResponse, EventCitiesResponse,
     EventCity, EventCityInput, MAX_CITIES,
 };
-use super::sources::Sources;
+use super::providers::Sources;
 use super::store::{ConcertsStore, StoreError};
 use super::{ActiveSources, today};
 use droppedneedle_kernel::clock::Clock;
@@ -82,36 +83,47 @@ impl ConcertsService {
         ActiveSources::read(&self.settings)
     }
 
-    /// Candidate rows for the user, optionally only those first seen after
-    /// `discovered_after` (unix milliseconds).
-    async fn candidates(
+    /// The user's upcoming gigs in their cities from currently active
+    /// sources, one row per gig, date ascending. Empty without cities or
+    /// active sources.
+    async fn gigs_for(
         &self,
         user_id: &str,
-        discovered_after: Option<i64>,
-    ) -> Result<Vec<super::matching::StoredConcert>, ConcertsError> {
+        active: &ActiveSources,
+    ) -> Result<Vec<MatchedConcert>, ConcertsError> {
+        let cities = self.store.cities(user_id).await?;
+        if cities.is_empty() {
+            return Ok(Vec::new());
+        }
+        let user = (active.scope != EventsSweepScope::Library).then_some(user_id);
         let min_date = today(self.clock.as_ref()).to_string();
-        let library_scope = ActiveSources::scope(&self.settings) == EventsSweepScope::Library;
-        let user = (!library_scope).then_some(user_id);
-        Ok(self
+        let candidates: Vec<_> = self
             .store
-            .concerts(user, &min_date, discovered_after)
-            .await?)
+            .concerts(user, &min_date)
+            .await?
+            .into_iter()
+            .filter(|row| active.is_active(row.event.source))
+            .collect();
+        Ok(dedupe(filter_to_cities(candidates, &cities), &active.order))
     }
 
     /// Upcoming gigs in the user's cities, date ascending.
     pub async fn list(&self, user_id: &str) -> Result<ConcertsResponse, ConcertsError> {
-        let configured = self.active().is_some();
-        let cities = self.store.cities(user_id).await?;
-        let items: Vec<Concert> = if cities.is_empty() {
-            Vec::new()
-        } else {
-            filter_to_cities(self.candidates(user_id, None).await?, &cities)
-                .into_iter()
-                .map(concert_view)
-                .collect()
+        let Some(active) = self.active() else {
+            return Ok(ConcertsResponse {
+                configured: false,
+                total: 0,
+                items: Vec::new(),
+            });
         };
+        let items: Vec<Concert> = self
+            .gigs_for(user_id, &active)
+            .await?
+            .into_iter()
+            .map(concert_view)
+            .collect();
         Ok(ConcertsResponse {
-            configured,
+            configured: true,
             total: items.len(),
             items,
         })
@@ -119,13 +131,18 @@ impl ConcertsService {
 
     /// Gigs in the user's cities first seen since they last looked.
     pub async fn unseen_count(&self, user_id: &str) -> Result<usize, ConcertsError> {
-        let cities = self.store.cities(user_id).await?;
-        if cities.is_empty() {
+        let Some(active) = self.active() else {
+            return Ok(0);
+        };
+        let gigs = self.gigs_for(user_id, &active).await?;
+        if gigs.is_empty() {
             return Ok(0);
         }
         let seen_at = self.store.seen_at(user_id).await?;
-        let fresh = self.candidates(user_id, Some(seen_at)).await?;
-        Ok(filter_to_cities(fresh, &cities).len())
+        Ok(gigs
+            .iter()
+            .filter(|gig| gig.concert.first_seen > seen_at)
+            .count())
     }
 
     /// Stamp the user's seen marker.
