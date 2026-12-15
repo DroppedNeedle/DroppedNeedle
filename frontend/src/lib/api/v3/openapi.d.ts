@@ -11481,10 +11481,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List the caller's private rules, ordered by name. */
+        /** List the caller's private smart playlists, ordered by name. */
         get: operations["list_smart_playlists"];
         put?: never;
-        /** Save a new private rule. */
+        /** Save a new private smart playlist. */
         post: operations["create_smart_playlist"];
         delete?: never;
         options?: never;
@@ -11499,12 +11499,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get one saved rule. */
+        /** Get one saved smart playlist. */
         get: operations["get_smart_playlist"];
-        /** Replace a saved rule without changing its id. */
+        /** Replace a saved smart playlist without changing its id. */
         put: operations["update_smart_playlist"];
         post?: never;
-        /** Delete a saved rule. */
+        /** Delete a saved smart playlist. */
         delete: operations["delete_smart_playlist"];
         options?: never;
         head?: never;
@@ -11518,7 +11518,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Page through the current matching library tracks in title order. */
+        /** Page through the current matching library tracks in the playlist's saved order. */
         get: operations["smart_playlist_tracks"];
         put?: never;
         post?: never;
@@ -15945,11 +15945,17 @@ export interface components {
             idempotency_key?: string | null;
             /**
              * Format: int32
-             * @description Minimum rating, inclusive. Unrated tracks are excluded.
+             * @description Optional cap on matching tracks (`1..=10000`).
              */
-            min_rating: number;
+            limit?: number | null;
             /** @description Display name, up to 200 UTF-8 bytes after trimming. */
             name: string;
+            /** @description Sort direction (defaults to `asc`). */
+            order?: components["schemas"]["ListOrder"];
+            /** @description Compound track rule group (1-8 rules). */
+            rule_group: components["schemas"]["TrackRuleGroup"];
+            /** @description Deterministic sort field (defaults to `title`). */
+            sort?: components["schemas"]["SmartPlaylistSort"];
         };
         /** @description One refused part of a sheet. */
         CssProblem: {
@@ -30393,40 +30399,61 @@ export interface components {
             /** @description slskd version, when the probe reached it. */
             version?: string | null;
         };
-        /** @description A saved rule. Track membership is evaluated when a client requests a page. */
+        /** @description A saved rule-group smart playlist. Track membership is evaluated live. */
         SmartPlaylist: {
+            /** @description Live display names keyed by stored `artist_id` for any artist rules in `rule_group`. */
+            artist_names: {
+                [key: string]: string;
+            };
             /** @description Up to 4 distinct cover URLs from matching tracks' albums. */
             cover_urls: string[];
             /** @description Stable playlist id. */
             id: string;
             /**
              * Format: int32
-             * @description Include tracks this listener rated at least this many stars.
+             * @description Optional cap on matching tracks included (`1..=10000`).
              */
-            min_rating: number;
+            limit?: number | null;
             /** @description Listener-chosen display name. */
             name: string;
+            /** @description Sort direction for matching tracks. */
+            order: components["schemas"]["ListOrder"];
             /**
              * Format: int64
              * @description Current definition revision for conditional edits and deletes.
              */
             revision: number;
+            /** @description Compound track rule group (1-8 rules). */
+            rule_group: components["schemas"]["TrackRuleGroup"];
+            /** @description Deterministic sort field for matching tracks. */
+            sort: components["schemas"]["SmartPlaylistSort"];
             /**
              * Format: int64
-             * @description Current number of streamable library tracks matching this rule.
+             * @description Current number of streamable library tracks matching this rule group (clamped to `limit`).
              */
             track_count: number;
         };
-        /** @description Create or replace a private rule. */
+        /** @description Create or replace a private smart playlist. */
         SmartPlaylistInput: {
             /**
              * Format: int32
-             * @description Minimum rating, inclusive. Unrated tracks are excluded.
+             * @description Optional cap on matching tracks (`1..=10000`).
              */
-            min_rating: number;
+            limit?: number | null;
             /** @description Display name, up to 200 UTF-8 bytes after trimming. */
             name: string;
+            /** @description Sort direction (defaults to `asc`). */
+            order?: components["schemas"]["ListOrder"];
+            /** @description Compound track rule group (1-8 rules). */
+            rule_group: components["schemas"]["TrackRuleGroup"];
+            /** @description Deterministic sort field (defaults to `title`). */
+            sort?: components["schemas"]["SmartPlaylistSort"];
         };
+        /**
+         * @description Deterministic track order for a saved smart playlist.
+         * @enum {string}
+         */
+        SmartPlaylistSort: "title" | "date_added" | "artist" | "album";
         /**
          * @description Sound analysis: the library's own files read once in the background to
          *     find songs that sound alike. Off by default.

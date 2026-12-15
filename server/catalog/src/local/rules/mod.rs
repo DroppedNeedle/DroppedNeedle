@@ -25,6 +25,65 @@ pub const MAX_GENRE_BYTES: usize = 120;
 /// Maximum trimmed byte length of an artist identifier in a rule.
 pub const MAX_ARTIST_ID_BYTES: usize = 120;
 
+/// Minimum optional track limit for a saved smart playlist.
+pub const MIN_PLAYLIST_LIMIT: u32 = 1;
+
+/// Maximum optional track limit for a saved smart playlist.
+pub const MAX_PLAYLIST_LIMIT: u32 = 10_000;
+
+droppedneedle_kernel::sql_choice! {
+    /// Deterministic track order for a saved smart playlist.
+    #[derive(Default, Serialize, Deserialize, ToSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub enum SmartPlaylistSort {
+        /// Track title, case-folded.
+        #[default]
+        Title,
+        /// Import time.
+        DateAdded,
+        /// Track artist, then album, disc and track number.
+        Artist,
+        /// Album title, then disc and track number.
+        Album,
+    }
+}
+
+impl SmartPlaylistSort {
+    /// Every allowed value of `SmartPlaylistSort`.
+    pub const ALL: [Self; 4] = [Self::Title, Self::DateAdded, Self::Artist, Self::Album];
+
+    /// Stored SQLite spelling for `catalog_smart_playlists.sort`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::DateAdded => "date_added",
+            Self::Artist => "artist",
+            Self::Album => "album",
+        }
+    }
+
+    /// Decode a stored SQLite `sort` value.
+    pub fn parse_db(raw: &str) -> Option<Self> {
+        match raw {
+            "title" => Some(Self::Title),
+            "date_added" => Some(Self::DateAdded),
+            "artist" => Some(Self::Artist),
+            "album" => Some(Self::Album),
+            _ => None,
+        }
+    }
+
+    /// Map to the local catalog's [`crate::local::stores::TrackSort`].
+    pub const fn to_track_sort(self) -> crate::local::stores::TrackSort {
+        match self {
+            Self::Title => crate::local::stores::TrackSort::Title,
+            Self::DateAdded => crate::local::stores::TrackSort::DateAdded,
+            Self::Artist => crate::local::stores::TrackSort::Artist,
+            Self::Album => crate::local::stores::TrackSort::Album,
+        }
+    }
+}
+
 /// How rules in a group combine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -134,6 +193,14 @@ impl TrackRuleGroup {
         self.rules
             .iter()
             .any(|rule| matches!(rule, TrackRule::Rating { .. } | TrackRule::Favorite { .. }))
+    }
+
+    /// Artist identifiers referenced by artist rules in this group.
+    pub fn artist_ids(&self) -> impl Iterator<Item = &str> {
+        self.rules.iter().filter_map(|rule| match rule {
+            TrackRule::Artist { artist_id, .. } => Some(artist_id.as_str()),
+            _ => None,
+        })
     }
 
     /// Deterministic JSON encoding of this validated rule group.

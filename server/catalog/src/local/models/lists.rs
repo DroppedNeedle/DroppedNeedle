@@ -4,13 +4,41 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 /// Which way a list runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ListOrder {
     /// Smallest or earliest first.
+    #[default]
     Asc,
     /// Largest or latest first.
     Desc,
+}
+
+impl ListOrder {
+    /// Every allowed value of `ListOrder`.
+    pub const ALL: [Self; 2] = [Self::Asc, Self::Desc];
+
+    /// Stored SQLite spelling for `catalog_smart_playlists.sort_order`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Asc => "asc",
+            Self::Desc => "desc",
+        }
+    }
+
+    /// Decode a stored SQLite `sort_order` value.
+    pub fn parse_db(raw: &str) -> Option<Self> {
+        match raw {
+            "asc" => Some(Self::Asc),
+            "desc" => Some(Self::Desc),
+            _ => None,
+        }
+    }
+
+    /// True when descending.
+    pub const fn is_desc(self) -> bool {
+        matches!(self, Self::Desc)
+    }
 }
 
 /// How the album list is sorted.

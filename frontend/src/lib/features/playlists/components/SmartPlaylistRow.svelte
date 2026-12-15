@@ -1,33 +1,46 @@
 <!--
 	One smart playlist on the Playlists page, laid out like a playlist row:
-	a cover in its own colours, the name and the rating rule. The whole row
-	opens it; Play and Shuffle queue every song it matches, on hover and on
-	keyboard focus.
+	real matching album covers, the name, live track count, and rule summary.
+	The whole row opens it; Play and Shuffle queue every song it matches, on
+	hover and on keyboard focus.
 -->
 <script lang="ts">
 	import { Play, Shuffle } from 'lucide-svelte';
+	import { summarizeRuleGroup } from '$lib/features/library/state/rules/summary';
 	import PlaylistMosaic from '$lib/media/PlaylistMosaic.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
-	import { ruleLabel, type SmartPlaylist } from '../queries/smart.svelte';
+	import type { SmartPlaylist } from '../queries/smart.svelte';
 	import { createSmartQueue } from '../state/smartQueue.svelte';
 
 	let { playlist }: { playlist: SmartPlaylist } = $props();
 
 	const queue = createSmartQueue();
 	$effect(() => () => queue.abort());
+
+	const summary = $derived(summarizeRuleGroup(playlist.rule_group, playlist.artist_names));
 </script>
 
 <article class="pl-smart">
 	<div class="pl-smart__art">
-		<PlaylistMosaic playlistId={playlist.id} size="w-full h-full" rounded="rounded-none" />
+		<PlaylistMosaic
+			playlistId={playlist.id}
+			coverUrls={playlist.cover_urls}
+			size="w-full h-full"
+			rounded="rounded-none"
+		/>
 	</div>
 	<a
 		href={withBasePath('/playlists/smart/' + encodeURIComponent(playlist.id))}
 		class="pl-smart__link"
 	>
 		<h3 class="pl-smart__name">{playlist.name}</h3>
-		<p class="pl-smart__meta">{ruleLabel(playlist.min_rating)}</p>
+		<p class="pl-smart__meta">
+			{playlist.track_count.toLocaleString()}
+			{playlist.track_count === 1 ? 'track' : 'tracks'}<span aria-hidden="true">
+				&nbsp;·&nbsp;
+			</span>{summary}
+		</p>
 	</a>
 	<div class="pl-smart__actions">
 		<IconButton
@@ -114,6 +127,7 @@
 		font-family: var(--font-mono);
 		font-size: 0.625rem;
 		font-weight: 700;
+		font-variant-numeric: tabular-nums;
 		letter-spacing: 0.12em;
 		text-overflow: ellipsis;
 		text-transform: uppercase;

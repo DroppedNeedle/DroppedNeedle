@@ -29,6 +29,16 @@ export interface RuleDraftRow {
 	rule: TrackRule;
 }
 
+/** Seed passed from Tracks / Favourite Tracks when opening `SmartPlaylistEditor`. */
+export interface SmartPlaylistSeed {
+	ruleGroup: TrackRuleGroup;
+	artists: Record<string, ArtistOption>;
+	/** Active favourites scope (`/library/favorites/tracks` or `?favorites=1`). */
+	favoritesActive: boolean;
+	/** Non-rule toolbar filters (`q`, `formats`, `rating`) are active and will not be saved. */
+	hasUnsavedToolbarFilters: boolean;
+}
+
 const encoder = new TextEncoder();
 
 export function utf8ByteLength(value: string): number {

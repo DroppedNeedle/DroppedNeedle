@@ -87,6 +87,9 @@ fn deps(beside: &AuthRig, db: &Db, lyrics: Option<Arc<dyn LyricsPort>>) -> Libra
         covers,
         releases,
         clock: Arc::clone(&beside.platform.clock),
+        smart_summaries: Arc::new(
+            droppedneedle_catalog::collections::smart_playlists::SmartSummaryCache::new(),
+        ),
     }
 }
 

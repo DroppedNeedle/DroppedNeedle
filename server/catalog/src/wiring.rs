@@ -258,6 +258,7 @@ fn library_deps(
         covers,
         releases,
         clock,
+        smart_summaries: Arc::new(collections::smart_playlists::SmartSummaryCache::new()),
     }
 }
 

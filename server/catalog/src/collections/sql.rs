@@ -63,78 +63,9 @@ macro_rules! made_by_app {
     };
 }
 
-pub(crate) use {made_by_app, not_app_kept};
+pub(crate) use {made_by_app, not_app_kept, preferred_album_cover_expr};
 
 droppedneedle_kernel::sql! {
-    fragment SMART_PLAYLIST_COLUMNS = "SELECT id, name, min_rating, revision FROM catalog_smart_playlists WHERE user_id = ?1";
-    pub(super) LIST_SMART = SMART_PLAYLIST_COLUMNS + " ORDER BY name COLLATE NOCASE, id";
-    pub(super) GET_SMART = SMART_PLAYLIST_COLUMNS + " AND id = ?2";
-    pub(super) row SmartPlaylistRow for [LIST_SMART, GET_SMART, UPDATE_SMART] {
-        id: String, name: String, min_rating: u8, revision: i64,
-    }
-    pub(super) COUNT_SMART = "SELECT COUNT(*) FROM catalog_smart_playlists WHERE user_id = ?1";
-    pub(super) INSERT_SMART = "INSERT INTO catalog_smart_playlists (user_id, id, name, min_rating) VALUES (?1, ?2, ?3, ?4)";
-    pub(super) PRUNE_SMART_CREATES = "DELETE FROM catalog_smart_playlist_creates WHERE user_id = ?1 AND playlist_id IS NULL AND created_at <= ?2";
-    pub(super) GET_SMART_CREATE = "SELECT request_hash, playlist_id FROM catalog_smart_playlist_creates WHERE user_id = ?1 AND idempotency_key = ?2";
-    pub(super) row SmartCreateRow for [GET_SMART_CREATE] {
-        request_hash: String, playlist_id: Option<String>,
-    }
-    pub(super) RECORD_SMART_CREATE = "INSERT INTO catalog_smart_playlist_creates (user_id, idempotency_key, request_hash, playlist_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5)";
-    pub(super) UPDATE_SMART = "UPDATE catalog_smart_playlists SET name = ?3, min_rating = ?4, revision = revision + 1 WHERE user_id = ?1 AND id = ?2 RETURNING id, name, min_rating, revision";
-    pub(super) DELETE_SMART = "DELETE FROM catalog_smart_playlists WHERE user_id = ?1 AND id = ?2";
-    /// Per-rating-tier (`1..=5`) track counts and up to 8 candidate distinct
-    /// cover URLs for one listener's rated live tracks, computed in a single
-    /// query so smart-playlist lists never run per-playlist queries.
-    /// Materializes `rated` starting from `catalog_user_ratings` via
-    /// `CROSS JOIN` so fresh databases without `ANALYZE` statistics never scan
-    /// `local_tracks`.
-    pub(crate) SMART_RATING_SUMMARY = "WITH rated AS MATERIALIZED ( \
-         SELECT ur.rating AS rating, \
-           t.title_folded AS title_folded, \
-           t.id AS track_id, "
-        + (preferred_album_cover_expr!("a", "w", "ae"))
-        + " AS cover_url, \
-           CASE \
-             WHEN w.local_album_id IS NULL AND trim(COALESCE(ae.release_group_mbid, '')) != '' \
-               THEN lower(trim(ae.release_group_mbid)) \
-             ELSE NULL \
-           END AS release_group_mbid \
-         FROM catalog_user_ratings ur \
-         CROSS JOIN local_tracks t ON t.id = ur.item_id AND t.availability = 'indexed' \
-         CROSS JOIN local_albums a ON a.id = t.local_album_id AND a.retired_into_album_id IS NULL \
-         LEFT JOIN local_album_artwork w \
-           ON w.local_album_id = a.id AND w.source IN ('folder', 'embedded') \
-         LEFT JOIN local_album_external_identities ae \
-           ON ae.local_album_id = a.id AND ae.provider = 'musicbrainz' \
-         WHERE ur.user_id = ?1 AND ur.item_kind = 'track' AND ur.rating BETWEEN 1 AND 5 \
-       ), \
-       tier_counts AS ( \
-         SELECT rating AS tier, COUNT(*) AS cnt FROM rated GROUP BY rating \
-       ), \
-       distinct_covers AS ( \
-         SELECT rating AS tier, cover_url, release_group_mbid, \
-           MIN(title_folded || char(1) || track_id) AS sort_key \
-         FROM rated WHERE cover_url IS NOT NULL GROUP BY rating, cover_url, release_group_mbid \
-       ), \
-       top_covers AS ( \
-         SELECT tier, cover_url, release_group_mbid, sort_key, \
-           ROW_NUMBER() OVER (PARTITION BY tier ORDER BY sort_key, cover_url) AS rn \
-         FROM distinct_covers \
-       ) \
-       SELECT tier, cnt AS track_count, NULL AS cover_url, NULL AS release_group_mbid, '' AS sort_key \
-         FROM tier_counts \
-       UNION ALL \
-       SELECT tier, 0 AS track_count, cover_url, release_group_mbid, sort_key \
-         FROM top_covers WHERE rn <= 8 \
-       ORDER BY tier DESC, track_count DESC, sort_key ASC, cover_url ASC";
-    pub(super) row SmartRatingSummaryRow for [SMART_RATING_SUMMARY] {
-        tier: u8,
-        track_count: i64,
-        cover_url: Option<String>,
-        release_group_mbid: Option<String>,
-        sort_key: String,
-    }
-
     /// The caller may read the playlist: it is theirs, it is public, or it
     /// is shared with them.
     fragment READABLE = "(COALESCE(p.user_id = ?1, 0) OR p.is_public != 0 \

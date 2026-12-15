@@ -60,6 +60,8 @@ pub struct LibraryDeps {
     pub releases: crate::metadata::Catalog,
     /// Wall clock for time-bounded smart playlist create receipts.
     pub clock: Arc<dyn droppedneedle_kernel::clock::Clock>,
+    /// Atomic per-user summary cache for saved smart playlists.
+    pub smart_summaries: Arc<crate::collections::smart_playlists::SmartSummaryCache>,
 }
 
 /// The library read routes, at their full `/api/v3` paths. Every handler

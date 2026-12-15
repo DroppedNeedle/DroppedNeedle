@@ -15,6 +15,7 @@ vi.mock('$app/navigation', async () => ({
 import SmartPlaylistPage from './+page.svelte';
 
 type Track = RouteData<'GET /api/v3/smart-playlists/{playlist_id}/tracks'>['items'][number];
+type SmartPlaylist = RouteData<'GET /api/v3/smart-playlists/{playlist_id}'>;
 
 const track = (title: string): Track => ({
 	id: title,
@@ -41,36 +42,87 @@ const props = () => ({
 
 // Two pages of matches: Side A, then Side B after the cursor. `rule`
 // stands for the saved rule, which another client may change.
-function routes(rule = { min: 5, revision: 1 }) {
-	const definition = () => ({
+function routes(
+	state: {
+		name: string;
+		min: number;
+		revision: number;
+		limit: number | null;
+		failNextCreate?: boolean;
+	} = { name: 'Keepers', min: 5, revision: 1, limit: null }
+) {
+	const definition = (): SmartPlaylist => ({
 		id: 'ratings',
-		name: 'Keepers',
-		revision: rule.revision,
-		min_rating: rule.min,
+		name: state.name,
+		revision: state.revision,
+		rule_group: {
+			match: 'all',
+			rules: [{ field: 'rating', op: 'at_least', value: state.min }]
+		},
+		sort: 'title',
+		order: 'asc',
+		limit: state.limit,
 		track_count: 2,
-		cover_urls: []
+		cover_urls: ['/api/v3/covers/album/alb-1?size=250&v=1'],
+		artist_names: {}
 	});
 	return fakeApi({
 		'GET /api/v3/smart-playlists/{playlist_id}': definition,
+		'GET /api/v3/library/tracks': { items: [], total: 2, next: null },
 		'GET /api/v3/smart-playlists/{playlist_id}/tracks': ({ query }) =>
 			query.get('cursor') === 'next'
 				? { items: [track('Side B')], next_cursor: null, total: 2 }
 				: {
-						items: [track(rule.min === 5 ? 'Side A' : 'Four stars')],
+						items: [track(state.min === 5 ? 'Side A' : 'Four stars')],
 						next_cursor: 'next',
 						total: 2
 					},
 		'PUT /api/v3/smart-playlists/{playlist_id}': ({ body, query }) => {
-			if (query.get('expected_revision') !== String(rule.revision)) {
+			if (query.get('expected_revision') !== String(state.revision)) {
 				return apiError(
 					409,
 					'CONFLICT',
 					'This smart playlist has changed. Open it again before making changes.'
 				);
 			}
-			rule.min = (body as { min_rating: number }).min_rating;
-			rule.revision++;
+			const payload = body as {
+				name: string;
+				rule_group: SmartPlaylist['rule_group'];
+				limit?: number | null;
+			};
+			state.name = payload.name;
+			const first = payload.rule_group.rules[0];
+			if (first?.field === 'rating' && typeof first.value === 'number') {
+				state.min = first.value;
+			}
+			state.limit = payload.limit ?? null;
+			state.revision++;
 			return definition();
+		},
+		'POST /api/v3/smart-playlists': ({ body }) => {
+			if (state.failNextCreate) {
+				state.failNextCreate = false;
+				return apiError(400, 'LIMIT_REACHED', 'You can save at most 100 smart playlists.');
+			}
+			const payload = body as {
+				name: string;
+				rule_group: SmartPlaylist['rule_group'];
+				sort: SmartPlaylist['sort'];
+				order: SmartPlaylist['order'];
+				limit?: number | null;
+			};
+			return {
+				id: 'saved-copy',
+				name: payload.name,
+				revision: 1,
+				rule_group: payload.rule_group,
+				sort: payload.sort,
+				order: payload.order,
+				limit: payload.limit ?? null,
+				track_count: 2,
+				cover_urls: [],
+				artist_names: {}
+			};
 		},
 		'DELETE /api/v3/smart-playlists/{playlist_id}': undefined,
 		'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: { 'Side A': 5 } }
@@ -101,8 +153,8 @@ it('shows the playlist hero and reads more songs as the list scrolls', async () 
 
 	await expect.element(page.getByRole('heading', { level: 1, name: 'Keepers' })).toBeVisible();
 	await expect.element(page.getByText('Smart playlist', { exact: true })).toBeVisible();
-	await expect.element(page.getByText('Rated 5 stars')).toBeVisible();
-	await expect.element(page.getByText('2 songs')).toBeVisible();
+	await expect.element(page.getByText('5+ stars')).toBeVisible();
+	await expect.element(page.getByText('2 tracks · Title (asc)')).toBeVisible();
 	await expect.element(page.getByText('Side A', { exact: true })).toBeVisible();
 	await expect.element(page.getByText('3:48').first()).toBeVisible();
 	await expect
@@ -118,9 +170,13 @@ it('stops reading on when a page fails, and reads it again on Retry', async () =
 			id: 'ratings',
 			name: 'Keepers',
 			revision: 1,
-			min_rating: 5,
+			rule_group: { match: 'all', rules: [{ field: 'rating', op: 'at_least', value: 5 }] },
+			sort: 'title',
+			order: 'asc',
+			limit: null,
 			track_count: 2,
-			cover_urls: []
+			cover_urls: [],
+			artist_names: {}
 		},
 		'GET /api/v3/smart-playlists/{playlist_id}/tracks': ({ query }) => {
 			if (!query.get('cursor')) return { items: [track('Side A')], next_cursor: 'next', total: 2 };
@@ -145,43 +201,97 @@ it('stops reading on when a page fails, and reads it again on Retry', async () =
 	expect(page.getByText("Couldn't load more songs").elements()).toHaveLength(0);
 });
 
-it('starts again from the first match when the rule changes', async () => {
-	const rule = { min: 5, revision: 1 };
-	const api = routes(rule);
+it('edits rules, preserves unsaved draft on 409 conflict, and supports Reload latest and Save as new', async () => {
+	const state = {
+		name: 'Keepers',
+		min: 5,
+		revision: 1,
+		limit: null as number | null,
+		failNextCreate: false
+	};
+	const api = routes(state);
 	const view = await renderWithQuery(SmartPlaylistPage, props());
 	await expect.element(page.getByText('Side A', { exact: true })).toBeVisible();
 
-	await page.getByRole('button', { name: 'Edit rule' }).click();
-	await page.getByRole('combobox', { name: 'My rating is at least' }).selectOptions('4');
-	await page.getByRole('button', { name: 'Save' }).click();
+	await page.getByRole('button', { name: 'Edit rules' }).click();
+	const dialog = page.getByRole('dialog', { name: 'Edit smart playlist' });
+	await expect.element(dialog).toBeVisible();
+	await dialog.getByRole('combobox', { name: 'Rule 1 star rating' }).selectOptions('4');
+	await dialog.getByRole('button', { name: 'Save changes' }).click();
 	await expect.element(page.getByText('Four stars', { exact: true })).toBeVisible();
-	await expect.element(page.getByText('Rated 4+ stars')).toBeVisible();
+	await expect.element(page.getByText('4+ stars')).toBeVisible();
 	expect(api.calls('PUT /api/v3/smart-playlists/{playlist_id}')[0]?.body).toEqual({
 		name: 'Keepers',
-		min_rating: 4
+		rule_group: { match: 'all', rules: [{ field: 'rating', op: 'at_least', value: 4 }] },
+		sort: 'title',
+		order: 'asc',
+		limit: null
 	});
 	expect(
 		api.calls('PUT /api/v3/smart-playlists/{playlist_id}')[0]?.query.get('expected_revision')
 	).toBe('1');
 
-	// A stale save shows the conflict message and refreshes the definition.
-	await page.getByRole('button', { name: 'Edit rule' }).click();
-	rule.min = 3;
-	rule.revision = 3;
-	await page.getByRole('combobox', { name: 'My rating is at least' }).selectOptions('2');
-	await page.getByRole('button', { name: 'Save' }).click();
+	// Stale save -> 409 preserves the unsaved draft inside the open sheet.
+	await page.getByRole('button', { name: 'Edit rules' }).click();
+	state.name = 'Server Updated';
+	state.min = 3;
+	state.revision = 3;
+	await dialog.getByRole('textbox', { name: 'Playlist name' }).fill('My Unsaved Draft');
+	await dialog.getByRole('combobox', { name: 'Rule 1 star rating' }).selectOptions('2');
+	await dialog.getByRole('button', { name: 'Save changes' }).click();
 	await expect
-		.element(page.getByRole('alert'))
-		.toHaveTextContent('This smart playlist has changed. Open it again before making changes.');
-	await page.getByRole('button', { name: 'Cancel' }).click();
-	await expect.element(page.getByText('Rated 3+ stars')).toBeVisible();
+		.element(
+			dialog.getByText('This playlist was changed on another device. Your draft is still here.')
+		)
+		.toBeVisible();
+	await expect
+		.element(dialog.getByRole('textbox', { name: 'Playlist name' }))
+		.toHaveValue('My Unsaved Draft');
+	await expect
+		.element(dialog.getByRole('combobox', { name: 'Rule 1 star rating' }))
+		.toHaveValue('2');
+
+	// Reload latest fetches the server copy and replaces the draft.
+	await dialog.getByRole('button', { name: 'Reload latest' }).click();
+	await expect
+		.element(dialog.getByRole('textbox', { name: 'Playlist name' }))
+		.toHaveValue('Server Updated');
+	await expect
+		.element(dialog.getByRole('combobox', { name: 'Rule 1 star rating' }))
+		.toHaveValue('3');
+
+	// Trigger 409 again, verify a failed Save as new surfaces its error while keeping the banner,
+	// then retry Save as new to persist the draft as a brand-new playlist.
+	state.revision = 4;
+	state.failNextCreate = true;
+	await dialog.getByRole('textbox', { name: 'Playlist name' }).fill('Forked Draft');
+	await dialog.getByRole('button', { name: 'Save changes' }).click();
+	await expect
+		.element(
+			dialog.getByText('This playlist was changed on another device. Your draft is still here.')
+		)
+		.toBeVisible();
+	await dialog.getByRole('button', { name: 'Save as new' }).click();
+	await expect.element(dialog.getByText('You can save at most 100 smart playlists.')).toBeVisible();
+	await expect.element(dialog.getByRole('button', { name: 'Reload latest' })).toBeVisible();
+	await dialog.getByRole('button', { name: 'Save as new' }).click();
+
+	await expect.poll(() => testGoto.mock.calls.at(-1)?.[0]).toBe('/playlists/smart/saved-copy');
+	const postCalls = api.calls('POST /api/v3/smart-playlists');
+	expect(postCalls).toHaveLength(2);
+	const postBody = postCalls[1]?.body as Record<string, unknown>;
+	expect(postBody?.name).toBe('Forked Draft');
+	expect(postBody?.idempotency_key).toEqual(expect.any(String));
+	expect(postBody?.idempotency_key).toBe(
+		(postCalls[0]?.body as Record<string, unknown>)?.idempotency_key
+	);
 
 	// Another signed-in client changes the rule while this page is closed.
 	await view.unmount();
-	rule.min = 2;
-	rule.revision = 4;
+	state.min = 2;
+	state.revision = 5;
 	await renderWithQuery(SmartPlaylistPage, props(), { client: view.client });
-	await expect.element(page.getByText('Rated 2+ stars')).toBeVisible();
+	await expect.element(page.getByText('2+ stars')).toBeVisible();
 });
 
 it('queues every match for Play All and Shuffle, not one page', async () => {

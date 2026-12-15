@@ -170,9 +170,13 @@ describe('the Playlists page', () => {
 					id: 'keepers',
 					name: 'Keepers',
 					revision: 1,
-					min_rating: 4,
+					rule_group: { match: 'all', rules: [{ field: 'rating', op: 'at_least', value: 4 }] },
+					sort: 'title',
+					order: 'asc',
+					limit: null,
 					track_count: 0,
-					cover_urls: []
+					cover_urls: [],
+					artist_names: {}
 				}
 			]
 		);
@@ -182,7 +186,7 @@ describe('the Playlists page', () => {
 		await expect
 			.element(smart.getByRole('link', { name: 'Keepers' }))
 			.toHaveAttribute('href', '/playlists/smart/keepers');
-		await expect.element(smart.getByText('4+ stars')).toBeVisible();
+		await expect.element(smart.getByText('0 tracks · 4+ stars')).toBeVisible();
 		await expect.element(region('Your playlists').getByText('Road trips')).toBeVisible();
 		expect(
 			page

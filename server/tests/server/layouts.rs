@@ -858,8 +858,8 @@ async fn phase_role_preserving_projection_and_refs(app: &TestApp, admin_auth: &s
             ('pl_shared', 'Ada Shared', 1000, 1000, '{ada}', 0);
          INSERT INTO catalog_playlist_members (playlist_id, user_id, can_edit, added_at) VALUES
             ('pl_shared', '{bob}', 0, 1000);
-         INSERT INTO catalog_smart_playlists (id, user_id, name, min_rating) VALUES
-            ('sp_ada', '{ada}', 'Five Stars', 5);",
+         INSERT INTO catalog_smart_playlists (id, user_id, name, rules_json) VALUES
+            ('sp_ada', '{ada}', 'Five Stars', '{{\"match\":\"all\",\"rules\":[{{\"field\":\"rating\",\"op\":\"at_least\",\"value\":5}}]}}');",
         ada = ada.user_id,
         bob = bob.user_id
     ))
@@ -1141,8 +1141,8 @@ async fn phase_policies_shared_house_reset_all_and_sse(app: &TestApp, admin1_aut
         "INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id, is_public) VALUES
             ('pl_priv', 'Private', 1000, 1000, '{ada}', 0),
             ('pl_pub', 'Public', 1000, 1000, '{ada}', 1);
-         INSERT INTO catalog_smart_playlists (id, user_id, name, min_rating) VALUES
-            ('sp_ada', '{ada}', 'Top', 5);",
+         INSERT INTO catalog_smart_playlists (id, user_id, name, rules_json) VALUES
+            ('sp_ada', '{ada}', 'Top', '{{\"match\":\"all\",\"rules\":[{{\"field\":\"rating\",\"op\":\"at_least\",\"value\":5}}]}}');",
         ada = ada.user_id
     ))
     .await;
@@ -1427,8 +1427,8 @@ async fn phase_service_and_source_gone_availability(app: &TestApp, admin_auth: &
             ('pl_live', 'Ada Mix', 1000, 1000, NULL, '{ada}', 0),
             ('pl_house', 'House Picks', 1000, 1000, NULL, '{ada}', 1),
             ('pl_disc', 'Discover App List', 1000, 1000, 'discover-list:week-set', '{ada}', 0);
-         INSERT INTO catalog_smart_playlists (id, user_id, name, min_rating) VALUES
-            ('sp_live', '{ada}', 'Top Rated', 4);
+         INSERT INTO catalog_smart_playlists (id, user_id, name, rules_json) VALUES
+            ('sp_live', '{ada}', 'Top Rated', '{{\"match\":\"all\",\"rules\":[{{\"field\":\"rating\",\"op\":\"at_least\",\"value\":4}}]}}');
          INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) VALUES
             ('art_live', 'Live Artist', 'live artist', 'person', 1000, 1000),
             ('art_target', 'Merged Target', 'merged target', 'person', 1000, 1000);

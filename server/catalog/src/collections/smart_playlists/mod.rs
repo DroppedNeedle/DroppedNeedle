@@ -1,6 +1,10 @@
-//! Private library playlists evaluated against the signed-in listener's current ratings.
+//! Private rule-group library playlists evaluated live against the signed-in listener's library.
+mod cache;
 mod service;
+pub(crate) mod sql;
 mod store;
+
+use std::collections::HashMap;
 
 use axum::{
     Json,
@@ -17,12 +21,17 @@ use droppedneedle_kernel::{
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
+pub use self::cache::SmartSummaryCache;
 use self::service::{SmartPlaylistsService, TracksError};
 use super::http::HttpResult;
-use crate::local::{LibraryDeps, models::TrackView};
+use crate::local::{
+    LibraryDeps,
+    models::{ListOrder, TrackView},
+    rules::{SmartPlaylistSort, TrackRuleGroup},
+};
 
-/// A saved rule. Track membership is evaluated when a client requests a page.
-#[derive(Serialize, ToSchema)]
+/// A saved rule-group smart playlist. Track membership is evaluated live.
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct SmartPlaylist {
     /// Stable playlist id.
     pub id: String,
@@ -31,24 +40,41 @@ pub struct SmartPlaylist {
     pub revision: i64,
     /// Listener-chosen display name.
     pub name: String,
-    /// Include tracks this listener rated at least this many stars.
-    #[schema(minimum = 1, maximum = 5)]
-    pub min_rating: u8,
-    /// Current number of streamable library tracks matching this rule.
+    /// Compound track rule group (1-8 rules).
+    pub rule_group: TrackRuleGroup,
+    /// Deterministic sort field for matching tracks.
+    pub sort: SmartPlaylistSort,
+    /// Sort direction for matching tracks.
+    pub order: ListOrder,
+    /// Optional cap on matching tracks included (`1..=10000`).
+    #[schema(minimum = 1, maximum = 10000)]
+    pub limit: Option<u32>,
+    /// Current number of streamable library tracks matching this rule group (clamped to `limit`).
     pub track_count: u64,
     /// Up to 4 distinct cover URLs from matching tracks' albums.
     pub cover_urls: Vec<String>,
+    /// Live display names keyed by stored `artist_id` for any artist rules in `rule_group`.
+    pub artist_names: HashMap<String, String>,
 }
 
-/// Create or replace a private rule.
+/// Create or replace a private smart playlist.
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SmartPlaylistInput {
     /// Display name, up to 200 UTF-8 bytes after trimming.
     pub name: String,
-    /// Minimum rating, inclusive. Unrated tracks are excluded.
-    #[schema(minimum = 1, maximum = 5)]
-    pub min_rating: u8,
+    /// Compound track rule group (1-8 rules).
+    pub rule_group: TrackRuleGroup,
+    /// Deterministic sort field (defaults to `title`).
+    #[serde(default)]
+    pub sort: SmartPlaylistSort,
+    /// Sort direction (defaults to `asc`).
+    #[serde(default)]
+    pub order: ListOrder,
+    /// Optional cap on matching tracks (`1..=10000`).
+    #[serde(default)]
+    #[schema(minimum = 1, maximum = 10000)]
+    pub limit: Option<u32>,
 }
 
 /// Create a playlist with an optional key for retrying the same request.
@@ -57,9 +83,18 @@ pub struct SmartPlaylistInput {
 struct CreateSmartPlaylist {
     /// Display name, up to 200 UTF-8 bytes after trimming.
     name: String,
-    /// Minimum rating, inclusive. Unrated tracks are excluded.
-    #[schema(minimum = 1, maximum = 5)]
-    min_rating: u8,
+    /// Compound track rule group (1-8 rules).
+    rule_group: TrackRuleGroup,
+    /// Deterministic sort field (defaults to `title`).
+    #[serde(default)]
+    sort: SmartPlaylistSort,
+    /// Sort direction (defaults to `asc`).
+    #[serde(default)]
+    order: ListOrder,
+    /// Optional cap on matching tracks (`1..=10000`).
+    #[serde(default)]
+    #[schema(minimum = 1, maximum = 10000)]
+    limit: Option<u32>,
     /// A client-generated UUID scoped to this listener.
     idempotency_key: Option<String>,
 }
@@ -83,9 +118,17 @@ struct MatchesQuery {
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct MatchesCursor {
-    playlist_id: String,
-    revision: i64,
-    library_cursor: String,
+    /// Playlist id.
+    p: String,
+    /// Playlist revision.
+    r: i64,
+    /// Tracks already yielded across earlier pages (enforces `playlist.limit`).
+    y: u64,
+    /// Optional snapshot clock in ms (reserved for `last_played` rules).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    at: Option<i64>,
+    /// Inner library track cursor.
+    k: String,
 }
 
 impl From<TracksError> for ApiError {
@@ -109,7 +152,7 @@ pub fn routes() -> Routes<LibraryDeps> {
         .user(routes!(smart_playlist_tracks))
 }
 
-/// List the caller's private rules, ordered by name.
+/// List the caller's private smart playlists, ordered by name.
 #[utoipa::path(
     get,
     path = "/api/v3/smart-playlists",
@@ -130,7 +173,7 @@ async fn list_smart_playlists(
     ))
 }
 
-/// Save a new private rule.
+/// Save a new private smart playlist.
 #[utoipa::path(
     post,
     path = "/api/v3/smart-playlists",
@@ -160,7 +203,7 @@ async fn create_smart_playlist(
     Ok((status, Json(playlist)))
 }
 
-/// Get one saved rule.
+/// Get one saved smart playlist.
 #[utoipa::path(
     get,
     path = "/api/v3/smart-playlists/{playlist_id}",
@@ -184,7 +227,7 @@ async fn get_smart_playlist(
     ))
 }
 
-/// Replace a saved rule without changing its id.
+/// Replace a saved smart playlist without changing its id.
 #[utoipa::path(
     put,
     path = "/api/v3/smart-playlists/{playlist_id}",
@@ -213,7 +256,7 @@ async fn update_smart_playlist(
     ))
 }
 
-/// Delete a saved rule.
+/// Delete a saved smart playlist.
 #[utoipa::path(
     delete,
     path = "/api/v3/smart-playlists/{playlist_id}",
@@ -239,7 +282,7 @@ async fn delete_smart_playlist(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Page through the current matching library tracks in title order.
+/// Page through the current matching library tracks in the playlist's saved order.
 #[utoipa::path(
     get,
     path = "/api/v3/smart-playlists/{playlist_id}/tracks",

@@ -114,6 +114,8 @@ export const EFFECTS = {
 		{ everyScope: [LIBRARY_MANAGEMENT] },
 		{ everyScope: [HomeQueryKeyFactory.feature] },
 		{ everyScope: [LOCAL_KEYS.feature] },
+		{ everyScope: [PlaylistQueryKeyFactory.feature, 'smart-list'] },
+		{ everyScope: [PlaylistQueryKeyFactory.feature, 'smart-detail'] },
 		{ everyScope: [PlaylistQueryKeyFactory.feature, 'smart-matches'] },
 		{ everyScope: [DownloadQueryKeyFactory.feature] },
 		{ everyScope: [DropImportQueryKeyFactory.feature] },
@@ -309,7 +311,11 @@ export const EFFECTS = {
 			: []),
 		{ key: LibraryQueryKeyFactory.catalog.albumCopiesPrefix(userId) },
 		{ key: LibraryQueryKeyFactory.catalog.root(userId), mark: true },
-		{ everyScope: [LOCAL_KEYS.feature] }
+		{ everyScope: [LOCAL_KEYS.feature] },
+		{ key: PlaylistQueryKeyFactory.smartList(userId) },
+		{ key: PlaylistQueryKeyFactory.smartDetails(userId) },
+		{ key: PlaylistQueryKeyFactory.smartMatches(userId) },
+		...cardReads(userId, ['smart_playlists.tracks'])
 	],
 	/** The caller's app passwords. */
 	appPasswordsChanged: (userId: string): Sweep[] => [
@@ -487,7 +493,10 @@ export const EFFECTS = {
 		{ everyScope: [LibraryQueryKeyFactory.feature] },
 		{ everyScope: [LOCAL_KEYS.feature] },
 		{ everyScope: [HomeQueryKeyFactory.feature] },
-		...everyCardReads(LIBRARY_CARD_READS)
+		{ everyScope: [PlaylistQueryKeyFactory.feature, 'smart-list'] },
+		{ everyScope: [PlaylistQueryKeyFactory.feature, 'smart-detail'] },
+		{ everyScope: [PlaylistQueryKeyFactory.feature, 'smart-matches'] },
+		...everyCardReads([...LIBRARY_CARD_READS, 'smart_playlists.tracks'])
 	],
 	/** The download quarantine. */
 	quarantineChanged: (): Sweep[] => [{ key: DownloadQueryKeyFactory.quarantine() }],
@@ -754,7 +763,10 @@ export const EFFECTS = {
 		{ key: LibraryQueryKeyFactory.albumPrefix(userId), mark: true },
 		{ key: LibraryQueryKeyFactory.catalog.stats(userId), exact: true },
 		{ key: LibraryQueryKeyFactory.catalog.root(userId), favoritesLists: true },
-		...cardReads(userId, LIBRARY_LIST_CARD_READS)
+		{ key: PlaylistQueryKeyFactory.smartList(userId) },
+		{ key: PlaylistQueryKeyFactory.smartDetails(userId) },
+		{ key: PlaylistQueryKeyFactory.smartMatches(userId) },
+		...cardReads(userId, [...LIBRARY_LIST_CARD_READS, 'smart_playlists.tracks'])
 	],
 	/** The caller's task list itself, not the lists nested under it. */
 	downloadTaskListChanged: (userId: UserId): Sweep[] => [

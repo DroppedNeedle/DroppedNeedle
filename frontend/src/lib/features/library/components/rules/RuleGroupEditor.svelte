@@ -61,7 +61,7 @@
 
 	const canRemove = $derived(rows.length > minRules);
 	const removeLockedReason = $derived(
-		minRules > 0 && rows.length <= minRules ? 'At least one rule is required' : null
+		minRules > 0 && rows.length <= minRules ? 'A smart playlist needs at least one rule.' : null
 	);
 	const atLimit = $derived(rows.length >= MAX_RULES_PER_GROUP);
 </script>

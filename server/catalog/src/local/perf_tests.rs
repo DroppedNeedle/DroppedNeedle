@@ -2413,7 +2413,7 @@ async fn assert_filter_plans(db: &Db) {
     // never scan `local_tracks` or walk `idx_local_tracks_availability*`.
     let plan = explain(
         db,
-        crate::collections::sql::SMART_RATING_SUMMARY.text(),
+        crate::collections::smart_playlists::sql::SMART_RATING_SUMMARY.text(),
         &[ExplainBind::Text(Some("u1"))],
     )
     .await;
@@ -2424,7 +2424,7 @@ async fn assert_filter_plans(db: &Db) {
     assert!(
         plan.iter().any(|line| {
             line.contains(
-                "SEARCH ur USING INDEX sqlite_autoindex_catalog_user_ratings_1 (user_id=? AND item_kind=?)",
+                "SEARCH ur USING COVERING INDEX idx_catalog_user_ratings_user_kind_rating (user_id=? AND item_kind=? AND rating>? AND rating<?)",
             )
         }) && plan.iter().any(|line| {
             line.contains(
