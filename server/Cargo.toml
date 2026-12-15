@@ -41,7 +41,7 @@ md5 = "0.7"
 reqwest = { version = "0.12", default-features = false, features = ["multipart", "rustls-tls"] }
 ring = "0.17"
 sha1 = "0.11"
-rubato = { version = "0.16", default-features = false }
+rubato = { version = "5.1", default-features = false }
 realfft = "3.5"
 percent-encoding = "2"
 # fallible_uint keeps the u64 and usize conversions, which fail out of i64 range.
