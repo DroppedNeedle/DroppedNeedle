@@ -90,7 +90,9 @@ droppedneedle_kernel::sql! {
             UNION \
             SELECT ur.item_id \
             FROM json_each(?) rr \
-            CROSS JOIN (" + (personal_track_ratings!("?")) + ") ur ON ur.rating BETWEEN CAST(json_extract(rr.value, '$.n1') AS INTEGER) \
+            CROSS JOIN catalog_user_ratings ur INDEXED BY idx_catalog_user_ratings_user_kind_rating \
+                ON ur.user_id = ? AND ur.item_kind = 'track' \
+               AND ur.rating BETWEEN CAST(json_extract(rr.value, '$.n1') AS INTEGER) \
                                  AND CAST(json_extract(rr.value, '$.n2') AS INTEGER) \
             UNION \
             SELECT ta.local_track_id \
@@ -233,11 +235,18 @@ pub(crate) fn track_seed_probe(probe: TrackSeedProbe) -> String {
             LIMIT 5001 \
         )"
         .to_owned(),
-        TrackSeedProbe::Rating => concat!(
-            "SELECT COUNT(*) FROM (SELECT item_id FROM (",
-            personal_track_ratings!("?"),
-            ") WHERE rating BETWEEN ? AND ? LIMIT 5001)"
-        )
+        // One shared rating can cover many files. Signal an over-cap arm so the
+        // planner evaluates it as a residual, without expanding copies just to
+        // estimate selectivity. Other selective arms can still drive the query.
+        TrackSeedProbe::Rating => "SELECT CASE WHEN EXISTS ( \
+            SELECT 1 FROM catalog_recording_rating_modes WHERE user_id = ? \
+        ) THEN 5001 ELSE COUNT(*) END FROM ( \
+            SELECT ur.item_id \
+            FROM catalog_user_ratings ur INDEXED BY idx_catalog_user_ratings_user_kind_rating \
+            WHERE ur.user_id = ? AND ur.item_kind = 'track' \
+              AND ur.rating BETWEEN ? AND ? \
+            LIMIT 5001 \
+        )"
         .to_owned(),
         TrackSeedProbe::Artist => "SELECT COUNT(*) FROM ( \
             SELECT ta.local_track_id \

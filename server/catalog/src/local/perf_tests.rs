@@ -6195,6 +6195,23 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
         );
     }
 
+    // The file rating index alone cannot bound the number of verified copies.
+    write_batch(
+        &fixture,
+        "enable shared ratings",
+        "INSERT INTO catalog_recording_rating_modes (user_id) VALUES ('u-smart')".to_owned(),
+    )
+    .await;
+    let estimate = fixture
+        .db()
+        .read("probe shared rating", |conn| {
+            use local::rules::plan::{SeedArm, probe_arm};
+            probe_arm(conn, "u-smart", &SeedArm::Rating { low: 4, high: 5 }).map_err(DbError::from)
+        })
+        .await
+        .expect("rating estimate");
+    assert!(estimate > local::rules::plan::SEED_CAP);
+
     // 4. Broad positive rule (> 5,000 tracks) hits LIMIT 5001 probe and falls back to Catalog.
     let mut batch = String::from(
         "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, path_hash, \

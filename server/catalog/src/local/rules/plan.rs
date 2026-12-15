@@ -263,6 +263,7 @@ pub(crate) fn probe_arm(conn: &Connection, user_id: &str, arm: &SeedArm) -> rusq
             sql::track_seed_probe(TrackSeedProbe::Rating),
             vec![
                 Value::Text(user_id.to_owned()),
+                Value::Text(user_id.to_owned()),
                 Value::Integer(i64::from(*low)),
                 Value::Integer(i64::from(*high)),
             ],
