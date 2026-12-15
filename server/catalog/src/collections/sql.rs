@@ -66,15 +66,21 @@ macro_rules! made_by_app {
 pub(crate) use {made_by_app, not_app_kept};
 
 droppedneedle_kernel::sql! {
-    fragment SMART_PLAYLIST_COLUMNS = "SELECT id, name, min_rating FROM catalog_smart_playlists WHERE user_id = ?1";
+    fragment SMART_PLAYLIST_COLUMNS = "SELECT id, name, min_rating, revision FROM catalog_smart_playlists WHERE user_id = ?1";
     pub(super) LIST_SMART = SMART_PLAYLIST_COLUMNS + " ORDER BY name COLLATE NOCASE, id";
     pub(super) GET_SMART = SMART_PLAYLIST_COLUMNS + " AND id = ?2";
-    pub(super) row SmartPlaylistRow for [LIST_SMART, GET_SMART] {
-        id: String, name: String, min_rating: u8,
+    pub(super) row SmartPlaylistRow for [LIST_SMART, GET_SMART, UPDATE_SMART] {
+        id: String, name: String, min_rating: u8, revision: i64,
     }
     pub(super) COUNT_SMART = "SELECT COUNT(*) FROM catalog_smart_playlists WHERE user_id = ?1";
     pub(super) INSERT_SMART = "INSERT INTO catalog_smart_playlists (user_id, id, name, min_rating) VALUES (?1, ?2, ?3, ?4)";
-    pub(super) UPDATE_SMART = "UPDATE catalog_smart_playlists SET name = ?3, min_rating = ?4 WHERE user_id = ?1 AND id = ?2";
+    pub(super) PRUNE_SMART_CREATES = "DELETE FROM catalog_smart_playlist_creates WHERE user_id = ?1 AND playlist_id IS NULL AND created_at <= ?2";
+    pub(super) GET_SMART_CREATE = "SELECT request_hash, playlist_id FROM catalog_smart_playlist_creates WHERE user_id = ?1 AND idempotency_key = ?2";
+    pub(super) row SmartCreateRow for [GET_SMART_CREATE] {
+        request_hash: String, playlist_id: Option<String>,
+    }
+    pub(super) RECORD_SMART_CREATE = "INSERT INTO catalog_smart_playlist_creates (user_id, idempotency_key, request_hash, playlist_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5)";
+    pub(super) UPDATE_SMART = "UPDATE catalog_smart_playlists SET name = ?3, min_rating = ?4, revision = revision + 1 WHERE user_id = ?1 AND id = ?2 RETURNING id, name, min_rating, revision";
     pub(super) DELETE_SMART = "DELETE FROM catalog_smart_playlists WHERE user_id = ?1 AND id = ?2";
     /// Per-rating-tier (`1..=5`) track counts and up to 8 candidate distinct
     /// cover URLs for one listener's rated live tracks, computed in a single

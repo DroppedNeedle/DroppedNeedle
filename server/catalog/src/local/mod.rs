@@ -57,6 +57,8 @@ pub struct LibraryDeps {
     /// album's edition has; a release it does not hold counts from the
     /// files' tags.
     pub releases: crate::metadata::Catalog,
+    /// Wall clock for time-bounded smart playlist create receipts.
+    pub clock: Arc<dyn droppedneedle_kernel::clock::Clock>,
 }
 
 /// The library read routes, at their full `/api/v3` paths. Every handler
