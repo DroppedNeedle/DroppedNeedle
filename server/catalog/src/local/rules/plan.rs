@@ -13,7 +13,8 @@ use serde::Serialize;
 
 use super::sql::{self, CURRENT_ARTISTS, MatchMode, ResolvedArtist, TrackSeedProbe};
 use super::{
-    MembershipOperator, NumberRangeOperator, RatingOperator, RuleMatch, TrackRule, TrackRuleGroup,
+    MS_PER_DAY, MembershipOperator, NumberRangeOperator, RatingOperator, RecencyOperator,
+    RuleMatch, TrackRule, TrackRuleGroup,
 };
 use crate::local::store::{rows, scalar, unsigned};
 
@@ -37,6 +38,8 @@ pub(crate) enum SeedArm {
     Artist(String),
     Genre(String),
     Year { low: i64, high: i64 },
+    PlayCount { low: i64, high: i64 },
+    RecentPlay { cutoff_ms: i64 },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -45,7 +48,9 @@ pub(crate) struct SeedBinds {
     pub(crate) ratings: Vec<RatingRangeJson>,
     pub(crate) artists: Vec<String>,
     pub(crate) genres: Vec<String>,
-    pub(crate) years: Vec<YearRangeJson>,
+    pub(crate) years: Vec<RangeJson>,
+    pub(crate) plays: Vec<RangeJson>,
+    pub(crate) recent: Vec<i64>,
 }
 
 impl SeedBinds {
@@ -75,9 +80,20 @@ impl SeedBinds {
                 }
             }
             SeedArm::Year { low, high } => {
-                let item = YearRangeJson { n1: low, n2: high };
+                let item = RangeJson { n1: low, n2: high };
                 if !self.years.contains(&item) {
                     self.years.push(item);
+                }
+            }
+            SeedArm::PlayCount { low, high } => {
+                let item = RangeJson { n1: low, n2: high };
+                if !self.plays.contains(&item) {
+                    self.plays.push(item);
+                }
+            }
+            SeedArm::RecentPlay { cutoff_ms } => {
+                if !self.recent.contains(&cutoff_ms) {
+                    self.recent.push(cutoff_ms);
                 }
             }
         }
@@ -91,7 +107,7 @@ pub(crate) struct RatingRangeJson {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct YearRangeJson {
+pub(crate) struct RangeJson {
     n1: i64,
     n2: i64,
 }
@@ -119,6 +135,10 @@ enum CompiledRule {
     Artist(bool, String),
     Genre(bool, String),
     Year(i64, i64),
+    PlayCount(i64, i64),
+    LastPlayedInLast(i64),
+    LastPlayedNotInLast(i64),
+    LastPlayedNever,
 }
 
 impl CompiledRule {
@@ -135,10 +155,20 @@ impl CompiledRule {
                 low: *low,
                 high: *high,
             }),
+            Self::PlayCount(low, high) if *low >= 1 => Some(SeedArm::PlayCount {
+                low: *low,
+                high: *high,
+            }),
+            Self::LastPlayedInLast(cutoff_ms) => Some(SeedArm::RecentPlay {
+                cutoff_ms: *cutoff_ms,
+            }),
             Self::RatingUnrated
             | Self::Favorite(false)
             | Self::Artist(false, _)
-            | Self::Genre(false, _) => None,
+            | Self::Genre(false, _)
+            | Self::PlayCount(_, _)
+            | Self::LastPlayedNotInLast(_)
+            | Self::LastPlayedNever => None,
         }
     }
 
@@ -148,6 +178,13 @@ impl CompiledRule {
             Self::RatingUnrated => Some(SeedArm::Rating { low: 1, high: 5 }),
             Self::Artist(false, id) => Some(SeedArm::Artist(id.clone())),
             Self::Genre(false, folded) => Some(SeedArm::Genre(folded.clone())),
+            Self::PlayCount(0, 0) | Self::LastPlayedNever => Some(SeedArm::PlayCount {
+                low: 1,
+                high: i64::MAX,
+            }),
+            Self::LastPlayedNotInLast(cutoff_ms) => Some(SeedArm::RecentPlay {
+                cutoff_ms: *cutoff_ms,
+            }),
             _ => None,
         }
     }
@@ -173,6 +210,18 @@ impl CompiledRule {
             Self::Genre(m, g) => ResidualRuleJson::new("genre", "is", i64::from(*m), 0, g.clone()),
             Self::Year(low, high) => {
                 ResidualRuleJson::new("year", "range", *low, *high, String::new())
+            }
+            Self::PlayCount(low, high) => {
+                ResidualRuleJson::new("play_count", "range", *low, *high, String::new())
+            }
+            Self::LastPlayedInLast(cutoff_ms) => {
+                ResidualRuleJson::new("last_played", "in_last", *cutoff_ms, 0, String::new())
+            }
+            Self::LastPlayedNotInLast(cutoff_ms) => {
+                ResidualRuleJson::new("last_played", "not_in_last", *cutoff_ms, 0, String::new())
+            }
+            Self::LastPlayedNever => {
+                ResidualRuleJson::new("last_played", "never", 0, 0, String::new())
             }
         }
     }
@@ -254,6 +303,7 @@ fn resolve_artist_ids(
 fn compile_rules(
     group: &TrackRuleGroup,
     artist_map: &HashMap<String, String>,
+    now_ms: i64,
 ) -> Vec<CompiledRule> {
     group
         .rules
@@ -303,6 +353,43 @@ fn compile_rules(
                 };
                 CompiledRule::Year(low, high)
             }
+            TrackRule::PlayCount {
+                op,
+                value,
+                min,
+                max,
+            } => {
+                let (low, high) = match op {
+                    NumberRangeOperator::Is => {
+                        let count = i64::from(value.unwrap_or(0));
+                        (count, count)
+                    }
+                    NumberRangeOperator::AtLeast => (i64::from(value.unwrap_or(1)), i64::MAX),
+                    NumberRangeOperator::AtMost => (0, i64::from(value.unwrap_or(0))),
+                    NumberRangeOperator::Between => (
+                        i64::from(min.unwrap_or(0)),
+                        i64::from(max.unwrap_or(super::MAX_PLAY_COUNT)),
+                    ),
+                };
+                CompiledRule::PlayCount(low, high)
+            }
+            TrackRule::LastPlayed { op, days } => match op {
+                RecencyOperator::InLast => {
+                    let cutoff_ms = now_ms.saturating_sub(
+                        i64::from(days.unwrap_or(super::MIN_RECENCY_DAYS))
+                            .saturating_mul(MS_PER_DAY),
+                    );
+                    CompiledRule::LastPlayedInLast(cutoff_ms)
+                }
+                RecencyOperator::NotInLast => {
+                    let cutoff_ms = now_ms.saturating_sub(
+                        i64::from(days.unwrap_or(super::MIN_RECENCY_DAYS))
+                            .saturating_mul(MS_PER_DAY),
+                    );
+                    CompiledRule::LastPlayedNotInLast(cutoff_ms)
+                }
+                RecencyOperator::Never => CompiledRule::LastPlayedNever,
+            },
         })
         .collect()
 }
@@ -333,6 +420,18 @@ pub(crate) fn probe_arm(conn: &Connection, user_id: &str, arm: &SeedArm) -> rusq
             sql::track_seed_probe(TrackSeedProbe::Year),
             vec![Value::Integer(*low), Value::Integer(*high)],
         ),
+        SeedArm::PlayCount { low, high } => (
+            sql::track_seed_probe(TrackSeedProbe::Plays),
+            vec![
+                Value::Text(user_id.to_owned()),
+                Value::Integer(*low),
+                Value::Integer(*high),
+            ],
+        ),
+        SeedArm::RecentPlay { cutoff_ms } => (
+            sql::track_seed_probe(TrackSeedProbe::Recent),
+            vec![Value::Text(user_id.to_owned()), Value::Integer(*cutoff_ms)],
+        ),
     };
     scalar::<i64>(conn, &sql_text, &binds).map(unsigned)
 }
@@ -344,9 +443,17 @@ pub(crate) fn plan_track_rules(
     user_id: &str,
     group: &TrackRuleGroup,
     effective_favorites: bool,
+    now_ms: i64,
 ) -> rusqlite::Result<SmartPlan> {
     let artist_map = resolve_artist_ids(conn, group)?;
-    plan_track_rules_with_artists(conn, user_id, group, effective_favorites, &artist_map)
+    plan_track_rules_with_artists(
+        conn,
+        user_id,
+        group,
+        effective_favorites,
+        &artist_map,
+        now_ms,
+    )
 }
 
 /// Plan a [`TrackRuleGroup`] using an already-resolved `asked_id -> live_id`
@@ -357,8 +464,9 @@ pub(crate) fn plan_track_rules_with_artists(
     group: &TrackRuleGroup,
     effective_favorites: bool,
     artist_map: &HashMap<String, String>,
+    now_ms: i64,
 ) -> rusqlite::Result<SmartPlan> {
-    let compiled = compile_rules(group, artist_map);
+    let compiled = compile_rules(group, artist_map, now_ms);
     match group.mode {
         RuleMatch::All => plan_all(conn, user_id, compiled, effective_favorites),
         RuleMatch::Any => plan_any(conn, user_id, compiled, effective_favorites),

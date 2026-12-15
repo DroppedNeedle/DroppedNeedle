@@ -12,6 +12,7 @@ import {
 	type MembershipOperator,
 	type NumberRangeOperator,
 	type RatingOperator,
+	type RecencyOperator,
 	type RuleEntity,
 	type RuleMatch,
 	type TrackRuleGroup
@@ -21,9 +22,18 @@ const RULE_MATCHES = new Set<RuleMatch>(['all', 'any']);
 const RATING_OPS = new Set<RatingOperator>(['is', 'at_least', 'at_most', 'is_unrated']);
 const MEMBERSHIP_OPS = new Set<MembershipOperator>(['is', 'is_not']);
 const NUMBER_RANGE_OPS = new Set<NumberRangeOperator>(['is', 'at_least', 'at_most', 'between']);
+const RECENCY_OPS = new Set<RecencyOperator>(['in_last', 'not_in_last', 'never']);
 
 const ALLOWED_FIELDS: Record<RuleEntity, ReadonlySet<AnyRule['field']>> = {
-	tracks: new Set<AnyRule['field']>(['rating', 'favorite', 'artist', 'genre', 'year']),
+	tracks: new Set<AnyRule['field']>([
+		'rating',
+		'favorite',
+		'artist',
+		'genre',
+		'year',
+		'play_count',
+		'last_played'
+	]),
 	albums: new Set<AnyRule['field']>(['rating', 'favorite', 'artist', 'genre', 'year']),
 	artists: new Set<AnyRule['field']>(['rating', 'favorite'])
 };
@@ -84,7 +94,8 @@ function parseRule(raw: unknown, allowedFields: ReadonlySet<AnyRule['field']>): 
 			};
 			return validateRule(rule) === null ? normalizeRule(rule) : null;
 		}
-		case 'year': {
+		case 'year':
+		case 'play_count': {
 			if (!hasOnlyKeys(raw, ['field', 'op', 'value', 'min', 'max'])) return null;
 			if (typeof raw.op !== 'string' || !NUMBER_RANGE_OPS.has(raw.op as NumberRangeOperator)) {
 				return null;
@@ -93,7 +104,12 @@ function parseRule(raw: unknown, allowedFields: ReadonlySet<AnyRule['field']>): 
 			if (op === 'between') {
 				if (raw.value !== undefined && raw.value !== null) return null;
 				if (typeof raw.min !== 'number' || typeof raw.max !== 'number') return null;
-				const rule: AnyRule = { field: 'year', op: 'between', min: raw.min, max: raw.max };
+				const rule: AnyRule = {
+					field: raw.field,
+					op: 'between',
+					min: raw.min,
+					max: raw.max
+				};
 				return validateRule(rule) === null ? normalizeRule(rule) : null;
 			}
 			if (
@@ -103,7 +119,21 @@ function parseRule(raw: unknown, allowedFields: ReadonlySet<AnyRule['field']>): 
 				return null;
 			}
 			if (typeof raw.value !== 'number') return null;
-			const rule: AnyRule = { field: 'year', op, value: raw.value };
+			const rule: AnyRule = { field: raw.field, op, value: raw.value };
+			return validateRule(rule) === null ? normalizeRule(rule) : null;
+		}
+		case 'last_played': {
+			if (!hasOnlyKeys(raw, ['field', 'op', 'days'])) return null;
+			if (typeof raw.op !== 'string' || !RECENCY_OPS.has(raw.op as RecencyOperator)) {
+				return null;
+			}
+			const op = raw.op as RecencyOperator;
+			if (op === 'never') {
+				if (raw.days !== undefined && raw.days !== null) return null;
+				return { field: 'last_played', op: 'never' };
+			}
+			if (typeof raw.days !== 'number') return null;
+			const rule: AnyRule = { field: 'last_played', op, days: raw.days };
 			return validateRule(rule) === null ? normalizeRule(rule) : null;
 		}
 		default:

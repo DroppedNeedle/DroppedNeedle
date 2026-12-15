@@ -61,7 +61,9 @@ type SourcePlaylistSource = Parameters<typeof SourcePlaylistQueryKeyFactory.sour
  * page that refetches them itself; `favoritesLists` narrows a catalog sweep to
  * active `favorites: true` or favorite-rule list/letter/count queries;
  * `ratingLists` narrows a catalog sweep to active rating-filtered or
- * rating-rule list/letter/count queries.
+ * rating-rule list/letter/count queries; `historyLists` narrows a catalog
+ * sweep to active track list/letter/count queries whose `ruleGroup` references
+ * `play_count` or `last_played`.
  */
 export type Sweep =
 	| {
@@ -71,6 +73,7 @@ export type Sweep =
 			readonly mark?: true;
 			readonly favoritesLists?: true;
 			readonly ratingLists?: true;
+			readonly historyLists?: true;
 	  }
 	| { readonly everyScope: readonly [feature: string, ...parts: string[]] };
 
@@ -679,6 +682,19 @@ export const EFFECTS = {
 		{ key: LibraryQueryKeyFactory.catalog.root(userId), ratingLists: true },
 		...cardReads(userId, [...LIBRARY_LIST_CARD_READS, 'smart_playlists.tracks'])
 	],
+	/**
+	 * A play was recorded in personal listening history: actively refetch mounted
+	 * track lists filtered by `play_count` or `last_played`, and mark smart
+	 * playlists and non-history views stale without refetch storms.
+	 */
+	playbackRecorded: (userId: UserId): Sweep[] => [
+		{ key: LibraryQueryKeyFactory.catalog.root(userId), mark: true },
+		{ key: LibraryQueryKeyFactory.catalog.root(userId), historyLists: true },
+		{ key: PlaylistQueryKeyFactory.smartList(userId), mark: true },
+		{ key: PlaylistQueryKeyFactory.smartDetails(userId), mark: true },
+		{ key: PlaylistQueryKeyFactory.smartMatches(userId), mark: true },
+		...cardReads(userId, ['library.tracks', 'smart_playlists.tracks'], { mark: true })
+	],
 	/** Which copies the caller's media servers hold of each album. */
 	albumMatchesChanged: (userId: UserId): Sweep[] => [{ key: AlbumMatchKeyFactory.user(userId) }],
 	/** Everything shown for one of the caller's media servers. */
@@ -922,6 +938,7 @@ export const pluginsChanged = fact('pluginsChanged');
 export const pluginFilesChanged = fact('pluginFilesChanged');
 export const profileChanged = fact('profileChanged');
 export const ratingsChanged = fact('ratingsChanged');
+export const playbackRecorded = fact('playbackRecorded');
 export const albumMatchesChanged = fact('albumMatchesChanged');
 export const remoteSourceChanged = fact('remoteSourceChanged');
 export const anyLibraryChanged = fact('anyLibraryChanged');
@@ -965,14 +982,24 @@ const LIBRARY_LIST_SEGMENTS = new Set([
 	'track-letters'
 ]);
 
-function ruleGroupHasField(raw: unknown, field: 'favorite' | 'rating'): boolean {
+const TRACK_LIST_SEGMENTS = new Set(['tracks', 'track-count', 'track-block', 'track-letters']);
+
+function ruleGroupHasField(
+	raw: unknown,
+	...fields: ('favorite' | 'rating' | 'play_count' | 'last_played')[]
+): boolean {
 	if (typeof raw !== 'string' || !raw) return false;
 	try {
 		const parsed = JSON.parse(raw) as { rules?: unknown };
 		if (!Array.isArray(parsed?.rules)) return false;
 		return parsed.rules.some(
 			(rule) =>
-				typeof rule === 'object' && rule !== null && (rule as { field?: unknown }).field === field
+				typeof rule === 'object' &&
+				rule !== null &&
+				fields.includes(
+					(rule as { field?: unknown }).field as
+						'favorite' | 'rating' | 'play_count' | 'last_played'
+				)
 		);
 	} catch {
 		return false;
@@ -1012,6 +1039,21 @@ function isRatingListQuery(query: { queryKey: QueryKey }): boolean {
 	);
 }
 
+function isHistoryListQuery(query: { queryKey: QueryKey }): boolean {
+	const segment = query.queryKey[3];
+	const params = query.queryKey[4];
+	if (
+		typeof segment !== 'string' ||
+		!TRACK_LIST_SEGMENTS.has(segment) ||
+		typeof params !== 'object' ||
+		params === null
+	) {
+		return false;
+	}
+	const typed = params as { ruleGroup?: unknown };
+	return ruleGroupHasField(typed.ruleGroup, 'play_count', 'last_played');
+}
+
 export interface ApplyEffectsOptions {
 	/** Skip invalidating queries already updated at or after this epoch ms timestamp. */
 	updatedBefore?: number;
@@ -1026,7 +1068,8 @@ function filterFor(sweep: Sweep, updatedBefore?: number) {
 					...(sweep.exact ? { exact: true } : {}),
 					...(sweep.mark ? { refetchType: 'none' as const } : {}),
 					...(sweep.favoritesLists ? { predicate: isFavoritesListQuery } : {}),
-					...(sweep.ratingLists ? { predicate: isRatingListQuery } : {})
+					...(sweep.ratingLists ? { predicate: isRatingListQuery } : {}),
+					...(sweep.historyLists ? { predicate: isHistoryListQuery } : {})
 				};
 	if (updatedBefore === undefined) return base;
 	const prevPredicate = 'predicate' in base ? base.predicate : undefined;

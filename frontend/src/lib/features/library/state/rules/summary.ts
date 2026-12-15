@@ -36,6 +36,23 @@ export function formatRule(
 			if (rule.op === 'at_most') return `${prefix} up to ${value}`;
 			return `${prefix} ${value}`;
 		}
+		case 'play_count': {
+			if (rule.op === 'between') {
+				return `Played ${rule.min ?? 0}-${rule.max ?? 0} times`;
+			}
+			const v = rule.value ?? 0;
+			const unit = v === 1 ? 'time' : 'times';
+			if (rule.op === 'at_least') return `Played ${v}+ ${unit}`;
+			if (rule.op === 'at_most') return v === 0 ? 'Played 0 times' : `Played up to ${v} ${unit}`;
+			return `Played ${v} ${unit}`;
+		}
+		case 'last_played': {
+			if (rule.op === 'never') return 'Never played';
+			const d = rule.days ?? 1;
+			const unit = d === 1 ? 'day' : 'days';
+			if (rule.op === 'in_last') return `Played in last ${d} ${unit}`;
+			return `Not played in ${d} ${unit}`;
+		}
 	}
 }
 

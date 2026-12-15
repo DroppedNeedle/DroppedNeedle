@@ -557,6 +557,37 @@ describe('library tracks page', () => {
 			.toHaveTextContent('Start year must be 1999 or earlier.');
 		await sheet.getByRole('spinbutton', { name: 'Rule 3 start year' }).fill('1990');
 
+		// Add a fourth rule: My plays (`at_least` rejects 0, then `between` 1-5).
+		await sheet.getByRole('button', { name: 'Add rule' }).click();
+		await sheet.getByRole('combobox', { name: 'Rule 4 field' }).selectOptions('play_count');
+		await sheet.getByRole('spinbutton', { name: 'Rule 4 play count' }).fill('0');
+		await sheet.getByRole('button', { name: 'Apply' }).click();
+		await expect
+			.element(sheet.getByRole('alert'))
+			.toHaveTextContent('Enter a play count of at least 1.');
+		await sheet
+			.getByRole('combobox', { name: 'Rule 4 play count operator' })
+			.selectOptions('between');
+		await sheet.getByRole('spinbutton', { name: 'Rule 4 minimum plays' }).fill('1');
+		await sheet.getByRole('spinbutton', { name: 'Rule 4 maximum plays' }).fill('5');
+
+		// Add a fifth rule: Last played (`not_in_last` shows never-played cue; `never` hides days).
+		await sheet.getByRole('button', { name: 'Add rule' }).click();
+		await sheet.getByRole('combobox', { name: 'Rule 5 field' }).selectOptions('last_played');
+		await expect.element(sheet.getByText('Includes never-played tracks.')).toBeVisible();
+		await sheet
+			.getByRole('combobox', { name: 'Rule 5 last played operator' })
+			.selectOptions('never');
+		await expect
+			.element(sheet.getByRole('spinbutton', { name: 'Rule 5 days' }))
+			.not.toBeInTheDocument();
+		await expect.element(sheet.getByText('Includes never-played tracks.')).not.toBeInTheDocument();
+		await sheet
+			.getByRole('combobox', { name: 'Rule 5 last played operator' })
+			.selectOptions('not_in_last');
+		await expect.element(sheet.getByText('Includes never-played tracks.')).toBeVisible();
+		await sheet.getByRole('spinbutton', { name: 'Rule 5 days' }).fill('90');
+
 		await sheet.getByRole('button', { name: 'Apply' }).click();
 		await expect.element(sheet).not.toBeInTheDocument();
 
@@ -565,17 +596,21 @@ describe('library tracks page', () => {
 			rules: [
 				{ field: 'rating', op: 'at_least', value: 5 },
 				{ field: 'genre', op: 'is_not', value: 'Holiday' },
-				{ field: 'year', op: 'between', min: 1990, max: 1999 }
+				{ field: 'year', op: 'between', min: 1990, max: 1999 },
+				{ field: 'play_count', op: 'between', min: 1, max: 5 },
+				{ field: 'last_played', op: 'not_in_last', days: 90 }
 			]
 		});
 		await expect.poll(() => testPage.url.searchParams.get('rules')).toBe(expectedRuleGroup);
 		await expect
-			.element(page.getByRole('button', { name: 'Smart filters, 3 active' }))
+			.element(page.getByRole('button', { name: 'Smart filters, 5 active' }))
 			.toBeVisible();
 		await expect.element(page.getByText('Match all')).toBeVisible();
 		await expect.element(page.getByText('5+ stars')).toBeVisible();
 		await expect.element(page.getByText('Genre is not Holiday')).toBeVisible();
 		await expect.element(page.getByText('Track year 1990-1999')).toBeVisible();
+		await expect.element(page.getByText('Played 1-5 times')).toBeVisible();
+		await expect.element(page.getByText('Not played in 90 days')).toBeVisible();
 
 		await expect
 			.poll(() => api.calls('GET /api/v3/library/tracks').at(-1)?.query.get('rule_group'))
@@ -602,12 +637,14 @@ describe('library tracks page', () => {
 		await screen(390, 844);
 		await expect.element(page.getByLabelText('Active smart filters')).not.toBeInTheDocument();
 		await expect
-			.element(page.getByRole('button', { name: 'Smart filters, 3 active' }))
+			.element(page.getByRole('button', { name: 'Smart filters, 5 active' }))
 			.toBeVisible();
 		expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
 		await screen(1280, 900);
 
 		// Removing pills narrows then clears ?rules= and unmounts the strip.
+		await page.getByRole('button', { name: 'Remove Not played in 90 days' }).click();
+		await page.getByRole('button', { name: 'Remove Played 1-5 times' }).click();
 		await page.getByRole('button', { name: 'Remove Track year 1990-1999' }).click();
 		await page.getByRole('button', { name: 'Remove Genre is not Holiday' }).click();
 		await expect

@@ -214,10 +214,12 @@ impl ArtistBounds {
 /// Compound smart rules evaluated for one caller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackRulesFilter {
-    /// Whose ratings and favourites the rules read.
+    /// Whose ratings, favourites, and listening history the rules read.
     pub user_id: String,
     /// Validated rule group.
     pub group: super::rules::TrackRuleGroup,
+    /// Snapshot wall clock in Unix milliseconds used for `last_played` cutoffs.
+    pub now_ms: i64,
 }
 
 /// Track list filter.

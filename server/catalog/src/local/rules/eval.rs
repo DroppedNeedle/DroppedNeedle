@@ -26,6 +26,7 @@ use crate::local::stores::{
 };
 
 fn seeded_cte_binds(user_id: &str, seed: &SeedBinds, residual_json: &str) -> Vec<Value> {
+    let plays_json = serde_json::to_string(&seed.plays).unwrap_or_else(|_| "[]".to_owned());
     vec![
         Value::Integer(i64::from(seed.fav)),
         Value::Text(user_id.to_owned()),
@@ -34,16 +35,26 @@ fn seeded_cte_binds(user_id: &str, seed: &SeedBinds, residual_json: &str) -> Vec
         Value::Text(serde_json::to_string(&seed.artists).unwrap_or_else(|_| "[]".to_owned())),
         Value::Text(serde_json::to_string(&seed.genres).unwrap_or_else(|_| "[]".to_owned())),
         Value::Text(serde_json::to_string(&seed.years).unwrap_or_else(|_| "[]".to_owned())),
+        Value::Text(plays_json.clone()),
+        Value::Text(user_id.to_owned()),
+        Value::Text(plays_json),
+        Value::Text(serde_json::to_string(&seed.recent).unwrap_or_else(|_| "[]".to_owned())),
+        Value::Text(user_id.to_owned()),
         Value::Text(residual_json.to_owned()),
     ]
 }
 
+/// Residual `user_id` binds for album and artist rule predicates (rating
+/// unrated, rating range, favorite).
 pub(crate) fn residual_pred_binds(user_id: &str) -> [Value; 3] {
-    [
-        Value::Text(user_id.to_owned()),
-        Value::Text(user_id.to_owned()),
-        Value::Text(user_id.to_owned()),
-    ]
+    std::array::from_fn(|_| Value::Text(user_id.to_owned()))
+}
+
+/// Residual `user_id` binds for [`sql::TRACK_RULE_PRED`] (rating unrated,
+/// rating range, favorite, play_count zero, play_count range, last_played
+/// never, last_played in_last, last_played not_in_last).
+fn track_residual_pred_binds(user_id: &str) -> [Value; 8] {
+    std::array::from_fn(|_| Value::Text(user_id.to_owned()))
 }
 
 pub(crate) fn effective_fav_binds(user_id: &str, effective_favorites: bool) -> [Value; 2] {
@@ -86,7 +97,7 @@ fn build_walk_binds(
                 values.extend(base_sql::shuffle_values(seed_u32));
             }
             values.extend(filter_values.iter().cloned());
-            values.extend(residual_pred_binds(user_id));
+            values.extend(track_residual_pred_binds(user_id));
         }
         SmartPlan::Catalog { residual_json, .. } => {
             values.push(Value::Text(residual_json.clone()));
@@ -100,7 +111,7 @@ fn build_walk_binds(
             if sort != TrackSort::Favorited {
                 values.extend(effective_fav_binds(user_id, effective_favorites));
             }
-            values.extend(residual_pred_binds(user_id));
+            values.extend(track_residual_pred_binds(user_id));
         }
     }
     values
@@ -167,7 +178,7 @@ fn count_on_conn(
         } => {
             let mut values = seeded_cte_binds(user_id, seed, residual_json);
             values.extend(filter_values.iter().cloned());
-            values.extend(residual_pred_binds(user_id));
+            values.extend(track_residual_pred_binds(user_id));
             let text = match short {
                 Some(s) => sql::smart_track_seeded_count_words(s, *mode),
                 None => sql::smart_track_seeded_count_like(*mode),
@@ -188,7 +199,7 @@ fn count_on_conn(
                 let mut comp_values =
                     seeded_cte_binds(user_id, &SeedBinds::from_arm(comp_arm.clone()), "[]");
                 comp_values.extend(filter_values.iter().cloned());
-                comp_values.extend(residual_pred_binds(user_id));
+                comp_values.extend(track_residual_pred_binds(user_id));
                 let comp_sql = sql::smart_track_seeded_count_like(MatchMode::All);
                 let comp_count: i64 = scalar(conn, &comp_sql, &comp_values)?;
                 return Ok(unsigned(live_total).saturating_sub(unsigned(comp_count)));
@@ -196,7 +207,7 @@ fn count_on_conn(
             let mut values = vec![Value::Text(residual_json.clone())];
             values.extend(filter_values.iter().cloned());
             values.extend(effective_fav_binds(user_id, effective_favorites));
-            values.extend(residual_pred_binds(user_id));
+            values.extend(track_residual_pred_binds(user_id));
             let text = match short {
                 Some(s) => sql::smart_track_catalog_count_words(s, *mode),
                 None => sql::smart_track_catalog_count_like(*mode),
@@ -244,6 +255,7 @@ impl LocalCatalog {
         let width = keys.len();
         let user_id = rules.user_id.clone();
         let group = rules.group.clone();
+        let now_ms = rules.now_ms;
         let after_owned = after.clone();
         let filter_values_page = filter_values.clone();
 
@@ -251,7 +263,7 @@ impl LocalCatalog {
         // offset key lookup, page read, and personal count so they agree.
         let (items, next, inline_total) = self
             .read("library.tracks.smart_list", move |conn| {
-                let plan = plan_track_rules(conn, &user_id, &group, effective_favorites)?;
+                let plan = plan_track_rules(conn, &user_id, &group, effective_favorites, now_ms)?;
                 let Some((seeded, mode)) = plan.active_dispatch() else {
                     return Ok((Vec::new(), None, Some(0)));
                 };
@@ -319,13 +331,14 @@ impl LocalCatalog {
             let cache_key = non_personal_cache_key("smart tracks", filter, &rules.group, None);
             let user_id = rules.user_id.clone();
             let group = rules.group.clone();
+            let now_ms = rules.now_ms;
             let totals = self
                 .list_totals(
                     cache_key,
                     false,
                     "library.tracks.smart_count",
                     move |conn| {
-                        let plan = plan_track_rules(conn, &user_id, &group, false)?;
+                        let plan = plan_track_rules(conn, &user_id, &group, false, now_ms)?;
                         let total = count_on_conn(
                             conn,
                             &plan,
@@ -364,6 +377,7 @@ impl LocalCatalog {
         };
         let user_id = rules.user_id.clone();
         let group = rules.group.clone();
+        let now_ms = rules.now_ms;
         // Share one WAL read snapshot across artist resolution, seed probes,
         // and letter counts so they agree.
         self.list_totals(
@@ -371,7 +385,7 @@ impl LocalCatalog {
             personal,
             "library.tracks.smart_letters",
             move |conn| {
-                let plan = plan_track_rules(conn, &user_id, &group, effective_favorites)?;
+                let plan = plan_track_rules(conn, &user_id, &group, effective_favorites, now_ms)?;
                 let Some((seeded, mode)) = plan.active_dispatch() else {
                     return Ok(vec![0; LETTERS]);
                 };
@@ -430,7 +444,7 @@ pub(crate) fn evaluate_smart_playlist_summary(
             residual_json,
         } => {
             let mut values = seeded_cte_binds(user_id, seed, residual_json);
-            values.extend(residual_pred_binds(user_id));
+            values.extend(track_residual_pred_binds(user_id));
             if let Some(cap) = limit {
                 values.push(Value::Integer(i64::from(cap)));
             }
@@ -463,7 +477,7 @@ pub(crate) fn evaluate_smart_playlist_summary(
                 unsigned(live_total).saturating_sub(unsigned(comp_count))
             } else {
                 let mut count_values = vec![Value::Text(residual_json.clone())];
-                count_values.extend(residual_pred_binds(user_id));
+                count_values.extend(track_residual_pred_binds(user_id));
                 let count_sql = sql::smart_playlist_catalog_count(*mode);
                 scalar::<i64>(conn, &count_sql, &count_values).map(unsigned)?
             };
@@ -472,7 +486,7 @@ pub(crate) fn evaluate_smart_playlist_summary(
                 return Ok((0, Vec::new()));
             }
             let mut cover_values = vec![Value::Text(residual_json.clone())];
-            cover_values.extend(residual_pred_binds(user_id));
+            cover_values.extend(track_residual_pred_binds(user_id));
             let cover_sql = sql::smart_playlist_catalog_covers(*mode, sort, descending);
             let mut stmt = conn.prepare_cached(&cover_sql)?;
             let mut cursor = stmt.query(rusqlite::params_from_iter(cover_values.iter()))?;

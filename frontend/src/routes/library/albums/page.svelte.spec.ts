@@ -603,20 +603,31 @@ describe('library albums page', () => {
 		expect(lastAlbumCall?.query.get('formats')).toBeNull();
 		bookmarkedView.unmount();
 
-		// Malformed ?rules= is ignored silently without throwing or looping navigation.
-		localStorage.clear();
-		testPage.url = new URL('http://localhost/library/albums?rules=%7Bbroken');
-		const apiBad = fakeApi({
-			'GET /api/v3/library/albums': {
-				items: [album('a1', 'All LP', 2024)],
-				total: 1,
-				next: null
-			},
-			'GET /api/v3/library/albums/formats': { items: [] }
-		});
-		await renderWithQuery(AlbumsPage, {});
-		await expect.element(page.getByText('All LP')).toBeVisible();
-		expect(apiBad.calls('GET /api/v3/library/albums').at(-1)?.query.get('rule_group')).toBeNull();
-		await expect.element(page.getByLabelText('Active smart filters')).not.toBeInTheDocument();
+		// Malformed or track-only ?rules= (`play_count`, `last_played`) is ignored silently on albums.
+		for (const raw of [
+			'%7Bbroken',
+			encodeURIComponent(
+				JSON.stringify({ match: 'all', rules: [{ field: 'play_count', op: 'at_least', value: 1 }] })
+			),
+			encodeURIComponent(
+				JSON.stringify({ match: 'all', rules: [{ field: 'last_played', op: 'never' }] })
+			)
+		]) {
+			localStorage.clear();
+			testPage.url = new URL(`http://localhost/library/albums?rules=${raw}`);
+			const apiBad = fakeApi({
+				'GET /api/v3/library/albums': {
+					items: [album('a1', 'All LP', 2024)],
+					total: 1,
+					next: null
+				},
+				'GET /api/v3/library/albums/formats': { items: [] }
+			});
+			const badView = await renderWithQuery(AlbumsPage, {});
+			await expect.element(page.getByText('All LP')).toBeVisible();
+			expect(apiBad.calls('GET /api/v3/library/albums').at(-1)?.query.get('rule_group')).toBeNull();
+			await expect.element(page.getByLabelText('Active smart filters')).not.toBeInTheDocument();
+			badView.unmount();
+		}
 	});
 });

@@ -23495,7 +23495,7 @@ export interface components {
          */
         NowPlayingVisibility: "full" | "track_hidden" | "offline";
         /**
-         * @description Comparison operator for numeric range rules (such as track or release year).
+         * @description Comparison operator for numeric range rules (such as year or play count).
          * @enum {string}
          */
         NumberRangeOperator: "is" | "at_least" | "at_most" | "between";
@@ -27218,6 +27218,11 @@ export interface components {
             code: string;
             message: string;
         };
+        /**
+         * @description Comparison operator for a caller's last-played recency rule.
+         * @enum {string}
+         */
+        RecencyOperator: "in_last" | "not_in_last" | "never";
         /**
          * @description A recent problem's level.
          * @enum {string}
@@ -31824,6 +31829,25 @@ export interface components {
             op: components["schemas"]["NumberRangeOperator"];
             /** Format: int64 */
             value?: number | null;
+        } | {
+            /** @enum {string} */
+            field: "play_count";
+            /** Format: int32 */
+            max?: number | null;
+            /** Format: int32 */
+            min?: number | null;
+            op: components["schemas"]["NumberRangeOperator"];
+            /** Format: int32 */
+            value?: number | null;
+        } | {
+            /**
+             * Format: int32
+             * @description Required (`1..=36500`) for `in_last` and `not_in_last`; forbidden for `never`.
+             */
+            days?: number | null;
+            /** @enum {string} */
+            field: "last_played";
+            op: components["schemas"]["RecencyOperator"];
         };
         /** @description A validated compound filter over library tracks. */
         TrackRuleGroup: {

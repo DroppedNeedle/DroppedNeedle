@@ -7,13 +7,17 @@
 	import LibraryGenrePicker from './LibraryGenrePicker.svelte';
 	import {
 		defaultRuleForField,
+		MAX_PLAY_COUNT,
+		MAX_RECENCY_DAYS,
 		MAX_YEAR,
+		MIN_RECENCY_DAYS,
 		MIN_YEAR,
 		type AnyRule,
 		type ArtistOption,
 		type MembershipOperator,
 		type NumberRangeOperator,
 		type RatingOperator,
+		type RecencyOperator,
 		type RuleDraftRow,
 		type RuleEntity
 	} from '$lib/features/library/state/rules/types';
@@ -56,6 +60,12 @@
 				{ value: 'year', label: entity === 'albums' ? 'Release year' : 'Track year' }
 			);
 		}
+		if (entity === 'tracks') {
+			base.push(
+				{ value: 'play_count', label: 'My plays' },
+				{ value: 'last_played', label: 'Last played' }
+			);
+		}
 		return base;
 	});
 
@@ -89,6 +99,12 @@
 		{ value: 'at_least', label: 'at least' },
 		{ value: 'at_most', label: 'at most' },
 		{ value: 'between', label: 'between' }
+	];
+
+	const recencyOpOptions: { value: RecencyOperator; label: string }[] = [
+		{ value: 'in_last', label: 'in the last' },
+		{ value: 'not_in_last', label: 'not in the last' },
+		{ value: 'never', label: 'never' }
 	];
 
 	function handleFieldChange(nextField: AnyRule['field']) {
@@ -170,7 +186,53 @@
 		onchange({ field: 'year', op: 'between', min: row.rule.min ?? null, max });
 	}
 
+	function handlePlayCountOpChange(nextOp: NumberRangeOperator) {
+		if (row.rule.field !== 'play_count') return;
+		if (nextOp === 'between') {
+			const start = row.rule.min ?? row.rule.value ?? 1;
+			const end = row.rule.max ?? Math.min(MAX_PLAY_COUNT, Math.max(start, 10));
+			onchange({ field: 'play_count', op: 'between', min: start, max: end });
+		} else {
+			const base = row.rule.value ?? row.rule.min ?? (nextOp === 'at_least' ? 1 : 0);
+			const nextValue = nextOp === 'at_least' ? Math.max(1, base) : base;
+			onchange({ field: 'play_count', op: nextOp, value: nextValue });
+		}
+	}
+
+	function handlePlayCountValueChange(value: number | null) {
+		if (row.rule.field !== 'play_count' || row.rule.op === 'between') return;
+		onchange({ field: 'play_count', op: row.rule.op, value });
+	}
+
+	function handlePlayCountMinChange(min: number | null) {
+		if (row.rule.field !== 'play_count' || row.rule.op !== 'between') return;
+		onchange({ field: 'play_count', op: 'between', min, max: row.rule.max ?? null });
+	}
+
+	function handlePlayCountMaxChange(max: number | null) {
+		if (row.rule.field !== 'play_count' || row.rule.op !== 'between') return;
+		onchange({ field: 'play_count', op: 'between', min: row.rule.min ?? null, max });
+	}
+
+	function handleLastPlayedOpChange(nextOp: RecencyOperator) {
+		if (row.rule.field !== 'last_played') return;
+		if (nextOp === 'never') {
+			onchange({ field: 'last_played', op: 'never' });
+		} else {
+			onchange({ field: 'last_played', op: nextOp, days: row.rule.days ?? 90 });
+		}
+	}
+
+	function handleLastPlayedDaysChange(days: number | null) {
+		if (row.rule.field !== 'last_played' || row.rule.op === 'never') return;
+		onchange({ field: 'last_played', op: row.rule.op, days });
+	}
+
 	const ruleLabel = $derived(`Rule ${index + 1}`);
+	const hasValueControl = $derived(
+		!(row.rule.field === 'rating' && row.rule.op === 'is_unrated') &&
+			!(row.rule.field === 'last_played' && row.rule.op === 'never')
+	);
 </script>
 
 <div class="rounded-box border border-line bg-base-200 p-3">
@@ -248,11 +310,35 @@
 						() => (row.rule.field === 'year' ? row.rule.op : 'at_least'), handleYearOpChange
 					}
 				/>
+			{:else if row.rule.field === 'play_count'}
+				<SelectField
+					label="{ruleLabel} play count operator"
+					bare
+					size="sm"
+					class="w-full"
+					options={numberRangeOpOptions}
+					bind:value={
+						() => (row.rule.field === 'play_count' ? row.rule.op : 'at_least'),
+						handlePlayCountOpChange
+					}
+				/>
+			{:else if row.rule.field === 'last_played'}
+				<SelectField
+					label="{ruleLabel} last played operator"
+					bare
+					size="sm"
+					class="w-full"
+					options={recencyOpOptions}
+					bind:value={
+						() => (row.rule.field === 'last_played' ? row.rule.op : 'not_in_last'),
+						handleLastPlayedOpChange
+					}
+				/>
 			{/if}
 		</div>
 
 		<div class="min-w-0 space-y-1">
-			{#if !(row.rule.field === 'rating' && row.rule.op === 'is_unrated')}
+			{#if hasValueControl}
 				<span class="block text-xs font-medium text-muted md:hidden">Value</span>
 			{/if}
 			{#if row.rule.field === 'rating'}
@@ -354,6 +440,84 @@
 						}
 					/>
 				{/if}
+			{:else if row.rule.field === 'play_count'}
+				{#if row.rule.op === 'between'}
+					<div class="flex items-center gap-2">
+						<NumberField
+							label="{ruleLabel} minimum plays"
+							bare
+							nullable
+							size="sm"
+							min={0}
+							max={MAX_PLAY_COUNT}
+							step={1}
+							unit="plays"
+							placeholder="1"
+							{error}
+							class="min-w-0 flex-1"
+							bind:value={
+								() => (row.rule.field === 'play_count' ? (row.rule.min ?? null) : null),
+								handlePlayCountMinChange
+							}
+						/>
+						<span class="shrink-0 text-xs text-muted">to</span>
+						<NumberField
+							label="{ruleLabel} maximum plays"
+							bare
+							nullable
+							size="sm"
+							min={0}
+							max={MAX_PLAY_COUNT}
+							step={1}
+							unit="plays"
+							placeholder="10"
+							{error}
+							class="min-w-0 flex-1"
+							bind:value={
+								() => (row.rule.field === 'play_count' ? (row.rule.max ?? null) : null),
+								handlePlayCountMaxChange
+							}
+						/>
+					</div>
+				{:else}
+					<NumberField
+						label="{ruleLabel} play count"
+						bare
+						nullable
+						size="sm"
+						min={row.rule.op === 'at_least' ? 1 : 0}
+						max={MAX_PLAY_COUNT}
+						step={1}
+						unit="plays"
+						placeholder={row.rule.op === 'at_least' ? '1' : '0'}
+						{error}
+						class="w-full"
+						bind:value={
+							() => (row.rule.field === 'play_count' ? (row.rule.value ?? null) : null),
+							handlePlayCountValueChange
+						}
+					/>
+				{/if}
+			{:else if row.rule.field === 'last_played'}
+				{#if row.rule.op !== 'never'}
+					<NumberField
+						label="{ruleLabel} days"
+						bare
+						nullable
+						size="sm"
+						min={MIN_RECENCY_DAYS}
+						max={MAX_RECENCY_DAYS}
+						step={1}
+						unit="days"
+						placeholder="90"
+						{error}
+						class="w-full"
+						bind:value={
+							() => (row.rule.field === 'last_played' ? (row.rule.days ?? null) : null),
+							handleLastPlayedDaysChange
+						}
+					/>
+				{/if}
 			{/if}
 		</div>
 
@@ -374,6 +538,8 @@
 		<p class="mt-2 text-xs text-muted">
 			Includes untagged {entity === 'albums' ? 'albums' : 'tracks'}.
 		</p>
+	{:else if row.rule.field === 'last_played' && row.rule.op === 'not_in_last'}
+		<p class="mt-2 text-xs text-muted">Includes never-played tracks.</p>
 	{/if}
 
 	{#if error}

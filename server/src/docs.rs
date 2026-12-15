@@ -46,6 +46,7 @@ use droppedneedle_kernel::{
         droppedneedle_catalog::local::rules::RatingOperator,
         droppedneedle_catalog::local::rules::MembershipOperator,
         droppedneedle_catalog::local::rules::NumberRangeOperator,
+        droppedneedle_catalog::local::rules::RecencyOperator,
         droppedneedle_catalog::local::rules::TrackRule,
         droppedneedle_catalog::local::rules::TrackRuleGroup,
         droppedneedle_catalog::local::rules::AlbumRule,

@@ -1179,4 +1179,177 @@ async fn deleted_create_key_prunes_after_30_day_ttl() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
+
+    // Saved smart playlists with `play_count` / `last_played`:
+    // - SmartSummaryCache invalidates on 1-second `clock_bucket` ticks AND `db_commit` writes
+    // - `MatchesCursor.at` pins the recency cutoff across pages and rejects expired/future cursors
+    let t0: i64 = 1_790_000_000_000;
+    let day_ms: i64 = 86_400_000;
+    rig.clock().set(t0);
+    let uid = user.id.clone();
+    db.write(
+        droppedneedle_kernel::db::Lane::Foreground,
+        "seed smart history tracks",
+        move |tx| -> Result<(), droppedneedle_kernel::db::DbError> {
+            tx.execute_batch(&format!(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) VALUES \
+                  ('ah1', 'Aurora', 'aurora', 'person', 100, 100); \
+                 INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+                  album_artist_name, album_artist_name_folded, album_artist_id, year, \
+                  grouping_source, created_at, updated_at) VALUES \
+                  ('alh1', 'r1', 'gh1', 'History LP', 'history lp', 'Aurora', 'aurora', 'ah1', 2020, 'automatic', 100, 100); \
+                 INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, path_hash, \
+                  file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, artist_name, \
+                  artist_name_folded, album_title, album_title_folded, album_artist_name, \
+                  album_artist_name_folded, disc_number, track_number, year, duration_seconds, \
+                  file_format, availability, ingest_source, imported_at, membership_source) VALUES \
+                  ('th1', 'alh1', 'r1', '/m/th1.flac', 'th1.flac', 'hth1', 1000, 1, 'sth1', 'Alpha', 'alpha', \
+                   'Aurora', 'aurora', 'History LP', 'history lp', 'Aurora', 'aurora', 1, 1, 2020, 180.0, 'flac', 'indexed', 'scan', 100, 'automatic'), \
+                  ('th2', 'alh1', 'r1', '/m/th2.flac', 'th2.flac', 'hth2', 1000, 1, 'sth2', 'Beta', 'beta', \
+                   'Aurora', 'aurora', 'History LP', 'history lp', 'Aurora', 'aurora', 1, 2, 2020, 180.0, 'flac', 'indexed', 'scan', 100, 'automatic'), \
+                  ('th3', 'alh1', 'r1', '/m/th3.flac', 'th3.flac', 'hth3', 1000, 1, 'sth3', 'Gamma', 'gamma', \
+                   'Aurora', 'aurora', 'History LP', 'history lp', 'Aurora', 'aurora', 1, 3, 2020, 180.0, 'flac', 'indexed', 'scan', 100, 'automatic'); \
+                 INSERT INTO library_play_history \
+                  (id, user_id, local_track_id, local_album_id, local_artist_id, track_name, artist_name, played_at) VALUES \
+                  ('sh-1', '{uid}', 'th1', 'alh1', 'ah1', 'Alpha', 'Aurora', {p1}), \
+                  ('sh-2', '{uid}', 'th1', 'alh1', 'ah1', 'Alpha', 'Aurora', {p2}), \
+                  ('sh-3', '{uid}', 'th2', 'alh1', 'ah1', 'Beta', 'Aurora', {p3});",
+                p1 = t0 - day_ms,
+                p2 = t0 - 2 * day_ms,
+                // Expires 501ms after t0 (still cached inside bucket t0/1000, expires on t0+1000 bucket).
+                p3 = t0 - 7 * day_ms + 500,
+            ))?;
+            Ok(())
+        },
+    )
+    .await
+    .expect("seed history tracks");
+
+    let (status, plays_pl) = send(
+        "POST",
+        BASE,
+        Some(json!({
+            "name": "Played Tracks",
+            "rule_group": {"match": "all", "rules": [{"field": "play_count", "op": "at_least", "value": 1}]},
+            "sort": "title",
+            "order": "asc"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{plays_pl}");
+    assert_eq!(plays_pl["track_count"], 2);
+    let plays_id = plays_pl["id"].as_str().unwrap().to_owned();
+
+    let (status, recent_pl) = send(
+        "POST",
+        BASE,
+        Some(json!({
+            "name": "Recent Week",
+            "rule_group": {"match": "all", "rules": [{"field": "last_played", "op": "in_last", "days": 7}]},
+            "sort": "title",
+            "order": "asc"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{recent_pl}");
+    assert_eq!(recent_pl["track_count"], 2);
+    let recent_id = recent_pl["id"].as_str().unwrap().to_owned();
+
+    // Within the same 1-second clock bucket (t0 + 600ms), SmartSummaryCache serves the cached snapshot.
+    rig.clock().set(t0 + 600);
+    let (status, same_bucket) = send("GET", &format!("{BASE}/{recent_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{same_bucket}");
+    assert_eq!(
+        same_bucket["track_count"], 2,
+        "sub-second read reuses 1-second clock_bucket cache"
+    );
+
+    // Crossing into the next 1-second clock bucket (t0 + 1000ms) invalidates the cache with zero DB writes.
+    rig.clock().set(t0 + 1_000);
+    let (status, next_bucket) = send("GET", &format!("{BASE}/{recent_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{next_bucket}");
+    assert_eq!(
+        next_bucket["track_count"], 1,
+        "1-second clock_bucket advance invalidates cached last_played summary"
+    );
+
+    // Recording a new play bumps Db::commits(), immediately invalidating both summaries in the same second.
+    let t1 = t0 + 1_000;
+    let uid2 = user.id.clone();
+    db.write(
+        droppedneedle_kernel::db::Lane::Foreground,
+        "record new plays",
+        move |tx| -> Result<(), droppedneedle_kernel::db::DbError> {
+            tx.execute_batch(&format!(
+                "INSERT INTO library_play_history \
+                  (id, user_id, local_track_id, local_album_id, local_artist_id, track_name, artist_name, played_at) VALUES \
+                  ('sh-4', '{uid2}', 'th3', 'alh1', 'ah1', 'Gamma', 'Aurora', {t1}), \
+                  ('sh-5', '{uid2}', 'th2', 'alh1', 'ah1', 'Beta', 'Aurora', {boundary});",
+                boundary = t1 - 7 * day_ms,
+            ))?;
+            Ok(())
+        },
+    )
+    .await
+    .expect("record plays");
+    let (status, updated_plays) = send("GET", &format!("{BASE}/{plays_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{updated_plays}");
+    assert_eq!(updated_plays["track_count"], 3);
+    let (status, updated_recent) = send("GET", &format!("{BASE}/{recent_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{updated_recent}");
+    assert_eq!(updated_recent["track_count"], 3);
+
+    // MatchesCursor.at pinning: page 1 pins t1; advancing clock past th2's cutoff keeps page 2 stable.
+    let (status, p1) = send("GET", &format!("{BASE}/{recent_id}/tracks?limit=1"), None).await;
+    assert_eq!(status, StatusCode::OK, "{p1}");
+    assert_eq!(p1["total"], 3);
+    assert_eq!(p1["items"][0]["id"], "th1");
+    let c1 = p1["next_cursor"].as_str().expect("cursor 1").to_owned();
+
+    rig.clock().set(t1 + 60_000);
+    let (status, p2) = send(
+        "GET",
+        &format!("{BASE}/{recent_id}/tracks?limit=1&cursor={c1}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{p2}");
+    assert_eq!(
+        p2["total"], 3,
+        "pinned cursor preserves page 1 snapshot total"
+    );
+    assert_eq!(p2["items"][0]["id"], "th2");
+    let c2 = p2["next_cursor"].as_str().expect("cursor 2").to_owned();
+
+    let (status, p3) = send(
+        "GET",
+        &format!("{BASE}/{recent_id}/tracks?limit=1&cursor={c2}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{p3}");
+    assert_eq!(p3["total"], 3);
+    assert_eq!(p3["items"][0]["id"], "th3");
+    assert!(p3["next_cursor"].is_null());
+
+    // Expired (>24h) and future (at > now) MatchesCursor tokens return 400 INVALID_INPUT.
+    rig.clock().set(t1 + day_ms + 1);
+    let (status, expired) = send(
+        "GET",
+        &format!("{BASE}/{recent_id}/tracks?limit=1&cursor={c1}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{expired}");
+    assert_eq!(expired["error"]["code"], "INVALID_INPUT");
+
+    rig.clock().set(t1 - 1);
+    let (status, future) = send(
+        "GET",
+        &format!("{BASE}/{recent_id}/tracks?limit=1&cursor={c1}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{future}");
+    assert_eq!(future["error"]["code"], "INVALID_INPUT");
 }

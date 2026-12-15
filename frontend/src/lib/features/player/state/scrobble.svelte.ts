@@ -1,6 +1,7 @@
 import { playerStore } from '$lib/features/player/state/player.svelte';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { queryClient } from '$lib/queries/QueryClient';
+import { applyEffectsIn, playbackRecorded } from '$lib/queries/effects';
 import { getScrobblePreferencesQueryOptions } from '$lib/features/profile/queries/scrobble-preferences.svelte';
 import type { components } from '$lib/api/v3/openapi';
 import type { PlayEnd, PlayedFrom, SourceType } from '$lib/features/player/playback/types';
@@ -196,6 +197,10 @@ function createScrobbleManager() {
 			);
 			if (data.accepted) {
 				status = 'scrobbled';
+				const uid = authStore.user?.id;
+				if (uid) {
+					void applyEffectsIn(queryClient, [playbackRecorded(uid)]).catch(() => {});
+				}
 			} else {
 				status = 'error';
 				throw new Error('Scrobble not accepted');
