@@ -56,12 +56,13 @@
 	import ActiveRuleStrip from '$lib/features/library/components/rules/ActiveRuleStrip.svelte';
 	import RuleFilterSheet from '$lib/features/library/components/rules/RuleFilterSheet.svelte';
 	import type {
+		AnyRuleGroup,
 		ArtistOption,
 		SmartPlaylistSeed,
 		TrackRuleGroup
 	} from '$lib/features/library/state/rules/types';
 	import {
-		encodeTrackRuleGroupParam,
+		encodeRuleGroupParam,
 		parseTrackRuleGroupParam
 	} from '$lib/features/library/state/rules/url';
 	import { startRadio } from '$lib/features/player/playback/launchRadio';
@@ -211,7 +212,7 @@
 		};
 	});
 	const ruleGroup = $derived(parseTrackRuleGroupParam(page.url.searchParams.get('rules')));
-	const encodedRuleGroup = $derived(encodeTrackRuleGroupParam(ruleGroup));
+	const encodedRuleGroup = $derived(encodeRuleGroupParam(ruleGroup));
 	let rulesOpen = $state(false);
 	let pickedArtists = $state<Record<string, ArtistOption>>({});
 	const missingRuleArtistIds = $derived.by(() => {
@@ -515,11 +516,11 @@
 		});
 	}
 
-	function applyRules(next: TrackRuleGroup | null, artists: Record<string, ArtistOption>) {
+	function applyRules(next: AnyRuleGroup | null, artists: Record<string, ArtistOption>) {
 		if (Object.keys(artists).length > 0) {
 			pickedArtists = { ...pickedArtists, ...artists };
 		}
-		setParams({ rules: encodeTrackRuleGroupParam(next) });
+		setParams({ rules: encodeRuleGroupParam(next) });
 	}
 
 	function removeRuleAt(index: number) {
@@ -528,7 +529,7 @@
 		setParams({
 			rules:
 				remaining.length > 0
-					? encodeTrackRuleGroupParam({ match: ruleGroup.match, rules: remaining })
+					? encodeRuleGroupParam({ match: ruleGroup.match, rules: remaining })
 					: null
 		});
 	}

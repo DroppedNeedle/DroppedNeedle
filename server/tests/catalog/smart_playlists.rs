@@ -866,6 +866,46 @@ async fn phase_rule_groups_merges_limits_cache_and_corrupt_rows(app: &TestApp) {
     assert_eq!(status, StatusCode::OK, "{merged_tracks}");
     assert_eq!(merged_tracks["total"], 18);
 
+    // 3b. Saved smart playlist with a `year` range rule.
+    app.seed(
+        "UPDATE local_tracks SET year = 1998 WHERE id = 'rg-t2';
+         UPDATE local_tracks SET year = 2004 WHERE id = 'rg-t3';
+         UPDATE local_tracks SET year = 2015 WHERE id = 'rg-t4';"
+            .to_owned(),
+    )
+    .await;
+    let (status, year_pl) = app
+        .call(
+            "POST",
+            BASE,
+            &auth,
+            Some(json!({
+                "name": "Late 90s - Early 00s",
+                "rule_group": {
+                    "match": "all",
+                    "rules": [{"field": "year", "op": "between", "min": 1995, "max": 2005}]
+                },
+                "sort": "title",
+                "order": "asc"
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{year_pl}");
+    assert_eq!(year_pl["track_count"], 2, "{year_pl}");
+    let year_pl_id = year_pl["id"].as_str().unwrap();
+    let (status, year_tracks) = app
+        .call("GET", &format!("{BASE}/{year_pl_id}/tracks"), &auth, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{year_tracks}");
+    assert_eq!(year_tracks["total"], 2);
+    let year_ids: Vec<&str> = year_tracks["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(year_ids, vec!["rg-t3", "rg-t2"]);
+
     // 4. SmartSummaryCache invalidation on favorite, artwork version, and rating rowid-reuse mutations.
     let (status, fav_pl) = app
         .call(

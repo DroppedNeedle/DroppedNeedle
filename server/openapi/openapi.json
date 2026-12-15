@@ -14038,6 +14038,15 @@
             }
           },
           {
+            "name": "rule_group",
+            "in": "query",
+            "description": "JSON-encoded compound rule group (`AlbumRuleGroup`, max 4096 bytes, 1-8 rules).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "include_server_plays",
             "in": "query",
             "description": "Include this page's server play counts. Administrators only.",
@@ -14312,6 +14321,15 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "rule_group",
+            "in": "query",
+            "description": "JSON-encoded compound rule group (`AlbumRuleGroup`, max 4096 bytes, 1-8 rules).",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -18389,6 +18407,15 @@
             }
           },
           {
+            "name": "rule_group",
+            "in": "query",
+            "description": "JSON-encoded compound rule group (`ArtistRuleGroup`, max 4096 bytes, 1-8 rules).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "include_play_stats",
             "in": "query",
             "description": "Include the caller's play count and most recent play time for each\nitem on this page.",
@@ -18894,6 +18921,15 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "rule_group",
+            "in": "query",
+            "description": "JSON-encoded compound rule group (`ArtistRuleGroup`, max 4096 bytes, 1-8 rules).",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -47261,6 +47297,173 @@
           "routine"
         ]
       },
+      "AlbumRule": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Filter by the caller's star rating on the album.",
+            "required": [
+              "op",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "rating"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/RatingOperator"
+              },
+              "value": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "Required (`1..=5`) for `is`, `at_least`, `at_most`; forbidden for `is_unrated`.",
+                "maximum": 5,
+                "minimum": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Filter by whether the caller has favourited the album.",
+            "required": [
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "favorite"
+                ]
+              },
+              "value": {
+                "type": "boolean"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Filter by album artist (primary or co-credited, resolved through merged/retired aliases on read).",
+            "required": [
+              "op",
+              "artist_id",
+              "field"
+            ],
+            "properties": {
+              "artist_id": {
+                "type": "string"
+              },
+              "field": {
+                "type": "string",
+                "enum": [
+                  "artist"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/MembershipOperator"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Filter by album genre tag (`local_track_genres.folded_name` on any indexed track).",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "genre"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/MembershipOperator"
+              },
+              "value": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Filter by album release year (`local_albums.release_sort_date`).",
+            "required": [
+              "op",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "year"
+                ]
+              },
+              "max": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "maximum": 2100,
+                "minimum": 1800
+              },
+              "min": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "maximum": 2100,
+                "minimum": 1800
+              },
+              "op": {
+                "$ref": "#/components/schemas/NumberRangeOperator"
+              },
+              "value": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "maximum": 2100,
+                "minimum": 1800
+              }
+            }
+          }
+        ],
+        "description": "One smart filter rule evaluated against a library album."
+      },
+      "AlbumRuleGroup": {
+        "type": "object",
+        "description": "A validated compound filter over library albums.",
+        "required": [
+          "match",
+          "rules"
+        ],
+        "properties": {
+          "match": {
+            "$ref": "#/components/schemas/RuleMatch",
+            "description": "Whether all rules or any rule must match."
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlbumRule"
+            },
+            "description": "Between 1 and 8 rules."
+          }
+        },
+        "additionalProperties": false
+      },
       "AlbumTrack": {
         "type": "object",
         "description": "One track on an album page.",
@@ -49941,6 +50144,81 @@
             "description": "True while the rest of a large discography is still being fetched\nin the background; ask again shortly for the full list."
           }
         }
+      },
+      "ArtistRule": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Filter by the caller's star rating on the artist.",
+            "required": [
+              "op",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "rating"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/RatingOperator"
+              },
+              "value": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "Required (`1..=5`) for `is`, `at_least`, `at_most`; forbidden for `is_unrated`.",
+                "maximum": 5,
+                "minimum": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Filter by whether the caller has favourited the artist.",
+            "required": [
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "favorite"
+                ]
+              },
+              "value": {
+                "type": "boolean"
+              }
+            }
+          }
+        ],
+        "description": "One smart filter rule evaluated against a library artist."
+      },
+      "ArtistRuleGroup": {
+        "type": "object",
+        "description": "A validated compound filter over library artists.",
+        "required": [
+          "match",
+          "rules"
+        ],
+        "properties": {
+          "match": {
+            "$ref": "#/components/schemas/RuleMatch",
+            "description": "Whether all rules or any rule must match."
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArtistRule"
+            },
+            "description": "Between 1 and 8 rules."
+          }
+        },
+        "additionalProperties": false
       },
       "ArtistStandardization": {
         "type": "string",
@@ -70702,6 +70980,16 @@
           "offline"
         ]
       },
+      "NumberRangeOperator": {
+        "type": "string",
+        "description": "Comparison operator for numeric range rules (such as track or release year).",
+        "enum": [
+          "is",
+          "at_least",
+          "at_most",
+          "between"
+        ]
+      },
       "NzbgetConnection": {
         "type": "object",
         "description": "NZBGet connection. NZBGet has no \"all categories\" wildcard, so an empty\ncategory lets NZBGet apply its own default. There is no post-processing\nfield: NZBGet decides unpack and repair per category, not per job.",
@@ -89786,6 +90074,52 @@
               },
               "value": {
                 "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Filter by track year tag (`local_tracks.year`).",
+            "required": [
+              "op",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "year"
+                ]
+              },
+              "max": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "maximum": 2100,
+                "minimum": 1800
+              },
+              "min": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "maximum": 2100,
+                "minimum": 1800
+              },
+              "op": {
+                "$ref": "#/components/schemas/NumberRangeOperator"
+              },
+              "value": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "maximum": 2100,
+                "minimum": 1800
               }
             }
           }

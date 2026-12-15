@@ -1,4 +1,4 @@
-import type { TrackRule, TrackRuleGroup } from './types';
+import type { AnyRule, AnyRuleGroup, RuleEntity } from './types';
 
 function stars(value: number): string {
 	return `${value} ${value === 1 ? 'star' : 'stars'}`;
@@ -6,8 +6,9 @@ function stars(value: number): string {
 
 /** Short plain-English label for one rule pill or chip. */
 export function formatRule(
-	rule: TrackRule,
-	artistNames?: Readonly<Record<string, string>>
+	rule: AnyRule,
+	artistNames?: Readonly<Record<string, string>>,
+	entity: RuleEntity = 'tracks'
 ): string {
 	switch (rule.field) {
 		case 'rating': {
@@ -25,14 +26,25 @@ export function formatRule(
 		}
 		case 'genre':
 			return rule.op === 'is_not' ? `Genre is not ${rule.value}` : `Genre is ${rule.value}`;
+		case 'year': {
+			const prefix = entity === 'albums' ? 'Release year' : 'Track year';
+			if (rule.op === 'between') {
+				return `${prefix} ${rule.min ?? ''}-${rule.max ?? ''}`;
+			}
+			const value = rule.value ?? '';
+			if (rule.op === 'at_least') return `${prefix} ${value}+`;
+			if (rule.op === 'at_most') return `${prefix} up to ${value}`;
+			return `${prefix} ${value}`;
+		}
 	}
 }
 
 /** Compact one-line summary for a multi-rule group (hyphens only). */
 export function summarizeRuleGroup(
-	group: TrackRuleGroup,
-	artistNames?: Readonly<Record<string, string>>
+	group: AnyRuleGroup,
+	artistNames?: Readonly<Record<string, string>>,
+	entity: RuleEntity = 'tracks'
 ): string {
 	const joiner = group.match === 'any' ? ' or ' : ' - ';
-	return group.rules.map((rule) => formatRule(rule, artistNames)).join(joiner);
+	return group.rules.map((rule) => formatRule(rule, artistNames, entity)).join(joiner);
 }

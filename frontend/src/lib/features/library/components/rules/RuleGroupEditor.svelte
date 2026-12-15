@@ -6,12 +6,12 @@
 	import {
 		defaultRuleForField,
 		MAX_RULES_PER_GROUP,
-		validateTrackRule,
+		validateRule,
+		type AnyRule,
 		type ArtistOption,
 		type RuleDraftRow,
 		type RuleEntity,
-		type RuleMatch,
-		type TrackRule
+		type RuleMatch
 	} from '$lib/features/library/state/rules/types';
 
 	interface Props {
@@ -50,7 +50,7 @@
 		];
 	}
 
-	function updateRule(id: string, nextRule: TrackRule) {
+	function updateRule(id: string, nextRule: AnyRule) {
 		rows = rows.map((row) => (row.id === id ? { ...row, rule: nextRule } : row));
 	}
 
@@ -95,7 +95,7 @@
 					{canRemove}
 					{removeLockedReason}
 					{artistCache}
-					error={showErrors ? validateTrackRule(row.rule) : null}
+					error={showErrors ? validateRule(row.rule) : null}
 					onchange={(next) => updateRule(row.id, next)}
 					{onartistresolved}
 					onremove={() => removeRule(row.id)}

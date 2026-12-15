@@ -12677,6 +12677,48 @@ export interface components {
          * @enum {string}
          */
         AlbumRiskTier: "worth_a_look" | "routine";
+        /** @description One smart filter rule evaluated against a library album. */
+        AlbumRule: {
+            /** @enum {string} */
+            field: "rating";
+            op: components["schemas"]["RatingOperator"];
+            /**
+             * Format: int32
+             * @description Required (`1..=5`) for `is`, `at_least`, `at_most`; forbidden for `is_unrated`.
+             */
+            value?: number | null;
+        } | {
+            /** @enum {string} */
+            field: "favorite";
+            value: boolean;
+        } | {
+            artist_id: string;
+            /** @enum {string} */
+            field: "artist";
+            op: components["schemas"]["MembershipOperator"];
+        } | {
+            /** @enum {string} */
+            field: "genre";
+            op: components["schemas"]["MembershipOperator"];
+            value: string;
+        } | {
+            /** @enum {string} */
+            field: "year";
+            /** Format: int64 */
+            max?: number | null;
+            /** Format: int64 */
+            min?: number | null;
+            op: components["schemas"]["NumberRangeOperator"];
+            /** Format: int64 */
+            value?: number | null;
+        };
+        /** @description A validated compound filter over library albums. */
+        AlbumRuleGroup: {
+            /** @description Whether all rules or any rule must match. */
+            match: components["schemas"]["RuleMatch"];
+            /** @description Between 1 and 8 rules. */
+            rules: components["schemas"]["AlbumRule"][];
+        };
         /** @description One track on an album page. */
         AlbumTrack: {
             /**
@@ -13845,6 +13887,28 @@ export interface components {
              *     in the background; ask again shortly for the full list.
              */
             warming: boolean;
+        };
+        /** @description One smart filter rule evaluated against a library artist. */
+        ArtistRule: {
+            /** @enum {string} */
+            field: "rating";
+            op: components["schemas"]["RatingOperator"];
+            /**
+             * Format: int32
+             * @description Required (`1..=5`) for `is`, `at_least`, `at_most`; forbidden for `is_unrated`.
+             */
+            value?: number | null;
+        } | {
+            /** @enum {string} */
+            field: "favorite";
+            value: boolean;
+        };
+        /** @description A validated compound filter over library artists. */
+        ArtistRuleGroup: {
+            /** @description Whether all rules or any rule must match. */
+            match: components["schemas"]["RuleMatch"];
+            /** @description Between 1 and 8 rules. */
+            rules: components["schemas"]["ArtistRule"][];
         };
         /**
          * @description Artist credit standardization.
@@ -23431,6 +23495,11 @@ export interface components {
          */
         NowPlayingVisibility: "full" | "track_hidden" | "offline";
         /**
+         * @description Comparison operator for numeric range rules (such as track or release year).
+         * @enum {string}
+         */
+        NumberRangeOperator: "is" | "at_least" | "at_most" | "between";
+        /**
          * @description NZBGet connection. NZBGet has no "all categories" wildcard, so an empty
          *     category lets NZBGet apply its own default. There is no post-processing
          *     field: NZBGet decides unpack and repair per category, not per job.
@@ -31745,6 +31814,16 @@ export interface components {
             field: "genre";
             op: components["schemas"]["MembershipOperator"];
             value: string;
+        } | {
+            /** @enum {string} */
+            field: "year";
+            /** Format: int64 */
+            max?: number | null;
+            /** Format: int64 */
+            min?: number | null;
+            op: components["schemas"]["NumberRangeOperator"];
+            /** Format: int64 */
+            value?: number | null;
         };
         /** @description A validated compound filter over library tracks. */
         TrackRuleGroup: {
@@ -43574,6 +43653,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description JSON-encoded compound rule group (`AlbumRuleGroup`, max 4096 bytes, 1-8 rules). */
+                rule_group?: string;
                 /** @description Include this page's server play counts. Administrators only. */
                 include_server_plays?: boolean;
             };
@@ -43714,6 +43795,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description JSON-encoded compound rule group (`AlbumRuleGroup`, max 4096 bytes, 1-8 rules). */
+                rule_group?: string;
             };
             header?: never;
             path?: never;
@@ -46588,6 +46671,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description JSON-encoded compound rule group (`ArtistRuleGroup`, max 4096 bytes, 1-8 rules). */
+                rule_group?: string;
                 /**
                  * @description Include the caller's play count and most recent play time for each
                  *     item on this page.
@@ -46908,6 +46993,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description JSON-encoded compound rule group (`ArtistRuleGroup`, max 4096 bytes, 1-8 rules). */
+                rule_group?: string;
             };
             header?: never;
             path?: never;

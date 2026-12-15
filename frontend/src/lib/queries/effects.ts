@@ -953,6 +953,8 @@ export const yearReviewListensChanged = fact('yearReviewListensChanged');
 
 const LIBRARY_LIST_SEGMENTS = new Set([
 	'albums',
+	'album-count',
+	'artist-count',
 	'tracks',
 	'track-count',
 	'album-block',

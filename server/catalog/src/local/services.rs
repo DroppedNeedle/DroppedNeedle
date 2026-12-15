@@ -19,12 +19,12 @@ use super::models::{
     TrackListSort, TrackPage, TrackQuery, TrackView, TracksMode, UnlinkedCopies,
     UnlinkedCopiesQuery,
 };
-use super::rules::TrackRuleGroup;
+use super::rules::{AlbumRuleGroup, ArtistRuleGroup, TrackRuleGroup};
 use super::sql;
 use super::stores::{
-    After, AlbumFilter, AlbumRecord, AlbumSort, ArtistBounds, ArtistRecord, ArtistScope,
-    ArtistSort, KeyedPage, RatingBound, StoreError, TrackFilter, TrackRecord, TrackRulesFilter,
-    TrackSort, UpgradePolicy,
+    After, AlbumFilter, AlbumRecord, AlbumRulesFilter, AlbumSort, ArtistBounds, ArtistRecord,
+    ArtistRulesFilter, ArtistScope, ArtistSort, KeyedPage, RatingBound, StoreError, TrackFilter,
+    TrackRecord, TrackRulesFilter, TrackSort, UpgradePolicy,
 };
 use crate::artwork::KnownMissing;
 use droppedneedle_kernel::db::fold_text;
@@ -661,6 +661,13 @@ async fn artist_record(deps: &LibraryDeps, id: &str) -> Result<ArtistRecord, Lib
 /// The album list's filter, checked.
 fn album_filter(query: &AlbumQuery, user_id: &str) -> Result<AlbumFilter, LibraryFailure> {
     let (year_from, year_to) = check_year_range(query.year_from, query.year_to)?;
+    let rules = match query.rule_group.as_deref() {
+        None => None,
+        Some(raw) => Some(AlbumRulesFilter {
+            user_id: user_id.to_owned(),
+            group: AlbumRuleGroup::parse_query(raw).map_err(LibraryFailure::InvalidInput)?,
+        }),
+    };
     Ok(AlbumFilter {
         missing_album_ids: None,
         q: clean_q(query.q.as_deref()),
@@ -676,6 +683,7 @@ fn album_filter(query: &AlbumQuery, user_id: &str) -> Result<AlbumFilter, Librar
         tracks_below: query.tracks_mode == Some(TracksMode::Below),
         rating: rating_bound(query.rating, query.rating_mode, user_id)?,
         favorites_of: favorites_of(query.favorites, user_id),
+        rules,
     })
 }
 
@@ -709,7 +717,15 @@ pub async fn list_albums(
     } else {
         ""
     };
-    let order = list_order(format!("albums/{sort:?}/{descending}{mode}"), favorites);
+    let rule_tag = filter
+        .rules
+        .as_ref()
+        .map(|rules| format!("/rg:{}", rules.group.canonical_hash()))
+        .unwrap_or_default();
+    let order = list_order(
+        format!("albums/{sort:?}/{descending}{mode}{rule_tag}"),
+        favorites,
+    );
     let after = start(
         paging,
         &order,
@@ -875,12 +891,20 @@ pub async fn unlinked_copies(
     Ok(UnlinkedCopies { copies })
 }
 
-/// The artist list's track and rating bounds, checked.
+/// The artist list's track, rating, and smart-rule bounds, checked.
 fn artist_bounds(query: &ArtistQuery, user_id: &str) -> Result<ArtistBounds, LibraryFailure> {
+    let rules = match query.rule_group.as_deref() {
+        None => None,
+        Some(raw) => Some(ArtistRulesFilter {
+            user_id: user_id.to_owned(),
+            group: ArtistRuleGroup::parse_query(raw).map_err(LibraryFailure::InvalidInput)?,
+        }),
+    };
     Ok(ArtistBounds {
         min_tracks: check_min_tracks(query.min_tracks)?,
         below: query.tracks_mode == Some(TracksMode::Below),
         rating: rating_bound(query.rating, query.rating_mode, user_id)?,
+        rules,
     })
 }
 
@@ -940,11 +964,17 @@ pub async fn list_artists(
         | ArtistSort::MyPlays
         | ArtistSort::ServerPlays => "",
     };
+    let bounds = artist_bounds(query, user_id)?;
+    let rule_tag = bounds
+        .rules
+        .as_ref()
+        .map(|rules| format!("/rg:{}", rules.group.canonical_hash()))
+        .unwrap_or_default();
     let order = list_order(
-        format!("artists/{scope:?}/{sort:?}/{descending}{kept}"),
+        format!("artists/{scope:?}/{sort:?}/{descending}{kept}{rule_tag}"),
         favorites,
     );
-    let keys = if favorites {
+    let keys = if favorites || bounds.rules.is_some() {
         sql::favorite_artist_keys(sort, descending)
     } else {
         sql::artist_keys(scope, sort, descending)
@@ -960,7 +990,7 @@ pub async fn list_artists(
             descending,
             limit,
             &after,
-            &artist_bounds(query, user_id)?,
+            &bounds,
             user_id,
         )
         .await?;

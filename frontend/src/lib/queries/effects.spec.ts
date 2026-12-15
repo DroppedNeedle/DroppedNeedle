@@ -433,6 +433,81 @@ describe('effects', () => {
 				U,
 				'library',
 				'catalog',
+				'album-block',
+				{
+					ruleGroup: JSON.stringify({ match: 'all', rules: [{ field: 'favorite', value: false }] })
+				},
+				0
+			])
+		).toBe(true);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'album-letters',
+				{ ruleGroup: JSON.stringify({ match: 'all', rules: [{ field: 'favorite', value: true }] }) }
+			])
+		).toBe(true);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'album-count',
+				{ ruleGroup: JSON.stringify({ match: 'all', rules: [{ field: 'favorite', value: true }] }) }
+			])
+		).toBe(true);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'artist-block',
+				{
+					ruleGroup: JSON.stringify({ match: 'all', rules: [{ field: 'favorite', value: false }] })
+				},
+				0
+			])
+		).toBe(true);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'artist-letters',
+				{ ruleGroup: JSON.stringify({ match: 'all', rules: [{ field: 'favorite', value: true }] }) }
+			])
+		).toBe(true);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'artist-count',
+				{ ruleGroup: JSON.stringify({ match: 'all', rules: [{ field: 'favorite', value: true }] }) }
+			])
+		).toBe(true);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'album-block',
+				{
+					ruleGroup: JSON.stringify({
+						match: 'all',
+						rules: [{ field: 'year', op: 'at_least', value: 2000 }]
+					})
+				},
+				0
+			])
+		).toBe(false);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
 				'track-block',
 				{
 					ruleGroup: JSON.stringify({
@@ -493,6 +568,107 @@ describe('effects', () => {
 				}
 			])
 		).toBe(true);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'album-block',
+				{
+					ruleGroup: JSON.stringify({
+						match: 'all',
+						rules: [{ field: 'rating', op: 'is_unrated' }]
+					})
+				},
+				0
+			])
+		).toBe(true);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'album-letters',
+				{
+					ruleGroup: JSON.stringify({
+						match: 'all',
+						rules: [{ field: 'rating', op: 'at_least', value: 4 }]
+					})
+				}
+			])
+		).toBe(true);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'album-count',
+				{
+					ruleGroup: JSON.stringify({
+						match: 'all',
+						rules: [{ field: 'rating', op: 'at_least', value: 4 }]
+					})
+				}
+			])
+		).toBe(true);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'artist-block',
+				{
+					ruleGroup: JSON.stringify({
+						match: 'all',
+						rules: [{ field: 'rating', op: 'at_most', value: 3 }]
+					})
+				},
+				0
+			])
+		).toBe(true);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'artist-letters',
+				{
+					ruleGroup: JSON.stringify({
+						match: 'all',
+						rules: [{ field: 'rating', op: 'is_unrated' }]
+					})
+				}
+			])
+		).toBe(true);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'artist-count',
+				{
+					ruleGroup: JSON.stringify({
+						match: 'all',
+						rules: [{ field: 'rating', op: 'is', value: 5 }]
+					})
+				}
+			])
+		).toBe(true);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'album-block',
+				{
+					ruleGroup: JSON.stringify({
+						match: 'all',
+						rules: [{ field: 'genre', op: 'is_not', value: 'Holiday' }]
+					})
+				},
+				0
+			])
+		).toBe(false);
 		expect(
 			check([
 				U,

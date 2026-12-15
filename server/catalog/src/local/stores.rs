@@ -155,6 +155,26 @@ pub struct AlbumFilter {
     pub rating: Option<RatingBound>,
     /// Restrict to this user's favourites.
     pub favorites_of: Option<String>,
+    /// Compound smart rules evaluated for one caller.
+    pub rules: Option<AlbumRulesFilter>,
+}
+
+/// Compound smart rules evaluated for one caller over albums.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumRulesFilter {
+    /// Whose ratings and favourites the rules read.
+    pub user_id: String,
+    /// Validated rule group.
+    pub group: super::rules::AlbumRuleGroup,
+}
+
+/// Compound smart rules evaluated for one caller over artists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistRulesFilter {
+    /// Whose ratings and favourites the rules read.
+    pub user_id: String,
+    /// Validated rule group.
+    pub group: super::rules::ArtistRuleGroup,
 }
 
 /// The stars a list keeps of one user's ratings: the items they rated
@@ -170,7 +190,7 @@ pub struct RatingBound {
     pub high: u8,
 }
 
-/// An artist list's track bound and rating.
+/// An artist list's track bound, rating, and smart rules.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ArtistBounds {
     /// The track bound: at least this many tracks, the count the scope's
@@ -180,12 +200,14 @@ pub struct ArtistBounds {
     pub below: bool,
     /// Only artists one user rated within these stars.
     pub rating: Option<RatingBound>,
+    /// Compound smart rules evaluated for one caller.
+    pub rules: Option<ArtistRulesFilter>,
 }
 
 impl ArtistBounds {
     /// Whether nothing narrows the list.
     pub fn is_empty(&self) -> bool {
-        self.min_tracks.is_none() && self.rating.is_none()
+        self.min_tracks.is_none() && self.rating.is_none() && self.rules.is_none()
     }
 }
 

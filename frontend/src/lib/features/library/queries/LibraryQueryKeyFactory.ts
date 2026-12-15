@@ -29,6 +29,8 @@ export interface LibraryV3AlbumsParams {
 	ratingMode?: Schemas['RatingMode'];
 	/** Only the caller's favourites; without a sort, the newest first. */
 	favorites?: boolean;
+	/** JSON-encoded compound rule group (`AlbumRuleGroup`). */
+	ruleGroup?: string;
 	/** The shuffle `sort: 'random'` reads by position; read only by the block reads. */
 	seed?: number;
 }
@@ -49,6 +51,8 @@ export interface LibraryV3ArtistsParams {
 	ratingMode?: Schemas['RatingMode'];
 	/** Only the caller's favourites; without a sort, the newest first. */
 	favorites?: boolean;
+	/** JSON-encoded compound rule group (`ArtistRuleGroup`). */
+	ruleGroup?: string;
 	/** The caller's play figures for each artist on a page; the letters route reads none. */
 	includePlayStats?: boolean;
 	includeServerPlays?: boolean;
@@ -152,6 +156,10 @@ export const LibraryQueryKeyFactory = {
 			[...LibraryQueryKeyFactory.catalog.root(userId), 'album-formats'] as const,
 		tracks: (userId: LibraryV3UserId, params: LibraryV3TracksParams) =>
 			[...LibraryQueryKeyFactory.catalog.root(userId), 'tracks', params] as const,
+		albumCount: (userId: LibraryV3UserId, params: LibraryV3AlbumsParams) =>
+			[...LibraryQueryKeyFactory.catalog.root(userId), 'album-count', params] as const,
+		artistCount: (userId: LibraryV3UserId, params: LibraryV3ArtistsParams) =>
+			[...LibraryQueryKeyFactory.catalog.root(userId), 'artist-count', params] as const,
 		trackCount: (userId: LibraryV3UserId, params: LibraryV3TracksParams) =>
 			[...LibraryQueryKeyFactory.catalog.root(userId), 'track-count', params] as const,
 		artistSearch: (
