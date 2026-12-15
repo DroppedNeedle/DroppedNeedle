@@ -11,6 +11,15 @@ use droppedneedle_library::recording_mbid;
 use super::forwarding::Service;
 
 droppedneedle_kernel::sql! {
+    /// Account presets at their last saved revision.
+    pub(super) EQ_PRESETS = "SELECT revision, presets FROM media_equalizer_presets WHERE user_id = ?1";
+    pub(super) row EqPresetsRow for [EQ_PRESETS] { revision: String, presets: String, }
+    /// First save, only if the account still has no list.
+    pub(super) ADD_EQ_PRESETS = "INSERT INTO media_equalizer_presets (user_id, presets, revision)
+        VALUES (?1, ?2, ?3) ON CONFLICT(user_id) DO NOTHING";
+    /// Replace exactly the revision the caller edited.
+    pub(super) SET_EQ_PRESETS = "UPDATE media_equalizer_presets SET presets = ?2, revision = ?3
+        WHERE user_id = ?1 AND revision = ?4";
     /// The track a local id names now, with its recording and the release
     /// group its album was matched to. The recording is its match row's,
     /// else the file's own. Identification writes a track's row only where
