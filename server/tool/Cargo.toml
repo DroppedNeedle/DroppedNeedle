@@ -44,7 +44,7 @@ test-support = [
 ]
 
 [dev-dependencies]
-droppedneedle = { path = "..", version = "3.4.0", features = ["test-support"] }
+droppedneedle = { path = "..", version = "3.5.0", features = ["test-support"] }
 droppedneedle-tool = { path = ".", features = ["test-support"] }
 droppedneedle-kernel = { workspace = true, features = ["test-support"] }
 droppedneedle-acquire.workspace = true
