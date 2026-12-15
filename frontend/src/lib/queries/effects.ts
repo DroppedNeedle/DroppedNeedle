@@ -59,7 +59,9 @@ type SourcePlaylistSource = Parameters<typeof SourcePlaylistQueryKeyFactory.sour
  * `dropSaved` also removes the saved copies, for a change where painting the
  * old answer first would be wrong; `mark` only marks the queries stale, for a
  * page that refetches them itself; `favoritesLists` narrows a catalog sweep to
- * active `favorites: true` list and letter queries.
+ * active `favorites: true` or favorite-rule list/letter/count queries;
+ * `ratingLists` narrows a catalog sweep to active rating-filtered or
+ * rating-rule list/letter/count queries.
  */
 export type Sweep =
 	| {
@@ -68,6 +70,7 @@ export type Sweep =
 			readonly dropSaved?: true;
 			readonly mark?: true;
 			readonly favoritesLists?: true;
+			readonly ratingLists?: true;
 	  }
 	| { readonly everyScope: readonly [feature: string, ...parts: string[]] };
 
@@ -664,6 +667,7 @@ export const EFFECTS = {
 		{ key: PlaylistQueryKeyFactory.smartDetails(userId) },
 		{ key: PlaylistQueryKeyFactory.smartMatches(userId) },
 		{ key: LibraryQueryKeyFactory.catalog.root(userId), mark: true },
+		{ key: LibraryQueryKeyFactory.catalog.root(userId), ratingLists: true },
 		...cardReads(userId, [...LIBRARY_LIST_CARD_READS, 'smart_playlists.tracks'])
 	],
 	/** Which copies the caller's media servers hold of each album. */
@@ -935,9 +939,10 @@ export const playlistSourcesDropped = fact('playlistSourcesDropped');
 export const discoverRadioChanged = fact('discoverRadioChanged');
 export const yearReviewListensChanged = fact('yearReviewListensChanged');
 
-const FAVORITE_LIST_SEGMENTS = new Set([
+const LIBRARY_LIST_SEGMENTS = new Set([
 	'albums',
 	'tracks',
+	'track-count',
 	'album-block',
 	'artist-block',
 	'track-block',
@@ -946,15 +951,50 @@ const FAVORITE_LIST_SEGMENTS = new Set([
 	'track-letters'
 ]);
 
+function ruleGroupHasField(raw: unknown, field: 'favorite' | 'rating'): boolean {
+	if (typeof raw !== 'string' || !raw) return false;
+	try {
+		const parsed = JSON.parse(raw) as { rules?: unknown };
+		if (!Array.isArray(parsed?.rules)) return false;
+		return parsed.rules.some(
+			(rule) =>
+				typeof rule === 'object' && rule !== null && (rule as { field?: unknown }).field === field
+		);
+	} catch {
+		return false;
+	}
+}
+
 function isFavoritesListQuery(query: { queryKey: QueryKey }): boolean {
 	const segment = query.queryKey[3];
 	const params = query.queryKey[4];
+	if (
+		typeof segment !== 'string' ||
+		!LIBRARY_LIST_SEGMENTS.has(segment) ||
+		typeof params !== 'object' ||
+		params === null
+	) {
+		return false;
+	}
+	const typed = params as { favorites?: unknown; ruleGroup?: unknown };
+	return typed.favorites === true || ruleGroupHasField(typed.ruleGroup, 'favorite');
+}
+
+function isRatingListQuery(query: { queryKey: QueryKey }): boolean {
+	const segment = query.queryKey[3];
+	const params = query.queryKey[4];
+	if (
+		typeof segment !== 'string' ||
+		!LIBRARY_LIST_SEGMENTS.has(segment) ||
+		typeof params !== 'object' ||
+		params === null
+	) {
+		return false;
+	}
+	const typed = params as { rating?: unknown; ruleGroup?: unknown };
 	return (
-		typeof segment === 'string' &&
-		FAVORITE_LIST_SEGMENTS.has(segment) &&
-		typeof params === 'object' &&
-		params !== null &&
-		(params as { favorites?: unknown }).favorites === true
+		(typeof typed.rating === 'number' && typed.rating > 0) ||
+		ruleGroupHasField(typed.ruleGroup, 'rating')
 	);
 }
 
@@ -971,7 +1011,8 @@ function filterFor(sweep: Sweep, updatedBefore?: number) {
 					queryKey: sweep.key,
 					...(sweep.exact ? { exact: true } : {}),
 					...(sweep.mark ? { refetchType: 'none' as const } : {}),
-					...(sweep.favoritesLists ? { predicate: isFavoritesListQuery } : {})
+					...(sweep.favoritesLists ? { predicate: isFavoritesListQuery } : {}),
+					...(sweep.ratingLists ? { predicate: isRatingListQuery } : {})
 				};
 	if (updatedBefore === undefined) return base;
 	const prevPredicate = 'predicate' in base ? base.predicate : undefined;

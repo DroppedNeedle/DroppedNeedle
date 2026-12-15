@@ -41,10 +41,10 @@ export type LibraryTrackPage = Pick<
 	'items' | 'total' | 'next' | 'play_stats' | 'server_plays'
 >;
 
-/** The track list's format and rating filters. */
+/** The track list's format, rating and compound rule filters. */
 export type LibraryTrackFilters = Pick<
 	LibraryV3TracksParams,
-	'formats' | 'formatMode' | 'rating' | 'ratingMode'
+	'formats' | 'formatMode' | 'rating' | 'ratingMode' | 'ruleGroup'
 >;
 
 /** The track list's params for one order and search, the cursor aside. */
@@ -71,6 +71,7 @@ export function libraryTrackParams(
 					...(filters.ratingMode === 'at_most' ? { ratingMode: 'at_most' as const } : {})
 				}
 			: {}),
+		...(filters.ruleGroup ? { ruleGroup: filters.ruleGroup } : {}),
 		...(favorites ? { favorites: true } : {})
 	};
 }

@@ -68,6 +68,13 @@ Administrators can look up server play counts with
 `artists`, `albums` and `tracks` arrays. The response has counts by ID
 and omits items with zero plays.
 
+Clients using the native v3 API can also filter `GET /api/v3/library/tracks`
+and `GET /api/v3/library/tracks/letters` with a JSON-encoded `rule_group`
+query parameter (`TrackRuleGroup`, up to 8 rules and 4096 bytes) combining
+`rating`, `favorite`, `artist`, and `genre` rules with `match: "all"` or
+`match: "any"`. Cursors returned with a `rule_group` are bound to that rule
+group and return HTTP 400 if reused after changing the rules.
+
 Discover keeps playlists for you in your apps: "This week's set" (the albums of your weekly set your library holds), "From your shelves" (your own albums played a lot but not lately, and the ones you asked for and never played) and one for each of your Daily Mixes (its tracks your library holds, named as the mix). The app makes them and changes them by itself; you can play them in your apps but not edit them, and the web UI doesn't list them, as Discover shows them there already. A list whose section you switched off on Discover is left out, and "Discover playlists in apps" under Profile > Scrobbling & Discovery turns them all off. "Forget my history" removes them.
 
 While you are in a [Jam](jams.md), yours or somebody's, it is one of your playlists in a Subsonic app, named as the Jam. It starts at the song playing now. Add songs to it there, and they join the Jam as they would on the web: the host's go to the end, anyone else's wait for the host's OK or take their turn. Renaming it, taking songs out and deleting it are for DroppedNeedle, and the app is told so. An app sees what others changed when it loads the playlist again. The playlist goes when you leave the Jam or it ends. Some apps, Supersonic for one, only offer playlists you own when you add a song, so they show somebody else's Jam but can't add to it. An app that saves a playlist by taking every song out and putting them back, as Symfonium does, can show a Jam but not add to it, not even your own. Jellyfin apps don't list Jams.

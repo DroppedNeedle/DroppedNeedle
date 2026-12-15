@@ -22702,6 +22702,11 @@ export interface components {
             /** @description The token the preview returned. */
             preview_token: string;
         };
+        /**
+         * @description Inclusion or exclusion operator for artist and genre rules.
+         * @enum {string}
+         */
+        MembershipOperator: "is" | "is_not";
         /** @description A membership change to preview. */
         MembershipPreviewBody: {
             /** @description Split only: the new album's album artist (default: the source's). */
@@ -27091,6 +27096,11 @@ export interface components {
          * @enum {string}
          */
         RatingMode: "at_least" | "at_most";
+        /**
+         * @description Comparison operator for a caller's star rating rule.
+         * @enum {string}
+         */
+        RatingOperator: "is" | "at_least" | "at_most" | "is_unrated";
         /** @description Rating-status answer. */
         RatingStatusResponse: {
             /**
@@ -28788,6 +28798,11 @@ export interface components {
          * @enum {string}
          */
         RouteMethod: "GET" | "POST" | "DELETE";
+        /**
+         * @description How rules in a group combine.
+         * @enum {string}
+         */
+        RuleMatch: "all" | "any";
         /** @description Run detail: the run, its scopes, and its discovered files. */
         RunDetailResponse: {
             /** @description Discovered files (bounded to the latest 500). */
@@ -31678,6 +31693,38 @@ export interface components {
             musicbrainz_id?: string | null;
             /** @description Track title. */
             title: string;
+        };
+        /** @description One smart filter rule evaluated against a library track. */
+        TrackRule: {
+            /** @enum {string} */
+            field: "rating";
+            op: components["schemas"]["RatingOperator"];
+            /**
+             * Format: int32
+             * @description Required (`1..=5`) for `is`, `at_least`, `at_most`; forbidden for `is_unrated`.
+             */
+            value?: number | null;
+        } | {
+            /** @enum {string} */
+            field: "favorite";
+            value: boolean;
+        } | {
+            artist_id: string;
+            /** @enum {string} */
+            field: "artist";
+            op: components["schemas"]["MembershipOperator"];
+        } | {
+            /** @enum {string} */
+            field: "genre";
+            op: components["schemas"]["MembershipOperator"];
+            value: string;
+        };
+        /** @description A validated compound filter over library tracks. */
+        TrackRuleGroup: {
+            /** @description Whether all rules or any rule must match. */
+            match: components["schemas"]["RuleMatch"];
+            /** @description Between 1 and 8 rules. */
+            rules: components["schemas"]["TrackRule"][];
         };
         /** @description One track's stored sound. */
         TrackSoundView: {
@@ -52832,6 +52879,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description JSON-encoded compound rule group (`TrackRuleGroup`, max 4096 bytes, 1-8 rules). */
+                rule_group?: string;
                 /**
                  * @description Include the caller's play count and most recent play time for each
                  *     item on this page.
@@ -52923,6 +52972,8 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /** @description JSON-encoded compound rule group (`TrackRuleGroup`, max 4096 bytes, 1-8 rules). */
+                rule_group?: string;
             };
             header?: never;
             path?: never;

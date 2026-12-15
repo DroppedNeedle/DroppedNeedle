@@ -1535,7 +1535,7 @@ pub(crate) fn track_shuffle_values(seed: u32) -> [Value; 3] {
 }
 
 /// The key columns a page selects, `k0`, `k1`, ..., in order.
-fn key_columns(keys: &[OrderKey]) -> String {
+pub(crate) fn key_columns(keys: &[OrderKey]) -> String {
     keys.iter()
         .enumerate()
         .map(|(index, (expr, _))| format!("{expr} AS k{index}"))
@@ -1544,7 +1544,7 @@ fn key_columns(keys: &[OrderKey]) -> String {
 }
 
 /// The `ORDER BY` list of `keys`.
-fn order_by(keys: &[OrderKey]) -> String {
+pub(crate) fn order_by(keys: &[OrderKey]) -> String {
     keys.iter()
         .map(|(expr, descending)| format!("{expr} {}", if *descending { "DESC" } else { "ASC" }))
         .collect::<Vec<_>>()
@@ -1567,7 +1567,7 @@ fn expression_led(keys: &[OrderKey]) -> bool {
 /// the first page. One direction throughout is one row-value comparison,
 /// which an index over those columns serves; mixed directions are spelled
 /// out, with a leading bound on the first key. Bind [`after_values`].
-fn after(keys: &[OrderKey], after_cursor: bool) -> String {
+pub(crate) fn after(keys: &[OrderKey], after_cursor: bool) -> String {
     if !after_cursor {
         return String::new();
     }
@@ -1710,7 +1710,7 @@ fn album_list_page(
 
 /// A first page's walk made to answer the key of the row at a position: one
 /// row (bind 1 as the limit) past that many (bind the position).
-fn key_at(walk: String) -> String {
+pub(crate) fn key_at(walk: String) -> String {
     format!("{walk} OFFSET ?")
 }
 
@@ -1824,7 +1824,7 @@ fn track_from(sort: TrackSort, favorites: bool) -> String {
     }
 }
 
-fn track_play_sort_join(sort: TrackSort) -> &'static str {
+pub(crate) fn track_play_sort_join(sort: TrackSort) -> &'static str {
     if sort == TrackSort::ServerPlays {
         " LEFT JOIN media_server_play_counts server_plays \
             ON server_plays.item_kind = 'track' AND server_plays.item_id = t.id"
@@ -1835,12 +1835,12 @@ fn track_play_sort_join(sort: TrackSort) -> &'static str {
 
 /// The track list's text filter on the FTS index: the FTS expression, then
 /// each of `short` words three times.
-fn track_words(short: ListLen) -> String {
+pub(crate) fn track_words(short: ListLen) -> String {
     live_track_words(LIVE_TRACK, short)
 }
 
 /// [`track_words`] after the live test `live`.
-fn live_track_words(live: &str, short: ListLen) -> String {
+pub(crate) fn live_track_words(live: &str, short: ListLen) -> String {
     format!(
         "{live} AND {TRACK_TEXT_MATCH}{}",
         TRACK_WORD_LIKE.repeat(short.get())

@@ -65,8 +65,16 @@ registerUserSessionReset(() => {
 /**
  * Keep `keys` of the address for `list`. Call once from the list's
  * component; it restores on the first visit and saves from then on.
+ * When any query param in `skipRestoreWhen` is already present in the URL
+ * (for example a bookmarked `?rules=...` link), stored filters are neither
+ * injected onto that link nor overwritten by it until the user edits them.
  */
-export function rememberFilters(list: string, keys: readonly string[]): void {
+export function rememberFilters(
+	list: string,
+	keys: readonly string[],
+	options?: { readonly skipRestoreWhen?: readonly string[] }
+): void {
+	const skipKeys = options?.skipRestoreWhen ?? [];
 	let restored = false;
 	$effect(() => {
 		const key = storageKey(list);
@@ -77,8 +85,10 @@ export function rememberFilters(list: string, keys: readonly string[]): void {
 			const value = params.get(name);
 			if (value) current[name] = value;
 		}
+		const hasSkipParam = skipKeys.some((name) => Boolean(params.get(name)));
 		if (!restored) {
 			restored = true;
+			if (hasSkipParam) return;
 			const kept = read(key);
 			if (Object.keys(current).length === 0 && Object.keys(kept).length > 0) {
 				const url = new SvelteURL(page.url);
@@ -87,6 +97,7 @@ export function rememberFilters(list: string, keys: readonly string[]): void {
 				return;
 			}
 		}
+		if (hasSkipParam && Object.keys(current).length === 0) return;
 		write(key, current);
 	});
 }

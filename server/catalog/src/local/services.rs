@@ -19,11 +19,12 @@ use super::models::{
     TrackListSort, TrackPage, TrackQuery, TrackView, TracksMode, UnlinkedCopies,
     UnlinkedCopiesQuery,
 };
+use super::rules::TrackRuleGroup;
 use super::sql;
 use super::stores::{
     After, AlbumFilter, AlbumRecord, AlbumSort, ArtistBounds, ArtistRecord, ArtistScope,
-    ArtistSort, KeyedPage, RatingBound, StoreError, TrackFilter, TrackRecord, TrackSort,
-    UpgradePolicy,
+    ArtistSort, KeyedPage, RatingBound, StoreError, TrackFilter, TrackRecord, TrackRulesFilter,
+    TrackSort, UpgradePolicy,
 };
 use crate::artwork::KnownMissing;
 use droppedneedle_kernel::db::fold_text;
@@ -1162,6 +1163,13 @@ pub async fn artist_gap(
 
 /// The track list's filter, checked.
 fn track_filter(query: &TrackQuery, user_id: &str) -> Result<TrackFilter, LibraryFailure> {
+    let rules = match query.rule_group.as_deref() {
+        None => None,
+        Some(raw) => Some(TrackRulesFilter {
+            user_id: user_id.to_owned(),
+            group: TrackRuleGroup::parse_query(raw).map_err(LibraryFailure::InvalidInput)?,
+        }),
+    };
     Ok(TrackFilter {
         q: clean_q(query.q.as_deref()),
         album_id: query.album_id.clone(),
@@ -1172,6 +1180,7 @@ fn track_filter(query: &TrackQuery, user_id: &str) -> Result<TrackFilter, Librar
         lossless: query.lossless,
         rating: rating_bound(query.rating, query.rating_mode, user_id)?,
         favorites_of: favorites_of(query.favorites, user_id),
+        rules,
     })
 }
 
@@ -1213,7 +1222,12 @@ pub async fn list_tracks(
         ));
     }
     let descending = descending(query.order, sort == TrackSort::Favorited);
-    let order = list_order(format!("tracks/{sort:?}/{descending}"), favorites);
+    let rule_tag = filter
+        .rules
+        .as_ref()
+        .map(|rules| format!("/rg:{}", rules.group.canonical_hash()))
+        .unwrap_or_default();
+    let order = list_order(format!("tracks/{sort:?}/{descending}{rule_tag}"), favorites);
     let after = start(
         paging,
         &order,

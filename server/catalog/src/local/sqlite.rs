@@ -313,14 +313,17 @@ fn name_filter(q: Option<&str>) -> Vec<Value> {
 }
 
 /// The last `width` columns of a page row: its sort key.
-fn key_of(row: &Row<'_>, width: usize) -> rusqlite::Result<Vec<Value>> {
+pub(crate) fn key_of(row: &Row<'_>, width: usize) -> rusqlite::Result<Vec<Value>> {
     let from = row.as_ref().column_count() - width;
     (from..from + width).map(|index| row.get(index)).collect()
 }
 
 /// A page read one row long, split: the rows to send, and the last sent
 /// row's key when more follow.
-fn split_page<T>(mut rows: Vec<(T, Vec<Value>)>, limit: u64) -> (Vec<T>, Option<Vec<Value>>) {
+pub(crate) fn split_page<T>(
+    mut rows: Vec<(T, Vec<Value>)>,
+    limit: u64,
+) -> (Vec<T>, Option<Vec<Value>>) {
     let more = rows.len() as u64 > limit;
     rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
     let next = if more {
@@ -332,7 +335,7 @@ fn split_page<T>(mut rows: Vec<(T, Vec<Value>)>, limit: u64) -> (Vec<T>, Option<
 }
 
 /// Where a page's rows start once its position is read.
-enum Start {
+pub(crate) enum Start {
     /// The first row of the list.
     Top,
     /// The row after this key.
@@ -357,7 +360,7 @@ fn letter_counts(rows: Vec<sql::LetterCount>) -> Vec<u64> {
 }
 
 /// The first remembered total, zero when none.
-fn first_total(totals: &[u64]) -> u64 {
+pub(crate) fn first_total(totals: &[u64]) -> u64 {
     totals.first().copied().unwrap_or(0)
 }
 
@@ -370,7 +373,7 @@ fn favorites_value(favorites_of: Option<&str>, sort_needs_it: bool) -> Option<Va
 impl LocalCatalog {
     /// [`Self::totals`], except over one user's favourites: a heart does not
     /// move the catalog revision, so those totals are counted every time.
-    async fn list_totals<F>(
+    pub(crate) async fn list_totals<F>(
         &self,
         key: String,
         favorites: bool,
@@ -1087,7 +1090,7 @@ impl LocalCatalog {
     /// The track list's filter binds and its short words on the FTS index
     /// (none on the substring match), or none when no track text matches,
     /// whatever the other filters say (they only narrow).
-    async fn track_filter(
+    pub(crate) async fn track_filter(
         &self,
         filter: &TrackFilter,
     ) -> Result<Option<(Option<ListLen>, Vec<Value>)>, StoreError> {
@@ -1133,6 +1136,9 @@ impl LocalCatalog {
         filter: &TrackFilter,
         sort: TrackSort,
     ) -> Result<Vec<u64>, StoreError> {
+        if let Some(rules) = &filter.rules {
+            return self.smart_track_letters(filter, rules, sort).await;
+        }
         let Some((short, filter_values)) = self.track_filter(filter).await? else {
             return Ok(vec![0; LETTERS]);
         };
@@ -1166,6 +1172,11 @@ impl LocalCatalog {
         limit: u64,
         after: &After,
     ) -> Result<KeyedPage<TrackRecord>, StoreError> {
+        if let Some(rules) = &filter.rules {
+            return self
+                .list_smart_tracks(filter, rules, sort, descending, limit, after)
+                .await;
+        }
         let Some((short, filter_values)) = self.track_filter(filter).await? else {
             return Ok(KeyedPage {
                 items: Vec::new(),

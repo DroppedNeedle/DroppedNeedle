@@ -1,0 +1,487 @@
+//! Static `sql!` statements and families for smart library filters.
+//!
+//! Split cleanly into `Seeded` (bounded via `LIMIT 5001` probes and joining
+//! `FROM seed CROSS JOIN local_tracks t ON t.id = seed.track_id` so SQLite
+//! never flips join order on an empty database) and `Catalog` (sort-index
+//! walks used when no positive seed exists or every positive seed exceeds
+//! `SEED_CAP`). `SMART_TRACK_SEEDED_*`, `TRACK_SEED_PROBE`, and
+//! `CURRENT_ARTISTS` stay out of `TRACK_WALKS` in `persist_schema.rs`.
+
+use droppedneedle_kernel::db::statement::ListLen;
+
+use crate::local::sql::{
+    FAVORITE_TRACKS, LETTER_BUCKET, LIVE_TRACK_WALK, SHUFFLE_SEED, TRACK_COLUMNS, TRACK_LIKE,
+    TRACK_LOOKUPS, TRACK_SCOPE, TRACK_TEXT_LIKE, after, key_at, key_columns, live_track_words,
+    order_by, track_keys, track_play_sort_join, track_words,
+};
+use crate::local::stores::TrackSort;
+
+droppedneedle_kernel::sql_choice! {
+    /// Whether residual rules require every rule to match or any rule to match.
+    pub(crate) enum MatchMode {
+        All,
+        Any,
+    }
+}
+
+droppedneedle_kernel::sql_choice! {
+    /// Positive seed arm for capped-driver probing (`LIMIT 5001`).
+    pub(crate) enum TrackSeedProbe {
+        Favorite,
+        Rating,
+        Artist,
+        Genre,
+    }
+}
+
+droppedneedle_kernel::sql_choice! {
+    /// Packs track page dimensions to stay within `sql!`'s 4-parameter builder limit.
+    pub(crate) struct SmartTrackShape {
+        pub(crate) mode: MatchMode,
+        pub(crate) descending: bool,
+        pub(crate) after_cursor: bool,
+    }
+}
+
+droppedneedle_kernel::sql! {
+    /// Resolve referenced artist identifiers through live rows, merged aliases,
+    /// and direct `retired_into_artist_id` pointers in one batched read.
+    /// Binds one JSON array of artist identifiers.
+    pub(crate) CURRENT_ARTISTS = "WITH resolved(asked_id, live_id) AS ( \
+        SELECT q.value, COALESCE( \
+            (SELECT a.id FROM local_artists a \
+             WHERE a.id = q.value AND a.retired_into_artist_id IS NULL), \
+            (SELECT r.id FROM local_artist_aliases x \
+             JOIN local_artists r ON r.id = x.local_artist_id \
+             WHERE x.alias = lower(q.value) AND r.retired_into_artist_id IS NULL LIMIT 1), \
+            (SELECT r.id FROM local_artists a \
+             JOIN local_artists r ON r.id = a.retired_into_artist_id \
+             WHERE a.id = q.value AND r.retired_into_artist_id IS NULL LIMIT 1) \
+        ) FROM json_each(?) q \
+    ) \
+    SELECT r.asked_id AS asked_id, r.live_id AS live_id, a.display_name AS display_name \
+    FROM resolved r \
+    LEFT JOIN local_artists a ON a.id = r.live_id";
+
+    /// Resolved artist row returned by [`CURRENT_ARTISTS`].
+    pub(crate) row ResolvedArtist for [CURRENT_ARTISTS] {
+        asked_id: String,
+        live_id: Option<String>,
+        display_name: Option<String>,
+    }
+
+    /// Covering-index probes (`LIMIT 5001`) deciding whether a positive rule
+    /// arm qualifies for `Seeded` (`<= 5,000`) or falls back to `Catalog`.
+    family TRACK_SEED_PROBE = track_seed_probe;
+
+    /// Seeded track CTE (positive arms for favourite, rating, artist, and genre)
+    /// plus materialized `residual_rules` parsed once per query.
+    /// Binds: `s_fav` (0/1), `user_id`, `s_rating` JSON, `user_id`,
+    /// `s_artist` JSON, `s_genre` JSON, `residual` JSON.
+    pub(crate) fragment TRACK_SEED_WITH = "WITH \
+        seed(track_id) AS MATERIALIZED ( \
+            SELECT fav.item_id \
+            FROM catalog_user_favorites fav \
+            WHERE ? = 1 AND fav.user_id = ? AND fav.item_kind = 'track' \
+            UNION \
+            SELECT ur.item_id \
+            FROM json_each(?) rr \
+            CROSS JOIN catalog_user_ratings ur \
+                ON ur.user_id = ? AND ur.item_kind = 'track' \
+               AND ur.rating BETWEEN CAST(json_extract(rr.value, '$.n1') AS INTEGER) \
+                                 AND CAST(json_extract(rr.value, '$.n2') AS INTEGER) \
+            UNION \
+            SELECT ta.local_track_id \
+            FROM json_each(?) ar \
+            CROSS JOIN local_track_artists ta INDEXED BY idx_local_track_artists_reverse \
+                ON ta.local_artist_id = ar.value \
+            UNION \
+            SELECT g.local_track_id \
+            FROM json_each(?) gn \
+            CROSS JOIN local_track_genres g INDEXED BY idx_local_track_genres_folded \
+                ON g.folded_name = gn.value \
+        ), \
+        residual_rules(k, op, n1, n2, s) AS MATERIALIZED ( \
+            SELECT \
+                json_extract(value, '$.k'), \
+                json_extract(value, '$.op'), \
+                CAST(json_extract(value, '$.n1') AS INTEGER), \
+                CAST(json_extract(value, '$.n2') AS INTEGER), \
+                json_extract(value, '$.s') \
+            FROM json_each(?) \
+        ) ";
+
+    /// Catalog CTE: materializes `residual_rules` once per query without a
+    /// seed CTE. Binds: `residual` JSON.
+    pub(crate) fragment TRACK_CATALOG_WITH = "WITH \
+        residual_rules(k, op, n1, n2, s) AS MATERIALIZED ( \
+            SELECT \
+                json_extract(value, '$.k'), \
+                json_extract(value, '$.op'), \
+                CAST(json_extract(value, '$.n1') AS INTEGER), \
+                CAST(json_extract(value, '$.n2') AS INTEGER), \
+                json_extract(value, '$.s') \
+            FROM json_each(?) \
+        ) ";
+
+    /// Residual single-rule predicate over `t` (`local_tracks`) and `r`
+    /// (`residual_rules`). Binds `user_id` three times (rating unrated,
+    /// rating range, favorite).
+    pub(crate) fragment TRACK_RULE_PRED = "CASE r.k \
+        WHEN 'rating' THEN CASE \
+            WHEN r.op = 'is_unrated' THEN NOT EXISTS ( \
+                SELECT 1 FROM catalog_user_ratings ur \
+                WHERE ur.user_id = ? AND ur.item_kind = 'track' AND ur.item_id = t.id \
+            ) \
+            ELSE EXISTS ( \
+                SELECT 1 FROM catalog_user_ratings ur \
+                WHERE ur.user_id = ? AND ur.item_kind = 'track' AND ur.item_id = t.id \
+                  AND ur.rating BETWEEN r.n1 AND r.n2 \
+            ) \
+        END \
+        WHEN 'favorite' THEN (EXISTS ( \
+            SELECT 1 FROM catalog_user_favorites fav_r \
+            WHERE fav_r.user_id = ? AND fav_r.item_kind = 'track' AND fav_r.item_id = t.id \
+        ) = r.n1) \
+        WHEN 'artist' THEN (EXISTS ( \
+            SELECT 1 FROM local_track_artists ta_r \
+            WHERE ta_r.local_track_id = t.id AND ta_r.local_artist_id = r.s \
+        ) = r.n1) \
+        WHEN 'genre' THEN (EXISTS ( \
+            SELECT 1 FROM local_track_genres g_r \
+            WHERE g_r.local_track_id = t.id AND g_r.folded_name = r.s \
+        ) = r.n1) \
+        ELSE 0 \
+    END";
+
+    /// Optional effective-favourites predicate for `Catalog` queries that do
+    /// not already join `FAVORITE_TRACKS`. Binds `user_id` twice or NULL twice.
+    pub(crate) fragment EFFECTIVE_FAV_PRED = " AND (? IS NULL OR EXISTS ( \
+        SELECT 1 FROM catalog_user_favorites ef \
+        WHERE ef.user_id = ? AND ef.item_kind = 'track' AND ef.item_id = t.id \
+    ))";
+
+    family SMART_TRACK_SEEDED_PAGE_LIKE = smart_track_seeded_page_like;
+    family SMART_TRACK_SEEDED_PAGE_WORDS = smart_track_seeded_page_words;
+    family SMART_TRACK_SEEDED_KEY_AT_LIKE = smart_track_seeded_key_at_like;
+    family SMART_TRACK_SEEDED_KEY_AT_WORDS = smart_track_seeded_key_at_words;
+    family SMART_TRACK_SEEDED_LETTERS_LIKE = smart_track_seeded_letters_like;
+    family SMART_TRACK_SEEDED_LETTERS_WORDS = smart_track_seeded_letters_words;
+    family SMART_TRACK_SEEDED_COUNT_LIKE = smart_track_seeded_count_like;
+    family SMART_TRACK_SEEDED_COUNT_WORDS = smart_track_seeded_count_words;
+
+    family SMART_TRACK_CATALOG_PAGE_LIKE = smart_track_catalog_page_like;
+    family SMART_TRACK_CATALOG_PAGE_WORDS = smart_track_catalog_page_words;
+    family SMART_TRACK_CATALOG_KEY_AT_LIKE = smart_track_catalog_key_at_like;
+    family SMART_TRACK_CATALOG_KEY_AT_WORDS = smart_track_catalog_key_at_words;
+    family SMART_TRACK_CATALOG_LETTERS_LIKE = smart_track_catalog_letters_like;
+    family SMART_TRACK_CATALOG_LETTERS_WORDS = smart_track_catalog_letters_words;
+    family SMART_TRACK_CATALOG_COUNT_LIKE = smart_track_catalog_count_like;
+    family SMART_TRACK_CATALOG_COUNT_WORDS = smart_track_catalog_count_words;
+
+    /// Letter counts returned by the smart track letters families.
+    pub(crate) row SmartLetterCount for family [
+        smart_track_seeded_letters_like,
+        smart_track_seeded_letters_words,
+        smart_track_catalog_letters_like,
+        smart_track_catalog_letters_words,
+    ] {
+        letter: i64,
+        counted: i64,
+    }
+}
+
+/// Capped (`LIMIT 5001`) covering-index probe for one positive track seed arm.
+pub(crate) fn track_seed_probe(probe: TrackSeedProbe) -> String {
+    match probe {
+        TrackSeedProbe::Favorite => "SELECT COUNT(*) FROM ( \
+            SELECT fav.item_id \
+            FROM catalog_user_favorites fav \
+            WHERE fav.user_id = ? AND fav.item_kind = 'track' \
+            LIMIT 5001 \
+        )"
+        .to_owned(),
+        TrackSeedProbe::Rating => "SELECT COUNT(*) FROM ( \
+            SELECT ur.item_id \
+            FROM catalog_user_ratings ur \
+            WHERE ur.user_id = ? AND ur.item_kind = 'track' \
+              AND ur.rating BETWEEN ? AND ? \
+            LIMIT 5001 \
+        )"
+        .to_owned(),
+        TrackSeedProbe::Artist => "SELECT COUNT(*) FROM ( \
+            SELECT ta.local_track_id \
+            FROM local_track_artists ta INDEXED BY idx_local_track_artists_reverse \
+            WHERE ta.local_artist_id = ? \
+            LIMIT 5001 \
+        )"
+        .to_owned(),
+        TrackSeedProbe::Genre => "SELECT COUNT(*) FROM ( \
+            SELECT g.local_track_id \
+            FROM local_track_genres g INDEXED BY idx_local_track_genres_folded \
+            WHERE g.folded_name = ? \
+            LIMIT 5001 \
+        )"
+        .to_owned(),
+    }
+}
+
+fn residual_clause(mode: MatchMode) -> String {
+    match mode {
+        MatchMode::All => format!(
+            " AND NOT EXISTS (SELECT 1 FROM residual_rules r WHERE ({TRACK_RULE_PRED}) IS NOT 1)"
+        ),
+        MatchMode::Any => format!(
+            " AND (NOT EXISTS (SELECT 1 FROM residual_rules) \
+             OR EXISTS (SELECT 1 FROM residual_rules r WHERE ({TRACK_RULE_PRED}) = 1))"
+        ),
+    }
+}
+
+fn seeded_fav_join(sort: TrackSort) -> &'static str {
+    if sort == TrackSort::Favorited {
+        " CROSS JOIN catalog_user_favorites fav \
+            ON fav.user_id = ? AND fav.item_kind = 'track' AND fav.item_id = t.id"
+    } else {
+        ""
+    }
+}
+
+fn seeded_from(sort: TrackSort, with_lookups: bool) -> String {
+    let fav = seeded_fav_join(sort);
+    let lookups = if with_lookups { TRACK_LOOKUPS } else { "" };
+    let seed = if sort == TrackSort::Random {
+        SHUFFLE_SEED
+    } else {
+        ""
+    };
+    let plays = track_play_sort_join(sort);
+    if lookups.is_empty() {
+        format!("FROM seed CROSS JOIN local_tracks t ON t.id = seed.track_id{fav}{seed}{plays}")
+    } else {
+        format!(
+            "FROM seed CROSS JOIN local_tracks t ON t.id = seed.track_id{fav} {lookups}{seed}{plays}"
+        )
+    }
+}
+
+fn catalog_from(sort: TrackSort, with_lookups: bool) -> String {
+    let base = if sort == TrackSort::Favorited {
+        FAVORITE_TRACKS
+    } else {
+        "local_tracks t"
+    };
+    let lookups = if with_lookups { TRACK_LOOKUPS } else { "" };
+    let seed = if sort == TrackSort::Random {
+        SHUFFLE_SEED
+    } else {
+        ""
+    };
+    let plays = track_play_sort_join(sort);
+    if lookups.is_empty() {
+        format!("FROM {base}{seed}{plays}")
+    } else {
+        format!("FROM {base} {lookups}{seed}{plays}")
+    }
+}
+
+fn catalog_fav_pred(sort: TrackSort) -> &'static str {
+    if sort == TrackSort::Favorited {
+        ""
+    } else {
+        EFFECTIVE_FAV_PRED
+    }
+}
+
+fn seeded_page(sort: TrackSort, shape: SmartTrackShape, text: &str) -> String {
+    let keys = track_keys(sort, shape.descending);
+    let residual = residual_clause(shape.mode);
+    format!(
+        "{TRACK_SEED_WITH}SELECT {TRACK_COLUMNS}, {} {} WHERE {text}{TRACK_SCOPE}{residual}{} ORDER BY {} LIMIT ?",
+        key_columns(&keys),
+        seeded_from(sort, true),
+        after(&keys, shape.after_cursor),
+        order_by(&keys),
+    )
+}
+
+fn catalog_page(sort: TrackSort, shape: SmartTrackShape, text: &str) -> String {
+    let keys = track_keys(sort, shape.descending);
+    let fav = catalog_fav_pred(sort);
+    let residual = residual_clause(shape.mode);
+    format!(
+        "{TRACK_CATALOG_WITH}SELECT {TRACK_COLUMNS}, {} {} WHERE {text}{TRACK_SCOPE}{fav}{residual}{} ORDER BY {} LIMIT ?",
+        key_columns(&keys),
+        catalog_from(sort, true),
+        after(&keys, shape.after_cursor),
+        order_by(&keys),
+    )
+}
+
+fn seeded_walk_inner(mode: MatchMode, sort: TrackSort, descending: bool, text: &str) -> String {
+    let keys = track_keys(sort, descending);
+    let residual = residual_clause(mode);
+    format!(
+        "SELECT {} {} WHERE {text}{TRACK_SCOPE}{residual} ORDER BY {} LIMIT ?",
+        key_columns(&keys),
+        seeded_from(sort, false),
+        order_by(&keys),
+    )
+}
+
+fn catalog_walk_inner(mode: MatchMode, sort: TrackSort, descending: bool, text: &str) -> String {
+    let keys = track_keys(sort, descending);
+    let fav = catalog_fav_pred(sort);
+    let residual = residual_clause(mode);
+    format!(
+        "SELECT {} {} WHERE {text}{TRACK_SCOPE}{fav}{residual} ORDER BY {} LIMIT ?",
+        key_columns(&keys),
+        catalog_from(sort, false),
+        order_by(&keys),
+    )
+}
+
+pub(crate) fn smart_track_seeded_page_like(sort: TrackSort, shape: SmartTrackShape) -> String {
+    seeded_page(sort, shape, TRACK_LIKE)
+}
+
+pub(crate) fn smart_track_seeded_page_words(
+    short: ListLen,
+    sort: TrackSort,
+    shape: SmartTrackShape,
+) -> String {
+    seeded_page(sort, shape, &track_words(short))
+}
+
+pub(crate) fn smart_track_seeded_key_at_like(
+    mode: MatchMode,
+    sort: TrackSort,
+    descending: bool,
+) -> String {
+    format!(
+        "{TRACK_SEED_WITH}{}",
+        key_at(seeded_walk_inner(mode, sort, descending, TRACK_LIKE))
+    )
+}
+
+pub(crate) fn smart_track_seeded_key_at_words(
+    short: ListLen,
+    mode: MatchMode,
+    sort: TrackSort,
+    descending: bool,
+) -> String {
+    format!(
+        "{TRACK_SEED_WITH}{}",
+        key_at(seeded_walk_inner(
+            mode,
+            sort,
+            descending,
+            &track_words(short)
+        ))
+    )
+}
+
+pub(crate) fn smart_track_seeded_letters_like(mode: MatchMode, sort: TrackSort) -> String {
+    let walk = seeded_walk_inner(mode, sort, false, TRACK_LIKE);
+    format!(
+        "{TRACK_SEED_WITH}SELECT {LETTER_BUCKET} AS letter, COUNT(*) AS counted FROM ({walk}) GROUP BY letter"
+    )
+}
+
+pub(crate) fn smart_track_seeded_letters_words(
+    short: ListLen,
+    mode: MatchMode,
+    sort: TrackSort,
+) -> String {
+    let walk = seeded_walk_inner(mode, sort, false, &track_words(short));
+    format!(
+        "{TRACK_SEED_WITH}SELECT {LETTER_BUCKET} AS letter, COUNT(*) AS counted FROM ({walk}) GROUP BY letter"
+    )
+}
+
+pub(crate) fn smart_track_seeded_count_like(mode: MatchMode) -> String {
+    let residual = residual_clause(mode);
+    format!(
+        "{TRACK_SEED_WITH}SELECT COUNT(*) FROM seed CROSS JOIN local_tracks t ON t.id = seed.track_id WHERE {TRACK_LIKE}{TRACK_SCOPE}{residual}"
+    )
+}
+
+pub(crate) fn smart_track_seeded_count_words(short: ListLen, mode: MatchMode) -> String {
+    let residual = residual_clause(mode);
+    format!(
+        "{TRACK_SEED_WITH}SELECT COUNT(*) FROM seed CROSS JOIN local_tracks t ON t.id = seed.track_id WHERE {}{TRACK_SCOPE}{residual}",
+        track_words(short)
+    )
+}
+
+pub(crate) fn smart_track_catalog_page_like(sort: TrackSort, shape: SmartTrackShape) -> String {
+    catalog_page(sort, shape, TRACK_LIKE)
+}
+
+pub(crate) fn smart_track_catalog_page_words(
+    short: ListLen,
+    sort: TrackSort,
+    shape: SmartTrackShape,
+) -> String {
+    catalog_page(sort, shape, &track_words(short))
+}
+
+pub(crate) fn smart_track_catalog_key_at_like(
+    mode: MatchMode,
+    sort: TrackSort,
+    descending: bool,
+) -> String {
+    let text = format!("{LIVE_TRACK_WALK}{TRACK_TEXT_LIKE}");
+    format!(
+        "{TRACK_CATALOG_WITH}{}",
+        key_at(catalog_walk_inner(mode, sort, descending, &text))
+    )
+}
+
+pub(crate) fn smart_track_catalog_key_at_words(
+    short: ListLen,
+    mode: MatchMode,
+    sort: TrackSort,
+    descending: bool,
+) -> String {
+    let text = live_track_words(LIVE_TRACK_WALK, short);
+    format!(
+        "{TRACK_CATALOG_WITH}{}",
+        key_at(catalog_walk_inner(mode, sort, descending, &text))
+    )
+}
+
+pub(crate) fn smart_track_catalog_letters_like(mode: MatchMode, sort: TrackSort) -> String {
+    let text = format!("{LIVE_TRACK_WALK}{TRACK_TEXT_LIKE}");
+    let walk = catalog_walk_inner(mode, sort, false, &text);
+    format!(
+        "{TRACK_CATALOG_WITH}SELECT {LETTER_BUCKET} AS letter, COUNT(*) AS counted FROM ({walk}) GROUP BY letter"
+    )
+}
+
+pub(crate) fn smart_track_catalog_letters_words(
+    short: ListLen,
+    mode: MatchMode,
+    sort: TrackSort,
+) -> String {
+    let text = live_track_words(LIVE_TRACK_WALK, short);
+    let walk = catalog_walk_inner(mode, sort, false, &text);
+    format!(
+        "{TRACK_CATALOG_WITH}SELECT {LETTER_BUCKET} AS letter, COUNT(*) AS counted FROM ({walk}) GROUP BY letter"
+    )
+}
+
+pub(crate) fn smart_track_catalog_count_like(mode: MatchMode) -> String {
+    let residual = residual_clause(mode);
+    format!(
+        "{TRACK_CATALOG_WITH}SELECT COUNT(*) FROM local_tracks t WHERE {TRACK_LIKE}{TRACK_SCOPE}{EFFECTIVE_FAV_PRED}{residual}"
+    )
+}
+
+pub(crate) fn smart_track_catalog_count_words(short: ListLen, mode: MatchMode) -> String {
+    let residual = residual_clause(mode);
+    format!(
+        "{TRACK_CATALOG_WITH}SELECT COUNT(*) FROM local_tracks t WHERE {}{TRACK_SCOPE}{EFFECTIVE_FAV_PRED}{residual}",
+        track_words(short)
+    )
+}

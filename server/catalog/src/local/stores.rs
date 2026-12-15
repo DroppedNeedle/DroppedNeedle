@@ -189,6 +189,15 @@ impl ArtistBounds {
     }
 }
 
+/// Compound smart rules evaluated for one caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackRulesFilter {
+    /// Whose ratings and favourites the rules read.
+    pub user_id: String,
+    /// Validated rule group.
+    pub group: super::rules::TrackRuleGroup,
+}
+
 /// Track list filter.
 #[derive(Debug, Clone, Default)]
 pub struct TrackFilter {
@@ -211,6 +220,8 @@ pub struct TrackFilter {
     pub rating: Option<RatingBound>,
     /// Restrict to this user's favourites.
     pub favorites_of: Option<String>,
+    /// Compound smart rules evaluated for one caller.
+    pub rules: Option<TrackRulesFilter>,
 }
 
 /// One library album with its streamable-only aggregates: what the album

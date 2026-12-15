@@ -1,8 +1,11 @@
 <!--
-	A paper pill naming one thing a person chose (an artist they love), with
-	a round picture, the name and a remove button whose target is 44 px.
-	`picture` draws the picture, at most 2rem. `removing`
-	holds the button while the removal is on its way.
+	A pill naming one thing a person chose (an artist they love, an active
+	filter rule), with an optional round picture, the name and a remove
+	button whose target is 44 px. `picture` draws the picture, at most 2rem;
+	omitting it adds left padding so text does not sit flush against the pill
+	edge. `surface` is `'paper'` by default (for PaperPanel) or `'base'` for
+	page/sheet stock across dark, light and midnight themes. `removing` holds
+	the button while the removal is on its way.
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
@@ -12,14 +15,15 @@
 	interface Props {
 		name: string;
 		picture?: Snippet;
+		surface?: 'paper' | 'base';
 		removing?: boolean;
 		onremove: () => void;
 	}
 
-	let { name, picture, removing = false, onremove }: Props = $props();
+	let { name, picture, surface = 'paper', removing = false, onremove }: Props = $props();
 </script>
 
-<span class="dn-name-tag">
+<span class="dn-name-tag" data-surface={surface} data-has-picture={picture ? 'true' : 'false'}>
 	{#if picture}
 		<span class="dn-name-tag__picture">{@render picture()}</span>
 	{/if}
@@ -42,11 +46,19 @@
 		gap: 0.5rem;
 		max-width: 100%;
 		min-height: 2.75rem;
-		padding: 0 0 0 0.25rem;
+		padding: 0 0 0 0.75rem;
 		border: 1px solid var(--dn-paper-border);
 		border-radius: 999px;
 		background: var(--dn-paper-white);
 		color: var(--dn-paper-content);
+	}
+	.dn-name-tag[data-has-picture='true'] {
+		padding-left: 0.25rem;
+	}
+	.dn-name-tag[data-surface='base'] {
+		border-color: var(--dn-line);
+		background: var(--color-base-200);
+		color: var(--color-base-content);
 	}
 	.dn-name-tag__picture {
 		display: inline-flex;

@@ -26,6 +26,7 @@ pub mod models;
 mod perf_tests;
 mod play_totals;
 pub mod player;
+pub mod rules;
 pub mod services;
 pub(crate) mod sql;
 pub mod sqlite;
