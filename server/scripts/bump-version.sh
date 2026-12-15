@@ -60,16 +60,25 @@ def update_tool_toml(text: str) -> str:
 
 rewrite(root / "server" / "tool" / "Cargo.toml", update_tool_toml)
 
-# 3. server/Cargo.lock: only local workspace [[package]] blocks (no source line).
+# 3. server/Cargo.lock: only workspace [[package]] blocks whose Cargo.toml uses
+# version.workspace = true (skips fixed-version helper crates like droppedneedle-testkit).
+workspace_packages = set()
+for cargo_toml in (root / "server").glob("**/Cargo.toml"):
+    content = cargo_toml.read_text(encoding="utf-8")
+    if re.search(r"^\s*version\.workspace\s*=\s*true\s*$", content, flags=re.MULTILINE):
+        pkg_section = re.search(r"^\s*\[package\]\s*$(.*?)(?=^\s*\[|\Z)", content, flags=re.MULTILINE | re.DOTALL)
+        if pkg_section:
+            name_m = re.search(r'^\s*name\s*=\s*"([^"]+)"', pkg_section.group(1), flags=re.MULTILINE)
+            if name_m:
+                workspace_packages.add(name_m.group(1))
+
 def update_lock(text: str) -> str:
     blocks = text.split("\n[[package]]\n")
     updated = [blocks[0]]
     for block in blocks[1:]:
         name_m = re.search(r'^name\s*=\s*"([^"]+)"', block, flags=re.MULTILINE)
         has_source = re.search(r'^source\s*=', block, flags=re.MULTILINE) is not None
-        if name_m and not has_source and (
-            name_m.group(1) == "droppedneedle" or name_m.group(1).startswith("droppedneedle-")
-        ):
+        if name_m and not has_source and name_m.group(1) in workspace_packages:
             block = re.sub(
                 r'^(version\s*=\s*")[^"]+(")',
                 rf'\g<1>{new_version}\2',
