@@ -39,12 +39,13 @@ const props = () => ({
 	data: { primarySource: 'listenbrainz' as const, user: authStore.user }
 });
 
-// Two pages of matches: Side A, then Side B after the cursor. `rule.min`
+// Two pages of matches: Side A, then Side B after the cursor. `rule`
 // stands for the saved rule, which another client may change.
-function routes(rule = { min: 5 }) {
+function routes(rule = { min: 5, revision: 1 }) {
 	const definition = () => ({
 		id: 'ratings',
 		name: 'Keepers',
+		revision: rule.revision,
 		min_rating: rule.min,
 		track_count: 2,
 		cover_urls: []
@@ -59,8 +60,16 @@ function routes(rule = { min: 5 }) {
 						next_cursor: 'next',
 						total: 2
 					},
-		'PUT /api/v3/smart-playlists/{playlist_id}': ({ body }) => {
+		'PUT /api/v3/smart-playlists/{playlist_id}': ({ body, query }) => {
+			if (query.get('expected_revision') !== String(rule.revision)) {
+				return apiError(
+					409,
+					'CONFLICT',
+					'This smart playlist has changed. Open it again before making changes.'
+				);
+			}
 			rule.min = (body as { min_rating: number }).min_rating;
+			rule.revision++;
 			return definition();
 		},
 		'DELETE /api/v3/smart-playlists/{playlist_id}': undefined,
@@ -108,6 +117,7 @@ it('stops reading on when a page fails, and reads it again on Retry', async () =
 		'GET /api/v3/smart-playlists/{playlist_id}': {
 			id: 'ratings',
 			name: 'Keepers',
+			revision: 1,
 			min_rating: 5,
 			track_count: 2,
 			cover_urls: []
@@ -136,7 +146,7 @@ it('stops reading on when a page fails, and reads it again on Retry', async () =
 });
 
 it('starts again from the first match when the rule changes', async () => {
-	const rule = { min: 5 };
+	const rule = { min: 5, revision: 1 };
 	const api = routes(rule);
 	const view = await renderWithQuery(SmartPlaylistPage, props());
 	await expect.element(page.getByText('Side A', { exact: true })).toBeVisible();
@@ -150,12 +160,28 @@ it('starts again from the first match when the rule changes', async () => {
 		name: 'Keepers',
 		min_rating: 4
 	});
+	expect(
+		api.calls('PUT /api/v3/smart-playlists/{playlist_id}')[0]?.query.get('expected_revision')
+	).toBe('1');
+
+	// A stale save shows the conflict message and refreshes the definition.
+	await page.getByRole('button', { name: 'Edit rule' }).click();
+	rule.min = 3;
+	rule.revision = 3;
+	await page.getByRole('combobox', { name: 'My rating is at least' }).selectOptions('2');
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect
+		.element(page.getByRole('alert'))
+		.toHaveTextContent('This smart playlist has changed. Open it again before making changes.');
+	await page.getByRole('button', { name: 'Cancel' }).click();
+	await expect.element(page.getByText('Rated 3+ stars')).toBeVisible();
 
 	// Another signed-in client changes the rule while this page is closed.
 	await view.unmount();
-	rule.min = 3;
+	rule.min = 2;
+	rule.revision = 4;
 	await renderWithQuery(SmartPlaylistPage, props(), { client: view.client });
-	await expect.element(page.getByText('Rated 3+ stars')).toBeVisible();
+	await expect.element(page.getByText('Rated 2+ stars')).toBeVisible();
 });
 
 it('queues every match for Play All and Shuffle, not one page', async () => {
@@ -193,6 +219,9 @@ it('deletes the playlist behind a plain confirm and goes back to Playlists', asy
 
 	await expect.poll(() => testGoto.mock.calls.at(-1)?.[0]).toBe('/playlists');
 	expect(api.calls('DELETE /api/v3/smart-playlists/{playlist_id}')).toHaveLength(1);
+	expect(
+		api.calls('DELETE /api/v3/smart-playlists/{playlist_id}')[0]?.query.get('expected_revision')
+	).toBe('1');
 	// Back to the deleted playlist's page shows nothing kept from before.
 	expect(client.getQueryData(keys.smartDetail('owner', 'ratings'))).toBeUndefined();
 	expect(client.getQueryData(keys.smartTracks('owner', 'ratings'))).toBeUndefined();

@@ -86,6 +86,7 @@ fn deps(beside: &AuthRig, db: &Db, lyrics: Option<Arc<dyn LyricsPort>>) -> Libra
         upgrade_policy: beside.config.live(),
         covers,
         releases,
+        clock: Arc::clone(&beside.platform.clock),
     }
 }
 

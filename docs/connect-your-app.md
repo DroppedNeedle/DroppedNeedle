@@ -101,6 +101,17 @@ A minimum of 1 through 5 stars is supported. The response includes the new playl
 `GET`, `PUT` and `DELETE` on `/api/v3/smart-playlists/{id}` to read, replace or
 remove a definition.
 
+Each definition has a `revision` starting at 1. Send the revision you read as
+`expected_revision` on a `PUT` or `DELETE` to guard against edits from another
+device. A stale revision returns HTTP 409; read the current definition before
+retrying a change.
+
+Clients can send a UUID as `idempotency_key` on create. Retrying the same
+request returns its existing playlist with HTTP 200. Reusing that key with a
+different request, or for a deleted playlist within 30 days of the original
+create, returns HTTP 409. Deleted playlist receipts expire 30 days after the
+original create so keys are not held forever.
+
 Read matching tracks at `GET /api/v3/smart-playlists/{id}/tracks?limit=50`.
 Follow `next_cursor` as the next request's `cursor` until it is null. A page holds at most
 500 tracks. The playlist can span any number of pages, and reads reflect current

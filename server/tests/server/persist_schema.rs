@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 229);
+    assert_eq!(table_names(&connection).len(), 230);
     assert_eq!(
         scalar(
             &connection,
@@ -646,7 +646,111 @@ const SHIPPED: &[(&str, &str)] = &[
         "0218_split_joined_genres.sql",
         "018e7a1be870e99ad412ac6cec87ef9a2c4178c5560c14f75b654ea15def7d25",
     ),
+    (
+        "0219_smart_playlist_sync.sql",
+        "4cb8f56a7fd3a93cae11cce82d431fa851fbd92162aec1a8bb67890e5411f221",
+    ),
 ];
+
+/// 0219 adds optimistic revision tracking and time-bounded create-retry
+/// receipts: existing smart playlists keep their rows at revision 1, deleted
+/// playlists leave tombstones via ON DELETE SET NULL, and pruning uses the
+/// partial expiry index.
+#[test]
+fn smart_playlist_sync_upgrade_keeps_rules_and_indexes_tombstones() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 219)
+        .expect("migration 219");
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO auth_users (id, display_name, role, created_at) VALUES ('u', 'Listener', 'trusted', 1);
+         INSERT INTO catalog_smart_playlists (id, user_id, name, min_rating) VALUES ('p', 'u', 'Liked', 4);",
+    )
+    .unwrap();
+
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+    assert_eq!(scalar(&conn, "PRAGMA user_version"), 219);
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT count(*) FROM catalog_smart_playlists WHERE id = 'p' AND name = 'Liked' AND min_rating = 4 AND revision = 1"
+        ),
+        1
+    );
+    assert_eq!(
+        scalar(&conn, "SELECT count(*) FROM catalog_smart_playlist_creates"),
+        0
+    );
+    assert!(
+        conn.execute(
+            "UPDATE catalog_smart_playlists SET revision = 0 WHERE id = 'p'",
+            [],
+        )
+        .is_err(),
+        "revision CHECK rejects values below 1"
+    );
+    assert!(
+        conn.execute(
+            "INSERT INTO catalog_smart_playlist_creates (user_id, idempotency_key, request_hash, playlist_id, created_at)
+             VALUES ('u', '   ', 'abc', 'p', 1000)",
+            [],
+        )
+        .is_err(),
+        "idempotency_key CHECK rejects blank keys"
+    );
+
+    conn.execute(
+        "INSERT INTO catalog_smart_playlist_creates (user_id, idempotency_key, request_hash, playlist_id, created_at)
+         VALUES ('u', '11111111-1111-4111-8111-111111111111', 'deadbeef', 'p', 1000)",
+        [],
+    )
+    .unwrap();
+    conn.execute("DELETE FROM catalog_smart_playlists WHERE id = 'p'", [])
+        .unwrap();
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT count(*) FROM catalog_smart_playlist_creates
+             WHERE user_id = 'u' AND idempotency_key = '11111111-1111-4111-8111-111111111111'
+               AND playlist_id IS NULL AND request_hash = 'deadbeef' AND created_at = 1000"
+        ),
+        1,
+        "deleting a smart playlist preserves its tombstone with playlist_id = NULL"
+    );
+
+    let plan: Vec<String> = conn
+        .prepare(
+            "EXPLAIN QUERY PLAN
+             DELETE FROM catalog_smart_playlist_creates
+             WHERE user_id = ?1 AND playlist_id IS NULL AND created_at <= ?2",
+        )
+        .unwrap()
+        .query_map(rusqlite::params!["u", 2000_i64], |row| {
+            row.get::<_, String>(3)
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|step| step.contains("idx_smart_playlist_creates_deleted_expiry")),
+        "tombstone prune must use idx_smart_playlist_creates_deleted_expiry, got {plan:?}"
+    );
+
+    conn.execute("DELETE FROM auth_users WHERE id = 'u'", [])
+        .unwrap();
+    assert_eq!(
+        scalar(&conn, "SELECT count(*) FROM catalog_smart_playlist_creates"),
+        0,
+        "deleting the user cascades to create receipts"
+    );
+}
 
 /// 0217 adds `members_steer`: a live Jam defaults to off (0) and any value
 /// outside 0..=1 is refused.
@@ -6550,6 +6654,8 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("catalog_playlist_source_songs", "playlist_id", "catalog_playlists", "CASCADE"),
     ("catalog_playlist_tracks", "playlist_id", "catalog_playlists", "CASCADE"),
     ("catalog_playlists", "user_id", "auth_users", "CASCADE"),
+    ("catalog_smart_playlist_creates", "user_id", "auth_users", "CASCADE"),
+    ("catalog_smart_playlist_creates", "playlist_id", "catalog_smart_playlists", "SET NULL"),
     ("catalog_smart_playlists", "user_id", "auth_users", "CASCADE"),
     ("catalog_rotation_lists", "playlist_id", "catalog_playlists", "SET NULL"),
     ("catalog_rotation_lists", "user_id", "auth_users", "CASCADE"),

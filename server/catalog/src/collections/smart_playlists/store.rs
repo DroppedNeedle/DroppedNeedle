@@ -1,20 +1,28 @@
 //! Every statement takes the caller's id, including updates and deletes.
 use std::collections::HashSet;
 
-use droppedneedle_kernel::db::{Db, Lane};
+use droppedneedle_kernel::{
+    clock::Clock,
+    db::{Db, Lane},
+};
 use rusqlite::{OptionalExtension, params};
+use sha2::{Digest, Sha256};
 
 use super::SmartPlaylist;
-use crate::collections::{db::StoreError, sql};
+use crate::collections::{db::StoreError, error::CollectionsError, sql};
 
 /// Maximum saved smart playlists per user, keeping list reads bounded.
 pub(super) const MAX_SMART_PLAYLISTS: i64 = 100;
+
+/// Retention window for deleted create-key tombstones before opportunistic pruning.
+const DELETED_CREATE_KEY_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 /// Stored definition of one smart playlist without computed track count or covers.
 pub(super) struct SmartPlaylistDef {
     pub id: String,
     pub name: String,
     pub min_rating: u8,
+    pub revision: i64,
 }
 
 impl From<sql::SmartPlaylistRow> for SmartPlaylistDef {
@@ -23,6 +31,7 @@ impl From<sql::SmartPlaylistRow> for SmartPlaylistDef {
             id: row.id,
             name: row.name,
             min_rating: row.min_rating,
+            revision: row.revision,
         }
     }
 }
@@ -31,6 +40,10 @@ impl From<sql::SmartPlaylistRow> for SmartPlaylistDef {
 pub(super) enum CreateOutcome {
     /// Stored and returned (summary read runs on the read pool after commit).
     Created(SmartPlaylistDef),
+    /// An equivalent earlier create still has a live playlist.
+    Reused(SmartPlaylistDef),
+    /// Key belongs to a different payload or a deleted playlist within the TTL.
+    KeyConflict,
     /// The user already has [`MAX_SMART_PLAYLISTS`] saved rules.
     LimitReached,
 }
@@ -112,6 +125,7 @@ impl RatingSummary {
         }
         SmartPlaylist {
             id: def.id,
+            revision: def.revision,
             name: def.name,
             min_rating: def.min_rating,
             track_count,
@@ -122,7 +136,35 @@ impl RatingSummary {
 
 pub(super) struct Owned<'a> {
     pub db: &'a Db,
+    pub clock: &'a dyn Clock,
     pub user_id: String,
+}
+
+/// The comparison and the following write share the same transaction.
+fn revision_conflict(
+    tx: &rusqlite::Transaction<'_>,
+    user_id: &str,
+    id: &str,
+    expected: Option<i64>,
+) -> Result<Option<CollectionsError>, StoreError> {
+    if let Some(expected) = expected {
+        let current = tx
+            .query_row(
+                sql::GET_SMART.text(),
+                params![user_id, id],
+                sql::SmartPlaylistRow::read,
+            )
+            .optional()?;
+        return Ok(match current {
+            None => Some(CollectionsError::NotFound),
+            Some(current) if current.revision != expected => Some(CollectionsError::Conflict {
+                message: "This smart playlist has changed. Open it again before making changes."
+                    .to_owned(),
+            }),
+            Some(_) => None,
+        });
+    }
+    Ok(None)
 }
 
 impl Owned<'_> {
@@ -196,10 +238,52 @@ impl Owned<'_> {
             .await
     }
 
-    pub async fn create(self, name: String, min_rating: u8) -> Result<CreateOutcome, StoreError> {
+    pub async fn create(
+        self,
+        name: String,
+        min_rating: u8,
+        idempotency_key: Option<uuid::Uuid>,
+    ) -> Result<CreateOutcome, StoreError> {
         let id = uuid::Uuid::new_v4().to_string();
+        let intent = idempotency_key.map(|key| {
+            let hash = hex::encode(
+                Sha256::new()
+                    .chain_update([min_rating])
+                    .chain_update(name.as_bytes())
+                    .finalize(),
+            );
+            (key.to_string(), hash)
+        });
+        let now_ms = self.clock.now_ms();
+        let cutoff_ms = now_ms.saturating_sub(DELETED_CREATE_KEY_TTL_MS);
         self.db
             .write(Lane::Foreground, "create smart playlist", move |tx| {
+                if let Some((key, hash)) = &intent {
+                    tx.execute(
+                        sql::PRUNE_SMART_CREATES.text(),
+                        params![&self.user_id, cutoff_ms],
+                    )?;
+                    let receipt = tx
+                        .query_row(
+                            sql::GET_SMART_CREATE.text(),
+                            params![&self.user_id, key],
+                            sql::SmartCreateRow::read,
+                        )
+                        .optional()?;
+                    if let Some(receipt) = receipt {
+                        if let Some(playlist_id) = receipt.playlist_id
+                            && receipt.request_hash == *hash
+                        {
+                            let row = tx.query_row(
+                                sql::GET_SMART.text(),
+                                params![&self.user_id, playlist_id],
+                                sql::SmartPlaylistRow::read,
+                            )?;
+                            return Ok(CreateOutcome::Reused(row.into()));
+                        }
+                        return Ok(CreateOutcome::KeyConflict);
+                    }
+                }
                 let count: i64 =
                     tx.query_row(sql::COUNT_SMART.text(), [&self.user_id], |row| row.get(0))?;
                 if count >= MAX_SMART_PLAYLISTS {
@@ -209,10 +293,17 @@ impl Owned<'_> {
                     sql::INSERT_SMART.text(),
                     params![&self.user_id, &id, &name, min_rating],
                 )?;
+                if let Some((key, hash)) = intent {
+                    tx.execute(
+                        sql::RECORD_SMART_CREATE.text(),
+                        params![&self.user_id, key, hash, &id, now_ms],
+                    )?;
+                }
                 Ok(CreateOutcome::Created(SmartPlaylistDef {
                     id,
                     name,
                     min_rating,
+                    revision: 1,
                 }))
             })
             .await
@@ -223,32 +314,42 @@ impl Owned<'_> {
         id: String,
         name: String,
         min_rating: u8,
-    ) -> Result<Option<SmartPlaylistDef>, StoreError> {
+        expected_revision: Option<i64>,
+    ) -> Result<SmartPlaylistDef, CollectionsError> {
         self.db
-            .write(Lane::Foreground, "update smart playlist", move |tx| {
-                let changed = tx.execute(
-                    sql::UPDATE_SMART.text(),
-                    params![&self.user_id, &id, &name, min_rating],
-                )?;
-                if changed == 0 {
-                    return Ok(None);
+            .write::<_, StoreError, _>(Lane::Foreground, "update smart playlist", move |tx| {
+                if let Some(error) = revision_conflict(tx, &self.user_id, &id, expected_revision)? {
+                    return Ok(Err(error));
                 }
-                Ok(Some(SmartPlaylistDef {
-                    id,
-                    name,
-                    min_rating,
-                }))
+                let row = tx
+                    .query_row(
+                        sql::UPDATE_SMART.text(),
+                        params![&self.user_id, &id, &name, min_rating],
+                        sql::SmartPlaylistRow::read,
+                    )
+                    .optional()?;
+                Ok(row
+                    .map(SmartPlaylistDef::from)
+                    .ok_or(CollectionsError::NotFound))
             })
-            .await
+            .await?
     }
 
-    pub async fn delete(self, id: String) -> Result<bool, StoreError> {
-        let changed = self
-            .db
+    pub async fn delete(
+        self,
+        id: String,
+        expected_revision: Option<i64>,
+    ) -> Result<(), CollectionsError> {
+        self.db
             .write::<_, StoreError, _>(Lane::Foreground, "delete smart playlist", move |tx| {
-                Ok(tx.execute(sql::DELETE_SMART.text(), params![self.user_id, id])?)
+                if let Some(error) = revision_conflict(tx, &self.user_id, &id, expected_revision)? {
+                    return Ok(Err(error));
+                }
+                let changed = tx.execute(sql::DELETE_SMART.text(), params![self.user_id, id])?;
+                Ok((changed != 0)
+                    .then_some(())
+                    .ok_or(CollectionsError::NotFound))
             })
-            .await?;
-        Ok(changed > 0)
+            .await?
     }
 }

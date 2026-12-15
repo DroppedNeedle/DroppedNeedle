@@ -251,12 +251,13 @@ fn library_deps(
             catalog.clone(),
             files,
             online,
-            clock,
+            Arc::clone(&clock),
         )),
         catalog,
         upgrade_policy: settings.live(),
         covers,
         releases,
+        clock,
     }
 }
 

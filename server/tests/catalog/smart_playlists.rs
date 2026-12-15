@@ -1,9 +1,26 @@
 //! Saved rules use live account ratings and page independently of the library size.
-use axum::http::StatusCode;
-use serde_json::json;
 use std::collections::HashSet;
+use std::sync::Arc;
 
-use crate::common::TestApp;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use droppedneedle_auth::{session::store::SessionKind, users::roles::Role};
+use droppedneedle_catalog::{
+    collections::smart_playlists,
+    local::{LibraryDeps, store::LocalCatalog},
+    lyrics::LyricsService,
+};
+use droppedneedle_library::scan::coordinator::SharedResolver;
+use droppedneedle_media::stream::local_files::LibraryFiles;
+use serde_json::{Value, json};
+use tower::ServiceExt as _;
+
+use crate::common::{
+    TestApp,
+    auth::{AuthRig, test_principal, with_test_principal},
+    bundles::NoOnlineLyrics,
+    request_scope,
+};
 
 const BASE: &str = "/api/v3/smart-playlists";
 
@@ -33,9 +50,64 @@ async fn smart_playlists_scopes_cap_metadata_and_paging() {
     app.stop().await;
 }
 
+async fn phase_create_keys_are_account_scoped(app: &TestApp, ada: &str, bob: &str) {
+    let ada_auth = [("authorization", ada)];
+    let bob_auth = [("authorization", bob)];
+    for bad_key in ["", "   ", "not-a-uuid"] {
+        let (status, _) = app
+            .call(
+                "POST",
+                BASE,
+                &ada_auth,
+                Some(json!({"name": "Bad key", "min_rating": 5, "idempotency_key": bad_key})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "bad key: {bad_key:?}");
+    }
+
+    let key = "ad8c9ec9-6089-4bc5-8818-fe701d38e01e";
+    let body = json!({"name":"Five stars","min_rating":5,"idempotency_key":key});
+
+    let (left, right) = tokio::join!(
+        app.call("POST", BASE, &ada_auth, Some(body.clone())),
+        app.call("POST", BASE, &ada_auth, Some(body.clone()))
+    );
+    let statuses = [left.0, right.0];
+    assert!(
+        statuses.contains(&StatusCode::CREATED) && statuses.contains(&StatusCode::OK),
+        "expected one 201 and one 200, got {statuses:?}"
+    );
+    assert_eq!(left.1["id"], right.1["id"]);
+    assert_eq!(left.1["revision"], 1);
+
+    let (status, separate) = app.call("POST", BASE, &bob_auth, Some(body.clone())).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_ne!(left.1["id"], separate["id"]);
+    let separate_id = separate["id"].as_str().unwrap();
+    let (status, _) = app
+        .call("DELETE", &format!("{BASE}/{separate_id}"), &bob_auth, None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let mut changed = body.clone();
+    changed["name"] = json!("Other rule");
+    let (status, _) = app.call("POST", BASE, &ada_auth, Some(changed)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let id = left.1["id"].as_str().unwrap();
+    let (status, _) = app
+        .call("DELETE", &format!("{BASE}/{id}"), &ada_auth, None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    // Deleted tombstone blocks resurrection within the 30-day TTL.
+    let (status, _) = app.call("POST", BASE, &ada_auth, Some(body)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
 async fn phase_rated_tracks_paging_and_rating_changes(app: &TestApp) {
     let ada = app.login_user("page-ada").await;
     let bob = app.login_user("page-bob").await;
+    phase_create_keys_are_account_scoped(app, &ada.authorization, &bob.authorization).await;
     let auth = [("authorization", ada.authorization.as_str())];
     // Equal titles throughout exercise the file-id tie breaker at every boundary.
     app.seed(
@@ -84,6 +156,7 @@ async fn phase_rated_tracks_paging_and_rating_changes(app: &TestApp) {
         .await;
     assert_eq!(status, StatusCode::CREATED, "{def}");
     assert_eq!(def["name"], "Five stars");
+    assert_eq!(def["revision"], 1);
     let (status, others) = app
         .call("GET", BASE, &[("authorization", &bob.authorization)], None)
         .await;
@@ -133,16 +206,64 @@ async fn phase_rated_tracks_paging_and_rating_changes(app: &TestApp) {
     assert_eq!(page["items"][0]["id"], "t00002");
 
     let definition = format!("{BASE}/{}", def["id"].as_str().unwrap());
+    for bad in [0_i64, -1] {
+        for (method, body) in [
+            ("PUT", Some(json!({"name":"Bad rev", "min_rating":4}))),
+            ("DELETE", None),
+        ] {
+            let (status, _) = app
+                .call(
+                    method,
+                    &format!("{definition}?expected_revision={bad}"),
+                    &auth,
+                    body,
+                )
+                .await;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "{method} expected_revision={bad}"
+            );
+        }
+    }
+
     let (status, changed) = app
         .call(
             "PUT",
-            &definition,
+            &format!("{definition}?expected_revision=1"),
             &auth,
             Some(json!({"name":"Four and five", "min_rating":4})),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(changed["id"], def["id"]);
+    assert_eq!(changed["revision"], 2);
+    for (method, body) in [
+        ("PUT", Some(json!({"name":"Old client", "min_rating":5}))),
+        ("DELETE", None),
+    ] {
+        let (status, _) = app
+            .call(
+                method,
+                &format!("{definition}?expected_revision=1"),
+                &auth,
+                body.clone(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, _) = app
+            .call(
+                method,
+                &format!("{definition}?expected_revision=2"),
+                &[("authorization", &bob.authorization)],
+                body,
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    let (status, unchanged) = app.call("GET", &definition, &auth, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(unchanged, changed);
     let (status, _) = app
         .call("GET", &format!("{path}?cursor={first_cursor}"), &auth, None)
         .await;
@@ -153,6 +274,32 @@ async fn phase_rated_tracks_paging_and_rating_changes(app: &TestApp) {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(page["total"], 10000);
     assert_eq!(page["items"][0]["id"], "t00001");
+    let rev2_cursor = page["next_cursor"].as_str().unwrap();
+
+    // Editing only the name bumps revision and invalidates the previous cursor.
+    let (status, renamed) = app
+        .call(
+            "PUT",
+            &format!("{definition}?expected_revision=2"),
+            &auth,
+            Some(json!({"name":"Renamed", "min_rating":4})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(renamed["revision"], 3);
+    let (status, _) = app
+        .call("GET", &format!("{path}?cursor={rev2_cursor}"), &auth, None)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = app
+        .call(
+            "DELETE",
+            &format!("{definition}?expected_revision=3"),
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
 async fn phase_per_user_cap(app: &TestApp) {
@@ -169,17 +316,21 @@ async fn phase_per_user_cap(app: &TestApp) {
     )
     .await;
 
-    // The 100th saved rule succeeds.
+    // The 100th saved rule succeeds, and retrying its key at the cap returns it.
+    let hundredth_key = "5bdf61c2-bbf0-4b34-a8c7-e56a363eb1f0";
+    let hundredth_body =
+        json!({"name": "Rule 100", "min_rating": 5, "idempotency_key": hundredth_key});
     let (status, hundredth) = app
-        .call(
-            "POST",
-            BASE,
-            &ada_auth,
-            Some(json!({"name": "Rule 100", "min_rating": 5})),
-        )
+        .call("POST", BASE, &ada_auth, Some(hundredth_body.clone()))
         .await;
     assert_eq!(status, StatusCode::CREATED, "{hundredth}");
     let hundredth_id = hundredth["id"].as_str().unwrap();
+
+    let (status, retried) = app
+        .call("POST", BASE, &ada_auth, Some(hundredth_body))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{retried}");
+    assert_eq!(retried["id"], hundredth["id"]);
 
     // The 101st is rejected with 400.
     let (status, rejected) = app
@@ -512,4 +663,104 @@ async fn phase_batched_track_counts_and_cover_urls(app: &TestApp) {
         .await;
     assert_eq!(status, StatusCode::OK, "{matches}");
     assert_eq!(matches["total"], 6, "{matches}");
+}
+
+#[tokio::test]
+async fn deleted_create_key_prunes_after_30_day_ttl() {
+    let rig = AuthRig::new("smart-ttl").await;
+    let user = rig.seed_user("ttl-ada", Role::User).await;
+    let db = &rig.platform.db;
+    let catalog = LocalCatalog::new(db.clone());
+    let files = LibraryFiles::new(db.clone(), SharedResolver::default());
+    let releases = crate::common::bundles::offline_catalog(db, rig.deps.clone());
+    let covers = droppedneedle_catalog::wiring::artwork(
+        &rig.platform,
+        &crate::common::catalog_inputs(&rig.platform),
+        releases.clone(),
+    );
+    let deps = LibraryDeps {
+        lyrics: Arc::new(LyricsService::new(
+            catalog.clone(),
+            files,
+            Arc::new(NoOnlineLyrics),
+            Arc::clone(&rig.platform.clock),
+        )),
+        catalog,
+        upgrade_policy: rig.config.live(),
+        covers,
+        releases,
+        clock: Arc::clone(&rig.platform.clock),
+    };
+    let router = request_scope(with_test_principal(
+        smart_playlists::routes().with_state(deps).into_router(),
+        test_principal(&user.id, Role::User, "s1", SessionKind::Standard),
+    ));
+
+    let send = |method: &str, uri: &str, body: Option<Value>| {
+        let router = router.clone();
+        let method = method.to_owned();
+        let uri = uri.to_owned();
+        async move {
+            let mut builder = Request::builder().method(method.as_str()).uri(&uri);
+            let body = match body {
+                Some(json) => {
+                    builder = builder.header("content-type", "application/json");
+                    Body::from(serde_json::to_vec(&json).unwrap())
+                }
+                None => Body::empty(),
+            };
+            let res = router.oneshot(builder.body(body).unwrap()).await.unwrap();
+            let status = res.status();
+            let bytes = axum::body::to_bytes(res.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            let json = if bytes.is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_slice(&bytes).unwrap()
+            };
+            (status, json)
+        }
+    };
+
+    let deleted_key = "11111111-1111-4111-8111-111111111111";
+    let live_key = "22222222-2222-4222-8222-222222222222";
+    let deleted_body =
+        json!({"name": "Temp list", "min_rating": 5, "idempotency_key": deleted_key});
+    let live_body = json!({"name": "Kept list", "min_rating": 4, "idempotency_key": live_key});
+
+    let (status, created) = send("POST", BASE, Some(deleted_body.clone())).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let first_id = created["id"].as_str().unwrap().to_owned();
+
+    let (status, live) = send("POST", BASE, Some(live_body.clone())).await;
+    assert_eq!(status, StatusCode::CREATED, "{live}");
+    let live_id = live["id"].as_str().unwrap().to_owned();
+
+    let (status, _) = send("DELETE", &format!("{BASE}/{first_id}"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Within 30 days, the deleted tombstone refuses resurrection.
+    rig.clock().advance(29 * 86_400_000);
+    let (status, _) = send("POST", BASE, Some(deleted_body.clone())).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Once 30 days have elapsed, the deleted tombstone prunes and creation succeeds.
+    rig.clock().advance(86_400_000);
+    let (status, recreated) = send("POST", BASE, Some(deleted_body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{recreated}");
+    assert_ne!(recreated["id"], first_id);
+
+    // Live playlist receipts are never pruned by age.
+    let (status, reused_live) = send("POST", BASE, Some(live_body)).await;
+    assert_eq!(status, StatusCode::OK, "{reused_live}");
+    assert_eq!(reused_live["id"], live_id);
+
+    let (status, _) = send(
+        "POST",
+        BASE,
+        Some(json!({"name": "Different payload", "min_rating": 4, "idempotency_key": live_key})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
 }
