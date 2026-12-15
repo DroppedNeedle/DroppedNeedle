@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 230);
+    assert_eq!(table_names(&connection).len(), 231);
     assert_eq!(
         scalar(
             &connection,
@@ -653,6 +653,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0220_smart_playlist_rules.sql",
         "5f36c784605a05f2cccac07d360a06ffd6af79f5395f63df2e013cc68e5db5f2",
+    ),
+    (
+        "0222_equalizer_presets.sql",
+        "a8938b5ce1151b205be9d55d3c5f006c2c87dae02952b8d9a4b3f2e25d010064",
     ),
 ];
 
@@ -6747,6 +6751,7 @@ fn discover_app_playlists_upgrade_reads_everyone_as_on() {
 /// changes in the same commit, on purpose.
 #[rustfmt::skip]
 const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
+    ("media_equalizer_presets", "user_id", "auth_users", "CASCADE"),
     ("acquire_discovery_batch_items", "batch_id", "acquire_discovery_batches", "CASCADE"),
     ("acquire_discovery_batches", "user_id", "auth_users", "CASCADE"),
     ("acquire_edition_acquires", "task_id", "download_tasks", "CASCADE"),
@@ -12105,4 +12110,33 @@ fn server_play_counts_upgrade_and_keep_in_step_with_history() {
     )
     .unwrap();
     assert!(totals().is_empty());
+}
+
+/// Existing accounts start with no saved curves. Deleting a listener drops their presets.
+#[test]
+fn equalizer_presets_upgrade_keeps_existing_accounts() {
+    let at = MIGRATIONS.iter().position(|m| m.version == 222).unwrap();
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u', 'Listener', 1)",
+    )
+    .unwrap();
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM media_equalizer_presets"),
+        0
+    );
+    conn.execute_batch(
+        "INSERT INTO media_equalizer_presets VALUES ('u', 'r', '[]');
+        DELETE FROM auth_users WHERE id = 'u'",
+    )
+    .unwrap();
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM media_equalizer_presets"),
+        0
+    );
 }

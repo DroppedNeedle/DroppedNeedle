@@ -43,6 +43,7 @@
 //! Jellyfin/Navidrome/Plex session pollers. Scrobble jobs and now-playing
 //! reports to Last.fm and ListenBrainz are sent by `forwarding`.
 
+mod equalizer;
 pub mod error;
 pub mod events;
 pub mod forwarding;
