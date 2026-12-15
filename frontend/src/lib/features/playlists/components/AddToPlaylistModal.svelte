@@ -22,6 +22,7 @@
 	} from '$lib/features/playlists/queries/playlistV3Adapter';
 	import PlaylistMosaic from '$lib/media/PlaylistMosaic.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
+	import Button from '$lib/ui/Button.svelte';
 	import Input from '$lib/ui/Input.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
 	import { SvelteSet } from 'svelte/reactivity';
@@ -43,6 +44,8 @@
 	let addedSet = new SvelteSet<string>();
 	let addingSet = new SvelteSet<string>();
 	let membership = $state<Record<string, number[]>>({});
+	let recordingMembership = $state<Record<string, number[]>>({});
+	let warning = $state<{ playlist: PlaylistSummary; count: number }>();
 	let newName = $state('');
 	let creating = $state(false);
 	let search = $state('');
@@ -73,6 +76,8 @@
 		addedSet.clear();
 		addingSet.clear();
 		membership = {};
+		recordingMembership = {};
+		warning = undefined;
 		newName = '';
 		search = '';
 		fetchError = null;
@@ -87,34 +92,44 @@
 	}
 
 	async function loadPlaylists() {
+		const selection = pendingTracks;
 		try {
 			// Offer only playlists the user may add songs to.
-			playlists = toPageList(await fetchPlaylistListV3()).filter(
+			const result = await fetchPlaylistListV3();
+			if (selection !== pendingTracks || !shown) return;
+			playlists = toPageList(result).filter(
 				(p): p is PlaylistSummary => !isRedactedPlaylist(p) && p.can_edit
 			);
 			if (pendingTracks.length > 0) {
 				const trackIdentifiers = pendingTracks.map((t) => ({
 					track_name: t.track_name,
 					artist_name: t.artist_name,
-					album_name: t.album_name
+					album_name: t.album_name,
+					local_track_id: t.source_type === 'local' ? t.track_source_id : undefined
 				}));
 				// The server checks at most CHECK_CHUNK tracks per call; each
 				// answer's keys index into its own chunk.
 				const merged: Record<string, string[]> = {};
+				const recordings: Record<string, string[]> = {};
 				for (let start = 0; start < trackIdentifiers.length; start += CHECK_CHUNK) {
 					const checked = await checkTracksMutation.mutateAsync({
 						tracks: trackIdentifiers.slice(start, start + CHECK_CHUNK)
 					});
+					if (selection !== pendingTracks || !shown) return;
 					for (const [index, playlistIds] of Object.entries(checked.membership)) {
 						merged[String(start + Number(index))] = playlistIds;
 					}
+					for (const [index, playlistIds] of Object.entries(checked.recording_membership ?? {})) {
+						recordings[String(start + Number(index))] = playlistIds;
+					}
 				}
 				membership = transposeMembership(merged);
+				recordingMembership = transposeMembership(recordings);
 			}
 		} catch {
-			fetchError = "Couldn't load your playlists.";
+			if (selection === pendingTracks) fetchError = "Couldn't load your playlists.";
 		} finally {
-			loading = false;
+			if (selection === pendingTracks) loading = false;
 		}
 	}
 
@@ -125,16 +140,23 @@
 		}, 3000);
 	}
 
-	async function handleAdd(playlist: PlaylistSummary) {
+	async function handleAdd(playlist: PlaylistSummary, choice?: 'keep' | 'skip') {
 		if (addedSet.has(playlist.id) || addingSet.has(playlist.id)) return;
 		if (allTracksExist(playlist.id)) return;
 		if (pendingTracks.length === 0) return;
+		const existingIndices = new SvelteSet(membership[playlist.id] ?? []);
+		const copies = (recordingMembership[playlist.id] ?? []).filter((i) => !existingIndices.has(i));
+		if (copies.length && choice === undefined) {
+			warning = { playlist, count: copies.length };
+			return;
+		}
+		warning = undefined;
+		if (choice === 'skip') for (const index of copies) existingIndices.add(index);
 		addingSet.add(playlist.id);
 		try {
-			const existingIndices = new Set(membership[playlist.id] ?? []);
 			const trackData = pendingTracks.filter((_, i) => !existingIndices.has(i));
 			if (trackData.length === 0) {
-				addedSet.add(playlist.id);
+				showStatus('Skipped the recordings already in this playlist.', 'success');
 				return;
 			}
 			await addTracksMutation.mutateAsync({
@@ -253,6 +275,24 @@
 				class="w-full"
 				bind:value={search}
 			/>
+		{/if}
+
+		{#if warning}
+			{@const selection = warning}
+			<div class="rounded-lg border border-line p-3" role="status">
+				<p class="text-sm">
+					{selection.playlist.name} already has {selection.count} of these recordings.
+				</p>
+				<div class="mt-2 flex flex-wrap gap-2">
+					<Button size="sm" variant="outline" onclick={() => handleAdd(selection.playlist, 'skip')}>
+						Skip copies
+					</Button>
+					<Button size="sm" variant="primary" onclick={() => handleAdd(selection.playlist, 'keep')}>
+						Add anyway
+					</Button>
+					<Button size="sm" variant="ghost" onclick={() => (warning = undefined)}>Cancel</Button>
+				</div>
+			</div>
 		{/if}
 
 		<div class="crate-scroll scrollbar-hide max-h-[min(56vh,27rem)] overflow-y-auto">

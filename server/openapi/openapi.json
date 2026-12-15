@@ -53245,6 +53245,19 @@
             "propertyNames": {
               "type": "string"
             }
+          },
+          "recording_membership": {
+            "type": "object",
+            "description": "Request index to editable playlists holding the same verified recording.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           }
         }
       },
@@ -89286,6 +89299,13 @@
           "artist_name": {
             "type": "string",
             "description": "Artist name."
+          },
+          "local_track_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Local file ID for an additional exact recording check, when available."
           },
           "track_name": {
             "type": "string",

@@ -1878,6 +1878,27 @@ impl VisiblePlaylists<'_> {
             })
             .await
     }
+
+    /// Extra matches indexed by submitted track and scoped to editable playlists.
+    pub(in crate::collections) async fn holding_recordings(
+        &self,
+        ids: &[Option<&str>],
+    ) -> Result<Vec<sql::RecordingMembership>, StoreError> {
+        if ids.iter().all(Option::is_none) {
+            return Ok(Vec::new());
+        }
+        let ids = serde_json::json!(ids).to_string();
+        let user_id = self.user_id.to_owned();
+        self.store
+            .db
+            .read("playlists.holding_recordings", move |conn| {
+                Ok(conn
+                    .prepare_cached(sql::RECORDING_MEMBERSHIP.text())?
+                    .query_map(params![user_id, ids], sql::RecordingMembership::read)?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .await
+    }
 }
 
 impl OwnedPlaylists<'_> {

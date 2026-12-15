@@ -1223,7 +1223,27 @@ impl CollectionsService<'_> {
                 holding.push(playlist_id);
             }
         }
-        Ok(CheckTracksResponse { membership })
+        let local_files: Vec<_> = body
+            .tracks
+            .iter()
+            .map(|track| track.local_track_id.as_deref())
+            .collect();
+        let mut recording_membership = HashMap::<_, Vec<_>>::new();
+        for row in self
+            .playlists()
+            .visible_to(user_id)
+            .holding_recordings(&local_files)
+            .await?
+        {
+            recording_membership
+                .entry(row.idx.to_string())
+                .or_default()
+                .push(row.playlist_id);
+        }
+        Ok(CheckTracksResponse {
+            membership,
+            recording_membership,
+        })
     }
 
     /// Link every playlist's entries to the library copies it now holds,

@@ -117,6 +117,27 @@ describe('AddToPlaylistModal.svelte', () => {
 		expect(added).not.toContain('Track 1000');
 	});
 
+	it.each(['Skip copies', 'Add anyway'])('waits for the recording choice %s', async (choice) => {
+		const api = serve({ [CHECK]: { membership: {}, recording_membership: { '0': ['p1'] } } });
+		await openWith([
+			makeTrack({ trackName: 'Other edition' }),
+			makeTrack({ trackName: 'New song', trackSourceId: 'v2' })
+		]);
+		await page.getByLabelText('Add to My Playlist').click();
+		await expect
+			.element(page.getByText('My Playlist already has 1 of these recordings.'))
+			.toBeVisible();
+		expect(api.calls(ADD)).toHaveLength(0);
+		await page.getByRole('button', { name: choice }).click();
+		await expect.poll(() => api.calls(ADD).length).toBe(1);
+		expect(addedNames(api)).toEqual(
+			choice === 'Skip copies' ? ['New song'] : ['Other edition', 'New song']
+		);
+		expect(api.calls(CHECK)[0]?.body).toMatchObject({
+			tracks: [{ local_track_id: 'v1' }, { local_track_id: 'v2' }]
+		});
+	});
+
 	it('adds a song the library lacks as an entry that waits for its album', async () => {
 		const api = serve();
 		const entry: TrackData = {
