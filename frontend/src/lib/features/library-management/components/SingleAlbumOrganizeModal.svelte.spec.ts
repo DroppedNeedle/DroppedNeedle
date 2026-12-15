@@ -13,6 +13,7 @@ import { apiError, fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 
 import '../../../../app.css';
+import { undoUntilDate } from './LibraryManagementDisplay';
 import { baseSettings, profileId } from './libraryManagementTestFixtures';
 import SingleAlbumOrganizeModal from './SingleAlbumOrganizeModal.svelte';
 
@@ -523,8 +524,24 @@ describe('SingleAlbumOrganizeModal', () => {
 			);
 	});
 
-	it('applies with 1 click, retries once on PREVIEW_TOKEN_INVALID, and polls to Organized with History link', async () => {
+	it('confirms on paper, keeps a failed start in the confirm, retries a stale token, and reports files not albums', async () => {
 		let applyAttempt = 0;
+		let runFinished = false;
+		const tenFiles = {
+			...previewDetail().summary,
+			item_count: 10,
+			eligible_count: 10,
+			path_change_count: 10,
+			tag_change_count: 10
+		};
+		const run = (overrides: Partial<PreviewDetail>) =>
+			previewDetail({
+				job_id: 'op-42',
+				mode: 'apply',
+				ready_for_confirmation: false,
+				summary: tenFiles,
+				...overrides
+			});
 		const api = fakeApi({
 			'GET /api/v3/settings/library-management': baseSettings(),
 			'GET /api/v3/settings/library/policy-tree': singleRootTree(),
@@ -535,7 +552,7 @@ describe('SingleAlbumOrganizeModal', () => {
 				expires_at: 1700086400,
 				existing: false
 			},
-			'GET /api/v3/library/management/previews/{job_id}': previewDetail(),
+			'GET /api/v3/library/management/previews/{job_id}': previewDetail({ summary: tenFiles }),
 			'GET /api/v3/library/management/previews/{job_id}/items': planItems([samplePlanItem]),
 			'POST /api/v3/library/management/previews/{job_id}/reissue': {
 				job_id: 'preview-1',
@@ -545,7 +562,8 @@ describe('SingleAlbumOrganizeModal', () => {
 			},
 			'POST /api/v3/library/management/previews/{job_id}/apply': () => {
 				applyAttempt += 1;
-				if (applyAttempt === 1) {
+				if (applyAttempt === 1) return apiError(409, 'CONFLICT', 'The library is busy.');
+				if (applyAttempt === 2) {
 					return apiError(400, 'PREVIEW_TOKEN_INVALID', 'Preview token rejected.');
 				}
 				return {
@@ -558,15 +576,11 @@ describe('SingleAlbumOrganizeModal', () => {
 					progress: null
 				} as unknown as RouteData<'POST /api/v3/library/management/previews/{job_id}/apply'>;
 			},
-			'GET /api/v3/library/management/operations/{job_id}': previewDetail({
-				job_id: 'op-42',
-				mode: 'apply',
-				phase: 'complete',
-				state: 'succeeded',
-				ready_for_confirmation: false,
-				completed_count: 1,
-				expected_work_count: 1
-			})
+			// The run counts albums: one album of ten files is 0 of 1, then 1 of 1.
+			'GET /api/v3/library/management/operations/{job_id}': () =>
+				runFinished
+					? run({ phase: 'complete', state: 'succeeded', completed_count: 1, failed_count: 0 })
+					: run({ phase: 'applying', state: 'running', completed_count: 0 })
 		});
 
 		await renderWithQuery(SingleAlbumOrganizeModal, {
@@ -577,32 +591,60 @@ describe('SingleAlbumOrganizeModal', () => {
 
 		const applyButton = page.getByRole('button', { name: 'Apply changes' });
 		await expect.element(applyButton).toBeEnabled();
+		await expect.element(applyButton).toHaveClass(/btn-warning/);
+		await expect.element(applyButton).not.toHaveClass(/btn-primary/);
 		await applyButton.click();
 
-		await expect.element(page.getByText('Organized', { exact: true })).toBeVisible();
+		const confirm = page.getByRole('dialog', { name: 'Organize "OK Computer"?', exact: true });
+		await expect
+			.element(
+				confirm.getByText(
+					`10 files: 10 paths, 10 tag updates, 1 artwork update, 1 sidecar. You can undo this from Activity until ${undoUntilDate(90)}.`,
+					{ exact: true }
+				)
+			)
+			.toBeVisible();
+		expect(api.calls('POST /api/v3/library/management/previews/{job_id}/apply')).toHaveLength(0);
+
+		const organize = confirm.getByRole('button', { name: 'Organize 10 files' });
+		await organize.click();
+		await expect.element(confirm.getByRole('alert')).toHaveTextContent('The library is busy.');
+
+		await organize.click();
+		await expect.element(page.getByText('Updating 10 files...')).toBeVisible();
+		await expect.element(confirm).not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('link', { name: 'View run' }))
+			.toHaveAttribute('href', expect.stringContaining('/library/management/operations/op-42'));
 
 		const applyCalls = api.calls('POST /api/v3/library/management/previews/{job_id}/apply');
-		expect(applyCalls).toHaveLength(2);
-		const [firstReq, secondReq] = applyCalls.map((call) => call.body as Record<string, unknown>);
-		expect(firstReq).toMatchObject({
+		expect(applyCalls).toHaveLength(3);
+		const [failedReq, staleReq, freshReq] = applyCalls.map(
+			(call) => call.body as Record<string, unknown>
+		);
+		expect(failedReq).toMatchObject({ preview_token: 'stale-token', confirmation: true });
+		expect(staleReq).toMatchObject({
 			preview_token: 'stale-token',
 			expected_operation_row_revision: 7,
 			confirmation: true
 		});
-		expect(secondReq).toMatchObject({
+		expect(freshReq).toMatchObject({
 			preview_token: 'fresh-token',
 			expected_operation_row_revision: 7,
-			idempotency_key: firstReq.idempotency_key,
+			idempotency_key: staleReq.idempotency_key,
 			confirmation: true
 		});
 		expect(api.calls('POST /api/v3/library/management/previews/{job_id}/reissue')).toHaveLength(1);
 		expect(readLibraryManagementPreviewToken('preview-1')).toBeNull();
 
+		runFinished = true;
+		await expect.element(page.getByText('10 files updated.'), { timeout: 5000 }).toBeVisible();
+		await expect.element(page.getByText('Organized', { exact: true })).toBeVisible();
 		await expect
-			.element(page.getByRole('link', { name: /Organization history/i }))
+			.element(page.getByRole('link', { name: 'Activity' }))
 			.toHaveAttribute('href', expect.stringContaining('/library/management?tab=activity'));
 		await expect
-			.element(page.getByRole('link', { name: /View operation/i }))
+			.element(page.getByRole('link', { name: 'View run' }))
 			.toHaveAttribute('href', expect.stringContaining('/library/management/operations/op-42'));
 	});
 
@@ -663,6 +705,7 @@ describe('SingleAlbumOrganizeModal', () => {
 			albumTitle: 'OK Computer'
 		});
 		await page.getByRole('button', { name: 'Apply changes' }).click();
+		await page.getByRole('button', { name: 'Organize 1 file' }).click();
 
 		const failed = page.getByRole('alert');
 		await expect.element(failed.getByText('Organizing failed')).toBeVisible();
@@ -1034,6 +1077,7 @@ describe('SingleAlbumOrganizeModal', () => {
 				updated_at: 1700000010,
 				progress: null
 			} as unknown as RouteData<'POST /api/v3/library/management/previews/{job_id}/apply'>,
+			// One album with a file that failed: the run still succeeds.
 			'GET /api/v3/library/management/operations/{job_id}': previewDetail({
 				job_id: 'op-99',
 				mode: 'apply',
@@ -1041,8 +1085,22 @@ describe('SingleAlbumOrganizeModal', () => {
 				state: 'succeeded',
 				ready_for_confirmation: false,
 				completed_count: 1,
-				expected_work_count: 1
-			})
+				expected_work_count: 1,
+				failed_count: 1
+			}),
+			'GET /api/v3/library/management/operations/{job_id}/results': {
+				items: [
+					{
+						work_state: 'failed',
+						failure_code: 'WRITE_FAILED',
+						failure_reason: { code: 'WRITE_FAILED', message: '01 - Airbag.flac is read-only.' },
+						journal_states: [],
+						plan: samplePlanItem,
+						result: {}
+					}
+				],
+				next_cursor: null
+			} as unknown as RouteData<'GET /api/v3/library/management/operations/{job_id}/results'>
 		});
 
 		await renderWithQuery(SingleAlbumOrganizeModal, {
@@ -1070,7 +1128,11 @@ describe('SingleAlbumOrganizeModal', () => {
 
 		// Once Apply changes runs, Refresh cover disappears and cannot reset applyJobId.
 		await applyButton.click();
+		await page.getByRole('button', { name: 'Organize 1 file' }).click();
 		await expect.element(page.getByText('Organized', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('Some files were not updated.')).toBeVisible();
+		await expect.element(page.getByText('01 - Airbag.flac is read-only.')).toBeVisible();
+		await expect.element(page.getByText(/file failed/)).not.toBeInTheDocument();
 		await expect
 			.element(page.getByRole('button', { name: 'Refresh cover' }))
 			.not.toBeInTheDocument();
