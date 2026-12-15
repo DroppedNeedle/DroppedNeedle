@@ -7,6 +7,7 @@
 -->
 <script lang="ts">
 	import { X } from 'lucide-svelte';
+	import SavedQueuesDialog from './SavedQueuesDialog.svelte';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import {
 		clearOfPlayer,
@@ -16,6 +17,7 @@
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { navidromeFolderScope } from '$lib/features/remote-library/queries/RemoteQueries.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
+	import Button from '$lib/ui/Button.svelte';
 	import SideDrawer from '$lib/ui/SideDrawer.svelte';
 	import Tabs, { type TabItem } from '$lib/ui/Tabs.svelte';
 	import QueueList from '$lib/features/player/components/QueueList.svelte';
@@ -29,6 +31,10 @@
 	}
 
 	let { open = $bindable(), tab = $bindable(), onclose }: Props = $props();
+	let savedOpen = $state(false);
+	$effect(() => {
+		if (!open || playerStore.shared || !authStore.user) savedOpen = false;
+	});
 
 	const lyricsQuery = getLyricsQuery(
 		() => playerStore.nowPlaying,
@@ -69,7 +75,21 @@
 			<IconButton size="sm" icon={X} label={closeLabel} class="ml-auto" onclick={close} />
 		{/snippet}
 		{#if shown === 'queue'}
-			{#if shared}<shared.Panel />{:else}<QueueList oncleared={close} />{/if}
+			{#if shared}
+				<shared.Panel />
+			{:else}
+				{#if authStore.user}
+					<Button
+						size="sm"
+						variant="ghost"
+						class="self-start m-2"
+						onclick={() => (savedOpen = true)}
+					>
+						Saved queues
+					</Button>
+				{/if}
+				<QueueList oncleared={close} />
+			{/if}
 		{:else if shown === 'lyrics'}
 			<LyricsView
 				lyricsText={lyricsQuery.data?.text ?? ''}
@@ -88,3 +108,9 @@
 		{/if}
 	</Tabs>
 </SideDrawer>
+
+{#if savedOpen && open && !shared && authStore.user}
+	{#key authStore.user.id}
+		<SavedQueuesDialog onclose={() => (savedOpen = false)} />
+	{/key}
+{/if}

@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 230);
+    assert_eq!(table_names(&connection).len(), 233);
     assert_eq!(
         scalar(
             &connection,
@@ -653,6 +653,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0220_smart_playlist_rules.sql",
         "5f36c784605a05f2cccac07d360a06ffd6af79f5395f63df2e013cc68e5db5f2",
+    ),
+    (
+        "0221_saved_queues.sql",
+        "5d1ff4345c06b41b495a23de83755a3fc8ccbdd4c59fac088a8dfab5cf00adb9",
     ),
 ];
 
@@ -6814,6 +6818,9 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("catalog_playlists", "user_id", "auth_users", "CASCADE"),
     ("catalog_smart_playlist_creates", "user_id", "auth_users", "CASCADE"),
     ("catalog_smart_playlist_creates", "playlist_id", "catalog_smart_playlists", "SET NULL"),
+    ("catalog_saved_queue_chunks", "user_id, queue_id", "catalog_saved_queues", "CASCADE"),
+    ("catalog_saved_queue_revisions", "user_id", "auth_users", "CASCADE"),
+    ("catalog_saved_queues", "user_id", "auth_users", "CASCADE"),
     ("catalog_smart_playlists", "user_id", "auth_users", "CASCADE"),
     ("catalog_rotation_lists", "playlist_id", "catalog_playlists", "SET NULL"),
     ("catalog_rotation_lists", "user_id", "auth_users", "CASCADE"),
@@ -12105,4 +12112,28 @@ fn server_play_counts_upgrade_and_keep_in_step_with_history() {
     )
     .unwrap();
     assert!(totals().is_empty());
+}
+
+/// Upgrading an existing library adds empty storage for manually saved queues.
+#[test]
+fn saved_queues_upgrade_adds_empty_storage() {
+    let at = MIGRATIONS.iter().position(|m| m.version == 221).unwrap();
+    let dir = ScratchDir::new("saved-queues-upgrade");
+    let path = dir.join("app.db");
+    migrate_file(&path, &Chain::new(&MIGRATIONS[..at], None)).unwrap();
+    let before = schema_rows(&Connection::open(&path).unwrap());
+    migrate_file(&path, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let conn = Connection::open(&path).unwrap();
+    let mut after = schema_rows(&conn);
+    after.retain(|(_, _, table, _)| {
+        !matches!(
+            table.as_str(),
+            "catalog_saved_queues" | "catalog_saved_queue_revisions" | "catalog_saved_queue_chunks"
+        )
+    });
+    assert_eq!(before, after);
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM catalog_saved_queues"),
+        0
+    );
 }

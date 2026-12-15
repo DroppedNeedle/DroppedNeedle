@@ -2,7 +2,11 @@ import type { QueueItem, SourceType } from '$lib/features/player/playback/types'
 import { toastStore } from '$lib/stores/toast';
 import { changeItemSource, updateItemByPlaylistTrackId } from './playerPlaybackMethods';
 import { reorderItems } from './playerQueueOps';
-import { showQueueMutationToast, stampOrigin } from './playerUtils';
+import { authStore } from '$lib/stores/authStore.svelte';
+import { buildResumeState, restoreSessionData, type ResumeState } from './playerSessionManager';
+import { settleQueueSave } from './queueSync.svelte';
+import { repeat, type RepeatMode } from './repeat.svelte';
+import { showQueueMutationToast, stampOrigin, type StoredSession } from './playerUtils';
 import { radioSession } from './radioSession.svelte';
 import type { SharedQueue } from './sharedQueue.svelte';
 
@@ -28,6 +32,7 @@ interface QueueHolder {
 	/** Plays the item now at `index`, which stores the session itself. */
 	load(index: number): void;
 	start(items: QueueItem[]): void;
+	resume(state: ResumeState, sameSongs: boolean): void;
 	stop(): void;
 }
 
@@ -237,6 +242,22 @@ export function createQueueEdits(holder: QueueHolder) {
 	return {
 		addMultipleToQueue,
 		playMultipleNext,
+		resumeSession: own((sameSongs: boolean = false) => {
+			const stored = restoreSessionData();
+			const resume = stored && buildResumeState(stored);
+			if (resume) holder.resume(resume, sameSongs);
+		}),
+		restoreNamedQueue: own((saved: { session: StoredSession; repeat: RepeatMode }) => {
+			if (saved.session.userId !== authStore.user?.id) return;
+			const resume = buildResumeState(saved.session);
+			if (!resume) return;
+			radioSession.end();
+			repeat.set(saved.repeat);
+			holder.resume(resume, false);
+			// Choosing a snapshot is an edit even if only the position changed.
+			holder.persist();
+			settleQueueSave();
+		}),
 		appendQueueSilent: own(appendQueueSilent),
 		regenerateShuffleOrder: own(regenerateShuffleOrder),
 		dropTracks: own(dropTracks),

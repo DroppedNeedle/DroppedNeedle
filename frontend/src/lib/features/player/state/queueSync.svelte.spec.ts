@@ -295,3 +295,18 @@ describe('following the saved queue', () => {
 		state.mockRestore();
 	});
 });
+
+it('publishes a named restore even when only the paused position changes', async () => {
+	const api = fakeApi({ 'PUT /api/v3/me/play-queue': () => ({ changed_at: 200 }) });
+	const queue = [song('a'), song('b')];
+	for (const progress of [61, 17]) {
+		playerStore.restoreNamedQueue({ session: session(queue, 1, { progress }), repeat: 'queue' });
+	}
+	await expect
+		.poll(() => api.calls('PUT /api/v3/me/play-queue').map((call) => call.body))
+		.toMatchObject([{ position_ms: 61000 }, { position_ms: 17000 }]);
+	expect(playerStore.restoreSession()?.progress).toBe(17);
+	expect(playerStore.repeatMode).toBe('queue');
+	expect(playerStore.playbackState).toBe('paused');
+	playerStore.stop();
+});

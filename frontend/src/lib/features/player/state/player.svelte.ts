@@ -42,12 +42,7 @@ import { repeat } from './repeat.svelte';
 import { createServerWait } from './serverWait.svelte';
 import { resumeAudioEngine } from '$lib/features/player/playback/audioElement';
 import { registerUserSessionReset } from '$lib/utils/userSessionCleanup';
-import {
-	persistSession,
-	forgetSession,
-	restoreSessionData,
-	buildResumeState
-} from './playerSessionManager';
+import { persistSession, forgetSession, restoreSessionData } from './playerSessionManager';
 import { createPlayOrder } from './playOrder.svelte';
 import { createQueueEdits, type QueueState } from './playerQueueMethods';
 import { createSharing } from './sharedQueue.svelte';
@@ -978,6 +973,16 @@ function createPlayerStore() {
 		persist,
 		load: (index) => void loadQueueItem(index),
 		start: playQueue,
+		resume(resume, sameSongs) {
+			if (!sameSongs) {
+				changeQueue();
+				unplayable = {};
+			}
+			setQueue(resume);
+			// Wait for Play before opening a stream.
+			hold(buildNowPlayingMetadata(resume.currentItem), resume.progress);
+			if (queue.some(needsConversion)) void readConversion();
+		},
 		stop
 	});
 
@@ -1180,20 +1185,7 @@ function createPlayerStore() {
 
 		stop,
 
-		restoreSession: restoreSessionData,
-
-		/** Brings the stored queue back, paused. With the `sameSongs` a list that still loads goes on. */
-		resumeSession: sharing.own((sameSongs = false) => {
-			const stored = restoreSessionData();
-			const resume = stored && buildResumeState(stored);
-			if (!resume) return;
-			if (!sameSongs) changeQueue();
-			setQueue(resume);
-			// It loads at Play: a tab nobody listens to holds no stream and no conversion.
-			hold(buildNowPlayingMetadata(resume.currentItem), resume.progress);
-			// Read now, so the queue can mark what will not play and Play need not wait to hear it.
-			if (queue.some(needsConversion)) void readConversion();
-		})
+		restoreSession: restoreSessionData
 	};
 }
 
