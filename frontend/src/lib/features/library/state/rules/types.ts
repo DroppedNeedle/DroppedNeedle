@@ -120,7 +120,7 @@ export function validateRule(rule: AnyRule): string | null {
 		}
 		case 'genre': {
 			const value = rule.value.trim();
-			if (!value) return 'Enter a genre.';
+			if (!value) return 'Choose a genre.';
 			if (utf8ByteLength(value) > MAX_GENRE_BYTES) {
 				return `Genre must be at most ${MAX_GENRE_BYTES} bytes.`;
 			}
