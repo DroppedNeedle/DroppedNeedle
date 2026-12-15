@@ -93,7 +93,14 @@
 	const audioChannels = $derived(np?.audioChannels ?? null);
 	const isYouTube = $derived(np?.sourceType === 'youtube');
 	const soundLabel = $derived(
-		eqStore.enabled && eqStore.adaptive && !isYouTube ? eqStore.adaptiveName : null
+		eqStore.enabled && eqStore.mode === 'adaptive' && !isYouTube
+			? [
+					eqStore.outputEnabled && eqStore.outputProfile?.name,
+					eqStore.adaptive && eqStore.adaptiveName
+				]
+					.filter(Boolean)
+					.join(' + ') || null
+			: null
 	);
 	const artistLink = $derived(playedArtistHref(np?.artistId));
 	const albumLink = $derived(playedAlbumHref(np?.albumId, isLocal));
@@ -176,7 +183,7 @@
 		return formatDurationSec(seconds, '0:00');
 	}
 
-	const adaptiveTone = $derived(eqStore.adaptive);
+	const adaptiveTone = $derived(eqStore.mode === 'adaptive');
 	// Tone knobs drive one band each of the player's equaliser and switch it on.
 	const BASS_BAND = 1;
 	const TREBLE_BAND = 8;

@@ -6,6 +6,9 @@ function createMockFilter() {
 		frequency: { value: 0 },
 		Q: { value: 0 },
 		gain: { value: 0 },
+		getFrequencyResponse(_frequencies: Float32Array, magnitude: Float32Array) {
+			magnitude.fill(10 ** (this.gain.value / 20));
+		},
 		connect: vi.fn(),
 		disconnect: vi.fn()
 	};
@@ -51,6 +54,7 @@ function createMockContext(
 	return {
 		state: 'suspended' as string,
 		currentTime: 0,
+		sampleRate: 48000,
 		destination: {},
 		addEventListener: vi.fn(),
 		createMediaElementSource: vi.fn(() => mockSource),
@@ -105,16 +109,17 @@ describe('AudioEngine', () => {
 
 	describe('connect', () => {
 		it('wires each deck through its level and fade gains into one EQ, rebuilding it for others', () => {
-			expect.assertions(10);
+			expect.assertions(11);
 			engine.connect([mockAudio]);
 
 			expect(mockCtx.createMediaElementSource).toHaveBeenCalledWith(mockAudio);
 			expect(mockCtx.createBiquadFilter).toHaveBeenCalledTimes(10);
 			expect(mockFilters).toHaveLength(10);
-			const [level, fade] = mockGains;
+			const [level, fade, preamp] = mockGains;
 			expect(mockSource.connect).toHaveBeenCalledWith(level);
 			expect(level.connect).toHaveBeenCalledWith(fade);
-			expect(fade.connect).toHaveBeenCalledWith(mockFilters[0]);
+			expect(fade.connect).toHaveBeenCalledWith(preamp);
+			expect(preamp.connect).toHaveBeenCalledWith(mockFilters[0]);
 			expect(mockFilters[8].connect).toHaveBeenCalledWith(mockFilters[9]);
 			expect(mockFilters[9].connect).toHaveBeenCalledWith(mockCtx.destination);
 
@@ -178,6 +183,18 @@ describe('AudioEngine', () => {
 			a.dispatchEvent(new Event('playing'));
 			expect(mockCtx.resume).not.toHaveBeenCalled();
 		});
+	});
+
+	it('compensates overlapping adaptive boosts and restores unity for manual EQ or bypass', () => {
+		engine.connect([mockAudio]);
+		const preamp = mockGains[2];
+		engine.setAllGains([6, 6], true);
+		expect(preamp.gain.value).toBeCloseTo(10 ** (-12.5 / 20));
+		engine.setAllGains([6, 6]);
+		expect(preamp.gain.value).toBe(1);
+		engine.setAllGains([6, 6], true);
+		engine.setEnabled(false, [6, 6]);
+		expect(preamp.gain.value).toBe(1);
 	});
 
 	describe('setBandGain', () => {
