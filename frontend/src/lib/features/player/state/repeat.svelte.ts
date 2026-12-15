@@ -21,6 +21,7 @@ const choice = createUserChoice<RepeatMode>({
 });
 
 export const repeat = {
+	set: (mode: RepeatMode) => choice.set(mode),
 	get mode(): RepeatMode {
 		return choice.value;
 	},

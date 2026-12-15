@@ -190,6 +190,10 @@ describe('a queue the player plays and does not own', () => {
 		expect(loads).toEqual(['/api/v3/stream/local/own-2']);
 		const before = stored();
 		expect(JSON.parse(before!)).toMatchObject({ currentIndex: 1, progress: 42 });
+		const personal = playerStore.restoreSession();
+		if (!personal) throw new Error('Expected a personal queue');
+		playerStore.restoreNamedQueue({ session: personal, repeat: 'one' });
+		expect(playerStore.queue.at(-1)?.trackSourceId).toBe('in-2');
 		const untouched = () => {
 			expect(stored()).toBe(before);
 			expect(puts()).toHaveLength(1);

@@ -17,6 +17,7 @@ pub mod library_links;
 pub mod models;
 pub mod remote_import;
 pub mod rotation;
+pub(crate) mod saved_queues;
 pub mod service;
 pub mod smart_playlists;
 pub(crate) mod sql;
@@ -43,6 +44,7 @@ const IMPORT_BODY_BYTES: usize = import::MAX_IMPORT_BYTES * 2 + 64 * 1024;
 /// `COVER_BODY_BYTES`.
 pub fn routes() -> Routes<CollectionsState> {
     use handlers::*;
+    use saved_queues::routes::*;
 
     let (schemas, paths, cover) = routes!(
         upload_cover_handler,
@@ -53,6 +55,9 @@ pub fn routes() -> Routes<CollectionsState> {
     let (import_schemas, import_paths, import_route) = routes!(import_playlist_handler);
     let import_route = import_route.layer(DefaultBodyLimit::max(IMPORT_BODY_BYTES));
     Routes::new()
+        .user(routes!(list_saved_queues, save_queue))
+        .user(routes!(get_saved_queue, delete_saved_queue))
+        .user(routes!(get_saved_queue_entries))
         .user(routes!(list_playlists_handler, create_playlist_handler))
         .user((import_schemas, import_paths, import_route))
         .user(routes!(check_tracks_handler))
