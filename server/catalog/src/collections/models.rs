@@ -702,6 +702,9 @@ pub struct FavoriteStatusResponse {
 pub struct SetRatingBody {
     /// 1 to 5 stars, or 0 to clear the rating.
     pub rating: u8,
+    /// Apply this change to the caller's ratings of all verified local copies.
+    /// Valid only for tracks. The default rates the selected copy.
+    pub include_recording_copies: Option<bool>,
 }
 
 /// Rating-status answer.
@@ -714,6 +717,9 @@ pub struct RatingStatusResponse {
     pub item_id: String,
     /// The caller's rating now, 0 when cleared.
     pub rating: u8,
+    /// Other local track IDs whose ratings were included in this change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recording_copy_ids: Vec<String>,
 }
 
 /// Rating-lookup body: local ids of each kind, at most 1000 of each.

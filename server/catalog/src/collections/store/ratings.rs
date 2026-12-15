@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use droppedneedle_kernel::db::statement::ListLen;
-use rusqlite::{params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use super::super::db::{CollectionsDb, StoreError};
 use super::super::sql;
@@ -50,6 +50,28 @@ pub struct RatingStore {
     db: CollectionsDb,
 }
 
+fn write_rating(
+    conn: &Connection,
+    user_id: &str,
+    kind: RatedKind,
+    item_id: &str,
+    rating: u8,
+    now_ms: i64,
+) -> rusqlite::Result<()> {
+    if rating == 0 {
+        conn.execute(
+            sql::CLEAR_RATING.text(),
+            params![user_id, kind.as_str(), item_id],
+        )?;
+    } else {
+        conn.execute(
+            sql::SET_RATING.text(),
+            params![user_id, kind.as_str(), item_id, rating, now_ms],
+        )?;
+    }
+    Ok(())
+}
+
 impl RatingStore {
     /// Store over one database.
     pub fn new(db: CollectionsDb) -> Self {
@@ -70,18 +92,42 @@ impl RatingStore {
         let now_ms = self.db.now_ms();
         self.db
             .write("ratings.set", move |tx| {
-                if rating == 0 {
-                    tx.execute(
-                        sql::CLEAR_RATING.text(),
-                        params![user_id, kind.as_str(), item_id],
-                    )?;
-                } else {
-                    tx.execute(
-                        sql::SET_RATING.text(),
-                        params![user_id, kind.as_str(), item_id, rating, now_ms],
-                    )?;
-                }
+                write_rating(tx, &user_id, kind, &item_id, rating, now_ms)?;
                 Ok(())
+            })
+            .await
+    }
+
+    /// Verify the recording and rate its live copies in the same write transaction.
+    pub async fn set_recording_copies(
+        &self,
+        user_id: &str,
+        item_id: &str,
+        rating: u8,
+    ) -> Result<Vec<String>, StoreError> {
+        let user_id = user_id.to_owned();
+        let item_id = item_id.to_owned();
+        let now_ms = self.db.now_ms();
+        self.db
+            .write("ratings.set_recording_copies", move |tx| {
+                let recording: Option<String> = tx
+                    .prepare_cached(crate::local::sql::RECORDING_SEED.text())?
+                    .query_row([&item_id], |row| row.get(1))
+                    .optional()?;
+                let copies = if let Some(recording) = recording
+                    .as_deref()
+                    .and_then(crate::metadata::clean_recording)
+                {
+                    tx.prepare_cached(crate::local::sql::RECORDING_COPY_IDS.text())?
+                        .query_map(params![recording, &item_id], |row| row.get(0))?
+                        .collect::<rusqlite::Result<Vec<String>>>()?
+                } else {
+                    Vec::new()
+                };
+                for id in std::iter::once(&item_id).chain(&copies) {
+                    write_rating(tx, &user_id, RatedKind::Track, id, rating, now_ms)?;
+                }
+                Ok(copies)
             })
             .await
     }
