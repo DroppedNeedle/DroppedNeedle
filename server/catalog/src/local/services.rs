@@ -19,7 +19,7 @@ use super::models::{
     TrackListSort, TrackPage, TrackQuery, TrackView, TracksMode, UnlinkedCopies,
     UnlinkedCopiesQuery,
 };
-use super::rules::{AlbumRuleGroup, ArtistRuleGroup, TrackRuleGroup};
+use super::rules::{AlbumRuleGroup, ArtistRuleGroup, TrackRuleGroup, validate_cursor_clock};
 use super::sql;
 use super::stores::{
     After, AlbumFilter, AlbumRecord, AlbumRulesFilter, AlbumSort, ArtistBounds, ArtistRecord,
@@ -254,9 +254,18 @@ fn track_sort(sort: Option<TrackListSort>, favorites: bool) -> TrackSort {
     }
 }
 
+fn decode_cursor(text: &str, order: &str, width: usize) -> Result<Cursor, LibraryFailure> {
+    Cursor::decode(text, order, width).map_err(|_| {
+        LibraryFailure::InvalidInput(
+            "after is not a cursor from this list and order; start from the first page".to_owned(),
+        )
+    })
+}
+
 /// Where a page of the list taken in `order` starts: the first page, or
 /// after the cursor's row. A first page in random order draws its seed.
-/// A cursor from another list or order is bad input.
+/// A cursor from another list or order (or carrying a clock pin where none
+/// belongs) is bad input.
 fn start_after(
     after: Option<&str>,
     order: &str,
@@ -270,11 +279,12 @@ fn start_after(
             offset: 0,
         });
     };
-    let cursor = Cursor::decode(text, order, width).map_err(|_| {
-        LibraryFailure::InvalidInput(
+    let cursor = decode_cursor(text, order, width)?;
+    if cursor.at.is_some() {
+        return Err(LibraryFailure::InvalidInput(
             "after is not a cursor from this list and order; start from the first page".to_owned(),
-        )
-    })?;
+        ));
+    }
     Ok(After {
         seed: cursor.seed,
         key: Some(cursor.key),
@@ -312,6 +322,49 @@ fn start(
     Ok(after)
 }
 
+/// Like [`start`], plus snapshot clock pinning when a track filter uses
+/// clock-dependent `last_played` rules. Returns `(after, snapshot_at, next_at)`.
+fn start_with_clock(
+    page: &ListPageQuery,
+    order: &str,
+    width: usize,
+    random: bool,
+    uses_clock: bool,
+    now_ms: i64,
+) -> Result<(After, i64, Option<i64>), LibraryFailure> {
+    if !uses_clock {
+        let after = start(page, order, width, random)?;
+        return Ok((after, now_ms, None));
+    }
+    if page.after.is_some() && (page.offset.is_some() || page.seed.is_some()) {
+        return Err(LibraryFailure::InvalidInput(
+            "after reads on from its own place; send it without offset or seed".to_owned(),
+        ));
+    }
+    if let Some(text) = page.after.as_deref() {
+        let cursor = decode_cursor(text, order, width)?;
+        let Some(at) = cursor.at else {
+            return Err(LibraryFailure::InvalidInput(
+                "after is not a cursor from this list and order; start from the first page"
+                    .to_owned(),
+            ));
+        };
+        let snapshot_at = validate_cursor_clock(at, now_ms)
+            .map_err(|message| LibraryFailure::InvalidInput(message.to_owned()))?;
+        return Ok((
+            After {
+                seed: cursor.seed,
+                key: Some(cursor.key),
+                offset: 0,
+            },
+            snapshot_at,
+            Some(snapshot_at),
+        ));
+    }
+    let after = start(page, order, width, random)?;
+    Ok((after, now_ms, Some(now_ms)))
+}
+
 /// A list's letter index from its rows per letter, ascending, turned the
 /// way the list runs: each letter's first position and count, letters
 /// with no rows left out.
@@ -339,11 +392,17 @@ fn letter_index(counts: Vec<u64>, descending: bool) -> LetterIndex {
 }
 
 /// The cursor of the page after one that started at `after`.
-fn next_cursor(order: String, after: &After, key: Option<Vec<Value>>) -> Option<String> {
+fn next_cursor(
+    order: String,
+    after: &After,
+    at: Option<i64>,
+    key: Option<Vec<Value>>,
+) -> Option<String> {
     key.map(|key| {
         Cursor {
             order,
             seed: after.seed,
+            at,
             key,
         }
         .encode()
@@ -362,7 +421,7 @@ async fn album_page(
         server_plays: None,
         items: album_views(deps, user_id, page.items).await?,
         total: page.total,
-        next: next_cursor(order, after, page.next),
+        next: next_cursor(order, after, None, page.next),
     })
 }
 
@@ -1020,7 +1079,7 @@ pub async fn list_artists(
         total: page.total,
         album_artist_total,
         contributor_total,
-        next: next_cursor(order, &after, page.next),
+        next: next_cursor(order, &after, None, page.next),
         play_stats,
         server_plays,
     })
@@ -1192,12 +1251,17 @@ pub async fn artist_gap(
 }
 
 /// The track list's filter, checked.
-fn track_filter(query: &TrackQuery, user_id: &str) -> Result<TrackFilter, LibraryFailure> {
+fn track_filter(
+    query: &TrackQuery,
+    user_id: &str,
+    now_ms: i64,
+) -> Result<TrackFilter, LibraryFailure> {
     let rules = match query.rule_group.as_deref() {
         None => None,
         Some(raw) => Some(TrackRulesFilter {
             user_id: user_id.to_owned(),
             group: TrackRuleGroup::parse_query(raw).map_err(LibraryFailure::InvalidInput)?,
+            now_ms,
         }),
     };
     Ok(TrackFilter {
@@ -1221,7 +1285,7 @@ pub async fn track_letters(
     user_id: &str,
     query: &TrackQuery,
 ) -> Result<LetterIndex, LibraryFailure> {
-    let filter = track_filter(query, user_id)?;
+    let filter = track_filter(query, user_id, deps.clock.now_ms())?;
     let sort = track_sort(query.sort, filter.favorites_of.is_some());
     if !matches!(
         sort,
@@ -1243,7 +1307,8 @@ pub async fn list_tracks(
     server_plays_admin: Option<&droppedneedle_auth::Admin>,
 ) -> Result<TrackListPage, LibraryFailure> {
     let (limit, _) = page(paging.limit, None, 50, 500)?;
-    let filter = track_filter(query, user_id)?;
+    let now_ms = deps.clock.now_ms();
+    let mut filter = track_filter(query, user_id, now_ms)?;
     let favorites = filter.favorites_of.is_some();
     let sort = track_sort(query.sort, favorites);
     if sort == TrackSort::ServerPlays && server_plays_admin.is_none() {
@@ -1258,12 +1323,18 @@ pub async fn list_tracks(
         .map(|rules| format!("/rg:{}", rules.group.canonical_hash()))
         .unwrap_or_default();
     let order = list_order(format!("tracks/{sort:?}/{descending}{rule_tag}"), favorites);
-    let after = start(
+    let uses_clock = filter.rules.as_ref().is_some_and(|r| r.group.uses_clock());
+    let (after, snapshot_at, pinned_at) = start_with_clock(
         paging,
         &order,
         sql::track_keys(sort, descending).len(),
         sort == TrackSort::Random,
+        uses_clock,
+        now_ms,
     )?;
+    if let Some(rules) = &mut filter.rules {
+        rules.now_ms = snapshot_at;
+    }
     let page = deps
         .catalog
         .list_tracks(&filter, sort, descending, limit, &after)
@@ -1294,16 +1365,18 @@ pub async fn list_tracks(
             })
             .collect(),
         total: page.total,
-        next: next_cursor(order, &after, page.next),
+        next: next_cursor(order, &after, pinned_at, page.next),
     })
 }
 
 /// One page of streamable tracks matching an already-parsed [`TrackRuleGroup`],
 /// used directly by saved smart playlists without re-serializing JSON.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn list_smart_tracks(
     deps: &LibraryDeps,
     user_id: &str,
     rule_group: &TrackRuleGroup,
+    now_ms: i64,
     sort: TrackSort,
     descending: bool,
     limit: u64,
@@ -1313,6 +1386,7 @@ pub(crate) async fn list_smart_tracks(
         rules: Some(TrackRulesFilter {
             user_id: user_id.to_owned(),
             group: rule_group.clone(),
+            now_ms,
         }),
         ..Default::default()
     };
@@ -1349,7 +1423,7 @@ pub(crate) async fn list_smart_tracks(
             })
             .collect(),
         total: page.total,
-        next: next_cursor(order, &after, page.next),
+        next: next_cursor(order, &after, None, page.next),
     })
 }
 

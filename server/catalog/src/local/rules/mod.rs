@@ -1,9 +1,11 @@
 //! Smart library filter rules: wire schema, validation, canonical hashing,
 //! static SQL families, and planner evaluation.
 //!
-//! Track and album rules cover `rating`, `favorite`, `artist`, `genre`, and
-//! `year`; artist rules cover `rating` and `favorite`. All types use strict
-//! `snake_case` JSON, closed `ToSchema` enums, and static `sql!` families.
+//! Track rules cover `rating`, `favorite`, `artist`, `genre`, `year`,
+//! `play_count`, and `last_played`; album rules cover `rating`, `favorite`,
+//! `artist`, `genre`, and `year`; artist rules cover `rating` and `favorite`.
+//! All types use strict `snake_case` JSON, closed `ToSchema` enums, and static
+//! `sql!` families.
 
 pub(crate) mod albums;
 pub(crate) mod artists;
@@ -33,6 +35,21 @@ pub const MIN_YEAR: i64 = 1800;
 
 /// Maximum user-entered year accepted in track and album year rules.
 pub const MAX_YEAR: i64 = 2100;
+
+/// Maximum play count accepted in track play count rules.
+pub const MAX_PLAY_COUNT: u32 = 1_000_000;
+
+/// Minimum lookback window in days accepted in `last_played` rules.
+pub const MIN_RECENCY_DAYS: u32 = 1;
+
+/// Maximum lookback window in days accepted in `last_played` rules.
+pub const MAX_RECENCY_DAYS: u32 = 36_500;
+
+/// Milliseconds in one 24-hour day for `last_played` recency cutoffs.
+pub const MS_PER_DAY: i64 = 86_400_000;
+
+/// Maximum age of a cursor's pinned snapshot clock before callers must restart from page 1.
+pub const MAX_CURSOR_CLOCK_AGE_MS: i64 = 86_400_000;
 
 /// Minimum optional track limit for a saved smart playlist.
 pub const MIN_PLAYLIST_LIMIT: u32 = 1;
@@ -127,7 +144,7 @@ pub enum MembershipOperator {
     IsNot,
 }
 
-/// Comparison operator for numeric range rules (such as track or release year).
+/// Comparison operator for numeric range rules (such as year or play count).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NumberRangeOperator {
@@ -139,6 +156,18 @@ pub enum NumberRangeOperator {
     AtMost,
     /// Inclusive range between `min` and `max`.
     Between,
+}
+
+/// Comparison operator for a caller's last-played recency rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RecencyOperator {
+    /// Played within the last `days` days (`played_at >= now_ms - days * 86_400_000`).
+    InLast,
+    /// Not played within the last `days` days. Includes never-played tracks.
+    NotInLast,
+    /// Never played by the caller (`days` must be absent).
+    Never,
 }
 
 /// One smart filter rule evaluated against a library track.
@@ -177,6 +206,27 @@ pub enum TrackRule {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schema(minimum = 1800, maximum = 2100)]
         max: Option<i64>,
+    },
+    /// Filter by the caller's recorded play count (`library_play_history`).
+    PlayCount {
+        op: NumberRangeOperator,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = 0, maximum = 1_000_000)]
+        value: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = 0, maximum = 1_000_000)]
+        min: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = 0, maximum = 1_000_000)]
+        max: Option<u32>,
+    },
+    /// Filter by when the caller last played the track (`library_play_history`).
+    LastPlayed {
+        op: RecencyOperator,
+        /// Required (`1..=36500`) for `in_last` and `not_in_last`; forbidden for `never`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = 1, maximum = 36_500)]
+        days: Option<u32>,
     },
 }
 
@@ -316,11 +366,31 @@ impl TrackRuleGroup {
         })
     }
 
-    /// True when any rule depends on caller-private data (ratings or favourites).
+    /// True when any rule depends on caller-private data (ratings, favourites,
+    /// play counts, or listening recency).
     pub fn is_personal(&self) -> bool {
-        self.rules
-            .iter()
-            .any(|rule| matches!(rule, TrackRule::Rating { .. } | TrackRule::Favorite { .. }))
+        self.rules.iter().any(|rule| {
+            matches!(
+                rule,
+                TrackRule::Rating { .. }
+                    | TrackRule::Favorite { .. }
+                    | TrackRule::PlayCount { .. }
+                    | TrackRule::LastPlayed { .. }
+            )
+        })
+    }
+
+    /// True when any rule depends on wall-clock time (`last_played` `in_last` or `not_in_last`).
+    pub fn uses_clock(&self) -> bool {
+        self.rules.iter().any(|rule| {
+            matches!(
+                rule,
+                TrackRule::LastPlayed {
+                    op: RecencyOperator::InLast | RecencyOperator::NotInLast,
+                    ..
+                }
+            )
+        })
     }
 
     /// Artist identifiers referenced by artist rules in this group.
@@ -521,12 +591,117 @@ fn validate_year(
     }
 }
 
+/// Check that a cursor's pinned snapshot clock is not in the future and no
+/// older than [`MAX_CURSOR_CLOCK_AGE_MS`] relative to `now_ms`.
+pub(crate) fn validate_cursor_clock(at: i64, now_ms: i64) -> Result<i64, &'static str> {
+    if at > now_ms || now_ms.saturating_sub(at) > MAX_CURSOR_CLOCK_AGE_MS {
+        return Err("cursor has expired; start from the first page");
+    }
+    Ok(at)
+}
+
 fn validate_genre(raw: &str, slot: usize) -> Result<String, String> {
     let value = checked_text("genre", raw, MAX_GENRE_BYTES, slot)?;
     if fold_text(&value).is_empty() {
         return Err(format!("rule {slot}: genre must contain searchable text"));
     }
     Ok(value)
+}
+
+struct PlayCountBounds {
+    value: Option<u32>,
+    min: Option<u32>,
+    max: Option<u32>,
+}
+
+fn validate_play_count(
+    op: NumberRangeOperator,
+    value: Option<u32>,
+    min: Option<u32>,
+    max: Option<u32>,
+    slot: usize,
+) -> Result<PlayCountBounds, String> {
+    match op {
+        NumberRangeOperator::Is | NumberRangeOperator::AtLeast | NumberRangeOperator::AtMost => {
+            if min.is_some() || max.is_some() {
+                return Err(format!(
+                    "rule {slot}: play_count rule with single value must not include min or max"
+                ));
+            }
+            let min_allowed = u32::from(op == NumberRangeOperator::AtLeast);
+            match value {
+                Some(count) if (min_allowed..=MAX_PLAY_COUNT).contains(&count) => {
+                    Ok(PlayCountBounds {
+                        value: Some(count),
+                        min: None,
+                        max: None,
+                    })
+                }
+                Some(other) => Err(format!(
+                    "rule {slot}: play_count {other} out of range: want {min_allowed}-{MAX_PLAY_COUNT}"
+                )),
+                None => Err(format!(
+                    "rule {slot}: play_count rule requires a value ({min_allowed}-{MAX_PLAY_COUNT})"
+                )),
+            }
+        }
+        NumberRangeOperator::Between => {
+            if value.is_some() {
+                return Err(format!(
+                    "rule {slot}: play_count between must not include value"
+                ));
+            }
+            let (Some(lo), Some(hi)) = (min, max) else {
+                return Err(format!(
+                    "rule {slot}: play_count between requires both min and max (0-{MAX_PLAY_COUNT})"
+                ));
+            };
+            if lo > MAX_PLAY_COUNT {
+                return Err(format!(
+                    "rule {slot}: play_count min {lo} out of range: want 0-{MAX_PLAY_COUNT}"
+                ));
+            }
+            if hi > MAX_PLAY_COUNT {
+                return Err(format!(
+                    "rule {slot}: play_count max {hi} out of range: want 0-{MAX_PLAY_COUNT}"
+                ));
+            }
+            if lo > hi {
+                return Err(format!(
+                    "rule {slot}: play_count min ({lo}) must be less than or equal to max ({hi})"
+                ));
+            }
+            Ok(PlayCountBounds {
+                value: None,
+                min: Some(lo),
+                max: Some(hi),
+            })
+        }
+    }
+}
+
+fn validate_last_played(
+    op: RecencyOperator,
+    days: Option<u32>,
+    slot: usize,
+) -> Result<Option<u32>, String> {
+    match (op, days) {
+        (RecencyOperator::Never, None) => Ok(None),
+        (RecencyOperator::Never, Some(_)) => Err(format!(
+            "rule {slot}: last_played never must not include days"
+        )),
+        (RecencyOperator::InLast | RecencyOperator::NotInLast, Some(d))
+            if (MIN_RECENCY_DAYS..=MAX_RECENCY_DAYS).contains(&d) =>
+        {
+            Ok(Some(d))
+        }
+        (RecencyOperator::InLast | RecencyOperator::NotInLast, Some(other)) => Err(format!(
+            "rule {slot}: last_played days {other} out of range: want {MIN_RECENCY_DAYS}-{MAX_RECENCY_DAYS}"
+        )),
+        (RecencyOperator::InLast | RecencyOperator::NotInLast, None) => Err(format!(
+            "rule {slot}: last_played rule requires days ({MIN_RECENCY_DAYS}-{MAX_RECENCY_DAYS})"
+        )),
+    }
 }
 
 fn validate_track_rule(rule: TrackRule, index: usize) -> Result<TrackRule, String> {
@@ -559,6 +734,24 @@ fn validate_track_rule(rule: TrackRule, index: usize) -> Result<TrackRule, Strin
                 max: bounds.max,
             })
         }
+        TrackRule::PlayCount {
+            op,
+            value,
+            min,
+            max,
+        } => {
+            let bounds = validate_play_count(op, value, min, max, slot)?;
+            Ok(TrackRule::PlayCount {
+                op,
+                value: bounds.value,
+                min: bounds.min,
+                max: bounds.max,
+            })
+        }
+        TrackRule::LastPlayed { op, days } => Ok(TrackRule::LastPlayed {
+            op,
+            days: validate_last_played(op, days, slot)?,
+        }),
     }
 }
 
@@ -742,16 +935,86 @@ mod tests {
             assert!(AlbumRuleGroup::parse_query(bad).is_err(), "album: {bad}");
         }
 
-        // ArtistRuleGroup rejects artist, genre, and year fields.
+        // ArtistRuleGroup rejects artist, genre, year, play_count, and last_played fields.
         for disallowed in [
             r#"{"match":"all","rules":[{"field":"artist","op":"is","artist_id":"a1"}]}"#,
             r#"{"match":"all","rules":[{"field":"genre","op":"is","value":"Rock"}]}"#,
             r#"{"match":"all","rules":[{"field":"year","op":"is","value":1997}]}"#,
+            r#"{"match":"all","rules":[{"field":"play_count","op":"at_least","value":1}]}"#,
+            r#"{"match":"all","rules":[{"field":"last_played","op":"never"}]}"#,
         ] {
             assert!(
                 ArtistRuleGroup::parse_query(disallowed).is_err(),
                 "artist must reject {disallowed}"
             );
         }
+
+        // AlbumRuleGroup rejects track-only play_count and last_played fields.
+        for track_only in [
+            r#"{"match":"all","rules":[{"field":"play_count","op":"is","value":0}]}"#,
+            r#"{"match":"all","rules":[{"field":"last_played","op":"in_last","days":30}]}"#,
+        ] {
+            assert!(
+                AlbumRuleGroup::parse_query(track_only).is_err(),
+                "album must reject {track_only}"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_listening_history_rules_and_clock_flags() {
+        let plays = TrackRuleGroup::parse_query(
+            r#"{"match":"all","rules":[{"field":"play_count","op":"is","value":0},{"field":"play_count","op":"at_least","value":1},{"field":"play_count","op":"at_most","value":0},{"field":"play_count","op":"between","min":0,"max":1000000}]}"#,
+        )
+        .expect("valid play_count rules");
+        assert!(plays.is_personal());
+        assert!(!plays.uses_clock());
+
+        let never = TrackRuleGroup::parse_query(
+            r#"{"match":"all","rules":[{"field":"last_played","op":"never"}]}"#,
+        )
+        .expect("valid last_played never");
+        assert!(never.is_personal());
+        assert!(!never.uses_clock());
+
+        let in_last = TrackRuleGroup::parse_query(
+            r#"{"match":"all","rules":[{"field":"last_played","op":"in_last","days":1}]}"#,
+        )
+        .expect("valid last_played in_last");
+        assert!(in_last.is_personal());
+        assert!(in_last.uses_clock());
+
+        let not_in_last = TrackRuleGroup::parse_query(
+            r#"{"match":"any","rules":[{"field":"last_played","op":"not_in_last","days":36500}]}"#,
+        )
+        .expect("valid last_played not_in_last");
+        assert!(not_in_last.is_personal());
+        assert!(not_in_last.uses_clock());
+
+        for bad in [
+            r#"{"match":"all","rules":[{"field":"play_count","op":"at_least","value":0}]}"#,
+            r#"{"match":"all","rules":[{"field":"play_count","op":"is","value":1000001}]}"#,
+            r#"{"match":"all","rules":[{"field":"play_count","op":"at_most"}]}"#,
+            r#"{"match":"all","rules":[{"field":"play_count","op":"is","value":1,"min":0}]}"#,
+            r#"{"match":"all","rules":[{"field":"play_count","op":"between","min":5,"max":4}]}"#,
+            r#"{"match":"all","rules":[{"field":"play_count","op":"between","min":0}]}"#,
+            r#"{"match":"all","rules":[{"field":"play_count","op":"between","value":1,"min":0,"max":5}]}"#,
+            r#"{"match":"all","rules":[{"field":"play_count","op":"between","min":0,"max":1000001}]}"#,
+            r#"{"match":"all","rules":[{"field":"last_played","op":"never","days":7}]}"#,
+            r#"{"match":"all","rules":[{"field":"last_played","op":"in_last"}]}"#,
+            r#"{"match":"all","rules":[{"field":"last_played","op":"in_last","days":0}]}"#,
+            r#"{"match":"all","rules":[{"field":"last_played","op":"not_in_last","days":36501}]}"#,
+        ] {
+            assert!(TrackRuleGroup::parse_query(bad).is_err(), "reject: {bad}");
+        }
+
+        let now = 1_790_000_000_000;
+        assert_eq!(validate_cursor_clock(now, now), Ok(now));
+        assert_eq!(
+            validate_cursor_clock(now - MAX_CURSOR_CLOCK_AGE_MS, now),
+            Ok(now - MAX_CURSOR_CLOCK_AGE_MS)
+        );
+        assert!(validate_cursor_clock(now + 1, now).is_err());
+        assert!(validate_cursor_clock(now - MAX_CURSOR_CLOCK_AGE_MS - 1, now).is_err());
     }
 }

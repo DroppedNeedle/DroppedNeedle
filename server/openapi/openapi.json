@@ -70982,7 +70982,7 @@
       },
       "NumberRangeOperator": {
         "type": "string",
-        "description": "Comparison operator for numeric range rules (such as track or release year).",
+        "description": "Comparison operator for numeric range rules (such as year or play count).",
         "enum": [
           "is",
           "at_least",
@@ -79249,6 +79249,15 @@
             "type": "string"
           }
         }
+      },
+      "RecencyOperator": {
+        "type": "string",
+        "description": "Comparison operator for a caller's last-played recency rule.",
+        "enum": [
+          "in_last",
+          "not_in_last",
+          "never"
+        ]
       },
       "RecentLevel": {
         "type": "string",
@@ -90120,6 +90129,81 @@
                 "format": "int64",
                 "maximum": 2100,
                 "minimum": 1800
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Filter by the caller's recorded play count (`library_play_history`).",
+            "required": [
+              "op",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "play_count"
+                ]
+              },
+              "max": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "maximum": 1000000,
+                "minimum": 0
+              },
+              "min": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "maximum": 1000000,
+                "minimum": 0
+              },
+              "op": {
+                "$ref": "#/components/schemas/NumberRangeOperator"
+              },
+              "value": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "maximum": 1000000,
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Filter by when the caller last played the track (`library_play_history`).",
+            "required": [
+              "op",
+              "field"
+            ],
+            "properties": {
+              "days": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "Required (`1..=36500`) for `in_last` and `not_in_last`; forbidden for `never`.",
+                "maximum": 36500,
+                "minimum": 1
+              },
+              "field": {
+                "type": "string",
+                "enum": [
+                  "last_played"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/RecencyOperator"
               }
             }
           }

@@ -4,6 +4,7 @@ export type RuleMatch = components['schemas']['RuleMatch'];
 export type RatingOperator = components['schemas']['RatingOperator'];
 export type MembershipOperator = components['schemas']['MembershipOperator'];
 export type NumberRangeOperator = components['schemas']['NumberRangeOperator'];
+export type RecencyOperator = components['schemas']['RecencyOperator'];
 export type TrackRule = components['schemas']['TrackRule'];
 export type TrackRuleGroup = components['schemas']['TrackRuleGroup'];
 export type AlbumRule = components['schemas']['AlbumRule'];
@@ -22,6 +23,9 @@ export const MAX_GENRE_BYTES = 120;
 export const MAX_ARTIST_ID_BYTES = 120;
 export const MIN_YEAR = 1800;
 export const MAX_YEAR = 2100;
+export const MAX_PLAY_COUNT = 1_000_000;
+export const MIN_RECENCY_DAYS = 1;
+export const MAX_RECENCY_DAYS = 36_500;
 
 /** Display metadata for an artist selected in a rule or hydrated for an active rule pill. */
 export interface ArtistOption {
@@ -84,6 +88,18 @@ export function normalizeRule<R extends AnyRule>(rule: R): R {
 					? { field: 'year', op: 'between', min: rule.min ?? null, max: rule.max ?? null }
 					: { field: 'year', op: rule.op, value: rule.value ?? null }
 			) as R;
+		case 'play_count':
+			return (
+				rule.op === 'between'
+					? { field: 'play_count', op: 'between', min: rule.min ?? null, max: rule.max ?? null }
+					: { field: 'play_count', op: rule.op, value: rule.value ?? null }
+			) as R;
+		case 'last_played':
+			return (
+				rule.op === 'never'
+					? { field: 'last_played', op: 'never' }
+					: { field: 'last_played', op: rule.op, days: rule.days ?? null }
+			) as R;
 	}
 }
 
@@ -92,6 +108,24 @@ export const normalizeTrackRule: (rule: TrackRule) => TrackRule = normalizeRule;
 function isValidYear(value: number | null | undefined): value is number {
 	return (
 		typeof value === 'number' && Number.isInteger(value) && value >= MIN_YEAR && value <= MAX_YEAR
+	);
+}
+
+function isValidPlayCount(value: number | null | undefined, minAllowed = 0): value is number {
+	return (
+		typeof value === 'number' &&
+		Number.isInteger(value) &&
+		value >= minAllowed &&
+		value <= MAX_PLAY_COUNT
+	);
+}
+
+function isValidRecencyDays(value: number | null | undefined): value is number {
+	return (
+		typeof value === 'number' &&
+		Number.isInteger(value) &&
+		value >= MIN_RECENCY_DAYS &&
+		value <= MAX_RECENCY_DAYS
 	);
 }
 
@@ -145,6 +179,44 @@ export function validateRule(rule: AnyRule): string | null {
 			}
 			return null;
 		}
+		case 'play_count': {
+			if (rule.op === 'between') {
+				if (!isValidPlayCount(rule.min) || !isValidPlayCount(rule.max)) {
+					return 'Enter a whole number from 0 to 1,000,000.';
+				}
+				if (rule.min > rule.max) {
+					return 'Minimum plays must be at most maximum plays.';
+				}
+				return null;
+			}
+			if (rule.op === 'at_least') {
+				if (typeof rule.value !== 'number' || !Number.isInteger(rule.value)) {
+					return 'Enter a whole number from 1 to 1,000,000.';
+				}
+				if (rule.value < 1) {
+					return 'Enter a play count of at least 1.';
+				}
+				if (rule.value > MAX_PLAY_COUNT) {
+					return 'Enter a whole number from 1 to 1,000,000.';
+				}
+				return null;
+			}
+			if (!isValidPlayCount(rule.value)) {
+				return 'Enter a whole number from 0 to 1,000,000.';
+			}
+			return null;
+		}
+		case 'last_played': {
+			if (rule.op === 'never') {
+				return rule.days === undefined || rule.days === null
+					? null
+					: 'Enter a number of days from 1 to 36,500.';
+			}
+			if (!isValidRecencyDays(rule.days)) {
+				return 'Enter a number of days from 1 to 36,500.';
+			}
+			return null;
+		}
 	}
 }
 
@@ -163,6 +235,10 @@ export function defaultRuleForField(field: AnyRule['field']): AnyRule {
 			return { field: 'genre', op: 'is', value: '' };
 		case 'year':
 			return { field: 'year', op: 'at_least', value: 2000 };
+		case 'play_count':
+			return { field: 'play_count', op: 'at_least', value: 1 };
+		case 'last_played':
+			return { field: 'last_played', op: 'not_in_last', days: 90 };
 	}
 }
 

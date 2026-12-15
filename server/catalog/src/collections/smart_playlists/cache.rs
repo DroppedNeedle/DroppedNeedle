@@ -108,15 +108,16 @@ impl SmartSummaryCache {
         mut compute: F,
     ) -> Result<Arc<UserSmartSnapshot>, E>
     where
-        F: FnMut(u64) -> Fut,
+        F: FnMut(u64, i64) -> Fut,
         Fut: Future<Output = Result<UserSmartSnapshot, E>>,
     {
         loop {
-            // CRITICAL: sample commit strictly BEFORE checking the cache or
-            // opening any SQLite read snapshot so concurrent commits are never
-            // masked by a stale stamp.
+            // CRITICAL: sample commit and clock strictly BEFORE checking the
+            // cache or opening any SQLite read snapshot so concurrent commits
+            // or clock ticks are never masked by a stale stamp.
             let commit = *db.commits().borrow();
-            let now_bucket = clock.now_ms() / 1_000;
+            let now_ms = clock.now_ms();
+            let now_bucket = now_ms / 1_000;
 
             enum Slot {
                 Hit(Arc<UserSmartSnapshot>),
@@ -167,7 +168,7 @@ impl SmartSummaryCache {
                     let _ = rx.wait_for(|state| *state == InflightState::Done).await;
                 }
                 Slot::Leader(inflight_guard) => {
-                    let snapshot = Arc::new(compute(commit).await?);
+                    let snapshot = Arc::new(compute(commit, now_ms).await?);
                     self.store(user_id, Arc::clone(&snapshot));
                     drop(inflight_guard);
                     return Ok(snapshot);
@@ -179,7 +180,12 @@ impl SmartSummaryCache {
     fn store(&self, user_id: &str, snapshot: Arc<UserSmartSnapshot>) {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = guard.entries.get(user_id)
-            && snapshot.db_commit < existing.snapshot.db_commit
+            && (snapshot.db_commit < existing.snapshot.db_commit
+                || (snapshot.db_commit == existing.snapshot.db_commit
+                    && matches!(
+                        (snapshot.clock_bucket, existing.snapshot.clock_bucket),
+                        (Some(new_bucket), Some(old_bucket)) if new_bucket < old_bucket
+                    )))
         {
             return;
         }

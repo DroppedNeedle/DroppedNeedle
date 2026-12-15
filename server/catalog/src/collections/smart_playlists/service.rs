@@ -15,7 +15,7 @@ use crate::collections::error::CollectionsError;
 use crate::local::{
     LibraryDeps,
     models::TrackView,
-    rules::{MAX_PLAYLIST_LIMIT, MIN_PLAYLIST_LIMIT, TrackRule},
+    rules::{MAX_PLAYLIST_LIMIT, MIN_PLAYLIST_LIMIT, TrackRule, validate_cursor_clock},
     services::{LibraryFailure, albums_without_art, list_smart_tracks},
 };
 
@@ -184,7 +184,7 @@ impl<'a> SmartPlaylistsService<'a> {
                 user_id,
                 self.deps.catalog.db(),
                 self.deps.clock.as_ref(),
-                |commit| self.owned(user_id).compute_snapshot(commit),
+                |commit, now_ms| self.owned(user_id).compute_snapshot(commit, now_ms),
             )
             .await
             .map_err(CollectionsError::from)
@@ -344,9 +344,28 @@ impl<'a> SmartPlaylistsService<'a> {
                 .into());
             }
         };
-        let (yielded, after) = match page.after {
+        let now_ms = self.deps.clock.now_ms();
+        let uses_clock = playlist.rule_group.uses_clock();
+        let (yielded, after, snapshot_at, next_at) = match page.after {
             Some(cursor) if cursor.p == playlist.id && cursor.r == playlist.revision => {
-                (cursor.y, Some(cursor.k))
+                if uses_clock {
+                    let Some(at) = cursor.at else {
+                        return Err(CollectionsError::invalid(
+                            "Start from the first page of this playlist.",
+                        )
+                        .into());
+                    };
+                    let snapshot_at =
+                        validate_cursor_clock(at, now_ms).map_err(CollectionsError::invalid)?;
+                    (cursor.y, Some(cursor.k), snapshot_at, Some(snapshot_at))
+                } else if cursor.at.is_some() {
+                    return Err(CollectionsError::invalid(
+                        "Start from the first page of this playlist.",
+                    )
+                    .into());
+                } else {
+                    (cursor.y, Some(cursor.k), now_ms, None)
+                }
             }
             Some(_) => {
                 return Err(CollectionsError::invalid(
@@ -354,7 +373,7 @@ impl<'a> SmartPlaylistsService<'a> {
                 )
                 .into());
             }
-            None => (0, None),
+            None => (0, None, now_ms, uses_clock.then_some(now_ms)),
         };
         if let Some(cap) = playlist.limit {
             let cap_u64 = u64::from(cap);
@@ -371,6 +390,7 @@ impl<'a> SmartPlaylistsService<'a> {
             self.deps,
             user_id,
             &playlist.rule_group,
+            snapshot_at,
             playlist.sort.to_track_sort(),
             playlist.order.is_desc(),
             fetch_limit,
@@ -389,7 +409,7 @@ impl<'a> SmartPlaylistsService<'a> {
                 p: playlist.id,
                 r: playlist.revision,
                 y: new_yielded,
-                at: None,
+                at: next_at,
                 k,
             })
         } else {

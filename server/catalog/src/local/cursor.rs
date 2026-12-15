@@ -17,6 +17,8 @@ pub struct Cursor {
     pub order: String,
     /// The shuffle seed of a random order; zero for any other.
     pub seed: u32,
+    /// Optional pinned snapshot clock in Unix milliseconds for recency-filtered pages.
+    pub at: Option<i64>,
     /// The last row's sort key, one value per order column.
     pub key: Vec<Value>,
 }
@@ -39,6 +41,8 @@ struct Wire {
     o: String,
     #[serde(default)]
     s: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    at: Option<i64>,
     k: Vec<Part>,
 }
 
@@ -60,6 +64,7 @@ impl Cursor {
         let wire = Wire {
             o: self.order.clone(),
             s: self.seed,
+            at: self.at,
             k: key,
         };
         // Serializing plain strings and numbers cannot fail.
@@ -87,6 +92,7 @@ impl Cursor {
         Ok(Self {
             order: wire.o,
             seed: wire.s,
+            at: wire.at,
             key,
         })
     }
@@ -106,6 +112,7 @@ mod tests {
         let cursor = Cursor {
             order: "albums/name/asc".to_owned(),
             seed: 7,
+            at: None,
             key: vec![
                 Value::Text("perf album 09000".to_owned()),
                 Value::Real(1000.0),
@@ -114,12 +121,33 @@ mod tests {
             ],
         };
         let text = cursor.encode();
+        let raw_json =
+            String::from_utf8(URL_SAFE_NO_PAD.decode(&text).expect("base64")).expect("utf8");
+        assert!(
+            !raw_json.contains("\"at\""),
+            "at: None must be omitted for wire backward compatibility: {raw_json}"
+        );
         assert_eq!(Cursor::decode(&text, "albums/name/asc", 4), Ok(cursor));
         assert_eq!(Cursor::decode(&text, "albums/name/desc", 4), Err(BadCursor));
         assert_eq!(Cursor::decode(&text, "albums/name/asc", 3), Err(BadCursor));
         assert_eq!(
             Cursor::decode("not a cursor", "albums/name/asc", 3),
             Err(BadCursor)
+        );
+
+        let pinned = Cursor {
+            order: "tracks/Title/false/rg:0123456789abcdef".to_owned(),
+            seed: 0,
+            at: Some(1_790_000_000_000),
+            key: vec![
+                Value::Text("opener".to_owned()),
+                Value::Text("t1".to_owned()),
+            ],
+        };
+        let pinned_text = pinned.encode();
+        assert_eq!(
+            Cursor::decode(&pinned_text, "tracks/Title/false/rg:0123456789abcdef", 2),
+            Ok(pinned)
         );
     }
 }

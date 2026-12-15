@@ -75,9 +75,16 @@ rules and 4096 bytes) with `match: "all"` or `match: "any"`. `TrackRuleGroup`
 and `AlbumRuleGroup` accept `rating`, `favorite`, `artist`, `genre`, and `year`
 (`is`, `at_least`, `at_most`, or `between` over 1800-2100; tracks filter
 `local_tracks.year` while albums filter the album release year).
-`ArtistRuleGroup` accepts `rating` and `favorite` only. Cursors returned with a
-`rule_group` are bound to that rule group and return HTTP 400 if reused after
-changing the rules.
+`TrackRuleGroup` also accepts `play_count` (`is`, `at_least` >= 1, `at_most`,
+or `between` over 0-1,000,000) and `last_played` (`in_last`, `not_in_last`, or
+`never` over 1-36,500 days; `not_in_last` includes never-played tracks). Play
+counts and last-played times read strictly from the caller's personal listening
+history (`library_play_history`) and never count playback events, imported
+listens, or play marks. `ArtistRuleGroup` accepts `rating` and `favorite` only.
+Cursors returned with a `rule_group` are bound to that rule group, pin the
+first page's clock for up to 24 hours when `last_played` `in_last` or
+`not_in_last` is active, and return HTTP 400 if reused after changing the rules
+or after the pinned clock expires.
 
 Discover keeps playlists for you in your apps: "This week's set" (the albums of your weekly set your library holds), "From your shelves" (your own albums played a lot but not lately, and the ones you asked for and never played) and one for each of your Daily Mixes (its tracks your library holds, named as the mix). The app makes them and changes them by itself; you can play them in your apps but not edit them, and the web UI doesn't list them, as Discover shows them there already. A list whose section you switched off on Discover is left out, and "Discover playlists in apps" under Profile > Scrobbling & Discovery turns them all off. "Forget my history" removes them.
 
@@ -105,7 +112,7 @@ A client signed in to the native v3 API reads and replaces the same queue with `
 
 Saved smart playlists are available over the native v3 API only and are not exposed in OpenSubsonic or Jellyfin apps.
 
-A client signed in to the native v3 API can save up to 100 private smart playlists built from track rule groups. Send a `name`, a `rule_group` (`match`: `"all"` or `"any"`, with 1 to 8 rules across `rating`, `favorite`, `artist`, `genre`, and `year`), an optional `sort` (`title`, `date_added`, `artist`, or `album`; default `title`), an optional `order` (`asc` or `desc`; default `asc`), and an optional `limit` (`1` to `10000`) to `POST /api/v3/smart-playlists`. For example:
+A client signed in to the native v3 API can save up to 100 private smart playlists built from track rule groups. Send a `name`, a `rule_group` (`match`: `"all"` or `"any"`, with 1 to 8 rules across `rating`, `favorite`, `artist`, `genre`, `year`, `play_count`, and `last_played`), an optional `sort` (`title`, `date_added`, `artist`, or `album`; default `title`), an optional `order` (`asc` or `desc`; default `asc`), and an optional `limit` (`1` to `10000`) to `POST /api/v3/smart-playlists`. For example:
 
 ```json
 {
@@ -126,7 +133,7 @@ Each definition has a `revision` starting at 1. Send the revision you read as `e
 
 Clients can send a UUID as `idempotency_key` on create. Retrying the same request returns its existing playlist with HTTP 200. Reusing that key with a different request, or for a deleted playlist within 30 days of the original create, returns HTTP 409. Deleted playlist receipts expire 30 days after the original create so keys are not held forever.
 
-Read matching tracks at `GET /api/v3/smart-playlists/{id}/tracks?limit=50`. Follow `next_cursor` as the next request's `cursor` until it is null. A page holds at most 500 tracks, ordered by the playlist's saved `sort` and `order` and capped at its `limit`. Reads reflect current ratings, favourites, artist merges and file availability. Start at the first page again after editing the playlist.
+Read matching tracks at `GET /api/v3/smart-playlists/{id}/tracks?limit=50`. Follow `next_cursor` as the next request's `cursor` until it is null. A page holds at most 500 tracks, ordered by the playlist's saved `sort` and `order` and capped at its `limit`. Reads reflect current ratings, favourites, personal listening history, artist merges and file availability. When a playlist uses `last_played` `in_last` or `not_in_last`, cursors pin the first page's snapshot clock for up to 24 hours so recency cutoffs hold steady across pages. Start at the first page again after editing the playlist or after a cursor expires.
 
 ## Share links
 

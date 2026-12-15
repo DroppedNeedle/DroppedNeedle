@@ -2,7 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('$lib/queries/QueryClient', () => ({ invalidateQueriesWithPersister: vi.fn() }));
 
-import { applyEffectsIn, EFFECTS, favoritesChanged, ratingsChanged, type Sweep } from './effects';
+import {
+	applyEffectsIn,
+	EFFECTS,
+	favoritesChanged,
+	playbackRecorded,
+	ratingsChanged,
+	type Sweep
+} from './effects';
 import { invalidateQueriesWithPersister } from '$lib/queries/QueryClient';
 
 const every = (feature: string, ...parts: string[]): Sweep => ({
@@ -294,6 +301,15 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		{ key: [U, 'library', 'catalog'], mark: true },
 		{ key: [U, 'library', 'catalog'], ratingLists: true },
 		...cardRead(...LIBRARY_LIST_CARD_READS, 'smart_playlists.tracks')
+	],
+	playbackRecorded: [
+		{ key: [U, 'library', 'catalog'], mark: true },
+		{ key: [U, 'library', 'catalog'], historyLists: true },
+		{ key: [U, 'playlists', 'smart-list'], mark: true },
+		{ key: [U, 'playlists', 'smart-detail'], mark: true },
+		{ key: [U, 'playlists', 'smart-matches'], mark: true },
+		{ key: [U, 'cards', 'read', 'library.tracks'], mark: true },
+		{ key: [U, 'cards', 'read', 'smart_playlists.tracks'], mark: true }
 	],
 	albumMatchesChanged: [key(U, 'album-match')],
 	remoteSourceChanged: [key(U, 'remotes', 'job')],
@@ -685,5 +701,118 @@ describe('effects', () => {
 			])
 		).toBe(false);
 		expect(check([U, 'library', 'catalog', 'track-block', { limit: 100 }, 0])).toBe(false);
+	});
+
+	it('playbackRecorded actively refetches mounted history-rule track lists and marks smart playlists stale', async () => {
+		const mockInvalidate = vi.mocked(invalidateQueriesWithPersister);
+		mockInvalidate.mockClear();
+
+		await applyEffectsIn(undefined, [playbackRecorded('u')]);
+
+		const filters = mockInvalidate.mock.calls.map(([filter]) => filter);
+		expect(filters).toContainEqual({
+			queryKey: [U, 'library', 'catalog'],
+			refetchType: 'none'
+		});
+		expect(filters).toContainEqual({
+			queryKey: [U, 'playlists', 'smart-list'],
+			refetchType: 'none'
+		});
+		expect(filters).toContainEqual({
+			queryKey: [U, 'playlists', 'smart-detail'],
+			refetchType: 'none'
+		});
+		expect(filters).toContainEqual({
+			queryKey: [U, 'playlists', 'smart-matches'],
+			refetchType: 'none'
+		});
+
+		const historySweep = filters.find(
+			(filter) =>
+				Array.isArray(filter?.queryKey) &&
+				filter.queryKey.join('/') === `${U}/library/catalog` &&
+				typeof filter.predicate === 'function'
+		);
+		expect(historySweep).toBeDefined();
+		expect(historySweep?.refetchType).toBeUndefined();
+		const matches = historySweep!.predicate!;
+		const check = (queryKey: readonly unknown[]) =>
+			matches({ queryKey } as Parameters<typeof matches>[0]);
+
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'track-block',
+				{
+					ruleGroup: JSON.stringify({
+						match: 'all',
+						rules: [{ field: 'play_count', op: 'at_least', value: 3 }]
+					})
+				},
+				0
+			])
+		).toBe(true);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'track-letters',
+				{
+					ruleGroup: JSON.stringify({
+						match: 'all',
+						rules: [{ field: 'last_played', op: 'not_in_last', days: 90 }]
+					})
+				}
+			])
+		).toBe(true);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'track-count',
+				{
+					ruleGroup: JSON.stringify({
+						match: 'all',
+						rules: [{ field: 'last_played', op: 'never' }]
+					})
+				}
+			])
+		).toBe(true);
+		// Non-history track lists and album/artist lists are NOT actively refetched.
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'track-block',
+				{
+					ruleGroup: JSON.stringify({
+						match: 'all',
+						rules: [{ field: 'rating', op: 'at_least', value: 4 }]
+					})
+				},
+				0
+			])
+		).toBe(false);
+		expect(check([U, 'library', 'catalog', 'track-block', { limit: 100 }, 0])).toBe(false);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'album-block',
+				{
+					ruleGroup: JSON.stringify({
+						match: 'all',
+						rules: [{ field: 'play_count', op: 'at_least', value: 1 }]
+					})
+				},
+				0
+			])
+		).toBe(false);
 	});
 });

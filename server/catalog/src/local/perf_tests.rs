@@ -6134,7 +6134,7 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
         let plan = fixture
             .db()
             .read("check seeded plan", move |conn| {
-                plan_track_rules(conn, "u-smart", &group, false).map_err(DbError::from)
+                plan_track_rules(conn, "u-smart", &group, false, 0).map_err(DbError::from)
             })
             .await
             .expect("plans");
@@ -6195,7 +6195,7 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
     let plan = fixture
         .db()
         .read("check capped broad plan", move |conn| {
-            plan_track_rules(conn, "u-smart", &broad_check, false).map_err(DbError::from)
+            plan_track_rules(conn, "u-smart", &broad_check, false, 0).map_err(DbError::from)
         })
         .await
         .expect("plans");
@@ -6216,6 +6216,7 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
                 rules: Some(TrackRulesFilter {
                     user_id: "u-smart".to_owned(),
                     group: broad_group,
+                    now_ms: 0,
                 }),
                 ..Default::default()
             },
@@ -6434,4 +6435,219 @@ async fn smart_album_and_artist_rule_plans_use_indexes_materialize_genre_and_cap
     assert_eq!(page.total, broad_albums as u64);
     assert_eq!(page.items.len(), 20);
     assert!(page.next.is_some());
+}
+
+#[tokio::test]
+async fn smart_track_listening_history_plans_use_covering_indexes_without_temp_group_by() {
+    use local::rules::plan::{SmartPlan, plan_track_rules};
+    use local::rules::sql::{
+        MatchMode, SmartTrackShape, TrackSeedProbe, smart_track_seeded_count_like,
+        smart_track_seeded_page_like, track_seed_probe,
+    };
+    use local::rules::{
+        NumberRangeOperator, RatingOperator, RecencyOperator, RuleMatch, TrackRule, TrackRuleGroup,
+    };
+
+    let fixture = seed_small().await;
+    let now_ms: i64 = 1_790_000_000_000;
+    let day_ms: i64 = 86_400_000;
+    write_batch(
+        &fixture,
+        "seed smart history perf rows",
+        format!(
+            "INSERT INTO auth_users (id, display_name, role, created_at) VALUES ('u-hist', 'Hist', 'user', 1);\n\
+             INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, rated_at) VALUES \
+              ('u-hist', 'track', 't1', 5, 100), ('u-hist', 'track', 't2', 4, 200);\n\
+             INSERT INTO library_play_history \
+              (id, user_id, local_track_id, local_album_id, local_artist_id, track_name, artist_name, played_at) VALUES \
+              ('ph1', 'u-hist', 't1', 'al1', 'a1', 'Opener', 'Aurora', {recent}), \
+              ('ph2', 'u-hist', 't1', 'al1', 'a1', 'Opener', 'Aurora', {recent2}), \
+              ('ph3', 'u-hist', 't1', 'al1', 'a1', 'Opener', 'Aurora', {recent3}), \
+              ('ph4', 'u-hist', 't1', 'al1', 'a1', 'Opener', 'Aurora', {recent4}), \
+              ('ph5', 'u-hist', 't1', 'al1', 'a1', 'Opener', 'Aurora', {recent5});",
+            recent = now_ms - 5 * day_ms,
+            recent2 = now_ms - 4 * day_ms,
+            recent3 = now_ms - 3 * day_ms,
+            recent4 = now_ms - 2 * day_ms,
+            recent5 = now_ms - day_ms,
+        ),
+    )
+    .await;
+
+    // 1. rating >= 4 AND last_played not_in_last 90 seeds on ratings and checks
+    //    library_play_history strictly via covering idx_play_history_user_track.
+    let rating_and_stale = TrackRuleGroup {
+        mode: RuleMatch::All,
+        rules: vec![
+            TrackRule::Rating {
+                op: RatingOperator::AtLeast,
+                value: Some(4),
+            },
+            TrackRule::LastPlayed {
+                op: RecencyOperator::NotInLast,
+                days: Some(90),
+            },
+        ],
+    };
+    let group_a = rating_and_stale.clone();
+    let plan_a = fixture
+        .db()
+        .read("plan rating + not_in_last", move |conn| {
+            plan_track_rules(conn, "u-hist", &group_a, false, now_ms).map_err(DbError::from)
+        })
+        .await
+        .expect("plans");
+    match &plan_a {
+        SmartPlan::Seeded {
+            mode: MatchMode::All,
+            seed,
+            ..
+        } => {
+            assert_eq!(seed.ratings.len(), 1, "must seed on ratings: {seed:?}");
+            assert!(seed.plays.is_empty() && seed.recent.is_empty());
+        }
+        other => panic!("expected Seeded ratings plan, got {other:?}"),
+    }
+
+    // 2. play_count >= 5 seeds via s_plays (CO-ROUTINE streaming idx_play_history_user_track,
+    //    zero USE TEMP B-TREE FOR GROUP BY).
+    let plays_5 = TrackRuleGroup {
+        mode: RuleMatch::All,
+        rules: vec![TrackRule::PlayCount {
+            op: NumberRangeOperator::AtLeast,
+            value: Some(5),
+            min: None,
+            max: None,
+        }],
+    };
+    let group_b = plays_5.clone();
+    let plan_b = fixture
+        .db()
+        .read("plan play_count >= 5", move |conn| {
+            plan_track_rules(conn, "u-hist", &group_b, false, now_ms).map_err(DbError::from)
+        })
+        .await
+        .expect("plans");
+    match &plan_b {
+        SmartPlan::Seeded {
+            mode: MatchMode::All,
+            seed,
+            ..
+        } => {
+            assert_eq!(seed.plays.len(), 1, "must seed on s_plays: {seed:?}");
+        }
+        other => panic!("expected Seeded play_count plan, got {other:?}"),
+    }
+
+    // 3. last_played in_last 30 seeds via s_recent (covering idx_play_history_user_played_track).
+    let recent_30 = TrackRuleGroup {
+        mode: RuleMatch::All,
+        rules: vec![TrackRule::LastPlayed {
+            op: RecencyOperator::InLast,
+            days: Some(30),
+        }],
+    };
+    let group_c = recent_30.clone();
+    let plan_c = fixture
+        .db()
+        .read("plan last_played in_last 30", move |conn| {
+            plan_track_rules(conn, "u-hist", &group_c, false, now_ms).map_err(DbError::from)
+        })
+        .await
+        .expect("plans");
+    match &plan_c {
+        SmartPlan::Seeded {
+            mode: MatchMode::All,
+            seed,
+            ..
+        } => {
+            assert_eq!(seed.recent.len(), 1, "must seed on s_recent: {seed:?}");
+        }
+        other => panic!("expected Seeded recent plan, got {other:?}"),
+    }
+
+    // 4. Verify EXPLAIN QUERY PLAN for seeded page, seeded count, and both new probes:
+    //    - covering idx_play_history_user_track on s_plays + residuals
+    //    - covering idx_play_history_user_played_track on s_recent
+    //    - zero USE TEMP B-TREE FOR GROUP BY
+    //    - zero SCAN local_tracks or SCAN library_play_history
+    for sql_text in [
+        smart_track_seeded_page_like(
+            TrackSort::Title,
+            SmartTrackShape {
+                mode: MatchMode::All,
+                descending: false,
+                after_cursor: false,
+            },
+        ),
+        smart_track_seeded_count_like(MatchMode::All),
+    ] {
+        let lines = explain_unbound(fixture.db(), &sql_text).await;
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("COVERING INDEX idx_play_history_user_track")),
+            "must use covering idx_play_history_user_track: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("COVERING INDEX idx_play_history_user_played_track")),
+            "must use covering idx_play_history_user_played_track: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("CO-ROUTINE pc")),
+            "s_plays must stream via CO-ROUTINE pc: {lines:?}"
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.contains("USE TEMP B-TREE FOR GROUP BY")),
+            "s_plays must never build a TEMP B-TREE FOR GROUP BY: {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| {
+                let mut words = l.split_whitespace();
+                let verb = words.next();
+                let table = words.next();
+                matches!(
+                    table,
+                    Some("t" | "local_tracks" | "h" | "library_play_history")
+                ) && (verb == Some("SCAN") || l.ends_with("(availability=?)"))
+            }),
+            "seeded query must never SCAN local_tracks or library_play_history: {lines:?}"
+        );
+    }
+
+    let plays_probe_plan =
+        explain_unbound(fixture.db(), &track_seed_probe(TrackSeedProbe::Plays)).await;
+    assert!(
+        plays_probe_plan
+            .iter()
+            .any(|l| l.contains("COVERING INDEX idx_play_history_user_track")),
+        "Plays probe must use covering idx_play_history_user_track: {plays_probe_plan:?}"
+    );
+    assert!(
+        !plays_probe_plan
+            .iter()
+            .any(|l| l.contains("USE TEMP B-TREE FOR GROUP BY")
+                || l.starts_with("SCAN h")
+                || l.starts_with("SCAN library_play_history")),
+        "Plays probe must stream without temp B-tree or table SCAN: {plays_probe_plan:?}"
+    );
+
+    let recent_probe_plan =
+        explain_unbound(fixture.db(), &track_seed_probe(TrackSeedProbe::Recent)).await;
+    assert!(
+        recent_probe_plan
+            .iter()
+            .any(|l| l.contains("COVERING INDEX idx_play_history_user_played_track")),
+        "Recent probe must use covering idx_play_history_user_played_track: {recent_probe_plan:?}"
+    );
+    assert!(
+        !recent_probe_plan
+            .iter()
+            .any(|l| l.starts_with("SCAN h") || l.starts_with("SCAN library_play_history")),
+        "Recent probe must never SCAN library_play_history: {recent_probe_plan:?}"
+    );
 }

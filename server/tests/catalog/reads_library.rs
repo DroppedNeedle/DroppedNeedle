@@ -4302,3 +4302,364 @@ async fn artists_smart_filters_cover_rules_scope_totals_letters_and_isolation() 
         assert_eq!(err["error"]["code"], "INVALID_INPUT");
     }
 }
+
+/// Personal listening history track rules (`play_count` and `last_played`) read
+/// strictly from `library_play_history` (never `media_playback_events`,
+/// `media_imported_listens`, or `catalog_user_play_marks`), enforce exact
+/// `ManualClock` boundaries, pin `Cursor.at` across pages (rejecting expired,
+/// future, or mismatched cursors), isolate accounts, and reject track-only
+/// fields on `/albums` and `/artists`.
+#[tokio::test]
+async fn tracks_smart_filters_cover_listening_history_clock_pinning_and_isolation() {
+    use droppedneedle_catalog::local::cursor::Cursor;
+    use rusqlite::types::Value as SqlValue;
+
+    let fixture = sqlite_fixture().await;
+    let beside = AuthRig::new("reads-library-smart-history").await;
+    let now_ms: i64 = 1_790_000_000_000;
+    let day_ms: i64 = 86_400_000;
+    beside.clock().set(now_ms);
+
+    // Indexed fixture tracks (title ASC): t2 (Closer), t1 (Opener), t6 (Peak), t4 (Single).
+    // Ada plays:
+    // - t1: 3 plays (now - 40d, now - 20d, now - 5d)
+    // - t2: 1 play  (now - 30d exact boundary)
+    // - t4: 2 plays (now - 30d - 1ms, now - 60d)
+    // - t6: 0 plays in library_play_history (only non-play rows in events/imports/marks)
+    // Bob plays:
+    // - t6: 4 plays (recent)
+    let history_sql = format!(
+        "INSERT INTO auth_users (id, display_name, role, created_at) VALUES
+          ('user-ada', 'Ada', 'user', 1),
+          ('user-bob', 'Bob', 'user', 2);
+         INSERT INTO library_play_history
+          (id, user_id, local_track_id, local_album_id, local_artist_id, track_name, artist_name, played_at) VALUES
+          ('p-a1', 'user-ada', 't1', 'al1', 'a1', 'Opener', 'Aurora', {a1}),
+          ('p-a2', 'user-ada', 't1', 'al1', 'a1', 'Opener', 'Aurora', {a2}),
+          ('p-a3', 'user-ada', 't1', 'al1', 'a1', 'Opener', 'Aurora', {a3}),
+          ('p-a4', 'user-ada', 't2', 'al1', 'a1', 'Closer', 'Aurora', {a4}),
+          ('p-a5', 'user-ada', 't4', 'al2', 'a1', 'Single', 'Aurora', {a5}),
+          ('p-a6', 'user-ada', 't4', 'al2', 'a1', 'Single', 'Aurora', {a6}),
+          ('p-b1', 'user-bob', 't6', 'al3', 'a2', 'Peak', 'Boreal', {b1}),
+          ('p-b2', 'user-bob', 't6', 'al3', 'a2', 'Peak', 'Boreal', {b2}),
+          ('p-b3', 'user-bob', 't6', 'al3', 'a2', 'Peak', 'Boreal', {b3}),
+          ('p-b4', 'user-bob', 't6', 'al3', 'a2', 'Peak', 'Boreal', {b4});
+         INSERT INTO media_playback_events
+          (id, user_id, local_track_id, track_name, artist_name, source, client, started_at, ended_at, listened_ms, duration_ms, ended_by, came_from, counted) VALUES
+          ('ev-1', 'user-ada', 't6', 'Peak', 'Boreal', 'local', 'web', {ev_start}, {now_ms}, 200000, 220000, 'finished', 'library', 1);
+         INSERT INTO media_imported_listens
+          (user_id, listened_at, artist_name, track_name, imported_at) VALUES
+          ('user-ada', {now_secs}, 'Boreal', 'Peak', {now_ms});
+         INSERT INTO catalog_user_play_marks
+          (user_id, local_track_id, marked_played_at) VALUES
+          ('user-ada', 't6', {now_ms});",
+        a1 = now_ms - 40 * day_ms,
+        a2 = now_ms - 20 * day_ms,
+        a3 = now_ms - 5 * day_ms,
+        a4 = now_ms - 30 * day_ms,
+        a5 = now_ms - 30 * day_ms - 1,
+        a6 = now_ms - 60 * day_ms,
+        b1 = now_ms - day_ms,
+        b2 = now_ms - 2 * day_ms,
+        b3 = now_ms - 3 * day_ms,
+        b4 = now_ms - 4 * day_ms,
+        ev_start = now_ms - 200_000,
+        now_secs = now_ms / 1_000,
+    );
+    fixture
+        .runtime
+        .db()
+        .write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "seed listening history",
+            move |tx| -> Result<(), droppedneedle_kernel::db::DbError> {
+                tx.execute_batch(&history_sql)?;
+                Ok(())
+            },
+        )
+        .await
+        .expect("history seed");
+
+    let shared_deps = deps(&beside, fixture.runtime.db(), None);
+    let ada = || app(shared_deps.clone(), Some(ADA));
+    let bob = || app(shared_deps.clone(), Some(("user-bob", Role::User)));
+
+    // 1. play_count operators + proving events/imported listens/play marks never count (t6 stays 0).
+    for (rule_json, expected) in [
+        (
+            r#"{"match":"all","rules":[{"field":"play_count","op":"is","value":0}]}"#,
+            vec!["t6"],
+        ),
+        (
+            r#"{"match":"all","rules":[{"field":"play_count","op":"is","value":1}]}"#,
+            vec!["t2"],
+        ),
+        (
+            r#"{"match":"all","rules":[{"field":"play_count","op":"at_least","value":2}]}"#,
+            vec!["t1", "t4"],
+        ),
+        (
+            r#"{"match":"all","rules":[{"field":"play_count","op":"at_most","value":0}]}"#,
+            vec!["t6"],
+        ),
+        (
+            r#"{"match":"all","rules":[{"field":"play_count","op":"at_most","value":1}]}"#,
+            vec!["t2", "t6"],
+        ),
+        (
+            r#"{"match":"all","rules":[{"field":"play_count","op":"between","min":1,"max":2}]}"#,
+            vec!["t2", "t4"],
+        ),
+        (
+            r#"{"match":"all","rules":[{"field":"play_count","op":"between","min":0,"max":1}]}"#,
+            vec!["t2", "t6"],
+        ),
+    ] {
+        let (status, body) = get(
+            ada(),
+            &format!(
+                "/api/v3/library/tracks?sort=title&order=asc&rule_group={}",
+                encode_rule_query(rule_json)
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{rule_json}: {body}");
+        assert_eq!(body["total"], expected.len(), "{rule_json}: {body}");
+        assert_eq!(
+            ids_of(body["items"].as_array().unwrap()),
+            expected,
+            "{rule_json}: {body}"
+        );
+    }
+
+    // 2. last_played exact ManualClock boundaries (in_last, not_in_last incl. never-played, never).
+    let in_last_30 =
+        r#"{"match":"all","rules":[{"field":"last_played","op":"in_last","days":30}]}"#;
+    let not_in_last_30 =
+        r#"{"match":"all","rules":[{"field":"last_played","op":"not_in_last","days":30}]}"#;
+    let never_played = r#"{"match":"all","rules":[{"field":"last_played","op":"never"}]}"#;
+
+    for (rule_json, expected) in [
+        // t2 is at exact `now_ms - 30d` (included); t4 is 1ms older (excluded); t1 has -5d (included).
+        (in_last_30, vec!["t2", "t1"]),
+        // not_in_last 30 includes t6 (never played) + t4 (1ms older), excludes t1 (-5d) and t2 (exact).
+        (not_in_last_30, vec!["t6", "t4"]),
+        // never matches only t6 (ignoring media_playback_events, media_imported_listens, catalog_user_play_marks).
+        (never_played, vec!["t6"]),
+    ] {
+        let (status, body) = get(
+            ada(),
+            &format!(
+                "/api/v3/library/tracks?sort=title&order=asc&rule_group={}",
+                encode_rule_query(rule_json)
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{rule_json}: {body}");
+        assert_eq!(body["total"], expected.len(), "{rule_json}: {body}");
+        assert_eq!(
+            ids_of(body["items"].as_array().unwrap()),
+            expected,
+            "{rule_json}: {body}"
+        );
+    }
+
+    // 3. Account isolation on tracks + /letters: Bob has 4 recent plays on t6 only.
+    let (s_bob, b_bob) = get(
+        bob(),
+        &format!(
+            "/api/v3/library/tracks?sort=title&order=asc&rule_group={}",
+            encode_rule_query(in_last_30)
+        ),
+    )
+    .await;
+    assert_eq!(s_bob, StatusCode::OK, "{b_bob}");
+    assert_eq!(b_bob["total"], 1);
+    assert_eq!(ids_of(b_bob["items"].as_array().unwrap()), vec!["t6"]);
+
+    let (_, l_ada) = get(
+        ada(),
+        &format!(
+            "/api/v3/library/tracks/letters?sort=title&order=asc&rule_group={}",
+            encode_rule_query(in_last_30)
+        ),
+    )
+    .await;
+    let (_, l_bob) = get(
+        bob(),
+        &format!(
+            "/api/v3/library/tracks/letters?sort=title&order=asc&rule_group={}",
+            encode_rule_query(in_last_30)
+        ),
+    )
+    .await;
+    let sum_letters = |body: &serde_json::Value| -> u64 {
+        body["letters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["count"].as_u64().unwrap())
+            .sum()
+    };
+    assert_eq!(sum_letters(&l_ada), 2);
+    assert_eq!(sum_letters(&l_bob), 1);
+
+    // 4. Cursor.at clock pinning across pages on /library/tracks.
+    let (status, page1) = get(
+        ada(),
+        &format!(
+            "/api/v3/library/tracks?sort=title&order=asc&limit=1&rule_group={}",
+            encode_rule_query(in_last_30)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page1}");
+    assert_eq!(page1["total"], 2);
+    assert_eq!(ids_of(page1["items"].as_array().unwrap()), vec!["t2"]);
+    let cursor_p1 = page1["next"].as_str().expect("page 1 cursor").to_owned();
+
+    // Advance ManualClock by 1ms: t2 is now 1ms outside 30d for fresh reads,
+    // but following cursor_p1 stays pinned to `now_ms`.
+    beside.clock().advance(1);
+    let (_, fresh_after_tick) = get(
+        ada(),
+        &format!(
+            "/api/v3/library/tracks?sort=title&order=asc&rule_group={}",
+            encode_rule_query(in_last_30)
+        ),
+    )
+    .await;
+    assert_eq!(fresh_after_tick["total"], 1);
+    assert_eq!(
+        ids_of(fresh_after_tick["items"].as_array().unwrap()),
+        vec!["t1"]
+    );
+
+    let (status, page2) = get(
+        ada(),
+        &format!(
+            "/api/v3/library/tracks?sort=title&order=asc&limit=1&after={cursor_p1}&rule_group={}",
+            encode_rule_query(in_last_30)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page2}");
+    assert_eq!(page2["total"], 2, "pinned page 2 keeps page 1 total");
+    assert_eq!(ids_of(page2["items"].as_array().unwrap()), vec!["t1"]);
+    assert!(page2["next"].is_null());
+
+    // Advance past 24h TTL -> expired cursor rejected with 400 INVALID_INPUT.
+    beside.clock().set(now_ms + day_ms + 1);
+    let (status, expired) = get(
+        ada(),
+        &format!(
+            "/api/v3/library/tracks?sort=title&order=asc&limit=1&after={cursor_p1}&rule_group={}",
+            encode_rule_query(in_last_30)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{expired}");
+    assert_eq!(expired["error"]["code"], "INVALID_INPUT");
+
+    // Clock behind cursor.at (future cursor) -> rejected with 400 INVALID_INPUT.
+    beside.clock().set(now_ms - 1);
+    let (status, future) = get(
+        ada(),
+        &format!(
+            "/api/v3/library/tracks?sort=title&order=asc&limit=1&after={cursor_p1}&rule_group={}",
+            encode_rule_query(in_last_30)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{future}");
+    assert_eq!(future["error"]["code"], "INVALID_INPUT");
+
+    // Non-clock rule group rejects a cursor carrying `at: Some(_)`; clock rule
+    // group rejects a cursor missing `at`.
+    beside.clock().set(now_ms);
+    let play_at_least_1 =
+        r#"{"match":"all","rules":[{"field":"play_count","op":"at_least","value":1}]}"#;
+    let parsed_pc =
+        droppedneedle_catalog::local::rules::TrackRuleGroup::parse_query(play_at_least_1)
+            .expect("valid");
+    let bad_clock_on_non_clock = Cursor {
+        order: format!("tracks/Title/false/rg:{}", parsed_pc.canonical_hash()),
+        seed: 0,
+        at: Some(now_ms),
+        key: vec![
+            SqlValue::Text("closer".to_owned()),
+            SqlValue::Text("t2".to_owned()),
+        ],
+    }
+    .encode();
+    let (status, err) = get(
+        ada(),
+        &format!(
+            "/api/v3/library/tracks?sort=title&order=asc&limit=1&after={bad_clock_on_non_clock}&rule_group={}",
+            encode_rule_query(play_at_least_1)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+    assert_eq!(err["error"]["code"], "INVALID_INPUT");
+
+    let parsed_lp = droppedneedle_catalog::local::rules::TrackRuleGroup::parse_query(in_last_30)
+        .expect("valid");
+    let bad_missing_clock = Cursor {
+        order: format!("tracks/Title/false/rg:{}", parsed_lp.canonical_hash()),
+        seed: 0,
+        at: None,
+        key: vec![
+            SqlValue::Text("closer".to_owned()),
+            SqlValue::Text("t2".to_owned()),
+        ],
+    }
+    .encode();
+    let (status, err) = get(
+        ada(),
+        &format!(
+            "/api/v3/library/tracks?sort=title&order=asc&limit=1&after={bad_missing_clock}&rule_group={}",
+            encode_rule_query(in_last_30)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+    assert_eq!(err["error"]["code"], "INVALID_INPUT");
+
+    // 5. Validation errors on tracks + 400 rejection on /albums and /artists.
+    for invalid in [
+        r#"{"match":"all","rules":[{"field":"play_count","op":"at_least","value":0}]}"#,
+        r#"{"match":"all","rules":[{"field":"play_count","op":"between","min":5,"max":2}]}"#,
+        r#"{"match":"all","rules":[{"field":"last_played","op":"never","days":7}]}"#,
+        r#"{"match":"all","rules":[{"field":"last_played","op":"in_last","days":0}]}"#,
+    ] {
+        let (status, err) = get(
+            ada(),
+            &format!(
+                "/api/v3/library/tracks?rule_group={}",
+                encode_rule_query(invalid)
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}: {err}");
+        assert_eq!(err["error"]["code"], "INVALID_INPUT");
+    }
+    for track_only in [
+        r#"{"match":"all","rules":[{"field":"play_count","op":"at_least","value":1}]}"#,
+        r#"{"match":"all","rules":[{"field":"last_played","op":"never"}]}"#,
+    ] {
+        for path in ["/api/v3/library/albums", "/api/v3/library/artists"] {
+            let (status, err) = get(
+                ada(),
+                &format!("{path}?rule_group={}", encode_rule_query(track_only)),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "{path} {track_only}: {err}"
+            );
+            assert_eq!(err["error"]["code"], "INVALID_INPUT");
+        }
+    }
+}
