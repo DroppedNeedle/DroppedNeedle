@@ -114,6 +114,7 @@
 		"components/edition/EditionSheet.svelte",
 		"components/edition/editionCopy.ts",
 		"components/edition/editionSheetState.svelte.ts",
+		"components/rules/RuleGroupEditor.svelte",
 		"queries/EditionQueries.svelte.ts",
 		"queries/FavoriteMutations.svelte.ts",
 		"queries/LibraryAlbumHistoryQueries.svelte.ts",
@@ -129,7 +130,9 @@
 		"queries/LocalV3Queries.svelte.ts",
 		"queries/artist-reconciliation.svelte.ts",
 		"queries/ratings.svelte.ts",
-		"queries/types.ts"
+		"queries/types.ts",
+		"state/rules/summary.ts",
+		"state/rules/types.ts"
 	],
 	"library-management": [
 		"components/AlbumGroupingDialog.svelte",

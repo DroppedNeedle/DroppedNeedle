@@ -105,6 +105,7 @@ export function tracksQuery(params: LibraryV3TracksParams, after: string | null)
 			: {}),
 		...ratingQuery(params),
 		...(params.favorites ? { favorites: true } : {}),
+		...(params.ruleGroup ? { rule_group: params.ruleGroup } : {}),
 		...(params.includePlayStats ? { include_play_stats: true } : {}),
 		...(params.includeServerPlays ? { include_server_plays: true } : {})
 	};

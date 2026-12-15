@@ -27555,6 +27555,15 @@
             }
           },
           {
+            "name": "rule_group",
+            "in": "query",
+            "description": "JSON-encoded compound rule group (`TrackRuleGroup`, max 4096 bytes, 1-8 rules).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "include_play_stats",
             "in": "query",
             "description": "Include the caller's play count and most recent play time for each\nitem on this page.",
@@ -27741,6 +27750,15 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "rule_group",
+            "in": "query",
+            "description": "JSON-encoded compound rule group (`TrackRuleGroup`, max 4096 bytes, 1-8 rules).",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -69324,6 +69342,14 @@
         ],
         "description": "A previewed membership change to apply: the previewed change and its\ntoken."
       },
+      "MembershipOperator": {
+        "type": "string",
+        "description": "Inclusion or exclusion operator for artist and genre rules.",
+        "enum": [
+          "is",
+          "is_not"
+        ]
+      },
       "MembershipPreviewBody": {
         "type": "object",
         "description": "A membership change to preview.",
@@ -78749,6 +78775,16 @@
           "at_most"
         ]
       },
+      "RatingOperator": {
+        "type": "string",
+        "description": "Comparison operator for a caller's star rating rule.",
+        "enum": [
+          "is",
+          "at_least",
+          "at_most",
+          "is_unrated"
+        ]
+      },
       "RatingStatusResponse": {
         "type": "object",
         "description": "Rating-status answer.",
@@ -82753,6 +82789,14 @@
           "GET",
           "POST",
           "DELETE"
+        ]
+      },
+      "RuleMatch": {
+        "type": "string",
+        "description": "How rules in a group combine.",
+        "enum": [
+          "all",
+          "any"
         ]
       },
       "RunDetailResponse": {
@@ -89580,6 +89624,127 @@
             "description": "Track title."
           }
         }
+      },
+      "TrackRule": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Filter by the caller's star rating on the track.",
+            "required": [
+              "op",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "rating"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/RatingOperator"
+              },
+              "value": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "Required (`1..=5`) for `is`, `at_least`, `at_most`; forbidden for `is_unrated`.",
+                "maximum": 5,
+                "minimum": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Filter by whether the caller has favourited the track.",
+            "required": [
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "favorite"
+                ]
+              },
+              "value": {
+                "type": "boolean"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Filter by credited track artist (resolved through merged/retired aliases on read).",
+            "required": [
+              "op",
+              "artist_id",
+              "field"
+            ],
+            "properties": {
+              "artist_id": {
+                "type": "string"
+              },
+              "field": {
+                "type": "string",
+                "enum": [
+                  "artist"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/MembershipOperator"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Filter by track genre tag (`local_track_genres.folded_name`).",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "genre"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/MembershipOperator"
+              },
+              "value": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "description": "One smart filter rule evaluated against a library track."
+      },
+      "TrackRuleGroup": {
+        "type": "object",
+        "description": "A validated compound filter over library tracks.",
+        "required": [
+          "match",
+          "rules"
+        ],
+        "properties": {
+          "match": {
+            "$ref": "#/components/schemas/RuleMatch",
+            "description": "Whether all rules or any rule must match."
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackRule"
+            },
+            "description": "Between 1 and 8 rules."
+          }
+        },
+        "additionalProperties": false
       },
       "TrackSoundView": {
         "type": "object",

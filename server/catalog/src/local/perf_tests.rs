@@ -6004,3 +6004,221 @@ async fn perf_100k_player_pages_hold_p95() {
         );
     }
 }
+
+/// Smart track filter `Seeded` queries touch only seeded tracks via primary key
+/// (never scanning `local_tracks`), probes use covering/key indexes only, and
+/// broad positive rules (> 5,000 rows) cap back to `Catalog` sort-index walks.
+#[tokio::test]
+async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
+    use local::rules::plan::{SmartPlan, plan_track_rules};
+    use local::rules::sql::{
+        CURRENT_ARTISTS, MatchMode, SmartTrackShape, TrackSeedProbe, smart_track_seeded_count_like,
+        smart_track_seeded_page_like, track_seed_probe,
+    };
+    use local::rules::{MembershipOperator, RatingOperator, RuleMatch, TrackRule, TrackRuleGroup};
+    use local::stores::TrackRulesFilter;
+
+    let fixture = seed_small().await;
+    write_batch(
+        &fixture,
+        "seed smart rule perf data",
+        "INSERT INTO auth_users (id, display_name, role, created_at) VALUES ('u-smart', 'Smart', 'user', 1);
+         INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, rated_at) VALUES
+          ('u-smart', 'track', 't1', 5, 100),
+          ('u-smart', 'track', 't2', 4, 200);
+         INSERT INTO catalog_user_favorites (user_id, item_kind, item_id, created_at) VALUES
+          ('u-smart', 'track', 't1', 100);"
+            .to_owned(),
+    )
+    .await;
+
+    // 1. Seeded page & count plans MUST reach `local_tracks t` strictly by PK, never SCAN or availability walk.
+    for sort in [TrackSort::Title, TrackSort::Favorited] {
+        for mode in [MatchMode::All, MatchMode::Any] {
+            let page_sql = smart_track_seeded_page_like(
+                sort,
+                SmartTrackShape {
+                    mode,
+                    descending: false,
+                    after_cursor: false,
+                },
+            );
+            let plan = explain_unbound(fixture.db(), &page_sql).await;
+            assert!(
+                plan.iter()
+                    .any(|line| line.starts_with("SEARCH t USING ") && line.contains("(id=?")),
+                "sort={sort:?} mode={mode:?} must reach local_tracks by id key: {plan:?}"
+            );
+            assert!(
+                !plan.iter().any(|line| {
+                    let mut words = line.split_whitespace();
+                    let verb = words.next();
+                    let table = words.next();
+                    matches!(table, Some("t" | "local_tracks"))
+                        && (verb == Some("SCAN") || line.ends_with("(availability=?)"))
+                }),
+                "sort={sort:?} mode={mode:?} must never scan local_tracks: {plan:?}"
+            );
+        }
+    }
+    let count_plan =
+        explain_unbound(fixture.db(), &smart_track_seeded_count_like(MatchMode::All)).await;
+    assert!(
+        count_plan
+            .iter()
+            .any(|line| line.starts_with("SEARCH t USING ") && line.contains("(id=?")),
+        "seeded count must reach local_tracks by id key: {count_plan:?}"
+    );
+
+    // 2. All 4 covering-index probes and CURRENT_ARTISTS never scan large tables.
+    for probe in [
+        TrackSeedProbe::Favorite,
+        TrackSeedProbe::Rating,
+        TrackSeedProbe::Artist,
+        TrackSeedProbe::Genre,
+    ] {
+        let plan = explain_unbound(fixture.db(), &track_seed_probe(probe)).await;
+        assert!(
+            plan.iter().any(|line| line.starts_with("SEARCH ")),
+            "probe {probe:?} must SEARCH by index: {plan:?}"
+        );
+        assert!(
+            !plan
+                .iter()
+                .any(|line| line.starts_with("SCAN ") && !line.starts_with("SCAN (subquery")),
+            "probe {probe:?} must not SCAN any table: {plan:?}"
+        );
+    }
+    let artist_plan = explain_unbound(fixture.db(), CURRENT_ARTISTS.text()).await;
+    assert!(
+        !artist_plan
+            .iter()
+            .any(|line| line.contains("SCAN local_artists") || line.contains("SCAN a")),
+        "CURRENT_ARTISTS must probe local_artists by PK/alias: {artist_plan:?}"
+    );
+
+    // 3. Planner chooses Seeded for selective `rating >= 4 AND favorite = false`
+    //    and `rating >= 4 AND genre is_not Holiday` (so residuals run only on seeded tracks).
+    let rating_not_fav = TrackRuleGroup {
+        mode: RuleMatch::All,
+        rules: vec![
+            TrackRule::Rating {
+                op: RatingOperator::AtLeast,
+                value: Some(4),
+            },
+            TrackRule::Favorite { value: false },
+        ],
+    };
+    let rating_not_holiday = TrackRuleGroup {
+        mode: RuleMatch::All,
+        rules: vec![
+            TrackRule::Rating {
+                op: RatingOperator::AtLeast,
+                value: Some(4),
+            },
+            TrackRule::Genre {
+                op: MembershipOperator::IsNot,
+                value: "Holiday".to_owned(),
+            },
+        ],
+    };
+    for group in [rating_not_fav, rating_not_holiday] {
+        let plan = fixture
+            .db()
+            .read("check seeded plan", move |conn| {
+                plan_track_rules(conn, "u-smart", &group, false).map_err(DbError::from)
+            })
+            .await
+            .expect("plans");
+        assert!(
+            matches!(
+                plan,
+                SmartPlan::Seeded {
+                    mode: MatchMode::All,
+                    ..
+                }
+            ),
+            "selective positive + exclusion must dispatch Seeded, got {plan:?}"
+        );
+    }
+
+    // 4. Broad positive rule (> 5,000 tracks) hits LIMIT 5001 probe and falls back to Catalog.
+    let mut batch = String::from(
+        "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, path_hash, \
+         file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, artist_name, \
+         artist_name_folded, album_title, album_title_folded, album_artist_name, \
+         album_artist_name_folded, disc_number, track_number, year, duration_seconds, \
+         file_format, availability, ingest_source, imported_at, membership_source) VALUES ",
+    );
+    let mut genres = String::from(
+        "INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source) VALUES ",
+    );
+    let broad_count = 5_005;
+    for i in 0..broad_count {
+        if i > 0 {
+            batch.push(',');
+            genres.push(',');
+        }
+        batch.push_str(&format!(
+            "('br-{i}', 'al1', 'r1', '/m/br-{i}.flac', 'br-{i}.flac', 'hbr-{i}', 1000, 1, 'sbr-{i}', \
+             'Broad {i:05}', 'broad {i:05}', 'Aurora', 'aurora', 'First Light', 'first light', \
+             'Aurora', 'aurora', 1, {n}, 1994, 180.0, 'flac', 'indexed', 'scan', 1000000, 'automatic')",
+            n = i + 10
+        ));
+        genres.push_str(&format!("('br-{i}', 0, 'BroadRock', 'broadrock', 'local')"));
+    }
+    batch.push(';');
+    genres.push(';');
+    write_batch(
+        &fixture,
+        "seed 5005 broadrock tracks",
+        format!("{batch}\n{genres}"),
+    )
+    .await;
+
+    let broad_group = TrackRuleGroup {
+        mode: RuleMatch::All,
+        rules: vec![TrackRule::Genre {
+            op: MembershipOperator::Is,
+            value: "BroadRock".to_owned(),
+        }],
+    };
+    let broad_check = broad_group.clone();
+    let plan = fixture
+        .db()
+        .read("check capped broad plan", move |conn| {
+            plan_track_rules(conn, "u-smart", &broad_check, false).map_err(DbError::from)
+        })
+        .await
+        .expect("plans");
+    assert!(
+        matches!(
+            plan,
+            SmartPlan::Catalog {
+                mode: MatchMode::All,
+                ..
+            }
+        ),
+        "5005-row positive rule must cap back to Catalog sort-index walk, got {plan:?}"
+    );
+    let page = fixture
+        .catalog
+        .list_tracks(
+            &TrackFilter {
+                rules: Some(TrackRulesFilter {
+                    user_id: "u-smart".to_owned(),
+                    group: broad_group,
+                }),
+                ..Default::default()
+            },
+            TrackSort::Title,
+            false,
+            25,
+            &After::default(),
+        )
+        .await
+        .expect("lists broad rule");
+    assert_eq!(page.total, broad_count as u64);
+    assert_eq!(page.items.len(), 25);
+    assert!(page.next.is_some());
+}

@@ -485,4 +485,179 @@ describe('library tracks page', () => {
 			rating_mode: 'at_most'
 		});
 	});
+
+	it('builds and applies smart rules across tracks, letters, shuffle, dirty-close, and phone layout', async () => {
+		await screen(1280, 800);
+		testPage.url = new URL('http://localhost/library/tracks?sort=title');
+		const api = fakeApi({
+			'GET /api/v3/library/tracks': ({ query }): TrackPage => {
+				const hasRules = query.has('rule_group');
+				return {
+					items: hasRules
+						? [track('t2', 'Filtered Cut', 'Aurora')]
+						: [track('t1', 'All Song', 'Aurora'), track('t2', 'Filtered Cut', 'Aurora')],
+					total: hasRules ? 1 : 2,
+					next: null
+				};
+			},
+			'GET /api/v3/library/tracks/letters': { letters: [{ key: 'F', position: 0, count: 1 }] },
+			'GET /api/v3/library/stats': stats
+		});
+		await renderWithQuery(TracksPage, {});
+
+		await expect.element(page.getByText('All Song')).toBeVisible();
+		await page.getByRole('button', { name: 'Smart filters' }).click();
+
+		const sheet = page.getByRole('dialog', { name: 'Smart filters' });
+		await expect.element(sheet).toBeVisible();
+		// Live match count updates via debounced GET /api/v3/library/tracks?limit=1&rule_group=...
+		// without carrying the page's sort/order/seed params.
+		await expect.element(sheet.getByText('1 track matches')).toBeVisible();
+		const countCall = api
+			.calls('GET /api/v3/library/tracks')
+			.find((call) => call.query.get('limit') === '1' && call.query.has('rule_group'));
+		expect(countCall?.query.get('sort')).toBeNull();
+		expect(countCall?.query.get('order')).toBeNull();
+		expect(countCall?.query.get('seed')).toBeNull();
+
+		// Dirty-close guard: editing a rule and clicking Cancel asks before discarding.
+		await sheet.getByRole('combobox', { name: 'Rule 1 star rating' }).selectOptions('5');
+		await sheet.getByRole('button', { name: 'Cancel' }).click();
+		const confirm = page.getByRole('dialog', { name: 'Discard unsaved filter changes?' });
+		await expect.element(confirm).toBeVisible();
+		await confirm.getByRole('button', { name: 'Keep editing' }).click();
+		await expect.element(sheet).toBeVisible();
+
+		// Add a second rule: incomplete Genre rule reveals inline validation error on Apply.
+		await sheet.getByRole('button', { name: 'Add rule' }).click();
+		await sheet.getByRole('combobox', { name: 'Rule 2 field' }).selectOptions('genre');
+		await sheet.getByRole('combobox', { name: 'Rule 2 genre operator' }).selectOptions('is_not');
+		await expect.element(sheet.getByText('Includes untagged tracks.')).toBeVisible();
+		await sheet.getByRole('button', { name: 'Apply' }).click();
+		await expect.element(sheet.getByRole('alert')).toHaveTextContent('Enter a genre.');
+		await expect.element(sheet).toBeVisible();
+		await sheet.getByRole('textbox', { name: 'Rule 2 genre' }).fill('Holiday');
+
+		await sheet.getByRole('button', { name: 'Apply' }).click();
+		await expect.element(sheet).not.toBeInTheDocument();
+
+		const expectedRuleGroup = JSON.stringify({
+			match: 'all',
+			rules: [
+				{ field: 'rating', op: 'at_least', value: 5 },
+				{ field: 'genre', op: 'is_not', value: 'Holiday' }
+			]
+		});
+		await expect.poll(() => testPage.url.searchParams.get('rules')).toBe(expectedRuleGroup);
+		await expect
+			.element(page.getByRole('button', { name: 'Smart filters, 2 active' }))
+			.toBeVisible();
+		await expect.element(page.getByText('Match all')).toBeVisible();
+		await expect.element(page.getByText('5+ stars')).toBeVisible();
+		await expect.element(page.getByText('Genre is not Holiday')).toBeVisible();
+
+		await expect
+			.poll(() => api.calls('GET /api/v3/library/tracks').at(-1)?.query.get('rule_group'))
+			.toBe(expectedRuleGroup);
+		await expect
+			.poll(() => api.calls('GET /api/v3/library/tracks/letters').at(-1)?.query.get('rule_group'))
+			.toBe(expectedRuleGroup);
+
+		// Shuffle sends the active rule_group too.
+		await page.getByRole('button', { name: 'Shuffle all tracks' }).click();
+		await expect
+			.poll(() =>
+				api
+					.calls('GET /api/v3/library/tracks')
+					.some(
+						(call) =>
+							call.query.get('sort') === 'random' &&
+							call.query.get('rule_group') === expectedRuleGroup
+					)
+			)
+			.toBe(true);
+
+		// Phone 390px layout has zero horizontal overflow with active rule strip.
+		await screen(390, 844);
+		expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+
+		// Removing pills narrows then clears ?rules= and unmounts the strip.
+		await page.getByRole('button', { name: 'Remove Genre is not Holiday' }).click();
+		await expect
+			.poll(() => testPage.url.searchParams.get('rules'))
+			.toBe(
+				JSON.stringify({ match: 'all', rules: [{ field: 'rating', op: 'at_least', value: 5 }] })
+			);
+		await page.getByRole('button', { name: 'Remove 5+ stars' }).click();
+		await expect.poll(() => testPage.url.searchParams.get('rules')).toBeNull();
+		await expect.element(page.getByText('Match all')).not.toBeInTheDocument();
+	});
+
+	it('keeps bookmarked ?rules= URLs free of remembered localStorage filters and ignores malformed ?rules=', async () => {
+		localStorage.setItem(
+			'library.filters.user-1.tracks',
+			JSON.stringify({ formats: 'mp3', rating: '3' })
+		);
+		const bookmarked = JSON.stringify({
+			match: 'all',
+			rules: [{ field: 'artist', op: 'is', artist_id: 'a-retired' }]
+		});
+		testPage.url = new URL(
+			`http://localhost/library/tracks?rules=${encodeURIComponent(bookmarked)}`
+		);
+		const api = fakeApi({
+			'GET /api/v3/library/tracks': {
+				items: [track('t1', 'First Song', 'Aurora')],
+				total: 1,
+				next: null
+			},
+			'GET /api/v3/library/artists/{id}': {
+				id: 'a-live',
+				name: 'Aurora',
+				artist_mbid: null,
+				identity_state: 'local_only',
+				album_count: 1,
+				track_count: 1,
+				led_track_count: 1,
+				appearance_album_count: 0,
+				appearance_track_count: 0,
+				date_added: 1,
+				disambiguation: null,
+				favorite: false,
+				art_missing: true
+			},
+			'GET /api/v3/library/stats': stats
+		});
+		const view = await renderWithQuery(TracksPage, {});
+
+		const strip = page.getByLabelText('Active smart filters');
+		await expect.element(strip.getByText('Artist is Aurora')).toBeVisible();
+		expect(strip.element().querySelector('img')).toBeNull();
+		expect(testPage.url.searchParams.get('formats')).toBeNull();
+		expect(testPage.url.searchParams.get('rating')).toBeNull();
+		const lastTrackCall = api.calls('GET /api/v3/library/tracks').at(-1);
+		expect(lastTrackCall?.query.get('rule_group')).toBe(bookmarked);
+		expect(lastTrackCall?.query.get('formats')).toBeNull();
+		expect(lastTrackCall?.query.get('rating')).toBeNull();
+
+		view.unmount();
+
+		// Malformed ?rules= is ignored silently without throwing or looping navigation.
+		queryClient.clear();
+		localStorage.clear();
+		testPage.url = new URL('http://localhost/library/tracks?rules=%7Bbroken');
+		const apiBad = fakeApi({
+			'GET /api/v3/library/tracks': {
+				items: [track('t1', 'First Song', 'Aurora')],
+				total: 1,
+				next: null
+			},
+			'GET /api/v3/library/stats': stats
+		});
+		await renderWithQuery(TracksPage, {});
+		await expect.element(page.getByText('First Song')).toBeVisible();
+		expect(testPage.url.searchParams.get('rules')).toBe('{broken');
+		expect(apiBad.calls('GET /api/v3/library/tracks').at(-1)?.query.get('rule_group')).toBeNull();
+		await expect.element(page.getByText('Match all')).not.toBeInTheDocument();
+	});
 });

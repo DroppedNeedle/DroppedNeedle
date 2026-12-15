@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('$lib/queries/QueryClient', () => ({ invalidateQueriesWithPersister: vi.fn() }));
 
-import { applyEffectsIn, EFFECTS, favoritesChanged, type Sweep } from './effects';
+import { applyEffectsIn, EFFECTS, favoritesChanged, ratingsChanged, type Sweep } from './effects';
 import { invalidateQueriesWithPersister } from '$lib/queries/QueryClient';
 
 const every = (feature: string, ...parts: string[]): Sweep => ({
@@ -283,6 +283,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		key(U, 'playlists', 'smart-detail'),
 		key(U, 'playlists', 'smart-matches'),
 		{ key: [U, 'library', 'catalog'], mark: true },
+		{ key: [U, 'library', 'catalog'], ratingLists: true },
 		...cardRead(...LIBRARY_LIST_CARD_READS, 'smart_playlists.tracks')
 	],
 	albumMatchesChanged: [key(U, 'album-match')],
@@ -394,5 +395,107 @@ describe('effects', () => {
 		expect(check([U, 'library', 'catalog', 'album-block', { favorites: false }, 0])).toBe(false);
 		expect(check([U, 'library', 'catalog', 'track-block', { limit: 100 }, 0])).toBe(false);
 		expect(check([U, 'library', 'catalog', 'album-detail', 'a1'])).toBe(false);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'track-block',
+				{
+					ruleGroup: JSON.stringify({ match: 'all', rules: [{ field: 'favorite', value: false }] })
+				},
+				0
+			])
+		).toBe(true);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'track-letters',
+				{ ruleGroup: JSON.stringify({ match: 'all', rules: [{ field: 'favorite', value: true }] }) }
+			])
+		).toBe(true);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'track-block',
+				{
+					ruleGroup: JSON.stringify({
+						match: 'all',
+						rules: [{ field: 'genre', op: 'is', value: 'Rock' }]
+					})
+				},
+				0
+			])
+		).toBe(false);
+	});
+
+	it('ratingsChanged actively refetches mounted rating-filtered lists and rating smart rules only', async () => {
+		const mockInvalidate = vi.mocked(invalidateQueriesWithPersister);
+		mockInvalidate.mockClear();
+
+		await applyEffectsIn(undefined, [ratingsChanged('u')]);
+
+		const filters = mockInvalidate.mock.calls.map(([filter]) => filter);
+		const listSweep = filters.find(
+			(filter) =>
+				Array.isArray(filter?.queryKey) &&
+				filter.queryKey.join('/') === `${U}/library/catalog` &&
+				typeof filter.predicate === 'function'
+		);
+		expect(listSweep).toBeDefined();
+		const matches = listSweep!.predicate!;
+		const check = (queryKey: readonly unknown[]) =>
+			matches({ queryKey } as Parameters<typeof matches>[0]);
+
+		expect(check([U, 'library', 'catalog', 'track-block', { rating: 4 }, 0])).toBe(true);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'track-block',
+				{
+					ruleGroup: JSON.stringify({
+						match: 'all',
+						rules: [{ field: 'rating', op: 'is_unrated' }]
+					})
+				},
+				0
+			])
+		).toBe(true);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'track-count',
+				{
+					ruleGroup: JSON.stringify({
+						match: 'all',
+						rules: [{ field: 'rating', op: 'at_least', value: 4 }]
+					})
+				}
+			])
+		).toBe(true);
+		expect(
+			check([
+				U,
+				'library',
+				'catalog',
+				'track-block',
+				{
+					ruleGroup: JSON.stringify({
+						match: 'all',
+						rules: [{ field: 'artist', op: 'is', artist_id: 'a1' }]
+					})
+				},
+				0
+			])
+		).toBe(false);
+		expect(check([U, 'library', 'catalog', 'track-block', { limit: 100 }, 0])).toBe(false);
 	});
 });

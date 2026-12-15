@@ -24,7 +24,7 @@ import {
 } from './LibraryQueryKeyFactory';
 import { toMusicBrainzAlbums } from '$lib/features/search/queries/SearchV3Adapters';
 import type { SearchRemoteStatus } from '$lib/features/search/queries/types';
-import { fetchLibraryTracksAt } from './libraryTracks';
+import { fetchLibraryTracks, fetchLibraryTracksAt } from './libraryTracks';
 import type { components } from '$lib/api/v3/openapi';
 import type { Album } from '$lib/features/album/queries/types';
 import type {
@@ -276,12 +276,17 @@ export const getLibraryTrackBlocksQuery = (
 	getParams: Getter<LibraryV3TracksParams>,
 	getOffsets: Getter<number[]>
 ) =>
-	createQueries(() => ({
-		queries: getOffsets().map((offset) => ({
-			...libraryTrackBlockQueryOptions(userId(), getParams(), offset),
-			...(offset === 0 ? { meta: PERSIST, placeholderData: keepPreviousData } : {})
-		}))
-	}));
+	createQueries(() => {
+		const params = getParams();
+		return {
+			queries: getOffsets().map((offset) => ({
+				...libraryTrackBlockQueryOptions(userId(), params, offset),
+				...(offset === 0
+					? { ...(params.ruleGroup ? {} : { meta: PERSIST }), placeholderData: keepPreviousData }
+					: {})
+			}))
+		};
+	});
 
 /** The album list's letter index for `params`' filters and order. */
 export const getLibraryAlbumLettersQuery = (
@@ -339,7 +344,7 @@ export const getLibraryTrackLettersQuery = (
 		} = lettersParams(getParams());
 		return queryOptions({
 			enabled: getEnabled(),
-			meta: PERSIST,
+			...(params.ruleGroup ? {} : { meta: PERSIST }),
 			queryKey: LibraryQueryKeyFactory.catalog.trackLetters(userId(), params),
 			queryFn: ({ signal }): Promise<LetterIndex> => {
 				const { limit: _limit, ...query } = tracksQuery({ ...params, limit: 0 }, null);
@@ -347,6 +352,56 @@ export const getLibraryTrackLettersQuery = (
 			}
 		});
 	});
+
+/** Live match count for a draft track rule group, reusing `GET /api/v3/library/tracks?limit=1`. */
+export const getLibraryTrackMatchCountQuery = (
+	getParams: Getter<LibraryV3TracksParams>,
+	getEnabled: Getter<boolean> = () => true
+) =>
+	createQuery(() => {
+		const params: LibraryV3TracksParams = {
+			...getParams(),
+			limit: 1,
+			sort: undefined,
+			order: undefined,
+			seed: undefined,
+			includePlayStats: undefined,
+			includeServerPlays: undefined
+		};
+		return {
+			enabled: getEnabled(),
+			placeholderData: keepPreviousData,
+			queryKey: LibraryQueryKeyFactory.catalog.trackCount(userId(), params),
+			queryFn: ({ signal }) => fetchLibraryTracks(params, null, signal)
+		};
+	});
+
+/** Search local library artists for a rule picker. */
+export const getLibraryArtistSearchQuery = (
+	getTerm: Getter<string>,
+	getScope: Getter<components['schemas']['ArtistListScope']> = () => 'all',
+	limit = 12
+) =>
+	createQuery(() => {
+		const term = getTerm().trim();
+		const scope = getScope();
+		return {
+			enabled: term.length >= 1,
+			placeholderData: keepPreviousData,
+			queryKey: LibraryQueryKeyFactory.catalog.artistSearch(userId(), term, scope, limit),
+			queryFn: ({ signal }) =>
+				fetchArtists({ limit, q: term, scope, sort: 'name', order: 'asc' }, null, signal)
+		};
+	});
+
+/** Hydrate artist names and art metadata for URL-loaded artist rules. */
+export const getLibraryArtistDetailsQuery = (getIds: Getter<string[]>) =>
+	createQueries(() => ({
+		queries: getIds().map((artistId) => ({
+			...getLibraryArtistDetailQueryOptions(userId(), artistId),
+			enabled: Boolean(artistId)
+		}))
+	}));
 
 // separate from the paginated browse query so the hub avoids pulling a full 48-item page for a few thumbnails
 const ARTIST_THUMBS_LIMIT = 12;

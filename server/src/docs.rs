@@ -41,6 +41,12 @@ use droppedneedle_kernel::{
         droppedneedle_catalog::local::models::FormatMode,
         droppedneedle_catalog::local::models::TracksMode,
         droppedneedle_catalog::local::models::RatingMode,
+        // Smart library filter rule schemas: query parameters carry them as JSON strings.
+        droppedneedle_catalog::local::rules::RuleMatch,
+        droppedneedle_catalog::local::rules::RatingOperator,
+        droppedneedle_catalog::local::rules::MembershipOperator,
+        droppedneedle_catalog::local::rules::TrackRule,
+        droppedneedle_catalog::local::rules::TrackRuleGroup,
         // The playlist export's format: a query parameter names it, but
         // the path macro does not collect it.
         droppedneedle_catalog::collections::models::ExportFormat,

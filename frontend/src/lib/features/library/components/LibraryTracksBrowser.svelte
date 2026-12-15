@@ -4,6 +4,7 @@
 	import { untrack, type Snippet } from 'svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import {
+		getLibraryArtistDetailsQuery,
 		getLibraryStatsQuery,
 		getLibraryTrackBlocksQuery,
 		getLibraryTrackLettersQuery
@@ -40,8 +41,25 @@
 	import Input from '$lib/ui/Input.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import ScrollRail from '$lib/ui/ScrollRail.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import VirtualRows, { type VirtualRange } from '$lib/ui/VirtualRows.svelte';
-	import { Play, Shuffle, Radio, LoaderCircle, Music2, Search, X } from 'lucide-svelte';
+	import {
+		Play,
+		Shuffle,
+		Radio,
+		LoaderCircle,
+		Music2,
+		Search,
+		SlidersHorizontal,
+		X
+	} from 'lucide-svelte';
+	import ActiveRuleStrip from '$lib/features/library/components/rules/ActiveRuleStrip.svelte';
+	import RuleFilterSheet from '$lib/features/library/components/rules/RuleFilterSheet.svelte';
+	import type { ArtistOption, TrackRuleGroup } from '$lib/features/library/state/rules/types';
+	import {
+		encodeTrackRuleGroupParam,
+		parseTrackRuleGroupParam
+	} from '$lib/features/library/state/rules/url';
 	import { startRadio } from '$lib/features/player/playback/launchRadio';
 	import type { PlayStatView, TrackView } from '$lib/features/library/queries/types';
 	import LibraryFilterMenu, {
@@ -180,6 +198,48 @@
 			ratingMode: (sp.get('rating_mode') === 'at_most' ? 'atMost' : 'atLeast') as RatingMode
 		};
 	});
+	const ruleGroup = $derived(parseTrackRuleGroupParam(page.url.searchParams.get('rules')));
+	const encodedRuleGroup = $derived(encodeTrackRuleGroupParam(ruleGroup));
+	let rulesOpen = $state(false);
+	let pickedArtists = $state<Record<string, ArtistOption>>({});
+	const missingRuleArtistIds = $derived.by(() => {
+		if (!ruleGroup) return [];
+		const ids: string[] = [];
+		for (const rule of ruleGroup.rules) {
+			if (
+				rule.field === 'artist' &&
+				!pickedArtists[rule.artist_id] &&
+				!ids.includes(rule.artist_id)
+			) {
+				ids.push(rule.artist_id);
+			}
+		}
+		return ids;
+	});
+	const ruleArtistDetails = getLibraryArtistDetailsQuery(() => missingRuleArtistIds);
+	const artistCache = $derived.by(() => {
+		const merged: Record<string, ArtistOption> = { ...pickedArtists };
+		for (let i = 0; i < ruleArtistDetails.length; i += 1) {
+			const artist = ruleArtistDetails[i]?.data;
+			const requestedId = missingRuleArtistIds[i];
+			if (artist) {
+				const option: ArtistOption = {
+					id: artist.id,
+					name: artist.name,
+					artist_mbid: artist.artist_mbid,
+					art_missing: artist.art_missing,
+					track_count: artist.track_count,
+					album_count: artist.album_count
+				};
+				merged[artist.id] = option;
+				if (requestedId) {
+					merged[requestedId] = option;
+				}
+			}
+		}
+		return merged;
+	});
+
 	const filters = $derived<LibraryTrackFilters>({
 		...(browse.formats.length ? { formats: browse.formats, formatMode: browse.formatMode } : {}),
 		...(browse.rating > 0
@@ -187,9 +247,10 @@
 					rating: browse.rating,
 					ratingMode: browse.ratingMode === 'atMost' ? ('at_most' as const) : ('at_least' as const)
 				}
-			: {})
+			: {}),
+		...(encodedRuleGroup ? { ruleGroup: encodedRuleGroup } : {})
 	});
-	const filtered = $derived(browse.formats.length > 0 || browse.rating > 0);
+	const filtered = $derived(browse.formats.length > 0 || browse.rating > 0 || ruleGroup !== null);
 
 	// Local edits win over the url term until back or forward re-syncs it.
 	let searchQuery = $derived(browse.q);
@@ -205,13 +266,11 @@
 			.sort(([a, countA], [b, countB]) => countB - countA || a.localeCompare(b))
 			.map(([format, count]) => ({ format, album_count: count }));
 	});
-	rememberFilters(initialMode === 'favorites' ? 'favorite-tracks' : 'tracks', [
-		'formats',
-		'format_mode',
-		'rating',
-		'rating_mode',
-		'columns'
-	]);
+	rememberFilters(
+		initialMode === 'favorites' ? 'favorite-tracks' : 'tracks',
+		['formats', 'format_mode', 'rating', 'rating_mode', 'columns'],
+		{ skipRestoreWhen: ['rules'] }
+	);
 	let searchTimeout: ReturnType<typeof setTimeout> | undefined;
 	$effect(() => () => clearTimeout(searchTimeout));
 
@@ -444,13 +503,35 @@
 		});
 	}
 
+	function applyRules(next: TrackRuleGroup | null, artists: Record<string, ArtistOption>) {
+		if (Object.keys(artists).length > 0) {
+			pickedArtists = { ...pickedArtists, ...artists };
+		}
+		setParams({ rules: encodeTrackRuleGroupParam(next) });
+	}
+
+	function removeRuleAt(index: number) {
+		if (!ruleGroup) return;
+		const remaining = ruleGroup.rules.filter((_, i) => i !== index);
+		setParams({
+			rules:
+				remaining.length > 0
+					? encodeTrackRuleGroupParam({ match: ruleGroup.match, rules: remaining })
+					: null
+		});
+	}
+
+	function clearRules() {
+		setParams({ rules: null });
+	}
+
 	// Plays from the row's position in the list to the end.
 	function playTrack(index: number) {
 		void queue.playFrom(index, browse.sort, browse.q, browse.favorites, filters);
 	}
 
 	function playAll() {
-		const first = firstBlock?.data;
+		const first = firstBlock && !firstBlock.isPlaceholderData ? firstBlock.data : null;
 		void queue.playAll(browse.sort, browse.q, first ?? null, browse.favorites, filters);
 	}
 
@@ -706,8 +787,37 @@
 					: undefined}
 				onReset={resetFilters}
 			/>
+			<Button
+				variant="outline"
+				size="md"
+				icon={SlidersHorizontal}
+				class="relative overflow-visible"
+				aria-label={ruleGroup ? `Smart filters, ${ruleGroup.rules.length} active` : 'Smart filters'}
+				onclick={() => (rulesOpen = true)}
+			>
+				<span class="max-sm:sr-only">Rules</span>
+				{#if ruleGroup}
+					<StatusChip
+						tone="action"
+						size="xs"
+						class="tabular-nums max-sm:absolute max-sm:-top-1.5 max-sm:-right-1.5"
+					>
+						{ruleGroup.rules.length}
+					</StatusChip>
+				{/if}
+			</Button>
 		</div>
 	</div>
+
+	{#if ruleGroup}
+		<ActiveRuleStrip
+			group={ruleGroup}
+			{artistCache}
+			onedit={() => (rulesOpen = true)}
+			onremove={removeRuleAt}
+			onclear={clearRules}
+		/>
+	{/if}
 
 	<QueryBoundary query={firstBlock} what="your tracks" isEmpty={(data) => data.items.length === 0}>
 		{#snippet loading()}
@@ -820,3 +930,12 @@
 		</div>
 	</QueryBoundary>
 </div>
+
+<RuleFilterSheet
+	bind:open={rulesOpen}
+	entity="tracks"
+	activeGroup={ruleGroup}
+	{artistCache}
+	baseTrackParams={params}
+	onapply={applyRules}
+/>
