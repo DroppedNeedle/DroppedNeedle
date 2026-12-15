@@ -704,6 +704,43 @@ pub async fn set_rating_handler(
     ))
 }
 
+/// Read the signed-in listener's recording rating preference.
+#[utoipa::path(
+    get,
+    path = "/api/v3/me/recording-ratings",
+    tag = "collections",
+    responses((status = 200, description = "Recording rating preference", body = super::models::RecordingRatingPreference))
+)]
+pub async fn get_recording_ratings_preference(
+    State(state): State<CollectionsState>,
+    User(caller): User,
+) -> HttpResult<Json<super::models::RecordingRatingPreference>> {
+    Ok(Json(
+        CollectionsService::new(&state)
+            .recording_rating_preference(caller.user_id())
+            .await?,
+    ))
+}
+
+/// Change the signed-in listener's recording rating preference.
+#[utoipa::path(
+    put,
+    path = "/api/v3/me/recording-ratings",
+    tag = "collections",
+    request_body = super::models::RecordingRatingPreference,
+    responses((status = 200, description = "Saved recording rating preference", body = super::models::RecordingRatingPreference))
+)]
+pub async fn put_recording_ratings_preference(
+    State(state): State<CollectionsState>,
+    User(caller): User,
+    ValidJson(body): ValidJson<super::models::RecordingRatingPreference>,
+) -> HttpResult<Json<super::models::RecordingRatingPreference>> {
+    CollectionsService::new(&state)
+        .set_recording_rating_preference(caller.user_id(), body.enabled)
+        .await?;
+    Ok(Json(body))
+}
+
 /// The caller's ratings of the given albums, tracks and artists.
 ///
 /// A read that takes its ids in a body, at most 1000 of each kind. Only

@@ -7,10 +7,12 @@
 //! `SEED_CAP`). `SMART_TRACK_SEEDED_*`, `TRACK_SEED_PROBE`, and
 //! `CURRENT_ARTISTS` stay out of `TRACK_WALKS` in `persist_schema.rs`.
 
+#![allow(unused_parens, clippy::double_parens)]
+
 use droppedneedle_kernel::db::statement::ListLen;
 
 use super::SmartPlaylistSort;
-use crate::collections::sql::preferred_album_cover_expr;
+use crate::collections::sql::{personal_track_ratings, preferred_album_cover_expr};
 use crate::local::sql::{
     FAVORITE_TRACKS, LETTER_BUCKET, LIVE_TRACK_WALK, SHUFFLE_SEED, TRACK_COLUMNS, TRACK_LIKE,
     TRACK_LOOKUPS, TRACK_SCOPE, TRACK_TEXT_LIKE, after, key_at, key_columns, live_track_words,
@@ -88,9 +90,7 @@ droppedneedle_kernel::sql! {
             UNION \
             SELECT ur.item_id \
             FROM json_each(?) rr \
-            CROSS JOIN catalog_user_ratings ur INDEXED BY idx_catalog_user_ratings_user_kind_rating \
-                ON ur.user_id = ? AND ur.item_kind = 'track' \
-               AND ur.rating BETWEEN CAST(json_extract(rr.value, '$.n1') AS INTEGER) \
+            CROSS JOIN (" + (personal_track_ratings!("?")) + ") ur ON ur.rating BETWEEN CAST(json_extract(rr.value, '$.n1') AS INTEGER) \
                                  AND CAST(json_extract(rr.value, '$.n2') AS INTEGER) \
             UNION \
             SELECT ta.local_track_id \
@@ -131,15 +131,10 @@ droppedneedle_kernel::sql! {
     /// rating range, favorite).
     pub(crate) fragment TRACK_RULE_PRED = "CASE r.k \
         WHEN 'rating' THEN CASE \
-            WHEN r.op = 'is_unrated' THEN NOT EXISTS ( \
-                SELECT 1 FROM catalog_user_ratings ur \
-                WHERE ur.user_id = ? AND ur.item_kind = 'track' AND ur.item_id = t.id \
-            ) \
-            ELSE EXISTS ( \
-                SELECT 1 FROM catalog_user_ratings ur \
-                WHERE ur.user_id = ? AND ur.item_kind = 'track' AND ur.item_id = t.id \
-                  AND ur.rating BETWEEN r.n1 AND r.n2 \
-            ) \
+            WHEN r.op = 'is_unrated' THEN t.id NOT IN (SELECT item_id FROM ("
+                + (personal_track_ratings!("?")) + ")) \
+            ELSE (SELECT rating FROM (" + (personal_track_ratings!("?")) + ") ur \
+                WHERE ur.item_id = t.id) BETWEEN r.n1 AND r.n2 \
         END \
         WHEN 'favorite' THEN (EXISTS ( \
             SELECT 1 FROM catalog_user_favorites fav_r \
@@ -238,13 +233,11 @@ pub(crate) fn track_seed_probe(probe: TrackSeedProbe) -> String {
             LIMIT 5001 \
         )"
         .to_owned(),
-        TrackSeedProbe::Rating => "SELECT COUNT(*) FROM ( \
-            SELECT ur.item_id \
-            FROM catalog_user_ratings ur INDEXED BY idx_catalog_user_ratings_user_kind_rating \
-            WHERE ur.user_id = ? AND ur.item_kind = 'track' \
-              AND ur.rating BETWEEN ? AND ? \
-            LIMIT 5001 \
-        )"
+        TrackSeedProbe::Rating => concat!(
+            "SELECT COUNT(*) FROM (SELECT item_id FROM (",
+            personal_track_ratings!("?"),
+            ") WHERE rating BETWEEN ? AND ? LIMIT 5001)"
+        )
         .to_owned(),
         TrackSeedProbe::Artist => "SELECT COUNT(*) FROM ( \
             SELECT ta.local_track_id \

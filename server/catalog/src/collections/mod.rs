@@ -77,6 +77,10 @@ pub fn routes() -> Routes<CollectionsState> {
         .user(routes!(set_favorite_handler))
         .user(routes!(rating_lookup_handler))
         .user(routes!(set_rating_handler))
+        .user(routes!(
+            get_recording_ratings_preference,
+            put_recording_ratings_preference
+        ))
         .user(routes!(get_follow_status_handler))
         .user(routes!(list_followed_artists_handler))
         .user(routes!(list_recent_releases_handler))

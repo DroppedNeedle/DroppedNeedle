@@ -6,8 +6,7 @@
 
 use std::collections::HashMap;
 
-use droppedneedle_kernel::db::statement::ListLen;
-use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::super::db::{CollectionsDb, StoreError};
 use super::super::sql;
@@ -72,10 +71,65 @@ fn write_rating(
     Ok(())
 }
 
+fn recording_ratings_enabled(conn: &Connection, user_id: &str) -> rusqlite::Result<bool> {
+    conn.prepare_cached(sql::RECORDING_RATINGS_ENABLED.text())?
+        .query_row([user_id], |row| row.get(0))
+}
+
+fn recording_for_track(conn: &Connection, item_id: &str) -> rusqlite::Result<Option<String>> {
+    conn.prepare_cached(crate::local::sql::RECORDING_SEED.text())?
+        .query_row([item_id], |row| row.get(1))
+        .optional()
+}
+
+fn write_recording_rating(
+    conn: &Connection,
+    user_id: &str,
+    recording: &str,
+    rating: u8,
+    now_ms: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        sql::SET_RECORDING_RATING.text(),
+        params![user_id, recording, rating, now_ms],
+    )?;
+    Ok(())
+}
+
 impl RatingStore {
     /// Store over one database.
     pub fn new(db: CollectionsDb) -> Self {
         Self { db }
+    }
+
+    /// Whether the listener uses recording ratings.
+    pub async fn recording_ratings_enabled(&self, user_id: &str) -> Result<bool, StoreError> {
+        let user_id = user_id.to_owned();
+        self.db
+            .read("ratings.recording_mode", move |conn| {
+                Ok(recording_ratings_enabled(conn, &user_id)?)
+            })
+            .await
+    }
+
+    /// Change the mode without rewriting any existing file ratings.
+    pub async fn set_recording_ratings_enabled(
+        &self,
+        user_id: &str,
+        enabled: bool,
+    ) -> Result<(), StoreError> {
+        let user_id = user_id.to_owned();
+        let statement = if enabled {
+            sql::ENABLE_RECORDING_RATINGS
+        } else {
+            sql::DISABLE_RECORDING_RATINGS
+        };
+        self.db
+            .write("ratings.set_recording_mode", move |tx| {
+                tx.execute(statement.text(), [user_id])?;
+                Ok(())
+            })
+            .await
     }
 
     /// Set the user's rating of one item, or clear it with 0. Callers keep
@@ -92,7 +146,14 @@ impl RatingStore {
         let now_ms = self.db.now_ms();
         self.db
             .write("ratings.set", move |tx| {
-                write_rating(tx, &user_id, kind, &item_id, rating, now_ms)?;
+                if kind == RatedKind::Track
+                    && recording_ratings_enabled(tx, &user_id)?
+                    && let Some(recording) = recording_for_track(tx, &item_id)?
+                {
+                    write_recording_rating(tx, &user_id, &recording, rating, now_ms)?;
+                } else {
+                    write_rating(tx, &user_id, kind, &item_id, rating, now_ms)?;
+                }
                 Ok(())
             })
             .await
@@ -110,22 +171,20 @@ impl RatingStore {
         let now_ms = self.db.now_ms();
         self.db
             .write("ratings.set_recording_copies", move |tx| {
-                let recording: Option<String> = tx
-                    .prepare_cached(crate::local::sql::RECORDING_SEED.text())?
-                    .query_row([&item_id], |row| row.get(1))
-                    .optional()?;
-                let copies = if let Some(recording) = recording
-                    .as_deref()
-                    .and_then(crate::metadata::clean_recording)
-                {
-                    tx.prepare_cached(crate::local::sql::RECORDING_COPY_IDS.text())?
-                        .query_map(params![recording, &item_id], |row| row.get(0))?
-                        .collect::<rusqlite::Result<Vec<String>>>()?
-                } else {
-                    Vec::new()
+                let Some(recording) = recording_for_track(tx, &item_id)? else {
+                    write_rating(tx, &user_id, RatedKind::Track, &item_id, rating, now_ms)?;
+                    return Ok(Vec::new());
                 };
-                for id in std::iter::once(&item_id).chain(&copies) {
-                    write_rating(tx, &user_id, RatedKind::Track, id, rating, now_ms)?;
+                let copies = tx
+                    .prepare_cached(crate::local::sql::RECORDING_COPY_IDS.text())?
+                    .query_map(params![&recording, &item_id], |row| row.get(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()?;
+                if recording_ratings_enabled(tx, &user_id)? {
+                    write_recording_rating(tx, &user_id, &recording, rating, now_ms)?;
+                } else {
+                    for id in std::iter::once(&item_id).chain(&copies) {
+                        write_rating(tx, &user_id, RatedKind::Track, id, rating, now_ms)?;
+                    }
                 }
                 Ok(copies)
             })
@@ -144,17 +203,15 @@ impl RatingStore {
         if ids.is_empty() {
             return Ok(out);
         }
-        // Chunked to stay under SQLite's bound-parameter limit.
         for chunk in ids.chunks(500) {
-            let mut binds = vec![user_id.to_owned(), kind.as_str().to_owned()];
-            binds.extend_from_slice(chunk);
-            let text = sql::ratings(ListLen::new(chunk.len()));
+            let user_id = user_id.to_owned();
+            let ids = serde_json::json!(chunk).to_string();
             let rows = self
                 .db
                 .read("ratings.ratings", move |conn| {
                     let rows = conn
-                        .prepare(&text)?
-                        .query_map(params_from_iter(binds), |row| {
+                        .prepare_cached(sql::ITEM_RATINGS.text())?
+                        .query_map(params![user_id, kind.as_str(), ids], |row| {
                             let own: Option<i64> = row.get(1)?;
                             Ok((
                                 row.get::<_, String>(0)?,
@@ -183,9 +240,15 @@ impl RatingStore {
         let user_id = user_id.to_owned();
         self.db
             .read("ratings.rated_ids", move |conn| {
+                let kind_name = kind.as_str();
+                let (statement, binds): (_, &[&dyn rusqlite::ToSql]) = if kind == RatedKind::Track {
+                    (sql::RATED_TRACK_IDS, &[&user_id])
+                } else {
+                    (sql::RATED_IDS, &[&user_id, &kind_name])
+                };
                 let ids = conn
-                    .prepare(sql::RATED_IDS.text())?
-                    .query_map(params![user_id, kind.as_str()], |row| row.get(0))?
+                    .prepare_cached(statement.text())?
+                    .query_map(binds, |row| row.get(0))?
                     .collect::<rusqlite::Result<Vec<String>>>()?;
                 Ok(ids)
             })

@@ -764,10 +764,13 @@ async fn discover_taste_a_phase_on_a_group_leaves_it_out_until_undone() {
 async fn discover_taste_a_phase_keeps_what_she_chose() {
     let (rig, _dir, deps) = built("discover-taste-phase-heart").await;
     let db = rig.platform.db.clone();
+    super::discover_queue::own(&db, &[mbid('e', 1)]).await;
     insert(
         &db,
         "INSERT INTO catalog_user_favorites (user_id, item_kind, item_id, created_at) \
-         VALUES ('user-1', 'artist', 'art-a1', 1)"
+         VALUES ('user-1', 'artist', 'art-a1', 1), ('user-2', 'track', 't0', 1); \
+         INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role)
+         VALUES ('t0',0,'art-a1','primary')"
             .to_owned(),
     )
     .await;

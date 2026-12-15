@@ -697,6 +697,14 @@ pub struct FavoriteStatusResponse {
 
 // Ratings.
 
+/// The signed-in listener's recording rating preference.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordingRatingPreference {
+    /// Treat verified copies as one recording when reading or editing ratings.
+    pub enabled: bool,
+}
+
 /// Set-rating body.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct SetRatingBody {

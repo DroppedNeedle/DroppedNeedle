@@ -2,7 +2,7 @@
 
 #![allow(unused_parens, clippy::double_parens)]
 
-use crate::collections::sql::preferred_album_cover_expr;
+use crate::collections::sql::{personal_track_ratings, preferred_album_cover_expr};
 
 droppedneedle_kernel::sql! {
     fragment SMART_PLAYLIST_COLUMNS = "SELECT id, name, revision, rules_json, sort, sort_order, item_limit FROM catalog_smart_playlists WHERE user_id = ?1";
@@ -47,7 +47,7 @@ droppedneedle_kernel::sql! {
     /// Per-rating-tier (`1..=5`) track counts and up to 8 candidate distinct
     /// cover URLs for one listener's rated live tracks, computed in a single
     /// query so legacy-shape rating smart playlists share one pass.
-    /// Materializes `rated` starting from `catalog_user_ratings` via
+    /// Materializes `rated` starting from the listener's effective scores via
     /// `CROSS JOIN` so fresh databases without `ANALYZE` statistics never scan
     /// `local_tracks`.
     pub(crate) SMART_RATING_SUMMARY = "WITH rated AS MATERIALIZED ( \
@@ -61,14 +61,14 @@ droppedneedle_kernel::sql! {
                THEN lower(trim(ae.release_group_mbid)) \
              ELSE NULL \
            END AS release_group_mbid \
-         FROM catalog_user_ratings ur INDEXED BY idx_catalog_user_ratings_user_kind_rating \
+         FROM (" + (personal_track_ratings!("?1")) + ") ur \
          CROSS JOIN local_tracks t ON t.id = ur.item_id AND t.availability = 'indexed' \
          CROSS JOIN local_albums a ON a.id = t.local_album_id AND a.retired_into_album_id IS NULL \
          LEFT JOIN local_album_artwork w \
            ON w.local_album_id = a.id AND w.source IN ('folder', 'embedded') \
          LEFT JOIN local_album_external_identities ae \
            ON ae.local_album_id = a.id AND ae.provider = 'musicbrainz' \
-         WHERE ur.user_id = ?1 AND ur.item_kind = 'track' AND ur.rating BETWEEN 1 AND 5 \
+         WHERE ur.rating BETWEEN 1 AND 5 \
        ), \
        tier_counts AS ( \
          SELECT rating AS tier, COUNT(*) AS cnt FROM rated GROUP BY rating \

@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 230);
+    assert_eq!(table_names(&connection).len(), 232);
     assert_eq!(
         scalar(
             &connection,
@@ -653,6 +653,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0220_smart_playlist_rules.sql",
         "5f36c784605a05f2cccac07d360a06ffd6af79f5395f63df2e013cc68e5db5f2",
+    ),
+    (
+        "0223_recording_ratings.sql",
+        "c68e51753c2a7dc9e3c0a20ee8ef27a9c0dacfbe71c69a29116611d86d5e9d2e",
     ),
 ];
 
@@ -1524,6 +1528,46 @@ fn original_release_sort_upgrade_keeps_existing_album_dates() {
             "0211 must create {added}: {indexes:?}"
         );
     }
+}
+
+/// Existing file ratings survive the upgrade and sharing starts disabled.
+#[test]
+fn recording_ratings_upgrade_preserves_file_ratings() {
+    let at = MIGRATIONS.iter().position(|m| m.version == 223).unwrap();
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u', 'Listener', 1);
+         INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, rated_at)
+         VALUES ('u', 'track', 'original', 3, 10), ('u', 'track', 'copy', 5, 20);",
+    )
+    .unwrap();
+    let conn = migrate(conn, &Chain::new(MIGRATIONS, None)).unwrap();
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT rating FROM catalog_user_ratings WHERE item_id = 'original'"
+        ),
+        3
+    );
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT rating FROM catalog_user_ratings WHERE item_id = 'copy'"
+        ),
+        5
+    );
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM catalog_recording_rating_modes"),
+        0
+    );
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM catalog_recording_ratings"),
+        0
+    );
 }
 
 /// Upgrading an instance keeps existing sessions valid and outside the
@@ -6827,6 +6871,8 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("catalog_user_play_marks", "local_track_id", "local_tracks", "CASCADE"),
     ("catalog_user_play_marks", "user_id", "auth_users", "CASCADE"),
     ("catalog_user_ratings", "user_id", "auth_users", "CASCADE"),
+    ("catalog_recording_rating_modes", "user_id", "auth_users", "CASCADE"),
+    ("catalog_recording_ratings", "user_id", "auth_users", "CASCADE"),
     ("catalog_weekly_set_picks", "user_id", "auth_users", "CASCADE"),
     ("catalog_weekly_set_picks", "user_id, week_start_at", "catalog_weekly_sets", "CASCADE"),
     ("catalog_weekly_sets", "user_id", "auth_users", "CASCADE"),

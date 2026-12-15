@@ -2434,9 +2434,7 @@ async fn assert_filter_plans(db: &Db) {
         "ARTIST_GAP_ALBUMS must perform zero table scans: {plan:?}"
     );
 
-    // Smart playlist rating summary materializes `rated` starting from
-    // `catalog_user_ratings` so fresh databases without ANALYZE statistics
-    // never scan `local_tracks` or walk `idx_local_tracks_availability*`.
+    // Read a listener's ratings and expand their proved copies by key.
     let plan = explain(
         db,
         crate::collections::smart_playlists::sql::SMART_RATING_SUMMARY.text(),
@@ -2450,7 +2448,7 @@ async fn assert_filter_plans(db: &Db) {
     assert!(
         plan.iter().any(|line| {
             line.contains(
-                "SEARCH ur USING COVERING INDEX idx_catalog_user_ratings_user_kind_rating (user_id=? AND item_kind=? AND rating>? AND rating<?)",
+                "SEARCH r USING INDEX idx_catalog_user_ratings_user_kind_rating (user_id=? AND item_kind=?)",
             )
         }) && plan.iter().any(|line| {
             line.contains(
@@ -2458,6 +2456,8 @@ async fn assert_filter_plans(db: &Db) {
             )
         }) && plan.iter().any(|line| {
             line.contains("SEARCH a USING INDEX sqlite_autoindex_local_albums_1 (id=?)")
+        }) && plan.iter().any(|line| {
+            line.contains("SEARCH hit USING INDEX idx_local_tracks_recording_lower (<expr>=?)")
         }),
         "SMART_RATING_SUMMARY must drive from catalog_user_ratings and seek tracks/albums by id: {plan:?}"
     );
@@ -2474,7 +2474,9 @@ async fn assert_filter_plans(db: &Db) {
                             "t" | "local_tracks"
                                 | "a"
                                 | "local_albums"
-                                | "ur"
+                                | "r"
+                                | "hit"
+                                | "hi"
                                 | "catalog_user_ratings"
                         )
                     ))
@@ -2524,6 +2526,29 @@ async fn assert_filter_plans(db: &Db) {
         "LATEST_RELEASE_ALBUMS must not table-scan local_albums: {latest_plan:?}"
     );
 
+    let plan = explain(
+        db,
+        crate::collections::sql::ITEM_RATINGS.text(),
+        &[
+            ExplainBind::Text(Some("u1")),
+            ExplainBind::Text(Some("track")),
+            ExplainBind::Text(Some(r#"["t1","t2"]"#)),
+        ],
+    )
+    .await;
+    for index in [
+        "idx_catalog_user_ratings_item",
+        "idx_catalog_recording_ratings_recording",
+        "idx_local_track_identity_recording_lower",
+        "idx_local_tracks_recording_lower",
+    ] {
+        assert!(
+            plan.iter()
+                .any(|line| line.starts_with("SEARCH ") && line.contains(index)),
+            "batched ratings must seek {index}: {plan:?}"
+        );
+    }
+
     let plan = explain(db, sql::ALBUM_FORMAT_COUNTS.text(), &[]).await;
     assert!(
         !plan.iter().any(|line| line.contains("local_tracks")),
@@ -2539,7 +2564,9 @@ async fn assert_filter_plans(db: &Db) {
     ] {
         let plan = explain_unbound(db, &text).await;
         assert!(
-            by_key(&plan, &["ur"]),
+            plan.iter().any(|line| line.starts_with("SEARCH r ")
+                && line.contains("user_id=?")
+                && line.contains("item_kind=?")),
             "{name} reaches the caller's rating by key: {plan:?}"
         );
     }

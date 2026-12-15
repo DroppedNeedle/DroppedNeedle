@@ -12,6 +12,7 @@
 use droppedneedle_kernel::db::time::Millis;
 
 use super::RotationIdea;
+use crate::collections::sql::personal_track_ratings;
 use crate::local::sql::{LIVE_TRACK, PLAYER_SHUFFLE_KEY, PLAYS};
 
 droppedneedle_kernel::sql! {
@@ -52,8 +53,7 @@ droppedneedle_kernel::sql! {
     /// their album, that they have not played since `?5`. Binds: the seed,
     /// the person, the time, the limit.
     pub(crate) FORGOTTEN_FAVOURITES = PICKED + "WHERE t.id IN (SELECT r.item_id \
-         FROM catalog_user_ratings r WHERE r.user_id = ?4 AND r.item_kind = 'track' \
-         AND r.rating >= 4 UNION SELECT f.item_id FROM catalog_user_favorites f \
+         FROM (" + (personal_track_ratings!("?4")) + ") r WHERE r.rating >= 4 UNION SELECT f.item_id FROM catalog_user_favorites f \
          WHERE f.user_id = ?4 AND f.item_kind = 'track' UNION SELECT ft.id \
          FROM catalog_user_favorites f CROSS JOIN local_tracks ft ON ft.local_album_id = f.item_id \
          WHERE f.user_id = ?4 AND f.item_kind = 'album') AND " + LIVE_TRACK
@@ -72,8 +72,7 @@ droppedneedle_kernel::sql! {
     /// The songs person `?4` rated five. Binds: the seed, the person, the
     /// limit.
     pub(crate) FIVE_STARS = PICKED + "WHERE t.id IN (SELECT r.item_id \
-         FROM catalog_user_ratings r WHERE r.user_id = ?4 AND r.item_kind = 'track' \
-         AND r.rating = 5) AND " + LIVE_TRACK + SHUFFLED + " LIMIT ?5";
+         FROM (" + (personal_track_ratings!("?4")) + ") r WHERE r.rating = 5) AND " + LIVE_TRACK + SHUFFLED + " LIMIT ?5";
     /// The songs person `?4` never played and never marked played. Binds:
     /// the seed, the person, the limit.
     pub(crate) NEVER_PLAYED = PICKED + "WHERE " + LIVE_TRACK + " AND NOT " + PLAYED
