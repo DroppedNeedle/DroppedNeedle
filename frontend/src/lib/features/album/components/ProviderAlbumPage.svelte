@@ -3,7 +3,7 @@
 	import { SvelteSet } from 'svelte/reactivity';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { GitMerge } from 'lucide-svelte';
+	import { GitMerge, SlidersHorizontal } from 'lucide-svelte';
 	import { createShareLink } from '$lib/features/profile/queries/shares.svelte';
 	import ShareLinkModal from '$lib/features/profile/components/ShareLinkModal.svelte';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
@@ -30,6 +30,9 @@
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import AlbumSourceBars from './AlbumSourceBars.svelte';
+
+	import EqualizerAssignmentDialog from '$lib/features/player/components/EqualizerAssignmentDialog.svelte';
+	import type { EqualizerTarget } from '$lib/features/player/queries/equalizer.svelte';
 	import AlbumTrackList from './AlbumTrackList.svelte';
 	import { editionNote as noteOver } from './albumEdition';
 	import AlbumDiscovery from './AlbumDiscovery.svelte';
@@ -131,6 +134,7 @@
 	const openCopyEmpty = $derived(
 		Boolean(localAlbumQuery.data && localAlbumQuery.data.track_count === 0)
 	);
+	let equalizerAssignment = $state<{ name: string; target: EqualizerTarget }>();
 	const shareLink = createShareLink();
 	const trackMenuItems: typeof albumState.getTrackContextMenuItems = (
 		track,
@@ -138,8 +142,8 @@
 		resolvedJellyfin,
 		resolvedNavidrome = null,
 		resolvedPlex = null
-	) =>
-		albumState.getTrackContextMenuItems(
+	) => {
+		const items = albumState.getTrackContextMenuItems(
 			track,
 			resolvedLocal,
 			resolvedJellyfin,
@@ -149,6 +153,19 @@
 				? () => void shareLink.share('track', resolvedLocal.track_file_id)
 				: undefined
 		);
+		if (authStore.user && resolvedLocal) {
+			items.push({
+				label: 'Assign equalizer preset',
+				icon: SlidersHorizontal,
+				onclick: () =>
+					(equalizerAssignment = {
+						name: resolvedLocal.title,
+						target: { scope: 'track', value: resolvedLocal.track_file_id }
+					})
+			});
+		}
+		return items;
+	};
 	const canForgetEmpty = $derived(
 		Boolean(authStore.isAdmin && openCopyEmpty && localAlbumQuery.data?.can_forget)
 	);
@@ -395,6 +412,13 @@
 			{localAlbumId}
 			{localCopies}
 			noLocalFiles={openCopyEmpty}
+			onassignpreset={authStore.user && localAlbumId && localAlbumQuery.data && !openCopyEmpty
+				? () =>
+						(equalizerAssignment = {
+							name: album.title,
+							target: { scope: 'album', value: localAlbumId }
+						})
+				: undefined}
 			onshare={shareLink.can && localAlbumId && localAlbumQuery.data && !openCopyEmpty
 				? () => void shareLink.share('album', localAlbumId)
 				: undefined}
@@ -746,6 +770,12 @@
 	/>
 {/if}
 
+{#if equalizerAssignment}
+	<EqualizerAssignmentDialog
+		{...equalizerAssignment}
+		onclose={() => (equalizerAssignment = undefined)}
+	/>
+{/if}
 {#if organizationMounted && authStore.isAdmin && localAlbumQuery.data}
 	<AlbumGroupingDialog
 		bind:this={organization}

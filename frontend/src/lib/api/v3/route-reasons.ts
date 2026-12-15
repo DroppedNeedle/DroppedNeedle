@@ -4,11 +4,6 @@
  * against this list and fails if an entry disappears or gains a web caller.
  */
 export const ROUTE_REASONS: readonly { method: string; path: string; reason: string }[] = [
-	{
-		method: 'POST',
-		path: '/api/v3/me/equalizer-presets/resolve',
-		reason: 'v3 music players resolve the EQ assignments for their queue'
-	},
 	{ method: 'GET', path: '/health', reason: 'container health check' },
 	{ method: 'GET', path: '/openapi.json', reason: 'the served API document' },
 	{

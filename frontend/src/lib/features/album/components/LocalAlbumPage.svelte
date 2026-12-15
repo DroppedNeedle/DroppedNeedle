@@ -10,6 +10,7 @@
 		Link,
 		Pencil,
 		Play,
+		SlidersHorizontal,
 		Trash2
 	} from 'lucide-svelte';
 	import { createShareLink } from '$lib/features/profile/queries/shares.svelte';
@@ -66,6 +67,8 @@
 		notesByFile
 	} from './albumEdition';
 	import AddToPlaylistModal from '$lib/features/playlists/components/AddToPlaylistModal.svelte';
+	import EqualizerAssignmentDialog from '$lib/features/player/components/EqualizerAssignmentDialog.svelte';
+	import type { EqualizerTarget } from '$lib/features/player/queries/equalizer.svelte';
 	import { getTrackContextMenuItems } from './albumPlaybackHandlers';
 	import type { QueueItem } from '$lib/features/player/playback/types';
 	import { authStore } from '$lib/stores/authStore.svelte';
@@ -156,6 +159,7 @@
 	}
 
 	let playlistModal = $state<{ open: (tracks: QueueItem[]) => void } | null>(null);
+	let equalizerAssignment = $state<{ name: string; target: EqualizerTarget }>();
 	const shareLink = createShareLink();
 
 	let tagEditorTrack = $state<TrackView | null>(null);
@@ -206,6 +210,14 @@
 				label: 'Edit tags',
 				icon: Pencil,
 				onclick: () => openTagEditor(track)
+			});
+		}
+		if (authStore.user) {
+			items.push({
+				label: 'Assign equalizer preset',
+				icon: SlidersHorizontal,
+				onclick: () =>
+					(equalizerAssignment = { name: track.title, target: { scope: 'track', value: track.id } })
 			});
 		}
 		return items;
@@ -260,6 +272,15 @@
 	// curator on a local-only album.
 	const menuItems = $derived.by(() => {
 		const items: MenuItem[] = [];
+		if (authStore.user && album && hasFiles) {
+			const local = album;
+			items.push({
+				label: 'Assign equalizer preset',
+				icon: SlidersHorizontal,
+				onclick: () =>
+					(equalizerAssignment = { name: local.title, target: { scope: 'album', value: local.id } })
+			});
+		}
 		if (shareLink.can && album && hasFiles) {
 			const shared = album;
 			items.push({
@@ -589,6 +610,12 @@
 			/>
 		{/if}
 		<AddToPlaylistModal bind:this={playlistModal} />
+		{#if equalizerAssignment}
+			<EqualizerAssignmentDialog
+				{...equalizerAssignment}
+				onclose={() => (equalizerAssignment = undefined)}
+			/>
+		{/if}
 		<ShareLinkModal link={shareLink} />
 		{#if authStore.isAdmin && tagEditorTrack}
 			{#key tagEditorTrack.id}
