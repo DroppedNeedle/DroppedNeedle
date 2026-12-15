@@ -490,6 +490,9 @@ describe('library tracks page', () => {
 		await screen(1280, 800);
 		testPage.url = new URL('http://localhost/library/tracks?sort=title');
 		const api = fakeApi({
+			'GET /api/v3/library/genres': {
+				items: [{ name: 'Holiday', track_count: 1, album_count: 1 }]
+			},
 			'GET /api/v3/library/tracks': ({ query }): TrackPage => {
 				const hasRules = query.has('rule_group');
 				return {
@@ -536,7 +539,9 @@ describe('library tracks page', () => {
 		await sheet.getByRole('button', { name: 'Apply' }).click();
 		await expect.element(sheet.getByRole('alert')).toHaveTextContent('Enter a genre.');
 		await expect.element(sheet).toBeVisible();
-		await sheet.getByRole('textbox', { name: 'Rule 2 genre' }).fill('Holiday');
+		await sheet
+			.getByRole('combobox', { name: 'Rule 2 genre', exact: true })
+			.selectOptions('Holiday');
 
 		await sheet.getByRole('button', { name: 'Apply' }).click();
 		await expect.element(sheet).not.toBeInTheDocument();

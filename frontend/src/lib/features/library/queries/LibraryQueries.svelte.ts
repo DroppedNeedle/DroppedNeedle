@@ -47,6 +47,15 @@ type LibraryMembershipResponse = components['schemas']['LibraryMembershipRespons
 
 const userId = () => authStore.user?.id;
 
+/** The library's genres, most tracks first. */
+export const getLibraryGenresQuery = (getEnabled: () => boolean = () => true) =>
+	createQuery(() => ({
+		queryKey: LibraryQueryKeyFactory.catalog.genres(userId()),
+		enabled: getEnabled() && Boolean(userId()),
+		queryFn: ({ signal }) =>
+			api.v3.GET(v3('/api/v3/library/genres'), { signal }).then((answer) => answer.items)
+	}));
+
 export const getLibraryMembershipQueryOptions = (
 	userId: string | undefined,
 	identifiers: string[]

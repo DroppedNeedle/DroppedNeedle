@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { X } from 'lucide-svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
-	import Input from '$lib/ui/Input.svelte';
+	import TrackRuleGenrePicker from '../TrackRuleGenrePicker.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import LibraryArtistPicker from './LibraryArtistPicker.svelte';
 	import {
@@ -239,16 +239,10 @@
 					onclear={handleArtistClear}
 				/>
 			{:else if row.rule.field === 'genre'}
-				<Input
+				<TrackRuleGenrePicker
 					label="{ruleLabel} genre"
-					placeholder="Enter a genre..."
-					size="sm"
-					class="w-full"
-					error={Boolean(error)}
-					bind:value={
-						() => (row.rule.field === 'genre' ? row.rule.value : ''),
-						(next) => handleGenreValueChange(String(next ?? ''))
-					}
+					value={row.rule.value}
+					onSelect={handleGenreValueChange}
 				/>
 			{/if}
 		</div>
