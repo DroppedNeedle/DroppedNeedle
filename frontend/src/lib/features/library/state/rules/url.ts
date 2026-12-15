@@ -28,11 +28,19 @@ function hasOnlyKeys(record: Record<string, unknown>, allowed: readonly string[]
 function parseRule(raw: unknown): TrackRule | null {
 	if (!isRecord(raw) || typeof raw.field !== 'string') return null;
 	switch (raw.field) {
+		case 'last_played': {
+			if (!hasOnlyKeys(raw, ['field', 'op', 'value']) || typeof raw.value !== 'number') return null;
+			const op = raw.op;
+			if (op !== 'within' && op !== 'older_than') return null;
+			const rule: TrackRule = { field: raw.field, op, value: raw.value };
+			return validateTrackRule(rule) === null ? rule : null;
+		}
+		case 'plays':
 		case 'year': {
 			if (!hasOnlyKeys(raw, ['field', 'op', 'value']) || typeof raw.value !== 'number') return null;
 			const op = raw.op;
 			if (op !== 'is' && op !== 'at_least' && op !== 'at_most') return null;
-			const rule: TrackRule = { field: 'year', op, value: raw.value };
+			const rule: TrackRule = { field: raw.field, op, value: raw.value };
 			return validateTrackRule(rule) === null ? rule : null;
 		}
 		case 'rating': {

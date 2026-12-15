@@ -127,10 +127,30 @@ pub enum NumberOperator {
     AtMost,
 }
 
+/// Compare the listener's latest play to a rolling window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LastPlayedOperator {
+    Within,
+    OlderThan,
+}
+
 /// One smart filter rule evaluated against a library track.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "field", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TrackRule {
+    /// Number of local plays by this listener.
+    Plays {
+        op: NumberOperator,
+        #[schema(maximum = 1000000)]
+        value: u32,
+    },
+    /// Rolling window in days. OlderThan also includes never-played tracks.
+    LastPlayed {
+        op: LastPlayedOperator,
+        #[schema(minimum = 1, maximum = 36500)]
+        value: u16,
+    },
     /// The year used to sort this album.
     Year {
         op: NumberOperator,
@@ -203,11 +223,23 @@ impl TrackRuleGroup {
         })
     }
 
-    /// True when any rule depends on caller-private data (ratings or favourites).
-    pub fn is_personal(&self) -> bool {
+    pub(crate) fn time_relative(&self) -> bool {
         self.rules
             .iter()
-            .any(|rule| matches!(rule, TrackRule::Rating { .. } | TrackRule::Favorite { .. }))
+            .any(|rule| matches!(rule, TrackRule::LastPlayed { .. }))
+    }
+
+    /// True when any rule depends on private data for this listener.
+    pub fn is_personal(&self) -> bool {
+        self.rules.iter().any(|rule| {
+            matches!(
+                rule,
+                TrackRule::Plays { .. }
+                    | TrackRule::LastPlayed { .. }
+                    | TrackRule::Rating { .. }
+                    | TrackRule::Favorite { .. }
+            )
+        })
     }
 
     /// Artist identifiers referenced by artist rules in this group.
@@ -234,6 +266,19 @@ impl TrackRuleGroup {
 fn validate_track_rule(rule: TrackRule, index: usize) -> Result<TrackRule, String> {
     let slot = index + 1;
     match rule {
+        TrackRule::Plays {
+            value: 0..=1_000_000,
+            ..
+        }
+        | TrackRule::LastPlayed {
+            value: 1..=36_500, ..
+        } => Ok(rule),
+        TrackRule::Plays { .. } => Err(format!(
+            "rule {slot}: play count must be between 0 and 1000000"
+        )),
+        TrackRule::LastPlayed { .. } => {
+            Err(format!("rule {slot}: days must be between 1 and 36500"))
+        }
         TrackRule::Year {
             value: 1..=9999, ..
         } => Ok(rule),

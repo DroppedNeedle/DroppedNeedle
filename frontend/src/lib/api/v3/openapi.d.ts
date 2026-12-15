@@ -20309,6 +20309,11 @@ export interface components {
             /** @description Single-use token for the session exchange. */
             token: string;
         };
+        /**
+         * @description Compare the listener's latest play to a rolling window.
+         * @enum {string}
+         */
+        LastPlayedOperator: "within" | "older_than";
         /** @description One album on the caller's Later pile. */
         LaterAlbum: {
             /**
@@ -31728,6 +31733,18 @@ export interface components {
         };
         /** @description One smart filter rule evaluated against a library track. */
         TrackRule: {
+            /** @enum {string} */
+            field: "plays";
+            op: components["schemas"]["NumberOperator"];
+            /** Format: int32 */
+            value: number;
+        } | {
+            /** @enum {string} */
+            field: "last_played";
+            op: components["schemas"]["LastPlayedOperator"];
+            /** Format: int32 */
+            value: number;
+        } | {
             /** @enum {string} */
             field: "year";
             op: components["schemas"]["NumberOperator"];

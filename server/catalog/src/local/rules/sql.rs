@@ -12,7 +12,7 @@ use droppedneedle_kernel::db::statement::ListLen;
 use super::SmartPlaylistSort;
 use crate::collections::sql::preferred_album_cover_expr;
 use crate::local::sql::{
-    ALBUM_RELEASE_YEAR, FAVORITE_TRACKS, LETTER_BUCKET, LIVE_TRACK_WALK, SHUFFLE_SEED,
+    ALBUM_RELEASE_YEAR, FAVORITE_TRACKS, LETTER_BUCKET, LIVE_TRACK_WALK, PLAYS, SHUFFLE_SEED,
     TRACK_COLUMNS, TRACK_LIKE, TRACK_LOOKUPS, TRACK_SCOPE, TRACK_TEXT_LIKE, after, key_at,
     key_columns, live_track_words, order_by, track_keys, track_play_sort_join, track_words,
 };
@@ -127,8 +127,8 @@ droppedneedle_kernel::sql! {
         ) ";
 
     /// Residual single-rule predicate over `t` (`local_tracks`) and `r`
-    /// (`residual_rules`). Binds `user_id` three times (rating unrated,
-    /// rating range, favorite).
+    /// (`residual_rules`). Binds `user_id` five times (rating unrated,
+    /// rating range, favorite, plays, last played).
     pub(crate) fragment TRACK_RULE_PRED = "CASE r.k \
         WHEN 'rating' THEN CASE \
             WHEN r.op = 'is_unrated' THEN NOT EXISTS ( \
@@ -145,6 +145,10 @@ droppedneedle_kernel::sql! {
             SELECT 1 FROM catalog_user_favorites fav_r \
             WHERE fav_r.user_id = ? AND fav_r.item_kind = 'track' AND fav_r.item_id = t.id \
         ) = r.n1) \
+        WHEN 'plays' THEN (SELECT COUNT(*) FROM " + PLAYS + " \
+            WHERE h.user_id = ? AND h.local_track_id = t.id) BETWEEN r.n1 AND r.n2 \
+        WHEN 'last_played' THEN (EXISTS (SELECT 1 FROM " + PLAYS + " \
+            WHERE h.user_id = ? AND h.local_track_id = t.id AND h.played_at >= r.n2) = r.n1) \
         WHEN 'year' THEN EXISTS (SELECT 1 FROM local_albums a WHERE a.id = t.local_album_id \
             AND " + ALBUM_RELEASE_YEAR + " BETWEEN r.n1 AND r.n2) \
         WHEN 'artist' THEN (EXISTS ( \

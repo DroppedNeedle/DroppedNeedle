@@ -344,6 +344,14 @@ impl<'a> SmartPlaylistsService<'a> {
                 .into());
             }
         };
+        let now = self.deps.clock.now_ms();
+        let at = playlist
+            .rule_group
+            .time_relative()
+            .then(|| page.after.as_ref().and_then(|c| c.at).unwrap_or(now));
+        if at.is_some_and(|stamp| !(0..=now).contains(&stamp)) {
+            return Err(CollectionsError::invalid("Invalid history time").into());
+        }
         let (yielded, after) = match page.after {
             Some(cursor) if cursor.p == playlist.id && cursor.r == playlist.revision => {
                 (cursor.y, Some(cursor.k))
@@ -370,7 +378,11 @@ impl<'a> SmartPlaylistsService<'a> {
         let matches = list_smart_tracks(
             self.deps,
             user_id,
-            &playlist.rule_group,
+            crate::local::stores::TrackRulesFilter {
+                user_id: user_id.to_owned(),
+                group: playlist.rule_group,
+                at_ms: at.unwrap_or(now),
+            },
             playlist.sort.to_track_sort(),
             playlist.order.is_desc(),
             fetch_limit,
@@ -389,7 +401,7 @@ impl<'a> SmartPlaylistsService<'a> {
                 p: playlist.id,
                 r: playlist.revision,
                 y: new_yielded,
-                at: None,
+                at,
                 k,
             })
         } else {

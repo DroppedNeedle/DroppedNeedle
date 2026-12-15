@@ -334,6 +334,37 @@ async fn phase_rated_tracks_paging_and_rating_changes(app: &TestApp) {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Another listener’s play must not qualify a rated track.
+    app.seed_with(
+        "INSERT INTO library_play_history (id,user_id,local_track_id,track_name,artist_name,played_at)
+         VALUES ('my-play',?1,'t00003','Song','Artist',1),('other-play',?2,'t00004','Song','Artist',1)",
+        [&ada.user_id, &bob.user_id],
+    ).await;
+    let mut mixed = rating_body("Rated and played", 4);
+    mixed["rule_group"]["rules"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"field":"plays","op":"at_least","value":1}));
+    let (status, saved) = app.call("POST", BASE, &auth, Some(mixed)).await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    let mixed_path = format!("{BASE}/{}", saved["id"].as_str().unwrap());
+    let (_, summary) = app.call("GET", &mixed_path, &auth, None).await;
+    assert_eq!(summary["track_count"], 1, "{summary}");
+    let (_, tracks) = app
+        .call("GET", &format!("{mixed_path}/tracks"), &auth, None)
+        .await;
+    assert_eq!(tracks["total"], 1);
+    assert_eq!(tracks["items"][0]["id"], "t00003");
+    let (status, _) = app
+        .call(
+            "DELETE",
+            &format!("{mixed_path}?expected_revision=1"),
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
 async fn phase_per_user_cap(app: &TestApp) {

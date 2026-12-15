@@ -91,6 +91,8 @@ impl ResidualRuleJson {
 
 #[derive(Debug, Clone)]
 enum CompiledRule {
+    Plays(i64, i64),
+    LastPlayed(bool, i64),
     Year(i64, i64),
     RatingRange(u8, u8),
     RatingUnrated,
@@ -109,7 +111,9 @@ impl CompiledRule {
             }),
             Self::Artist(true, id) => Some(SeedArm::Artist(id.clone())),
             Self::Genre(true, folded) => Some(SeedArm::Genre(folded.clone())),
-            Self::Year(..)
+            Self::Plays(..)
+            | Self::LastPlayed(..)
+            | Self::Year(..)
             | Self::RatingUnrated
             | Self::Favorite(false)
             | Self::Artist(false, _)
@@ -129,6 +133,16 @@ impl CompiledRule {
 
     fn to_residual_json(&self) -> ResidualRuleJson {
         match self {
+            Self::Plays(low, high) => {
+                ResidualRuleJson::new("plays", "range", *low, *high, String::new())
+            }
+            Self::LastPlayed(within, cutoff) => ResidualRuleJson::new(
+                "last_played",
+                "is",
+                i64::from(*within),
+                *cutoff,
+                String::new(),
+            ),
             Self::Year(low, high) => {
                 ResidualRuleJson::new("year", "range", *low, *high, String::new())
             }
@@ -229,6 +243,7 @@ fn resolve_artist_ids(
 fn compile_rules(
     group: &TrackRuleGroup,
     artist_map: &HashMap<String, String>,
+    at_ms: i64,
 ) -> Vec<CompiledRule> {
     group
         .rules
@@ -243,6 +258,19 @@ fn compile_rules(
                 RatingOperator::AtLeast => CompiledRule::RatingRange(value.unwrap_or(1), 5),
                 RatingOperator::AtMost => CompiledRule::RatingRange(1, value.unwrap_or(5)),
             },
+            TrackRule::LastPlayed { op, value } => CompiledRule::LastPlayed(
+                *op == super::LastPlayedOperator::Within,
+                at_ms.saturating_sub(i64::from(*value) * 86_400_000),
+            ),
+            TrackRule::Plays { op, value } => {
+                use super::NumberOperator;
+                let count = i64::from(*value);
+                match op {
+                    NumberOperator::Is => CompiledRule::Plays(count, count),
+                    NumberOperator::AtLeast => CompiledRule::Plays(count, i64::MAX),
+                    NumberOperator::AtMost => CompiledRule::Plays(0, count),
+                }
+            }
             TrackRule::Year { op, value } => {
                 use super::NumberOperator;
                 let year = i64::from(*value);
@@ -300,9 +328,17 @@ pub(crate) fn plan_track_rules(
     user_id: &str,
     group: &TrackRuleGroup,
     effective_favorites: bool,
+    at_ms: i64,
 ) -> rusqlite::Result<SmartPlan> {
     let artist_map = resolve_artist_ids(conn, group)?;
-    plan_track_rules_with_artists(conn, user_id, group, effective_favorites, &artist_map)
+    plan_track_rules_with_artists(
+        conn,
+        user_id,
+        group,
+        effective_favorites,
+        &artist_map,
+        at_ms,
+    )
 }
 
 /// Plan a [`TrackRuleGroup`] using an already-resolved `asked_id -> live_id`
@@ -313,8 +349,9 @@ pub(crate) fn plan_track_rules_with_artists(
     group: &TrackRuleGroup,
     effective_favorites: bool,
     artist_map: &HashMap<String, String>,
+    at_ms: i64,
 ) -> rusqlite::Result<SmartPlan> {
-    let compiled = compile_rules(group, artist_map);
+    let compiled = compile_rules(group, artist_map, at_ms);
     match group.mode {
         RuleMatch::All => plan_all(conn, user_id, compiled, effective_favorites),
         RuleMatch::Any => plan_any(conn, user_id, compiled, effective_favorites),

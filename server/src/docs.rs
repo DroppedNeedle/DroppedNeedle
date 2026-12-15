@@ -45,6 +45,7 @@ use droppedneedle_kernel::{
         droppedneedle_catalog::local::rules::RuleMatch,
         droppedneedle_catalog::local::rules::RatingOperator,
         droppedneedle_catalog::local::rules::NumberOperator,
+        droppedneedle_catalog::local::rules::LastPlayedOperator,
         droppedneedle_catalog::local::rules::MembershipOperator,
         droppedneedle_catalog::local::rules::TrackRule,
         droppedneedle_catalog::local::rules::TrackRuleGroup,

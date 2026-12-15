@@ -22,6 +22,7 @@ import {
 	scrobbleRetryDelayMs,
 	formatServiceTooltip
 } from '$lib/features/player/state/scrobbleHelpers';
+import { applyEffects, playbackRecorded } from '$lib/queries/effects';
 import { registerUserSessionReset } from '$lib/utils/userSessionCleanup';
 
 export type NowPlayingSubmission = ScrobbleNowPlayingRequest;
@@ -189,6 +190,7 @@ function createScrobbleManager() {
 	): Promise<void> {
 		try {
 			const body = makeScrobbleSubmission(play, durationMs, timestamp);
+			const user = authStore.user?.id;
 			// This clock may be wrong: the server puts the start right by what it says now.
 			const data = await submitScrobble({ ...body, sent_at_ms: Date.now() });
 			lastServiceDetail = Object.fromEntries(
@@ -196,6 +198,7 @@ function createScrobbleManager() {
 			);
 			if (data.accepted) {
 				status = 'scrobbled';
+				if (user && user === authStore.user?.id) void applyEffects(playbackRecorded(user));
 			} else {
 				status = 'error';
 				throw new Error('Scrobble not accepted');

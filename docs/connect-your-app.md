@@ -74,6 +74,14 @@ query parameter (`TrackRuleGroup`, up to 8 rules and 4096 bytes) combining
 `rating`, `favorite`, `artist`, `genre`, and `year` rules with `match: "all"` or
 `match: "any"`. Cursors returned with a `rule_group` are bound to that rule
 group and return HTTP 400 if reused after changing the rules.
+
+Tracks and saved smart playlists also accept `{"field":"plays","op":"at_least","value":2}`
+and `{"field":"last_played","op":"within","value":30}`. Play counts use `is`, `at_least`
+or `at_most` with 0 to 1,000,000 plays. Last played uses `within` or `older_than` with
+1 to 36,500 days. Only the signed-in listener's plays count. A track with no plays
+matches `older_than`. Paging keeps the same cutoff for the whole walk.
+
+
 The album and artist lists and their letter indexes accept the same parameter. Artists support only ratings and favourites. Year compares the album release year with `is`, `at_least` or `at_most` (1 to 9999).
 
 Discover keeps playlists for you in your apps: "This week's set" (the albums of your weekly set your library holds), "From your shelves" (your own albums played a lot but not lately, and the ones you asked for and never played) and one for each of your Daily Mixes (its tracks your library holds, named as the mix). The app makes them and changes them by itself; you can play them in your apps but not edit them, and the web UI doesn't list them, as Discover shows them there already. A list whose section you switched off on Discover is left out, and "Discover playlists in apps" under Profile > Scrobbling & Discovery turns them all off. "Forget my history" removes them.

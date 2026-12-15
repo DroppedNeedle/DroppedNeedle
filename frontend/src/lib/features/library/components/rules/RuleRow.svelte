@@ -53,6 +53,11 @@
 				{ value: 'genre', label: 'Genre' }
 			);
 		}
+		if (entity === 'tracks')
+			base.push(
+				{ value: 'plays', label: 'My plays' },
+				{ value: 'last_played', label: 'Last played' }
+			);
 		return base;
 	});
 
@@ -191,18 +196,36 @@
 						() => (row.rule.field === 'artist' ? row.rule.op : 'is'), handleArtistOpChange
 					}
 				/>
-			{:else if row.rule.field === 'year'}
+			{:else if row.rule.field === 'last_played'}
 				<SelectField
-					label="{ruleLabel} year operator"
+					label="{ruleLabel} last played operator"
+					bare
+					size="sm"
+					class="w-full"
+					options={[
+						{ value: 'within', label: 'within' },
+						{ value: 'older_than', label: 'not in the last' }
+					]}
+					bind:value={
+						() => (row.rule.field === 'last_played' ? row.rule.op : 'within'),
+						(op) => {
+							if (row.rule.field === 'last_played' && (op === 'within' || op === 'older_than'))
+								onchange({ ...row.rule, op });
+						}
+					}
+				/>
+			{:else if row.rule.field === 'year' || row.rule.field === 'plays'}
+				<SelectField
+					label="{ruleLabel} {row.rule.field} operator"
 					bare
 					size="sm"
 					class="w-full"
 					options={ratingOpOptions.filter((option) => option.value !== 'is_unrated')}
 					bind:value={
-						() => (row.rule.field === 'year' ? row.rule.op : 'is'),
+						() => (row.rule.field === 'year' || row.rule.field === 'plays' ? row.rule.op : 'is'),
 						(op) => {
 							if (
-								row.rule.field === 'year' &&
+								(row.rule.field === 'year' || row.rule.field === 'plays') &&
 								(op === 'is' || op === 'at_least' || op === 'at_most')
 							)
 								onchange({ ...row.rule, op });
@@ -251,19 +274,33 @@
 						handleFavoriteChange
 					}
 				/>
-			{:else if row.rule.field === 'year'}
+			{:else if row.rule.field === 'year' || row.rule.field === 'plays' || row.rule.field === 'last_played'}
 				<Input
 					type="number"
-					label="Release year"
-					min={1}
-					max={9999}
+					label={row.rule.field === 'plays'
+						? 'Play count'
+						: row.rule.field === 'year'
+							? 'Release year'
+							: 'Days'}
+					min={row.rule.field === 'plays' ? 0 : 1}
+					max={row.rule.field === 'plays' ? 1000000 : row.rule.field === 'year' ? 9999 : 36500}
 					size="sm"
 					class="w-full"
 					error={Boolean(error)}
 					bind:value={
-						() => (row.rule.field === 'year' ? row.rule.value : 0),
+						() =>
+							row.rule.field === 'year' ||
+							row.rule.field === 'plays' ||
+							row.rule.field === 'last_played'
+								? row.rule.value
+								: 0,
 						(value) => {
-							if (row.rule.field === 'year') onchange({ ...row.rule, value: Number(value) });
+							if (
+								row.rule.field === 'year' ||
+								row.rule.field === 'plays' ||
+								row.rule.field === 'last_played'
+							)
+								onchange({ ...row.rule, value: Number(value) });
 						}
 					}
 				/>

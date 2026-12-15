@@ -240,6 +240,7 @@ fn list_rules(
         }
     }
     Ok(Some(TrackRulesFilter {
+        at_ms: 0,
         group,
         user_id: user_id.to_owned(),
     }))
@@ -1202,10 +1203,15 @@ pub async fn artist_gap(
 }
 
 /// The track list's filter, checked.
-fn track_filter(query: &TrackQuery, user_id: &str) -> Result<TrackFilter, LibraryFailure> {
+fn track_filter(
+    query: &TrackQuery,
+    user_id: &str,
+    at_ms: i64,
+) -> Result<TrackFilter, LibraryFailure> {
     let rules = match query.rule_group.as_deref() {
         None => None,
         Some(raw) => Some(TrackRulesFilter {
+            at_ms,
             user_id: user_id.to_owned(),
             group: TrackRuleGroup::parse_query(raw).map_err(LibraryFailure::InvalidInput)?,
         }),
@@ -1231,7 +1237,7 @@ pub async fn track_letters(
     user_id: &str,
     query: &TrackQuery,
 ) -> Result<LetterIndex, LibraryFailure> {
-    let filter = track_filter(query, user_id)?;
+    let filter = track_filter(query, user_id, deps.clock.now_ms())?;
     let sort = track_sort(query.sort, filter.favorites_of.is_some());
     if !matches!(
         sort,
@@ -1253,7 +1259,7 @@ pub async fn list_tracks(
     server_plays_admin: Option<&droppedneedle_auth::Admin>,
 ) -> Result<TrackListPage, LibraryFailure> {
     let (limit, _) = page(paging.limit, None, 50, 500)?;
-    let filter = track_filter(query, user_id)?;
+    let mut filter = track_filter(query, user_id, deps.clock.now_ms())?;
     let favorites = filter.favorites_of.is_some();
     let sort = track_sort(query.sort, favorites);
     if sort == TrackSort::ServerPlays && server_plays_admin.is_none() {
@@ -1268,16 +1274,37 @@ pub async fn list_tracks(
         .map(|rules| format!("/rg:{}", rules.group.canonical_hash()))
         .unwrap_or_default();
     let order = list_order(format!("tracks/{sort:?}/{descending}{rule_tag}"), favorites);
-    let after = start(
+    let relative = filter
+        .rules
+        .as_ref()
+        .is_some_and(|v| v.group.time_relative());
+    let mut after = start(
         paging,
         &order,
-        sql::track_keys(sort, descending).len(),
+        sql::track_keys(sort, descending).len() + usize::from(relative),
         sort == TrackSort::Random,
     )?;
-    let page = deps
+    // A page cursor also carries the window's reference time, outside the SQL sort key.
+    if relative && let (Some(key), Some(rules)) = (&mut after.key, &mut filter.rules) {
+        let Some(Value::Integer(at)) = key.pop() else {
+            return Err(LibraryFailure::InvalidInput(
+                "Invalid history cursor".to_owned(),
+            ));
+        };
+        if !(0..=rules.at_ms).contains(&at) {
+            return Err(LibraryFailure::InvalidInput(
+                "Invalid history time".to_owned(),
+            ));
+        }
+        rules.at_ms = at;
+    }
+    let mut page = deps
         .catalog
         .list_tracks(&filter, sort, descending, limit, &after)
         .await?;
+    if relative && let (Some(key), Some(rules)) = (&mut page.next, &filter.rules) {
+        key.push(Value::Integer(rules.at_ms));
+    }
     let ids: Vec<String> = page.items.iter().map(|record| record.id.clone()).collect();
     let favorites = favorites_for(deps, user_id, "track", &ids).await?;
     let missing = track_albums_missing_art(deps, &page.items).await?;
@@ -1313,20 +1340,17 @@ pub async fn list_tracks(
 pub(crate) async fn list_smart_tracks(
     deps: &LibraryDeps,
     user_id: &str,
-    rule_group: &TrackRuleGroup,
+    rules: TrackRulesFilter,
     sort: TrackSort,
     descending: bool,
     limit: u64,
     after: Option<String>,
 ) -> Result<TrackListPage, LibraryFailure> {
+    let rule_tag = format!("/rg:{}", rules.group.canonical_hash());
     let filter = TrackFilter {
-        rules: Some(TrackRulesFilter {
-            user_id: user_id.to_owned(),
-            group: rule_group.clone(),
-        }),
+        rules: Some(rules),
         ..Default::default()
     };
-    let rule_tag = format!("/rg:{}", rule_group.canonical_hash());
     let order = list_order(format!("tracks/{sort:?}/{descending}{rule_tag}"), false);
     let paging = ListPageQuery {
         limit: Some(limit as i64),

@@ -37,12 +37,8 @@ fn seeded_cte_binds(user_id: &str, seed: &SeedBinds, residual_json: &str) -> Vec
     ]
 }
 
-fn residual_pred_binds(user_id: &str) -> [Value; 3] {
-    [
-        Value::Text(user_id.to_owned()),
-        Value::Text(user_id.to_owned()),
-        Value::Text(user_id.to_owned()),
-    ]
+fn residual_pred_binds(user_id: &str) -> [Value; 5] {
+    std::array::from_fn(|_| Value::Text(user_id.to_owned()))
 }
 
 fn effective_fav_binds(user_id: &str, effective_favorites: bool) -> [Value; 2] {
@@ -243,6 +239,7 @@ impl LocalCatalog {
         let width = keys.len();
         let user_id = rules.user_id.clone();
         let group = rules.group.clone();
+        let at_ms = rules.at_ms;
         let after_owned = after.clone();
         let filter_values_page = filter_values.clone();
 
@@ -250,7 +247,7 @@ impl LocalCatalog {
         // offset key lookup, page read, and personal count so they agree.
         let (items, next, inline_total) = self
             .read("library.tracks.smart_list", move |conn| {
-                let plan = plan_track_rules(conn, &user_id, &group, effective_favorites)?;
+                let plan = plan_track_rules(conn, &user_id, &group, effective_favorites, at_ms)?;
                 let Some((seeded, mode)) = plan.active_dispatch() else {
                     return Ok((Vec::new(), None, Some(0)));
                 };
@@ -318,13 +315,14 @@ impl LocalCatalog {
             let cache_key = non_personal_cache_key("smart tracks", filter, &rules.group, None);
             let user_id = rules.user_id.clone();
             let group = rules.group.clone();
+            let at_ms = rules.at_ms;
             let totals = self
                 .list_totals(
                     cache_key,
                     false,
                     "library.tracks.smart_count",
                     move |conn| {
-                        let plan = plan_track_rules(conn, &user_id, &group, false)?;
+                        let plan = plan_track_rules(conn, &user_id, &group, false, at_ms)?;
                         let total = count_on_conn(
                             conn,
                             &plan,
@@ -363,6 +361,7 @@ impl LocalCatalog {
         };
         let user_id = rules.user_id.clone();
         let group = rules.group.clone();
+        let at_ms = rules.at_ms;
         // Share one WAL read snapshot across artist resolution, seed probes,
         // and letter counts so they agree.
         self.list_totals(
@@ -370,7 +369,7 @@ impl LocalCatalog {
             personal,
             "library.tracks.smart_letters",
             move |conn| {
-                let plan = plan_track_rules(conn, &user_id, &group, effective_favorites)?;
+                let plan = plan_track_rules(conn, &user_id, &group, effective_favorites, at_ms)?;
                 let Some((seeded, mode)) = plan.active_dispatch() else {
                     return Ok(vec![0; LETTERS]);
                 };

@@ -286,6 +286,13 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	pluginsChanged: [every('plugins'), every('cards', 'plugin-routes')],
 	pluginFilesChanged: [key('admin', 'plugins', 'files', 'u')],
 	profileChanged: [key(U, 'profile')],
+	playbackRecorded: [
+		{ key: [U, 'library', 'catalog'], historyLists: true },
+		key(U, 'playlists', 'smart-list'),
+		key(U, 'playlists', 'smart-detail'),
+		key(U, 'playlists', 'smart-matches'),
+		...cardRead('smart_playlists.tracks')
+	],
 	ratingsChanged: [
 		key(U, 'ratings'),
 		key(U, 'playlists', 'smart-list'),

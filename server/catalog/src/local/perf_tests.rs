@@ -6133,7 +6133,7 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
         let plan = fixture
             .db()
             .read("check seeded plan", move |conn| {
-                plan_track_rules(conn, "u-smart", &group, false).map_err(DbError::from)
+                plan_track_rules(conn, "u-smart", &group, false, 0).map_err(DbError::from)
             })
             .await
             .expect("plans");
@@ -6194,7 +6194,7 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
     let plan = fixture
         .db()
         .read("check capped broad plan", move |conn| {
-            plan_track_rules(conn, "u-smart", &broad_check, false).map_err(DbError::from)
+            plan_track_rules(conn, "u-smart", &broad_check, false, 0).map_err(DbError::from)
         })
         .await
         .expect("plans");
@@ -6213,6 +6213,7 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
         .list_tracks(
             &TrackFilter {
                 rules: Some(TrackRulesFilter {
+                    at_ms: 0,
                     user_id: "u-smart".to_owned(),
                     group: broad_group,
                 }),

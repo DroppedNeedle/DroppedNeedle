@@ -486,6 +486,47 @@ describe('library tracks page', () => {
 		});
 	});
 
+	it('keeps play counts and rolling day windows in the track rule group', async () => {
+		await screen(1280, 800);
+		testPage.url = new URL('http://localhost/library/tracks');
+		const api = fakeApi({
+			'GET /api/v3/library/tracks': {
+				items: [track('t1', 'Song', 'Artist')],
+				total: 1,
+				next: null
+			},
+			'GET /api/v3/library/tracks/letters': { letters: [] },
+			'GET /api/v3/library/stats': stats
+		});
+		await renderWithQuery(TracksPage, {});
+		await page.getByRole('button', { name: 'Smart filters' }).click();
+		const sheet = page.getByRole('dialog', { name: 'Smart filters' });
+		await sheet.getByRole('combobox', { name: 'Rule 1 field' }).selectOptions('plays');
+		await sheet.getByLabelText('Play count').fill('3');
+		await sheet.getByRole('button', { name: 'Add rule' }).click();
+		await sheet.getByRole('combobox', { name: 'Rule 2 field' }).selectOptions('last_played');
+		await sheet
+			.getByRole('combobox', { name: 'Rule 2 last played operator' })
+			.selectOptions('older_than');
+		await sheet.getByLabelText('Days').fill('90');
+		await sheet.getByRole('button', { name: 'Apply' }).click();
+		const group = JSON.stringify({
+			match: 'all',
+			rules: [
+				{ field: 'plays', op: 'at_least', value: 3 },
+				{ field: 'last_played', op: 'older_than', value: 90 }
+			]
+		});
+		await expect.poll(() => testPage.url.searchParams.get('rules')).toBe(group);
+		await expect
+			.poll(() =>
+				api
+					.calls('GET /api/v3/library/tracks')
+					.some((call) => call.query.get('rule_group') === group && call.query.get('limit') !== '1')
+			)
+			.toBe(true);
+	});
+
 	it('builds and applies smart rules across tracks, letters, shuffle, dirty-close, and phone layout', async () => {
 		await screen(1280, 800);
 		testPage.url = new URL('http://localhost/library/tracks?sort=title');

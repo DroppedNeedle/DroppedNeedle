@@ -64043,6 +64043,14 @@
           }
         }
       },
+      "LastPlayedOperator": {
+        "type": "string",
+        "description": "Compare the listener's latest play to a rolling window.",
+        "enum": [
+          "within",
+          "older_than"
+        ]
+      },
       "LaterAlbum": {
         "type": "object",
         "description": "One album on the caller's Later pile.",
@@ -89740,6 +89748,58 @@
       },
       "TrackRule": {
         "oneOf": [
+          {
+            "type": "object",
+            "description": "Number of local plays by this listener.",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "plays"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/NumberOperator"
+              },
+              "value": {
+                "type": "integer",
+                "format": "int32",
+                "maximum": 1000000,
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Rolling window in days. OlderThan also includes never-played tracks.",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "last_played"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/LastPlayedOperator"
+              },
+              "value": {
+                "type": "integer",
+                "format": "int32",
+                "maximum": 36500,
+                "minimum": 1
+              }
+            }
+          },
           {
             "type": "object",
             "description": "The year used to sort this album.",

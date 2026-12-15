@@ -71,6 +71,7 @@ export type Sweep =
 			readonly mark?: true;
 			readonly favoritesLists?: true;
 			readonly ratingLists?: true;
+			readonly historyLists?: true;
 	  }
 	| { readonly everyScope: readonly [feature: string, ...parts: string[]] };
 
@@ -669,7 +670,13 @@ export const EFFECTS = {
 	pluginFilesChanged: (name: string): Sweep[] => [{ key: PluginQueryKeyFactory.files(name) }],
 	/** One account's profile. */
 	profileChanged: (userId: string): Sweep[] => [{ key: ProfileQueryKeyFactory.profile(userId) }],
-	/** The caller's ratings, smart-playlist counts/covers, and library lists a rating filter narrows. */
+	playbackRecorded: (userId: UserId): Sweep[] => [
+		{ key: LibraryQueryKeyFactory.catalog.root(userId), historyLists: true },
+		{ key: PlaylistQueryKeyFactory.smartList(userId) },
+		{ key: PlaylistQueryKeyFactory.smartDetails(userId) },
+		{ key: PlaylistQueryKeyFactory.smartMatches(userId) },
+		...cardReads(userId, ['smart_playlists.tracks'])
+	],
 	ratingsChanged: (userId: UserId): Sweep[] => [
 		{ key: RatingQueryKeyFactory.user(userId) },
 		{ key: PlaylistQueryKeyFactory.smartList(userId) },
@@ -921,6 +928,7 @@ export const playlistRequestStatesChanged = fact('playlistRequestStatesChanged')
 export const pluginsChanged = fact('pluginsChanged');
 export const pluginFilesChanged = fact('pluginFilesChanged');
 export const profileChanged = fact('profileChanged');
+export const playbackRecorded = fact('playbackRecorded');
 export const ratingsChanged = fact('ratingsChanged');
 export const albumMatchesChanged = fact('albumMatchesChanged');
 export const remoteSourceChanged = fact('remoteSourceChanged');
@@ -963,7 +971,10 @@ const LIBRARY_LIST_SEGMENTS = new Set([
 	'track-letters'
 ]);
 
-function ruleGroupHasField(raw: unknown, field: 'favorite' | 'rating'): boolean {
+function ruleGroupHasField(
+	raw: unknown,
+	field: 'favorite' | 'rating' | 'plays' | 'last_played'
+): boolean {
 	if (typeof raw !== 'string' || !raw) return false;
 	try {
 		const parsed = JSON.parse(raw) as { rules?: unknown };
@@ -990,6 +1001,15 @@ function isFavoritesListQuery(query: { queryKey: QueryKey }): boolean {
 	}
 	const typed = params as { favorites?: unknown; ruleGroup?: unknown };
 	return typed.favorites === true || ruleGroupHasField(typed.ruleGroup, 'favorite');
+}
+
+function isHistoryListQuery(query: { queryKey: QueryKey }): boolean {
+	const params = query.queryKey[4];
+	if (!params || typeof params !== 'object' || !('ruleGroup' in params)) return false;
+	return (
+		ruleGroupHasField(params.ruleGroup, 'plays') ||
+		ruleGroupHasField(params.ruleGroup, 'last_played')
+	);
 }
 
 function isRatingListQuery(query: { queryKey: QueryKey }): boolean {
@@ -1024,6 +1044,7 @@ function filterFor(sweep: Sweep, updatedBefore?: number) {
 					...(sweep.exact ? { exact: true } : {}),
 					...(sweep.mark ? { refetchType: 'none' as const } : {}),
 					...(sweep.favoritesLists ? { predicate: isFavoritesListQuery } : {}),
+					...(sweep.historyLists ? { predicate: isHistoryListQuery } : {}),
 					...(sweep.ratingLists ? { predicate: isRatingListQuery } : {})
 				};
 	if (updatedBefore === undefined) return base;

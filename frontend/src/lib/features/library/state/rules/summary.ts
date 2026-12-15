@@ -17,6 +17,10 @@ export function formatRule(
 			if (rule.op === 'at_most') return `Up to ${stars(value)}`;
 			return stars(value);
 		}
+		case 'last_played':
+			return `${rule.op === 'within' ? 'Played' : 'Not played'} in the last ${rule.value} ${rule.value === 1 ? 'day' : 'days'}`;
+		case 'plays':
+			return `My plays ${rule.op.replace('_', ' ')} ${rule.value}`;
 		case 'year':
 			return `Released ${rule.op === 'at_most' ? 'by' : rule.op === 'at_least' ? 'from' : 'in'} ${rule.value}`;
 		case 'favorite':

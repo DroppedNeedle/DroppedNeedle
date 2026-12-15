@@ -196,6 +196,8 @@ impl ArtistBounds {
 /// Compound smart rules evaluated for one caller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackRulesFilter {
+    /// Fixed start of the page walk for rolling history windows.
+    pub at_ms: i64,
     /// Whose ratings and favourites the rules read.
     pub user_id: String,
     /// Validated rule group.

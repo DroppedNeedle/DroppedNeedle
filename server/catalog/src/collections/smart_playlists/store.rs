@@ -233,6 +233,7 @@ fn evaluate_snapshot_on_conn(
     user_id: &str,
     db_commit: u64,
     allow_offload: bool,
+    at_ms: i64,
 ) -> Result<UserSmartSnapshot, SnapshotReadError> {
     let raw_rows: Vec<sql::SmartPlaylistRow> = conn
         .prepare_cached(sql::LIST_SMART.text())?
@@ -294,6 +295,7 @@ fn evaluate_snapshot_on_conn(
                 &def.rule_group,
                 false,
                 &artist_live_ids,
+                at_ms,
             )?;
             if allow_offload && matches!(plan, SmartPlan::Catalog { .. }) {
                 return Err(SnapshotReadError::NeedsLongRead);
@@ -338,7 +340,10 @@ fn evaluate_snapshot_on_conn(
 
     Ok(UserSmartSnapshot {
         db_commit,
-        clock_bucket: None,
+        clock_bucket: defs
+            .iter()
+            .any(|d| d.rule_group.time_relative())
+            .then_some(at_ms / 1000),
         defs,
         corrupt_ids,
         artist_names,
@@ -385,12 +390,13 @@ impl Owned<'_> {
     /// the user has `> 8` playlists or any playlist uses a `Catalog` walk.
     pub async fn compute_snapshot(self, db_commit: u64) -> Result<UserSmartSnapshot, StoreError> {
         let user_id = self.user_id.clone();
+        let at_ms = self.clock.now_ms();
         // Share one WAL snapshot across definitions, artist resolution, probes,
         // and summary queries so counts, covers, and definitions always agree.
         let fast = self
             .db
             .read("smart playlists snapshot", move |conn| {
-                evaluate_snapshot_on_conn(conn, &user_id, db_commit, true)
+                evaluate_snapshot_on_conn(conn, &user_id, db_commit, true, at_ms)
             })
             .await;
         match fast {
@@ -402,7 +408,7 @@ impl Owned<'_> {
                 // read pool while keeping all queries inside one WAL snapshot.
                 self.db
                     .read_long_async("smart playlists snapshot long", move |conn| {
-                        match evaluate_snapshot_on_conn(conn, &user_id, db_commit, false) {
+                        match evaluate_snapshot_on_conn(conn, &user_id, db_commit, false, at_ms) {
                             Ok(snapshot) => Ok(snapshot),
                             Err(SnapshotReadError::Store(error)) => Err(error),
                             Err(SnapshotReadError::NeedsLongRead) => {

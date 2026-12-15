@@ -124,7 +124,7 @@ pub(super) struct MatchesCursor {
     r: i64,
     /// Tracks already yielded across earlier pages (enforces `playlist.limit`).
     y: u64,
-    /// Optional snapshot clock in ms (reserved for `last_played` rules).
+    /// Optional snapshot clock in ms (for `last_played` rules).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     at: Option<i64>,
     /// Inner library track cursor.

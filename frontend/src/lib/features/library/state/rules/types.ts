@@ -56,6 +56,9 @@ function hasControlChars(value: string): boolean {
 /** Normalize a rule before serializing to the URL or API. */
 export function normalizeTrackRule(rule: TrackRule): TrackRule {
 	switch (rule.field) {
+		case 'plays':
+		case 'last_played':
+			return rule;
 		case 'year':
 			return { field: 'year', op: rule.op, value: rule.value };
 		case 'rating':
@@ -74,6 +77,14 @@ export function normalizeTrackRule(rule: TrackRule): TrackRule {
 /** Plain-English inline error for one rule, or `null` when valid. */
 export function validateTrackRule(rule: TrackRule): string | null {
 	switch (rule.field) {
+		case 'plays':
+			return Number.isInteger(rule.value) && rule.value >= 0 && rule.value <= 1000000
+				? null
+				: 'Enter a play count from 0 to 1000000.';
+		case 'last_played':
+			return Number.isInteger(rule.value) && rule.value >= 1 && rule.value <= 36500
+				? null
+				: 'Enter a number of days from 1 to 36500.';
 		case 'year':
 			return Number.isInteger(rule.value) && rule.value > 0 && rule.value <= 9999
 				? null
@@ -113,6 +124,10 @@ export function validateTrackRule(rule: TrackRule): string | null {
 /** Default starter rule for a given field when switching fields or adding a rule. */
 export function defaultRuleForField(field: TrackRule['field']): TrackRule {
 	switch (field) {
+		case 'plays':
+			return { field: 'plays', op: 'at_least', value: 1 };
+		case 'last_played':
+			return { field: 'last_played', op: 'within', value: 30 };
 		case 'year':
 			return { field: 'year', op: 'is', value: new Date().getFullYear() };
 		case 'rating':

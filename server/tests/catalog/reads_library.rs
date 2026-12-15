@@ -3866,3 +3866,104 @@ async fn tracks_smart_filters_cover_rules_paging_letters_shuffle_and_isolation()
         assert_eq!(err["error"]["code"], "INVALID_INPUT");
     }
 }
+
+#[tokio::test]
+async fn track_history_rules_use_the_callers_plays_and_follow_the_clock() {
+    use droppedneedle_kernel::test_support::ManualClock;
+    use serde_json::json;
+
+    let fixture = sqlite_fixture().await;
+    seed(
+        &fixture,
+        "INSERT INTO auth_users (id, display_name, role, created_at)
+         VALUES ('user-ada', 'Ada', 'user', 1);
+         INSERT INTO library_play_history
+         (id, user_id, local_track_id, track_name, artist_name, played_at) VALUES
+         ('listen1', 'user-ada', 't1', 'Song', 'Artist', 86400000),
+         ('listen2', 'user-ada', 't1', 'Song', 'Artist', 172800000),
+         ('listen3', 'user-ada', 't2', 'Song', 'Artist', 86400000),
+         ('listen4', 'u1', 't4', 'Song', 'Artist', 259200000);",
+    )
+    .await;
+    let rig = AuthRig::new("track-history-rules").await;
+    let clock = ManualClock::at(259_200_000);
+    let router = |caller| {
+        let mut deps = deps(&rig, fixture.runtime.db(), None);
+        deps.clock = Arc::new(clock.clone());
+        app(deps, Some(caller))
+    };
+    let recent = smart_rules_query(
+        "all",
+        json!([{"field":"last_played","op":"within","value":1}]),
+    );
+    let frequent = smart_rules_query("all", json!([{"field":"plays","op":"at_least","value":2}]));
+    let recent_and_frequent = smart_rules_query(
+        "all",
+        json!([
+            {"field":"last_played","op":"within","value":1},
+            {"field":"plays","op":"at_least","value":2},
+        ]),
+    );
+
+    let unplayed = smart_rules_query("all", json!([{"field":"plays","op":"is","value":0}]));
+    let stale = smart_rules_query(
+        "all",
+        json!([{"field":"last_played","op":"older_than","value":1}]),
+    );
+    for (caller, rules, track) in [
+        (ADA, &recent, "t1"),
+        (ADA, &frequent, "t1"),
+        (ADA, &recent_and_frequent, "t1"),
+        (("u1", Role::User), &recent, "t4"),
+    ] {
+        let (status, list) = get(router(caller), &format!("/api/v3/library/tracks?{rules}")).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        assert_eq!(list["total"], 1);
+        assert_eq!(list["items"][0]["id"], track);
+    }
+    for (rules, total) in [(&unplayed, 2), (&stale, 3)] {
+        let (status, first) = get(
+            router(ADA),
+            &format!("/api/v3/library/tracks?limit=1&sort=title&{rules}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        assert_eq!(first["total"], total);
+        let cursor = first["next"].as_str().unwrap();
+        clock.advance(1);
+        let (status, second) = get(
+            router(ADA),
+            &format!("/api/v3/library/tracks?limit=1&sort=title&{rules}&after={cursor}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{second}");
+        assert_ne!(first["items"][0]["id"], second["items"][0]["id"]);
+        clock.set(259_200_000);
+    }
+    let impossible = smart_rules_query(
+        "all",
+        json!([
+            {"field":"last_played","op":"within","value":1},
+            {"field":"last_played","op":"older_than","value":1},
+        ]),
+    );
+    let (status, boundary) =
+        get(router(ADA), &format!("/api/v3/library/tracks?{impossible}")).await;
+    assert_eq!(status, StatusCode::OK, "{boundary}");
+    assert_eq!(boundary["total"], 0);
+    clock.advance(1);
+    let (_, expired) = get(router(ADA), &format!("/api/v3/library/tracks?{recent}")).await;
+    assert_eq!(expired["total"], 0);
+    let (status, aged) = get(router(ADA), &format!("/api/v3/library/tracks?{stale}")).await;
+    assert_eq!(status, StatusCode::OK, "{aged}");
+    assert_eq!(aged["total"], 4);
+    assert!(
+        aged["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "t1")
+    );
+    let (status, _) = get(router(ADA), &format!("/api/v3/library/albums?{recent}")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
