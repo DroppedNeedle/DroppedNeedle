@@ -2,8 +2,8 @@
 	Compact single-album organize modal for admins: auto-picks the root's
 	assigned profile (with a profile switcher when multiple exist), creates
 	and polls a single-album preview, shows concise path/tag/artwork/sidecar
-	diffs plus warnings and blockers, and applies in one click using the
-	sealed preview token without requiring typed CONFIRM.
+	diffs plus warnings and blockers, and applies after a paper confirm using
+	the sealed preview token.
 -->
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
@@ -28,6 +28,7 @@
 	import { toastStore } from '$lib/stores/toast';
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
+	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
@@ -65,6 +66,7 @@
 		isTagLayoutOnlyChange,
 		managementArtworkLine,
 		managementAudioFormat,
+		managementChangeCounts,
 		managementDetailSummary,
 		managementGeneratedFiles,
 		managementPathChanged,
@@ -81,7 +83,8 @@
 		managementTagChanges,
 		qualifiedManagementReasonLabel,
 		TAG_LAYOUT_ONLY_NOTE,
-		titleManagementValue
+		titleManagementValue,
+		undoUntilDate
 	} from './LibraryManagementDisplay';
 	import { albumBlockers, albumWarningLines, type AlbumBlocker } from './singleAlbumBlockers';
 
@@ -100,6 +103,7 @@
 	}
 
 	const TERMINAL_STATES = new Set(['succeeded', 'failed', 'cancelled', 'stopped', 'discarded']);
+	const CHANGE_ICONS = { path: FolderCog, tag: Tags, artwork: ImageIcon, sidecar: Layers };
 
 	let {
 		open = $bindable(false),
@@ -132,7 +136,9 @@
 	let previewToken = $state<string | null>(null);
 	let applyJobId = $state<string | null>(null);
 	let createError = $state<string | null>(null);
-	let applyError = $state<string | null>(null);
+	let confirmOpen = $state(false);
+	// The files the apply writes; the run's own counts are albums.
+	let appliedFileCount = $state<number | null>(null);
 	let refreshError = $state<string | null>(null);
 	let lastRefresh = $state<RefreshCoverResult | null>(null);
 	let keepPreviewOnClose = $state(false);
@@ -188,6 +194,13 @@
 
 	const scopeCounts = $derived(managementScopeCounts(preview?.summary));
 	const writableChangeCount = $derived(scopeCounts.changing);
+	const changeCounts = $derived(managementChangeCounts(preview?.summary));
+	const confirmFiles = $derived(managementQuantity(writableChangeCount, 'file'));
+	const confirmMessage = $derived.by(() => {
+		const kinds = changeCounts.map((change) => change.label).join(', ');
+		const until = undoUntilDate(settings?.undo_retention_days ?? 90);
+		return `${confirmFiles}${kinds ? `: ${kinds}` : ''}. You can undo this from Activity until ${until}.`;
+	});
 	const blockedCount = $derived(
 		(preview?.summary.blocked_count ?? 0) + (preview?.summary.stale_count ?? 0)
 	);
@@ -248,6 +261,9 @@
 	const canApply = $derived(Boolean(showApplyAction && !refreshCover.isPending));
 	const operationTerminal = $derived(Boolean(operation && TERMINAL_STATES.has(operation.state)));
 	const applyingInFlight = $derived(Boolean(applyJobId && !operationTerminal));
+	const effectiveAppliedFileCount = $derived(
+		appliedFileCount ?? managementScopeCounts(operation?.summary).changing
+	);
 	// A run that failed files reads its first page of results for the files' own reasons.
 	const failuresWanted = $derived(
 		Boolean(
@@ -349,7 +365,8 @@
 		previewToken = null;
 		applyJobId = null;
 		createError = null;
-		applyError = null;
+		confirmOpen = false;
+		appliedFileCount = null;
 		refreshError = null;
 		lastRefresh = null;
 		keepPreviewOnClose = false;
@@ -366,7 +383,7 @@
 		if (!currentSettings || !currentTree || !albumId || !profileIdToUse) return;
 		const gen = ++requestGeneration;
 		createError = null;
-		applyError = null;
+		confirmOpen = false;
 		previewJobId = null;
 		previewToken = null;
 		applyJobId = null;
@@ -402,6 +419,7 @@
 		} else if (!isOpen && wasOpen) {
 			untrack(() => {
 				requestGeneration += 1;
+				confirmOpen = false;
 				discardActivePreview();
 			});
 		}
@@ -519,7 +537,6 @@
 	async function applyChanges(): Promise<void> {
 		if (!preview || !previewJobId || !previewToken || !canApply) return;
 		requestGeneration += 1;
-		applyError = null;
 		const jobId = previewJobId;
 		const idempotencyKey = createUuid();
 		const send = (token: string) =>
@@ -545,12 +562,16 @@
 			}
 			keepPreviewOnClose = true;
 			forgetLibraryManagementPreviewToken(jobId);
+			appliedFileCount = writableChangeCount;
 			applyJobId = started.id;
 		} catch (cause) {
-			applyError =
+			// The confirm stays open and shows this.
+			throw new Error(
 				cause instanceof Error && cause.message
 					? cause.message
-					: 'Could not apply these organization changes.';
+					: 'Could not apply these organization changes.',
+				{ cause }
+			);
 		}
 	}
 
@@ -679,15 +700,19 @@
 						<span class="loading loading-spinner loading-sm shrink-0" aria-hidden="true"></span>
 						<div class="min-w-0 flex-1 text-sm">
 							<p class="font-semibold">Applying changes...</p>
-							{#if operation && operation.expected_work_count > 0}
+							{#if operation && operation.expected_work_count > 1}
 								<p class="text-xs text-muted">
-									{operation.completed_count} of {operation.expected_work_count} files processed
+									{operation.completed_count} of {operation.expected_work_count} albums processed
+								</p>
+							{:else if effectiveAppliedFileCount > 0}
+								<p class="text-xs text-muted">
+									Updating {managementQuantity(effectiveAppliedFileCount, 'file')}...
 								</p>
 							{/if}
 						</div>
 						{#if operationHref}
 							<a class="link text-xs shrink-0" href={operationHref} onclick={closeModal}>
-								View operation
+								View run
 							</a>
 						{/if}
 					</div>
@@ -698,12 +723,11 @@
 							<div class="min-w-0 flex-1 space-y-2 text-sm">
 								<p class="font-semibold">Organized</p>
 								<p class="text-xs text-muted">
-									{operation.completed_count > 0
-										? `${managementQuantity(operation.completed_count, 'file')} updated.`
-										: 'Changes finished.'}
-									{#if operation.failed_count > 0}
-										{` ${managementQuantity(operation.failed_count, 'file')} failed.`}
-									{/if}
+									{operation.failed_count > 0
+										? 'Some files were not updated.'
+										: effectiveAppliedFileCount > 0
+											? `${managementQuantity(effectiveAppliedFileCount, 'file')} updated.`
+											: 'Changes finished.'}
 								</p>
 								{#if operation.failed_count > 0 && failureMessages[0]}
 									<p class="text-xs break-words [overflow-wrap:anywhere]">{failureMessages[0]}</p>
@@ -711,12 +735,10 @@
 								<div class="flex flex-wrap items-center gap-3 text-xs">
 									{#if operationHref}
 										<a class="link font-medium" href={operationHref} onclick={closeModal}>
-											View operation
+											View run
 										</a>
 									{/if}
-									<a class="link font-medium" href={historyHref} onclick={closeModal}>
-										Organization history
-									</a>
+									<a class="link font-medium" href={historyHref} onclick={closeModal}> Activity </a>
 								</div>
 							</div>
 						</div>
@@ -855,26 +877,9 @@
 							<StatusChip size="sm" tone={writableChangeCount > 0 ? 'action' : 'neutral'}>
 								{managementQuantity(writableChangeCount, 'file')} to update
 							</StatusChip>
-							{#if preview.summary.path_change_count > 0}
-								<StatusChip size="sm" icon={FolderCog}>
-									{managementQuantity(preview.summary.path_change_count, 'path')}
-								</StatusChip>
-							{/if}
-							{#if preview.summary.tag_change_count > 0}
-								<StatusChip size="sm" icon={Tags}>
-									{managementQuantity(preview.summary.tag_change_count, 'tag update')}
-								</StatusChip>
-							{/if}
-							{#if preview.summary.artwork_change_count > 0}
-								<StatusChip size="sm" icon={ImageIcon}>
-									{managementQuantity(preview.summary.artwork_change_count, 'artwork update')}
-								</StatusChip>
-							{/if}
-							{#if preview.summary.sidecar_change_count > 0}
-								<StatusChip size="sm" icon={Layers}>
-									{managementQuantity(preview.summary.sidecar_change_count, 'sidecar')}
-								</StatusChip>
-							{/if}
+							{#each changeCounts as change (change.kind)}
+								<StatusChip size="sm" icon={CHANGE_ICONS[change.kind]}>{change.label}</StatusChip>
+							{/each}
 						</div>
 						{#if showRefreshCover && writableChangeCount > 0 && preview.summary.artwork_change_count === 0}
 							<AsyncButton
@@ -1125,12 +1130,6 @@
 					<span>{refreshError}</span>
 				</div>
 			{/if}
-
-			{#if applyError}
-				<div class="alert alert-error text-sm" role="alert">
-					<span>{applyError}</span>
-				</div>
-			{/if}
 		{/if}
 	</div>
 
@@ -1153,17 +1152,24 @@
 					{applyJobId && operationTerminal ? 'Done' : 'Close'}
 				</Button>
 				{#if showApplyAction}
-					<AsyncButton
-						variant="primary"
-						disabled={!canApply}
-						pending={applyPreview.isPending}
-						pendingLabel="Applying..."
-						onclick={applyChanges}
-					>
+					<Button variant="warning" disabled={!canApply} onclick={() => (confirmOpen = true)}>
 						Apply changes
-					</AsyncButton>
+					</Button>
 				{/if}
 			</div>
 		</div>
 	{/snippet}
 </Modal>
+
+<ConfirmDialog
+	bind:open={confirmOpen}
+	title={albumTitle ? `Organize "${albumTitle}"?` : 'Organize this album?'}
+	message={confirmMessage}
+	confirmLabel={`Organize ${confirmFiles}`}
+	cancelLabel="Cancel"
+	tone="warning"
+	paper
+	focusTitle
+	pending={applyPreview.isPending}
+	onconfirm={applyChanges}
+/>

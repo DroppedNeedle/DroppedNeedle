@@ -341,6 +341,23 @@ export function managementQuantity(value: number, singular: string, plural = `${
 	return `${value.toLocaleString()} ${value === 1 ? singular : plural}`;
 }
 
+const CHANGE_COUNT_FIELDS = [
+	['path', 'path_change_count', 'path'],
+	['tag', 'tag_change_count', 'tag update'],
+	['artwork', 'artwork_change_count', 'artwork update'],
+	['sidecar', 'sidecar_change_count', 'sidecar']
+] as const;
+
+/** A preview's kinds of change that touch at least one file, in reading order ("3 paths"). */
+export function managementChangeCounts(
+	summary: ManagementSummary | null | undefined
+): Array<{ kind: (typeof CHANGE_COUNT_FIELDS)[number][0]; label: string }> {
+	if (!summary) return [];
+	return CHANGE_COUNT_FIELDS.flatMap(([kind, field, noun]) =>
+		summary[field] > 0 ? [{ kind, label: managementQuantity(summary[field], noun) }] : []
+	);
+}
+
 const TAG_FIELD_LABELS: Record<string, string> = {
 	acoustid_fingerprint: 'AcoustID fingerprint',
 	acoustid_id: 'AcoustID',
