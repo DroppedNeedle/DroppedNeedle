@@ -18,6 +18,7 @@
 	import TextField from '$lib/ui/TextField.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import { SECRET_MASK } from '$lib/ui/secretMask';
+	import { guardUnsaved, same } from '$lib/ui/settingsSection.svelte';
 	import {
 		createCreateCardFeedMutation,
 		createTestCardFeedMutation,
@@ -52,6 +53,31 @@
 	let headerValue = $state(editing?.has_secret_header ? SECRET_MASK : '');
 	let allowLan = $state(editing?.allow_lan ?? false);
 	let allowMembers = $state(editing?.allow_members ?? false);
+
+	const fields = () => ({
+		slug,
+		url,
+		format,
+		minutes,
+		description,
+		headerName,
+		headerValue,
+		allowLan,
+		allowMembers
+	});
+	const opened = fields();
+
+	/**
+	 * This form under the leave guard. Cancel is the explicit discard; the
+	 * feeds card asks through `confirmDiscard` before opening another feed.
+	 */
+	export const form = {
+		get dirty() {
+			return !same(fields(), opened);
+		},
+		discard: () => oncancel()
+	};
+	guardUnsaved(form);
 
 	const create = createCreateCardFeedMutation();
 	const update = createUpdateCardFeedMutation();

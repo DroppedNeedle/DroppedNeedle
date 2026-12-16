@@ -4,8 +4,8 @@
 	A table on a wider screen and stacked rows on a phone: the name (a lock
 	where it sends a secret header) and address, type, cache time, who may
 	read it, how its last read went and how many cards name it. Add feed and
-	Edit open the form inline; Remove asks first, saying how many cards read
-	the feed. While code cards are off the feeds are kept, and the card says
+	Edit open the form inline, asking first while another has unsaved edits;
+	Remove asks first, saying how many cards read the feed. While code cards are off the feeds are kept, and the card says
 	so.
 -->
 <script lang="ts">
@@ -23,6 +23,7 @@
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import { confirmDiscard } from '$lib/ui/settingsSection.svelte';
 	import NamedFeedForm from './NamedFeedForm.svelte';
 	import { cacheText, feedHealth, removeFeedLine, usedByText } from './customCards';
 
@@ -36,6 +37,13 @@
 
 	/** The feed whose form is open, or `NEW` for Add feed. */
 	let open = $state<string | null>(null);
+	let openForm = $state<NamedFeedForm>();
+
+	/** Opens another feed's form, asking first when the open one has edits. */
+	function openFeed(next: string) {
+		if (openForm) confirmDiscard([openForm.form], () => (open = next));
+		else open = next;
+	}
 	let removing = $state<CardFeedAdminView | null>(null);
 
 	const off = $derived(policy.data?.code_cards_policy === 'off');
@@ -72,6 +80,7 @@
 
 {#snippet form(feed: CardFeedAdminView | null, taken: string[])}
 	<NamedFeedForm
+		bind:this={openForm}
 		{feed}
 		{taken}
 		onsaved={saved}
@@ -121,7 +130,7 @@
 											size="sm"
 											icon={Pencil}
 											aria-label="Edit {feed.slug}"
-											onclick={() => (open = feed.slug)}
+											onclick={() => openFeed(feed.slug)}
 										>
 											Edit
 										</Button>
@@ -164,7 +173,7 @@
 													size="sm"
 													icon={Pencil}
 													aria-label="Edit {feed.slug}"
-													onclick={() => (open = feed.slug)}
+													onclick={() => openFeed(feed.slug)}
 												>
 													Edit
 												</Button>
@@ -187,7 +196,7 @@
 						title={answer.feeds.length >= MAX_FEEDS
 							? `${MAX_FEEDS} of ${MAX_FEEDS} feeds. Remove one to add another.`
 							: undefined}
-						onclick={() => (open = NEW)}
+						onclick={() => openFeed(NEW)}
 					>
 						Add feed
 					</Button>

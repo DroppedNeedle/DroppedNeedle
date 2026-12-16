@@ -56,7 +56,6 @@ const LEGACY_MOCK_SPECS = [
 	'lib/features/settings/components/SettingsLibrary.svelte.spec.ts',
 	'lib/features/settings/components/SettingsMusicBrainz.svelte.spec.ts',
 	'lib/features/settings/components/SettingsUsers.svelte.spec.ts',
-	'lib/features/settings/components/UserQuotaEditor.svelte.spec.ts',
 	'lib/features/settings/queries/musicbrainz/MusicBrainzMutations.spec.ts',
 	'lib/features/settings/queries/musicbrainz/MusicBrainzQueries.spec.ts',
 	'lib/queries/effects.spec.ts',

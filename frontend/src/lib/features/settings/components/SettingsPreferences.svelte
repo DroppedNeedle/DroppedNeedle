@@ -5,9 +5,10 @@
 		getReleasePreferencesQuery,
 		type ReleasePreferences
 	} from '$lib/features/settings/queries/SectionSettingsQueries.svelte';
-	import AsyncButton from '$lib/ui/AsyncButton.svelte';
 	import Card from '$lib/ui/Card.svelte';
-	import CardActions from '$lib/ui/CardActions.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import SaveBar from '$lib/ui/SaveBar.svelte';
+	import { createSettingsSection } from '$lib/ui/settingsSection.svelte';
 
 	interface ReleaseTypeOption {
 		id: string;
@@ -23,21 +24,44 @@
 	const preferencesQuery = getReleasePreferencesQuery();
 	const saveMutation = createSaveReleasePreferencesMutation();
 
-	let preferences: ReleasePreferences = $state({
-		primary_types: [],
-		secondary_types: []
+	// Ticks are sets: their order never makes a change.
+	const sorted = (prefs: ReleasePreferences): ReleasePreferences => ({
+		primary_types: [...prefs.primary_types].sort(),
+		secondary_types: [...prefs.secondary_types].sort()
 	});
-	// The form starts from the saved choices, or the defaults when they can't be read.
-	// Seeded once from a real answer: a later refetch must not undo unsaved edits.
-	let seeded = false;
-	$effect(() => {
-		if (seeded || preferencesQuery.isPending) return;
-		const saved = preferencesQuery.data;
-		preferences = { ...DEFAULT_PREFERENCES, ...saved };
-		seeded = saved !== undefined;
-	});
-	let saving = $state(false);
-	let saveMessage = $state('');
+
+	const section = createSettingsSection<ReleasePreferences>(
+		{
+			// The form starts from the defaults when the saved choices can't be read.
+			get data() {
+				return (
+					preferencesQuery.data ?? (preferencesQuery.isError ? DEFAULT_PREFERENCES : undefined)
+				);
+			},
+			get isPending() {
+				return preferencesQuery.isPending;
+			},
+			isError: false,
+			error: null,
+			refetch: () => preferencesQuery.refetch()
+		},
+		{
+			mutateAsync: async (prefs) => {
+				const saved = await saveMutation.mutateAsync(prefs);
+				// these prefs change which releases show on search; the save itself
+				// refreshes artist pages
+				window.dispatchEvent(new CustomEvent('search-refresh'));
+				return saved;
+			},
+			get isPending() {
+				return saveMutation.isPending;
+			}
+		},
+		{
+			normalize: sorted,
+			savedMessage: 'Saved. Artist pages and search results will refresh automatically.'
+		}
+	);
 
 	const primaryTypes: ReleaseTypeOption[] = [
 		{ id: 'album', title: 'Album', description: 'Release groups MusicBrainz classifies as albums' },
@@ -101,43 +125,22 @@
 		{ id: 'demo', title: 'Demo', description: 'Release groups tagged by MusicBrainz as demos' }
 	];
 
-	function toggleType(category: 'primary_types' | 'secondary_types', id: string) {
-		const index = preferences[category].indexOf(id);
-		if (index > -1) {
-			preferences[category] = preferences[category].filter((t) => t !== id);
-		} else {
-			preferences[category] = [...preferences[category], id];
-		}
-	}
-
-	async function handleSave() {
-		saving = true;
-		saveMessage = '';
-
-		const success = await saveMutation
-			.mutateAsync(preferences)
-			.then(() => true)
-			.catch(() => false);
-
-		if (success) {
-			saveMessage = 'Saved. Artist pages and search results will refresh automatically.';
-
-			// these prefs change which releases show on search; the save itself
-			// refreshes artist pages
-			window.dispatchEvent(new CustomEvent('search-refresh'));
-
-			setTimeout(() => {
-				saveMessage = '';
-			}, 5000);
-		} else {
-			saveMessage = "Couldn't save your settings. Please try again.";
-		}
-
-		saving = false;
+	function toggleType(
+		draft: ReleasePreferences,
+		category: 'primary_types' | 'secondary_types',
+		id: string
+	) {
+		draft[category] = draft[category].includes(id)
+			? draft[category].filter((t) => t !== id)
+			: [...draft[category], id];
 	}
 </script>
 
-{#snippet typeTable(types: ReleaseTypeOption[], category: 'primary_types' | 'secondary_types')}
+{#snippet typeTable(
+	draft: ReleasePreferences,
+	types: ReleaseTypeOption[],
+	category: 'primary_types' | 'secondary_types'
+)}
 	<div class="overflow-x-auto">
 		<table class="table">
 			<thead>
@@ -151,7 +154,7 @@
 			</thead>
 			<tbody>
 				{#each types as type (type.id)}
-					{@const msEnabled = preferences[category].includes(type.id)}
+					{@const msEnabled = draft[category].includes(type.id)}
 					<tr>
 						<td class="w-12 text-center">
 							<input
@@ -159,7 +162,7 @@
 								class="checkbox checkbox-sm"
 								aria-label="Show {type.title}"
 								checked={msEnabled}
-								onchange={() => toggleType(category, type.id)}
+								onchange={() => toggleType(draft, category, type.id)}
 							/>
 						</td>
 						<td class="font-medium">{type.title}</td>
@@ -176,34 +179,28 @@
 		title="Release Types"
 		description="Choose which release types appear on artist pages and in new releases. The same choices apply to automatic downloads for followed artists. Saving a different selection starts a new baseline, so releases already present are not queued."
 	/>
-	<Card>
-		<div class="mb-8">
-			<h3 class="text-xl font-semibold mb-1">Primary Types</h3>
-			<p class="text-muted mb-4 text-sm">Choose the main MusicBrainz release formats to include.</p>
-			{@render typeTable(primaryTypes, 'primary_types')}
-		</div>
-
-		<div class="mb-8">
-			<h3 class="text-xl font-semibold mb-1">Secondary Types</h3>
-			<p class="text-muted mb-4 text-sm">
-				Choose which additional release classifications to include. Search shows them all.
-			</p>
-			{@render typeTable(secondaryTypes, 'secondary_types')}
-		</div>
-
-		<CardActions class="justify-end items-center gap-4">
-			{#if saveMessage}
-				<div
-					class="alert flex-1"
-					class:alert-success={saveMessage.startsWith('Saved')}
-					class:alert-error={!saveMessage.startsWith('Saved')}
-				>
-					<span>{saveMessage}</span>
+	<QueryBoundary query={section} what="the release types">
+		{#snippet children(draft)}
+			<Card>
+				<div class="mb-8">
+					<h3 class="text-xl font-semibold mb-1">Primary Types</h3>
+					<p class="text-muted mb-4 text-sm">
+						Choose the main MusicBrainz release formats to include.
+					</p>
+					{@render typeTable(draft, primaryTypes, 'primary_types')}
 				</div>
-			{/if}
-			<AsyncButton variant="primary" onclick={handleSave} pending={saving} pendingLabel="Saving...">
-				Save Settings
-			</AsyncButton>
-		</CardActions>
-	</Card>
+
+				<div class="mb-8">
+					<h3 class="text-xl font-semibold mb-1">Secondary Types</h3>
+					<p class="text-muted mb-4 text-sm">
+						Choose which additional release classifications to include. Search shows them all.
+					</p>
+					{@render typeTable(draft, secondaryTypes, 'secondary_types')}
+				</div>
+
+				<!-- choices that can't be read are saved again as they show here -->
+				<SaveBar {...section.bar} dirty={section.dirty || preferencesQuery.isError} />
+			</Card>
+		{/snippet}
+	</QueryBoundary>
 </div>

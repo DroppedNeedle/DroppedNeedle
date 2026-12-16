@@ -19,7 +19,7 @@
 	<TextField label="Name" error={section.fieldError('name')} ... />
 	While a section has
 	unsaved edits, `confirmLeave` and `UnsavedChangesGuard` ask before the tab
-	or page is left.
+	or page is left, and `confirmDiscard` before one form is closed or swapped.
 */
 import { untrack } from 'svelte';
 import { SvelteSet } from 'svelte/reactivity';
@@ -33,6 +33,26 @@ interface QueryLike<T> {
 	isError: boolean;
 	error: unknown;
 	refetch: () => unknown;
+}
+
+/** `query` seen through `pick`, for a form over part of what it reads. */
+export function pickQuery<Q, T>(query: QueryLike<Q>, pick: (data: Q) => T): QueryLike<T> {
+	return {
+		get data() {
+			const data = query.data;
+			return data === undefined ? undefined : pick(data);
+		},
+		get isPending() {
+			return query.isPending;
+		},
+		get isError() {
+			return query.isError;
+		},
+		get error() {
+			return query.error;
+		},
+		refetch: () => query.refetch()
+	};
 }
 
 interface MutationLike<T> {
@@ -82,7 +102,9 @@ interface Guarded {
 }
 
 const mounted = new SvelteSet<Guarded>();
-let pendingLeave = $state<(() => void) | null>(null);
+// The step waiting on the guard's answer, and the drafts Discard drops:
+// every mounted one when `only` is unset.
+let pendingLeave = $state<{ proceed: () => void; only?: readonly Guarded[] } | null>(null);
 
 /**
  * Keeps a draft that is not a settings form (a board being arranged) under
@@ -110,7 +132,17 @@ export function hasUnsavedSettings(): boolean {
  * the `UnsavedChangesGuard` on the page.
  */
 export function confirmLeave(proceed: () => void): void {
-	if (hasUnsavedSettings()) pendingLeave = proceed;
+	if (hasUnsavedSettings()) pendingLeave = { proceed };
+	else proceed();
+}
+
+/**
+ * Runs `proceed` now unless one of `drafts` has unsaved edits; otherwise asks
+ * first, and Discard drops those drafts alone. For closing or swapping one
+ * form while the rest of the page stays.
+ */
+export function confirmDiscard(drafts: readonly Guarded[], proceed: () => void): void {
+	if (drafts.some((draft) => draft.dirty)) pendingLeave = { proceed, only: drafts };
 	else proceed();
 }
 
@@ -119,12 +151,12 @@ export const unsavedLeave = {
 	get pending() {
 		return pendingLeave !== null;
 	},
-	/** Drops every unsaved draft and carries on. */
+	/** Drops the unsaved drafts it asked about and carries on. */
 	confirm() {
-		const proceed = pendingLeave;
+		const leave = pendingLeave;
 		pendingLeave = null;
-		for (const section of mounted) if (section.dirty) section.discard();
-		proceed?.();
+		for (const draft of leave?.only ?? mounted) if (draft.dirty) draft.discard();
+		leave?.proceed();
 	},
 	cancel() {
 		pendingLeave = null;

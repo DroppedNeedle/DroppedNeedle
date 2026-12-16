@@ -51,7 +51,7 @@
 	import Input from '$lib/ui/Input.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SaveBar from '$lib/ui/SaveBar.svelte';
-	import { createSettingsSection } from '$lib/ui/settingsSection.svelte';
+	import { confirmDiscard, createSettingsSection, pickQuery } from '$lib/ui/settingsSection.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
@@ -135,8 +135,12 @@
 	// Per-user quotas (CollectionManagement Feature C): rows with the editor open,
 	// plus the global defaults every user without an override inherits.
 	const quotaOpen = new SvelteSet<string>();
+	// The open editors: closing one, or turning the page, asks first while it has edits.
+	const quotaEditors: Record<string, UserQuotaEditor | null> = {};
+	const quotaForms = (ids: Iterable<string>) =>
+		[...ids].flatMap((id) => quotaEditors[id]?.form ?? []);
 	function toggleQuota(userId: string) {
-		if (quotaOpen.has(userId)) quotaOpen.delete(userId);
+		if (quotaOpen.has(userId)) confirmDiscard(quotaForms([userId]), () => quotaOpen.delete(userId));
 		else quotaOpen.add(userId);
 	}
 
@@ -159,22 +163,7 @@
 
 	// The quota defaults are three fields of the download policy.
 	const quotaDefaults = createSettingsSection<QuotaDefaults>(
-		{
-			get data() {
-				const policy = policyQuery.data;
-				return policy ? quotaDefaultsOf(policy) : undefined;
-			},
-			get isPending() {
-				return policyQuery.isPending;
-			},
-			get isError() {
-				return policyQuery.isError;
-			},
-			get error() {
-				return policyQuery.error;
-			},
-			refetch: () => policyQuery.refetch()
-		},
+		pickQuery(policyQuery, quotaDefaultsOf),
 		{
 			mutateAsync: async (form) => {
 				const policy = policyQuery.data;
@@ -207,8 +196,12 @@
 	let createError = $state<string | null>(null);
 	let createSuccess = $state<string | null>(null);
 
+	function goToPage(target: number) {
+		if (target !== page) confirmDiscard(quotaForms(quotaOpen), () => (page = target));
+	}
+
 	function loadUsers(targetPage = page) {
-		if (targetPage !== page) page = targetPage;
+		if (targetPage !== page) goToPage(targetPage);
 		else void usersQuery.refetch();
 	}
 
@@ -248,7 +241,7 @@
 			newRole = 'user';
 			showCreateForm = false;
 			// The list is oldest first, so the new account is on the last page.
-			page = Math.max(1, Math.ceil(total / PAGE_SIZE));
+			goToPage(Math.max(1, Math.ceil(total / PAGE_SIZE)));
 		} catch (e: unknown) {
 			const msg = (e as { message?: string })?.message;
 			createError = msg ?? 'Could not create user';
@@ -624,7 +617,11 @@
 							</div>
 						</div>
 						{#if quotaOpen.has(user.id)}
-							<UserQuotaEditor userId={user.id} displayName={user.display_name} />
+							<UserQuotaEditor
+								bind:this={quotaEditors[user.id]}
+								userId={user.id}
+								displayName={user.display_name}
+							/>
 							<UserCustomCssRow userId={user.id} displayName={user.display_name} />
 						{/if}
 					{/each}

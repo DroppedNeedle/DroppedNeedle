@@ -37,7 +37,7 @@
 
 	import PluginHealthBadge from './PluginHealthBadge.svelte';
 	import SettingsProwlarr from './SettingsProwlarr.svelte';
-	import { refusedField } from '$lib/ui/settingsSection.svelte';
+	import { confirmDiscard, guardUnsaved, refusedField, same } from '$lib/ui/settingsSection.svelte';
 	import SettingsSectionCollapse from './SettingsSectionCollapse.svelte';
 
 	// The common audio categories; 3000 (Audio) expands to all subcats on most indexers.
@@ -102,8 +102,20 @@
 	);
 	let editingId = $state<string | null>(null);
 	let draft = $state<IndexerSettings | null>(null);
+	// The indexer as the open form started, to tell an unsaved edit.
+	let opened: IndexerSettings | null = null;
 	let testResults = $state<Record<string, IndexerTestResult>>({});
 	let dragId = $state<string | null>(null);
+
+	// Cancel is the explicit discard; leaving the tab or opening another
+	// indexer asks first.
+	const indexerForm = {
+		get dirty() {
+			return draft !== null && !same($state.snapshot(draft), opened);
+		},
+		discard: cancelEdit
+	};
+	guardUnsaved(indexerForm);
 
 	function blankIndexer(): IndexerSettings {
 		return {
@@ -117,24 +129,27 @@
 		};
 	}
 
+	function open(id: string, form: IndexerSettings) {
+		confirmDiscard([indexerForm], () => {
+			opened = $state.snapshot(form);
+			draft = structuredClone(opened);
+			editingId = id;
+		});
+	}
+
 	function startAdd() {
-		draft = blankIndexer();
-		editingId = NEW;
+		open(NEW, blankIndexer());
 	}
 
 	function startEdit(indexer: IndexerSettings) {
-		if (editingId === indexer.id) {
-			editingId = null;
-			draft = null;
-			return;
-		}
-		draft = { ...indexer, categories: [...indexer.categories] };
-		editingId = indexer.id;
+		if (editingId === indexer.id) confirmDiscard([indexerForm], cancelEdit);
+		else open(indexer.id, indexer);
 	}
 
 	function cancelEdit() {
 		editingId = null;
 		draft = null;
+		opened = null;
 	}
 
 	function toggleCategory(id: number) {

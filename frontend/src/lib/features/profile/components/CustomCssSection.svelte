@@ -26,7 +26,6 @@
 	import { createSettingsSection } from '$lib/ui/settingsSection.svelte';
 	import Tabs from '$lib/ui/Tabs.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
-	import UnsavedChangesGuard from '$lib/ui/UnsavedChangesGuard.svelte';
 	import CssHistoryList from './CssHistoryList.svelte';
 	import CssSnippetsMenu from './CssSnippetsMenu.svelte';
 	import CssVariablesPanel from './CssVariablesPanel.svelte';
@@ -209,7 +208,6 @@
 	);
 </script>
 
-<UnsavedChangesGuard />
 <p class="pf-group mt-6" aria-hidden="true">Custom CSS</p>
 <QueryBoundary query={section} what="your custom CSS">
 	{#snippet children(draft)}
