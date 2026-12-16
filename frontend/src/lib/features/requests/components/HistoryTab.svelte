@@ -21,15 +21,23 @@
 	interface Props {
 		active: boolean;
 		requester?: HistoryRequester | '';
+		/** Goes up on every requester pick, so picking a value again still starts over. */
+		requesterPicks?: number;
 		oncount?: (count: number) => void;
 	}
 
-	let { requester = $bindable(''), active, oncount }: Props = $props();
+	let { requester = $bindable(''), requesterPicks = 0, active, oncount }: Props = $props();
 
-	let historyPage = $state(1);
 	const historyPageSize = 20;
 	let historyFilter = $state<string | undefined>(undefined);
 	let historySort = $state<string | undefined>(undefined);
+
+	// This tab stays mounted while Active is open, and Active shares the
+	// requester, so a page remembers the requester pick it was turned under:
+	// a new pick from either tab lands on page 1 without fetching the old page.
+	const pageScope = $derived(`${requesterPicks}|${requester}`);
+	let pickedPage = $state({ scope: '', page: 1 });
+	const historyPage = $derived(pickedPage.scope === pageScope ? pickedPage.page : 1);
 
 	const historyQuery = getRequestHistoryQuery(
 		() => ({
@@ -87,19 +95,17 @@
 	}
 
 	function handleHistoryPageChange(page: number) {
-		historyPage = page;
+		pickedPage = { scope: pageScope, page };
 	}
 
 	function handleFilterChange(e: Event) {
-		const value = (e.target as HTMLSelectElement).value;
-		historyFilter = value || undefined;
-		historyPage = 1;
+		historyFilter = (e.target as HTMLSelectElement).value || undefined;
+		pickedPage.page = 1;
 	}
 
 	function handleSortChange(e: Event) {
-		const value = (e.target as HTMLSelectElement).value;
-		historySort = value || undefined;
-		historyPage = 1;
+		historySort = (e.target as HTMLSelectElement).value || undefined;
+		pickedPage.page = 1;
 	}
 </script>
 
@@ -111,7 +117,6 @@
 					class="select dn-toolbar__select"
 					aria-label="Filter by requester"
 					bind:value={requester}
-					onchange={() => (historyPage = 1)}
 				>
 					<option value="">All requests</option>
 					<option value="mine">My requests</option>
