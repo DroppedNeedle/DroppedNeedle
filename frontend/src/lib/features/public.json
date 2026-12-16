@@ -147,6 +147,8 @@
 		"components/RecycledRemovals.svelte",
 		"components/ScriptWorkbench.svelte",
 		"components/SingleAlbumOrganizeModal.svelte",
+		"components/importDecider.ts",
+		"components/scanFrequency.ts",
 		"queries/LibraryActivityQueries.svelte.ts",
 		"queries/LibraryManagementMutations.svelte.ts",
 		"queries/LibraryManagementPreviewTokens.ts",
