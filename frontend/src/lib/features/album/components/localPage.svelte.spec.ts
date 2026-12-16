@@ -156,7 +156,7 @@ describe('local album page track menu', () => {
 		expect(page.getByRole('menuitem', { name: 'Find other copies' }).elements()).toHaveLength(0);
 	});
 
-	it("a verified track's menu finds its other copies, with stars kept current", async () => {
+	it("a verified track's menu finds its other copies, with stars kept current, and rates them all", async () => {
 		const other = {
 			...track,
 			id: 'other-track',
@@ -171,6 +171,8 @@ describe('local album page track menu', () => {
 			bit_depth: null
 		};
 		let otherStars = 2;
+		let trackStars = 4;
+		const toastSpy = vi.spyOn(toastStore, 'show');
 		const api = fakeLibrary({ downloadAllowed: false, verified: [track.id] });
 		api.use({
 			'GET /api/v3/library/tracks/{id}/copies': {
@@ -182,11 +184,21 @@ describe('local album page track menu', () => {
 			},
 			'POST /api/v3/ratings/lookup': ({ body }) => {
 				const ids = (body as { track_ids: string[] }).track_ids;
-				const stars: Record<string, number> = { [track.id]: 4, [other.id]: otherStars };
+				const stars: Record<string, number> = { [track.id]: trackStars, [other.id]: otherStars };
 				return {
 					albums: {},
 					artists: {},
-					tracks: Object.fromEntries(ids.filter((id) => id in stars).map((id) => [id, stars[id]]))
+					tracks: Object.fromEntries(ids.filter((id) => stars[id] > 0).map((id) => [id, stars[id]]))
+				};
+			},
+			'PUT /api/v3/ratings/{kind}/{item_id}': ({ body }) => {
+				const { rating } = body as { rating: number };
+				trackStars = otherStars = rating;
+				return {
+					kind: 'track',
+					item_id: track.id,
+					rating,
+					recording_copy_ids: [track.id, other.id]
 				};
 			}
 		});
@@ -217,6 +229,40 @@ describe('local album page track menu', () => {
 		await expect
 			.element(dialog.getByRole('img', { name: 'Other Album: 5 of 5 stars' }))
 			.toBeVisible();
+
+		// The footer starts from this copy's stars and rates every copy at once.
+		await expect.element(dialog.getByText('Rate all 2')).toBeVisible();
+		await expect
+			.element(dialog.getByRole('group', { name: 'All 2 copies: 4 of 5 stars' }))
+			.toBeVisible();
+		await dialog.getByRole('button', { name: '5 stars' }).click();
+		await dialog.getByRole('button', { name: 'Apply to 2 copies' }).click();
+		await expect
+			.element(dialog.getByRole('img', { name: 'Unmatched Song: 5 of 5 stars' }))
+			.toBeVisible();
+		await expect
+			.element(dialog.getByRole('img', { name: 'Other Album: 5 of 5 stars' }))
+			.toBeVisible();
+		expect(api.calls('PUT /api/v3/ratings/{kind}/{item_id}').map((call) => call.body)).toEqual([
+			{ rating: 5, include_recording_copies: true }
+		]);
+		expect(toastSpy).toHaveBeenCalledWith({ message: 'Rated 2 copies 5 stars.', type: 'success' });
+		// Every copy holds the pick already.
+		await expect.element(dialog.getByRole('button', { name: 'Apply to 2 copies' })).toBeDisabled();
+		expect(dialog.getByRole('status').elements()).toHaveLength(0);
+
+		// The given star again clears every copy.
+		await dialog.getByRole('button', { name: '5 stars' }).click();
+		await dialog.getByRole('button', { name: 'Clear rating on 2 copies' }).click();
+		await expect.element(dialog.getByRole('img', { name: 'Other Album: not rated' })).toBeVisible();
+		await expect
+			.element(dialog.getByRole('button', { name: 'Clear rating on 2 copies' }))
+			.toBeDisabled();
+		expect(toastSpy).toHaveBeenCalledWith({
+			message: 'Cleared rating on 2 copies.',
+			type: 'success'
+		});
+		toastSpy.mockRestore();
 	});
 
 	it('an admin opens the tag editor for the clicked track', async () => {

@@ -723,6 +723,11 @@ pub struct FavoriteStatusResponse {
 pub struct SetRatingBody {
     /// 1 to 5 stars, or 0 to clear the rating.
     pub rating: u8,
+    /// Rate or clear every playable copy of the track's verified recording
+    /// with it, for the caller only. An unverified track rates just itself
+    /// and answers an empty `recording_copy_ids`. Tracks only.
+    #[serde(default)]
+    pub include_recording_copies: bool,
 }
 
 /// Rating-status answer.
@@ -735,6 +740,9 @@ pub struct RatingStatusResponse {
     pub item_id: String,
     /// The caller's rating now, 0 when cleared.
     pub rating: u8,
+    /// The copies the rating was written to when the body asked for every
+    /// copy and the track is verified, this one included; else empty.
+    pub recording_copy_ids: Vec<String>,
 }
 
 /// Rating-lookup body: local ids of each kind, at most 1000 of each.

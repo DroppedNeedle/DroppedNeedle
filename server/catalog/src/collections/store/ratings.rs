@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use droppedneedle_kernel::db::statement::ListLen;
-use rusqlite::{params, params_from_iter};
+use rusqlite::{OptionalExtension, params, params_from_iter};
 
 use super::super::db::{CollectionsDb, StoreError};
 use super::super::sql;
@@ -57,31 +57,57 @@ impl RatingStore {
     }
 
     /// Set the user's rating of one item, or clear it with 0. Callers keep
-    /// `rating` at most [`MAX_RATING`].
+    /// `rating` at most [`MAX_RATING`]. With `copies`, a track verified as
+    /// a recording gets every playable copy of it rated alike in the same
+    /// write, and the answer lists them; an unverified track rates itself
+    /// and answers none.
     pub async fn set(
         &self,
         user_id: &str,
         kind: RatedKind,
         item_id: &str,
         rating: u8,
-    ) -> Result<(), StoreError> {
+        copies: bool,
+    ) -> Result<Vec<String>, StoreError> {
         let user_id = user_id.to_owned();
         let item_id = item_id.to_owned();
         let now_ms = self.db.now_ms();
         self.db
             .write("ratings.set", move |tx| {
+                let recording: Option<String> = if copies {
+                    tx.query_row(sql::RECORDING_OF.text(), [&item_id], |row| row.get(0))
+                        .optional()?
+                } else {
+                    None
+                };
+                let Some(recording) = recording else {
+                    if rating == 0 {
+                        tx.execute(
+                            sql::CLEAR_RATING.text(),
+                            params![user_id, kind.as_str(), item_id],
+                        )?;
+                    } else {
+                        tx.execute(
+                            sql::SET_RATING.text(),
+                            params![user_id, kind.as_str(), item_id, rating, now_ms],
+                        )?;
+                    }
+                    return Ok(Vec::new());
+                };
+                let ids = tx
+                    .prepare(sql::COPY_IDS.text())?
+                    .query_map([&recording], |row| row.get(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()?;
+                let listed = serde_json::json!(ids).to_string();
                 if rating == 0 {
-                    tx.execute(
-                        sql::CLEAR_RATING.text(),
-                        params![user_id, kind.as_str(), item_id],
-                    )?;
+                    tx.execute(sql::CLEAR_IDS.text(), params![user_id, listed])?;
                 } else {
                     tx.execute(
-                        sql::SET_RATING.text(),
-                        params![user_id, kind.as_str(), item_id, rating, now_ms],
+                        sql::APPLY_COPIES.text(),
+                        params![user_id, rating, now_ms, listed],
                     )?;
                 }
-                Ok(())
+                Ok(ids)
             })
             .await
     }

@@ -3840,7 +3840,7 @@ async fn web_and_subsonic_apps_share_ratings_and_favorites() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         body,
-        json!({"kind": "track", "item_id": track, "rating": 4})
+        json!({"kind": "track", "item_id": track, "rating": 4, "recording_copy_ids": []})
     );
     assert_eq!(
         subsonic(&rig, &get_song, &mine).await["song"]["userRating"],

@@ -2339,6 +2339,73 @@ async fn assert_hot_plans(db: &Db) {
         "the held copies check scans no playlist entries: {plan:?}"
     );
 
+    // Rating every copy reads the recording's copies by key, never the
+    // walk of every playable track the availability column would pick.
+    let plan = explain(
+        db,
+        crate::collections::sql::COPY_IDS.text(),
+        &[ExplainBind::Text(Some("rec"))],
+    )
+    .await;
+    assert!(
+        plan.iter().any(|line| line
+            .contains("SEARCH m USING COVERING INDEX idx_library_track_recordings_recording"))
+            && plan
+                .iter()
+                .any(|line| line
+                    .contains("SEARCH t USING INDEX sqlite_autoindex_local_tracks_1 (id=?)"))
+            && !plan.iter().any(|line| line.contains("SCAN ")
+                || line.contains("idx_local_tracks_album_order_folded")),
+        "a recording's copies reach each track by key: {plan:?}"
+    );
+    // The reads that count each verified recording once start from the
+    // person's own ratings and reach tracks and recordings by key; the
+    // only scans are of their own grouped rows.
+    let seed = ExplainBind::Int;
+    for (name, text, binds, recordings) in [
+        (
+            "SEED_RATINGS",
+            crate::discover::sql::SEED_RATINGS.text(),
+            vec![ExplainBind::Text(Some("u1"))],
+            "SEARCH m USING PRIMARY KEY (local_track_id=?)",
+        ),
+        (
+            "FIVE_STARS",
+            crate::collections::rotation::sql::FIVE_STARS.text(),
+            vec![
+                seed(1),
+                seed(2),
+                seed(3),
+                ExplainBind::Text(Some("u1")),
+                seed(50),
+            ],
+            "SEARCH rec USING PRIMARY KEY (local_track_id=?)",
+        ),
+        (
+            "FORGOTTEN_FAVOURITES",
+            crate::collections::rotation::sql::FORGOTTEN_FAVOURITES.text(),
+            vec![
+                seed(1),
+                seed(2),
+                seed(3),
+                ExplainBind::Text(Some("u1")),
+                seed(0),
+                seed(50),
+            ],
+            "SEARCH rec USING PRIMARY KEY (local_track_id=?)",
+        ),
+    ] {
+        let plan = explain(db, text, &binds).await;
+        assert!(
+            plan.iter().any(|line| line.contains(recordings))
+                && plan
+                    .iter()
+                    .filter(|line| line.starts_with("SCAN "))
+                    .all(|line| line.starts_with("SCAN (subquery-")),
+            "{name} reaches recordings by key and scans no table: {plan:?}"
+        );
+    }
+
     assert_filter_plans(db).await;
 }
 

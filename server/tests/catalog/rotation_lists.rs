@@ -125,6 +125,8 @@ async fn clear_rotation_tables(app: &TestApp) {
          DELETE FROM catalog_playlists;
          DELETE FROM library_play_history;
          DELETE FROM catalog_user_ratings;
+         DELETE FROM local_track_external_identities;
+         DELETE FROM local_album_external_identities;
          DELETE FROM local_tracks;
          DELETE FROM local_albums;
          DELETE FROM local_artists;"
@@ -166,11 +168,25 @@ async fn rotation_needle_drop_rollover_and_midweek_handoff() {
 /// ordinary playlist that says it is on rotation. Nobody may change one:
 /// adding a song, renaming it or making it public is refused on the web
 /// and through Subsonic, which lists it read-only. Another person reads
-/// none of it.
+/// none of it. Songs 13 and 20 are copies of one verified recording, so
+/// Five stars and Forgotten favourites count them once.
 async fn phase_five_lists_nobody_can_edit(app: &TestApp) {
     let ada = app.login_user("ada").await;
     let bob = app.login_user("bob").await;
     app.seed(library(&ada.user_id)).await;
+    app.seed(
+        "INSERT INTO local_album_external_identities (local_album_id, provider, \
+         release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
+         ('alb-1', 'musicbrainz', 'g1', 'rel-1', 'manual', 1), \
+         ('alb-2', 'musicbrainz', 'g2', 'rel-2', 'manual', 1); \
+         INSERT INTO local_track_external_identities (local_track_id, provider, recording_mbid, \
+         release_mbid, release_track_mbid, decision_source, selected_at) VALUES \
+         ('trk-13', 'musicbrainz', 'cccccccc-0000-4000-8000-000000000001', 'rel-1', 'rt-13', \
+         'manual', 1), \
+         ('trk-20', 'musicbrainz', 'cccccccc-0000-4000-8000-000000000001', 'rel-2', 'rt-20', \
+         'manual', 1);",
+    )
+    .await;
     let auth = ada.authorization.as_str();
 
     let written = refresh(app, &ada.user_id, WEDNESDAY).await;
@@ -217,6 +233,24 @@ async fn phase_five_lists_nobody_can_edit(app: &TestApp) {
         mine["thin"],
         json!(["forgotten_favourites", "deep_cuts", "never_played"]),
         "{mine}"
+    );
+    let counted: Vec<(String, i64)> = app
+        .db()
+        .prepare(
+            "SELECT idea, match_count FROM catalog_rotation_lists WHERE user_id = ?1 \
+             AND idea IN ('five_stars', 'forgotten_favourites') ORDER BY idea",
+        )
+        .and_then(|mut read| {
+            read.query_map([&ada.user_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect()
+        })
+        .expect("match counts");
+    assert_eq!(
+        counted,
+        [
+            ("five_stars".to_owned(), 20),
+            ("forgotten_favourites".to_owned(), 8)
+        ]
     );
     // Nobody else's list shows them, not even as a private stub, an
     // admin's included.

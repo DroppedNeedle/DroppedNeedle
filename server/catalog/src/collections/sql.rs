@@ -851,6 +851,25 @@ droppedneedle_kernel::sql! {
          (user_id, item_kind, item_id, rating, rated_at) VALUES (?1, ?2, ?3, ?4, ?5) \
          ON CONFLICT (user_id, item_kind, item_id) DO UPDATE SET \
          rating = excluded.rating, rated_at = excluded.rated_at";
+    /// The verified recording of track `?1`, when it has one.
+    pub(super) RECORDING_OF = "SELECT recording_mbid FROM library_track_recordings \
+         WHERE local_track_id = ?1";
+    /// The playable copies of recording `?1`. `+t.availability` keeps the
+    /// planner on the track's key: on the column it walks every playable
+    /// track in album-title order.
+    pub(crate) COPY_IDS = "SELECT m.local_track_id FROM library_track_recordings m \
+         CROSS JOIN local_tracks t ON t.id = m.local_track_id \
+         WHERE m.recording_mbid = ?1 AND +t.availability = 'indexed' ORDER BY 1";
+    /// Set user `?1`'s rating `?2` at `?3` of each track in the JSON list
+    /// `?4`. `WHERE true` keeps `ON CONFLICT` from reading as a join.
+    pub(super) APPLY_COPIES = "INSERT INTO catalog_user_ratings \
+         (user_id, item_kind, item_id, rating, rated_at) \
+         SELECT ?1, 'track', value, ?2, ?3 FROM json_each(?4) WHERE true \
+         ON CONFLICT (user_id, item_kind, item_id) DO UPDATE SET \
+         rating = excluded.rating, rated_at = excluded.rated_at";
+    /// Clear user `?1`'s ratings of the tracks in the JSON list `?2`.
+    pub(super) CLEAR_IDS = "DELETE FROM catalog_user_ratings WHERE user_id = ?1 \
+         AND item_kind = 'track' AND item_id IN (SELECT value FROM json_each(?2))";
     /// Some items' ratings: item id, the user's own, the mean of everyone's.
     family RATINGS = ratings;
     /// The ids of one kind a user rated, highest first, then the most

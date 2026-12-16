@@ -26,6 +26,15 @@ droppedneedle_kernel::sql! {
     fragment PICKED = "SELECT t.id AS id, COUNT(*) OVER () AS matches FROM local_tracks t ";
     /// The week's shuffle, then the track's own key.
     fragment SHUFFLED = " ORDER BY " + PLAYER_SHUFFLE_KEY + ", t.search_key";
+    /// [`PICKED`] keeping one copy of each verified recording, the first in
+    /// the week's shuffle (the bare columns come from the row `MIN`
+    /// picks). Ends with [`ONCE_SHUFFLED`].
+    fragment PICKED_ONCE = "SELECT id, COUNT(*) OVER () AS matches FROM (SELECT t.id AS id, \
+         t.search_key AS search_key, MIN(" + PLAYER_SHUFFLE_KEY + ") AS shuffle \
+         FROM local_tracks t LEFT JOIN library_track_recordings rec ON rec.local_track_id = t.id ";
+    /// One group per verified recording, then [`SHUFFLED`]'s order.
+    fragment ONCE_SHUFFLED = " GROUP BY COALESCE(rec.recording_mbid, t.id)) \
+         ORDER BY shuffle, search_key";
 
     /// The newest songs in the library. Binds: the limit.
     pub(crate) ADDED_RECENTLY = PICKED + "WHERE " + LIVE_TRACK
@@ -49,15 +58,15 @@ droppedneedle_kernel::sql! {
          CROSS JOIN local_tracks t ON t.id = p.track_id WHERE " + LIVE_TRACK
         + " ORDER BY p.plays DESC, p.last_at DESC, t.id LIMIT ?4";
     /// The songs person `?4` rated four or more or hearted, alone or by
-    /// their album, that they have not played since `?5`. Binds: the seed,
-    /// the person, the time, the limit.
-    pub(crate) FORGOTTEN_FAVOURITES = PICKED + "WHERE t.id IN (SELECT r.item_id \
+    /// their album, that they have not played since `?5`, one copy of each
+    /// recording. Binds: the seed, the person, the time, the limit.
+    pub(crate) FORGOTTEN_FAVOURITES = PICKED_ONCE + "WHERE t.id IN (SELECT r.item_id \
          FROM catalog_user_ratings r WHERE r.user_id = ?4 AND r.item_kind = 'track' \
          AND r.rating >= 4 UNION SELECT f.item_id FROM catalog_user_favorites f \
          WHERE f.user_id = ?4 AND f.item_kind = 'track' UNION SELECT ft.id \
          FROM catalog_user_favorites f CROSS JOIN local_tracks ft ON ft.local_album_id = f.item_id \
          WHERE f.user_id = ?4 AND f.item_kind = 'album') AND " + LIVE_TRACK
-        + " AND NOT " + PLAYED_SINCE + SHUFFLED + " LIMIT ?6";
+        + " AND NOT " + PLAYED_SINCE + ONCE_SHUFFLED + " LIMIT ?6";
     /// The songs person `?4` never played on the 20 albums they played
     /// most, reached from those albums by key: the unary plus keeps the
     /// planner off the indexes led by `availability`, which walk every
@@ -69,11 +78,11 @@ droppedneedle_kernel::sql! {
          WHERE +t.availability = 'indexed' AND NOT EXISTS (SELECT 1 FROM local_albums ra \
          WHERE ra.id = t.local_album_id AND +ra.retired_into_album_id IS NOT NULL) \
          AND NOT " + PLAYED + SHUFFLED + " LIMIT ?5";
-    /// The songs person `?4` rated five. Binds: the seed, the person, the
-    /// limit.
-    pub(crate) FIVE_STARS = PICKED + "WHERE t.id IN (SELECT r.item_id \
+    /// The songs person `?4` rated five, one copy of each recording.
+    /// Binds: the seed, the person, the limit.
+    pub(crate) FIVE_STARS = PICKED_ONCE + "WHERE t.id IN (SELECT r.item_id \
          FROM catalog_user_ratings r WHERE r.user_id = ?4 AND r.item_kind = 'track' \
-         AND r.rating = 5) AND " + LIVE_TRACK + SHUFFLED + " LIMIT ?5";
+         AND r.rating = 5) AND " + LIVE_TRACK + ONCE_SHUFFLED + " LIMIT ?5";
     /// The songs person `?4` never played and never marked played. Binds:
     /// the seed, the person, the limit.
     pub(crate) NEVER_PLAYED = PICKED + "WHERE " + LIVE_TRACK + " AND NOT " + PLAYED

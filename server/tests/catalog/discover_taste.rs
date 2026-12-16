@@ -539,6 +539,8 @@ async fn discover_taste_counts_a_scrobbled_play_once() {
 /// Two plays make an artist a seed even long after them, and so do a play
 /// and a listen of another of its tracks. One play is not enough, nor a
 /// play and its own scrobble, and a one-star rating keeps two plays out.
+/// Three five-star copies of one verified recording weigh as one rating,
+/// beside a four-star unverified song.
 #[tokio::test]
 async fn discover_taste_two_plays_make_a_seed() {
     let dir = crate::common::ScratchDir::new("discover-taste-two-plays");
@@ -565,6 +567,36 @@ async fn discover_taste_two_plays_make_a_seed() {
     }
     rows += "INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, rated_at) \
              VALUES ('user-1', 'artist', 'art-low', 1, 1);";
+    rows += &library_artist("art-copies", "Copies", &mbid('c', 1), "group");
+    for n in 0..4 {
+        rows += &format!(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_id, grouping_source, created_at, updated_at) VALUES ('alb-c{n}', 'r1', \
+             'gc{n}', 'Copy {n}', 'copy {n}', 'art-copies', 'automatic', 1, 1); \
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+             album_title, album_title_folded, file_format, availability, ingest_source, \
+             imported_at, membership_source) VALUES ('trk-c{n}', 'alb-c{n}', 'r1', '/m/c{n}.flac', \
+             'c{n}.flac', 'hc{n}', 1, 1, 'sc{n}', 'Song', 'song', 'Copy {n}', 'copy {n}', 'flac', \
+             'indexed', 'scan', 1, 'automatic'); \
+             INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role) \
+             VALUES ('trk-c{n}', 0, 'art-copies', 'main'); \
+             INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, rated_at) \
+             VALUES ('user-1', 'track', 'trk-c{n}', {rating}, {n});",
+            rating = if n < 3 { 5 } else { 4 }
+        );
+        if n < 3 {
+            rows += &format!(
+                "INSERT INTO local_album_external_identities (local_album_id, provider, \
+                 release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
+                 ('alb-c{n}', 'musicbrainz', 'gc{n}', 'rel-c{n}', 'manual', 1); \
+                 INSERT INTO local_track_external_identities (local_track_id, provider, \
+                 recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at) \
+                 VALUES ('trk-c{n}', 'musicbrainz', '{}', 'rel-c{n}', 'rt-c{n}', 'manual', 1);",
+                mbid('d', 9)
+            );
+        }
+    }
     insert(&db, rows).await;
     import_current(&db).await;
     let deps = discover_deps(&rig, &dir, Providers::closed(), |slot| {
@@ -577,7 +609,12 @@ async fn discover_taste_two_plays_make_a_seed() {
          ORDER BY name",
         [],
     );
-    assert_eq!(seeds, ["Mixed", "Twice"]);
+    assert_eq!(seeds, ["Copies", "Mixed", "Twice"]);
+    let weight: f64 = db.one(
+        "SELECT weight FROM catalog_taste_artists WHERE user_id = 'user-1' AND name = 'Copies'",
+        [],
+    );
+    assert_eq!(weight, 1.5 + 0.75, "five stars once and four stars once");
 }
 
 /// Whether Ada's job of `kind` is queued, clearing every queued job of it.

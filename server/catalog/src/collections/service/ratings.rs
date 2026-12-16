@@ -43,12 +43,12 @@ impl CollectionsService<'_> {
         if rating > MAX_RATING {
             return Err(CollectionsError::invalid("Rating must be 0 to 5"));
         }
-        Ok(self
-            .state
+        self.state
             .stores
             .ratings
-            .set(user_id, kind, item_id, rating)
-            .await?)
+            .set(user_id, kind, item_id, rating, false)
+            .await?;
+        Ok(())
     }
 
     /// Rate the item `item_id` names now, as Subsonic's `setRating` does:
@@ -56,17 +56,24 @@ impl CollectionsService<'_> {
     /// into another, rates the item that holds it. An id no live album or
     /// artist, or no streamable track, holds is not found, and nothing is
     /// written. A live album without files counts: its web page keeps its
-    /// rating.
+    /// rating. `copies` rates every playable copy of a verified track's
+    /// recording alike; it is for tracks only.
     pub async fn rate(
         &self,
         user_id: &str,
         kind: &str,
         item_id: &str,
         rating: u8,
+        copies: bool,
     ) -> Result<RatingStatusResponse, CollectionsError> {
         let kind = rated_kind(kind)?;
         if rating > MAX_RATING {
             return Err(CollectionsError::invalid("Rating must be 0 to 5"));
+        }
+        if copies && kind != RatedKind::Track {
+            return Err(CollectionsError::invalid(
+                "Only a track's copies can be rated together",
+            ));
         }
         let items = &self.state.items;
         let current = items
@@ -89,11 +96,17 @@ impl CollectionsService<'_> {
                 current
             }
         };
-        self.set_rating(user_id, kind, &current, rating).await?;
+        let recording_copy_ids = self
+            .state
+            .stores
+            .ratings
+            .set(user_id, kind, &current, rating, copies)
+            .await?;
         Ok(RatingStatusResponse {
             kind,
             item_id: current,
             rating,
+            recording_copy_ids,
         })
     }
 

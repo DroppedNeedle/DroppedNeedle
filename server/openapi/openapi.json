@@ -34755,7 +34755,7 @@
           "collections"
         ],
         "summary": "Rate an album, track or artist, or clear the rating.",
-        "description": "Acts on the caller's own rating, the one Subsonic apps show and set.\n1 to 5 stars, 0 clears. The old id of a merged item rates the item it\nwent into, and the answer names that id.",
+        "description": "Acts on the caller's own rating, the one Subsonic apps show and set.\n1 to 5 stars, 0 clears. The old id of a merged item rates the item it\nwent into, and the answer names that id. A track can rate every playable\ncopy of its verified recording at once.",
         "operationId": "set_rating_handler",
         "parameters": [
           {
@@ -79627,7 +79627,8 @@
         "required": [
           "kind",
           "item_id",
-          "rating"
+          "rating",
+          "recording_copy_ids"
         ],
         "properties": {
           "item_id": {
@@ -79643,6 +79644,13 @@
             "format": "int32",
             "description": "The caller's rating now, 0 when cleared.",
             "minimum": 0
+          },
+          "recording_copy_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The copies the rating was written to when the body asked for every\ncopy and the track is verified, this one included; else empty."
           }
         }
       },
@@ -86789,6 +86797,10 @@
           "rating"
         ],
         "properties": {
+          "include_recording_copies": {
+            "type": "boolean",
+            "description": "Rate or clear every playable copy of the track's verified recording\nwith it, for the caller only. An unverified track rates just itself\nand answers an empty `recording_copy_ids`. Tracks only."
+          },
           "rating": {
             "type": "integer",
             "format": "int32",

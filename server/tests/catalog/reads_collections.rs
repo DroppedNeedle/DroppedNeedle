@@ -1273,8 +1273,13 @@ async fn linked_playlist_entries_and_mosaics_use_preferred_album_cover() {
     );
 }
 
+/// Hearts and ratings are each person's own. Rating every copy writes the
+/// caller's rating to each playable copy of the track's verified recording
+/// at once, and clears them the same way: never a missing copy, another
+/// recording or another person's rating. An unverified track rates only
+/// itself; an album or artist cannot ask for copies.
 #[tokio::test]
-async fn favorites_stay_per_user() {
+async fn favorites_and_ratings_stay_per_user() {
     let rig = Rig::open().await;
     rig.seed_library().await;
     let app = rig.app();
@@ -1306,6 +1311,118 @@ async fn favorites_stay_per_user() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Song on Original and Remaster, the same recording; a missing copy on
+    // Remaster; Other, another recording.
+    rig.runtime
+        .db()
+        .write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "seed copies",
+            |tx| {
+                tx.execute_batch(
+                    "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, album_artist_id, grouping_source, created_at, updated_at) VALUES \
+              ('alb-x', 'r1', 'gx', 'Original', 'original', 'art-1', 'automatic', 1, 1), \
+              ('alb-y', 'r1', 'gy', 'Remaster', 'remaster', 'art-1', 'automatic', 1, 1); \
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, album_title, album_title_folded, file_format, availability, ingest_source, imported_at, membership_source) VALUES \
+              ('trk-x', 'alb-x', 'r1', '/m/x.flac', 'x.flac', 'hx', 1, 1, 'sx', 'Song', 'song', 'Original', 'original', 'flac', 'indexed', 'scan', 1, 'automatic'), \
+              ('trk-o', 'alb-x', 'r1', '/m/o.flac', 'o.flac', 'ho', 1, 1, 'so', 'Other', 'other', 'Original', 'original', 'flac', 'indexed', 'scan', 1, 'automatic'), \
+              ('trk-y', 'alb-y', 'r1', '/m/y.flac', 'y.flac', 'hy', 1, 1, 'sy', 'Song', 'song', 'Remaster', 'remaster', 'flac', 'indexed', 'scan', 1, 'automatic'), \
+              ('trk-gone', 'alb-y', 'r1', '/m/g.flac', 'g.flac', 'hg', 1, 1, 'sg', 'Song', 'song', 'Remaster', 'remaster', 'flac', 'missing', 'scan', 1, 'automatic'); \
+             INSERT INTO local_album_external_identities (local_album_id, provider, release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
+              ('alb-x', 'musicbrainz', 'gx', 'rel-x', 'manual', 1), ('alb-y', 'musicbrainz', 'gy', 'rel-y', 'manual', 1); \
+             INSERT INTO local_track_external_identities (local_track_id, provider, recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at) VALUES \
+              ('trk-x', 'musicbrainz', 'cccccccc-0000-4000-8000-000000000001', 'rel-x', 'rt-x', 'manual', 1), \
+              ('trk-o', 'musicbrainz', 'cccccccc-0000-4000-8000-000000000002', 'rel-x', 'rt-o', 'manual', 1), \
+              ('trk-y', 'musicbrainz', 'cccccccc-0000-4000-8000-000000000001', 'rel-y', 'rt-y', 'manual', 1), \
+              ('trk-gone', 'musicbrainz', 'cccccccc-0000-4000-8000-000000000001', 'rel-y', 'rt-g', 'manual', 1);",
+                )?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+        .await
+        .unwrap();
+    let rate = |who: Identity, kind: &str, item: &str, body: Value| {
+        let app = app.clone();
+        let uri = format!("/api/v3/ratings/{kind}/{item}");
+        async move { call(&app, Method::PUT, &uri, Some(who), Some(body)).await }
+    };
+    let ratings = || -> Vec<(String, String, i64)> {
+        rig.runtime.db().rows(
+            "SELECT user_id, item_id, rating FROM catalog_user_ratings ORDER BY user_id, item_id",
+            [],
+        )
+    };
+    let row = |user: &str, item: &str, rating: i64| (user.to_owned(), item.to_owned(), rating);
+    for (who, item, rating) in [(BOB, "trk-y", 3), (ADA, "trk-o", 2)] {
+        let (status, body) = rate(who, "track", item, json!({"rating": rating})).await;
+        assert_eq!(
+            (status, body["recording_copy_ids"].clone()),
+            (StatusCode::OK, json!([]))
+        );
+    }
+    let (status, body) = rate(
+        ADA,
+        "track",
+        "trk-x",
+        json!({"rating": 4, "include_recording_copies": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["recording_copy_ids"], json!(["trk-x", "trk-y"]));
+    assert_eq!(
+        ratings(),
+        [
+            row("u-ada", "trk-o", 2),
+            row("u-ada", "trk-x", 4),
+            row("u-ada", "trk-y", 4),
+            row("u-bob", "trk-y", 3),
+        ]
+    );
+    let (status, body) = rate(
+        ADA,
+        "track",
+        "trk-y",
+        json!({"rating": 0, "include_recording_copies": true}),
+    )
+    .await;
+    assert_eq!(
+        (status, body["recording_copy_ids"].clone()),
+        (StatusCode::OK, json!(["trk-x", "trk-y"]))
+    );
+    assert_eq!(
+        ratings(),
+        [row("u-ada", "trk-o", 2), row("u-bob", "trk-y", 3)]
+    );
+    let (status, body) = rate(
+        ADA,
+        "track",
+        "trk-9",
+        json!({"rating": 5, "include_recording_copies": true}),
+    )
+    .await;
+    assert_eq!(
+        (status, body["recording_copy_ids"].clone()),
+        (StatusCode::OK, json!([]))
+    );
+    assert_eq!(
+        ratings(),
+        [
+            row("u-ada", "trk-9", 5),
+            row("u-ada", "trk-o", 2),
+            row("u-bob", "trk-y", 3),
+        ]
+    );
+    for (kind, item) in [("album", "alb-x"), ("artist", "art-1")] {
+        let (status, _) = rate(
+            ADA,
+            kind,
+            item,
+            json!({"rating": 5, "include_recording_copies": true}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{kind}");
+    }
 }
 
 #[tokio::test]
