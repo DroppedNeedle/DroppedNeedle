@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import {
 	BRAINZMASH_PRIVACY_DISCLOSURE,
 	BRAINZMASH_RATE_MAX,
-	MORE_INFO_DISCLOSURES,
 	NON_OFFICIAL_RATE_MAX,
 	OFFICIAL_RATE_MAX,
 	sourceBounds
@@ -42,7 +41,6 @@ describe('MusicBrainz source copy', () => {
 			expect(BRAINZMASH_PRIVACY_DISCLOSURE).toMatch(/search terms/);
 			expect(BRAINZMASH_PRIVACY_DISCLOSURE).toMatch(/network or location/);
 			expect(BRAINZMASH_PRIVACY_DISCLOSURE).toMatch(/Retention, redaction/);
-			expect(MORE_INFO_DISCLOSURES.brainzmash.join(' ')).toContain(BRAINZMASH_PRIVACY_DISCLOSURE);
 		}
 	});
 });

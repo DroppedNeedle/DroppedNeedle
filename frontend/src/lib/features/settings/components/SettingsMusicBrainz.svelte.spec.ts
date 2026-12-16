@@ -124,8 +124,16 @@ afterEach(async () => {
 	await page.viewport(1280, 720);
 });
 
-describe('MusicBrainz four-way source picker', () => {
-	it('keeps BrainzMash active without consent, verification, or activation staging', async () => {
+describe('MusicBrainz source row', () => {
+	it('switches back to BrainzMash without consent, verification, or activation', async () => {
+		h.data = settings({
+			source_mode: 'mirror',
+			selected_source_mode: 'mirror',
+			api_url: 'http://mirror.test/ws/2',
+			source_id: 'mirror-source',
+			generation: 4,
+			pending_brainzmash: null
+		});
 		const active = settings({
 			source_mode: 'brainzmash',
 			selected_source_mode: 'brainzmash',
@@ -135,7 +143,7 @@ describe('MusicBrainz four-way source picker', () => {
 		h.stage.mutateAsync.mockResolvedValueOnce(active);
 		await render(SettingsMusicBrainz);
 
-		await page.getByRole('button', { name: 'Reset to Defaults' }).click();
+		await page.getByRole('button', { name: 'Reset to BrainzMash' }).click();
 		expect(h.stage.mutateAsync).toHaveBeenCalledWith();
 		expect(h.save.mutateAsync).not.toHaveBeenCalled();
 		await expect.element(page.getByText(/BrainzMash is active\./)).toBeVisible();
@@ -189,7 +197,7 @@ describe('MusicBrainz four-way source picker', () => {
 			})
 		);
 
-		await page.getByRole('button', { name: 'Test Connection' }).click();
+		await page.getByRole('button', { name: 'Test connection' }).click();
 		expect(h.verify.mutateAsync).toHaveBeenCalledWith(
 			binding({
 				access_revision: 'access-2',
@@ -231,9 +239,9 @@ describe('MusicBrainz four-way source picker', () => {
 		h.save.mutateAsync.mockResolvedValueOnce(next);
 		await render(SettingsMusicBrainz);
 		await page.getByRole('radio', { name: 'Official' }).click();
-		await page.getByRole('button', { name: 'Test Connection' }).click();
+		await page.getByRole('button', { name: 'Test connection' }).click();
 		await expect.element(page.getByText('MusicBrainz connection verified.')).toBeVisible();
-		await page.getByRole('button', { name: 'Save Settings' }).click();
+		await page.getByRole('button', { name: 'Save', exact: true }).click();
 		expect(h.save.mutateAsync).toHaveBeenCalledWith({
 			source_mode: 'official',
 			api_url: 'https://musicbrainz.org/ws/2',
@@ -257,10 +265,10 @@ describe('MusicBrainz four-way source picker', () => {
 		h.save.mutateAsync.mockResolvedValueOnce(next);
 		await render(SettingsMusicBrainz);
 
-		await page.getByRole('spinbutton', { name: 'Rate Limit (requests/sec)' }).fill('2');
-		await page.getByRole('button', { name: 'Test Connection' }).click();
+		await page.getByRole('spinbutton', { name: 'Requests a second' }).fill('2');
+		await page.getByRole('button', { name: 'Test connection' }).click();
 		await expect.element(page.getByText('MusicBrainz connection verified.')).toBeVisible();
-		await page.getByRole('button', { name: 'Save Settings' }).click();
+		await page.getByRole('button', { name: 'Save', exact: true }).click();
 		await expect.element(page.getByText('MusicBrainz settings saved.')).toBeVisible();
 
 		expect(h.invalidate).toHaveBeenCalledOnce();

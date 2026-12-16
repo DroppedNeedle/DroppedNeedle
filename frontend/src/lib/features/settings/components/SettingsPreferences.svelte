@@ -1,21 +1,48 @@
+<!--
+	Which release types artist pages show and followed artists download: the
+	Release types row on Settings > Editions and types. Choices that can't be
+	read are saved again as they show here.
+-->
+<script lang="ts" module>
+	export interface ReleaseTypeOption {
+		id: string;
+		title: string;
+		/** Said only where the name alone does not. */
+		note?: string;
+	}
+
+	export const PRIMARY_TYPES: ReleaseTypeOption[] = [
+		{ id: 'album', title: 'Album' },
+		{ id: 'ep', title: 'EP' },
+		{ id: 'single', title: 'Single' },
+		{ id: 'broadcast', title: 'Broadcast', note: 'Radio and TV sessions' },
+		{ id: 'other', title: 'Other', note: "MusicBrainz's Other type" }
+	];
+
+	export const SECONDARY_TYPES: ReleaseTypeOption[] = [
+		{ id: 'studio', title: 'Studio', note: 'No other type listed' },
+		{ id: 'compilation', title: 'Compilation' },
+		{ id: 'soundtrack', title: 'Soundtrack' },
+		{ id: 'spokenword', title: 'Spoken Word' },
+		{ id: 'interview', title: 'Interview' },
+		{ id: 'audio drama', title: 'Audio Drama' },
+		{ id: 'live', title: 'Live' },
+		{ id: 'remix', title: 'Remix' },
+		{ id: 'dj-mix', title: 'DJ-mix' },
+		{ id: 'mixtape/street', title: 'Mixtape/Street' },
+		{ id: 'demo', title: 'Demo' }
+	];
+</script>
+
 <script lang="ts">
-	import { settingsBlock } from './settingsLanding';
-	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import {
 		createSaveReleasePreferencesMutation,
 		getReleasePreferencesQuery,
 		type ReleasePreferences
 	} from '$lib/features/settings/queries/SectionSettingsQueries.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SaveBar from '$lib/ui/SaveBar.svelte';
 	import { createSettingsSection } from '$lib/ui/settingsSection.svelte';
-
-	interface ReleaseTypeOption {
-		id: string;
-		title: string;
-		description: string;
-	}
 
 	const DEFAULT_PREFERENCES: ReleasePreferences = {
 		primary_types: ['album', 'ep', 'single'],
@@ -60,71 +87,10 @@
 		},
 		{
 			normalize: sorted,
+			extraDirty: () => preferencesQuery.isError,
 			savedMessage: 'Saved. Artist pages and search results will refresh automatically.'
 		}
 	);
-
-	const primaryTypes: ReleaseTypeOption[] = [
-		{ id: 'album', title: 'Album', description: 'Release groups MusicBrainz classifies as albums' },
-		{ id: 'ep', title: 'EP', description: 'Release groups MusicBrainz classifies as EPs' },
-		{
-			id: 'single',
-			title: 'Single',
-			description: 'Release groups MusicBrainz classifies as singles'
-		},
-		{
-			id: 'broadcast',
-			title: 'Broadcast',
-			description: 'Release groups MusicBrainz classifies as broadcasts'
-		},
-		{
-			id: 'other',
-			title: 'Other',
-			description: 'Release groups MusicBrainz classifies as Other'
-		}
-	];
-
-	const secondaryTypes: ReleaseTypeOption[] = [
-		{ id: 'studio', title: 'Studio', description: 'Release groups with no listed secondary type' },
-		{
-			id: 'compilation',
-			title: 'Compilation',
-			description: 'Release groups tagged by MusicBrainz as compilations'
-		},
-		{
-			id: 'soundtrack',
-			title: 'Soundtrack',
-			description: 'Release groups tagged by MusicBrainz as soundtracks'
-		},
-		{
-			id: 'spokenword',
-			title: 'Spoken Word',
-			description: 'Release groups tagged by MusicBrainz as spoken word'
-		},
-		{
-			id: 'interview',
-			title: 'Interview',
-			description: 'Release groups tagged by MusicBrainz as interviews'
-		},
-		{
-			id: 'audio drama',
-			title: 'Audio Drama',
-			description: 'Release groups tagged by MusicBrainz as audio dramas'
-		},
-		{ id: 'live', title: 'Live', description: 'Release groups tagged by MusicBrainz as live' },
-		{ id: 'remix', title: 'Remix', description: 'Release groups tagged by MusicBrainz as remixes' },
-		{
-			id: 'dj-mix',
-			title: 'DJ-mix',
-			description: 'Release groups tagged by MusicBrainz as DJ mixes'
-		},
-		{
-			id: 'mixtape/street',
-			title: 'Mixtape/Street',
-			description: 'Release groups tagged by MusicBrainz as mixtape or street'
-		},
-		{ id: 'demo', title: 'Demo', description: 'Release groups tagged by MusicBrainz as demos' }
-	];
 
 	function toggleType(
 		draft: ReleasePreferences,
@@ -137,71 +103,44 @@
 	}
 </script>
 
-{#snippet typeTable(
+{#snippet types(
 	draft: ReleasePreferences,
-	types: ReleaseTypeOption[],
+	legend: string,
+	options: ReleaseTypeOption[],
 	category: 'primary_types' | 'secondary_types'
 )}
-	<div class="overflow-x-auto">
-		<table class="table">
-			<thead>
-				<tr>
-					<th class="w-12 text-center">
-						<span class="text-xs opacity-60">Show</span>
-					</th>
-					<th>Type</th>
-					<th class="hidden sm:table-cell">Description</th>
-				</tr>
-			</thead>
-			<tbody>
-				{#each types as type (type.id)}
-					{@const msEnabled = draft[category].includes(type.id)}
-					<tr>
-						<td class="w-12 text-center">
-							<input
-								type="checkbox"
-								class="checkbox checkbox-sm"
-								aria-label="Show {type.title}"
-								checked={msEnabled}
-								onchange={() => toggleType(draft, category, type.id)}
-							/>
-						</td>
-						<td class="font-medium">{type.title}</td>
-						<td class="text-muted hidden sm:table-cell">{type.description}</td>
-					</tr>
-				{/each}
-			</tbody>
-		</table>
-	</div>
+	<fieldset>
+		<legend class="mb-2 text-sm font-semibold">{legend}</legend>
+		<div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
+			{#each options as type (type.id)}
+				<label
+					class="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-field border border-line px-3 py-2"
+				>
+					<input
+						type="checkbox"
+						class="checkbox checkbox-sm"
+						aria-label="Show {type.title}"
+						checked={draft[category].includes(type.id)}
+						onchange={() => toggleType(draft, category, type.id)}
+					/>
+					<span class="min-w-0 text-sm leading-tight">
+						{type.title}
+						{#if type.note}<span class="block text-xs text-muted">{type.note}</span>{/if}
+					</span>
+				</label>
+			{/each}
+		</div>
+	</fieldset>
 {/snippet}
 
-<div class="space-y-5">
-	<SettingsPaneHeader
-		title="Release Types"
-		description="Choose which release types appear on artist pages and in new releases. The same choices apply to automatic downloads for followed artists. Saving a different selection starts a new baseline, so releases already present are not queued."
-	/>
-	<QueryBoundary query={section} what="the release types">
-		{#snippet children(draft)}
-			<Card {@attach settingsBlock('release-types')}>
-				<div class="mb-8">
-					<h3 class="text-xl font-semibold mb-1">Primary Types</h3>
-					<p class="text-muted mb-4 text-sm">
-						Choose the main MusicBrainz release formats to include.
-					</p>
-					{@render typeTable(draft, primaryTypes, 'primary_types')}
-				</div>
-
-				<div class="mb-8">
-					<h3 class="text-xl font-semibold mb-1">Secondary Types</h3>
-					<p class="text-muted mb-4 text-sm">
-						Choose which additional release classifications to include. Search shows them all.
-					</p>
-					{@render typeTable(draft, secondaryTypes, 'secondary_types')}
-				</div>
-
-				<!-- choices that can't be read are saved again as they show here -->
-				<SaveBar {...section.bar} dirty={section.dirty || preferencesQuery.isError} />
-			</Card>
-		{/snippet}
-	</QueryBoundary>
-</div>
+<QueryBoundary query={section} what="the release types">
+	{#snippet children(draft)}
+		<p class="text-sm text-muted">
+			What artist pages show and followed artists download. Search shows every type. Saving starts
+			afresh: releases already out are not queued.
+		</p>
+		{@render types(draft, 'Primary types', PRIMARY_TYPES, 'primary_types')}
+		{@render types(draft, 'Secondary types', SECONDARY_TYPES, 'secondary_types')}
+		<SaveBar {...section.bar} />
+	{/snippet}
+</QueryBoundary>

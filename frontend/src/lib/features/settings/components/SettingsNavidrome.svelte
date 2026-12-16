@@ -1,6 +1,12 @@
+<!--
+	The Navidrome connection, setup first: address and sign-in, Test, then
+	the switch, locked until a Test passes unless already on. Under it,
+	playlist export. The Navidrome row on Settings > Services; the setup guide
+	shows it with its own Save. Sync now reads the saved settings, so it waits
+	while an edit is unsaved.
+-->
 <script lang="ts">
-	import { settingsBlock } from './settingsLanding';
-	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
+	import { TriangleAlert } from 'lucide-svelte';
 	import { SECRET_MASK } from '$lib/ui/secretMask';
 	import {
 		createNavidromePlaylistSyncMutation,
@@ -11,7 +17,6 @@
 	import { ApiError } from '$lib/api/errors';
 	import type { components } from '$lib/api/v3/openapi';
 	import Button from '$lib/ui/Button.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SaveBar from '$lib/ui/SaveBar.svelte';
 	import SecretField from '$lib/ui/SecretField.svelte';
@@ -62,11 +67,6 @@
 		syncing = true;
 		syncResult = null;
 		try {
-			// The sync reads the saved settings, so unsaved edits are saved first.
-			if (section.dirty) {
-				await section.save();
-				if (section.dirty) return;
-			}
 			syncResult = await playlistSync.mutateAsync();
 		} catch (error) {
 			syncResult = {
@@ -90,124 +90,121 @@
 	}
 </script>
 
-<div class="space-y-5">
-	<SettingsPaneHeader
-		title="Navidrome"
-		description="Connect your Navidrome server for music streaming, recently played tracks, and favorites."
+{#snippet useSwitch(draft: { enabled: boolean })}
+	<ToggleRow
+		label="Use Navidrome"
+		description={enableLocked
+			? 'Test the connection first.'
+			: 'Play your Navidrome library here, with recently played and favourites.'}
+		bind:checked={draft.enabled}
+		disabled={enableLocked}
 	/>
-	<Card variant="bordered" {@attach settingsBlock('navidrome')}>
-		<QueryBoundary query={section} what="the Navidrome settings">
-			{#snippet children(draft)}
-				<div class="space-y-4">
+{/snippet}
+
+<QueryBoundary query={section} what="the Navidrome settings">
+	{#snippet children(draft)}
+		<div class="flex flex-col gap-4">
+			<TextField
+				label="Navidrome URL"
+				type="url"
+				mono
+				placeholder="http://navidrome:4533"
+				bind:value={draft.navidrome_url}
+				error={section.fieldError('navidrome_url', 'Navidrome URL')}
+			/>
+			<div class="grid gap-4 md:grid-cols-2">
+				<TextField
+					label="Username"
+					placeholder="Your Navidrome username"
+					bind:value={draft.username}
+					error={section.fieldError('username', 'Username')}
+				/>
+				<SecretField
+					label="Password"
+					mask={SECRET_MASK}
+					placeholder="Your Navidrome password"
+					bind:value={draft.password}
+					error={section.fieldError('password', 'Password')}
+				/>
+			</div>
+			{#if section.bar.joined}
+				<SaveBar {...section.bar} testLabel="Test connection" />
+				{@render useSwitch(draft)}
+			{:else}
+				{@render useSwitch(draft)}
+			{/if}
+
+			<section class="flex flex-col gap-3 rounded-field border border-line p-4">
+				<h4 class="dn-set-kicker">Playlist export</h4>
+				<ToggleRow
+					label="Export playlists to Navidrome"
+					description="Writes an .m3u8 file per playlist into a folder Navidrome scans, and keeps it up to date."
+					bind:checked={draft.playlist_sync_enabled}
+				/>
+				{#if draft.playlist_sync_enabled}
 					<TextField
-						label="Navidrome URL"
-						type="url"
-						placeholder="http://navidrome:4533"
-						bind:value={draft.navidrome_url}
-						error={section.fieldError('navidrome_url', 'Navidrome URL')}
+						label="Playlist folder"
+						mono
+						placeholder="/music/playlists"
+						help="A folder inside the music library Navidrome scans."
+						bind:value={draft.playlist_sync_path}
+						error={section.fieldError('playlist_sync_path', 'Playlist folder')}
 					/>
-
-					<TextField
-						label="Username"
-						placeholder="Your Navidrome username"
-						bind:value={draft.username}
-						error={section.fieldError('username', 'Username')}
+					<SelectField
+						label="Which playlists"
+						bind:value={draft.playlist_sync_scope}
+						options={[
+							{ value: 'public', label: 'Public playlists only' },
+							{ value: 'all', label: 'All playlists' }
+						]}
+						error={section.fieldError('playlist_sync_scope', 'Which playlists')}
 					/>
-
-					<SecretField
-						label="Password"
-						mask={SECRET_MASK}
-						placeholder="Your Navidrome password"
-						bind:value={draft.password}
-						error={section.fieldError('password', 'Password')}
-					/>
-
-					<ToggleRow
-						label="Enable Navidrome Integration"
-						description={enableLocked
-							? 'Test the connection first.'
-							: 'Stream music, view recently played, and browse your Navidrome library'}
-						bind:checked={draft.enabled}
-						disabled={enableLocked}
-					/>
-
-					<div class="divider"></div>
-
-					<div>
-						<h3 class="font-medium">Playlist Sync</h3>
-						<p class="text-xs text-muted mt-1 whitespace-normal">
-							Sync DroppedNeedle playlists to Navidrome - DroppedNeedle writes an
-							<code>.m3u8</code> file per playlist into a folder Navidrome scans, and refreshes them in
-							the background as playlists change.
+					{#if draft.playlist_sync_scope === 'all'}
+						<p class="flex items-start gap-2 text-sm">
+							<TriangleAlert class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+							<span>All playlists makes private ones visible to everyone on Navidrome.</span>
 						</p>
-					</div>
-
-					<ToggleRow
-						label="Export playlists to Navidrome"
-						description="Nothing is written until this is on and the settings are saved"
-						bind:checked={draft.playlist_sync_enabled}
-					/>
-
-					{#if draft.playlist_sync_enabled}
-						<TextField
-							label="Playlist folder"
-							placeholder="/music/playlists"
-							help="An absolute path inside the DroppedNeedle container that must sit inside the same music library tree Navidrome scans. Track paths are written relative to this folder, so both apps have to see the same folder-to-track relationship."
-							bind:value={draft.playlist_sync_path}
-							error={section.fieldError('playlist_sync_path', 'Playlist folder')}
-						/>
-
-						<SelectField
-							label="Which playlists"
-							bind:value={draft.playlist_sync_scope}
-							options={[
-								{ value: 'public', label: 'Public playlists only' },
-								{ value: 'all', label: 'All playlists' }
-							]}
-							help="Navidrome does not scope an imported playlist to a user, so anything exported is visible to everyone on that server. &quot;All playlists&quot; therefore publishes other users' private playlists too. To have them correctly scoped to a user on Navidrome, imported playlists can be assigned to a user (and made private or public) within the Navidrome dashboard."
-							error={section.fieldError('playlist_sync_scope', 'Which playlists')}
-						/>
-
-						<ToggleRow
-							label="Remove exported files when a playlist is removed from DroppedNeedle, or when a playlist is made private and only public playlists are exported"
-							description="Only files exported from DroppedNeedle are ever removed. Other playlists in the same folder are never removed."
-							bind:checked={draft.playlist_sync_remove_deleted}
-						/>
-
-						{#if syncResult}
-							<div
-								class="alert"
-								class:alert-success={syncResult.success}
-								class:alert-error={!syncResult.success}
-							>
-								<div class="min-w-0 whitespace-normal break-words">
-									<span>{syncResult.message}</span>
-									{#if syncResult.removal_failures}
-										<p class="text-xs mt-1">
-											Files that could not be removed are still visible in Navidrome. They will be
-											retried on the next sync. Check the folder's permissions if this persists.
-										</p>
-									{/if}
-								</div>
-							</div>
-						{/if}
-
-						<div class="flex justify-start">
-							<Button
-								variant="outline"
-								size="sm"
-								loading={syncing}
-								disabled={section.saving || !draft.playlist_sync_path}
-								onclick={syncPlaylists}
-							>
-								Sync Now
-							</Button>
-						</div>
 					{/if}
+					<ToggleRow
+						label="Remove playlists I delete or hide"
+						description="Only files DroppedNeedle exported."
+						bind:checked={draft.playlist_sync_remove_deleted}
+					/>
+					<div class="flex flex-wrap items-center gap-3">
+						<Button
+							variant="outline"
+							size="sm"
+							loading={syncing}
+							locked={section.dirty
+								? 'Save first: Sync now uses the saved settings.'
+								: !draft.playlist_sync_path
+									? 'Add a playlist folder first.'
+									: null}
+							onclick={syncPlaylists}
+						>
+							Sync now
+						</Button>
+						{#if syncResult}
+							<p
+								class="min-w-0 flex-1 text-sm"
+								class:text-success={syncResult.success}
+								class:text-error={!syncResult.success}
+								role="status"
+							>
+								{syncResult.message}
+								{#if syncResult.removal_failures}
+									Some files couldn't be removed and still show in Navidrome; the next sync tries
+									again. Check the folder's permissions if this keeps happening.
+								{/if}
+							</p>
+						{/if}
+					</div>
+				{/if}
+			</section>
 
-					<SaveBar {...section.bar} testLabel="Test connection" />
-				</div>
-			{/snippet}
-		</QueryBoundary>
-	</Card>
-</div>
+			{#if !section.bar.joined}
+				<SaveBar {...section.bar} testLabel="Test connection" />
+			{/if}
+		</div>
+	{/snippet}
+</QueryBoundary>

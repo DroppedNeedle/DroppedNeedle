@@ -3,17 +3,23 @@
 // block drawn as a row takes its title and icon from here too.
 // Only /settings loads this file; where each block lives is in
 // `state/settingsPages.ts`.
+import type { Component } from 'svelte';
 import {
 	AudioLines,
 	Blocks,
+	CalendarClock,
+	CloudDownload,
 	CopyCheck,
+	Disc3,
 	Download,
 	Fingerprint,
 	FolderDown,
 	FolderOpen,
 	Gem,
+	Globe,
 	HardDrive,
 	Image,
+	Images,
 	ListChecks,
 	ListOrdered,
 	MicVocal,
@@ -21,11 +27,18 @@ import {
 	RefreshCw,
 	RotateCcw,
 	Rss,
+	Search,
 	SlidersHorizontal,
+	Tags,
 	TextCursorInput,
 	TrendingUp
 } from 'lucide-svelte';
 import type { KitIcon } from '$lib/ui/Button.svelte';
+import JellyfinIcon from '$lib/media/icons/JellyfinIcon.svelte';
+import NavidromeIcon from '$lib/media/icons/NavidromeIcon.svelte';
+import PlexIcon from '$lib/media/icons/PlexIcon.svelte';
+import SpotifyIcon from '$lib/media/icons/SpotifyIcon.svelte';
+import YouTubeIcon from '$lib/media/icons/YouTubeIcon.svelte';
 import {
 	SETTINGS_BLOCKS,
 	SETTINGS_GROUPS,
@@ -34,14 +47,16 @@ import {
 	type SettingsBlockId
 } from '../state/settingsPages';
 
+type RowIcon = KitIcon | Component<{ class?: string }>;
+
 /** A setting's label on screen, then other words for it. */
 type Setting = readonly [label: string, words?: string];
 
 interface SearchBlock {
 	/** The block's name: its row's title, and what search shows. */
 	label: string;
-	/** Its row's icon, on a page drawn as rows. */
-	icon?: KitIcon;
+	/** Its row's icon, on a page drawn as rows: a Lucide icon or a service's own mark. */
+	icon?: RowIcon;
 	words?: string;
 	settings?: readonly Setting[];
 }
@@ -87,12 +102,6 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 			['Move sidecar files', 'on import lyrics cue booklet']
 		]
 	},
-	acoustid: {
-		label: 'AcoustID',
-		icon: Fingerprint,
-		words: 'fingerprint identify untagged',
-		settings: [['AcoustID application key', 'api key'], ['AcoustID user key']]
-	},
 	'import-folder': {
 		label: 'Import folder',
 		icon: FolderDown,
@@ -111,39 +120,69 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 		words: 'audio analysis similar sounds like',
 		settings: [['Analyse how tracks sound', 'analyze']]
 	},
-	'online-lyrics': {
-		label: 'Online lyrics',
-		icon: MicVocal,
-		words: 'look up lyrics lrclib synced'
+	'musicbrainz-source': {
+		label: 'MusicBrainz source',
+		icon: Globe,
+		words: 'musicbrainz metadata mirror brainzmash mb source community official server',
+		settings: [
+			['MusicBrainz data source', 'brainzmash official mirror community'],
+			['API address', 'endpoint url'],
+			['Requests a second', 'rate limit']
+		]
+	},
+	acoustid: {
+		label: 'AcoustID',
+		icon: Fingerprint,
+		words: 'fingerprint identify untagged',
+		settings: [['AcoustID application key', 'api key'], ['AcoustID user key']]
+	},
+	'artist-images': {
+		label: 'Artist images',
+		icon: Images,
+		words: 'theaudiodb audiodb fanart logos banners advanced',
+		settings: [
+			['Use TheAudioDB', 'audiodb enabled'],
+			['TheAudioDB key', 'api key premium'],
+			['Search by name when the ID finds nothing', 'name search fallback'],
+			['Load images straight from TheAudioDB', 'direct remote images privacy cdn']
+		]
 	},
 	'local-covers': {
 		label: 'Local covers first',
 		icon: Image,
 		words: 'prefer local covers cover art artwork album art folder.jpg embedded'
 	},
+	'online-lyrics': {
+		label: 'Online lyrics',
+		icon: MicVocal,
+		words: 'look up lyrics lrclib synced'
+	},
 	'edition-choice': {
-		label: 'Edition preferences',
-		words: 'edition remaster deluxe vinyl cd original pressing',
+		label: 'Edition choice',
+		icon: Disc3,
+		words: 'edition preferences remaster deluxe vinyl cd original pressing',
 		settings: [
 			['Release status', 'official bootleg promotion'],
 			['Format', 'cd vinyl digital'],
 			['Countries', 'country region'],
 			['Release date', 'oldest newest'],
-			['Standard or deluxe', 'bonus tracks']
+			['Standard or deluxe', 'bonus tracks'],
+			['Avoid unless nothing else fits', 'live compilation remix soundtrack demo']
 		]
 	},
 	'release-types': {
-		label: 'Release Types',
-		words: 'album ep single',
+		label: 'Release types',
+		icon: Tags,
+		words: 'album ep single followed artists',
 		settings: [
-			['Primary Types', 'album ep single broadcast'],
-			['Secondary Types', 'live compilation remix soundtrack demo mixtape']
+			['Primary types', 'album ep single broadcast'],
+			['Secondary types', 'live compilation remix soundtrack demo mixtape']
 		]
 	},
 	'source-order': {
 		label: 'Order',
 		icon: ListOrdered,
-		words: 'source priority first fallback'
+		words: 'source priority first fallback download client'
 	},
 	slskd: {
 		label: 'slskd',
@@ -188,10 +227,27 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 			['Downloads folder', 'path']
 		]
 	},
+	'usenet-search': {
+		label: 'Usenet search',
+		icon: Search,
+		words: 'usenet search indexers prowlarr newznab backend',
+		settings: [
+			['Search via', 'backend individual indexers prowlarr'],
+			['Add indexer', 'newznab'],
+			['Prowlarr URL', 'address'],
+			['Prowlarr API key'],
+			['Use Prowlarr']
+		]
+	},
 	'plugin-sources': {
 		label: 'Plugin sources',
 		icon: Blocks,
 		words: 'plugin download source'
+	},
+	'setup-checklist': {
+		label: 'Setup checklist',
+		icon: ListChecks,
+		words: 'setup guide getting started onboarding'
 	},
 	quality: {
 		label: 'Quality',
@@ -224,6 +280,17 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 		words: 'manual review choose release',
 		settings: [['When to let me pick a copy']]
 	},
+	'failed-requests': {
+		label: 'Failed requests',
+		icon: RotateCcw,
+		words: 'wanted watcher failed requests missing',
+		settings: [
+			['Watch failed requests'],
+			['Download when a verified copy appears'],
+			['Also watch albums with missing tracks', 'incomplete'],
+			['Albums checked per sweep']
+		]
+	},
 	'download-behaviour': {
 		label: 'Download behaviour',
 		icon: SlidersHorizontal,
@@ -239,47 +306,146 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 			['Usenet retention (days)', 'old releases']
 		]
 	},
-	'failed-requests': {
-		label: 'Failed requests',
-		icon: RotateCcw,
-		words: 'wanted watcher failed requests missing',
+	jellyfin: {
+		label: 'Jellyfin',
+		icon: JellyfinIcon,
+		words: 'media server',
 		settings: [
-			['Watch failed requests'],
-			['Download when a verified copy appears'],
-			['Also watch albums with missing tracks', 'incomplete'],
-			['Albums checked per sweep']
+			['Jellyfin URL', 'address'],
+			['API key'],
+			['User'],
+			['Use Jellyfin', 'enable'],
+			['Sign in with Jellyfin', 'login']
 		]
 	},
-	'setup-checklist': {
-		label: 'Setup checklist',
-		icon: ListChecks,
-		words: 'setup guide getting started onboarding'
+	navidrome: {
+		label: 'Navidrome',
+		icon: NavidromeIcon,
+		words: 'media server subsonic',
+		settings: [
+			['Navidrome URL', 'address'],
+			['Username'],
+			['Password'],
+			['Use Navidrome', 'enable integration'],
+			['Export playlists to Navidrome', 'playlist sync'],
+			['Playlist folder'],
+			['Which playlists'],
+			['Remove playlists I delete or hide', 'exported files']
+		]
 	},
-	'usenet-search': {
-		label: 'Search via',
-		words: 'usenet search indexers prowlarr newznab backend'
+	plex: {
+		label: 'Plex',
+		icon: PlexIcon,
+		words: 'media server',
+		settings: [
+			['Plex URL', 'address'],
+			['Plex token', 'key'],
+			['Music libraries'],
+			['Use Plex', 'enable integration'],
+			['Allow sign-in with Plex', 'login']
+		]
 	},
-	'newznab-indexers': {
-		label: 'Individual indexers',
-		words: 'indexer newznab usenet add indexer'
+	youtube: {
+		label: 'YouTube',
+		icon: YouTubeIcon,
+		words: 'video links',
+		settings: [
+			['Use YouTube', 'enable'],
+			['YouTube API key'],
+			['Find links automatically', 'youtube api'],
+			['Lookups a day', 'daily quota limit']
+		]
 	},
-	prowlarr: {
-		label: 'Prowlarr',
-		words: 'indexer usenet',
-		settings: [['URL', 'address'], ['API key']]
+	lastfm: {
+		label: 'Last.fm',
+		icon: Radio,
+		words: 'lastfm scrobble scrobbling now playing',
+		settings: [['Allow Last.fm scrobbling'], ['API key'], ['Shared secret']]
+	},
+	listenbrainz: {
+		label: 'ListenBrainz',
+		icon: AudioLines,
+		words: 'recommendations scrobble popular lists genres',
+		settings: [['ListenBrainz recommendations']]
+	},
+	spotify: {
+		label: 'Spotify',
+		icon: SpotifyIcon,
+		words: 'playlist import liked songs',
+		settings: [
+			['Client ID'],
+			['Client secret'],
+			['Redirect address (optional)', 'redirect origin uri'],
+			['Use Spotify', 'enable integration']
+		]
+	},
+	'live-events': {
+		label: 'Live events',
+		icon: CalendarClock,
+		words: 'concerts gigs tours',
+		settings: [
+			['Show live events', 'enable'],
+			['Search for concerts by', 'followed artists library'],
+			['Event sources', 'jambase ticketmaster skiddle'],
+			['Check for new events daily at', 'time']
+		]
 	},
 	'lidarr-import': {
-		label: 'Connection',
-		words: 'lidarr',
-		settings: [['URL', 'address'], ['API key']]
+		label: 'Lidarr import',
+		icon: CloudDownload,
+		words: 'lidarr monitored artists follow sync',
+		settings: [['Lidarr URL', 'address'], ['Lidarr API key'], ['Import artists', 'artist sync']]
 	},
-	'lidarr-sync': {
-		label: 'Artist sync',
-		words: 'lidarr monitored artists follow'
+	accounts: {
+		label: 'Accounts',
+		words: 'users user management accounts people roles members',
+		settings: [
+			['Create User', 'new user add'],
+			['Role', 'admin trusted user'],
+			['Import', 'import users'],
+			['Sign out everywhere'],
+			['Delete user']
+		]
+	},
+	'default-limits': {
+		label: 'Default limits',
+		words: 'quota defaults limits',
+		settings: [['Requests'], ['Window (days)'], ['Storage (GB)']]
+	},
+	passwords: {
+		label: 'Passwords',
+		words: 'password security',
+		settings: [
+			['Minimum password length'],
+			['Check passwords against Have I Been Pwned', 'hibp breach'],
+			['Local database path (optional)', 'hibp']
+		]
+	},
+	'single-sign-on': {
+		label: 'Single sign-on',
+		words: 'sso oidc oauth authentik keycloak login',
+		settings: [
+			['Issuer URL'],
+			['Client ID'],
+			['Client Secret'],
+			['Redirect URI'],
+			['Scopes'],
+			['Allow login with SSO'],
+			['Go straight to SSO']
+		]
+	},
+	'library-downloads': {
+		label: 'Library downloads',
+		words: 'download zip export who can download'
+	},
+	'share-links': {
+		label: 'Share links',
+		words: 'share guest jam link',
+		settings: [['Longest a link lasts', 'expire days']]
 	},
 	'music-apps': {
-		label: 'Protocols',
-		words: 'music apps subsonic symfonium finamp streaming',
+		label: 'Music apps',
+		words: 'protocols connect apps subsonic symfonium finamp streaming',
 		settings: [
 			['OpenSubsonic API', 'subsonic symfonium feishin'],
 			['Jellyfin-compatible API', 'finamp jellify'],
@@ -288,10 +454,9 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 			['Max bitrate (kbps)', 'transcode']
 		]
 	},
-	'share-links': {
-		label: 'Share links',
-		words: 'share guest jam link',
-		settings: [['Longest a link lasts', 'expire days']]
+	'app-passwords': {
+		label: 'App-passwords',
+		words: 'connected app password revoke'
 	},
 	'sign-in-from-apps': {
 		label: 'Sign-in from apps',
@@ -303,93 +468,39 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 			['Return addresses', 'redirect']
 		]
 	},
-	'app-passwords': {
-		label: 'Connected app-passwords',
-		words: 'app password revoke'
+	'api-keys': {
+		label: 'API keys',
+		words: 'token dashboard script',
+		settings: [['Create API key'], ['Scope'], ['Expires']]
 	},
-	jellyfin: {
-		label: 'Jellyfin',
-		words: 'media server',
-		settings: [
-			['Jellyfin URL', 'address'],
-			['API key'],
-			['User'],
-			['User ID'],
-			['Use Jellyfin'],
-			['Sign in with Jellyfin', 'login']
-		]
+	'wrapped-api': {
+		label: 'Wrapped API',
+		words: 'year in review newsletterr stats',
+		settings: [['API key']]
 	},
-	navidrome: {
-		label: 'Navidrome',
-		words: 'media server subsonic',
-		settings: [
-			['Navidrome URL', 'address'],
-			['Username'],
-			['Password'],
-			['Enable Navidrome Integration'],
-			['Playlist Sync'],
-			['Export playlists to Navidrome', 'playlist sync'],
-			['Playlist folder'],
-			['Which playlists']
-		]
+	'home-layout': {
+		label: 'Home layout',
+		words: 'home page house layout personalization',
+		settings: [['House layout'], ['Edit house layout']]
 	},
-	plex: {
-		label: 'Plex',
-		words: 'media server',
-		settings: [
-			['Plex URL', 'address'],
-			['Plex Token', 'key'],
-			['Enable Plex integration'],
-			['Allow login with Plex', 'sign in']
-		]
+	'code-cards': {
+		label: 'Code cards',
+		words: 'custom cards html javascript widgets personalization',
+		settings: [['Code cards']]
 	},
-	youtube: {
-		label: 'YouTube',
-		words: 'video',
-		settings: [
-			['Enable YouTube'],
-			['API Key'],
-			['Enable YouTube API'],
-			['Daily Quota Limit', 'quota']
-		]
+	'named-feeds': {
+		label: 'Named feeds',
+		words: 'named read-only feeds feed code cards json'
 	},
-	lastfm: {
-		label: 'Last.fm',
-		words: 'lastfm scrobble scrobbling now playing',
-		settings: [['Allow Last.fm scrobbling'], ['API key'], ['Shared secret']]
-	},
-	listenbrainz: {
-		label: 'ListenBrainz',
-		words: 'recommendations scrobble',
-		settings: [['ListenBrainz recommendations']]
-	},
-	spotify: {
-		label: 'Spotify',
-		words: 'playlist import liked songs',
-		settings: [
-			['Client ID'],
-			['Client Secret'],
-			['Redirect Origin (optional)', 'redirect uri'],
-			['Enable Spotify integration']
-		]
-	},
-	'live-events': {
-		label: 'Live Events',
-		words: 'concerts gigs tours',
-		settings: [
-			['Enable live events'],
-			['Event sources', 'jambase ticketmaster skiddle'],
-			['Check for new events daily at', 'time']
-		]
+	'site-css': {
+		label: 'Site CSS',
+		words: 'appearance custom css style theme',
+		settings: [['Let people add their own CSS', 'user css'], ['Site CSS'], ['Editor helpers']]
 	},
 	'buy-links': {
 		label: 'Buy links',
-		words: 'where to buy bandcamp itunes store shop',
+		words: 'get it where to buy bandcamp itunes store shop',
 		settings: [['Store region', 'country']]
-	},
-	'support-development': {
-		label: 'Support development',
-		words: 'donate ko-fi github sponsors'
 	},
 	'discover-sections': {
 		label: 'Discover',
@@ -403,129 +514,13 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 		label: 'Sidebar',
 		words: 'services navigation menu'
 	},
-	'site-css': {
-		label: 'Appearance',
-		words: 'custom css style theme',
-		settings: [['Let people add their own CSS', 'user css'], ['Site CSS'], ['Editor helpers']]
-	},
-	'home-layout': {
-		label: 'Home layout',
-		words: 'home page house layout',
-		settings: [['House layout'], ['Edit house layout']]
-	},
-	'code-cards': {
-		label: 'Custom cards',
-		words: 'html javascript widgets',
-		settings: [['Code cards']]
-	},
-	'named-feeds': {
-		label: 'Named read-only feeds',
-		words: 'feed code cards json'
-	},
 	status: {
-		label: 'Health',
-		words: 'status problems warnings errors wrong'
-	},
-	'cached-data': {
-		label: 'Cache management',
-		words: 'cache clear provider data disk',
-		settings: [['Provider data'], ['Library images', 'covers artwork'], ['Clear cache']]
-	},
-	'musicbrainz-source': {
-		label: 'MusicBrainz',
-		words: 'metadata mirror brainzmash mb source',
-		settings: [
-			['BrainzMash', 'privacy'],
-			['Rate Limit (requests/sec)', 'rate']
-		]
-	},
-	accounts: {
-		label: 'User Management',
-		words: 'users accounts people roles members',
-		settings: [
-			['Create User', 'new user add'],
-			['Role', 'admin trusted user'],
-			['Import', 'import users'],
-			['Sign out everywhere'],
-			['Delete user']
-		]
-	},
-	'default-limits': {
-		label: 'Quota defaults',
-		words: 'quota limits',
-		settings: [['Requests'], ['Window (days)'], ['Storage (GB)']]
-	},
-	'backup-schedule': {
-		label: 'Back up every night',
-		words: 'backup nightly schedule',
-		settings: [['Second folder', 'copy disk']]
-	},
-	'saved-copies': {
-		label: 'Backups',
-		words: 'backup restore check saved copies'
-	},
-	passwords: {
-		label: 'Password Security',
-		words: 'password',
-		settings: [
-			['Minimum password length'],
-			['Check passwords against Have I Been Pwned', 'hibp breach'],
-			['Local database path (optional)', 'hibp']
-		]
-	},
-	'library-downloads': {
-		label: 'Library downloads',
-		words: 'download zip export who can download'
-	},
-	hsts: {
-		label: 'HTTP Strict Transport Security (HSTS)',
-		words: 'https hsts',
-		settings: [['Max-Age (seconds)'], ['Include Subdomains'], ['Preload']]
-	},
-	'content-policy': {
-		label: 'Content-security policy',
-		words: 'csp frame iframe embed',
-		settings: [['Policy', 'enforce report only'], ['Allowed to frame DroppedNeedle']]
-	},
-	'public-address': {
-		label: 'Public address',
-		words: 'domain url hostname reverse proxy',
-		settings: [['Addresses']]
-	},
-	'single-sign-on': {
-		label: 'Single Sign-On (OIDC)',
-		words: 'sso oidc oauth authentik keycloak login',
-		settings: [
-			['Issuer URL'],
-			['Client ID'],
-			['Client Secret'],
-			['Redirect URI'],
-			['Scopes'],
-			['Allow login with SSO'],
-			['Go straight to SSO']
-		]
-	},
-	'api-keys': {
-		label: 'API Keys',
-		words: 'token dashboard script',
-		settings: [['Create API key'], ['Scope'], ['Expires']]
-	},
-	'installed-plugins': {
-		label: 'Plugins',
-		words: 'installed plugins extensions'
-	},
-	'install-plugin': {
-		label: 'Install from GitHub',
-		words: 'install plugin'
-	},
-	'wrapped-api': {
-		label: 'Wrapped API',
-		words: 'year in review newsletterr stats',
-		settings: [['API key']]
+		label: 'Status',
+		words: 'health problems warnings errors wrong'
 	},
 	diagnostics: {
 		label: 'Diagnostics',
-		words: 'debug stats',
+		words: 'debug stats support bundle logs',
 		settings: [
 			['Outbound provider calls'],
 			['Rate limits'],
@@ -534,24 +529,55 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 			['Recent problems', 'errors log']
 		]
 	},
-	'artist-images': {
-		label: 'AudioDB Images',
-		words: 'artist images theaudiodb fanart logos',
-		settings: [
-			['AudioDB Enabled'],
-			['API Key'],
-			['Name Search Fallback'],
-			['Direct Remote Images', 'privacy cdn']
-		]
+	'backup-schedule': {
+		label: 'Schedule',
+		words: 'backup nightly schedule back up every night',
+		settings: [['Second folder', 'copy disk']]
+	},
+	'saved-copies': {
+		label: 'Saved copies',
+		words: 'backups backup restore check'
+	},
+	'cached-data': {
+		label: 'Cached data',
+		words: 'cache management clear provider data disk',
+		settings: [['Provider data'], ['Library images', 'covers artwork'], ['Clear cache']]
 	},
 	retention: {
 		label: 'Retention',
-		words: 'history clean up prune',
+		words: 'history clean up prune advanced',
 		settings: [['Request History (days)'], ['Ignored Albums (days)'], ['Clean-up Interval (hours)']]
 	},
+	'public-address': {
+		label: 'Public address',
+		words: 'domain url hostname reverse proxy origin not allowed',
+		settings: [['Addresses']]
+	},
+	'content-policy': {
+		label: 'Content policy',
+		words: 'content-security policy csp frame iframe embed',
+		settings: [['Policy', 'enforce report only'], ['Allowed to frame DroppedNeedle']]
+	},
+	hsts: {
+		label: 'HTTPS only (HSTS)',
+		words: 'http strict transport security https hsts',
+		settings: [['Max-Age (seconds)'], ['Include Subdomains'], ['Preload']]
+	},
+	'installed-plugins': {
+		label: 'Installed',
+		words: 'installed plugins extensions'
+	},
+	'install-plugin': {
+		label: 'Install from GitHub',
+		words: 'install plugin'
+	},
 	version: {
-		label: 'DroppedNeedle',
-		words: 'version update release check for updates'
+		label: 'Version',
+		words: 'droppedneedle version update release check for updates'
+	},
+	'support-development': {
+		label: 'Support development',
+		words: 'donate ko-fi github sponsors'
 	}
 };
 
@@ -561,7 +587,7 @@ export function blockTitle(block: SettingsBlockId): string {
 }
 
 /** A block's row icon, where its page is drawn as rows. */
-export function blockIcon(block: SettingsBlockId): KitIcon | undefined {
+export function blockIcon(block: SettingsBlockId): RowIcon | undefined {
 	return SEARCH[block].icon;
 }
 
@@ -595,7 +621,7 @@ export function searchSettings(query: string, isAdmin: boolean): SettingsMatch[]
 		const pageId = SETTINGS_BLOCKS[block];
 		if (!canOpenSettingsPage(pageId, isAdmin)) continue;
 		const page = SETTINGS_PAGES[pageId];
-		const place = `${SETTINGS_GROUPS[page.group].label} / ${page.label}`;
+		const place = `${SETTINGS_GROUPS[page.group]} / ${page.label}`;
 		const around = `${entry.label} ${entry.words ?? ''} ${page.label}`;
 		const rows: Setting[] = [[entry.label], ...(entry.settings ?? [])];
 		rows.forEach(([label, extra], index) => {

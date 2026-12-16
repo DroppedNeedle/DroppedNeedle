@@ -34,9 +34,7 @@ describe('SettingsEditions', () => {
 
 		await renderWithQuery(SettingsEditions, {});
 
-		await expect
-			.element(page.getByText(/Best-guess file organization is configured in/))
-			.toBeVisible();
+		await expect.element(page.getByText(/How files are organized is set in/)).toBeVisible();
 		await expect
 			.element(page.getByRole('link', { name: /Library Management > Rules/ }))
 			.toBeVisible();

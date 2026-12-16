@@ -126,7 +126,7 @@
 
 {#snippet settingsLink()}
 	{#if authStore.isAdmin}
-		<a class="link" href={settingsPageHref('download-client')}>Download settings</a>
+		<a class="link" href={settingsPageHref('sources')}>Download settings</a>
 	{:else}
 		Ask an admin to set up a download source.
 	{/if}

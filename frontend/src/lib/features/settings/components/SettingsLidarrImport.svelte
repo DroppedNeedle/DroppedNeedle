@@ -1,14 +1,15 @@
+<!--
+	Lidarr import: the Lidarr import row on Settings > Services. Its address
+	and key, Test, then artist sync, which copies Lidarr's monitored artists
+	into your follows once the connection is saved. Lidarr itself is only
+	read.
+-->
 <script lang="ts">
-	import { settingsBlock } from './settingsLanding';
-	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
-	import { CloudDownload } from 'lucide-svelte';
-
 	import { getLidarrImportConfigQuery } from '$lib/features/settings/queries/lidarr-import.svelte';
 	import {
 		createSaveLidarrConfigMutation,
 		createTestLidarrMutation
 	} from '$lib/features/settings/queries/lidarr-import.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SaveBar from '$lib/ui/SaveBar.svelte';
 	import SecretField from '$lib/ui/SecretField.svelte';
@@ -30,7 +31,9 @@
 			test: async (draft) => {
 				const result = await test.mutateAsync(draft);
 				return { passed: result.valid, message: result.message };
-			}
+			},
+			blocked: (draft) =>
+				draft.url.trim() ? null : { field: 'url', reason: 'Add the Lidarr URL.' }
 		}
 	);
 	useSuggestion(
@@ -46,52 +49,27 @@
 	);
 </script>
 
-<section class="space-y-4">
-	<SettingsPaneHeader
-		title="Lidarr Import"
-		description="Sync your monitored Lidarr artists into your follows, so you don't have to re-follow them by hand. Lidarr stays independent - this reads your monitored list, it doesn't manage anything."
-	/>
-
-	<Card variant="bordered" padding="none" {@attach settingsBlock('lidarr-import')}>
-		<div>
-			<div class="flex items-center gap-3 p-4">
-				<div class="grid size-12 place-items-center rounded-2xl bg-base-300/60">
-					<CloudDownload class="size-6 text-accent" aria-hidden="true" />
-				</div>
-				<div>
-					<h3 class="text-lg font-bold">Connection</h3>
-					<p class="text-sm text-muted">
-						Save your Lidarr address and API key to unlock artist sync below.
-					</p>
-				</div>
+<QueryBoundary query={section} what="the Lidarr connection">
+	{#snippet children(draft)}
+		<div class="flex flex-col gap-4">
+			<div class="grid gap-4 md:grid-cols-2">
+				<TextField
+					label="Lidarr URL"
+					mono
+					placeholder="http://lidarr:8686"
+					bind:value={draft.url}
+					error={section.fieldError('url', 'Lidarr URL')}
+				/>
+				<SecretField
+					label="Lidarr API key"
+					mask={SECRET_MASK}
+					placeholder="Lidarr, Settings, General, API Key"
+					bind:value={draft.api_key}
+					error={section.fieldError('api_key', 'Lidarr API key')}
+				/>
 			</div>
-
-			<QueryBoundary query={section} what="the Lidarr connection">
-				{#snippet children(draft)}
-					<div class="space-y-4 border-t border-base-300 p-5">
-						<TextField
-							label="URL"
-							mono
-							placeholder="http://lidarr:8686"
-							help="Your Lidarr address. A plain http:// LAN URL is fine."
-							bind:value={draft.url}
-							error={section.fieldError('url', 'URL')}
-						/>
-
-						<SecretField
-							label="API key"
-							mask={SECRET_MASK}
-							placeholder="Lidarr → Settings → General → Security → API Key"
-							bind:value={draft.api_key}
-							error={section.fieldError('api_key', 'API key')}
-						/>
-
-						<SaveBar {...section.bar} disabled={!draft.url.trim()} />
-					</div>
-				{/snippet}
-			</QueryBoundary>
+			<SaveBar {...section.bar} testLabel="Test connection" />
+			<LidarrImportSyncCard {unlocked} />
 		</div>
-	</Card>
-
-	<LidarrImportSyncCard {unlocked} />
-</section>
+	{/snippet}
+</QueryBoundary>

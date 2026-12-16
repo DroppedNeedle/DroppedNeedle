@@ -4,14 +4,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import type { DownloadPolicySettings } from '$lib/features/downloads/queries/DownloadClientsQueries.svelte';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
+import { fakeApi, type FakeRoutes } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
-import { SECRET_MASK } from '$lib/ui/secretMask';
 
 import type { QualityRecipeEntry } from './acquisition/qualityRecipeModel';
-import SettingsDownloadClients from './SettingsDownloadClients.svelte';
-
-type Deemix = RouteData<'GET /api/v3/acquire/deemix/status'>;
+import SettingsQuality from './SettingsQuality.svelte';
 
 const LOADING = () => new Promise<never>(() => {});
 
@@ -52,70 +49,11 @@ const basePolicy: DownloadPolicySettings = {
 	quality_recipe_error: null
 };
 
-const signedIn: Deemix = {
-	enabled: true,
-	configured: true,
-	reachable: true,
-	deezer_reachable: true,
-	signed_in: true,
-	sign_in_offered: false,
-	account_quality: 'flac',
-	best_quality: 'flac',
-	webui_version: '4.8.0',
-	deemix_version: '3.14.1',
-	message: 'Connected',
-	warnings: []
-};
-
-const slskd = {
-	enabled: true,
-	url: 'http://slskd:5030',
-	api_key: SECRET_MASK,
-	downloads_subpath: '',
-	slskd_incomplete_mount: ''
-};
-
 // Everything the page reads; a test overrides what it is about.
 function routes(policy: DownloadPolicySettings = basePolicy): FakeRoutes {
 	return {
-		'GET /api/v3/settings/download-client/config': slskd,
-		'GET /api/v3/acquire/slskd/status': LOADING,
-		'GET /api/v3/settings/download-clients/sabnzbd': {
-			enabled: false,
-			url: '',
-			api_key: '',
-			category: '',
-			downloads_mount: '/sabnzbd-downloads',
-			priority: 0
-		},
-		'GET /api/v3/acquire/sabnzbd/status': LOADING,
-		'GET /api/v3/settings/download-clients/nzbget': {
-			enabled: false,
-			url: '',
-			username: '',
-			password: '',
-			category: '',
-			downloads_mount: '/nzbget-downloads'
-		},
-		'GET /api/v3/acquire/nzbget/status': LOADING,
-		'GET /api/v3/settings/download-clients/deemix': {
-			enabled: true,
-			url: 'http://deemix:6595',
-			downloads_mount: '/deemix-downloads'
-		},
-		'GET /api/v3/acquire/deemix/status': signedIn,
-		'GET /api/v3/settings/download-clients/source-priority': {
-			order: ['deezer', 'soulseek', 'usenet']
-		},
-		'GET /api/v3/plugins/sources': { sources: [] },
 		'GET /api/v3/settings/download-clients/wanted': LOADING,
-		'GET /api/v3/settings/download-clients/policy': policy,
-		'GET /api/v3/settings/indexers': LOADING,
-		'GET /api/v3/settings/indexers/search-backend': LOADING,
-		'GET /api/v3/settings/prowlarr/config': LOADING,
-		'GET /api/v3/settings/library': LOADING,
-		'GET /api/v3/library/scan/runs/history': LOADING,
-		'GET /api/v3/home/integration-status': LOADING
+		'GET /api/v3/settings/download-clients/policy': policy
 	};
 }
 
@@ -142,71 +80,13 @@ beforeEach(() => {
 
 afterEach(() => authStore.clear());
 
-describe('Settings > Download Client', () => {
-	it("shows on each client's folded row how it is doing", async () => {
-		fakeApi({
-			...routes(),
-			'GET /api/v3/acquire/deemix/status': {
-				...signedIn,
-				account_quality: 'mp3_128',
-				best_quality: null,
-				warnings: ['quality_not_taken']
-			}
-		});
-		const view = await renderWithQuery(SettingsDownloadClients, {});
-		await expect
-			.element(
-				page.getByText("Your Deezer account gives MP3 128; your quality settings don't allow it.")
-			)
-			.toBeVisible();
-		await expect.element(page.getByText('Needs you')).toBeVisible();
-		await expect.element(page.getByText('Not set up', { exact: true }).first()).toBeVisible();
-		await view.unmount();
-
-		fakeApi(routes());
-		await renderWithQuery(SettingsDownloadClients, {});
-		await expect.element(page.getByText('FLAC 16-bit account')).toBeVisible();
-		await expect.element(page.getByText('Connected', { exact: true })).toBeVisible();
-		await expect.element(page.getByText(/quality settings don't allow/)).not.toBeInTheDocument();
-	});
-
-	it('waits for Save to turn a client off or reorder sources; Test never saves', async () => {
-		const api = fakeApi({
-			...routes(),
-			'POST /api/v3/settings/download-client/test': { valid: false, message: 'Not reachable' },
-			'PUT /api/v3/settings/download-client/config': ({ body }) => body as typeof slskd,
-			'PUT /api/v3/settings/download-clients/source-priority': ({ body }) =>
-				body as { order: string[] }
-		});
-		await renderWithQuery(SettingsDownloadClients, {});
-
-		await row('slskd').click();
-		await page.getByRole('button', { name: 'Test connection' }).click();
-		await expect.element(page.getByText('Not reachable').first()).toBeVisible();
-		await page.getByRole('checkbox', { name: 'Use slskd' }).click();
-		await row('Order').click();
-		await page.getByRole('button', { name: 'Move Deezer down' }).click();
-		expect(api.calls('PUT /api/v3/settings/download-client/config')).toEqual([]);
-		expect(api.calls('PUT /api/v3/settings/download-clients/source-priority')).toEqual([]);
-		await expect.element(page.getByText('Unsaved: Order, slskd')).toBeVisible();
-
-		// a failed Test does not hold Save, and the stored key goes back as its mask
-		await save().click();
-		await expect
-			.poll(() => api.calls('PUT /api/v3/settings/download-client/config').map((c) => c.body))
-			.toEqual([{ ...slskd, enabled: false }]);
-		expect(
-			api.calls('PUT /api/v3/settings/download-clients/source-priority').map((c) => c.body)
-		).toEqual([{ order: ['soulseek', 'deezer', 'usenet'] }]);
-		expect(api.calls('POST /api/v3/settings/download-client/test')).toHaveLength(1);
-	});
-
+describe('Settings > Quality and upgrades', () => {
 	it('saves the edited order, a custom step and upgrades from one Save', async () => {
 		const api = fakeApi({
 			...routes(),
 			'PUT /api/v3/settings/download-clients/policy': ({ body }) => body as DownloadPolicySettings
 		});
-		await renderWithQuery(SettingsDownloadClients, {});
+		await renderWithQuery(SettingsQuality, {});
 		await row('Quality').click();
 		await page.getByText('Add a custom step').click();
 		await page.getByRole('radio', { name: 'Custom' }).nth(1).click();
@@ -256,7 +136,7 @@ describe('Settings > Download Client', () => {
 			}),
 			'PUT /api/v3/settings/download-clients/policy': ({ body }) => body as DownloadPolicySettings
 		});
-		await renderWithQuery(SettingsDownloadClients, {});
+		await renderWithQuery(SettingsQuality, {});
 		await row('Quality').click();
 		await expect.poll(() => recipeRows().length).toBe(5);
 		await page.getByRole('button', { name: 'Remove FLAC · CD quality' }).click();
@@ -279,7 +159,7 @@ describe('Settings > Download Client', () => {
 			...routes({ ...basePolicy, quality_recipe: [] }),
 			'PUT /api/v3/settings/download-clients/policy': ({ body }) => body as DownloadPolicySettings
 		});
-		await renderWithQuery(SettingsDownloadClients, {});
+		await renderWithQuery(SettingsQuality, {});
 		await row('Picking a copy').click();
 		await page.getByRole('radio', { name: /Always let me pick/ }).click();
 

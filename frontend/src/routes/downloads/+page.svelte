@@ -138,7 +138,7 @@
 						title="Download client not configured"
 						description="Connect a download client to request albums."
 						ctaLabel="Configure Download Client"
-						ctaHref={settingsPagePath('download-client')}
+						ctaHref={settingsPagePath('sources')}
 					/>
 				{:else}
 					<EmptyState

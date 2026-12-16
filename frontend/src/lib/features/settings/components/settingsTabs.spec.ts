@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({
 	libraryLoads: 0,
 	userLoads: 0,
-	musicbrainzLoads: 0,
+	metadataLoads: 0,
 	apiKeysLoads: 0
 }));
 
@@ -21,8 +21,8 @@ vi.mock('./SettingsUsers.svelte', () => {
 	return { default: Component };
 });
 
-vi.mock('./SettingsMusicBrainz.svelte', () => {
-	state.musicbrainzLoads += 1;
+vi.mock('./SettingsMetadata.svelte', () => {
+	state.metadataLoads += 1;
 	const Component = function () {};
 	Component.prototype = {};
 	return { default: Component };
@@ -34,6 +34,10 @@ vi.mock('./SettingsApiKeys.svelte', () => {
 	Component.prototype = {};
 	return { default: Component };
 });
+
+// The rest of Apps and keys until it is drawn as rows.
+vi.mock('./SettingsConnectApps.svelte', () => ({ default: function () {} }));
+vi.mock('./SettingsWrapped.svelte', () => ({ default: function () {} }));
 
 import { canOpenSettingsPage } from '../state/settingsPages';
 import { loadSettingsTab } from './settingsTabs';
@@ -56,36 +60,31 @@ describe('settings tab loader', () => {
 		await expect(loadSettingsTab('users', true)).resolves.not.toBeNull();
 		expect(state.userLoads).toBe(1);
 
-		await expect(loadSettingsTab('musicbrainz', false)).resolves.toBeNull();
-		expect(state.musicbrainzLoads).toBe(0);
+		await expect(loadSettingsTab('metadata', false)).resolves.toBeNull();
+		expect(state.metadataLoads).toBe(0);
 
-		await expect(loadSettingsTab('musicbrainz', true)).resolves.not.toBeNull();
-		expect(state.musicbrainzLoads).toBe(1);
+		await expect(loadSettingsTab('metadata', true)).resolves.not.toBeNull();
+		expect(state.metadataLoads).toBe(1);
 	});
 });
 
-it('hides MusicBrainz for non-admin route tabs while retaining admin visibility', () => {
-	expect(canOpenSettingsPage('musicbrainz', false)).toBe(false);
-	expect(canOpenSettingsPage('musicbrainz', true)).toBe(true);
-});
+it('hides Apps and keys for non-admin users and loads it only for admins', async () => {
+	expect(canOpenSettingsPage('apps', false)).toBe(false);
+	expect(canOpenSettingsPage('apps', true)).toBe(true);
 
-it('hides API Keys for non-admin users and loads it only for admins', async () => {
-	expect(canOpenSettingsPage('api-keys', false)).toBe(false);
-	expect(canOpenSettingsPage('api-keys', true)).toBe(true);
-
-	await expect(loadSettingsTab('api-keys', false)).resolves.toBeNull();
+	await expect(loadSettingsTab('apps', false)).resolves.toBeNull();
 	expect(state.apiKeysLoads).toBe(0);
 
-	await expect(loadSettingsTab('api-keys', true)).resolves.not.toBeNull();
+	await expect(loadSettingsTab('apps', true)).resolves.not.toBeNull();
 	expect(state.apiKeysLoads).toBe(1);
 });
 
 it('shows a member only the tabs they can use', async () => {
 	expect(canOpenSettingsPage('discover', false)).toBe(true);
-	for (const tab of ['library', 'connect-apps', 'sidebar', 'personalization', 'about']) {
+	for (const tab of ['library', 'apps', 'sidebar', 'home-look', 'about']) {
 		expect(canOpenSettingsPage(tab, false)).toBe(false);
 	}
-	expect(canOpenSettingsPage('personalization', true)).toBe(true);
+	expect(canOpenSettingsPage('home-look', true)).toBe(true);
 	await expect(loadSettingsTab('music-source', true)).resolves.toBeNull();
 });
 

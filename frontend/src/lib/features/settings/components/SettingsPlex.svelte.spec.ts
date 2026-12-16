@@ -33,7 +33,7 @@ describe('SettingsPlex login guard', () => {
 		await renderWithQuery(SettingsPlex, {});
 
 		const urlInput = page.getByLabelText('Plex URL', { exact: true });
-		const tokenInput = page.getByLabelText('Plex Token', { exact: true });
+		const tokenInput = page.getByLabelText('Plex token', { exact: true });
 		const loginToggle = page.getByRole('checkbox', { name: 'Allow login with Plex' });
 		const testButton = page.getByRole('button', { name: 'Test connection' });
 

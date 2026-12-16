@@ -1,6 +1,9 @@
+<!--
+	The Plex connection, setup first: address and token (or Sign in with
+	Plex), the music libraries, Test, then the two switches, locked until a
+	Test passes unless already on. The Plex row on Settings > Services.
+-->
 <script lang="ts">
-	import { settingsBlock } from './settingsLanding';
-	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { SECRET_MASK } from '$lib/ui/secretMask';
 	import { onDestroy } from 'svelte';
 	import { fetchPlexLibraries } from '$lib/features/settings/queries/plex.svelte';
@@ -13,13 +16,13 @@
 	} from '$lib/features/settings/queries/SectionSettingsQueries.svelte';
 	import type { components } from '$lib/api/v3/openapi';
 	import Button from '$lib/ui/Button.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SaveBar from '$lib/ui/SaveBar.svelte';
 	import SecretField from '$lib/ui/SecretField.svelte';
 	import TextField from '$lib/ui/TextField.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import { createSettingsSection } from '$lib/ui/settingsSection.svelte';
+	import { outsideLink } from '$lib/ui/outsideLink';
 
 	type PlexLibrarySection = components['schemas']['PlexLibrarySectionInfo'];
 
@@ -157,110 +160,103 @@
 	});
 </script>
 
-<div class="space-y-5">
-	<SettingsPaneHeader
-		title="Plex"
-		description="Connect Plex to browse your library, play music, and keep your listening history in sync."
+{#snippet switches(draft: PlexSettings)}
+	<ToggleRow
+		label="Use Plex"
+		description={!draft.music_library_ids?.length
+			? 'Select at least one music library.'
+			: enableLocked
+				? 'Test the connection first.'
+				: 'Browse and play your Plex music here.'}
+		bind:checked={draft.enabled}
+		disabled={enableLocked || !draft.music_library_ids?.length}
 	/>
-	<Card variant="bordered" {@attach settingsBlock('plex')}>
-		<QueryBoundary query={section} what="the Plex settings">
-			{#snippet children(draft)}
-				<div class="space-y-4">
-					<TextField
-						label="Plex URL"
-						type="url"
-						placeholder="http://plex:32400"
-						bind:value={draft.plex_url}
-						error={section.fieldError('plex_url', 'Plex URL')}
-					/>
+	<ToggleRow
+		label="Allow login with Plex"
+		description={draft.login_enabled && !hasCredentials
+			? 'Needs a valid Plex URL and token. Sign-in stays off until both are set.'
+			: loginLocked
+				? 'Test the connection first.'
+				: 'Accounts with access to this Plex server can sign in.'}
+		bind:checked={draft.login_enabled}
+		disabled={loginLocked}
+	/>
+{/snippet}
 
-					<SecretField
-						label="Plex Token"
-						mask={SECRET_MASK}
-						placeholder="Paste your Plex token"
-						help="Sign in with Plex below, or paste a token here."
-						bind:value={draft.plex_token}
-						error={section.fieldError('plex_token', 'Plex Token')}
-					/>
-
-					<div class="flex items-center gap-3">
-						{#if oauthPending}
-							<span class="loading loading-spinner loading-sm"></span>
-							<span class="text-sm text-muted">Finish signing in to Plex to continue.</span>
-							{#if oauthUrl}
-								<a href={oauthUrl} target="_blank" rel="noopener" class="link link-primary text-sm">
-									Open sign-in page
-								</a>
-							{/if}
-							<Button variant="ghost" size="xs" onclick={cancelOAuth}>Cancel</Button>
-						{:else}
-							<Button variant="primary" size="sm" onclick={startOAuth}>Sign in with Plex</Button>
-						{/if}
-					</div>
-
-					{#if (draft.plex_url && draft.plex_token) || libraries.length > 0 || loadingLibraries}
-						<fieldset class="fieldset">
-							<legend class="fieldset-legend flex w-full items-center justify-between">
-								Music libraries
-								<Button
-									variant="ghost"
-									size="xs"
-									onclick={fetchLibraries}
-									disabled={loadingLibraries}
-								>
-									Refresh
-								</Button>
-							</legend>
-							{#if loadingLibraries}
-								<span class="loading loading-spinner loading-sm"></span>
-							{:else if libraries.length > 0}
-								<div class="space-y-2">
-									{#each libraries as lib (lib.key)}
-										<label class="flex items-center gap-3 cursor-pointer">
-											<input
-												type="checkbox"
-												class="checkbox checkbox-sm"
-												checked={draft.music_library_ids?.includes(lib.key) ?? false}
-												onchange={() => toggleLibrary(draft, lib.key)}
-											/>
-											<span>{lib.title}</span>
-										</label>
-									{/each}
-								</div>
-							{:else}
-								<p class="text-sm text-muted">Run a connection test to load your Plex libraries.</p>
-							{/if}
-							<p class="label whitespace-normal text-muted">
-								Choose the Plex libraries that contain your music.
-							</p>
-						</fieldset>
+<QueryBoundary query={section} what="the Plex settings">
+	{#snippet children(draft)}
+		<div class="flex flex-col gap-4">
+			<TextField
+				label="Plex URL"
+				type="url"
+				mono
+				placeholder="http://plex:32400"
+				bind:value={draft.plex_url}
+				error={section.fieldError('plex_url', 'Plex URL')}
+			/>
+			<SecretField
+				label="Plex token"
+				mask={SECRET_MASK}
+				placeholder="Paste your Plex token"
+				help="Or sign in with Plex to fill it in."
+				bind:value={draft.plex_token}
+				error={section.fieldError('plex_token', 'Plex token')}
+			/>
+			<div class="flex flex-wrap items-center gap-3">
+				{#if oauthPending}
+					<span class="loading loading-spinner loading-sm"></span>
+					<span class="text-sm text-muted">Finish signing in to Plex to continue.</span>
+					{#if oauthUrl}
+						<a
+							href={outsideLink(oauthUrl)}
+							target="_blank"
+							rel="noopener noreferrer"
+							class="link link-primary text-sm"
+						>
+							Open sign-in page
+						</a>
 					{/if}
+					<Button variant="ghost" size="xs" onclick={cancelOAuth}>Cancel</Button>
+				{:else}
+					<Button variant="outline" size="sm" onclick={startOAuth}>Sign in with Plex</Button>
+				{/if}
+			</div>
 
-					<ToggleRow
-						label="Enable Plex integration"
-						description={!draft.music_library_ids?.length
-							? 'Select at least one music library.'
-							: enableLocked
-								? 'Test the connection first.'
-								: 'Browse and play your Plex music here.'}
-						bind:checked={draft.enabled}
-						disabled={enableLocked || !draft.music_library_ids?.length}
-					/>
+			{#if (draft.plex_url && draft.plex_token) || libraries.length > 0 || loadingLibraries}
+				<fieldset class="flex flex-col gap-2">
+					<legend class="mb-2 flex w-full items-center justify-between text-sm font-semibold">
+						Music libraries
+						<Button variant="ghost" size="xs" onclick={fetchLibraries} disabled={loadingLibraries}>
+							Refresh
+						</Button>
+					</legend>
+					{#if loadingLibraries}
+						<span class="loading loading-spinner loading-sm"></span>
+					{:else if libraries.length > 0}
+						{#each libraries as lib (lib.key)}
+							<label class="flex min-h-11 cursor-pointer items-center gap-3">
+								<input
+									type="checkbox"
+									class="checkbox checkbox-sm"
+									checked={draft.music_library_ids?.includes(lib.key) ?? false}
+									onchange={() => toggleLibrary(draft, lib.key)}
+								/>
+								<span class="text-sm">{lib.title}</span>
+							</label>
+						{/each}
+					{:else}
+						<p class="text-sm text-muted">Test the connection to list your Plex libraries.</p>
+					{/if}
+				</fieldset>
+			{/if}
 
-					<ToggleRow
-						label="Allow login with Plex"
-						description={draft.login_enabled && !hasCredentials
-							? 'Needs a valid Plex URL and token. Sign-in stays off until both are set.'
-							: loginLocked
-								? 'Test the connection first.'
-								: 'Accounts with access to this Plex server can sign in.'}
-						bind:checked={draft.login_enabled}
-						disabled={loginLocked}
-					/>
-
-					<SaveBar {...section.bar} testLabel="Test connection" />
-				</div>
-			{/snippet}
-		</QueryBoundary>
-	</Card>
-</div>
+			{#if section.bar.joined}
+				<SaveBar {...section.bar} testLabel="Test connection" />
+				{@render switches(draft)}
+			{:else}
+				{@render switches(draft)}
+				<SaveBar {...section.bar} testLabel="Test connection" />
+			{/if}
+		</div>
+	{/snippet}
+</QueryBoundary>

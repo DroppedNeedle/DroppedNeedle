@@ -1,8 +1,9 @@
 <!--
 	Settings > Library as folded rows with one save for the page. Each row's
 	value comes from a read the page makes anyway; its body is drawn when it
-	first opens. The library form spans four rows (Folders, File naming, On
-	import, AcoustID) and asks before a save that affects folders or files.
+	first opens. The library form spans three rows (Folders, File naming, On
+	import) and asks before a save that affects folders or files; its AcoustID
+	keys are on Metadata.
 -->
 <script lang="ts">
 	import { ArrowRight } from 'lucide-svelte';
@@ -12,18 +13,12 @@
 	} from '$lib/features/library-management/queries/LibraryPolicyQueries.svelte';
 	import { SCAN_FREQUENCY_OPTIONS } from '$lib/features/library-management/components/scanFrequency';
 	import {
-		getAdvancedSettingsQuery,
-		createSaveAdvancedSettingsMutation,
 		getImportFolderSettingsQuery,
 		getImportFolderStatusQuery,
 		getLibraryWatcherSettingsQuery,
 		getSoundAnalysisSettingsQuery,
 		getSoundAnalysisStatusQuery
 	} from '$lib/features/settings/queries/SectionSettingsQueries.svelte';
-	import {
-		createSaveLyricsSettingsMutation,
-		getLyricsSettingsQuery
-	} from '$lib/features/settings/queries/LyricsSettingsQueries.svelte';
 	import {
 		getLibraryScanScheduleQuery,
 		getLibraryStatsQuery
@@ -36,7 +31,7 @@
 	import { describeImportFolder } from './importFolderStatus';
 	import LibraryFolderChanges from './LibraryFolderChanges.svelte';
 	import LibrarySaveConfirm from './LibrarySaveConfirm.svelte';
-	import { createLibraryCard } from './libraryCard.svelte';
+	import { createLibraryCard, LIBRARY_FIELDS } from './libraryCard.svelte';
 	import { removedFolders } from './removedFolders';
 	import SettingsImportFolder from './SettingsImportFolder.svelte';
 	import SettingsLibraryCard from './SettingsLibraryCard.svelte';
@@ -46,13 +41,13 @@
 	import SettingsScanning from './SettingsScanning.svelte';
 	import SettingsSoundAnalysis from './SettingsSoundAnalysis.svelte';
 	import SettingsStorageCap from './SettingsStorageCap.svelte';
-	import SettingsSwitch from './SettingsSwitch.svelte';
 	import SettingsValue from './SettingsValue.svelte';
+	import { foldersNeed } from './settingsNeeds.svelte';
 	import { createSettingsPage } from './settingsPage.svelte';
 	import { describeSoundState, waitingLine } from './soundAnalysisStatus';
 
 	const page = createSettingsPage('library');
-	const library = createLibraryCard();
+	const library = createLibraryCard(LIBRARY_FIELDS);
 	const admin = () => authStore.isAdmin;
 
 	const statsQuery = getLibraryStatsQuery();
@@ -75,16 +70,7 @@
 		)
 	);
 	// What on the Folders row waits on the person, first first.
-	const foldersNeed = $derived.by(() => {
-		if (!settings) return null;
-		if (settings.reconciliation_required) return 'Changes waiting to be applied';
-		if (removed.length > 0) {
-			return removed.length === 1
-				? 'A removed folder is still in the catalog'
-				: `${removed.length} removed folders are still in the catalog`;
-		}
-		return settings.warnings[0] ?? null;
-	});
+	const foldersAsk = $derived(settings ? foldersNeed(settings, removed.length) : null);
 	const scanEvery = $derived.by(() => {
 		const schedule = scheduleQuery.data;
 		if (!schedule) return null;
@@ -108,13 +94,6 @@
 			? describeSoundState(soundStatusQuery.data.state)
 			: null
 	);
-	const acoustidNeed = $derived.by(() => {
-		if (!settings) return null;
-		if (!settings.acoustid_api_key)
-			return "No application key, so music with no tags isn't identified";
-		if (!settings.acoustid_user_key) return 'Add your user key. Needed from 1 January 2027';
-		return null;
-	});
 
 	const NEEDS_YOU = { label: 'Needs you', tone: 'warning' } as const;
 	const NOT_LOADED = { label: 'Not loaded', tone: 'error' } as const;
@@ -124,7 +103,7 @@
 </script>
 
 <div class="flex flex-col gap-4">
-	<SettingsPaneHeader title="Library" description="Your folders, and how new files are filed.">
+	<SettingsPaneHeader page="library">
 		{#snippet actions()}
 			<Button
 				variant="paper"
@@ -141,21 +120,17 @@
 	<div class="dn-set-rows">
 		<SettingsRow
 			block="library-folders"
-			chip={foldersNeed
-				? NEEDS_YOU
-				: !settings && library.settingsQuery.isError
-					? NOT_LOADED
-					: null}
+			chip={foldersAsk ? NEEDS_YOU : !settings && library.settingsQuery.isError ? NOT_LOADED : null}
 		>
 			{#snippet value()}
-				{#if settings && !foldersNeed && !settings.enabled}
+				{#if settings && !foldersAsk && !settings.enabled}
 					<SettingsValue text="Off" quiet={plural(settings.library_roots.length, 'folder')} />
 				{:else}
 					<SettingsValue
 						loading={!settings}
 						failed={libraryFailed}
-						text={foldersNeed ?? plural(settings?.library_roots.length ?? 0, 'folder')}
-						quiet={foldersNeed || tracks === undefined ? undefined : plural(tracks, 'track')}
+						text={foldersAsk ?? plural(settings?.library_roots.length ?? 0, 'folder')}
+						quiet={foldersAsk || tracks === undefined ? undefined : plural(tracks, 'track')}
 					/>
 				{/if}
 			{/snippet}
@@ -276,39 +251,6 @@
 				/>
 			{/snippet}
 			<SettingsSoundAnalysis />
-		</SettingsRow>
-	</div>
-
-	<div class="dn-set-rows">
-		<SettingsRow block="acoustid" chip={acoustidNeed ? NEEDS_YOU : null}>
-			{#snippet value()}
-				<SettingsValue
-					loading={!settings}
-					failed={libraryFailed}
-					text={acoustidNeed ?? 'Application and user keys set'}
-				/>
-			{/snippet}
-			<SettingsLibraryCard card={library} part="acoustid" />
-		</SettingsRow>
-		<SettingsRow block="local-covers" note="Your own art before online covers.">
-			{#snippet control()}
-				<SettingsSwitch
-					read={getAdvancedSettingsQuery}
-					save={createSaveAdvancedSettingsMutation}
-					field="prefer_local_cover_art"
-					label="Local covers first"
-				/>
-			{/snippet}
-		</SettingsRow>
-		<SettingsRow block="online-lyrics" note="Asks LRCLIB when a track has none.">
-			{#snippet control()}
-				<SettingsSwitch
-					read={getLyricsSettingsQuery}
-					save={createSaveLyricsSettingsMutation}
-					field="enabled"
-					label="Online lyrics"
-				/>
-			{/snippet}
 		</SettingsRow>
 	</div>
 

@@ -10,7 +10,7 @@ import type {
 } from '$lib/features/library-management/queries/LibraryOperationsTypes';
 import type { components } from '$lib/api/v3/openapi';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { createSettingsSection } from '$lib/ui/settingsSection.svelte';
+import { createSettingsSection, readAgain } from '$lib/ui/settingsSection.svelte';
 import type { SettingsBlockId } from '../state/settingsPages';
 
 type LibraryPolicyImpact = components['schemas']['LibraryPolicyImpactResponse'];
@@ -33,8 +33,10 @@ function toForm(data: TargetLibrarySettingsResponse): TypedLibrarySettings {
 	};
 }
 
-/** The row on Settings > Library that shows each field. */
-const ROWS: Record<keyof TypedLibrarySettings, SettingsBlockId> = {
+type Field = keyof TypedLibrarySettings;
+
+/** The row that shows each field: on Settings > Library, or Metadata for AcoustID. */
+const ROWS: Record<Field, SettingsBlockId> = {
 	enabled: 'library-folders',
 	library_roots: 'library-folders',
 	staging_path: 'library-folders',
@@ -47,14 +49,22 @@ const ROWS: Record<keyof TypedLibrarySettings, SettingsBlockId> = {
 	acoustid_user_key: 'acoustid'
 };
 
+/** What Settings > Metadata edits of the library form; Settings > Library edits the rest. */
+export const ACOUSTID_FIELDS: readonly Field[] = ['acoustid_api_key', 'acoustid_user_key'];
+export const LIBRARY_FIELDS: readonly Field[] = (Object.keys(ROWS) as Field[]).filter(
+	(field) => !ACOUSTID_FIELDS.includes(field)
+);
+
 /**
  * The library folders, naming, import and AcoustID form, and the check its
  * save goes through: a preview, which carries the revision the save needs,
  * and a question only when the preview says folders, files or queued work
- * are affected or warns. Settings > Library shares one form across four
- * rows. Call while a component initialises.
+ * are affected or warns. Settings > Library shows the form across three
+ * rows and Metadata shows the AcoustID keys: given `edits`, a save sends only
+ * those fields' changes over the record read again, so neither page undoes
+ * the other. Call while a component initialises.
  */
-export function createLibraryCard() {
+export function createLibraryCard(edits?: readonly Field[]) {
 	const settingsQuery = getTargetLibrarySettingsQuery(() => authStore.isAdmin);
 	const impact = createPreviewLibraryPolicyImpactMutation();
 	const save = createSaveTargetLibrarySettingsMutation();
@@ -122,8 +132,12 @@ export function createLibraryCard() {
 			}
 		},
 		{
+			split: edits && {
+				owns: (field) => edits.includes(field as Field),
+				read: async () => toForm(await readAgain(() => settingsQuery.refetch()))
+			},
 			beforeSave: check,
-			rowOf: (field) => ROWS[field as keyof TypedLibrarySettings]
+			rowOf: (field) => ROWS[field as Field]
 		}
 	);
 	const currentSettings = $derived(savedSettings ?? settingsQuery.data);

@@ -1,41 +1,29 @@
 <!--
-	The settings sections. Above them, at every width, "Search settings": what
+	The Settings pages. Above them, at every width, "Search settings": what
 	is typed shows as results in the pane, Enter opens the first and Escape
-	clears it. On a desktop: the three groups as folding paper heads (acid
-	while open), each section an icon and a label, the current one an acid
-	pill, with a connection light where a section has one. Below that width:
-	one dropdown that lists every section.
+	clears it. On a desktop: every group at once under its mono label, each
+	page a line, the current one an acid pill. A page that needs the person
+	says how many things wait there; About says when an update is out. Below
+	that width: one dropdown that lists every page.
 -->
-<script lang="ts" module>
-	import type { Component } from 'svelte';
-	import type { KitIcon } from '$lib/ui/Button.svelte';
-
-	export interface RailTier {
-		id: string;
-		label: string;
-		hint: string;
-	}
-	export interface RailTab {
-		id: string;
-		label: string;
-		tier: string;
-		/** A Lucide icon or a service's own mark. */
-		icon: KitIcon | Component<{ class?: string }>;
-	}
-</script>
-
 <script lang="ts">
-	import { ChevronDown, CircleArrowUp, Search, Settings } from 'lucide-svelte';
+	import { CircleArrowUp, Search, Settings } from 'lucide-svelte';
 	import Input from '$lib/ui/Input.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
+	import {
+		SETTINGS_GROUPS,
+		SETTINGS_PAGES,
+		type SettingsGroupId,
+		type SettingsPageId
+	} from '../state/settingsPages';
 
 	interface Props {
-		tiers: RailTier[];
-		tabs: RailTab[];
-		active: string;
-		onselect: (id: string) => void;
-		/** The section's connection light: null when it has none. */
-		connected: (id: string) => boolean | null;
+		/** The pages this person may open, in rail order. */
+		pages: SettingsPageId[];
+		active: SettingsPageId;
+		onselect: (id: SettingsPageId) => void;
+		/** How many things on the page wait on the person. */
+		todo: (id: SettingsPageId) => number;
 		updateAvailable: boolean;
 		/** What is typed in "Search settings". */
 		query: string;
@@ -46,32 +34,29 @@
 	}
 
 	let {
-		tiers,
-		tabs,
+		pages,
 		active,
 		onselect,
-		connected,
+		todo,
 		updateAvailable,
 		query = $bindable(),
 		matches,
 		onfirst
 	}: Props = $props();
 
-	// A group the person folded or opened; otherwise only the current one is open.
-	let folded = $state<Record<string, boolean>>({});
-	// Bumped when a pick is refused (unsaved changes kept), so the dropdown shows the current section again.
+	// Bumped when a pick is refused (unsaved changes kept), so the dropdown shows the current page again.
 	let pickKey = $state(0);
 	// The count is read out once typing pauses, not on every key.
 	let announced = $state('');
 	let announceTimer: ReturnType<typeof setTimeout> | undefined;
 
-	const activeTier = $derived(tabs.find((t) => t.id === active)?.tier);
+	const groups = $derived(
+		(Object.keys(SETTINGS_GROUPS) as SettingsGroupId[])
+			.map((id) => ({ id, pages: pages.filter((page) => SETTINGS_PAGES[page].group === id) }))
+			.filter((group) => group.pages.length > 0)
+	);
 
-	function isOpen(tier: string): boolean {
-		return folded[tier] ?? tier === activeTier;
-	}
-
-	function pick(id: string) {
+	function pick(id: SettingsPageId) {
 		onselect(id);
 		if (id !== active) pickKey += 1;
 	}
@@ -95,10 +80,12 @@
 	}
 
 	const pickerOptions = $derived(
-		tiers.flatMap((tier) =>
-			tabs
-				.filter((t) => t.tier === tier.id)
-				.map((t) => ({ value: t.id, label: t.label, group: tier.label }))
+		groups.flatMap((group) =>
+			group.pages.map((id) => ({
+				value: id,
+				label: SETTINGS_PAGES[id].label,
+				group: SETTINGS_GROUPS[group.id]
+			}))
 		)
 	);
 </script>
@@ -121,69 +108,46 @@
 	<Settings class="dn-rail-pick__icon size-4" aria-hidden="true" />
 	{#key pickKey}
 		<SelectField
-			label="Settings section"
+			label="Settings page"
 			bare
 			class="dn-rail-pick__select"
-			bind:value={() => active, (next) => pick(next)}
+			bind:value={() => active, (next) => pick(next as SettingsPageId)}
 			options={pickerOptions}
 		/>
 	{/key}
 </div>
 
-<nav class="dn-rail hidden lg:flex" aria-label="Settings sections">
-	{#each tiers as tier (tier.id)}
-		{@const tierTabs = tabs.filter((t) => t.tier === tier.id)}
-		{@const open = isOpen(tier.id)}
-		{#if tierTabs.length > 0}
-			<section class="dn-rail__group">
-				<button
-					type="button"
-					class="dn-rail__head"
-					class:is-open={open}
-					aria-expanded={open}
-					aria-controls="settings-rail-{tier.id}"
-					onclick={() => (folded = { ...folded, [tier.id]: !open })}
-				>
-					<span class="dn-rail__titles">
-						<span class="dn-rail__title">{tier.label}</span>
-						<span class="dn-rail__hint">{tier.hint}</span>
-					</span>
-					<ChevronDown class="dn-rail__chevron size-5" aria-hidden="true" />
-				</button>
-				{#if open}
-					<ul class="dn-rail__list" id="settings-rail-{tier.id}">
-						{#each tierTabs as tab (tab.id)}
-							{@const Icon = tab.icon}
-							{@const isActive = active === tab.id}
-							{@const light = connected(tab.id)}
-							<li>
-								<button
-									type="button"
-									class="dn-rail__item"
-									class:is-active={isActive}
-									aria-current={isActive ? 'page' : undefined}
-									onclick={() => pick(tab.id)}
-								>
-									<Icon class="dn-rail__icon size-[1.125rem]" />
-									<span class="truncate">{tab.label}</span>
-									{#if light !== null}
-										<span class="dn-rail__light" class:is-on={light}>
-											<span class="sr-only">{light ? 'Connected' : 'Not connected'}</span>
-										</span>
-									{/if}
-									{#if tab.id === 'about' && updateAvailable}
-										<span class="dn-rail__update">
-											<CircleArrowUp class="size-3" aria-hidden="true" />
-											Update
-										</span>
-									{/if}
-								</button>
-							</li>
-						{/each}
-					</ul>
-				{/if}
-			</section>
-		{/if}
+<nav class="dn-rail hidden lg:flex" aria-label="Settings pages">
+	{#each groups as group (group.id)}
+		<section class="dn-rail__group" aria-labelledby="settings-rail-{group.id}">
+			<h2 class="dn-rail__label" id="settings-rail-{group.id}">{SETTINGS_GROUPS[group.id]}</h2>
+			<ul class="dn-rail__list">
+				{#each group.pages as id (id)}
+					{@const isActive = active === id}
+					{@const waiting = todo(id)}
+					<li>
+						<button
+							type="button"
+							class="dn-rail__item"
+							class:is-active={isActive}
+							aria-current={isActive ? 'page' : undefined}
+							onclick={() => pick(id)}
+						>
+							<span class="min-w-0 truncate">{SETTINGS_PAGES[id].label}</span>
+							{#if waiting > 0}
+								<span class="dn-rail__todo">{waiting} to do</span>
+							{/if}
+							{#if id === 'about' && updateAvailable}
+								<span class="dn-rail__update">
+									<CircleArrowUp class="size-3" aria-hidden="true" />
+									Update
+								</span>
+							{/if}
+						</button>
+					</li>
+				{/each}
+			</ul>
+		</section>
 	{/each}
 </nav>
 
@@ -215,81 +179,31 @@
 		gap: 0.75rem;
 	}
 
-	.dn-rail__group {
-		overflow: hidden;
-		border: 1px solid var(--dn-line);
-		border-radius: var(--radius-box);
-		background-color: var(--color-base-200);
-	}
-
-	/* A folded group's head is paper; an open one is acid. */
-	.dn-rail__head {
-		display: flex;
-		align-items: center;
-		gap: 0.75rem;
-		width: 100%;
-		padding: 0.625rem 0.875rem 0.5rem;
-		border-bottom: 1px solid transparent;
-		background-color: var(--dn-paper);
-		color: var(--dn-paper-content);
-		text-align: left;
-		transition: background-color 150ms;
-	}
-	.dn-rail__head:hover {
-		background-color: color-mix(in oklab, var(--dn-paper-content) 8%, var(--dn-paper));
-	}
-	.dn-rail__head.is-open {
-		border-bottom-color: var(--dn-action-edge);
-		background-color: var(--dn-action);
-		color: var(--dn-action-content);
-	}
-	.dn-rail__head:focus-visible {
-		outline: 2px solid var(--dn-focus);
-		outline-offset: -4px;
-	}
-	.dn-rail__titles {
-		display: flex;
-		flex: 1;
-		flex-direction: column;
-		min-width: 0;
-	}
-	.dn-rail__title {
-		font-family: var(--font-display);
-		font-size: 1.375rem;
-		font-weight: 400;
-		line-height: 1.05;
-		letter-spacing: 0.02em;
-		text-transform: uppercase;
-		font-synthesis: none;
-	}
-	.dn-rail__hint {
+	.dn-rail__label {
+		margin-bottom: 0.1875rem;
+		padding-inline: 0.75rem;
 		font-family: var(--font-mono);
 		font-size: 0.6875rem;
-		font-weight: 500;
-		letter-spacing: 0.06em;
-	}
-	.dn-rail__head :global(.dn-rail__chevron) {
-		flex: none;
-		transition: rotate 150ms;
-	}
-	.dn-rail__head.is-open :global(.dn-rail__chevron) {
-		rotate: 180deg;
+		font-weight: 600;
+		line-height: 1.5;
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+		color: var(--dn-muted);
 	}
 
 	.dn-rail__list {
 		display: flex;
 		flex-direction: column;
-		gap: 0.125rem;
-		padding: 0.5rem;
+		gap: 0.0625rem;
 	}
 
 	.dn-rail__item {
 		display: flex;
 		align-items: center;
-		gap: 0.75rem;
+		gap: 0.5rem;
 		width: 100%;
-		min-height: 2.25rem;
-		padding: 0.375rem 0.75rem;
+		min-height: 2rem;
+		padding: 0.25rem 0.75rem;
 		border: 1px solid transparent;
 		border-radius: 0.5rem;
 		font-size: 0.9375rem;
@@ -304,33 +218,24 @@
 		outline: 2px solid var(--dn-focus);
 		outline-offset: 1px;
 	}
-	.dn-rail__item :global(.dn-rail__icon) {
-		flex: none;
-		color: var(--dn-muted);
-	}
 	.dn-rail__item.is-active {
 		border-color: var(--dn-action-edge);
 		background-color: var(--dn-action);
 		color: var(--dn-action-content);
 		font-weight: 700;
 	}
-	.dn-rail__item.is-active :global(.dn-rail__icon) {
-		color: var(--dn-action-content);
-	}
 
-	.dn-rail__light {
+	.dn-rail__todo {
 		flex: none;
-		width: 0.5rem;
-		height: 0.5rem;
-		border-radius: 9999px;
-		background-color: color-mix(in oklab, var(--color-base-content) 28%, transparent);
+		margin-left: auto;
+		font-family: var(--font-mono);
+		font-size: 0.6875rem;
+		font-weight: 600;
+		white-space: nowrap;
+		color: var(--color-warning);
 	}
-	.dn-rail__light.is-on {
-		background-color: var(--color-success);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-success) 30%, transparent);
-	}
-	.dn-rail__item.is-active .dn-rail__light:not(.is-on) {
-		background-color: color-mix(in oklab, var(--dn-action-content) 40%, transparent);
+	.dn-rail__item.is-active .dn-rail__todo {
+		color: inherit;
 	}
 
 	.dn-rail__update {
@@ -350,7 +255,6 @@
 	}
 
 	@media (forced-colors: active) {
-		.dn-rail__head.is-open,
 		.dn-rail__item.is-active {
 			outline: 2px solid Highlight;
 		}

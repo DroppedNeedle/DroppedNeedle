@@ -178,7 +178,7 @@ describe('the Health tab', () => {
 			.toHaveAttribute('href', expect.stringContaining('/library/management'));
 		await expect
 			.element(links.nth(3))
-			.toHaveAttribute('href', expect.stringContaining('/settings?tab=download-client'));
+			.toHaveAttribute('href', expect.stringContaining('/settings?tab=sources'));
 	});
 
 	it('renders two low library disks on separate paths and shows disk could_not_check path', async () => {

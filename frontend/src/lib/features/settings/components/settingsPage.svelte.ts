@@ -204,7 +204,8 @@ export function createSettingsPage(pageId: SettingsPageId) {
 			const status = failure
 				? { tone: 'error' as const, message: failure }
 				: blocked
-					? { tone: 'error' as const, message: blocked }
+					? // what is still to fill in, not a failure
+						{ tone: 'info' as const, message: blocked }
 					: names.length > 0
 						? { tone: 'info' as const, message: `Unsaved: ${names.join(', ')}` }
 						: null;

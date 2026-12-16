@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 import { expect, it } from 'vitest';
 
-import { SETTINGS_BLOCKS } from './settingsPages';
+import { SETTINGS_BLOCKS, isSettingsPage, settingsTarget } from './settingsPages';
 
 // A link to a block lands only when exactly one element on its page carries
 // the id: missing, the link stops at the top of the page; twice, it lands on
@@ -33,4 +33,53 @@ it('marks every block in the list exactly once, and nothing else', () => {
 	expect(Object.keys(SETTINGS_BLOCKS).filter((id) => !marks.has(id))).toEqual([]);
 	expect([...marks.keys()].filter((id) => !Object.hasOwn(SETTINGS_BLOCKS, id))).toEqual([]);
 	expect(twice).toEqual([]);
+});
+
+// Every page id Settings had before its pages were regrouped, as links in
+// docs, bookmarks and old releases still name them.
+const OLD_TABS = [
+	'library',
+	'editions',
+	'download-client',
+	'indexers',
+	'lidarr-import',
+	'connect-apps',
+	'jellyfin',
+	'navidrome',
+	'plex',
+	'youtube',
+	'lastfm',
+	'listenbrainz',
+	'spotify',
+	'events',
+	'get-it',
+	'settings',
+	'discover',
+	'sidebar',
+	'appearance',
+	'personalization',
+	'health',
+	'cache',
+	'musicbrainz',
+	'users',
+	'backups',
+	'security',
+	'api-keys',
+	'plugins',
+	'wrapped',
+	'diagnostics',
+	'advanced',
+	'about'
+];
+
+it('sends every old tab id to a page, or to the row it was, and lets a row in the address win', () => {
+	for (const tab of OLD_TABS) {
+		const target = settingsTarget(tab, '');
+		expect(target, tab).not.toBeNull();
+		expect(isSettingsPage(target!.page), tab).toBe(true);
+		if (target!.block) expect(SETTINGS_BLOCKS[target!.block], tab).toBe(target!.page);
+	}
+	expect(settingsTarget('jellyfin', '')).toEqual({ page: 'services', block: 'jellyfin' });
+	expect(settingsTarget('jellyfin', 'slskd')).toEqual({ page: 'sources', block: 'slskd' });
+	expect(settingsTarget('nothing', '')).toBeNull();
 });

@@ -18,7 +18,7 @@ const stored: LastFmSettings = {
 };
 
 describe('SettingsLastFmApp', () => {
-	it('shows scrobbling-only copy, the Pro-once helper, tests connection and saves changes', async () => {
+	it('shows the Pro-once helper, tests connection and saves changes', async () => {
 		const api = fakeApi({
 			[READ]: stored,
 			[SAVE]: ({ body }) => body as LastFmSettings,
@@ -26,9 +26,6 @@ describe('SettingsLastFmApp', () => {
 		});
 		await renderWithQuery(SettingsLastFmApp, {});
 
-		await expect
-			.element(page.getByText('Scrobbling and Now Playing for the whole server.'))
-			.toBeVisible();
 		await expect
 			.element(page.getByRole('link', { name: 'profile' }))
 			.toHaveAttribute('href', '/profile');

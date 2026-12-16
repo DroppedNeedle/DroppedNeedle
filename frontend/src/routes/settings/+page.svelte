@@ -1,23 +1,21 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { goto, replaceState } from '$app/navigation';
-	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import SettingsSearchResults from '$lib/features/settings/components/SettingsSearchResults.svelte';
 	import SettingsTabContent from '$lib/features/settings/components/SettingsTabContent.svelte';
 	import { landOn, stopLanding } from '$lib/features/settings/components/settingsLanding';
+	import { createSettingsNeeds } from '$lib/features/settings/components/settingsNeeds.svelte';
 	import { searchSettings } from '$lib/features/settings/components/settingsSearch';
-	import { SETTINGS_PAGE_CODE } from '$lib/features/settings/components/settingsTabs';
 	import {
 		SETTINGS_BLOCKS,
-		SETTINGS_GROUPS,
 		SETTINGS_PAGES,
 		canOpenSettingsPage,
-		isSettingsBlock,
-		isSettingsPage,
 		settingsHref,
 		settingsPageHref,
+		settingsTarget,
 		type SettingsBlockId,
-		type SettingsPageId
+		type SettingsPageId,
+		type SettingsTarget
 	} from '$lib/features/settings/state/settingsPages';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { getUpdateCheckQuery } from '$lib/shell/version.svelte';
@@ -29,51 +27,28 @@
 	import { confirmLeave } from '$lib/ui/settingsSection.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 
-	const integration = useIntegrationStatus();
-
 	const updateCheckQuery = getUpdateCheckQuery();
 	const updateAvailable = $derived(updateCheckQuery.data?.update_available ?? false);
+	const todo = createSettingsNeeds();
 
-	const connectionMap: Record<
-		string,
-		'jellyfin' | 'navidrome' | 'plex' | 'youtube' | 'localfiles'
-	> = {
-		jellyfin: 'jellyfin',
-		navidrome: 'navidrome',
-		plex: 'plex',
-		youtube: 'youtube'
-	};
+	const pages = (Object.keys(SETTINGS_PAGES) as SettingsPageId[]).filter((id) =>
+		canOpenSettingsPage(id, authStore.isAdmin)
+	);
 
-	const tiers = Object.entries(SETTINGS_GROUPS).map(([id, group]) => ({ id, ...group }));
-	const tabs = (Object.keys(SETTINGS_PAGES) as SettingsPageId[])
-		.filter((id) => canOpenSettingsPage(id, authStore.isAdmin))
-		.map((id) => ({
-			id,
-			label: SETTINGS_PAGES[id].label,
-			tier: SETTINGS_PAGES[id].group,
-			icon: SETTINGS_PAGE_CODE[id].icon
-		}));
-	const canOpen = (id: string): id is SettingsPageId => tabs.some((tab) => tab.id === id);
-
-	// The page an address asks for: the page of its block, else its tab.
-	function pageIn(url: URL): SettingsPageId | null {
-		const block = url.hash.slice(1);
-		if (isSettingsBlock(block) && canOpen(SETTINGS_BLOCKS[block])) return SETTINGS_BLOCKS[block];
-		const tab = url.searchParams.get('tab');
-		return tab && canOpen(tab) ? tab : null;
+	// Where an address leads, when this person may open it: a block in its
+	// hash, else its tab, an old tab id leading where its things are now.
+	function targetOf(url: URL): SettingsTarget | null {
+		const target = settingsTarget(url.searchParams.get('tab'), url.hash.slice(1));
+		return target && pages.includes(target.page) ? target : null;
 	}
 
-	let activeTab = $state(pageIn(page.url) ?? tabs[0].id);
+	let activeTab = $state(targetOf(page.url)?.page ?? pages[0]);
 	let query = $state('');
 	const searching = $derived(query.trim().length > 0);
 	const matches = $derived(searchSettings(query, authStore.isAdmin));
 
-	function connected(id: string): boolean | null {
-		return id in connectionMap ? integration.current[connectionMap[id]] : null;
-	}
-
-	function selectTab(id: string) {
-		if (id === activeTab || !isSettingsPage(id)) {
+	function selectTab(id: SettingsPageId) {
+		if (id === activeTab) {
 			query = '';
 			return;
 		}
@@ -102,12 +77,12 @@
 	// lands on its block.
 	$effect(() => {
 		const url = page.url;
-		const target = pageIn(url);
-		if (target) activeTab = target;
-		const block = url.hash.slice(1);
-		if (isSettingsBlock(block) && target === SETTINGS_BLOCKS[block]) {
+		const target = targetOf(url);
+		if (!target) return;
+		activeTab = target.page;
+		if (target.block) {
 			query = '';
-			landOn(block);
+			landOn(target.block);
 		}
 	});
 
@@ -142,14 +117,13 @@
 	>
 		<!-- the margin and padding keep the search box's focus ring inside the scroll edge -->
 		<aside
-			class="w-full lg:-mx-1 lg:-mt-1 lg:w-82 lg:shrink-0 lg:min-h-0 lg:overflow-y-auto lg:px-1 lg:pt-1 lg:pb-6"
+			class="w-full lg:-mx-1 lg:-mt-1 lg:w-64 lg:shrink-0 lg:min-h-0 lg:overflow-y-auto lg:px-1 lg:pt-1 lg:pb-6"
 		>
 			<SettingsRail
-				{tiers}
-				{tabs}
+				{pages}
 				active={activeTab}
 				onselect={selectTab}
-				{connected}
+				{todo}
 				{updateAvailable}
 				bind:query
 				matches={matches.length}

@@ -1,6 +1,8 @@
+<!--
+	The server's Last.fm app key and its switch: the Last.fm row on Settings >
+	Services. People link their own account on their profile.
+-->
 <script lang="ts">
-	import { settingsBlock } from './settingsLanding';
-	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { SECRET_MASK } from '$lib/ui/secretMask';
 	import {
 		createSaveLastFmSettingsMutation,
@@ -9,7 +11,7 @@
 	} from '$lib/features/settings/queries/SectionSettingsQueries.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { ExternalLink } from 'lucide-svelte';
-	import Card from '$lib/ui/Card.svelte';
+	import { outsideLink } from '$lib/ui/outsideLink';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SaveBar from '$lib/ui/SaveBar.svelte';
 	import SecretField from '$lib/ui/SecretField.svelte';
@@ -37,58 +39,48 @@
 	);
 </script>
 
-<div class="space-y-5">
-	<SettingsPaneHeader
-		title="Last.fm"
-		description="Scrobbling and Now Playing for the whole server."
-	/>
-	<Card variant="bordered" {@attach settingsBlock('lastfm')}>
-		<div class="mt-2 flex flex-col gap-4">
-			<div class="rounded-xl border border-info/20 bg-info/5 p-3 text-sm text-muted">
-				Save one Last.fm API key and shared secret here so users can link and scrobble from their
-				<a href={withBasePath('/profile')} class="link link-primary">profile</a>. Leave these blank
-				to let users enter their own.
+<QueryBoundary query={section} what="the Last.fm settings">
+	{#snippet children(draft)}
+		<div class="flex flex-col gap-4">
+			<p class="text-sm text-muted">
+				One key for everyone, so people can link Last.fm on their
+				<a href={withBasePath('/profile')} class="link link-primary">profile</a>. Leave it empty and
+				each person adds their own.
+			</p>
+			<div class="grid gap-4 md:grid-cols-2">
+				<SecretField
+					label="API key"
+					mask={SECRET_MASK}
+					placeholder="Last.fm API key"
+					bind:value={draft.api_key}
+					error={section.fieldError('api_key', 'API key')}
+				/>
+				<SecretField
+					label="Shared secret"
+					mask={SECRET_MASK}
+					placeholder="Shared secret"
+					bind:value={draft.shared_secret}
+					error={section.fieldError('shared_secret', 'Shared secret')}
+				/>
 			</div>
-
-			<QueryBoundary query={section} what="the Last.fm settings">
-				{#snippet children(draft)}
-					<div class="flex flex-col gap-4">
-						<ToggleRow label="Allow Last.fm scrobbling" bind:checked={draft.enabled} />
-
-						<SecretField
-							label="API key"
-							mask={SECRET_MASK}
-							placeholder="Last.fm API key"
-							bind:value={draft.api_key}
-							error={section.fieldError('api_key', 'API key')}
-						/>
-
-						<SecretField
-							label="Shared secret"
-							mask={SECRET_MASK}
-							placeholder="Shared secret"
-							bind:value={draft.shared_secret}
-							error={section.fieldError('shared_secret', 'Shared secret')}
-						/>
-
-						<div class="space-y-1">
-							<a
-								href="https://www.last.fm/api/account/create"
-								target="_blank"
-								rel="noopener noreferrer"
-								class="flex w-fit items-center gap-1 text-xs text-muted transition-colors hover:text-primary"
-							>
-								<ExternalLink class="h-3 w-3" /> Create a Last.fm API key
-							</a>
-							<p class="text-xs text-muted">
-								Existing keys scrobble free. Last.fm requires Pro once to create a new key.
-							</p>
-						</div>
-
-						<SaveBar {...section.bar} testLabel="Test connection" />
-					</div>
-				{/snippet}
-			</QueryBoundary>
+			<p class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
+				<a
+					href={outsideLink('https://www.last.fm/api/account/create')}
+					target="_blank"
+					rel="noopener noreferrer"
+					class="inline-flex items-center gap-1 hover:text-title"
+				>
+					<ExternalLink class="size-3" aria-hidden="true" /> Create a Last.fm API key
+				</a>
+				<span>Existing keys scrobble free. Last.fm requires Pro once to create a new key.</span>
+			</p>
+			{#if section.bar.joined}
+				<SaveBar {...section.bar} testLabel="Test connection" />
+				<ToggleRow label="Allow Last.fm scrobbling" bind:checked={draft.enabled} />
+			{:else}
+				<ToggleRow label="Allow Last.fm scrobbling" bind:checked={draft.enabled} />
+				<SaveBar {...section.bar} testLabel="Test connection" />
+			{/if}
 		</div>
-	</Card>
-</div>
+	{/snippet}
+</QueryBoundary>

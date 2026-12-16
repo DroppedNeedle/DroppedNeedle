@@ -1,6 +1,7 @@
 <!--
 	The storage cap on Settings > Library. It is one field of the download
-	policy: a save sends the policy as last read with only the cap changed.
+	policy: a save reads the policy again and sends it with only the cap
+	changed.
 -->
 <script lang="ts">
 	import {
@@ -10,30 +11,18 @@
 	import NumberField from '$lib/ui/NumberField.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SaveBar from '$lib/ui/SaveBar.svelte';
-	import { createSettingsSection, pickQuery } from '$lib/ui/settingsSection.svelte';
+	import { createSettingsSection, readAgain } from '$lib/ui/settingsSection.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 
 	const policyQuery = getDownloadPolicyQuery(() => authStore.isAdmin);
-	const savePolicy = createSaveDownloadPolicyMutation();
-
-	const cap = createSettingsSection<{ max_library_size_gb: number | null }>(
-		pickQuery(policyQuery, (policy) => ({ max_library_size_gb: policy.max_library_size_gb })),
-		{
-			mutateAsync: async (form) => {
-				const policy = policyQuery.data;
-				if (!policy) throw new Error('The download policy has not loaded.');
-				const saved = await savePolicy.mutateAsync({
-					...policy,
-					max_library_size_gb: form.max_library_size_gb ?? 0
-				});
-				return { max_library_size_gb: saved.max_library_size_gb };
-			},
-			get isPending() {
-				return savePolicy.isPending;
-			}
+	const cap = createSettingsSection(policyQuery, createSaveDownloadPolicyMutation(), {
+		split: {
+			owns: (field) => field === 'max_library_size_gb',
+			read: () => readAgain(() => policyQuery.refetch())
 		},
-		{ normalize: (form) => ({ max_library_size_gb: form.max_library_size_gb ?? 0 }) }
-	);
+		// A cleared field is no cap.
+		normalize: (policy) => ({ ...policy, max_library_size_gb: policy.max_library_size_gb ?? 0 })
+	});
 </script>
 
 <QueryBoundary query={cap} what="the storage cap">

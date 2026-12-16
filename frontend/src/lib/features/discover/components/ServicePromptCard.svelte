@@ -79,7 +79,7 @@
 	function getSettingsLink(service: string): string {
 		// Per-user scrobble/discovery connections live on /profile, not the admin /settings tabs.
 		if (service === 'listenbrainz') return withBasePath('/profile#scrobbling');
-		return service === 'jellyfin' ? settingsHref('jellyfin') : settingsPageHref('download-client');
+		return service === 'jellyfin' ? settingsHref('jellyfin') : settingsPageHref('sources');
 	}
 
 	function handleDismiss() {

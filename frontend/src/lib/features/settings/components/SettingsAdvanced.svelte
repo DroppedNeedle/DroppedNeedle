@@ -1,6 +1,6 @@
 <script lang="ts">
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
-	import { History, ImageIcon } from 'lucide-svelte';
+	import { History } from 'lucide-svelte';
 	import {
 		createSaveAdvancedSettingsMutation,
 		getAdvancedSettingsQuery
@@ -10,7 +10,6 @@
 	import SaveBar from '$lib/ui/SaveBar.svelte';
 	import { createSettingsSection } from '$lib/ui/settingsSection.svelte';
 	import SettingsSectionCollapse from './SettingsSectionCollapse.svelte';
-	import SettingsAudioDB from './SettingsAudioDB.svelte';
 
 	const section = createSettingsSection(
 		getAdvancedSettingsQuery(),
@@ -18,8 +17,7 @@
 		{ savedMessage: 'Saved. Some changes apply after a page reload.' }
 	);
 
-	let openAudioDB = $state(true);
-	let openRetention = $state(false);
+	let openRetention = $state(true);
 
 	const RETENTION_FIELDS = [
 		'request_history_retention_days',
@@ -31,26 +29,13 @@
 
 <div class="space-y-6">
 	<SettingsPaneHeader
-		title="Advanced Settings"
-		description="Control image loading and retention."
+		title="Retention"
+		description="How long history and ignored albums are kept."
 	/>
 
 	<QueryBoundary query={section} what="the advanced settings">
 		{#snippet children(draft)}
 			<div class="space-y-6">
-				<SettingsSectionCollapse
-					block="artist-images"
-					title="AudioDB Images"
-					description="Manage artwork from TheAudioDB, including fanart, thumbnails, and logos"
-					icon={ImageIcon}
-					iconBgClass="bg-primary/10"
-					iconTextClass="text-primary"
-					bind:isOpen={openAudioDB}
-					name="advanced-settings"
-				>
-					<SettingsAudioDB bind:data={() => draft, (value) => Object.assign(draft, value)} />
-				</SettingsSectionCollapse>
-
 				<SettingsSectionCollapse
 					block="retention"
 					title="Retention"

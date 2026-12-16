@@ -29,19 +29,22 @@ it('finds a setting by another word for it and lands on it, asking before an edi
 	);
 	onTestFinished(() => authStore.clear());
 	testPage.url = new URL('http://localhost/settings?tab=wrapped');
+	const waits = () => new Promise<never>(() => {});
 	fakeApi({
-		'GET /api/v3/home/integration-status': {
-			download_client: false,
-			jellyfin: false,
-			lastfm: false,
-			library: true,
-			listenbrainz: false,
-			localfiles: false,
-			navidrome: false,
-			plex: false,
-			youtube: false,
-			youtube_api: false
-		},
+		'GET /api/v3/admin/problems': { checked_at: 0, problems: [] },
+		'GET /api/v3/settings/library': waits,
+		// the rest of Apps and keys
+		'GET /api/v3/admin/app-passwords': waits,
+		'GET /api/v3/settings/connect-apps': waits,
+		'GET /api/v3/settings/app-connect': waits,
+		'GET /api/v3/admin/api-keys': waits,
+		// the rest of Home and look
+		'GET /api/v3/settings/personalization': waits,
+		'GET /api/v3/admin/layouts/{page}': waits,
+		'GET /api/v3/settings/custom-cards': waits,
+		'GET /api/v3/admin/custom-cards/usage': waits,
+		'GET /api/v3/admin/card-feeds': waits,
+		'GET /api/v3/settings/appearance': waits,
 		'GET /api/v3/version/check-update': {
 			check_failed: false,
 			comparison_failed: false,
@@ -61,7 +64,7 @@ it('finds a setting by another word for it and lands on it, asking before an edi
 	// "region" names no page: the setting is found by its own label.
 	await search.fill('region');
 	const result = page.getByRole('link', { name: /Store region/ });
-	await expect.element(result).toHaveAttribute('href', '/settings?tab=get-it#buy-links');
+	await expect.element(result).toHaveAttribute('href', '/settings?tab=home-look#buy-links');
 	await result.click();
 	await page.getByRole('button', { name: 'Keep editing' }).click();
 	await search.click();
