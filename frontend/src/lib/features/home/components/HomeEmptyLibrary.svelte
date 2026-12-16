@@ -4,6 +4,7 @@
 	Settings > Library to add it.
 -->
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { Music } from 'lucide-svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
@@ -14,7 +15,7 @@
 	const settingsQuery = getTargetLibrarySettingsQuery(() => authStore.isAdmin);
 	const requestRun = createRequestLibraryRunMutation();
 	const settings = $derived(settingsQuery.data);
-	const libraryHref = withBasePath('/settings?tab=library');
+	const libraryHref = settingsHref('library-folders');
 
 	function startScan(): void {
 		if (!settings) return;

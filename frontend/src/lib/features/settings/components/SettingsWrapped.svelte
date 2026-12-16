@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { SECRET_MASK } from '$lib/ui/secretMask';
 	import {
@@ -35,7 +36,7 @@
 		title="Wrapped API"
 		description="Lets an external service (e.g. a newsletterr instance) pull year-in-review listening stats for your users."
 	/>
-	<Card variant="bordered">
+	<Card variant="bordered" {@attach settingsBlock('wrapped-api')}>
 		<div class="mt-2 flex flex-col gap-4">
 			<div class="rounded-xl border border-info/20 bg-info/5 p-3 text-sm text-muted">
 				Generate a key here, then paste the same value into the other service's settings. It's sent

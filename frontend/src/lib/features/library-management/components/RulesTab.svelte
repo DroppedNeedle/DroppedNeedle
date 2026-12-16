@@ -7,6 +7,7 @@
 	widens automatic writes goes through the 5-album Sample Check.
 -->
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import {
 		ChevronDown,
 		Copy,
@@ -1033,7 +1034,7 @@
 				{#if roots.length === 0}
 					<p class="text-sm text-muted">
 						No library folders yet. Add one in
-						<a class="link link-primary" href={withBasePath('/settings?tab=library')}>
+						<a class="link link-primary" href={settingsHref('library-folders')}>
 							Settings &gt; Library
 						</a>.
 					</p>
@@ -1063,7 +1064,7 @@
 										{rootSummary.organized_albums.toLocaleString()} organized ·
 										{rootSummary.waiting_clean_albums.toLocaleString()} to go ·
 									{/if}
-									<a class="link" href={withBasePath('/settings?tab=library')}>
+									<a class="link" href={settingsHref('library-folders')}>
 										Folders are set in Settings
 									</a>
 								</p>
@@ -1262,7 +1263,7 @@
 						{/if}
 						<p class="text-xs text-muted">
 							New downloads that these rules don't rename or move use your import naming in
-							<a class="link link-primary" href={withBasePath('/settings?tab=library')}>
+							<a class="link link-primary" href={settingsHref('file-naming')}>
 								Settings &gt; Library
 							</a>.
 						</p>
@@ -1748,7 +1749,7 @@
 					description={refreshDescription}
 					disabled={noMediaServer}
 					disabledReason="Connect a media server first"
-					fix={{ label: 'Settings', href: withBasePath('/settings?tab=jellyfin') }}
+					fix={{ label: 'Settings', href: settingsHref('jellyfin') }}
 					bind:checked={draft.external_refresh.enabled}
 				>
 					<div class="grid gap-2 sm:grid-cols-3">

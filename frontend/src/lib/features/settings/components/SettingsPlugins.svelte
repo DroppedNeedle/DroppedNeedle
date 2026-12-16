@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { getPluginsQuery } from '$lib/features/settings/queries/plugins/PluginQueries.svelte';
 	import Card from '$lib/ui/Card.svelte';
@@ -14,7 +15,7 @@
 		title="Plugins"
 		description="Plugins add download sources, scrobble webhooks, streaming and more. Each one runs as its own program on your server, with the same file and network access as DroppedNeedle. It is not sandboxed: only install plugins you trust. See PLUGINS.md in the repository."
 	/>
-	<Card>
+	<Card {@attach settingsBlock('installed-plugins')}>
 		<PluginInstall />
 
 		{#if pluginsQuery.isLoading}

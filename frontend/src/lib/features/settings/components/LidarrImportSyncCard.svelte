@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import { ArrowDownToLine, CircleCheck, Lock, RefreshCw } from 'lucide-svelte';
 
 	import { ApiError } from '$lib/api/errors';
@@ -78,7 +79,7 @@
 	}
 </script>
 
-<Card variant="bordered" padding="none">
+<Card variant="bordered" padding="none" {@attach settingsBlock('lidarr-sync')}>
 	<div>
 		<div class="flex items-center gap-3 p-4">
 			<div class="grid size-12 place-items-center rounded-2xl bg-base-300/60">

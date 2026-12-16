@@ -4,6 +4,7 @@
 	Nothing wrong shows one torn card.
 -->
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import {
 		getAdminProblemsQuery,
@@ -48,7 +49,7 @@
 	}
 </script>
 
-<div class="space-y-5">
+<div class="space-y-5" {@attach settingsBlock('status')}>
 	<SettingsPaneHeader title="Health" description="What is wrong right now, worst first." />
 	<QueryBoundary
 		{query}

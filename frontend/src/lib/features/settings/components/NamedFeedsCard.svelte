@@ -9,6 +9,7 @@
 	so.
 -->
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import { Lock, Pencil, Plus } from 'lucide-svelte';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { getCustomCardsSettingsQuery } from '$lib/features/cards/queries/cards.svelte';
@@ -89,7 +90,7 @@
 	/>
 {/snippet}
 
-<Card variant="bordered">
+<Card variant="bordered" {@attach settingsBlock('named-feeds')}>
 	<div class="dn-feeds__head">
 		<h2 class="dn-set-title">Named read-only feeds</h2>
 		{#if feeds.data}

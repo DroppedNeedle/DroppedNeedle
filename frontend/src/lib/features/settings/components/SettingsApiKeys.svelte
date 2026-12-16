@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import { Check, Copy, KeyRound, Plus, TriangleAlert } from 'lucide-svelte';
 
 	import {
@@ -179,7 +180,7 @@
 	}
 </script>
 
-<div>
+<div {@attach settingsBlock('api-keys')}>
 	<div class="space-y-6">
 		<SettingsPaneHeader title="API Keys" description="Long-lived keys for dashboards and scripts.">
 			<p class="text-xs opacity-80">

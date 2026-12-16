@@ -1,7 +1,7 @@
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { getYouTubeLinksQuery } from '$lib/features/youtube/queries/youtube.svelte';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 	import YouTubeIcon from '$lib/media/icons/YouTubeIcon.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import YouTubeLinkModal from '$lib/features/youtube/components/YouTubeLinkModal.svelte';
@@ -143,7 +143,7 @@
 		<div class="alert alert-warning mb-4">
 			<Info class="h-4 w-4" />
 			<span>
-				YouTube is not enabled. <a href={withBasePath('/settings?tab=youtube')} class="link">
+				YouTube is not enabled. <a href={settingsHref('youtube')} class="link">
 					Enable it in settings
 				</a> to use YouTube features.
 			</span>
@@ -153,7 +153,7 @@
 			<Info class="h-4 w-4" />
 			<span>
 				YouTube API is not configured. You can add links manually, or <a
-					href={withBasePath('/settings?tab=youtube')}
+					href={settingsHref('youtube')}
 					class="link"
 				>
 					enable the API in settings

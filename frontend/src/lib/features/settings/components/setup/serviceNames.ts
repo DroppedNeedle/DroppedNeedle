@@ -12,10 +12,3 @@ export const SERVICE_NAMES: Record<SetupServiceKind, string> = {
 	plex: 'Plex',
 	deemix: 'Deemix'
 };
-
-/** The Settings tab each service is set up in. */
-export const SERVICE_TABS: Partial<Record<SetupServiceKind, string>> = {
-	lidarr: 'lidarr-import',
-	jellyfin: 'jellyfin',
-	navidrome: 'navidrome'
-};

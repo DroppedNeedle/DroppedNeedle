@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { tick } from 'svelte';
 	import { invalidateMusicBrainzProviderQueries } from '$lib/queries/QueryClient';
@@ -434,7 +435,7 @@
 		title="MusicBrainz"
 		description="Choose where MusicBrainz data comes from. BrainzMash is the built-in default and is active unless you choose a custom mirror or community server."
 	/>
-	<Card variant="bordered">
+	<Card variant="bordered" {@attach settingsBlock('musicbrainz-source')}>
 		<QueryBoundary query={section} what="the MusicBrainz settings">
 			{#snippet children(draft)}
 				<div class="space-y-4">

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import { tick } from 'svelte';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { SECRET_MASK } from '$lib/ui/secretMask';
@@ -132,7 +133,7 @@
 		title="Live Events"
 		description="Concert listings for followed artists, shown on the Following page."
 	/>
-	<Card variant="bordered">
+	<Card variant="bordered" {@attach settingsBlock('live-events')}>
 		<QueryBoundary query={section} what="the live events settings">
 			{#snippet children(draft)}
 				<div class="mt-2 flex flex-col gap-4">

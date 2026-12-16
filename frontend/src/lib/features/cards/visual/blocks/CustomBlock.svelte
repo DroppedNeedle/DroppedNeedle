@@ -26,12 +26,12 @@
 </script>
 
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import type { Component } from 'svelte';
 	import { untrack } from 'svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import type { BoardLook } from '$lib/ui/board/layout';
-	import { withBasePath } from '$lib/utils/basePath';
 	import type { CardBridgeDeps } from '../../bridge/host.svelte';
 	import { DRAFT_STORAGE_LINE } from '../../make/copy';
 	import type { CardCapabilities } from '../../queries/cards.svelte';
@@ -153,7 +153,7 @@
 			<p class="dn-vc-custom__title">{label}</p>
 			<p class="dn-vc-custom__copy">{FRAME_CSP_OFF}</p>
 			{#if authStore.isAdmin}
-				<Button variant="caps-link" size="xs" href={withBasePath('/settings?tab=security')}>
+				<Button variant="caps-link" size="xs" href={settingsHref('content-policy')}>
 					Security settings
 				</Button>
 			{/if}

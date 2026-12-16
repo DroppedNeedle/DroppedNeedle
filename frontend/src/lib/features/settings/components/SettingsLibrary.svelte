@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { TriangleAlert, ArrowRight, FolderCog, ScanSearch } from 'lucide-svelte';
 	import {
@@ -355,11 +356,11 @@
 	<SettingsLibraryCard card={library} />
 
 	{#if authStore.isAdmin}
-		<SettingsImportFolder aboveReady={!settingsQuery.isPending} />
+		<SettingsImportFolder />
 		<SettingsSoundAnalysis />
 	{/if}
 
-	<Card as="section" variant="bordered">
+	<Card as="section" variant="bordered" {@attach settingsBlock('storage-cap')}>
 		<div class="flex flex-col gap-4">
 			<div>
 				<h3 class="font-semibold">Storage cap</h3>
@@ -407,7 +408,7 @@
 		</div>
 	</Card>
 
-	<Card as="section" variant="bordered">
+	<Card as="section" variant="bordered" {@attach settingsBlock('scanning')}>
 		<div class="flex flex-col gap-5">
 			<section class="space-y-2">
 				<h3 class="font-semibold">Automatic scanning</h3>

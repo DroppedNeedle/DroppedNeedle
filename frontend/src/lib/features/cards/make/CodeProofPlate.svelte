@@ -7,9 +7,9 @@
 	is never mounted and the plate says why.
 -->
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import Button from '$lib/ui/Button.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 	import CodeCardFrame from '../runtime/CodeCardFrame.svelte';
 	import { FRAME_CSP_OFF } from '../runtime/theme';
 	import { CardBridgeError } from '../bridge/errors';
@@ -70,7 +70,7 @@
 			<p class="dn-proof-plate__title">{title}</p>
 			<p class="dn-proof-plate__note">{FRAME_CSP_OFF}</p>
 			{#if authStore.isAdmin}
-				<Button variant="caps-link" size="xs" href={withBasePath('/settings?tab=security')}>
+				<Button variant="caps-link" size="xs" href={settingsHref('content-policy')}>
 					Security settings
 				</Button>
 			{/if}

@@ -4,8 +4,9 @@ import { REFUSAL_SAYS, type SaidRefusal } from '$lib/features/player/playback/st
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import { withBasePath } from '$lib/utils/basePath';
+import { settingsPath } from '$lib/features/settings/state/settingsPages';
 
-const CONNECT_APPS_SETTINGS = '/settings?tab=connect-apps';
+const CONNECT_APPS_SETTINGS = settingsPath('music-apps');
 
 /** A song that failed, and why, as `whyFailed` words it. */
 export interface Failure {

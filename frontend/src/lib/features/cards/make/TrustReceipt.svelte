@@ -6,9 +6,9 @@
 	route an admin has not allowed links an admin to where it is allowed.
 -->
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import Button from '$lib/ui/Button.svelte';
 	import Receipt from '$lib/ui/Receipt.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 	import type { CardCapabilities } from '../queries/cards.svelte';
 	import { CODE_CARD_KIND_LABEL } from './copy';
 	import {
@@ -53,7 +53,7 @@
 	{#if needsAllow}
 		{#if context.isAdmin}
 			<p class="dn-trust__foot">
-				<Button variant="caps-link" size="xs" href={withBasePath('/settings?tab=personalization')}>
+				<Button variant="caps-link" size="xs" href={settingsHref('code-cards')}>
 					Allow it in Settings
 				</Button>
 			</p>

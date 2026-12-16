@@ -39,6 +39,7 @@
 		{#snippet children(draft)}
 			<div class="space-y-6">
 				<SettingsSectionCollapse
+					block="artist-images"
 					title="AudioDB Images"
 					description="Manage artwork from TheAudioDB, including fanart, thumbnails, and logos"
 					icon={ImageIcon}
@@ -51,6 +52,7 @@
 				</SettingsSectionCollapse>
 
 				<SettingsSectionCollapse
+					block="retention"
 					title="Retention"
 					description="How long history and ignored albums are kept"
 					icon={History}

@@ -35,6 +35,7 @@
 </script>
 
 <UsenetClientCard
+	block="sabnzbd"
 	name="SABnzbd"
 	{suggested}
 	{configQuery}

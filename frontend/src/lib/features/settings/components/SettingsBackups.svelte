@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { CircleCheck, CircleX, DatabaseBackup, TriangleAlert } from 'lucide-svelte';
 	import {
@@ -120,7 +121,7 @@
 			</div>
 		</div>
 	{/if}
-	<Card variant="bordered" padding="md">
+	<Card variant="bordered" padding="md" {@attach settingsBlock('backup-schedule')}>
 		<QueryBoundary query={settings} what="the nightly backup setting">
 			{#snippet children(draft)}
 				<div class="space-y-4">
@@ -144,7 +145,7 @@
 			{/snippet}
 		</QueryBoundary>
 	</Card>
-	<Card variant="bordered" padding="md">
+	<Card variant="bordered" padding="md" {@attach settingsBlock('saved-copies')}>
 		<QueryBoundary
 			query={backupsQuery}
 			what="the backups"

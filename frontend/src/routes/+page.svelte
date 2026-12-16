@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsPageHref } from '$lib/features/settings/state/settingsPages';
 	import { House, Lock, Music, Download, SlidersHorizontal, Users } from 'lucide-svelte';
 	import { page } from '$app/state';
 	import { replaceState } from '$app/navigation';
@@ -9,7 +10,6 @@
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import LiveUpdatingBadge from '$lib/ui/LiveUpdatingBadge.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 	import { formatLastUpdated, getGreeting } from '$lib/utils/formatting';
 	import { isDismissed } from '$lib/features/discover/state/dismissedPrompts';
 	import HomeEmptyLibrary from '$lib/features/home/components/HomeEmptyLibrary.svelte';
@@ -456,7 +456,7 @@
 							variant="accent"
 							size="lg"
 							icon={Download}
-							href={withBasePath('/settings?tab=download-client')}
+							href={settingsPageHref('download-client')}
 						>
 							Configure Download Client
 						</Button>

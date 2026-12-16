@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { v3 } from '$lib/api/v3/endpoint';
 	import { SECRET_MASK } from '$lib/ui/secretMask';
@@ -166,7 +167,7 @@
 		{#snippet children(draft)}
 			<div class="space-y-6">
 				<!-- Password Security -->
-				<Card>
+				<Card {@attach settingsBlock('passwords')}>
 					{#snippet header()}
 						<div class="flex items-center gap-2">
 							<div class="bg-primary/10 rounded-lg p-2">
@@ -310,7 +311,7 @@
 				</Card>
 
 				<!-- Library downloads -->
-				<Card>
+				<Card {@attach settingsBlock('library-downloads')}>
 					{#snippet header()}
 						<div class="flex items-center gap-2">
 							<div class="bg-success/10 rounded-lg p-2">
@@ -347,7 +348,7 @@
 				</Card>
 
 				<!-- HSTS -->
-				<Card>
+				<Card {@attach settingsBlock('hsts')}>
 					{#snippet header()}
 						<div class="flex items-center gap-2">
 							<div class="bg-accent/10 rounded-lg p-2">
@@ -454,7 +455,7 @@
 				</Card>
 
 				<!-- Content-security policy -->
-				<Card>
+				<Card {@attach settingsBlock('content-policy')}>
 					{#snippet header()}
 						<div class="flex items-center gap-2">
 							<div class="bg-warning/10 rounded-lg p-2">
@@ -526,7 +527,7 @@
 	<SettingsPublicAddress />
 
 	<!-- OIDC / SSO -->
-	<Card>
+	<Card {@attach settingsBlock('single-sign-on')}>
 		{#snippet header()}
 			<div class="flex items-center gap-2">
 				<div class="bg-info/10 rounded-lg p-2">

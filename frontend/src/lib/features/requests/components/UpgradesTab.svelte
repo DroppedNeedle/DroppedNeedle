@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { fade, fly } from '$lib/ui/motion';
 	import { Check, CircleCheck, TrendingUp } from 'lucide-svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
@@ -86,7 +87,7 @@
 						<Button
 							variant="primary"
 							size="display-sm"
-							href={withBasePath('/settings?tab=download-client')}
+							href={settingsHref('upgrades')}
 							class="mt-5"
 						>
 							Open download settings

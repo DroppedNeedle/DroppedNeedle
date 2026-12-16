@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import {
 		createSaveReleasePreferencesMutation,
@@ -181,7 +182,7 @@
 	/>
 	<QueryBoundary query={section} what="the release types">
 		{#snippet children(draft)}
-			<Card>
+			<Card {@attach settingsBlock('release-types')}>
 				<div class="mb-8">
 					<h3 class="text-xl font-semibold mb-1">Primary Types</h3>
 					<p class="text-muted mb-4 text-sm">

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import {
 		createSaveJellyfinSettingsMutation,
@@ -59,7 +60,7 @@
 		title="Jellyfin"
 		description="Recently played and favorites from your server."
 	/>
-	<Card variant="bordered" as="section">
+	<Card variant="bordered" as="section" {@attach settingsBlock('jellyfin')}>
 		<QueryBoundary query={section} what="the Jellyfin settings">
 			{#snippet children(draft)}
 				<div class="mt-2 flex flex-col gap-5">

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { Check } from 'lucide-svelte';
 	import type { ArtistRef } from '$lib/features/discover/queries/types';
 	import HorizontalCarousel from '$lib/ui/HorizontalCarousel.svelte';
@@ -35,9 +36,7 @@
 	<div class="flex flex-wrap items-center gap-3 text-sm text-muted">
 		<p>Recommendations are turned off.</p>
 		{#if authStore.isAdmin}
-			<Button variant="primary" size="sm" href={withBasePath('/settings?tab=listenbrainz')}>
-				Settings
-			</Button>
+			<Button variant="primary" size="sm" href={settingsHref('listenbrainz')}>Settings</Button>
 		{/if}
 	</div>
 {:else if !configured}

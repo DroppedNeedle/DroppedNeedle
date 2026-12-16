@@ -6,8 +6,9 @@
 	} from '$lib/features/settings/queries/setupFound.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
+	import { settingsHref, type SettingsBlockId } from '../../state/settingsPages';
 	import SetupSuggestion from './SetupSuggestion.svelte';
-	import { SERVICE_NAMES, SERVICE_TABS } from './serviceNames';
+	import { SERVICE_NAMES } from './serviceNames';
 	import type { SetupStep } from './steps';
 
 	interface Progress {
@@ -31,19 +32,15 @@
 
 	let { services, progress, ongoto }: Props = $props();
 
-	const NEXT: SetupServiceKind[] = ['lidarr', 'jellyfin', 'navidrome'];
-	// Loaded when opened: most installs never set these up from the guide.
-	const FORMS = {
-		lidarr: () => import('../SettingsLidarrImport.svelte'),
-		jellyfin: () => import('../SettingsJellyfin.svelte'),
-		navidrome: () => import('../SettingsNavidrome.svelte')
-	} as const;
-
-	function form(kind: SetupServiceKind) {
-		return kind === 'lidarr' || kind === 'jellyfin' || kind === 'navidrome'
-			? FORMS[kind]()
-			: undefined;
-	}
+	// Each form loads when opened: most installs never set these up from the guide.
+	const NEXT = {
+		lidarr: { form: () => import('../SettingsLidarrImport.svelte'), block: 'lidarr-import' },
+		jellyfin: { form: () => import('../SettingsJellyfin.svelte'), block: 'jellyfin' },
+		navidrome: { form: () => import('../SettingsNavidrome.svelte'), block: 'navidrome' }
+	} satisfies Partial<
+		Record<SetupServiceKind, { form: () => Promise<unknown>; block: SettingsBlockId }>
+	>;
+	type NextKind = keyof typeof NEXT;
 
 	let open = $state<SetupServiceKind | null>(null);
 
@@ -69,7 +66,10 @@
 		).filter(([unset]) => unset)
 	);
 	const next = $derived(
-		services.filter((service) => NEXT.includes(service.kind) && service.outcome === 'found')
+		services.filter(
+			(service): service is FoundService & { kind: NextKind } =>
+				Object.hasOwn(NEXT, service.kind) && service.outcome === 'found'
+		)
 	);
 </script>
 
@@ -117,17 +117,12 @@
 					onopen={() => (open = service.kind)}
 					onskip={() => (open = null)}
 				>
-					{#await form(service.kind) then loaded}
-						{#if loaded}
-							<loaded.default suggested={service.url} />
-						{/if}
+					{#await NEXT[service.kind].form() then loaded}
+						<loaded.default suggested={service.url} />
 					{/await}
 				</SetupSuggestion>
 				<p class="text-xs text-muted">
-					Or set it up later in <a
-						class="link"
-						href={withBasePath(`/settings?tab=${SERVICE_TABS[service.kind]}`)}
-					>
+					Or set it up later in <a class="link" href={settingsHref(NEXT[service.kind].block)}>
 						Settings > {SERVICE_NAMES[service.kind]}
 					</a>.
 				</p>
@@ -136,7 +131,7 @@
 				<p class="text-sm">
 					Add an AcoustID key so music with no tags can be identified, in <a
 						class="link"
-						href={withBasePath('/settings?tab=library')}
+						href={settingsHref('acoustid')}
 					>
 						Settings > Library
 					</a>.

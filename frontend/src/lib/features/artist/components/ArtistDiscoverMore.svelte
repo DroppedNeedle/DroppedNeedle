@@ -5,6 +5,7 @@
 	ListenBrainz recommendations turned off, says so.
 -->
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { Plug } from 'lucide-svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
@@ -54,11 +55,7 @@
 				Connect a service
 			</Button>
 		{:else if authStore.isAdmin}
-			<Button
-				variant="primary"
-				class="dn-more__cta"
-				href={withBasePath('/settings?tab=listenbrainz')}
-			>
+			<Button variant="primary" class="dn-more__cta" href={settingsHref('listenbrainz')}>
 				Settings
 			</Button>
 		{/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { v3 } from '$lib/api/v3/endpoint';
 	import { SECRET_MASK } from '$lib/ui/secretMask';
@@ -64,7 +65,7 @@
 
 <div class="space-y-5">
 	<SettingsPaneHeader title="Spotify" description="App credentials for the whole instance." />
-	<Card variant="bordered">
+	<Card variant="bordered" {@attach settingsBlock('spotify')}>
 		<div class="mt-2 flex flex-col gap-4">
 			<div class="rounded-xl border border-info/20 bg-info/5 p-3 text-sm text-muted">
 				These are the shared app credentials for one registered Spotify application. Each user links

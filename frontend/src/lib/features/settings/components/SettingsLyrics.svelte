@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import { MicVocal } from 'lucide-svelte';
 	import {
 		createSaveLyricsSettingsMutation,
@@ -16,7 +17,7 @@
 	);
 </script>
 
-<Card variant="bordered" as="section">
+<Card variant="bordered" as="section" {@attach settingsBlock('online-lyrics')}>
 	{#snippet header()}
 		<div class="flex items-center gap-2">
 			<div class="rounded-lg bg-secondary/10 p-2">

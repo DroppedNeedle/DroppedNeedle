@@ -9,10 +9,34 @@
 	flex-direction: column;
 	gap: 1.5rem;
 }
+/* The open page's wrapper lays its children out as the pane's own; search
+   results hide it without unmounting it, so its edits stay. */
+.dn-set-pane__page {
+	display: contents;
+}
+.dn-set-pane__page[hidden] {
+	display: none;
+}
 /* Root-level modal dialogs keep daisyUI's full-viewport backdrop width. */
-.dn-set-pane > :not(dialog) {
+.dn-set-pane > :not(dialog),
+.dn-set-pane__page > :not(dialog) {
 	min-width: 0;
 	max-width: 68rem;
+}
+
+/* A block a link lands on (settingsLanding.ts): clear of the phone's top bar,
+   and ringed for a moment. */
+.dn-set-pane [data-settings-block] {
+	scroll-margin-top: 5rem;
+}
+.dn-set-pane [data-landed] {
+	outline: 2px solid var(--dn-focus);
+	outline-offset: 4px;
+}
+@media (min-width: 1024px) {
+	.dn-set-pane [data-settings-block] {
+		scroll-margin-top: 1rem;
+	}
 }
 
 /* A card inside a card is an inset group: a step down, a quieter edge. */

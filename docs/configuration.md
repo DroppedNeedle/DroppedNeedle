@@ -102,6 +102,8 @@ services:
 
 ## Where settings live
 
+Search settings, at the top of Settings, finds a single setting by its name or another word for it (say "soulseek" or "hsts") and opens the page it is on.
+
 | Setting | Location |
 |-|-|
 | Library paths, import folder, import naming script, scan schedule, folder watching, AcoustID application and user keys, online lyrics (LRCLIB), storage cap | Settings > Library |

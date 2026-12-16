@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SectionPrefsManager from './SectionPrefsManager.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
@@ -35,11 +36,12 @@
 
 <div class="space-y-5">
 	<SectionPrefsManager
+		block="discover-sections"
 		page="discover"
 		title="Discover"
 		description="Pick which discovery sections appear on your Discover page. Changes save automatically and only affect your account."
 	/>
-	<Card variant="bordered">
+	<Card variant="bordered" {@attach settingsBlock('weekly-set')}>
 		<SelectField
 			label="New set on"
 			help="The day your weekly set comes out. This week's set stays as it is."

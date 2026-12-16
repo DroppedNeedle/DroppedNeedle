@@ -1,11 +1,11 @@
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { serviceStatusStore } from '$lib/stores/serviceStatus';
 	import { fromStore } from 'svelte/store';
 	import { PersistedState } from 'runed';
 	import { CircleArrowUp, X } from 'lucide-svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { outsideLink } from '$lib/ui/outsideLink';
-	import { withBasePath } from '$lib/utils/basePath';
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 
@@ -62,7 +62,7 @@
 				{/if}
 			</span>
 			{#if authStore.isAdmin}
-				<Button variant="info" size="xs" href={withBasePath('/settings?tab=about')}>Details</Button>
+				<Button variant="info" size="xs" href={settingsHref('version')}>Details</Button>
 			{:else if releaseLink}
 				<Button
 					variant="info"

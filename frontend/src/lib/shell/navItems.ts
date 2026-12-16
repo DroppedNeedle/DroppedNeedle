@@ -20,6 +20,7 @@ import {
 	Trash2
 } from 'lucide-svelte';
 import { withBasePath } from '$lib/utils/basePath';
+import { settingsPath } from '$lib/features/settings/state/settingsPages';
 
 /** Who sees a destination: everyone, curators (admins and trusted users), or admins. */
 export type NavAudience = 'everyone' | 'curator' | 'admin';
@@ -247,7 +248,7 @@ export const navItems: NavItem[] = [
 		label: 'Settings',
 		icon: Settings,
 		href: '/settings',
-		updateHref: '/settings?tab=about',
+		updateHref: settingsPath('version'),
 		audience: 'admin',
 		badge: 'update',
 		sidebar: { group: 'footer', active: within('/settings') },

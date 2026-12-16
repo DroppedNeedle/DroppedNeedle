@@ -12,6 +12,7 @@
 </script>
 
 <script lang="ts">
+	import { settingsHref, settingsPageHref } from '$lib/features/settings/state/settingsPages';
 	import {
 		BarChart3,
 		Bell,
@@ -78,7 +79,7 @@
 	function getSettingsLink(service: string): string {
 		// Per-user scrobble/discovery connections live on /profile, not the admin /settings tabs.
 		if (service === 'listenbrainz') return withBasePath('/profile#scrobbling');
-		return withBasePath(`/settings?tab=${service}`);
+		return service === 'jellyfin' ? settingsHref('jellyfin') : settingsPageHref('download-client');
 	}
 
 	function handleDismiss() {

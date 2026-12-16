@@ -15,6 +15,7 @@
 </script>
 
 <script lang="ts">
+	import { settingsPageHref } from '$lib/features/settings/state/settingsPages';
 	import { RotateCcw, Square } from 'lucide-svelte';
 	import {
 		editionFetchLive,
@@ -125,7 +126,7 @@
 
 {#snippet settingsLink()}
 	{#if authStore.isAdmin}
-		<a class="link" href={withBasePath('/settings?tab=download-client')}>Download settings</a>
+		<a class="link" href={settingsPageHref('download-client')}>Download settings</a>
 	{:else}
 		Ask an admin to set up a download source.
 	{/if}

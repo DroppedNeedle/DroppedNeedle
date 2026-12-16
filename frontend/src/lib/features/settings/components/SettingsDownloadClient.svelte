@@ -117,6 +117,7 @@
 	{/snippet}
 	{#snippet children(draft)}
 		<DownloadClientCard
+			block="slskd"
 			open={suggested !== undefined}
 			title="slskd"
 			sourceLabel="Soulseek"

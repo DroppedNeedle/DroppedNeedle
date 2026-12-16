@@ -1,8 +1,10 @@
 <!--
-	The settings sections. On a desktop: a filter and the three groups as
-	folding paper heads (acid while open), each section an icon and a label,
-	the current one an acid pill, with a connection light where a section has
-	one. Below that width: one dropdown that lists every section.
+	The settings sections. Above them, at every width, "Search settings": what
+	is typed shows as results in the pane, Enter opens the first and Escape
+	clears it. On a desktop: the three groups as folding paper heads (acid
+	while open), each section an icon and a label, the current one an acid
+	pill, with a connection light where a section has one. Below that width:
+	one dropdown that lists every section.
 -->
 <script lang="ts" module>
 	import type { Component } from 'svelte';
@@ -35,37 +37,61 @@
 		/** The section's connection light: null when it has none. */
 		connected: (id: string) => boolean | null;
 		updateAvailable: boolean;
+		/** What is typed in "Search settings". */
+		query: string;
+		/** How many settings match it, for the screen reader's count. */
+		matches: number;
+		/** Enter in the search box: open the first match. */
+		onfirst: () => void;
 	}
 
-	let { tiers, tabs, active, onselect, connected, updateAvailable }: Props = $props();
+	let {
+		tiers,
+		tabs,
+		active,
+		onselect,
+		connected,
+		updateAvailable,
+		query = $bindable(),
+		matches,
+		onfirst
+	}: Props = $props();
 
-	let filter = $state('');
 	// A group the person folded or opened; otherwise only the current one is open.
 	let folded = $state<Record<string, boolean>>({});
 	// Bumped when a pick is refused (unsaved changes kept), so the dropdown shows the current section again.
 	let pickKey = $state(0);
+	// The count is read out once typing pauses, not on every key.
+	let announced = $state('');
+	let announceTimer: ReturnType<typeof setTimeout> | undefined;
 
-	const normalizedFilter = $derived(filter.trim().toLowerCase());
 	const activeTier = $derived(tabs.find((t) => t.id === active)?.tier);
 
-	function tabsForTier(tier: string) {
-		return tabs.filter(
-			(t) =>
-				t.tier === tier && (!normalizedFilter || t.label.toLowerCase().includes(normalizedFilter))
-		);
-	}
-	const noMatches = $derived(
-		normalizedFilter.length > 0 && tiers.every((t) => tabsForTier(t.id).length === 0)
-	);
-
 	function isOpen(tier: string): boolean {
-		if (normalizedFilter) return true;
 		return folded[tier] ?? tier === activeTier;
 	}
 
 	function pick(id: string) {
 		onselect(id);
 		if (id !== active) pickKey += 1;
+	}
+
+	function announce() {
+		clearTimeout(announceTimer);
+		announceTimer = setTimeout(() => {
+			announced = query.trim() ? `${matches} ${matches === 1 ? 'match' : 'matches'}` : '';
+		}, 700);
+	}
+
+	function keydown(event: KeyboardEvent) {
+		if (event.key === 'Escape' && query) {
+			event.preventDefault();
+			query = '';
+			announce();
+		} else if (event.key === 'Enter') {
+			event.preventDefault();
+			onfirst();
+		}
 	}
 
 	const pickerOptions = $derived(
@@ -76,6 +102,20 @@
 		)
 	);
 </script>
+
+<div class="dn-rail-find" role="search">
+	<Input
+		type="search"
+		icon={Search}
+		label="Search settings"
+		placeholder="Search settings"
+		class="w-full"
+		bind:value={query}
+		oninput={announce}
+		onkeydown={keydown}
+	/>
+	<p class="sr-only" role="status">{announced}</p>
+</div>
 
 <div class="dn-rail-pick lg:hidden">
 	<Settings class="dn-rail-pick__icon size-4" aria-hidden="true" />
@@ -91,17 +131,8 @@
 </div>
 
 <nav class="dn-rail hidden lg:flex" aria-label="Settings sections">
-	<Input
-		size="sm"
-		icon={Search}
-		label="Filter settings"
-		placeholder="Filter settings…"
-		class="w-full"
-		bind:value={filter}
-	/>
-
 	{#each tiers as tier (tier.id)}
-		{@const tierTabs = tabsForTier(tier.id)}
+		{@const tierTabs = tabs.filter((t) => t.tier === tier.id)}
 		{@const open = isOpen(tier.id)}
 		{#if tierTabs.length > 0}
 			<section class="dn-rail__group">
@@ -154,13 +185,13 @@
 			</section>
 		{/if}
 	{/each}
-
-	{#if noMatches}
-		<p class="px-3 py-2 text-sm text-muted">No settings match "{filter}".</p>
-	{/if}
 </nav>
 
 <style>
+	.dn-rail-find {
+		margin-bottom: 0.75rem;
+	}
+
 	.dn-rail-pick {
 		position: relative;
 	}

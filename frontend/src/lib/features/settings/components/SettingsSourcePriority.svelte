@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import {
 		AudioLines,
 		ChevronDown,
@@ -111,7 +112,7 @@
 	}
 </script>
 
-<Card variant="bordered">
+<Card variant="bordered" {@attach settingsBlock('source-order')}>
 	<div class="space-y-3">
 		<div>
 			<h3 class="dn-set-title">Source priority</h3>

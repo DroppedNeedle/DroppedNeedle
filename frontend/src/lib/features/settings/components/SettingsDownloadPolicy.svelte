@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import {
 		getDownloadPolicyQuery,
 		createSaveDownloadPolicyMutation
@@ -135,7 +136,7 @@
 	{/snippet}
 	{#snippet children(draft)}
 		{@const range = legacyRangeFromRecipe(draft.recipe)}
-		<Card variant="bordered" as="section">
+		<Card variant="bordered" as="section" {@attach settingsBlock('quality')}>
 			<div class="flex min-w-0 flex-col gap-4">
 				<div>
 					<h2 class="dn-set-title">Acquisition quality</h2>
@@ -160,7 +161,7 @@
 
 				<div class="divider my-1"></div>
 
-				<div>
+				<div {@attach settingsBlock('upgrades')}>
 					<h3 class="font-medium">Upgrades</h3>
 					<UpgradesSection
 						bind:upgradeAllowed={draft.upgrade_allowed}
@@ -174,7 +175,7 @@
 					/>
 				</div>
 
-				<div>
+				<div {@attach settingsBlock('picking-a-copy')}>
 					<h3 class="font-medium">Picking a copy</h3>
 					<p class="text-xs text-muted">
 						When an album should wait for you to pick which copy to download.

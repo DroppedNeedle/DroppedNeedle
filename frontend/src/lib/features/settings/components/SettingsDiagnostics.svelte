@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { ArrowUpRight, Gauge, ListChecks } from 'lucide-svelte';
 
@@ -50,7 +51,7 @@
 		title="Diagnostics"
 		description="Live numbers from the server. Counts reset when it restarts. Refreshes every five seconds while open."
 	/>
-	<Card>
+	<Card {@attach settingsBlock('diagnostics')}>
 		<QueryBoundary query={providerQuery} what="provider stats">
 			{#snippet loading()}
 				<div

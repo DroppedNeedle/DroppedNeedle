@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { Trash2, TriangleAlert, Users } from 'lucide-svelte';
 
@@ -77,7 +78,7 @@
 		</p>
 	</SettingsPaneHeader>
 
-	<Card variant="bordered">
+	<Card variant="bordered" {@attach settingsBlock('music-apps')}>
 		{#snippet header()}
 			<CardTitle as="h3" class="text-base">Protocols</CardTitle>
 		{/snippet}
@@ -123,26 +124,28 @@
 
 					<div class="divider my-0"></div>
 
-					<ToggleRow
-						label="Share links"
-						description="Admins and trusted users can send a link anyone can play until it expires, or let guests into their Jam."
-						reserveControl
-						bind:checked={draft.shares_enabled}
-					>
-						{#snippet control()}
-							<div class="w-full max-w-xs">
-								<NumberField
-									label="Longest a link lasts"
-									unit="days"
-									min={1}
-									max={3650}
-									disabled={!draft.shares_enabled}
-									bind:value={draft.share_max_days}
-									error={section.fieldError('share_max_days', 'Longest a link lasts')}
-								/>
-							</div>
-						{/snippet}
-					</ToggleRow>
+					<div {@attach settingsBlock('share-links')}>
+						<ToggleRow
+							label="Share links"
+							description="Admins and trusted users can send a link anyone can play until it expires, or let guests into their Jam."
+							reserveControl
+							bind:checked={draft.shares_enabled}
+						>
+							{#snippet control()}
+								<div class="w-full max-w-xs">
+									<NumberField
+										label="Longest a link lasts"
+										unit="days"
+										min={1}
+										max={3650}
+										disabled={!draft.shares_enabled}
+										bind:value={draft.share_max_days}
+										error={section.fieldError('share_max_days', 'Longest a link lasts')}
+									/>
+								</div>
+							{/snippet}
+						</ToggleRow>
+					</div>
 
 					<SaveBar {...section.bar} />
 				</div>
@@ -153,7 +156,7 @@
 	<SettingsAppConnect />
 
 	<!-- oversight: every user's connected apps (metadata only, never the secret) -->
-	<Card variant="bordered">
+	<Card variant="bordered" {@attach settingsBlock('app-passwords')}>
 		<div class="flex flex-col gap-4">
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<CardTitle as="h3" class="text-base">

@@ -4,8 +4,12 @@
 	import Card from '$lib/ui/Card.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import type { SettingsBlockId } from '../state/settingsPages';
+	import { settingsBlock } from './settingsLanding';
 
 	interface Props {
+		/** The block a link lands on; landing opens the card. */
+		block: SettingsBlockId;
 		title: string;
 		sourceLabel: string;
 		icon: typeof ChevronDown;
@@ -20,6 +24,7 @@
 	}
 
 	let {
+		block,
 		title,
 		sourceLabel,
 		icon: Icon,
@@ -36,7 +41,12 @@
 	let open = $state(untrack(() => startOpen));
 </script>
 
-<Card variant="bordered" padding="none" class="client-card {enabled ? 'is-active' : ''}">
+<Card
+	variant="bordered"
+	padding="none"
+	class="client-card {enabled ? 'is-active' : ''}"
+	{@attach settingsBlock(block, () => (open = true))}
+>
 	<div>
 		<div class="flex flex-wrap items-center gap-x-4 gap-y-3 p-4 sm:p-5">
 			<div class="client-card__mark">

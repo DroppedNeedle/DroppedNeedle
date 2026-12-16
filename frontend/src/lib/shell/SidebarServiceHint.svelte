@@ -2,20 +2,21 @@
 	import { Plus } from 'lucide-svelte';
 	import type { Snippet } from 'svelte';
 
-	import { withBasePath } from '$lib/utils/basePath';
+	import { settingsHref, type SettingsBlockId } from '$lib/features/settings/state/settingsPages';
 
 	interface Props {
 		icon: Snippet;
 		label: string;
-		settingsTab: string;
+		/** Where in Settings it is connected. */
+		setting: SettingsBlockId;
 	}
 
-	let { icon, label, settingsTab }: Props = $props();
+	let { icon, label, setting }: Props = $props();
 </script>
 
 <li class="opacity-60 transition-opacity duration-150 hover:opacity-100">
 	<a
-		href={withBasePath(`/settings?tab=${settingsTab}`)}
+		href={settingsHref(setting)}
 		class="is-drawer-close:tooltip is-drawer-close:tooltip-right"
 		data-tip="Connect {label}"
 		aria-label="Connect {label}"

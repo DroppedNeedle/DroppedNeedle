@@ -133,6 +133,7 @@
 	{/snippet}
 	{#snippet children(draft)}
 		<DownloadClientCard
+			block="deemix"
 			open={suggested !== undefined}
 			title="Deemix"
 			sourceLabel="Deezer"

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsPagePath } from '$lib/features/settings/state/settingsPages';
 	import { onMount } from 'svelte';
 
 	import { Download, PackageOpen } from 'lucide-svelte';
@@ -137,7 +138,7 @@
 						title="Download client not configured"
 						description="Connect a download client to request albums."
 						ctaLabel="Configure Download Client"
-						ctaHref="/settings?tab=download-client"
+						ctaHref={settingsPagePath('download-client')}
 					/>
 				{:else}
 					<EmptyState

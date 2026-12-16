@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import {
 		createAdminUserMutation,
 		createDeleteUserMutation,
@@ -393,7 +394,7 @@
 		{/snippet}
 	</SettingsPaneHeader>
 
-	<Card padding="md">
+	<Card padding="md" {@attach settingsBlock('accounts')}>
 		<div class="space-y-5">
 			<SettingsImportUsers bind:open={showImport} onImported={() => void loadUsers(page)} />
 
@@ -652,7 +653,7 @@
 				</div>
 			{/if}
 
-			<div class="space-y-2 border-t border-line pt-5">
+			<div class="space-y-2 border-t border-line pt-5" {@attach settingsBlock('default-limits')}>
 				<h3 class="dn-set-kicker">Quota defaults</h3>
 				<p class="text-sm text-muted">
 					Limits for every plain user without an override (admin and trusted are exempt). 0 =

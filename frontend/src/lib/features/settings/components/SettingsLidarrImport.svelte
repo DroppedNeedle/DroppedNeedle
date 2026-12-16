@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { CloudDownload } from 'lucide-svelte';
 
@@ -51,7 +52,7 @@
 		description="Sync your monitored Lidarr artists into your follows, so you don't have to re-follow them by hand. Lidarr stays independent - this reads your monitored list, it doesn't manage anything."
 	/>
 
-	<Card variant="bordered" padding="none">
+	<Card variant="bordered" padding="none" {@attach settingsBlock('lidarr-import')}>
 		<div>
 			<div class="flex items-center gap-3 p-4">
 				<div class="grid size-12 place-items-center rounded-2xl bg-base-300/60">

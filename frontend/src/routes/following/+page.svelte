@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { Bell, CalendarDays, Check, Disc3, ExternalLink, MapPin, Users } from 'lucide-svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import ArtistImage from '$lib/media/ArtistImage.svelte';
@@ -225,7 +226,7 @@
 							title="Set up an events source"
 							description="Then gigs from the artists you follow show up here."
 							ctaLabel="Set up events"
-							ctaHref={withBasePath('/settings?tab=events')}
+							ctaHref={settingsHref('live-events')}
 						/>
 					{/if}
 				</FollowPanel>

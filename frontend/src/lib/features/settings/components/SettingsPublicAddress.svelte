@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import { CircleAlert, Globe } from 'lucide-svelte';
 	import {
 		createSavePublicAddressMutation,
@@ -42,7 +43,7 @@
 	}
 </script>
 
-<Card>
+<Card {@attach settingsBlock('public-address')}>
 	{#snippet header()}
 		<div class="flex items-center gap-2">
 			<div class="bg-secondary/10 rounded-lg p-2">

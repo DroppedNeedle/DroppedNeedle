@@ -8,6 +8,7 @@
 	the named feeds cards read, each saved on its own.
 -->
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import { LayoutDashboard, RotateCcw } from 'lucide-svelte';
 	import CustomCardsSection from './CustomCardsSection.svelte';
 	import NamedFeedsCard from './NamedFeedsCard.svelte';
@@ -90,7 +91,7 @@
 <div class="space-y-5">
 	<SettingsPaneHeader title="Personalization" description="How Home is laid out for everyone." />
 
-	<Card variant="bordered">
+	<Card variant="bordered" {@attach settingsBlock('home-layout')}>
 		<h2 class="dn-set-title">Home layout</h2>
 		<QueryBoundary query={section} what="the personalization settings">
 			{#snippet children(draft)}
