@@ -96,7 +96,9 @@ export const RatingQueryKeyFactory = {
 			keyIds(albumIds),
 			keyIds(trackIds),
 			keyIds(artistIds)
-		] as const
+		] as const,
+	// Its own root, so a star click's sweep of the ratings leaves it alone.
+	sharing: (userId: RatingUserId) => key(userScope(userId), 'rating-sharing')
 };
 
 export const WantedQueryKeyFactory = {

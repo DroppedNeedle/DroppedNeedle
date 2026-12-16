@@ -15,6 +15,7 @@ pub mod identify_job;
 mod import;
 pub mod library_links;
 pub mod models;
+pub mod rating_sharing;
 pub mod remote_import;
 pub mod rotation;
 pub mod service;
@@ -77,6 +78,13 @@ pub fn routes() -> Routes<CollectionsState> {
         .user(routes!(set_favorite_handler))
         .user(routes!(rating_lookup_handler))
         .user(routes!(set_rating_handler))
+        .user(routes!(
+            rating_sharing::http::get_rating_sharing_handler,
+            rating_sharing::http::set_rating_sharing_handler
+        ))
+        .user(routes!(
+            rating_sharing::http::rating_sharing_conflicts_handler
+        ))
         .user(routes!(get_follow_status_handler))
         .user(routes!(list_followed_artists_handler))
         .user(routes!(list_recent_releases_handler))

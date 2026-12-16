@@ -1277,7 +1277,10 @@ async fn linked_playlist_entries_and_mosaics_use_preferred_album_cover() {
 /// caller's rating to each playable copy of the track's verified recording
 /// at once, and clears them the same way: never a missing copy, another
 /// recording or another person's rating. An unverified track rates only
-/// itself; an album or artist cannot ask for copies.
+/// itself; an album or artist cannot ask for copies. Sharing ratings across
+/// copies is a switch of the caller's own: on, it converges their rated
+/// copies and every later rating reaches each verified copy; off keeps
+/// their stars.
 #[tokio::test]
 async fn favorites_and_ratings_stay_per_user() {
     let rig = Rig::open().await;
@@ -1423,6 +1426,169 @@ async fn favorites_and_ratings_stay_per_user() {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{kind}");
     }
+
+    // Sharing ratings across copies: the switch is each person's own and
+    // idempotent; turning it on reads the copies that disagree first and
+    // queues one job, which converges them to the most recently rated copy.
+    let sharing = |method: Method, body: Option<Value>| {
+        let app = app.clone();
+        async move { call(&app, method, "/api/v3/me/rating-sharing", Some(ADA), body).await }
+    };
+    let conflicts = || {
+        let app = app.clone();
+        async move {
+            call(
+                &app,
+                Method::GET,
+                "/api/v3/me/rating-sharing/conflicts",
+                Some(ADA),
+                None,
+            )
+            .await
+        }
+    };
+    let shared = || -> Vec<(String, i64, i64)> {
+        rig.runtime.db().rows(
+            "SELECT item_id, rating, shared FROM catalog_user_ratings \
+             WHERE user_id = 'u-ada' AND item_kind = 'track' ORDER BY item_id",
+            [],
+        )
+    };
+    let jobs = || -> Vec<String> {
+        rig.runtime.db().column(
+            "SELECT idempotency_key FROM durable_jobs WHERE kind = 'ratings.share' \
+             AND state = 'queued' ORDER BY id",
+            [],
+        )
+    };
+    assert_eq!(
+        sharing(Method::GET, None).await,
+        (StatusCode::OK, json!({"enabled": false}))
+    );
+    rate(ADA, "track", "trk-x", json!({"rating": 2})).await;
+    rate(ADA, "track", "trk-y", json!({"rating": 5})).await;
+    assert_eq!(conflicts().await, (StatusCode::OK, json!({"conflicts": 1})));
+    for _ in 0..2 {
+        assert_eq!(
+            sharing(Method::PUT, Some(json!({"enabled": true}))).await,
+            (StatusCode::OK, json!({"enabled": true}))
+        );
+    }
+    let enabled_at: i64 = rig.runtime.db().one(
+        "SELECT enabled_at FROM catalog_rating_sharing WHERE user_id = 'u-ada'",
+        [],
+    );
+    assert_eq!(
+        jobs(),
+        [format!("u-ada:{enabled_at}")],
+        "one job per switch-on"
+    );
+    let state = rig.state();
+    let job = collections::rating_sharing::job::ShareJob {
+        user_id: "u-ada".to_owned(),
+        enabled_at,
+    };
+    let never = droppedneedle_kernel::db::CancelFlag::never();
+    for _ in 0..2 {
+        collections::rating_sharing::job::converge(&state, &job, &never)
+            .await
+            .expect("the converge runs");
+        assert_eq!(
+            shared(),
+            [
+                ("trk-9".to_owned(), 5, 0),
+                ("trk-gone".to_owned(), 5, 1),
+                ("trk-o".to_owned(), 2, 0),
+                ("trk-x".to_owned(), 5, 1),
+                ("trk-y".to_owned(), 5, 0),
+            ],
+            "the newest copy wins, again and again"
+        );
+    }
+    assert_eq!(conflicts().await, (StatusCode::OK, json!({"conflicts": 0})));
+
+    // While sharing, rating one copy rates them all and that file keeps the
+    // stars as its own; the copies flag answers the playable copies; a clear
+    // clears every copy. Bob's rating is his own throughout.
+    let (status, body) = rate(ADA, "track", "trk-x", json!({"rating": 3})).await;
+    assert_eq!(
+        (status, body["recording_copy_ids"].clone()),
+        (StatusCode::OK, json!([]))
+    );
+    assert_eq!(
+        shared()[1..],
+        [
+            ("trk-gone".to_owned(), 3, 1),
+            ("trk-o".to_owned(), 2, 0),
+            ("trk-x".to_owned(), 3, 0),
+            ("trk-y".to_owned(), 3, 1),
+        ]
+    );
+    let (status, body) = rate(
+        ADA,
+        "track",
+        "trk-y",
+        json!({"rating": 4, "include_recording_copies": true}),
+    )
+    .await;
+    assert_eq!(
+        (status, body["recording_copy_ids"].clone()),
+        (StatusCode::OK, json!(["trk-x", "trk-y"]))
+    );
+    assert_eq!(
+        shared()[1..],
+        [
+            ("trk-gone".to_owned(), 4, 1),
+            ("trk-o".to_owned(), 2, 0),
+            ("trk-x".to_owned(), 4, 1),
+            ("trk-y".to_owned(), 4, 0),
+        ]
+    );
+    rate(ADA, "track", "trk-x", json!({"rating": 0})).await;
+    assert_eq!(
+        shared(),
+        [("trk-9".to_owned(), 5, 0), ("trk-o".to_owned(), 2, 0)]
+    );
+    let saved: i64 = rig.runtime.db().one(
+        "SELECT COUNT(*) FROM catalog_recording_ratings WHERE user_id = 'u-ada'",
+        [],
+    );
+    assert_eq!(
+        saved, 1,
+        "the cleared recording's rating goes; Other's stays"
+    );
+    assert!(ratings().contains(&row("u-bob", "trk-y", 3)));
+
+    // Off keeps every copy's stars as its own and drops the job; a job from
+    // an earlier switch-on writes nothing after the next one.
+    rate(ADA, "track", "trk-y", json!({"rating": 1})).await;
+    for _ in 0..2 {
+        assert_eq!(
+            sharing(Method::PUT, Some(json!({"enabled": false}))).await,
+            (StatusCode::OK, json!({"enabled": false}))
+        );
+    }
+    assert_eq!(
+        shared(),
+        [
+            ("trk-9".to_owned(), 5, 0),
+            ("trk-gone".to_owned(), 1, 0),
+            ("trk-o".to_owned(), 2, 0),
+            ("trk-x".to_owned(), 1, 0),
+            ("trk-y".to_owned(), 1, 0),
+        ]
+    );
+    assert!(jobs().is_empty(), "turning off cancels the job");
+    rate(ADA, "track", "trk-x", json!({"rating": 2})).await;
+    sharing(Method::PUT, Some(json!({"enabled": true}))).await;
+    collections::rating_sharing::job::converge(&state, &job, &never)
+        .await
+        .expect("the stale converge runs");
+    let saved: i64 = rig.runtime.db().one(
+        "SELECT COUNT(*) FROM catalog_recording_ratings WHERE user_id = 'u-ada'",
+        [],
+    );
+    assert_eq!(saved, 0, "a job from an earlier switch-on writes nothing");
 }
 
 #[tokio::test]

@@ -3,8 +3,9 @@
 	every other playable copy of the same recording, each linking to its
 	album page. Stars are read only and come from the shared ratings cache,
 	so a rating changed anywhere shows here. With other copies, the footer
-	rates or clears every copy at once. Mounted while open; `onclose`
-	unmounts it.
+	rates or clears every copy at once, or, while the person shares ratings
+	across copies, says so and links to the switch on Profile. Mounted while
+	open; `onclose` unmounts it.
 -->
 <script lang="ts">
 	import { Layers } from 'lucide-svelte';
@@ -20,6 +21,7 @@
 	} from '$lib/features/library/queries/ratings.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import type { TrackView } from '$lib/features/library/queries/types';
+	import { withBasePath } from '$lib/utils/basePath';
 	import { albumCopyHref, localAlbumHref } from '$lib/utils/entityRoutes';
 	import { getTrackCopiesQuery } from '../queries/trackCopies.svelte';
 
@@ -190,29 +192,41 @@
 							{/each}
 						</ul>
 					</div>
-					<div class="flex flex-wrap items-center justify-between gap-3">
-						<div class="flex flex-wrap items-center gap-3">
-							<p class="text-sm font-semibold text-base-content">Rate all {ids.length}</p>
-							<RatingStars
-								size="md"
-								value={picked}
-								label="All {ids.length} copies"
-								onchange={(value) => (pick = { trackId, value })}
-							/>
+					{#if found.sharing}
+						<p class="py-1.5 text-sm text-muted">
+							Ratings share across copies automatically - <a
+								href={withBasePath('/profile#scrobbling')}
+								class="text-primary underline underline-offset-2"
+								onclick={() => (open = false)}
+							>
+								Profile
+							</a>
+						</p>
+					{:else}
+						<div class="flex flex-wrap items-center justify-between gap-3">
+							<div class="flex flex-wrap items-center gap-3">
+								<p class="text-sm font-semibold text-base-content">Rate all {ids.length}</p>
+								<RatingStars
+									size="md"
+									value={picked}
+									label="All {ids.length} copies"
+									onchange={(value) => (pick = { trackId, value })}
+								/>
+							</div>
+							<AsyncButton
+								variant="primary"
+								size="sm"
+								class="max-sm:min-h-11 max-sm:w-full"
+								pending={rate.isPending}
+								disabled={settled}
+								onclick={rateAll}
+							>
+								{picked > 0
+									? `Apply to ${ids.length} copies`
+									: `Clear rating on ${ids.length} copies`}
+							</AsyncButton>
 						</div>
-						<AsyncButton
-							variant="primary"
-							size="sm"
-							class="max-sm:min-h-11 max-sm:w-full"
-							pending={rate.isPending}
-							disabled={settled}
-							onclick={rateAll}
-						>
-							{picked > 0
-								? `Apply to ${ids.length} copies`
-								: `Clear rating on ${ids.length} copies`}
-						</AsyncButton>
-					</div>
+					{/if}
 				{/if}
 			</div>
 		{/snippet}

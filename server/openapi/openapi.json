@@ -30148,6 +30148,138 @@
         ]
       }
     },
+    "/api/v3/me/rating-sharing": {
+      "get": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "Whether the caller shares ratings across copies.",
+        "operationId": "get_rating_sharing_handler",
+        "responses": {
+          "200": {
+            "description": "Rating sharing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RatingSharing"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "Turn sharing ratings across copies on or off. On converges the copies\nthe caller already rated in the background; off keeps every copy's\ncurrent stars.",
+        "operationId": "set_rating_sharing_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RatingSharingBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Rating sharing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RatingSharing"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/me/rating-sharing/conflicts": {
+      "get": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "How many recordings the caller rated copies of differently, which\nturning sharing on would settle.",
+        "operationId": "rating_sharing_conflicts_handler",
+        "responses": {
+          "200": {
+            "description": "Recordings with differing ratings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RatingSharingConflicts"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/me/rotation": {
       "get": {
         "tags": [
@@ -79621,6 +79753,47 @@
           "is_unrated"
         ]
       },
+      "RatingSharing": {
+        "type": "object",
+        "description": "Whether the caller shares ratings across copies.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "True while their track ratings are kept alike on every verified\ncopy of a recording."
+          }
+        }
+      },
+      "RatingSharingBody": {
+        "type": "object",
+        "description": "Body that turns rating sharing on or off.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "True turns it on."
+          }
+        }
+      },
+      "RatingSharingConflicts": {
+        "type": "object",
+        "description": "What turning rating sharing on would change.",
+        "required": [
+          "conflicts"
+        ],
+        "properties": {
+          "conflicts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Verified recordings whose rated copies hold different ratings.",
+            "minimum": 0
+          }
+        }
+      },
       "RatingStatusResponse": {
         "type": "object",
         "description": "Rating-status answer.",
@@ -89905,7 +90078,8 @@
         "type": "object",
         "description": "The copies of one track's verified recording.",
         "required": [
-          "copies"
+          "copies",
+          "sharing"
         ],
         "properties": {
           "copies": {
@@ -89921,6 +90095,10 @@
               "null"
             ],
             "description": "The verified recording; `None`, with no copies, when the track's\nrecording is not verified."
+          },
+          "sharing": {
+            "type": "boolean",
+            "description": "Whether the caller has automatic rating sharing turned on."
           }
         }
       },

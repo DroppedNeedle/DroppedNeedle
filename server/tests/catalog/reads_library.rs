@@ -2281,8 +2281,8 @@ async fn needs_you_counts_and_lists_only_listed_albums() {
 /// match row spells it in. Copies of a track share its verified recording:
 /// the asked track first, then the other playable tracks placed on an
 /// accepted album's release, never a detached album's, an unplaced file's
-/// or a file's tags. The album page learns which tracks have copies to
-/// find.
+/// or a file's tags, and whether the caller shares ratings across them.
+/// The album page learns which tracks have copies to find.
 #[tokio::test]
 async fn copies_match_the_release_group_in_any_case() {
     const RECORDING: &str = "aaaaaaaa-0000-4000-8000-00000000000a";
@@ -2354,10 +2354,21 @@ async fn copies_match_the_release_group_in_any_case() {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(
             body,
-            serde_json::json!({"recording_mbid": null, "copies": []}),
+            serde_json::json!({"recording_mbid": null, "copies": [], "sharing": false}),
             "{unverified}"
         );
     }
+    // The footer learns whether the caller shares ratings across copies.
+    seed(
+        &fixture,
+        "INSERT INTO auth_users (id, display_name, role, created_at) \
+         VALUES ('user-ada', 'Ada', 'user', 1); \
+         INSERT INTO catalog_rating_sharing (user_id, enabled_at) VALUES ('user-ada', 1)",
+    )
+    .await;
+    let (status, body) = get(app.clone(), "/api/v3/library/tracks/t1/copies").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["sharing"], true, "{body}");
     for unknown in ["t5", "nope"] {
         let (status, body) = get(
             app.clone(),

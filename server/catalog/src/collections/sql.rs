@@ -851,9 +851,6 @@ droppedneedle_kernel::sql! {
          (user_id, item_kind, item_id, rating, rated_at) VALUES (?1, ?2, ?3, ?4, ?5) \
          ON CONFLICT (user_id, item_kind, item_id) DO UPDATE SET \
          rating = excluded.rating, rated_at = excluded.rated_at";
-    /// The verified recording of track `?1`, when it has one.
-    pub(super) RECORDING_OF = "SELECT recording_mbid FROM library_track_recordings \
-         WHERE local_track_id = ?1";
     /// The playable copies of recording `?1`. `+t.availability` keeps the
     /// planner on the track's key: on the column it walks every playable
     /// track in album-title order.

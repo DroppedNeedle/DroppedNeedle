@@ -3823,7 +3823,7 @@ async fn favorite_on_web(
 /// stores nothing. A heart set on the web is the star a Subsonic app
 /// shows, and the web's favourites list holds it; an unknown id is a 404
 /// that stores nothing. A merged album's old id rates and hearts the album
-/// it went into.
+/// it went into. An app's track rating follows the sharing switch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn web_and_subsonic_apps_share_ratings_and_favorites() {
     let rig = CompatApp::start("compat-web-ratings").await;
@@ -3943,6 +3943,54 @@ async fn web_and_subsonic_apps_share_ratings_and_favorites() {
     assert_eq!(body["item_id"], json!(album), "favourite");
     let left = starred().await;
     assert!(left.as_array().is_none_or(Vec::is_empty), "{left}");
+
+    // An app's track rating follows the web's sharing switch: off, it rates
+    // the one file; on, every verified copy of the recording.
+    let (android, _, _) = catalog_ids(&rig, "Radiohead/OK Computer/02 Paranoid Android.flac");
+    rig.app
+        .seed(format!(
+            "INSERT INTO local_album_external_identities (local_album_id, provider, \
+             release_group_mbid, release_mbid, decision_source, selected_at) \
+             VALUES ('{album}', 'musicbrainz', 'rg-ok', 'r-ok', 'manual', 1) \
+             ON CONFLICT (local_album_id, provider) DO UPDATE SET \
+             release_mbid = excluded.release_mbid, decision_source = 'manual'; \
+             DELETE FROM library_album_match_state WHERE local_album_id = '{album}'; \
+             INSERT INTO local_track_external_identities (local_track_id, provider, \
+             recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at) \
+             VALUES ('{track}', 'musicbrainz', 'dddddddd-0000-4000-8000-000000000001', \
+             'r-ok', 'rt-1', 'manual', 1), ('{android}', 'musicbrainz', \
+             'dddddddd-0000-4000-8000-000000000001', 'r-ok', 'rt-2', 'manual', 1) \
+             ON CONFLICT (local_track_id, provider) DO UPDATE SET \
+             recording_mbid = excluded.recording_mbid, release_mbid = excluded.release_mbid, \
+             release_track_mbid = excluded.release_track_mbid;"
+        ))
+        .await;
+    let copy_rating = || async {
+        subsonic(&rig, &format!("getSong?id=tr-{android}"), &mine).await["song"]["userRating"]
+            .clone()
+    };
+    let set = subsonic(&rig, &format!("setRating?id=tr-{track}&rating=3"), &mine).await;
+    assert_eq!(set["status"], "ok", "{set}");
+    assert_eq!(copy_rating().await, Value::Null, "sharing off");
+    let (status, body) = rig
+        .app
+        .call(
+            "PUT",
+            "/api/v3/me/rating-sharing",
+            &[("authorization", web.as_str())],
+            Some(json!({"enabled": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Turning it on converges the copies in the background first.
+    rig.app
+        .until("the copies converge", || async {
+            (copy_rating().await == 3).then_some(())
+        })
+        .await;
+    let set = subsonic(&rig, &format!("setRating?id=tr-{track}&rating=5"), &mine).await;
+    assert_eq!(set["status"], "ok", "{set}");
+    assert_eq!(copy_rating().await, 5, "sharing on");
     rig.stop().await;
 }
 

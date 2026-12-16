@@ -682,6 +682,11 @@ export const EFFECTS = {
 		{ key: LibraryQueryKeyFactory.catalog.root(userId), ratingLists: true },
 		...cardReads(userId, [...LIBRARY_LIST_CARD_READS, 'smart_playlists.tracks'])
 	],
+	/** The caller's rating sharing switch, and every rating it can rewrite. */
+	ratingSharingChanged: (userId: UserId): Sweep[] => [
+		{ key: RatingQueryKeyFactory.sharing(userId) },
+		...EFFECTS.ratingsChanged(userId)
+	],
 	/**
 	 * A play was recorded in personal listening history: actively refetch mounted
 	 * track lists filtered by `play_count` or `last_played`, and mark smart
@@ -938,6 +943,7 @@ export const pluginsChanged = fact('pluginsChanged');
 export const pluginFilesChanged = fact('pluginFilesChanged');
 export const profileChanged = fact('profileChanged');
 export const ratingsChanged = fact('ratingsChanged');
+export const ratingSharingChanged = fact('ratingSharingChanged');
 export const playbackRecorded = fact('playbackRecorded');
 export const albumMatchesChanged = fact('albumMatchesChanged');
 export const remoteSourceChanged = fact('remoteSourceChanged');

@@ -72,13 +72,13 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 230);
+    assert_eq!(table_names(&connection).len(), 232);
     assert_eq!(
         scalar(
             &connection,
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'"
         ),
-        101
+        109
     );
 
     let catalog: (i64, i64) = connection
@@ -662,6 +662,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0222_verified_recordings.sql",
         "15f02c850d9e8f33bdf56f8403020a518b7084ad4871d267e8abf0fee8ee6619",
     ),
+    (
+        "0223_shared_recording_ratings.sql",
+        "9d9e9ac4ee0dec81fa48f429f9fa8d111a9b8ec6ec204573002f6a062b880c68",
+    ),
 ];
 
 /// 0221 keys live-event cursors and resolutions by source and admits
@@ -1078,6 +1082,411 @@ fn track_recordings_upgrade_follows_the_rule() {
             "{step}"
         );
     }
+}
+
+/// 0223 shares a person's track ratings across verified copies. Existing
+/// ratings stay direct. Then, step by step: converge keeps the most
+/// recently rated copy (the higher rating on a tie, negative times too),
+/// fan-out keeps a displaced direct rating, a copy that stops being the
+/// recording gets it back (or loses a shared-only row), a re-identified
+/// copy never carries one recording's stars to another, a new verified
+/// copy gets the saved rating even after the last copy went, opt-out keeps
+/// stars as direct, a stale converge writes nothing, and deleting the
+/// account leaves foreign keys clean. The invariant holds after each step.
+#[test]
+fn shared_recording_ratings_upgrade_keeps_the_invariant() {
+    const A: &str = "aaaaaaaa-0000-4000-8000-00000000000a";
+    const B: &str = "aaaaaaaa-0000-4000-8000-00000000000b";
+    const C: &str = "aaaaaaaa-0000-4000-8000-00000000000c";
+    const D: &str = "aaaaaaaa-0000-4000-8000-00000000000d";
+    const E: &str = "aaaaaaaa-0000-4000-8000-00000000000e";
+    const X: &str = "aaaaaaaa-0000-4000-8000-00000000000f";
+    let at = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 223)
+        .expect("migration 223");
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    // (album, release); "new", "two" and "later" are matched later on.
+    for (album, release) in [
+        ("ok", "R1"),
+        ("nok", "R2"),
+        ("new", "R3"),
+        ("two", "R5"),
+        ("later", "R6"),
+    ] {
+        conn.execute(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                 album_artist_id, grouping_source, created_at, updated_at)
+             VALUES (?1, 'r', ?1, ?1, ?1, '00000000-0000-4000-8000-000000000002',
+                 'automatic', 1, 1)",
+            [album],
+        )
+        .unwrap();
+        if matches!(album, "ok" | "nok") {
+            conn.execute(
+                "INSERT INTO local_album_external_identities (local_album_id, provider,
+                     release_group_mbid, release_mbid, decision_source, selected_at)
+                 VALUES (?1, 'musicbrainz', 'G', ?2, 'automatic', 1)",
+                [album, release],
+            )
+            .unwrap();
+        }
+    }
+    for (track, album, recording, release) in [
+        ("a1", "ok", A, "R1"),
+        ("a2", "nok", A, "R2"),
+        ("a3", "new", A, "R3"),
+        ("b1", "ok", B, "R1"),
+        ("b2", "nok", B, "R2"),
+        ("c1", "ok", C, "R1"),
+        ("c2", "nok", C, "R2"),
+        ("e1", "two", E, "R5"),
+        ("e2", "two", E, "R5"),
+        ("x1", "ok", X, "R1"),
+        ("x2", "later", X, "R6"),
+    ] {
+        conn.execute(
+            "INSERT INTO local_tracks (id, local_album_id, root_id, file_path,
+                 relative_path, path_hash, file_size_bytes, file_mtime_ns,
+                 stat_revision, title, title_folded, album_title, album_title_folded,
+                 file_format, ingest_source, imported_at, membership_source, availability)
+             VALUES (?1, ?2, 'r', '/m/' || ?1, ?1, ?1, 1, 1, 's', 'T', 't', 'A', 'a',
+                 'flac', 'scan', 1, 'automatic', 'indexed')",
+            [track, album],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO local_track_external_identities (local_track_id, provider,
+                 recording_mbid, release_mbid, release_track_mbid, decision_source,
+                 selected_at)
+             VALUES (?1, 'musicbrainz', ?2, ?3, 'rt', 'automatic', 1)",
+            [track, recording, release],
+        )
+        .unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO auth_users (id, display_name, created_at)
+         VALUES ('u1', 'Rater', 1), ('u2', 'Other', 1);
+         INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, rated_at)
+         VALUES ('u1', 'track', 'a1', 3, 100), ('u1', 'track', 'a2', 5, 200),
+                ('u1', 'track', 'b1', 2, 300), ('u1', 'track', 'b2', 4, 300),
+                ('u1', 'track', 'c1', 1, -5), ('u1', 'track', 'c2', 2, -10),
+                ('u1', 'track', 'e1', 3, 10), ('u1', 'track', 'e2', 4, 20),
+                ('u1', 'track', 'x1', 5, 50), ('u1', 'album', 'ok', 4, 1),
+                ('u2', 'track', 'a2', 1, 60);",
+    )
+    .unwrap();
+
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+    assert_eq!(scalar(&conn, "PRAGMA user_version"), 223);
+    // Every row a person's stars: item rating@at, then (shared, own) when
+    // sharing wrote it.
+    let rows = |conn: &Connection| {
+        texts(
+            conn,
+            "SELECT user_id || ' ' || item_id || ' ' || rating || '@' || rated_at
+                 || CASE WHEN shared = 1
+                         THEN ' shared ' || COALESCE(own_rating || '@' || own_rated_at, '-')
+                         ELSE '' END
+             FROM catalog_user_ratings ORDER BY user_id, item_kind, item_id",
+            [],
+        )
+    };
+    let recordings = |conn: &Connection| {
+        texts(
+            conn,
+            "SELECT substr(recording_mbid, 36) || ' ' || rating || '@' || rated_at
+             FROM catalog_recording_ratings ORDER BY recording_mbid",
+            [],
+        )
+    };
+    let check = |conn: &Connection, step: &str| {
+        assert_eq!(
+            scalar(
+                conn,
+                "SELECT COUNT(*) FROM catalog_user_ratings r WHERE r.shared = 1 AND (
+                     r.item_kind <> 'track'
+                     OR NOT EXISTS (SELECT 1 FROM library_track_recordings m
+                                    WHERE m.local_track_id = r.item_id)
+                     OR NOT EXISTS (SELECT 1 FROM catalog_rating_sharing s
+                                    WHERE s.user_id = r.user_id))"
+            ),
+            0,
+            "invariant after {step}"
+        );
+    };
+    // The job's two statements: the recordings rated, then one chunk.
+    let converge = |conn: &Connection, enabled_at: i64| {
+        let listed: String = conn
+            .query_row(
+                "SELECT json_group_array(recording_mbid) FROM (
+                     SELECT DISTINCT m.recording_mbid FROM catalog_user_ratings r
+                     CROSS JOIN library_track_recordings m ON m.local_track_id = r.item_id
+                     WHERE r.user_id = 'u1' AND r.item_kind = 'track' ORDER BY 1)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "INSERT INTO catalog_recording_ratings_converge (user_id, recording_mbid)
+             SELECT 'u1', value FROM json_each(?1) WHERE EXISTS (SELECT 1
+             FROM catalog_rating_sharing WHERE user_id = 'u1' AND enabled_at = ?2)",
+            rusqlite::params![listed, enabled_at],
+        )
+        .unwrap();
+    };
+    let run = |conn: &Connection, step: &str, sql: &str| {
+        conn.execute_batch(sql)
+            .unwrap_or_else(|error| panic!("{step}: {error}"));
+        check(conn, step);
+    };
+
+    check(&conn, "upgrade");
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT COUNT(*) FROM catalog_user_ratings
+             WHERE shared <> 0 OR own_rating IS NOT NULL OR own_rated_at IS NOT NULL"
+        ),
+        0,
+        "existing ratings stay direct"
+    );
+
+    run(
+        &conn,
+        "sharing on",
+        "INSERT INTO catalog_rating_sharing (user_id, enabled_at) VALUES ('u1', 1000)",
+    );
+    converge(&conn, 1000);
+    check(&conn, "converge");
+    let converged = [
+        "u1 ok 4@1",
+        "u1 a1 5@200 shared 3@100",
+        "u1 a2 5@200",
+        "u1 b1 4@300 shared 2@300",
+        "u1 b2 4@300",
+        "u1 c1 1@-5",
+        "u1 c2 1@-5 shared 2@-10",
+        "u1 e1 3@10",
+        "u1 e2 4@20",
+        "u1 x1 5@50",
+        "u2 a2 1@60",
+    ];
+    assert_eq!(
+        rows(&conn),
+        converged,
+        "newest copy wins, ties go to the higher rating"
+    );
+    assert_eq!(
+        recordings(&conn),
+        ["a 5@200", "b 4@300", "c 1@-5", "f 5@50"]
+    );
+    converge(&conn, 1000);
+    assert_eq!(rows(&conn), converged, "converging again changes nothing");
+
+    run(
+        &conn,
+        "rate while sharing",
+        &format!(
+            "INSERT INTO catalog_recording_ratings (user_id, recording_mbid, rating, rated_at)
+             VALUES ('u1', '{A}', 2, 400) ON CONFLICT (user_id, recording_mbid)
+             DO UPDATE SET rating = excluded.rating, rated_at = excluded.rated_at;
+             UPDATE catalog_user_ratings SET shared = 0, own_rating = NULL, own_rated_at = NULL
+             WHERE user_id = 'u1' AND item_kind = 'track' AND item_id = 'a1' AND shared = 1;"
+        ),
+    );
+    let rated = rows(&conn);
+    assert_eq!(rated[1..3], ["u1 a1 2@400", "u1 a2 2@400 shared 5@200"]);
+
+    // A copy that stops being the recording gets its direct rating back,
+    // and comes back to the shared one when it is again.
+    for (step, off, on) in [
+        (
+            "detach",
+            "INSERT INTO library_album_match_state (local_album_id, state, reason_code, updated_at)
+             VALUES ('nok', 'unmatched', 'DETACHED_BY_PERSON', 1)",
+            "DELETE FROM library_album_match_state WHERE local_album_id = 'nok'",
+        ),
+        (
+            "custom edition",
+            "INSERT INTO library_custom_edition_manifests (id, local_album_id, version,
+                 release_group_mbid, album_title, album_artist_name, source_album_revision,
+                 input_revision, content_hash, sealed_by_user_id, sealed_at)
+             VALUES ('m1', 'nok', 1, 'G', 'A', 'Artist', 1, 'i', 'h', 'u2', 1);
+             INSERT INTO library_custom_edition_active (local_album_id, manifest_id, activated_at)
+             VALUES ('nok', 'm1', 1);",
+            "DELETE FROM library_custom_edition_active WHERE local_album_id = 'nok'",
+        ),
+        (
+            "unplace",
+            "UPDATE local_track_external_identities SET release_track_mbid = NULL
+             WHERE local_track_id IN ('a2', 'c2')",
+            "UPDATE local_track_external_identities SET release_track_mbid = 'rt'
+             WHERE local_track_id IN ('a2', 'c2')",
+        ),
+    ] {
+        run(&conn, step, off);
+        let put_back = rows(&conn);
+        assert_eq!(
+            put_back[2], "u1 a2 5@200",
+            "{step} puts the direct rating back"
+        );
+        assert_eq!(put_back[6], "u1 c2 2@-10", "{step}");
+        run(&conn, step, on);
+        assert_eq!(rows(&conn), rated, "undoing {step}");
+    }
+
+    run(
+        &conn,
+        "new verified copy",
+        "INSERT INTO local_album_external_identities (local_album_id, provider,
+             release_group_mbid, release_mbid, decision_source, selected_at)
+         VALUES ('new', 'musicbrainz', 'G', 'R3', 'automatic', 1)",
+    );
+    assert!(rows(&conn).contains(&"u1 a3 2@400 shared -".to_owned()));
+    run(
+        &conn,
+        "re-identify a shared-only copy",
+        &format!(
+            "UPDATE local_track_external_identities SET recording_mbid = '{D}'
+             WHERE local_track_id = 'a3'"
+        ),
+    );
+    assert!(!rows(&conn).iter().any(|row| row.starts_with("u1 a3")));
+    assert_eq!(
+        recordings(&conn),
+        ["a 2@400", "b 4@300", "c 1@-5", "f 5@50"],
+        "no stars cross to another recording"
+    );
+    run(
+        &conn,
+        "re-identify a copy with its own rating",
+        &format!(
+            "UPDATE local_track_external_identities SET recording_mbid = '{D}'
+             WHERE local_track_id = 'a2'"
+        ),
+    );
+    assert_eq!(
+        recordings(&conn),
+        ["a 2@400", "b 4@300", "c 1@-5", "d 5@200", "f 5@50"],
+        "the direct rating it got back converges the new recording"
+    );
+    assert!(rows(&conn).contains(&"u1 a3 5@200 shared -".to_owned()));
+    run(
+        &conn,
+        "detach a shared-only copy",
+        "INSERT INTO library_album_match_state (local_album_id, state, reason_code, updated_at)
+         VALUES ('new', 'unmatched', 'DETACHED_BY_PERSON', 1)",
+    );
+    assert!(!rows(&conn).iter().any(|row| row.starts_with("u1 a3")));
+
+    run(
+        &conn,
+        "two copies on one album",
+        "INSERT INTO local_album_external_identities (local_album_id, provider,
+             release_group_mbid, release_mbid, decision_source, selected_at)
+         VALUES ('two', 'musicbrainz', 'G', 'R5', 'automatic', 1)",
+    );
+    let both = rows(&conn);
+    assert!(
+        both.contains(&"u1 e1 4@20 shared 3@10".to_owned()),
+        "{both:?}"
+    );
+    assert!(both.contains(&"u1 e2 4@20".to_owned()), "{both:?}");
+
+    let before = (rows(&conn), recordings(&conn));
+    run(
+        &conn,
+        "sibling release",
+        "BEGIN;
+         UPDATE local_album_external_identities SET release_mbid = 'R9'
+         WHERE local_album_id = 'ok';
+         UPDATE local_track_external_identities SET release_mbid = 'R9'
+         WHERE local_track_id IN ('a1', 'b1', 'c1', 'x1');
+         COMMIT;",
+    );
+    assert_eq!((rows(&conn), recordings(&conn)), before, "sibling release");
+
+    run(
+        &conn,
+        "last copy forgotten",
+        "DELETE FROM local_track_external_identities WHERE local_track_id = 'x1';
+         DELETE FROM catalog_user_ratings WHERE item_kind = 'track' AND item_id = 'x1';",
+    );
+    assert!(recordings(&conn).contains(&"f 5@50".to_owned()));
+    run(
+        &conn,
+        "a copy comes back",
+        "INSERT INTO local_album_external_identities (local_album_id, provider,
+             release_group_mbid, release_mbid, decision_source, selected_at)
+         VALUES ('later', 'musicbrainz', 'G', 'R6', 'automatic', 1)",
+    );
+    assert!(rows(&conn).contains(&"u1 x2 5@50 shared -".to_owned()));
+
+    let stars = |conn: &Connection| {
+        texts(
+            conn,
+            "SELECT user_id || ' ' || item_id || ' ' || rating || '@' || rated_at
+             FROM catalog_user_ratings ORDER BY user_id, item_kind, item_id",
+            [],
+        )
+    };
+    let kept = stars(&conn);
+    run(
+        &conn,
+        "sharing off",
+        "UPDATE catalog_user_ratings SET shared = 0, own_rating = NULL, own_rated_at = NULL
+         WHERE user_id = 'u1' AND item_kind = 'track' AND shared = 1;
+         DELETE FROM catalog_rating_sharing WHERE user_id = 'u1';",
+    );
+    assert_eq!(stars(&conn), kept, "opt-out keeps every copy's stars");
+    assert_eq!(rows(&conn), kept, "as direct ratings");
+    assert!(
+        recordings(&conn).is_empty(),
+        "recording ratings cascade away"
+    );
+
+    run(
+        &conn,
+        "off, rate, on",
+        "INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, rated_at)
+         VALUES ('u1', 'track', 'a1', 1, 900) ON CONFLICT (user_id, item_kind, item_id)
+         DO UPDATE SET rating = excluded.rating, rated_at = excluded.rated_at;
+         DELETE FROM catalog_user_ratings WHERE user_id = 'u1' AND item_id = 'b1';
+         INSERT INTO catalog_rating_sharing (user_id, enabled_at) VALUES ('u1', 2000);",
+    );
+    converge(&conn, 1000);
+    assert!(recordings(&conn).is_empty(), "a stale chunk writes nothing");
+    converge(&conn, 2000);
+    check(&conn, "converge again");
+    assert_eq!(
+        recordings(&conn),
+        [
+            "a 1@900", "b 4@300", "c 1@-5", "d 5@200", "e 4@20", "f 5@50"
+        ],
+        "only today's ratings count; nothing from before opt-out comes back"
+    );
+
+    run(
+        &conn,
+        "account delete",
+        "DELETE FROM auth_users WHERE id = 'u1'",
+    );
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM pragma_foreign_key_check"),
+        0
+    );
+    assert_eq!(rows(&conn), ["u2 a2 1@60"]);
+    assert!(recordings(&conn).is_empty());
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM catalog_rating_sharing"),
+        0
+    );
 }
 
 /// 0219 adds optimistic revision tracking and time-bounded create-retry
@@ -7245,6 +7654,8 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("catalog_smart_playlist_creates", "user_id", "auth_users", "CASCADE"),
     ("catalog_smart_playlist_creates", "playlist_id", "catalog_smart_playlists", "SET NULL"),
     ("catalog_smart_playlists", "user_id", "auth_users", "CASCADE"),
+    ("catalog_rating_sharing", "user_id", "auth_users", "CASCADE"),
+    ("catalog_recording_ratings", "user_id", "catalog_rating_sharing", "CASCADE"),
     ("catalog_rotation_lists", "playlist_id", "catalog_playlists", "SET NULL"),
     ("catalog_rotation_lists", "user_id", "auth_users", "CASCADE"),
     ("catalog_rotation_prefs", "user_id", "auth_users", "CASCADE"),

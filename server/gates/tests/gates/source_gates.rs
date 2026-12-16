@@ -416,6 +416,92 @@ fn no_code_writes_verified_recordings() {
     );
 }
 
+/// Every file allowed to write the rating tables, each with why it keeps
+/// `catalog_user_ratings.shared = 1` only on a verified copy
+/// (`library_track_recordings`) of a person with a `catalog_rating_sharing`
+/// row. The 0223 triggers keep the rest.
+const RATING_WRITERS: &[Place] = &[
+    place(
+        "catalog/src/collections/sql.rs",
+        "direct track, album and artist ratings and apply-to-copies, run only while sharing is off or the track is unverified, so they never meet a shared row",
+    ),
+    place(
+        "catalog/src/collections/rating_sharing/sql.rs",
+        "turning sharing on and off and rating while sharing: RATE_RECORDING feeds the share triggers, MARK_DIRECT and UNSHARE_USER turn shared rows direct, CLEAR_COPIES and CLEAR_RECORDING delete rows, and the sharing row goes with every shared row in one write",
+    ),
+    place(
+        "library/src/identify/sql.rs",
+        "COPY_RATINGS_TO_ITEM lands carried stars as direct ratings (shared defaults to 0); DROP_ITEM_RATINGS deletes rows",
+    ),
+    place(
+        "library/src/removal/sql.rs",
+        "DELETE_RATINGS deletes the rows of removed items",
+    ),
+    place(
+        "library/src/corrections/sql.rs",
+        "RESTORE_RATING and DROP_RATING work on artist ratings, never a shared track row",
+    ),
+    place(
+        "catalog/src/local/perf_tests.rs",
+        "the read benchmarks seed their own database",
+    ),
+];
+
+/// Rating sharing is the one derived model code also writes, so every
+/// writer of `catalog_user_ratings`, `catalog_recording_ratings`,
+/// `catalog_rating_sharing` and their trigger views
+/// (`catalog_user_ratings_share`, `catalog_user_ratings_unshare`,
+/// `catalog_recording_ratings_converge`) is listed in [`RATING_WRITERS`].
+/// A new writer fails until it is reviewed against the invariant, and an
+/// entry nothing matches any more fails until it is removed.
+#[test]
+fn only_reviewed_code_writes_ratings() {
+    let pattern = writes_to(
+        "catalog_user_ratings(?:_share|_unshare)?\
+         |catalog_recording_ratings(?:_converge)?\
+         |catalog_rating_sharing",
+    );
+    let mut used = vec![false; RATING_WRITERS.len()];
+    let mut wrong = Vec::new();
+    for source in workspace_sources() {
+        let code = source.shipping_code();
+        for found in pattern.find_iter(&code) {
+            match RATING_WRITERS
+                .iter()
+                .position(|place| source.path == place.path)
+            {
+                Some(at) => used[at] = true,
+                None => {
+                    let line = code[..found.start()].matches('\n').count() + 1;
+                    wrong.push(format!(
+                        "{}:{line}: {}",
+                        source.path,
+                        found
+                            .as_str()
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    ));
+                }
+            }
+        }
+    }
+    for (place, used) in RATING_WRITERS.iter().zip(used) {
+        if !used {
+            wrong.push(format!(
+                "{}: allowed to write ratings, but nothing there does; remove the entry ({})",
+                place.path, place.why
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "a rating writer must keep shared = 1 only on a sharing person's verified copies; \
+         review it and list it in RATING_WRITERS:\n{}",
+        wrong.join("\n")
+    );
+}
+
 /// What the identity module may use from the rest of the library crate,
 /// each with its reason. Anything else it needs moves into the module, so
 /// the commands never reach back into the areas that call them.

@@ -22,7 +22,7 @@ import { clearCoverRefresh } from '$lib/media/coverRefresh.svelte';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import { toAuthUser } from '$lib/features/auth/queries/types';
-import { applyEffects, ratingsChanged } from '$lib/queries/effects';
+import { applyEffects, ratingSharingChanged, ratingsChanged } from '$lib/queries/effects';
 import { withBasePath } from '$lib/utils/basePath';
 
 const album: RouteData<'GET /api/v3/library/albums/{id}'> = {
@@ -172,16 +172,18 @@ describe('local album page track menu', () => {
 		};
 		let otherStars = 2;
 		let trackStars = 4;
+		const copies = {
+			recording_mbid: 'aaaaaaaa-0000-4000-8000-000000000001',
+			copies: [
+				{ track, this_copy: true },
+				{ track: other, this_copy: false }
+			],
+			sharing: false
+		};
 		const toastSpy = vi.spyOn(toastStore, 'show');
 		const api = fakeLibrary({ downloadAllowed: false, verified: [track.id] });
 		api.use({
-			'GET /api/v3/library/tracks/{id}/copies': {
-				recording_mbid: 'aaaaaaaa-0000-4000-8000-000000000001',
-				copies: [
-					{ track, this_copy: true },
-					{ track: other, this_copy: false }
-				]
-			},
+			'GET /api/v3/library/tracks/{id}/copies': copies,
 			'POST /api/v3/ratings/lookup': ({ body }) => {
 				const ids = (body as { track_ids: string[] }).track_ids;
 				const stars: Record<string, number> = { [track.id]: trackStars, [other.id]: otherStars };
@@ -263,6 +265,20 @@ describe('local album page track menu', () => {
 			type: 'success'
 		});
 		toastSpy.mockRestore();
+
+		// With sharing turned on, the footer says so and links to the switch.
+		api.use({ 'GET /api/v3/library/tracks/{id}/copies': { ...copies, sharing: true } });
+		await applyEffects(ratingSharingChanged('user-1'));
+		await dialog.getByRole('button', { name: 'Close' }).first().click();
+		await (await page.getByLabelText('More actions').all())[0].click();
+		await page.getByRole('menuitem', { name: 'Find other copies' }).click();
+		await expect
+			.element(dialog.getByText('Ratings share across copies automatically -'))
+			.toBeVisible();
+		await expect
+			.element(dialog.getByRole('link', { name: 'Profile' }))
+			.toHaveAttribute('href', withBasePath('/profile#scrobbling'));
+		expect(dialog.getByText('Rate all').elements()).toHaveLength(0);
 	});
 
 	it('an admin opens the tag editor for the clicked track', async () => {

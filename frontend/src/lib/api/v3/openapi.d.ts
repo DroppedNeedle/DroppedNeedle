@@ -7445,6 +7445,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/me/rating-sharing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether the caller shares ratings across copies. */
+        get: operations["get_rating_sharing_handler"];
+        /**
+         * Turn sharing ratings across copies on or off. On converges the copies
+         *     the caller already rated in the background; off keeps every copy's
+         *     current stars.
+         */
+        put: operations["set_rating_sharing_handler"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/me/rating-sharing/conflicts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * How many recordings the caller rated copies of differently, which
+         *     turning sharing on would settle.
+         */
+        get: operations["rating_sharing_conflicts_handler"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/me/rotation": {
         parameters: {
             query?: never;
@@ -27330,6 +27372,27 @@ export interface components {
          * @enum {string}
          */
         RatingOperator: "is" | "at_least" | "at_most" | "is_unrated";
+        /** @description Whether the caller shares ratings across copies. */
+        RatingSharing: {
+            /**
+             * @description True while their track ratings are kept alike on every verified
+             *     copy of a recording.
+             */
+            enabled: boolean;
+        };
+        /** @description Body that turns rating sharing on or off. */
+        RatingSharingBody: {
+            /** @description True turns it on. */
+            enabled: boolean;
+        };
+        /** @description What turning rating sharing on would change. */
+        RatingSharingConflicts: {
+            /**
+             * Format: int32
+             * @description Verified recordings whose rated copies hold different ratings.
+             */
+            conflicts: number;
+        };
         /** @description Rating-status answer. */
         RatingStatusResponse: {
             /**
@@ -31709,6 +31772,8 @@ export interface components {
              *     recording is not verified.
              */
             recording_mbid?: string | null;
+            /** @description Whether the caller has automatic rating sharing turned on. */
+            sharing: boolean;
         };
         /** @description One playable copy of a verified recording. */
         TrackCopy: {
@@ -55001,6 +55066,106 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_rating_sharing_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Rating sharing */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RatingSharing"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    set_rating_sharing_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RatingSharingBody"];
+            };
+        };
+        responses: {
+            /** @description Rating sharing */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RatingSharing"];
+                };
+            };
+            /** @description Bad request body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    rating_sharing_conflicts_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Recordings with differing ratings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RatingSharingConflicts"];
                 };
             };
             /** @description Not authenticated */
