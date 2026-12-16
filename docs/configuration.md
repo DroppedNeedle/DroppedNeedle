@@ -107,10 +107,10 @@ Search settings, at the top of Settings, finds a single setting by its name or a
 | Setting | Location |
 |-|-|
 | Library paths, import folder, import naming script, scan schedule, folder watching, AcoustID application and user keys, online lyrics (LRCLIB), storage cap | Settings > Library |
-| Prefer local cover art before online covers | Settings > Library > Covers |
+| Local covers first (your own cover art before online covers) | Settings > Library |
 | Sound analysis: on or off, and pause (admin) | Settings > Library |
-| Library Management profiles, previews, recovery, the recycle bin folder and retention | Library Management (admin), also reached from Organize files under Settings > Library |
-| Download clients (slskd, SABnzbd, NZBGet), Deemix ([below](#deemix)), source priority, quality tiers, picking a copy, wanted watcher, Usenet retention days | Settings > Download Client |
+| Library Management profiles, previews, recovery, the recycle bin folder and retention | Library Management (admin), also reached from the Library Management button on Settings > Library |
+| Download clients (slskd, SABnzbd, NZBGet), Deemix ([below](#deemix)), the source order, quality, upgrades, picking a copy, failed requests (the wanted watcher), Usenet retention days | Settings > Download Client |
 | Newznab indexers or Prowlarr | Settings > Indexers / Prowlarr |
 | Edition preferences | Settings > Editions |
 | Organizing best-guess matches | Library Management > Rules |
