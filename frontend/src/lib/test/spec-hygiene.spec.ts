@@ -52,8 +52,6 @@ const LEGACY_MOCK_SPECS = [
 	'lib/features/requests/queries/RequestMutations.spec.ts',
 	'lib/features/settings/components/PluginPanel.svelte.spec.ts',
 	'lib/features/settings/components/SettingsCache.svelte.spec.ts',
-	'lib/features/settings/components/SettingsDownloadPolicy.svelte.spec.ts',
-	'lib/features/settings/components/SettingsLibrary.svelte.spec.ts',
 	'lib/features/settings/components/SettingsMusicBrainz.svelte.spec.ts',
 	'lib/features/settings/components/SettingsUsers.svelte.spec.ts',
 	'lib/features/settings/queries/musicbrainz/MusicBrainzMutations.spec.ts',
