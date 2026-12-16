@@ -13156,6 +13156,8 @@ export interface components {
             credential_kind?: components["schemas"]["AppConnectCredentialKind"];
             /** @description Let this native API client ask for device approval by short code. */
             device_authorization?: boolean;
+            /** @description Let this app's signed-in device sessions approve its own short codes. */
+            in_app_approval?: boolean;
             /**
              * @description The name the confirmation page shows and the credential's label
              *     starts with, such as `My Player`. Never taken from the request.
@@ -37425,7 +37427,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Only a standard session may decide */
+            /** @description This session may not approve devices here; open the approval link in a browser */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -37494,7 +37496,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Only a standard session may review a device */
+            /** @description This session may not approve devices here; open the approval link in a browser */
             403: {
                 headers: {
                     [name: string]: unknown;

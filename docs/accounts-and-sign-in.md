@@ -35,7 +35,7 @@ Any signed-in user can see other users' display names, and nothing else about th
 
 Sessions last 30 days and end with the account if an admin deletes it. "Sign out everywhere" on Profile > Sessions signs every browser and device out of your account; an admin can do it for anyone from Settings > Users. App passwords are separate and keep working. More in [Signing out everywhere](reverse-proxy-and-security.md#signing-out-everywhere).
 
-Some apps on a TV, console or computer show a short code to link the device instead of asking for a password. Open the link they show (or scan their QR code), or go to `/connect/device` on your DroppedNeedle address and type the code. Check the code and the device name match what the device shows, then tap Allow. Only allow a device you started signing in yourself and have in front of you. The device then appears under Profile > Sessions, where you can revoke it.
+Some apps on a TV, console or computer show a short code to link the device instead of asking for a password. Open the link they show (or scan their QR code), or go to `/connect/device` on your DroppedNeedle address and type the code. Check the code and the device name match what the device shows, then tap Allow. Only allow a device you started signing in yourself and have in front of you. The device then appears under Profile > Sessions, where you can revoke it. If an app is allowed to approve codes from a signed-in phone, revoking or signing out that phone also signs out any devices it approved.
 
 ## Forgotten passwords and recovery
 

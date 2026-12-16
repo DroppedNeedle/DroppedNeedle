@@ -5,8 +5,8 @@
 //! GET  /api/v3/auth/app-connect/request          (user)
 //! POST /api/v3/auth/app-connect/authorize        (user, standard session)
 //! POST /api/v3/auth/app-connect/device           (public: starts a device grant)
-//! POST /api/v3/auth/app-connect/device/request   (user, standard session)
-//! POST /api/v3/auth/app-connect/device/decision  (user, standard session)
+//! POST /api/v3/auth/app-connect/device/request   (user: standard session, or eligible same-app device session)
+//! POST /api/v3/auth/app-connect/device/decision  (user: standard session, or eligible same-app device session)
 //! POST /api/v3/auth/app-connect/token            (public: the code and verifier, or the device code, are the credential)
 //! ```
 //!
@@ -309,7 +309,7 @@ pub async fn app_connect_device_handler(
     responses(
         (status = 200, description = "The app and device to approve", body = DeviceConsentView),
         (status = 401, description = "Sign in to review a device"),
-        (status = 403, description = "Only a standard session may review a device"),
+        (status = 403, description = "This session may not approve devices here; open the approval link in a browser"),
         (status = 404, description = "The code is unavailable"),
         (status = 409, description = "The app registration changed"),
         (status = 429, description = "Too many code attempts")
@@ -336,7 +336,7 @@ pub async fn app_connect_device_request_handler(
     responses(
         (status = 204, description = "Decision recorded"),
         (status = 401, description = "Sign in to decide a device request"),
-        (status = 403, description = "Only a standard session may decide"),
+        (status = 403, description = "This session may not approve devices here; open the approval link in a browser"),
         (status = 404, description = "The request is unavailable"),
         (status = 409, description = "The app registration changed, or approving would pass the account's device-session limit"),
         (status = 429, description = "Too many code attempts")

@@ -48,9 +48,11 @@
 //!    fragment of `verification_uri_complete`, never in a query). The link
 //!    is built only from a saved HTTPS public address.
 //! 2. The person opens the link or types the code on `/connect/device`,
-//!    signed in with a standard session, checks the app, device and code
-//!    and allows or denies it (`device/request`, then `device/decision`).
-//!    Allowing at the device-session limit is refused, as on `/connect`.
+//!    signed in with a standard session (or, when the admin enabled
+//!    `in_app_approval` for the app, from a root device session of that same
+//!    app), checks the app, device and code and allows or denies it
+//!    (`device/request`, then `device/decision`). Allowing at the
+//!    device-session limit is refused, as on `/connect`.
 //! 3. The app polls the token endpoint with the device code grant every
 //!    5 s and gets the same revocable device session the code flow mints.
 //!
@@ -101,6 +103,7 @@ pub(crate) struct ConnectedDevice {
     user_id: String,
     label: String,
     key: String,
+    approved_by: Option<String>,
 }
 
 impl ConnectedDevice {
@@ -117,6 +120,11 @@ impl ConnectedDevice {
     /// The app and device identity a new sign-in replaces.
     pub(crate) fn key(&self) -> &str {
         &self.key
+    }
+
+    /// The companion session that approved this device in-app, if any.
+    pub(crate) fn approved_by(&self) -> Option<&str> {
+        self.approved_by.as_deref()
     }
 }
 

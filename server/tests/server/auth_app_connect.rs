@@ -892,18 +892,95 @@ fn device_apps() -> AppConnect {
 }
 
 async fn start_device(app: &Router, client: &str) -> (StatusCode, Value) {
+    start_device_named(app, client, "Living Room TV").await
+}
+
+async fn start_device_named(app: &Router, client: &str, name: &str) -> (StatusCode, Value) {
+    let body = Payload::Form(form(&[("client_id", client), ("name", name)]));
     let (status, result, headers) = send(
         app.clone(),
         "POST",
         &format!("https://{HOST}{DEVICE}"),
         &[],
-        Payload::Form(form(&[("client_id", client), ("name", "Living Room TV")])),
+        body,
     )
     .await;
     if status == StatusCode::OK {
         assert_eq!(headers["cache-control"], "no-store");
     }
     (status, result)
+}
+
+async fn status_of(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    auth: &[(&str, &str)],
+    body: Payload,
+) -> StatusCode {
+    send(app.clone(), method, uri, auth, body).await.0
+}
+
+async fn approve_device(app: &Router, approver: &[(&str, &str)], grant: &Value) {
+    let view = device_consent(app, approver, grant).await;
+    assert_eq!(
+        status_of(
+            app,
+            "POST",
+            DEVICE_DECISION,
+            approver,
+            device_decision(&view, true)
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+}
+
+async fn mint_device(
+    app: &Router,
+    clock: &droppedneedle_kernel::test_support::ManualClock,
+    approver: &[(&str, &str)],
+    client: &str,
+    name: &str,
+) -> String {
+    let (status, grant) = start_device_named(app, client, name).await;
+    assert_eq!(status, StatusCode::OK, "{grant}");
+    approve_device(app, approver, &grant).await;
+    clock.advance(5_000);
+    let (status, token) = poll_device(app, client, &grant).await;
+    assert_eq!(status, StatusCode::OK, "{token}");
+    format!("Bearer {}", token["access_token"].as_str().unwrap())
+}
+
+async fn me_status(app: &Router, bearer: &str) -> StatusCode {
+    status_of(
+        app,
+        "GET",
+        "/api/v3/me",
+        &[("authorization", bearer)],
+        Payload::None,
+    )
+    .await
+}
+
+async fn current_session_id(app: &Router, auth: &[(&str, &str)]) -> String {
+    let (_, listed, _) = send(
+        app.clone(),
+        "GET",
+        "/api/v3/auth/sessions",
+        auth,
+        Payload::None,
+    )
+    .await;
+    listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["current"] == true)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
 }
 
 async fn poll_device(app: &Router, client: &str, grant: &Value) -> (StatusCode, Value) {
@@ -1056,24 +1133,28 @@ async fn device_authorization_is_per_client_and_trades_once_after_browser_approv
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _, _) = send(
-        app.clone(),
-        "POST",
-        DEVICE_DECISION,
-        &browser,
-        device_decision(&view, true),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, _, _) = send(
-        app.clone(),
-        "POST",
-        DEVICE_DECISION,
-        &browser,
-        device_decision(&view, true),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        status_of(
+            &app,
+            "POST",
+            DEVICE_DECISION,
+            &browser,
+            device_decision(&view, true)
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        status_of(
+            &app,
+            "POST",
+            DEVICE_DECISION,
+            &browser,
+            device_decision(&view, true)
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
     clock.advance(10_000);
     let (status, token) = poll_device(&app, CLIENT, &grant).await;
     assert_eq!(status, StatusCode::OK, "{token}");
@@ -1097,6 +1178,17 @@ async fn device_authorization_is_per_client_and_trades_once_after_browser_approv
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    // Flag off: an ineligible companion gets 403 for both a live code and an
+    // unknown one (no 404 vs 403 oracle).
+    clock.advance(60_000);
+    let (_, live_while_off) = start_device_named(&app, CLIENT, "Second TV").await;
+    for code in [live_while_off["user_code"].as_str().unwrap(), "234567"] {
+        let body = Payload::Json(json!({"user_code": code}));
+        assert_eq!(
+            status_of(&app, "POST", DEVICE_REQUEST, &device, body).await,
+            StatusCode::FORBIDDEN
+        );
+    }
     let (_, sessions, _) = send(
         app.clone(),
         "GET",
@@ -1113,17 +1205,12 @@ async fn device_authorization_is_per_client_and_trades_once_after_browser_approv
         .unwrap()["id"]
         .as_str()
         .unwrap();
-    let (status, _, _) = send(
-        app.clone(),
-        "DELETE",
-        &format!("/api/v3/auth/sessions/{id}"),
-        &browser,
-        Payload::None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, _, _) = send(app.clone(), "GET", "/api/v3/me", &device, Payload::None).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let uri = format!("/api/v3/auth/sessions/{id}");
+    assert_eq!(
+        status_of(&app, "DELETE", &uri, &browser, Payload::None).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(me_status(&app, &bearer).await, StatusCode::UNAUTHORIZED);
 
     // With the device allowance full, approving is refused at once, as on
     // `/connect`, instead of spending the grant on a poll that cannot mint.
@@ -1169,6 +1256,167 @@ async fn device_authorization_is_per_client_and_trades_once_after_browser_approv
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
     assert_eq!(refusal["error"]["details"]["at_limit"], true);
+
+    // --- In-app approval from a signed-in device session ---
+    // Expire the 25 allowance filler devices and start fresh for this section.
+    clock.advance(31 * 86_400_000);
+    let (status, _, headers) = login(fill.clone(), "owner", "owner-password-1234", "cookie").await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = format!("droppedneedle_sid={}", set_cookie_token(&headers).unwrap());
+    let browser = [
+        ("cookie", cookie.as_str()),
+        ("origin", public_address.as_str()),
+    ];
+
+    const PREFIX_CLIENT: &str = "my-player-2";
+    let in_app_clients = |enabled: bool| {
+        let mut apps = device_apps();
+        apps.clients[0].in_app_approval = enabled;
+        let mut prefix = apps.clients[0].clone();
+        prefix.client_id = PREFIX_CLIENT.to_owned();
+        apps.clients.push(prefix);
+        apps
+    };
+    e2e.store.save_blocking(in_app_clients(true)).unwrap();
+
+    let (_, manual_body, _) = send(
+        fill.clone(),
+        "POST",
+        "/api/v3/auth/device-sessions",
+        &browser,
+        Payload::Json(json!({"label": "Manual Script"})),
+    )
+    .await;
+    let manual = format!("Bearer {}", manual_body["token"].as_str().unwrap());
+
+    let phone1 = mint_device(&fill, &clock, &browser, CLIENT, "Phone 1").await;
+    let prefix_phone = mint_device(&fill, &clock, &browser, PREFIX_CLIENT, "Phone 1").await;
+    let phone1_auth = [("authorization", phone1.as_str())];
+    let prefix_auth = [("authorization", prefix_phone.as_str())];
+
+    // Same app, flag on: phone approves TV and TV trades a working session.
+    let tv1 = mint_device(&fill, &clock, &phone1_auth, CLIENT, "Living Room TV").await;
+    assert_eq!(me_status(&fill, &tv1).await, StatusCode::OK);
+    let tv1_auth = [("authorization", tv1.as_str())];
+
+    // Refusals: child (lookup + decision), manual token, prefix collision, own key.
+    let (_, pending_own) = start_device_named(&fill, CLIENT, "Bedroom TV").await;
+    let (_, pending_prefix) = start_device_named(&fill, PREFIX_CLIENT, "Other TV").await;
+    let (_, pending_self) = start_device_named(&fill, CLIENT, "Phone 1").await;
+    let manual_auth = [("authorization", manual.as_str())];
+    for (label, auth, code) in [
+        ("child", tv1_auth, &pending_own["user_code"]),
+        ("manual", manual_auth, &pending_own["user_code"]),
+        ("prefix->base", prefix_auth, &pending_own["user_code"]),
+        ("base->prefix", phone1_auth, &pending_prefix["user_code"]),
+        ("own-key", phone1_auth, &pending_self["user_code"]),
+    ] {
+        let body = Payload::Json(json!({"user_code": code}));
+        assert_eq!(
+            status_of(&fill, "POST", DEVICE_REQUEST, &auth, body).await,
+            StatusCode::FORBIDDEN,
+            "{label}"
+        );
+    }
+    let decision = Payload::Json(
+        json!({"user_code": pending_own["user_code"], "request_id": "any", "approved": true}),
+    );
+    assert_eq!(
+        status_of(&fill, "POST", DEVICE_DECISION, &tv1_auth, decision).await,
+        StatusCode::FORBIDDEN,
+        "child decision"
+    );
+
+    // Turning in_app_approval off between approval and trade yields invalid_grant.
+    let (_, toggle_off) = start_device_named(&fill, CLIENT, "Kitchen Speaker").await;
+    approve_device(&fill, &phone1_auth, &toggle_off).await;
+    e2e.store.save_blocking(in_app_clients(false)).unwrap();
+    clock.advance(5_000);
+    assert_eq!(
+        poll_device(&fill, CLIENT, &toggle_off).await,
+        refused("invalid_grant")
+    );
+    e2e.store.save_blocking(in_app_clients(true)).unwrap();
+
+    // Revoking approver cascades to child, and a pending grant approved by it
+    // fails trade without revoking an existing live session on the target key.
+    let existing_tv = mint_device(&fill, &clock, &browser, CLIENT, "Bedroom TV").await;
+    let (_, pending_replace) = start_device_named(&fill, CLIENT, "Bedroom TV").await;
+    approve_device(&fill, &phone1_auth, &pending_replace).await;
+    let phone1_id = current_session_id(&fill, &phone1_auth).await;
+    let uri = format!("/api/v3/auth/sessions/{phone1_id}");
+    assert_eq!(
+        status_of(&fill, "DELETE", &uri, &browser, Payload::None).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(me_status(&fill, &phone1).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(me_status(&fill, &tv1).await, StatusCode::UNAUTHORIZED);
+    clock.advance(5_000);
+    assert_eq!(
+        poll_device(&fill, CLIENT, &pending_replace).await,
+        refused("invalid_grant")
+    );
+    assert_eq!(me_status(&fill, &existing_tv).await, StatusCode::OK);
+
+    // Phone sign-out (`POST /api/v3/auth/logout`) also cascades to its child.
+    let phone_logout = mint_device(&fill, &clock, &browser, CLIENT, "Phone Logout").await;
+    let phone_logout_auth = [("authorization", phone_logout.as_str())];
+    let tv_logout = mint_device(&fill, &clock, &phone_logout_auth, CLIENT, "Den TV").await;
+    assert_eq!(
+        status_of(
+            &fill,
+            "POST",
+            "/api/v3/auth/logout",
+            &phone_logout_auth,
+            Payload::None
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        me_status(&fill, &phone_logout).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(me_status(&fill, &tv_logout).await, StatusCode::UNAUTHORIZED);
+
+    // Same-device phone replacement keeps the child; revoking the replaced
+    // parent id returns 404 without touching the live child.
+    let phone2 = mint_device(&fill, &clock, &browser, CLIENT, "Phone 2").await;
+    let phone2_auth = [("authorization", phone2.as_str())];
+    let phone2_id = current_session_id(&fill, &phone2_auth).await;
+    let tv2 = mint_device(&fill, &clock, &phone2_auth, CLIENT, "Garage TV").await;
+    let phone2_new = mint_device(&fill, &clock, &browser, CLIENT, "Phone 2").await;
+    assert_eq!(me_status(&fill, &phone2).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(me_status(&fill, &phone2_new).await, StatusCode::OK);
+    assert_eq!(me_status(&fill, &tv2).await, StatusCode::OK);
+    let uri = format!("/api/v3/auth/sessions/{phone2_id}");
+    assert_eq!(
+        status_of(&fill, "DELETE", &uri, &browser, Payload::None).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(me_status(&fill, &tv2).await, StatusCode::OK);
+
+    // Swept expired parent leaves child alive and still 403 on approve.
+    let phone3 = mint_device(&fill, &clock, &browser, CLIENT, "Phone 3").await;
+    let phone3_auth = [("authorization", phone3.as_str())];
+    clock.advance(20 * 86_400_000);
+    let tv3 = mint_device(&fill, &clock, &phone3_auth, CLIENT, "Patio TV").await;
+    clock.advance(11 * 86_400_000);
+    assert_eq!(
+        login(fill.clone(), "owner", "owner-password-1234", "cookie")
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(me_status(&fill, &phone3).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(me_status(&fill, &tv3).await, StatusCode::OK);
+    let (_, after_sweep) = start_device_named(&fill, CLIENT, "Study TV").await;
+    let tv3_auth = [("authorization", tv3.as_str())];
+    let body = Payload::Json(json!({"user_code": after_sweep["user_code"]}));
+    assert_eq!(
+        status_of(&fill, "POST", DEVICE_REQUEST, &tv3_auth, body).await,
+        StatusCode::FORBIDDEN
+    );
 }
 
 #[tokio::test]
@@ -1212,16 +1460,7 @@ async fn denied_expired_or_changed_device_requests_never_issue_a_session() {
     );
 
     let (_, changed) = start_device(&app, CLIENT).await;
-    let view = device_consent(&app, &browser, &changed).await;
-    let (status, _, _) = send(
-        app.clone(),
-        "POST",
-        DEVICE_DECISION,
-        &browser,
-        device_decision(&view, true),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    approve_device(&app, &browser, &changed).await;
     let mut updated = device_apps();
     updated.clients[0].name = "Renamed app".to_owned();
     e2e.store.save_blocking(updated).unwrap();

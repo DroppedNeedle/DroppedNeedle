@@ -260,13 +260,23 @@ droppedneedle_kernel::sql! {
     /// Revoke one live session of one account.
     pub(super) REVOKE_SESSION = "UPDATE auth_tokens SET revoked = 1 \
         WHERE id = ?1 AND user_id = ?2 AND revoked = 0";
+    /// Revoke live sessions approved in-app by one session of the same account.
+    pub(super) REVOKE_APPROVED_CHILDREN = "UPDATE auth_tokens SET revoked = 1 \
+        WHERE user_id = ?1 AND approved_by = ?2 AND revoked = 0";
     /// Revoke every live session of one account.
     pub(super) REVOKE_LIVE_USER_SESSIONS = "UPDATE auth_tokens SET revoked = 1 \
         WHERE user_id = ?1 AND revoked = 0";
     /// Insert a companion. A manual session has a NULL App Connect identity.
     pub(super) INSERT_COMPANION_TOKEN = "INSERT INTO auth_tokens (id, user_id, token_hash, \
-        issued_at, expires_at, last_seen_at, revoked, session_kind, label, app_connect_key) \
-        VALUES (?1, ?2, ?3, ?4, ?5, ?4, 0, 'companion', ?6, ?7)";
+        issued_at, expires_at, last_seen_at, revoked, session_kind, label, app_connect_key, \
+        approved_by) \
+        VALUES (?1, ?2, ?3, ?4, ?5, ?4, 0, 'companion', ?6, ?7, ?8)";
+    /// The App Connect device key of a live, non-child companion session owned
+    /// by the caller, by primary key and owner.
+    pub(super) LIVE_ROOT_APPROVER = "SELECT app_connect_key FROM auth_tokens \
+        WHERE id = ?1 AND user_id = ?2 AND session_kind = 'companion' \
+        AND app_connect_key IS NOT NULL AND approved_by IS NULL \
+        AND revoked = 0 AND expires_at > ?3";
     /// Revoke a user's manually issued companion sessions under one label.
     pub(super) REVOKE_MANUAL_COMPANIONS = "UPDATE auth_tokens SET revoked = 1 \
         WHERE user_id = ?1 AND label = ?2 AND session_kind = 'companion' \

@@ -19,12 +19,13 @@ It is off until you list an app. Under Settings > Connect Apps > Sign-in from ap
 - **Return addresses**: where the browser hands the result back, one per line, matched exactly. Each one is an `https` address or a private scheme named after a domain the app's maker owns, such as `com.example.player:/connect`. The app's maker tells you these too.
 - **Access type**: choose an app password for a Subsonic or Jellyfin app (the default for existing registrations), or a device session for an app that uses the DroppedNeedle API. A device session can act with the signed-in user's permissions, including administrator permissions for an admin. Enable it only for apps you trust with that level of access.
 - **Sign in with a code** (device sessions only): lets the app link a device by short code ([Device authorization](#device-authorization)). It needs an HTTPS public address under Settings > Security. Return addresses are optional for an app that only signs in this way.
+- **Approve codes in the app** (needs **Sign in with a code**): lets a person signed in to that app on one device approve another device's short code for the same app from inside the app, without opening a browser. A stolen device token can then link another device of that app for 30 days, though revoking or signing out the first device also signs out any device it approved, and an approved device cannot approve others. Turn it on only for apps you trust with that.
 
 Registration is per DroppedNeedle instance. Everyone on the instance can then sign in to the registered app using their usual browser login. An instance using OIDC continues to use its existing provider configuration. If a reverse proxy also requires browser sign-in, the app still needs to reach the token endpoint and the API from outside the browser. A browser-only proxy session does not travel with the app.
 
 An instance can register up to eight apps with four return addresses each. Removing every registration turns off new app sign-ins. Each account can have up to 25 active device sessions issued through App Connect.
 
-The person confirms every time, even when already signed in. A private return scheme can be claimed by another app on the same phone. Only tap Allow after starting sign-in in the intended app. App authors can use a platform-verified HTTPS return address to bind the callback to their app. Allowing needs a normal browser sign-in: a device token cannot do it, just as it cannot create an app-password.
+The person confirms every time, even when already signed in. A private return scheme can be claimed by another app on the same phone. Only tap Allow after starting sign-in in the intended app. App authors can use a platform-verified HTTPS return address to bind the callback to their app. Browser sign-ins need a normal browser session: a device token cannot allow them or create an app-password. Device-code sign-ins also require a browser session unless **Approve codes in the app** is switched on for that app.
 
 Signing in again with the same account, app and device name replaces that device's credential. Removing an app or a return address stops new sign-ins. To end existing access, revoke app passwords under Profile > Connect Apps and device sessions under Profile > Sessions.
 
@@ -79,7 +80,7 @@ The other refusals are checked before the code is looked at, so they leave it to
 
 Trades are rate limited per address (`429` with `Retry-After`).
 
-**3. Use the credential for the registered API.** `credential_kind` says which kind the admin registered: `device_session` or `app_password`. A native API client should check it is `device_session` before saving the token. For a device session, send `Authorization: Bearer <access_token>` on requests to the same server's `/api/v3`. Store it in the platform credential store. Start a new browser sign-in when it expires or is revoked. A device session cannot authorize another app.
+**3. Use the credential for the registered API.** `credential_kind` says which kind the admin registered: `device_session` or `app_password`. A native API client should check it is `device_session` before saving the token. For a device session, send `Authorization: Bearer <access_token>` on requests to the same server's `/api/v3`. Store it in the platform credential store. Start a new browser sign-in when it expires or is revoked. A device session cannot authorize another app (for approving its own app's device codes, see [Device authorization](#device-authorization)).
 
 For an app password, the credential does not expire. In Subsonic apps send it as `apiKey`, or as the password next to `username` (`u` with `p`, or with `t` and `s`). In Jellyfin apps sign in with `username` and it as the password. It works only on those APIs, never on `/api/v3`: `token_type` says `Bearer` only because app libraries expect it. An account with no login name gets its user id as `username`; for those, send the token as `apiKey`.
 
@@ -102,3 +103,16 @@ To turn it on, the admin chooses the device-session access type and switches on 
 3. Poll `POST /api/v3/auth/app-connect/token` with the form fields `grant_type=urn:ietf:params:oauth:grant-type:device_code`, `client_id` and `device_code`. Wait at least `interval` seconds between polls and add five seconds after `slow_down`. Keep waiting on `authorization_pending`. Stop on `access_denied`, `expired_token` or `invalid_grant`. A successful poll returns the usual revocable `device_session`. Trust a verification link only when it points at the same HTTPS server the app is connected to.
 
 Starts, code attempts and polls are rate limited. A code expires after five minutes and trades once. A server restart clears approvals that are still waiting. The person who approved can revoke the device under Profile > Sessions.
+
+### Approving codes from inside the app
+
+When the admin also turns on **Approve codes in the app** for an app, a signed-in device of that app can approve another device's code without opening a browser:
+
+1. After scanning the QR code (or reading the short code), call `POST /api/v3/auth/app-connect/device/request` with `Authorization: Bearer <access_token>` and `{"user_code": "<code>"}`.
+   - `200` returns the app name, device name and `request_id`: show the approval prompt inside the app.
+   - `403` means this session cannot approve the code in the app (the switch is off, the session was itself approved in-app, it is a manual token, the code belongs to another app, or it matches this device's own key): open `verification_uri_complete` in the browser instead.
+2. After the person confirms, call `POST /api/v3/auth/app-connect/device/decision` with the same Bearer token and `{"user_code": "<code>", "request_id": "<request_id>", "approved": true}` (or `false` to deny).
+
+Only a device session issued to the same `client_id` through a normal browser sign-in (or browser-approved code) can approve, and an admin must turn on **Approve codes in the app** for that app. Codes for another app, manually issued device tokens, and sessions that were themselves approved from an app all receive `403`. Apps using in-app approval must send a distinct device `name` on every device: a device cannot approve a code with its own device key, so an unnamed phone and an unnamed TV share the same key and are refused with `403`. Approving a device name that is already in use replaces that device's existing session (the `200` view sets `replaces_existing` so the app can show it).
+
+If the approving device is revoked or signed out before the new device polls, the trade fails with `invalid_grant`. Revoking or signing out the approving device also signs out every device it approved; signing the approving device in again to replace its own session keeps previously approved devices signed in.

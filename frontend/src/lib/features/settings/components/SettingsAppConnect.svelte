@@ -36,14 +36,18 @@
 		createSaveAppConnectSettingsMutation(),
 		{
 			normalize: (draft: AppConnectSettings) => ({
-				clients: draft.clients.map((client) => ({
-					client_id: client.client_id.trim(),
-					name: client.name.trim(),
-					credential_kind: client.credential_kind ?? 'app_password',
-					device_authorization:
-						client.credential_kind === 'device_session' && (client.device_authorization ?? false),
-					redirect_uris: client.redirect_uris.map((uri) => uri.trim()).filter(Boolean)
-				}))
+				clients: draft.clients.map((client) => {
+					const deviceAuthorization =
+						client.credential_kind === 'device_session' && (client.device_authorization ?? false);
+					return {
+						client_id: client.client_id.trim(),
+						name: client.name.trim(),
+						credential_kind: client.credential_kind ?? 'app_password',
+						device_authorization: deviceAuthorization,
+						in_app_approval: deviceAuthorization && (client.in_app_approval ?? false),
+						redirect_uris: client.redirect_uris.map((uri) => uri.trim()).filter(Boolean)
+					};
+				})
 			})
 		}
 	);
@@ -87,11 +91,30 @@
 								<ToggleRow
 									label="Sign in with a code"
 									description="Needs an HTTPS public address (Security)."
+									reserveControl
 									bind:checked={
 										() => client.device_authorization ?? false,
-										(value) => (client.device_authorization = value)
+										(value) => {
+											client.device_authorization = value;
+											if (!value) {
+												client.in_app_approval = false;
+											}
+										}
 									}
-								/>
+								>
+									{#snippet control()}
+										{#if client.device_authorization}
+											<ToggleRow
+												leading
+												label="Approve codes in the app"
+												bind:checked={
+													() => client.in_app_approval ?? false,
+													(value) => (client.in_app_approval = value)
+												}
+											/>
+										{/if}
+									{/snippet}
+								</ToggleRow>
 							{/if}
 							<TextAreaField
 								label="Return addresses"

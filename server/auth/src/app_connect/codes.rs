@@ -64,6 +64,7 @@ impl Redeemed {
             user_id: self.0.user_id.clone(),
             label: self.0.password_name.clone(),
             key: super::request::device_key(&self.0.client_id, self.0.device_name.as_deref()),
+            approved_by: None,
         }
     }
 
