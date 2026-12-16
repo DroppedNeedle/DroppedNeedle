@@ -18,7 +18,7 @@ use super::models::{
     LibraryAlbumStatus, LibraryMembershipRequest, LibraryMembershipResponse, ListPageQuery,
     LyricsView, PageQuery, PlayStatsQuery, RecentQuery, ResolveTracksRequest,
     ResolveTracksResponse, ServerPlaysQuery, StatsView, SuggestionsQuery, SuggestionsResponse,
-    TrackListPage, TrackPage, TrackQuery, UnlinkedCopies, UnlinkedCopiesQuery,
+    TrackCopies, TrackListPage, TrackPage, TrackQuery, UnlinkedCopies, UnlinkedCopiesQuery,
 };
 use super::services;
 
@@ -209,6 +209,30 @@ pub async fn list_album_copies(
     Path(id): Path<String>,
 ) -> Result<Json<AlbumPage>, ApiError> {
     services::album_copies(&deps, caller.user_id(), &id)
+        .await
+        .map(Json)
+        .map_err(ApiError::from)
+}
+
+/// The playable copies of the recording a track is verified as, the track
+/// itself first. An unverified track answers no recording and no copies.
+#[utoipa::path(
+    get,
+    tag = "library",
+    path = "/api/v3/library/tracks/{id}/copies",
+    params(("id" = String, Path, description = "Local track id")),
+    responses(
+        (status = 200, description = "The recording's copies", body = TrackCopies),
+        (status = 401, description = "Not authenticated"),
+        (status = 404, description = "Unknown track id"),
+    )
+)]
+pub async fn list_track_copies(
+    State(deps): State<LibraryDeps>,
+    User(caller): User,
+    Path(id): Path<String>,
+) -> Result<Json<TrackCopies>, ApiError> {
+    super::copies::track_copies(&deps, caller.user_id(), &id)
         .await
         .map(Json)
         .map_err(ApiError::from)

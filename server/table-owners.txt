@@ -103,6 +103,15 @@
 # transaction of every write to library_play_history, track album moves on
 # local_tracks, and account deletions on auth_users.
 #
+# Kept by triggers (trg_track_recordings_*), not by code: no code writes
+# library_track_recordings. The database rewrites its rows inside the
+# transaction of every write to local_track_external_identities,
+# local_album_external_identities, library_album_match_state,
+# library_custom_edition_active, track album moves on local_tracks and
+# album retirements on local_albums. The partial index
+# idx_catalog_playlist_tracks_unlinked_recording on catalog_playlist_tracks
+# came with it and belongs to catalog.
+#
 # Add a table here in the commit that creates it and remove it in the
 # commit that drops it: the schema tests fail when this list and the
 # migrated schema disagree.
@@ -329,6 +338,7 @@ library_sound_analyses
 library_track_hand_matches
 library_track_management_identity
 library_track_management_state
+library_track_recordings
 library_work_control
 local_album_aliases
 local_album_artists

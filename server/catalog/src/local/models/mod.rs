@@ -380,6 +380,29 @@ pub struct TrackPage {
     pub offset: u64,
     /// Echo of the requested limit.
     pub limit: u64,
+    /// The album's tracks, on any page, whose recording is verified: a
+    /// strict MusicBrainz match (accepted album, file placed on that
+    /// release). Only these have other copies to find.
+    pub verified_track_ids: Vec<String>,
+}
+
+/// The copies of one track's verified recording.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct TrackCopies {
+    /// The verified recording; `None`, with no copies, when the track's
+    /// recording is not verified.
+    pub recording_mbid: Option<String>,
+    /// The asked track first, then its other playable copies; at most 200.
+    pub copies: Vec<TrackCopy>,
+}
+
+/// One playable copy of a verified recording.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct TrackCopy {
+    /// The copy's track.
+    pub track: TrackView,
+    /// True for the track the copies were asked for.
+    pub this_copy: bool,
 }
 
 /// One page of the track list.

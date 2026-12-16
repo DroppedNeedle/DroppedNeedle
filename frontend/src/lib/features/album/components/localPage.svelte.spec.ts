@@ -22,6 +22,8 @@ import { clearCoverRefresh } from '$lib/media/coverRefresh.svelte';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import { toAuthUser } from '$lib/features/auth/queries/types';
+import { applyEffects, ratingsChanged } from '$lib/queries/effects';
+import { withBasePath } from '$lib/utils/basePath';
 
 const album: RouteData<'GET /api/v3/library/albums/{id}'> = {
 	id: 'local-album-1',
@@ -82,12 +84,18 @@ const appearance: RouteData<'GET /api/v3/me/appearance'> = {
 	track_popularity_flames: 'all'
 };
 
-function fakeLibrary(options: { downloadAllowed: boolean }): FakeApi {
+function fakeLibrary(options: { downloadAllowed: boolean; verified?: string[] }): FakeApi {
 	return fakeApi({
 		'GET /api/v3/me/shares': { can_share: false, max_days: 365, shares: [] },
 		'GET /api/v3/me/appearance': appearance,
 		'GET /api/v3/library/albums/{id}': album,
-		'GET /api/v3/library/albums/{id}/tracks': { items: [track], total: 1, offset: 0, limit: 100 },
+		'GET /api/v3/library/albums/{id}/tracks': {
+			items: [track],
+			total: 1,
+			offset: 0,
+			limit: 100,
+			verified_track_ids: options.verified ?? []
+		},
 		'GET /api/v3/download/access': { allowed: options.downloadAllowed },
 		'GET /api/v3/library/albums/{album_id}/edition': {
 			album_id: album.id,
@@ -132,7 +140,7 @@ beforeEach(() => {
 
 describe('local album page track menu', () => {
 	it('hides the button and omits the menu Download item when restricted', async () => {
-		expect.assertions(5);
+		expect.assertions(6);
 		fakeLibrary({ downloadAllowed: false });
 		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
 
@@ -144,6 +152,71 @@ describe('local album page track menu', () => {
 		await expect.element(page.getByRole('menuitem', { name: 'Add to Queue' })).toBeVisible();
 		expect(page.getByRole('menuitem', { name: 'Download' }).elements()).toHaveLength(0);
 		expect(page.getByRole('menuitem', { name: 'Edit tags' }).elements()).toHaveLength(0);
+		// An unverified recording has no copies to find.
+		expect(page.getByRole('menuitem', { name: 'Find other copies' }).elements()).toHaveLength(0);
+	});
+
+	it("a verified track's menu finds its other copies, with stars kept current", async () => {
+		const other = {
+			...track,
+			id: 'other-track',
+			album_id: 'other-album',
+			album_title: 'Other Album',
+			release_group_mbid: 'rg-2',
+			year: 2017,
+			disc_number: 2,
+			format: 'mp3',
+			bit_rate: 320,
+			sample_rate: null,
+			bit_depth: null
+		};
+		let otherStars = 2;
+		const api = fakeLibrary({ downloadAllowed: false, verified: [track.id] });
+		api.use({
+			'GET /api/v3/library/tracks/{id}/copies': {
+				recording_mbid: 'aaaaaaaa-0000-4000-8000-000000000001',
+				copies: [
+					{ track, this_copy: true },
+					{ track: other, this_copy: false }
+				]
+			},
+			'POST /api/v3/ratings/lookup': ({ body }) => {
+				const ids = (body as { track_ids: string[] }).track_ids;
+				const stars: Record<string, number> = { [track.id]: 4, [other.id]: otherStars };
+				return {
+					albums: {},
+					artists: {},
+					tracks: Object.fromEntries(ids.filter((id) => id in stars).map((id) => [id, stars[id]]))
+				};
+			}
+		});
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+
+		await expect.element(page.getByText('Unmatched Song')).toBeVisible();
+		expect(api.calls('GET /api/v3/library/tracks/{id}/copies')).toHaveLength(0);
+		await (await page.getByLabelText('More actions').all())[0].click();
+		await page.getByRole('menuitem', { name: 'Find other copies' }).click();
+
+		const dialog = page.getByRole('dialog', { name: 'Other copies' });
+		await expect.element(dialog.getByText('1 other copy')).toBeVisible();
+		await expect
+			.element(dialog.getByRole('link', { name: 'Other Album' }))
+			.toHaveAttribute('href', withBasePath('/album/rg-2?copy=other-album'));
+		await expect.element(dialog.getByText('MP3 · 320 kbps')).toBeVisible();
+		await expect.element(dialog.getByText('FLAC · 24-bit / 48 kHz')).toBeVisible();
+		await expect
+			.element(dialog.getByRole('img', { name: 'Unmatched Song: 4 of 5 stars' }))
+			.toBeVisible();
+		await expect
+			.element(dialog.getByRole('img', { name: 'Other Album: 2 of 5 stars' }))
+			.toBeVisible();
+
+		// A rating changed elsewhere shows here once the cache reads it again.
+		otherStars = 5;
+		await applyEffects(ratingsChanged('user-1'));
+		await expect
+			.element(dialog.getByRole('img', { name: 'Other Album: 5 of 5 stars' }))
+			.toBeVisible();
 	});
 
 	it('an admin opens the tag editor for the clicked track', async () => {
@@ -221,7 +294,13 @@ describe('a local album with no files left', () => {
 		const api = fakeLibrary({ downloadAllowed: true });
 		api.use({
 			'GET /api/v3/library/albums/{id}': { ...album, track_count: 0 },
-			'GET /api/v3/library/albums/{id}/tracks': { items: [], total: 0, offset: 0, limit: 100 },
+			'GET /api/v3/library/albums/{id}/tracks': {
+				items: [],
+				total: 0,
+				offset: 0,
+				limit: 100,
+				verified_track_ids: []
+			},
 			'GET /api/v3/library/albums/{album_id}/removals': { items: [] },
 			[editionRoute]: {
 				album_id: album.id,
@@ -443,7 +522,13 @@ describe('forgetting an empty local-only album', () => {
 		const api = fakeLibrary({ downloadAllowed: true });
 		api.use({
 			'GET /api/v3/library/albums/{id}': { ...album, track_count: 0, can_forget: true },
-			'GET /api/v3/library/albums/{id}/tracks': { items: [], total: 0, offset: 0, limit: 100 },
+			'GET /api/v3/library/albums/{id}/tracks': {
+				items: [],
+				total: 0,
+				offset: 0,
+				limit: 100,
+				verified_track_ids: []
+			},
 			'GET /api/v3/library/albums': { items: [], total: 0, next: null },
 			'GET /api/v3/library/albums/{album_id}/removals': { items: [] },
 			'GET /api/v3/library/retag-pairs': { items: [], next_cursor: null, total: 0 },
@@ -475,7 +560,13 @@ describe('forgetting an empty local-only album', () => {
 		const api = fakeLibrary({ downloadAllowed: true });
 		api.use({
 			'GET /api/v3/library/albums/{id}': { ...album, track_count: 0, can_forget: true },
-			'GET /api/v3/library/albums/{id}/tracks': { items: [], total: 0, offset: 0, limit: 100 }
+			'GET /api/v3/library/albums/{id}/tracks': {
+				items: [],
+				total: 0,
+				offset: 0,
+				limit: 100,
+				verified_track_ids: []
+			}
 		});
 		const userView = await renderWithQuery(LocalAlbumPage, { albumId: album.id });
 		await expect.element(page.getByText('No files')).toBeVisible();
@@ -488,7 +579,13 @@ describe('forgetting an empty local-only album', () => {
 		signIn('admin');
 		api.use({
 			'GET /api/v3/library/albums/{id}': { ...album, track_count: 0, can_forget: false },
-			'GET /api/v3/library/albums/{id}/tracks': { items: [], total: 0, offset: 0, limit: 100 },
+			'GET /api/v3/library/albums/{id}/tracks': {
+				items: [],
+				total: 0,
+				offset: 0,
+				limit: 100,
+				verified_track_ids: []
+			},
 			'GET /api/v3/library/albums': { items: [], total: 0, next: null },
 			'GET /api/v3/library/albums/{album_id}/removals': { items: [] },
 			'GET /api/v3/library/retag-pairs': { items: [], next_cursor: null, total: 0 }

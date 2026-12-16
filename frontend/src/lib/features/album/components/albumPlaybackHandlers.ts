@@ -21,7 +21,7 @@ import { launchRemotePlayback } from '$lib/features/player/playback/launchRemote
 import { launchLocalPlayback } from '$lib/features/player/playback/launchLocalPlayback';
 import { queueMenuItems } from '$lib/features/player/state/queueMenu';
 import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
-import { ListMusic, Download, Link, Radio, Trash2 } from 'lucide-svelte';
+import { ListMusic, Download, Layers, Link, Radio, Trash2 } from 'lucide-svelte';
 import { startRadio } from '$lib/features/player/playback/launchRadio';
 import {
 	downloadAlbumArchive,
@@ -184,7 +184,8 @@ export function getTrackContextMenuItems(
 	playlistModalRef: { open: (tracks: QueueItem[]) => void } | null,
 	showDownload: boolean = true,
 	onRemoveLocalFile?: (fileId: string) => void,
-	onShare?: () => void
+	onShare?: () => void,
+	onFindCopies?: () => void
 ): MenuItem[] {
 	const queueItem = buildTrackQueueItem(
 		track,
@@ -215,6 +216,11 @@ export function getTrackContextMenuItems(
 			icon: Radio,
 			onclick: () => void startRadio({ seed_type: 'track', seed_id: resolvedLocal.track_file_id })
 		});
+		// Only a verified recording has copies to find, so the caller passes
+		// this for those tracks alone.
+		if (onFindCopies) {
+			items.push({ label: 'Find other copies', icon: Layers, onclick: onFindCopies });
+		}
 	}
 	if (resolvedLocal && showDownload) {
 		items.push({

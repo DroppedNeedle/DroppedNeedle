@@ -3,18 +3,17 @@
 	clicking the star given clears the rating. Hover or focus previews the
 	fill. `label` names what is rated, so it is required. `min` makes the
 	stars below it a fixed part of every pick (a floor of 2 to 5 stars).
+	`readonly` only shows the rating: one image named by it, no buttons.
 -->
 <script lang="ts">
 	import { Star } from 'lucide-svelte';
 	import type { HTMLAttributes } from 'svelte/elements';
 
-	interface Props extends Omit<HTMLAttributes<HTMLDivElement>, 'onchange' | 'children'> {
+	interface Shown extends Omit<HTMLAttributes<HTMLDivElement>, 'onchange' | 'children'> {
 		/** 0 to 5; 0 is not rated. */
 		value: number;
 		/** What is rated, e.g. the track title. */
 		label: string;
-		/** 1 to 5, or 0 when the given star is clicked again. */
-		onchange: (rating: number) => void;
 		/** 'sm' on rows, 'md' in headers. */
 		size?: 'sm' | 'md';
 		/**
@@ -28,6 +27,20 @@
 		groupLabel?: string;
 	}
 
+	type Props = Shown &
+		(
+			| {
+					/** 1 to 5, or 0 when the given star is clicked again. */
+					onchange: (rating: number) => void;
+					readonly?: false;
+			  }
+			| {
+					onchange?: never;
+					/** Show the rating without a way to change it. */
+					readonly: true;
+			  }
+		);
+
 	let {
 		value,
 		label,
@@ -36,6 +49,7 @@
 		quiet = false,
 		min = 1,
 		groupLabel: namedGroup = undefined,
+		readonly = false,
 		class: className = '',
 		...rest
 	}: Props = $props();
@@ -58,41 +72,59 @@
 	);
 </script>
 
-<div
-	role="group"
-	aria-label={groupLabel}
-	{...rest}
-	class="dn-stars shrink-0 items-center {className}"
->
-	{#each STARS as star (star)}
-		{#if star < min}
+{#if readonly}
+	<div
+		role="img"
+		aria-label={groupLabel}
+		{...rest}
+		class="dn-stars shrink-0 items-center {className}"
+	>
+		{#each STARS as star (star)}
 			<span class="inline-grid {sizes[size].box} place-items-center" aria-hidden="true">
 				<Star
-					class="{sizes[size].icon} {shown > 0 ? 'fill-warning text-warning' : emptyInk}"
+					class="{sizes[size].icon} {star <= value ? 'fill-warning text-warning' : emptyInk}"
 					aria-hidden="true"
 				/>
 			</span>
-		{:else}
-			<button
-				type="button"
-				class="btn btn-ghost dn-btn-ghost btn-square {sizes[size].button}"
-				aria-label={star === 1 ? '1 star' : `${star} stars`}
-				aria-pressed={star === value}
-				title={star === value ? 'Clear rating' : undefined}
-				onclick={() => onchange(star === value ? 0 : star)}
-				onmouseenter={() => (preview = star)}
-				onmouseleave={() => (preview = 0)}
-				onfocus={() => (preview = star)}
-				onblur={() => (preview = 0)}
-			>
-				<Star
-					class="{sizes[size].icon} {star <= shown ? 'fill-warning text-warning' : emptyInk}"
-					aria-hidden="true"
-				/>
-			</button>
-		{/if}
-	{/each}
-</div>
+		{/each}
+	</div>
+{:else}
+	<div
+		role="group"
+		aria-label={groupLabel}
+		{...rest}
+		class="dn-stars shrink-0 items-center {className}"
+	>
+		{#each STARS as star (star)}
+			{#if star < min}
+				<span class="inline-grid {sizes[size].box} place-items-center" aria-hidden="true">
+					<Star
+						class="{sizes[size].icon} {shown > 0 ? 'fill-warning text-warning' : emptyInk}"
+						aria-hidden="true"
+					/>
+				</span>
+			{:else}
+				<button
+					type="button"
+					class="btn btn-ghost dn-btn-ghost btn-square {sizes[size].button}"
+					aria-label={star === 1 ? '1 star' : `${star} stars`}
+					aria-pressed={star === value}
+					title={star === value ? 'Clear rating' : undefined}
+					onclick={() => onchange?.(star === value ? 0 : star)}
+					onmouseenter={() => (preview = star)}
+					onmouseleave={() => (preview = 0)}
+					onfocus={() => (preview = star)}
+					onblur={() => (preview = 0)}
+				>
+					<Star
+						class="{sizes[size].icon} {star <= shown ? 'fill-warning text-warning' : emptyInk}"
+						aria-hidden="true"
+					/>
+				</button>
+			{/if}
+		{/each}
+	</div>
+{/if}
 
 <style>
 	/* Lower than Tailwind's utilities layer so caller display classes (`hidden xl:inline-flex`) win. */

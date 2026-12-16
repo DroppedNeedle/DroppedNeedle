@@ -14,6 +14,11 @@ for debate). Read `AGENTS.md` first.
 - Two read tiers: **Usable** (row exists -> pages, playback, compat) and
   **Accepted** (exact release, no match flag, no custom edition -> proof,
   merges, retag joins).
+- **Verified recording** - an accepted album and the file placed on that
+  release with a release track id, never file tags - lives only in
+  `library_track_recordings` (0222 rule view, trigger-kept). Readers join it
+  and never recompute it. Landings store the release they place a file on
+  (`release_mbid` beside `release_track_mbid`).
 - Ownership uses one macro, `owns_group!` (`library/src/identity/sql.rs`,
   shared by catalog and acquire): owned via match row unless it is a guess
   flagged `NAMED_GROUP_DIFFERS`; owned via file tags ONLY when no row and no

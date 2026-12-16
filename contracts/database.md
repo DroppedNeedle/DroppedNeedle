@@ -98,6 +98,13 @@ triggers/read models, `metadata-cache.db`, Discover facts, Forget, or
   new reason, and delete triggers may skip when the parent account is already
   gone because SQLite runs parent cascades before `AFTER DELETE`). Never write
   trigger-followed tables with `REPLACE` (`source_gates.rs` enforces this).
+- `library_track_recordings` leaves availability out (a root outage writes
+  nothing). Readers that list or warn about playable copies add
+  `t.availability = 'indexed'` (as `+t.availability` where the column would
+  pull the planner off the track key). A rebuild of `local_tracks`,
+  `local_albums`, either identity table, `library_album_match_state` or
+  `library_custom_edition_active` drops and recreates its rule view, refresh
+  view and `trg_track_recordings_*` triggers (migration recipe step 4).
 - Album-artist ownership is `local_albums.album_artist_id` union
   `local_album_artists.local_artist_id` (deduplicated per owned live album),
   kept in `library_artist_counts` and `library_artist_album_credits` by

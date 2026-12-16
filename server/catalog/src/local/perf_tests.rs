@@ -2285,7 +2285,164 @@ async fn assert_hot_plans(db: &Db) {
         "artist tag ids reach tracks and albums by id from the credits: {plan:?}"
     );
 
+    // A track's copies seek each copy's track by key, never the walk of
+    // every playable track in album-title order the availability column
+    // would pick.
+    let plan = explain_unbound(db, local::copies::sql::TRACK_COPIES.text()).await;
+    assert!(
+        plan.iter().any(
+            |line| line.contains("SEARCH t USING INDEX sqlite_autoindex_local_tracks_1 (id=?)")
+        ) && plan.iter().any(|line| line
+            .contains("SEARCH c USING COVERING INDEX idx_library_track_recordings_recording"))
+            && !plan.iter().any(|line| line.contains("SCAN ")
+                || line.contains("idx_local_tracks_album_order_folded")),
+        "a track's copies reach each copy by key: {plan:?}"
+    );
+    // An album's verified tracks: the album's tracks, then the map by key.
+    let plan = explain_unbound(db, local::copies::sql::ALBUM_VERIFIED_TRACKS.text()).await;
+    assert!(
+        plan.iter()
+            .any(|line| line.starts_with("SEARCH t ") && line.contains("(local_album_id=?)"))
+            && plan
+                .iter()
+                .any(|line| line.contains("SEARCH m USING PRIMARY KEY"))
+            && !plan.iter().any(|line| line.contains("SCAN ")),
+        "an album's verified tracks read its tracks and the map by key: {plan:?}"
+    );
+
     assert_filter_plans(db).await;
+}
+
+/// `count` accepted albums from `from`, each with ten tracks placed on its
+/// release, so the verified-recordings map holds every track.
+async fn seed_verified(fixture: &Fixture, from: u32, count: u32) {
+    write_batch(
+        fixture,
+        "perf verified seed",
+        format!(
+            "WITH RECURSIVE n(i) AS (SELECT {from} UNION ALL SELECT i + 1 FROM n \
+             WHERE i + 1 < {from} + {count}) \
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_id, grouping_source, created_at, updated_at) \
+             SELECT 'va' || i, 'r1', 'vg' || i, 'V' || i, 'v' || i, 'a1', 'automatic', 1, 1 \
+             FROM n;\n\
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+             album_title, album_title_folded, disc_number, track_number, file_format, \
+             availability, ingest_source, imported_at, membership_source) \
+             SELECT a.id || '-' || k, a.id, 'r1', '/v/' || a.id || k, a.id || k, \
+             'vh' || a.id || k, 1, 1, 's', 'T', 't', a.title, a.title_folded, 1, k, 'flac', \
+             'indexed', 'scan', 1, 'automatic' \
+             FROM local_albums a, (WITH RECURSIVE k(k) AS (SELECT 1 UNION ALL SELECT k + 1 \
+             FROM k WHERE k < 10) SELECT k FROM k) \
+             WHERE a.id GLOB 'va*' AND NOT EXISTS (SELECT 1 FROM local_tracks o \
+             WHERE o.local_album_id = a.id);\n\
+             INSERT INTO local_album_external_identities (local_album_id, provider, \
+             release_group_mbid, release_mbid, decision_source, selected_at) \
+             SELECT a.id, 'musicbrainz', 'vg' || a.id, 'vr' || a.id, 'automatic', 1 \
+             FROM local_albums a WHERE a.id GLOB 'va*' AND NOT EXISTS (SELECT 1 \
+             FROM local_album_external_identities o WHERE o.local_album_id = a.id);\n\
+             INSERT INTO local_track_external_identities (local_track_id, provider, \
+             recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at) \
+             SELECT t.id, 'musicbrainz', printf('%08x-0000-4000-8000-%012x', \
+             t.track_number, t.rowid), 'vr' || t.local_album_id, 'rt' || t.id, \
+             'automatic', 1 FROM local_tracks t WHERE t.id GLOB 'va*' AND NOT EXISTS \
+             (SELECT 1 FROM local_track_external_identities o WHERE o.local_track_id = t.id);"
+        ),
+    )
+    .await;
+}
+
+/// The VM steps and full-scan steps of each write that refreshes the
+/// verified-recordings map for album `va3` or one of its tracks, trigger
+/// programs included. Each pair of writes leaves the map as it found it.
+async fn refresh_costs(db: &Db) -> Vec<(&'static str, i32, i32)> {
+    const WRITES: [(&str, &str); 8] = [
+        (
+            "album refresh",
+            "INSERT INTO library_track_recordings_refresh VALUES (NULL, 'va3')",
+        ),
+        (
+            "track refresh",
+            "INSERT INTO library_track_recordings_refresh VALUES ('va3-1', NULL)",
+        ),
+        (
+            "flag",
+            "INSERT INTO library_album_match_state (local_album_id, state, reason_code, \
+             updated_at) VALUES ('va3', 'unconfirmed', 'UNCONFIRMED_MATCH', 1)",
+        ),
+        (
+            "flag cleared",
+            "DELETE FROM library_album_match_state WHERE local_album_id = 'va3'",
+        ),
+        (
+            "album release",
+            "UPDATE local_album_external_identities SET release_mbid = 'other' \
+             WHERE local_album_id = 'va3'",
+        ),
+        (
+            "album release back",
+            "UPDATE local_album_external_identities SET release_mbid = 'vrva3' \
+             WHERE local_album_id = 'va3'",
+        ),
+        (
+            "track unplaced",
+            "UPDATE local_track_external_identities SET release_track_mbid = NULL \
+             WHERE local_track_id = 'va3-1'",
+        ),
+        (
+            "track placed",
+            "UPDATE local_track_external_identities SET release_track_mbid = 'rtva3-1' \
+             WHERE local_track_id = 'va3-1'",
+        ),
+    ];
+    db.write(Lane::Foreground, "perf refresh costs", |tx| {
+        let mut costs = Vec::new();
+        for (step, text) in WRITES {
+            let mut statement = tx.prepare(text)?;
+            statement.execute([])?;
+            costs.push((
+                step,
+                statement.get_status(rusqlite::StatementStatus::VmStep),
+                statement.get_status(rusqlite::StatementStatus::FullscanStep),
+            ));
+        }
+        Ok::<_, DbError>(costs)
+    })
+    .await
+    .expect("refresh writes run")
+}
+
+/// Keeping the verified-recordings map reads only the album or track a
+/// write touched: each refresh costs the same VM steps on a library twenty
+/// times larger and never steps through a full scan. Trigger programs do
+/// not show in a query plan, so their cost is counted on the write.
+#[tokio::test]
+async fn track_recordings_refresh_reads_one_album() {
+    let fixture = seed_small().await;
+    seed_verified(&fixture, 0, 20).await;
+    let mapped = "SELECT COUNT(*) FROM library_track_recordings";
+    let count = |row: &rusqlite::Row<'_>| row.get::<_, i64>(0);
+    assert_eq!(
+        fetch_one(fixture.db(), mapped, Vec::new(), count).await,
+        200
+    );
+    let small = refresh_costs(fixture.db()).await;
+    seed_verified(&fixture, 20, 380).await;
+    assert_eq!(
+        fetch_one(fixture.db(), mapped, Vec::new(), count).await,
+        4000
+    );
+    let large = refresh_costs(fixture.db()).await;
+    assert_eq!(
+        fetch_one(fixture.db(), mapped, Vec::new(), count).await,
+        4000
+    );
+    for ((step, small_steps, small_scan), (_, large_steps, large_scan)) in small.iter().zip(&large)
+    {
+        assert_eq!((*small_scan, *large_scan), (0, 0), "{step} scans a table");
+        assert_eq!(small_steps, large_steps, "{step} grows with the library");
+    }
 }
 
 /// The album and artist lists' filters (formats, the track bound, the

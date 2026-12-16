@@ -61,7 +61,8 @@ export async function fetchLocalAlbumMatch(
 			musicbrainz_id: mbid,
 			tracks,
 			total_size_bytes: tracks.reduce((sum, track) => sum + track.size_bytes, 0),
-			primary_format: mostCommonFormat(tracks)
+			primary_format: mostCommonFormat(tracks),
+			verified_track_ids: page.verified_track_ids
 		};
 	} catch (error) {
 		if (error instanceof ApiError && error.status === 404) {

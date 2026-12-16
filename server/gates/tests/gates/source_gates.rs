@@ -329,15 +329,8 @@ const IDENTITY_RULES: &[Rule] = &[
 #[test]
 fn only_the_identity_module_writes_identity_rows() {
     let tables = IDENTITY_TABLES.join("|");
-    // An identifier may be quoted as SQLite allows: "x", `x` or [x], with
-    // the double quote escaped inside a Rust string.
-    let quote = r#"(?:\\?["`\[])?"#;
-    let unquote = r#"(?:\\?["`\]])?"#;
     let patterns = [
-        Regex::new(&format!(
-            r#"(?is)\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM|REPLACE\s+INTO)[\s\\]+(?:{quote}main{unquote}\s*\.\s*)?{quote}(?:{tables})\b"#
-        ))
-        .unwrap(),
+        writes_to(&tables),
         Regex::new(&format!(r#""(?:{tables})""#)).unwrap(),
     ];
     let sources = workspace_sources();
@@ -381,6 +374,44 @@ fn only_the_identity_module_writes_identity_rows() {
     assert!(
         wrong.is_empty(),
         "write identity rows through library/src/identity/:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// A statement that writes one of `tables` (a regex alternation). An
+/// identifier may be quoted as SQLite allows: "x", `x` or [x], with the
+/// double quote escaped inside a Rust string.
+fn writes_to(tables: &str) -> Regex {
+    let quote = r#"(?:\\?["`\[])?"#;
+    let unquote = r#"(?:\\?["`\]])?"#;
+    Regex::new(&format!(
+        r#"(?is)\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM|REPLACE\s+INTO)[\s\\]+(?:{quote}main{unquote}\s*\.\s*)?{quote}(?:{tables})\b"#
+    ))
+    .unwrap()
+}
+
+/// `library_track_recordings` is kept by its migration's triggers alone:
+/// no code writes it, not even the identity module or the offline tool,
+/// so it can never disagree with the rule the triggers apply.
+#[test]
+fn no_code_writes_verified_recordings() {
+    let pattern = writes_to("library_track_recordings");
+    let wrong: Vec<String> = workspace_sources()
+        .iter()
+        .flat_map(|source| {
+            let code = source.shipping_code();
+            pattern
+                .find_iter(&code)
+                .map(|found| {
+                    let line = code[..found.start()].matches('\n').count() + 1;
+                    format!("{}:{line}: {}", source.path, found.as_str())
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "library_track_recordings is kept by triggers only:\n{}",
         wrong.join("\n")
     );
 }
@@ -689,6 +720,11 @@ const MATCH_STATE_READS: IdentityRead = IdentityRead {
             "library/src/identify/sqlite/tests.rs",
             2,
             "a unit test seeds and asserts the person's decline flag directly",
+        ),
+        (
+            "catalog/src/local/perf_tests.rs",
+            2,
+            "the verified-recordings benchmark flags an album and clears it to count the map's refresh",
         ),
     ],
 };

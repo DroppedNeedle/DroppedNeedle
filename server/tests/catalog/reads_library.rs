@@ -2278,15 +2278,34 @@ async fn needs_you_counts_and_lists_only_listed_albums() {
 }
 
 /// Copies of an album share its release group whatever the case each
-/// match row spells it in.
+/// match row spells it in. Copies of a track share its verified recording:
+/// the asked track first, then the other playable tracks placed on an
+/// accepted album's release, never a detached album's, an unplaced file's
+/// or a file's tags. The album page learns which tracks have copies to
+/// find.
 #[tokio::test]
 async fn copies_match_the_release_group_in_any_case() {
+    const RECORDING: &str = "aaaaaaaa-0000-4000-8000-00000000000a";
     let fixture = sqlite_fixture().await;
     seed(
         &fixture,
         "INSERT INTO local_album_external_identities \
-         (local_album_id, provider, release_group_mbid, decision_source, selected_at) \
-         VALUES ('al3', 'musicbrainz', 'RG1', 'manual', 1500)",
+         (local_album_id, provider, release_group_mbid, release_mbid, decision_source, \
+         selected_at) VALUES ('al3', 'musicbrainz', 'RG1', 'r3', 'manual', 1500), \
+         ('al2', 'musicbrainz', 'rg2', 'r2', 'manual', 2000); \
+         INSERT INTO library_album_match_state (local_album_id, state, reason_code, updated_at) \
+         VALUES ('al2', 'unmatched', 'DETACHED_BY_PERSON', 1); \
+         INSERT INTO local_track_external_identities (local_track_id, provider, \
+         recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at) VALUES \
+         ('t1', 'musicbrainz', 'aaaaaaaa-0000-4000-8000-00000000000a', 'r1', 'rt1', 'manual', 1), \
+         ('t2', 'musicbrainz', 'aaaaaaaa-0000-4000-8000-00000000000a', 'r1', NULL, 'manual', 1), \
+         ('t3', 'musicbrainz', 'aaaaaaaa-0000-4000-8000-00000000000a', 'r1', 'rt3', 'manual', 1), \
+         ('t4', 'musicbrainz', 'aaaaaaaa-0000-4000-8000-00000000000a', 'r2', 'rt4', 'manual', 1), \
+         ('t6', 'musicbrainz', 'AAAAAAAA-0000-4000-8000-00000000000A', 'R3', 'rt6', 'manual', 1); \
+         UPDATE local_tracks SET embedded_recording_mbid = 'aaaaaaaa-0000-4000-8000-00000000000a' \
+         WHERE id = 'tg4'; \
+         INSERT INTO local_track_aliases (alias, local_track_id, created_at) \
+         VALUES ('t3', 't6', 1)",
     )
     .await;
     let copies: Vec<String> = fixture
@@ -2298,6 +2317,58 @@ async fn copies_match_the_release_group_in_any_case() {
         .map(|album| album.id)
         .collect();
     assert_eq!(copies, ["al3"]);
+
+    let beside = AuthRig::new("reads-library-track-copies").await;
+    let app = app(deps(&beside, fixture.runtime.db(), None), Some(ADA));
+    for (asked, want) in [
+        ("t1", vec![("t1", true), ("t6", false)]),
+        // A missing track answers for the track it continued into.
+        ("t3", vec![("t6", true), ("t1", false)]),
+    ] {
+        let (status, body) = get(
+            app.clone(),
+            &format!("/api/v3/library/tracks/{asked}/copies"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["recording_mbid"], RECORDING, "{asked}");
+        let found: Vec<(&str, bool)> = body["copies"]
+            .as_array()
+            .expect("copies")
+            .iter()
+            .map(|copy| {
+                (
+                    copy["track"]["id"].as_str().expect("id"),
+                    copy["this_copy"].as_bool().expect("this_copy"),
+                )
+            })
+            .collect();
+        assert_eq!(found, want, "{asked}");
+    }
+    for unverified in ["t2", "t4"] {
+        let (status, body) = get(
+            app.clone(),
+            &format!("/api/v3/library/tracks/{unverified}/copies"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body,
+            serde_json::json!({"recording_mbid": null, "copies": []}),
+            "{unverified}"
+        );
+    }
+    for unknown in ["t5", "nope"] {
+        let (status, body) = get(
+            app.clone(),
+            &format!("/api/v3/library/tracks/{unknown}/copies"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{unknown}: {body}");
+    }
+    let (status, body) = get(app, "/api/v3/library/albums/al1/tracks").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["verified_track_ids"], serde_json::json!(["t1", "t3"]));
 }
 
 /// An album page asks for copies by name: only a live copy with files and

@@ -18,6 +18,7 @@
 	import ForgetAlbumModal from './ForgetAlbumModal.svelte';
 	import RemoveTrackFileDialog from './RemoveTrackFileDialog.svelte';
 	import AddToPlaylistModal from '$lib/features/playlists/components/AddToPlaylistModal.svelte';
+	import TrackCopiesDialog from './TrackCopiesDialog.svelte';
 	import { ApiError } from '$lib/api/errors';
 	import { createAlbumPageState } from '../state/albumPageState.svelte';
 	import { createTrackPopularity } from '../state/trackPopularity.svelte';
@@ -132,6 +133,9 @@
 		Boolean(localAlbumQuery.data && localAlbumQuery.data.track_count === 0)
 	);
 	const shareLink = createShareLink();
+	// The track whose other copies are shown, '' while none.
+	let copiesTrackId = $state('');
+	const verifiedTrackIds = $derived(new Set(albumState.localMatch?.verified_track_ids ?? []));
 	const trackMenuItems: typeof albumState.getTrackContextMenuItems = (
 		track,
 		resolvedLocal,
@@ -147,6 +151,9 @@
 			resolvedPlex,
 			shareLink.can && resolvedLocal
 				? () => void shareLink.share('track', resolvedLocal.track_file_id)
+				: undefined,
+			resolvedLocal && verifiedTrackIds.has(resolvedLocal.track_file_id)
+				? () => (copiesTrackId = resolvedLocal.track_file_id)
 				: undefined
 		);
 	const canForgetEmpty = $derived(
@@ -764,6 +771,10 @@
 		hasMusicBrainzLink={Boolean(albumState.album?.musicbrainz_id)}
 		releaseGroupMbid={albumState.album?.musicbrainz_id ?? null}
 	/>
+{/if}
+
+{#if copiesTrackId}
+	<TrackCopiesDialog trackId={copiesTrackId} onclose={() => (copiesTrackId = '')} />
 {/if}
 
 {#if forgetDialogOpen && localAlbumQuery.data}

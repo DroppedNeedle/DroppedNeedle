@@ -85,14 +85,15 @@ const followRatings = createSubscriber((update) =>
 );
 
 // What the caller's cached lookups say of these tracks, from any page that
-// read them; where two disagree, the newer answer wins.
-function knownRatings(trackIds: readonly string[]): TrackRatings {
+// read them; where two disagree, the newer answer wins. `freshOnly` skips
+// lookups a rating change marked stale, so they are read again.
+function knownRatings(trackIds: readonly string[], freshOnly = true): TrackRatings {
 	const wanted = new Set(trackIds);
 	const known: [string, number][] = [];
 	const lookups = queryClient
 		.getQueryCache()
 		.findAll({ queryKey: RatingQueryKeyFactory.user(authStore.user?.id) })
-		.filter((query) => query.state.data !== undefined)
+		.filter((query) => query.state.data !== undefined && (!freshOnly || !query.state.isInvalidated))
 		.sort((a, b) => a.state.dataUpdatedAt - b.state.dataUpdatedAt);
 	for (const query of lookups) {
 		const ids = query.queryKey[KEY_POSITION.track];
@@ -119,15 +120,34 @@ function missingPieces(trackIds: readonly string[]) {
 
 /**
  * The cached ratings of these tracks, without reading any. Read inside a
- * derived or an effect, it follows the cache.
+ * derived or an effect, it follows the cache, and stale stars stay shown
+ * while they are read again.
  */
 export function cachedTrackRatings(trackIds: readonly string[]): TrackRatings {
 	followRatings();
-	return knownRatings(trackIds);
+	return knownRatings(trackIds, false);
 }
 
-/** Starts reading the ratings of the tracks no lookup holds yet. */
+// A prefetched lookup has no observer to read it again once a rating change
+// marks it stale. This wakes the effect that warmed it on that mark only, so
+// a failed read cannot start a retry loop.
+const followInvalidation = createSubscriber((update) =>
+	queryClient.getQueryCache().subscribe((event) => {
+		if (
+			event.type === 'updated' &&
+			event.action.type === 'invalidate' &&
+			event.query.queryKey[1] === RatingQueryKeyFactory.feature
+		)
+			update();
+	})
+);
+
+/**
+ * Starts reading the ratings of the tracks no fresh lookup holds. Called
+ * inside an effect, it runs again when a rating change marks them stale.
+ */
 export function warmTrackRatings(trackIds: readonly string[]): void {
+	followInvalidation();
 	for (const options of missingPieces(trackIds)) void queryClient.prefetchQuery(options);
 }
 
@@ -173,8 +193,11 @@ export function createSetRatingMutation() {
 				rating
 			}),
 		onMutate: async (vars: RateVars) => {
-			const root = RatingQueryKeyFactory.user(authStore.user?.id);
+			const user = authStore.user?.id;
+			const root = RatingQueryKeyFactory.user(user);
 			await queryClient.cancelQueries({ queryKey: root });
+			// Another account signed in meanwhile: its stars are not this click's.
+			if (authStore.user?.id !== user) return;
 			const previous = queryClient
 				.getQueriesData<RatingLookup>({ queryKey: root })
 				.filter(([key, data]) => data && lookupHolds(key, vars));

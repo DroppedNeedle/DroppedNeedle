@@ -28232,6 +28232,65 @@
         ]
       }
     },
+    "/api/v3/library/tracks/{id}/copies": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "The playable copies of the recording a track is verified as, the track\nitself first. An unverified track answers no recording and no copies.",
+        "operationId": "list_track_copies",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Local track id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The recording's copies",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackCopies"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown track id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/library/tracks/{id}/loudness": {
       "get": {
         "tags": [
@@ -89797,6 +89856,47 @@
           }
         }
       },
+      "TrackCopies": {
+        "type": "object",
+        "description": "The copies of one track's verified recording.",
+        "required": [
+          "copies"
+        ],
+        "properties": {
+          "copies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackCopy"
+            },
+            "description": "The asked track first, then its other playable copies; at most 200."
+          },
+          "recording_mbid": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The verified recording; `None`, with no copies, when the track's\nrecording is not verified."
+          }
+        }
+      },
+      "TrackCopy": {
+        "type": "object",
+        "description": "One playable copy of a verified recording.",
+        "required": [
+          "track",
+          "this_copy"
+        ],
+        "properties": {
+          "this_copy": {
+            "type": "boolean",
+            "description": "True for the track the copies were asked for."
+          },
+          "track": {
+            "$ref": "#/components/schemas/TrackView",
+            "description": "The copy's track."
+          }
+        }
+      },
       "TrackDiffView": {
         "type": "object",
         "description": "Track-level local-vs-candidate diff for transparent match inspection.",
@@ -90280,7 +90380,8 @@
           "items",
           "total",
           "offset",
-          "limit"
+          "limit",
+          "verified_track_ids"
         ],
         "properties": {
           "items": {
@@ -90307,6 +90408,13 @@
             "format": "int64",
             "description": "Tracks matching the filter, all pages.",
             "minimum": 0
+          },
+          "verified_track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The album's tracks, on any page, whose recording is verified: a\nstrict MusicBrainz match (accepted album, file placed on that\nrelease). Only these have other copies to find."
           }
         }
       },

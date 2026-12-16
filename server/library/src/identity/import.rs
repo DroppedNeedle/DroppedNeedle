@@ -238,19 +238,17 @@ fn seal(
         {
             continue;
         }
+        // A track of another edition, or on another album, keeps only its
+        // recording.
+        let placed = held.is_none() && !keeps_flag && *on && (!file.set_aside || album_answers);
         wrote |= save_track(
             tx,
             &TrackIdentity {
                 local_track_id: file.track_id.to_owned(),
                 provider: PROVIDER.to_owned(),
                 recording_mbid: Some(file.identity.recording_mbid.clone()),
-                // A track of another edition, or on another album, keeps
-                // only its recording.
-                release_track_mbid: (held.is_none()
-                    && !keeps_flag
-                    && *on
-                    && (!file.set_aside || album_answers))
-                    .then(|| file.identity.release_track_mbid.clone()),
+                release_mbid: placed.then(|| file.identity.release_mbid.clone()),
+                release_track_mbid: placed.then(|| file.identity.release_track_mbid.clone()),
                 decision_source: DecisionSource::Automatic,
                 row_revision: current.as_ref().map_or(1, |row| row.row_revision + 1),
             },
@@ -319,6 +317,7 @@ pub(crate) fn save_track(
             identity.local_track_id,
             PROVIDER,
             recording,
+            identity.release_mbid,
             identity.release_track_mbid,
             identity.decision_source.as_str(),
             crate::clock::ms(now),
