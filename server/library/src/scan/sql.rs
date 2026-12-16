@@ -375,6 +375,9 @@ droppedneedle_kernel::sql! {
          FROM local_tracks t LEFT JOIN local_albums a ON a.id = t.local_album_id \
          WHERE t.root_id = ?1 AND t.availability = 'indexed' \
          AND t.relative_path >= ?2 AND t.relative_path < ?3";
+    /// The root's (`?1`) indexed tracks at most one folder deep. Migration
+    /// 0225's partial index `idx_local_tracks_root_top` repeats the `instr`
+    /// term word for word: change one and the planner walks the whole root.
     pub(super) DIRECTORY_TRACKS_ROOT = "SELECT t.relative_path, t.tag_album_title, \
          t.tag_album_artist_name, t.artist_name, t.embedded_release_mbid, \
          t.embedded_release_group_mbid, t.membership_locked = 1 AS locked, \
@@ -826,23 +829,18 @@ droppedneedle_kernel::sql! {
                  error_code = NULL, discovery_generation = discovery_generation + 1, \
                  walk_revision = NULL \
                  WHERE run_id = ?1 AND discovery_state != 'completed'";
-    pub(super) RECOUNT_DISCOVERED = "UPDATE library_scan_runs SET discovered_count = ( \
-                 SELECT COUNT(*) FROM library_scan_inventory i \
-                 JOIN library_scan_run_scopes s ON s.run_id = i.run_id \
-                 AND s.root_id = i.root_id AND s.relative_path = i.scope_relative_path \
-                 WHERE i.run_id = ?1 AND s.discovery_generation = i.discovery_generation \
-                 ), row_revision = row_revision + 1 WHERE id = ?1";
-    pub(super) FINALIZE_DISCOVERY = "UPDATE library_scan_runs SET total_count = ( \
-                 SELECT COUNT(*) FROM library_scan_inventory i \
-                 JOIN library_scan_run_scopes s ON s.run_id = i.run_id \
-                 AND s.root_id = i.root_id AND s.relative_path = i.scope_relative_path \
-                 WHERE i.run_id = ?1 AND s.discovery_generation = i.discovery_generation \
-                 ), discovered_count = ( \
-                 SELECT COUNT(*) FROM library_scan_inventory i \
-                 JOIN library_scan_run_scopes s ON s.run_id = i.run_id \
-                 AND s.root_id = i.root_id AND s.relative_path = i.scope_relative_path \
-                 WHERE i.run_id = ?1 AND s.discovery_generation = i.discovery_generation \
-                 ), updated_at = ?2, row_revision = row_revision + 1, \
+    /// The run's (`?1`) current-generation inventory rows, counted from
+    /// the scopes so each scope is one index seek and stale rows are never
+    /// read. The CROSS JOIN keeps the scopes outer.
+    pub(super) CURRENT_INVENTORY_COUNT = "SELECT COUNT(*) FROM library_scan_run_scopes s \
+                 CROSS JOIN library_scan_inventory i ON i.run_id = s.run_id \
+                 AND i.root_id = s.root_id AND i.scope_relative_path = s.relative_path \
+                 AND i.discovery_generation = s.discovery_generation \
+                 WHERE s.run_id = ?1";
+    pub(super) SET_DISCOVERED_COUNT = "UPDATE library_scan_runs SET discovered_count = ?2, \
+                 row_revision = row_revision + 1 WHERE id = ?1";
+    pub(super) FINALIZE_DISCOVERY = "UPDATE library_scan_runs SET total_count = ?2, \
+                 discovered_count = ?2, updated_at = ?3, row_revision = row_revision + 1, \
                  event_revision = event_revision + 1 WHERE id = ?1";
     pub(super) INVENTORY_FOR_RUN = "SELECT i.root_id, i.relative_path, i.absolute_path, i.file_size_bytes, \
                  i.file_mtime_ns, i.stat_revision, i.effective_policy, i.comparison_result, \
@@ -1091,8 +1089,9 @@ droppedneedle_kernel::sql! {
     /// at the new one. One read: the open and waiting rows by the state index
     /// (the open states listed are every state `fenced_by!` does not call
     /// terminal), the rows moved since the run's earliest walk by their
-    /// revision. The CROSS JOIN keeps the fencing rows outer, so tracks are
-    /// read by id: without statistics SQLite 3.54 would walk them instead.
+    /// revision. The CROSS JOINs pin the order with the fencing rows outer,
+    /// so tracks and replacements are read by key whatever the planner's
+    /// statistics: without statistics SQLite 3.54 would walk every track.
     pub(super) FENCED_PATHS = "WITH fencing AS ( \
        SELECT id, state, fence_revision, track_id, source_root, source_rel, dest_root, dest_rel \
          FROM library_publish_journal \
@@ -1105,7 +1104,7 @@ droppedneedle_kernel::sql! {
        SELECT state, fence_revision, track_id FROM fencing WHERE track_id IS NOT NULL \
        UNION ALL \
        SELECT f.state, f.fence_revision, r.replaced_track_id FROM fencing f \
-         JOIN library_publish_replacements r ON r.journal_id = f.id \
+         CROSS JOIN library_publish_replacements r ON r.journal_id = f.id \
          WHERE r.replaced_track_id IS NOT NULL) \
      SELECT t.root_id, t.relative_path FROM named j CROSS JOIN local_tracks t ON t.id = j.track_id \
       WHERE EXISTS (SELECT 1 FROM library_scan_run_scopes s WHERE s.run_id = ?1 \

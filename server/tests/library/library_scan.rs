@@ -1813,7 +1813,9 @@ async fn window_with_bad_files(
 
 /// One bad file costs that file only. An inventory row the store refuses:
 /// the rest of its page lands, the failure names the store error, and the
-/// scope is not trusted for missing detection. An index window holding a
+/// scope is not trusted for missing detection. An inventory page whose
+/// write runs past the budget is stored in halves: every file is listed and
+/// none is judged gone. An index window holding a
 /// file the catalog refuses and one whose write runs past the budget: the
 /// window is committed again row by row and split by path down to the slow
 /// file, which is given up; every other file lands, the run completes, both
@@ -1850,6 +1852,50 @@ async fn one_bad_file_costs_that_file_only() {
                     && failure.failure_detail.contains("refused for the test")
             }),
             "inventory: the failure names the file and the store error"
+        );
+    }
+
+    {
+        let (spin_rows, _, limits) = chunk_spin_budget();
+        let scratch = ScratchDir::new("scan-inventory-split");
+        let root = scratch.join("music");
+        std::fs::create_dir_all(&root).expect("root");
+        for n in 0..6 {
+            std::fs::write(root.join(format!("t{n:04}.flac")), b"junk").expect("plant");
+        }
+        let path = scratch.join("scan.db");
+        migrated_db(&path);
+        let db = Db::open_for_tests_with(&path, limits).expect("database opens");
+        let (coordinator, paths) = coordinator_on(db, &root, Arc::new(NullTagReader::new()));
+        coordinator.request_run(&request(&root)).expect("requested");
+        coordinator.run_once(&paths).await.expect("first scan");
+        // One slow row fits the budget, the whole page of six does not.
+        coordinator
+            .store()
+            .db()
+            .run_sql(&format!(
+                "CREATE TABLE spin (v INTEGER); \
+                 INSERT INTO spin WITH RECURSIVE n(i) AS \
+                 (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {spin_rows}) SELECT i FROM n; \
+                 CREATE TRIGGER slow_inventory BEFORE INSERT ON library_scan_inventory \
+                 BEGIN SELECT (SELECT COUNT(*) FROM spin a, spin b, spin c); END;"
+            ))
+            .expect("trigger");
+        coordinator.request_run(&request(&root)).expect("requested");
+        let run = coordinator.run_once(&paths).await.expect("driven");
+        assert_eq!(run.state.scan_state(), ScanState::Completed, "page split");
+        assert_eq!(count(&run, Counter::Total), 6, "page split");
+        assert_eq!(count(&run, Counter::Discovered), 6, "page split");
+        let failures = coordinator.store().failures(&run.id).unwrap();
+        assert!(failures.is_empty(), "page split: {failures:?}");
+        assert_eq!(
+            coordinator
+                .store()
+                .db()
+                .query_i64("SELECT COUNT(*) FROM local_tracks WHERE availability = 'indexed'")
+                .expect("count"),
+            6,
+            "page split: no file judged gone"
         );
     }
 

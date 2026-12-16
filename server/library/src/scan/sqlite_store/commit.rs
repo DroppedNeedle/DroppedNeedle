@@ -4250,8 +4250,12 @@ fn write_window(
     }
     // A stuck album whose files' ISRCs were just read takes one of the
     // day's backlog looks; past the day's limit the look-again sweep
-    // reaches it.
-    let mut room = backlog_room(tx, now_ms)?;
+    // reaches it. The day is counted only when an album is stuck.
+    let mut room = if stuck.is_empty() {
+        0
+    } else {
+        backlog_room(tx, now_ms)?
+    };
     for album_id in stuck.iter().filter(|album_id| !relook.contains(album_id)) {
         if room <= 0 {
             break;

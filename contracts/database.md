@@ -30,6 +30,13 @@ triggers/read models, `metadata-cache.db`, Discover facts, Forget, or
   closure (writes serialize, so slow work stalls everything). The offline
   upgrade tool is the sole exception (runs with the server stopped and the data
   lock held because it attaches the export).
+- A background or bulk write never reads rows in proportion to a table, a
+  library or a whole run: a key seek, a short indexed range, or a set bounded
+  by open work. A count or list over a run or table is read first
+  (`read_long`), and the write stores the result or re-checks only the listed
+  rows; a check the write itself must make (a cap) gets an index. An index
+  range led by a low-cardinality column (`state=?`, `root_id=?`, `run_id=?` on
+  a big table) counts as a table read.
 - A journal write before a file moves uses `Durable`, so a publish step cannot
   place a file ahead of its row.
 - Write closures fail with the caller's own error type (`E: From<DbError>`);
