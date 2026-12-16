@@ -18,11 +18,23 @@ use super::stores::StoreError;
 
 impl LocalCatalog {
     /// The playable copies of the recording live track `track_id` is
-    /// verified as, this copy first; empty when it is not verified.
-    async fn track_copies(&self, track_id: &str) -> Result<Vec<sql::CopyRow>, StoreError> {
+    /// verified as, this copy first (empty when it is not verified), and
+    /// whether `user_id` shares ratings across them. One connection for
+    /// both: the sharing read is one key probe, cheaper than a second
+    /// trip to the pool.
+    async fn track_copies(
+        &self,
+        user_id: &str,
+        track_id: &str,
+    ) -> Result<(Vec<sql::CopyRow>, bool), StoreError> {
         let values = vec![Value::Text(track_id.to_owned())];
+        let user = user_id.to_owned();
         self.read("library.tracks.copies", move |conn| {
-            rows(conn, sql::TRACK_COPIES.text(), &values, sql::CopyRow::read)
+            let copies = rows(conn, sql::TRACK_COPIES.text(), &values, sql::CopyRow::read)?;
+            let sharing = conn
+                .prepare_cached(sql::USER_SHARING.text())?
+                .query_row([&user], |row| row.get(0))?;
+            Ok((copies, sharing))
         })
         .await
     }
@@ -52,11 +64,12 @@ pub async fn track_copies(
         .get_track(id)
         .await?
         .ok_or(LibraryFailure::NotFound)?;
-    let found = deps.catalog.track_copies(&track.id).await?;
+    let (found, sharing) = deps.catalog.track_copies(user_id, &track.id).await?;
     let Some(recording_mbid) = found.first().map(|copy| copy.recording_mbid.clone()) else {
         return Ok(TrackCopies {
             recording_mbid: None,
             copies: Vec::new(),
+            sharing,
         });
     };
     let ids: Vec<String> = found.iter().map(|copy| copy.track_id.clone()).collect();
@@ -73,5 +86,6 @@ pub async fn track_copies(
             .zip(this_copy)
             .map(|(track, this_copy)| TrackCopy { track, this_copy })
             .collect(),
+        sharing,
     })
 }

@@ -105,6 +105,20 @@ triggers/read models, `metadata-cache.db`, Discover facts, Forget, or
   `local_albums`, either identity table, `library_album_match_state` or
   `library_custom_edition_active` drops and recreates its rule view, refresh
   view and `trg_track_recordings_*` triggers (migration recipe step 4).
+- Rating sharing is the one deliberate hybrid of trigger and code upkeep:
+  `catalog_user_ratings.shared = 1` holds only on verified copies
+  (`library_track_recordings`) of a person with a `catalog_rating_sharing`
+  row. Triggers spread `catalog_recording_ratings` (which lives only under
+  that row) onto copies and put displaced direct ratings (`own_*`) back;
+  `collections/rating_sharing` writes beside them, and the rating-writer
+  gate in `source_gates.rs` lists every writer. Opt-out keeps current stars
+  as direct (`shared = 0`, `own_* = NULL`) and drops the recording rows. A
+  rebuild of any table the verified-recordings objects read, or of
+  `catalog_user_ratings`, also drops and recreates the rating share,
+  unshare and converge views and triggers. Accepted quirks: a missing track
+  that continued into a new row keeps its map row (never listed or
+  played), and a continuation onto another recording lands as a direct
+  rating (`COPY_RATINGS_TO_ITEM`, no converge).
 - Album-artist ownership is `local_albums.album_artist_id` union
   `local_album_artists.local_artist_id` (deduplicated per owned live album),
   kept in `library_artist_counts` and `library_artist_album_credits` by

@@ -58,6 +58,8 @@ catalog_playlist_folders kept: the folders they made for their playlists
 catalog_playlist_placements kept: where they filed their playlists in those folders
 catalog_rotation_lists kept: their lists on rotation, built from plays and marks, which Forget keeps
 catalog_rotation_prefs kept: whether they want lists on rotation, a person's setting
+catalog_rating_sharing kept: their choice to share ratings across copies
+catalog_recording_ratings kept: ratings of songs, kept like catalog_user_ratings
 library_album_looks_wrong kept: albums they marked as looking wrong
 catalog_new_release_seen_marks kept: when they last looked at new releases, for the unseen count
 catalog_event_seen_marks kept: when they last looked at concerts, for the unseen count

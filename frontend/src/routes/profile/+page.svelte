@@ -54,6 +54,7 @@
 	import ProfileShareLinks from '$lib/features/profile/components/ProfileShareLinks.svelte';
 	import YearReviewCard from '$lib/features/year/components/YearReviewCard.svelte';
 	import RotationSwitch from '$lib/features/playlists/components/RotationSwitch.svelte';
+	import RatingSharingSwitch from '$lib/features/profile/components/RatingSharingSwitch.svelte';
 	import '$lib/features/profile/components/profile.css';
 	import SpotifyIcon from '$lib/media/icons/SpotifyIcon.svelte';
 	import JumpTabs, { type JumpSection } from '$lib/ui/JumpTabs.svelte';
@@ -453,6 +454,7 @@
 					{/snippet}
 					<ScrobblingDiscoveryCard {navidromeEnabled} />
 					<RotationSwitch />
+					<RatingSharingSwitch />
 				</ProfileSection>
 
 				<ProfileSection

@@ -2,14 +2,17 @@
 //!
 //! One row per (user, kind, item), rating 1 to 5. A Subsonic app sets
 //! them; clearing a rating deletes the row. Reads give the caller's own
-//! rating beside the mean of every user's.
+//! rating beside the mean of every user's. A person who shares ratings
+//! across copies rates a verified track's recording instead
+//! (`collections::rating_sharing`), Subsonic ratings included.
 
 use std::collections::HashMap;
 
 use droppedneedle_kernel::db::statement::ListLen;
-use rusqlite::{OptionalExtension, params, params_from_iter};
+use rusqlite::{params, params_from_iter};
 
 use super::super::db::{CollectionsDb, StoreError};
+use super::super::rating_sharing::sql as share_sql;
 use super::super::sql;
 
 /// What a rating is on: the table's `item_kind` values.
@@ -57,10 +60,13 @@ impl RatingStore {
     }
 
     /// Set the user's rating of one item, or clear it with 0. Callers keep
-    /// `rating` at most [`MAX_RATING`]. With `copies`, a track verified as
-    /// a recording gets every playable copy of it rated alike in the same
-    /// write, and the answer lists them; an unverified track rates itself
-    /// and answers none.
+    /// `rating` at most [`MAX_RATING`]. A track verified as a recording,
+    /// rated by a person who shares ratings across copies, rates the
+    /// recording: every verified copy follows, and the clicked file keeps
+    /// the stars as its own. Otherwise, with `copies`, a verified track
+    /// gets every playable copy rated alike in the same write. With
+    /// `copies`, the answer lists the playable copies of a verified track;
+    /// otherwise none.
     pub async fn set(
         &self,
         user_id: &str,
@@ -74,13 +80,19 @@ impl RatingStore {
         let now_ms = self.db.now_ms();
         self.db
             .write("ratings.set", move |tx| {
-                let recording: Option<String> = if copies {
-                    tx.query_row(sql::RECORDING_OF.text(), [&item_id], |row| row.get(0))
-                        .optional()?
+                // Read in this write: outside it, a switch-off in between
+                // fails RATE_RECORDING's key to the sharing row, and a
+                // switch-on leaves a direct row the converge job can miss.
+                let (recording, sharing): (Option<String>, bool) = if kind == RatedKind::Track {
+                    tx.query_row(
+                        share_sql::SHARING_TARGET.text(),
+                        params![user_id, item_id],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )?
                 } else {
-                    None
+                    (None, false)
                 };
-                let Some(recording) = recording else {
+                let Some(recording) = recording.filter(|_| sharing || copies) else {
                     if rating == 0 {
                         tx.execute(
                             sql::CLEAR_RATING.text(),
@@ -94,10 +106,29 @@ impl RatingStore {
                     }
                     return Ok(Vec::new());
                 };
-                let ids = tx
-                    .prepare(sql::COPY_IDS.text())?
-                    .query_map([&recording], |row| row.get(0))?
-                    .collect::<rusqlite::Result<Vec<String>>>()?;
+                let ids = if copies {
+                    tx.prepare(sql::COPY_IDS.text())?
+                        .query_map([&recording], |row| row.get(0))?
+                        .collect::<rusqlite::Result<Vec<String>>>()?
+                } else {
+                    Vec::new()
+                };
+                if sharing {
+                    if rating == 0 {
+                        tx.execute(share_sql::CLEAR_COPIES.text(), params![user_id, recording])?;
+                        tx.execute(
+                            share_sql::CLEAR_RECORDING.text(),
+                            params![user_id, recording],
+                        )?;
+                    } else {
+                        tx.execute(
+                            share_sql::RATE_RECORDING.text(),
+                            params![user_id, recording, rating, now_ms],
+                        )?;
+                        tx.execute(share_sql::MARK_DIRECT.text(), params![user_id, item_id])?;
+                    }
+                    return Ok(ids);
+                }
                 let listed = serde_json::json!(ids).to_string();
                 if rating == 0 {
                     tx.execute(sql::CLEAR_IDS.text(), params![user_id, listed])?;

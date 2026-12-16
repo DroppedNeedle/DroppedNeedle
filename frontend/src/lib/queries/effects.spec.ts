@@ -302,6 +302,16 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		{ key: [U, 'library', 'catalog'], ratingLists: true },
 		...cardRead(...LIBRARY_LIST_CARD_READS, 'smart_playlists.tracks')
 	],
+	ratingSharingChanged: [
+		key(U, 'rating-sharing'),
+		key(U, 'ratings'),
+		key(U, 'playlists', 'smart-list'),
+		key(U, 'playlists', 'smart-detail'),
+		key(U, 'playlists', 'smart-matches'),
+		{ key: [U, 'library', 'catalog'], mark: true },
+		{ key: [U, 'library', 'catalog'], ratingLists: true },
+		...cardRead(...LIBRARY_LIST_CARD_READS, 'smart_playlists.tracks')
+	],
 	playbackRecorded: [
 		{ key: [U, 'library', 'catalog'], mark: true },
 		{ key: [U, 'library', 'catalog'], historyLists: true },

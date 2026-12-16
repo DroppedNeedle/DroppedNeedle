@@ -22,6 +22,8 @@ droppedneedle_kernel::sql! {
         this_copy: bool,
         recording_mbid: String,
     }
+    /// Whether person `?1` shares ratings across copies.
+    pub(crate) USER_SHARING = "SELECT EXISTS (SELECT 1 FROM catalog_rating_sharing WHERE user_id = ?1)";
     /// The tracks of album `?1` whose recording is verified.
     pub(crate) ALBUM_VERIFIED_TRACKS = "SELECT m.local_track_id FROM local_tracks t \
          CROSS JOIN library_track_recordings m ON m.local_track_id = t.id \

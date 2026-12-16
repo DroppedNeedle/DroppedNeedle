@@ -2405,6 +2405,38 @@ async fn assert_hot_plans(db: &Db) {
             "{name} reaches recordings by key and scans no table: {plan:?}"
         );
     }
+    // Rating sharing reads a track's recording and the sharing row by key,
+    // and the rated recordings and conflict count from the person's own
+    // ratings in the covering index, then the map by key.
+    use crate::collections::rating_sharing::sql as sharing;
+    for (name, text, own_ratings) in [
+        ("SHARING_TARGET", sharing::SHARING_TARGET.text(), false),
+        (
+            "USER_SHARING",
+            local::copies::sql::USER_SHARING.text(),
+            false,
+        ),
+        ("RATED_RECORDINGS", sharing::RATED_RECORDINGS.text(), true),
+        ("CONFLICTS", sharing::CONFLICTS.text(), true),
+    ] {
+        let plan = explain_unbound(db, text).await;
+        assert!(
+            plan.iter()
+                .filter(|line| line.starts_with("SCAN "))
+                .all(|line| line.starts_with("SCAN (subquery-") || line == "SCAN CONSTANT ROW")
+                && plan
+                    .iter()
+                    .filter(|line| line.starts_with("SEARCH "))
+                    .all(|line| line.contains("=?"))
+                && (!own_ratings
+                    || plan.iter().any(|line| line.contains(
+                        "SEARCH r USING COVERING INDEX idx_catalog_user_ratings_user_kind_rating"
+                    )) && plan
+                        .iter()
+                        .any(|line| line.contains("SEARCH m USING PRIMARY KEY"))),
+            "{name} reads by key and scans no table: {plan:?}"
+        );
+    }
 
     assert_filter_plans(db).await;
 }
@@ -2539,6 +2571,78 @@ async fn track_recordings_refresh_reads_one_album() {
         assert_eq!((*small_scan, *large_scan), (0, 0), "{step} scans a table");
         assert_eq!(small_steps, large_steps, "{step} grows with the library");
     }
+}
+
+/// The VM steps and full-scan steps of converging the recording of track
+/// `va0-1` for `u-share`, trigger programs included. The recording row it
+/// writes is deleted again, so each call starts from the same state.
+async fn converge_cost(db: &Db) -> (i32, i32) {
+    db.write(Lane::Foreground, "perf converge cost", |tx| {
+        let recording: String = tx.query_row(
+            "SELECT recording_mbid FROM library_track_recordings WHERE local_track_id = 'va0-1'",
+            [],
+            |row| row.get(0),
+        )?;
+        let mut statement = tx.prepare(
+            "INSERT INTO catalog_recording_ratings_converge (user_id, recording_mbid) \
+             VALUES (?1, ?2)",
+        )?;
+        statement.execute(["u-share", recording.as_str()])?;
+        let cost = (
+            statement.get_status(rusqlite::StatementStatus::VmStep),
+            statement.get_status(rusqlite::StatementStatus::FullscanStep),
+        );
+        let written = tx.execute(
+            "DELETE FROM catalog_recording_ratings WHERE user_id = 'u-share'",
+            [],
+        )?;
+        assert_eq!(written, 1, "the converge wrote the recording's rating");
+        Ok::<_, DbError>(cost)
+    })
+    .await
+    .expect("converge runs")
+}
+
+/// Converging one recording reads only its copies: the same VM steps for a
+/// person with 20 rated tracks as for one with 400, and no full scan. The
+/// `CROSS JOIN` in `trg_recording_ratings_converge` keeps it there; a plain
+/// `JOIN` walks every track rating the person has, which makes the
+/// switch-on job quadratic. Trigger programs do not show in a query plan,
+/// so the cost is counted on the write.
+#[tokio::test]
+async fn recording_ratings_converge_reads_one_recording() {
+    let fixture = seed_small().await;
+    seed_verified(&fixture, 0, 40).await;
+    let rate = |which: &str| {
+        format!(
+            "INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, rated_at) \
+             SELECT 'u-share', 'track', local_track_id, 3, 1 FROM library_track_recordings \
+             WHERE {which} (local_track_id GLOB 'va0-*' OR local_track_id GLOB 'va1-*')"
+        )
+    };
+    write_batch(
+        &fixture,
+        "perf sharing seed",
+        format!(
+            "INSERT INTO auth_users (id, display_name, role, created_at) \
+             VALUES ('u-share', 'Share', 'user', 1); \
+             INSERT INTO catalog_rating_sharing (user_id, enabled_at) VALUES ('u-share', 1); \
+             {};",
+            rate("")
+        ),
+    )
+    .await;
+    let small = converge_cost(fixture.db()).await;
+    write_batch(&fixture, "perf sharing more", rate("NOT")).await;
+    let rated = "SELECT COUNT(*) FROM catalog_user_ratings WHERE user_id = 'u-share'";
+    let count = |row: &rusqlite::Row<'_>| row.get::<_, i64>(0);
+    assert_eq!(fetch_one(fixture.db(), rated, Vec::new(), count).await, 400);
+    let large = converge_cost(fixture.db()).await;
+    assert_eq!((small.1, large.1), (0, 0), "the converge scans a table");
+    assert_eq!(
+        small.0, large.0,
+        "the converge grows with the person's ratings"
+    );
 }
 
 /// The album and artist lists' filters (formats, the track bound, the

@@ -112,6 +112,14 @@
 # idx_catalog_playlist_tracks_unlinked_recording on catalog_playlist_tracks
 # came with it and belongs to catalog.
 #
+# Rating sharing is kept partly by triggers and partly by code. When
+# library_track_recordings changes, trg_track_recordings_rating_* converge
+# catalog_recording_ratings and write or put back catalog_user_ratings
+# track rows with shared = 1; trg_recording_ratings_* spread a recording
+# rating onto its copies. Catalog code (collections/rating_sharing/) writes
+# both tables too; the rating-writer gate in source_gates.rs lists every
+# file allowed to.
+#
 # Add a table here in the commit that creates it and remove it in the
 # commit that drops it: the schema tests fail when this list and the
 # migrated schema disagree.
@@ -242,6 +250,8 @@ catalog_playlist_placements
 catalog_playlist_source_songs
 catalog_playlist_tracks
 catalog_playlists
+catalog_rating_sharing
+catalog_recording_ratings
 catalog_rotation_lists
 catalog_rotation_prefs
 catalog_smart_playlist_creates

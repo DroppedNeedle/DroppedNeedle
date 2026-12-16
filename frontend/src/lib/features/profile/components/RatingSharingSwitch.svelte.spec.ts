@@ -1,0 +1,101 @@
+import { page } from 'vitest/browser';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { apiError, fakeApi } from '$lib/test/api';
+import { renderWithQuery } from '$lib/test/render';
+import { queryClient } from '$lib/queries/QueryClient';
+
+vi.mock('$lib/stores/authStore.svelte', () => ({
+	LAST_USER_ID_KEY: 'test:last-user',
+	authStore: { user: { id: 'u1', providers: [] }, isAuthenticated: true, isAdmin: false }
+}));
+
+const toast = vi.hoisted(() => ({ show: vi.fn() }));
+vi.mock('$lib/stores/toast', () => ({ toastStore: toast }));
+
+import RatingSharingSwitch from './RatingSharingSwitch.svelte';
+
+afterEach(() => toast.show.mockClear());
+
+/** The server's switch, with `conflicts` answering the count read. */
+function server(conflicts: () => number) {
+	let enabled = false;
+	return fakeApi({
+		'GET /api/v3/me/rating-sharing': () => ({ enabled }),
+		'PUT /api/v3/me/rating-sharing': (request) => {
+			enabled = (request.body as { enabled: boolean }).enabled;
+			return { enabled };
+		},
+		'GET /api/v3/me/rating-sharing/conflicts': () => ({ conflicts: conflicts() })
+	});
+}
+
+const toggle = () => page.getByRole('checkbox', { name: 'Share ratings across copies' });
+const tail =
+	'different ratings on different copies. Turning this on keeps the most recently rated score on every copy. Turning it off later keeps those ratings.';
+
+describe('the rating sharing switch on Profile', () => {
+	it('saves at once when no copies disagree, and when turned off', async () => {
+		const first: { answer?: () => void } = {};
+		const api = server(() => 0);
+		api.use({
+			'GET /api/v3/me/rating-sharing': () =>
+				new Promise((resolve) => (first.answer = () => resolve({ enabled: false })))
+		});
+		await renderWithQuery(RatingSharingSwitch, {}, { client: queryClient });
+
+		await expect.poll(() => first.answer).toBeDefined();
+		await expect.element(toggle()).not.toBeInTheDocument();
+		first.answer?.();
+		await expect.element(toggle()).not.toBeChecked();
+		api.use({ 'GET /api/v3/me/rating-sharing': () => ({ enabled: true }) });
+
+		await toggle().click();
+		await expect.poll(() => api.calls('PUT /api/v3/me/rating-sharing').length).toBe(1);
+		expect(api.calls('PUT /api/v3/me/rating-sharing')[0].body).toEqual({ enabled: true });
+		await expect.poll(() => api.calls('GET /api/v3/me/rating-sharing').length).toBe(2);
+		await expect.element(toggle()).toBeChecked();
+		await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+
+		api.use({ 'GET /api/v3/me/rating-sharing': () => ({ enabled: false }) });
+		await toggle().click();
+		await expect.poll(() => api.calls('PUT /api/v3/me/rating-sharing').length).toBe(2);
+		expect(api.calls('PUT /api/v3/me/rating-sharing')[1].body).toEqual({ enabled: false });
+		expect(api.calls('GET /api/v3/me/rating-sharing/conflicts').length).toBe(1);
+		await expect.element(toggle()).not.toBeChecked();
+	});
+
+	it('asks first when copies disagree, and stays off on cancel', async () => {
+		let conflicts = 1;
+		const api = server(() => conflicts);
+		await renderWithQuery(RatingSharingSwitch, {}, { client: queryClient });
+
+		await toggle().click();
+		const dialog = page.getByRole('dialog', { name: 'Share ratings across copies?' });
+		await expect.element(dialog.getByText(`1 recording has ${tail}`)).toBeVisible();
+		await dialog.getByRole('button', { name: 'Cancel' }).click();
+		await expect.element(dialog).not.toBeInTheDocument();
+		await expect.element(toggle()).not.toBeChecked();
+		expect(api.calls('PUT /api/v3/me/rating-sharing')).toHaveLength(0);
+
+		conflicts = 3;
+		await toggle().click();
+		await expect.element(dialog.getByText(`3 recordings have ${tail}`)).toBeVisible();
+		await dialog.getByRole('button', { name: 'Turn on sharing' }).click();
+		await expect.element(dialog).not.toBeInTheDocument();
+		expect(api.calls('PUT /api/v3/me/rating-sharing')[0].body).toEqual({ enabled: true });
+		await expect.poll(() => api.calls('GET /api/v3/me/rating-sharing').length).toBe(2);
+		await expect.element(toggle()).toBeChecked();
+	});
+
+	it('says so when the change fails', async () => {
+		const api = server(() => 0);
+		api.use({ 'PUT /api/v3/me/rating-sharing': apiError(500, 'INTERNAL') });
+		await renderWithQuery(RatingSharingSwitch, {}, { client: queryClient });
+
+		await toggle().click();
+		await expect
+			.poll(() => toast.show.mock.calls[0]?.[0])
+			.toEqual({ message: "Couldn't change rating sharing", type: 'error' });
+		await expect.element(toggle()).not.toBeChecked();
+	});
+});

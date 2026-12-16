@@ -394,6 +394,8 @@ pub struct TrackCopies {
     pub recording_mbid: Option<String>,
     /// The asked track first, then its other playable copies; at most 200.
     pub copies: Vec<TrackCopy>,
+    /// Whether the caller has automatic rating sharing turned on.
+    pub sharing: bool,
 }
 
 /// One playable copy of a verified recording.

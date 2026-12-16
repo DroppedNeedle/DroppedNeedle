@@ -835,6 +835,12 @@ fn build_job_handlers(
                 catalog_setup.collections.clone(),
             ),
         )
+        .with(
+            droppedneedle_catalog::collections::rating_sharing::job::SPEC,
+            droppedneedle_catalog::collections::rating_sharing::job::ShareJobs::new(
+                catalog_setup.collections.clone(),
+            ),
+        )
         .with(library_removal::SPEC, album_cleanup)
 }
 

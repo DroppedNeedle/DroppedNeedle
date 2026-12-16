@@ -61,7 +61,7 @@ An admin registers the app once under Settings > Connect Apps > Sign-in from app
 
 ## What apps get
 
-Apps list your own playlists and those shared with you, plus other people's public playlists if you turn on the switch under Profile > Connect Apps. Plays in an app count like plays in the web player, and ratings are shared with Subsonic apps. Stars and ratings from an app are the same hearts and ratings as in the web UI, so Discover learns from them too.
+Apps list your own playlists and those shared with you, plus other people's public playlists if you turn on the switch under Profile > Connect Apps. Plays in an app count like plays in the web player, and ratings sync with Subsonic apps. Stars and ratings from an app are the same hearts and ratings as in the web UI, so Discover learns from them too. A track rating set from an app follows your **Share ratings across copies** setting on Profile, so with it on every verified copy of the song gets it.
 
 Administrators can look up server play counts with
 `POST /api/v3/library/play-totals`. Send up to 250 local IDs across the
