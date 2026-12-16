@@ -42,7 +42,8 @@ use droppedneedle_kernel::runtime_config::sections::{
     listenbrainz_reads_on,
 };
 use droppedneedle_library::management::script_preview::{
-    self, ScriptPreviewRequest, ScriptPreviewResponse,
+    self, NamingRulesPreviewRequest, NamingRulesPreviewResponse, ScriptPreviewRequest,
+    ScriptPreviewResponse,
 };
 use droppedneedle_library::management::settings::{ActivationHealth, ChangeImpact, PresetDiff};
 use droppedneedle_library::settings_models::{
@@ -266,6 +267,28 @@ pub async fn preview_library_script(
     ValidJson(body): ValidJson<ScriptPreviewRequest>,
 ) -> JsonResult<ScriptPreviewResponse> {
     script_preview::preview(&body)
+        .map(Json)
+        .map_err(|error| ApiError::invalid_input(error.to_string()))
+}
+
+/// Preview candidate Library Management naming scripts and conditional path
+/// rules across the built-in release-type examples. Nothing is saved; script
+/// and rule faults answer in the 200 body.
+#[utoipa::path(
+    post,
+    tag = "settings",
+    path = "/api/v3/settings/library/naming-rules-preview",
+    request_body = NamingRulesPreviewRequest,
+    responses(
+        (status = 200, description = "Preview across example release types", body = NamingRulesPreviewResponse),
+        (status = 400, description = "Too many rules, oversized script, or invalid compatibility settings")
+    )
+)]
+pub async fn preview_library_naming_rules(
+    _caller: Admin,
+    ValidJson(body): ValidJson<NamingRulesPreviewRequest>,
+) -> JsonResult<NamingRulesPreviewResponse> {
+    script_preview::preview_naming_rules(&body)
         .map(Json)
         .map_err(|error| ApiError::invalid_input(error.to_string()))
 }

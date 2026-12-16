@@ -37,6 +37,8 @@ import type {
 	ManagementItemScope,
 	ManagementOverviewResponse,
 	ManagementSampleReceiptResponse,
+	NamingRulesPreviewRequest,
+	NamingRulesPreviewResponse,
 	SamplePreviewRequest,
 	ScriptPreviewKind
 } from './types';
@@ -376,32 +378,104 @@ export const getLibraryManagementPlacementQuery = (
 			api.v3.GET(v3('/api/v3/settings/library-management/placement'), { signal })
 	}));
 
-/** How long typing must pause before a script is shown again. */
-export const SCRIPT_PREVIEW_PAUSE_MS = 300;
+/** How long editing must pause before a preview is asked for again. */
+export const PREVIEW_PAUSE_MS = 300;
+
+/**
+ * `input` once it has stayed the same for a pause, with its key; `live` is
+ * the key of what is typed now. Going to nothing, or to something from
+ * nothing, settles at once: there is no typing to wait out.
+ */
+function settledInput<T>(input: Getter<T>, keyOf: (value: T) => string) {
+	const live = $derived(keyOf(input()));
+	const initial = input();
+	let settled = $state.raw({ value: initial, key: keyOf(initial) });
+	$effect(() => {
+		const next = { value: input(), key: live };
+		if (next.key === settled.key) return;
+		if (!next.key || !settled.key) {
+			settled = next;
+			return;
+		}
+		const timer = setTimeout(() => (settled = next), PREVIEW_PAUSE_MS);
+		return () => clearTimeout(timer);
+	});
+	return {
+		get value() {
+			return settled.value;
+		},
+		get key() {
+			return settled.key;
+		},
+		get live() {
+			return live;
+		}
+	};
+}
+
+const requestKey = (request: object | null) => (request ? JSON.stringify(request) : '');
 
 /**
  * A script shown on the example albums, asked for once typing pauses. The
  * last answer stays while the next one loads.
  */
 export const getScriptPreviewQuery = (kind: Getter<ScriptPreviewKind>, source: Getter<string>) => {
-	let settled = $state(source());
-	$effect(() => {
-		const next = source();
-		const timer = setTimeout(() => (settled = next), SCRIPT_PREVIEW_PAUSE_MS);
-		return () => clearTimeout(timer);
-	});
+	const settled = settledInput(source, (text) => text.trim() && text);
 	return createQuery(() => ({
-		enabled: settled.trim() !== '',
-		queryKey: LibraryManagementQueryKeyFactory.scriptPreview(kind(), settled),
+		enabled: settled.key !== '',
+		queryKey: LibraryManagementQueryKeyFactory.scriptPreview(kind(), settled.value),
 		queryFn: ({ signal }) =>
 			api.v3.POST(
 				v3('/api/v3/settings/library/script-preview'),
-				{ kind: kind(), source: settled },
+				{ kind: kind(), source: settled.value },
 				{ signal }
 			),
 		placeholderData: keepPreviousData,
 		staleTime: Infinity
 	}));
+};
+
+/**
+ * A rule set's path rules and default naming scripts shown on the release-type
+ * example albums, asked for once editing pauses. `query.data` keeps the last
+ * answer of this opening while the next one loads, so rows never jump while
+ * typing. `current` is the answer to the request as it is now, and nothing
+ * while that is still on its way or failed: what blocks or opens anything
+ * reads it, never an older answer.
+ */
+export const getNamingRulesPreviewQuery = (request: Getter<NamingRulesPreviewRequest | null>) => {
+	const settled = settledInput(request, requestKey);
+	// Keys asked for since the request last went to nothing: an answer from
+	// before the sheet closed never stands in for this opening's.
+	let opening: Record<string, true> = {};
+	$effect(() => {
+		const key = settled.key;
+		if (key) opening[key] = true;
+		else opening = {};
+	});
+	const query = createQuery<NamingRulesPreviewResponse>(() => ({
+		enabled: settled.key !== '',
+		queryKey: LibraryManagementQueryKeyFactory.namingRulesPreview(settled.key),
+		queryFn: ({ signal }): Promise<NamingRulesPreviewResponse> => {
+			const body = settled.value;
+			if (!body) throw new Error('Missing naming rules preview request');
+			return api.v3.POST(v3('/api/v3/settings/library/naming-rules-preview'), body, { signal });
+		},
+		placeholderData: (previous, previousQuery) =>
+			previousQuery && opening[String(previousQuery.queryKey.at(-1))] ? previous : undefined,
+		staleTime: Infinity
+	}));
+	const current = $derived(
+		settled.key !== '' && settled.key === settled.live && !query.isPlaceholderData && !query.isError
+			? query.data
+			: undefined
+	);
+	return {
+		query,
+		get current() {
+			return current;
+		}
+	};
 };
 
 export const getLibraryManagementOverviewQuery = (
@@ -448,31 +522,17 @@ export const getLibraryManagementPreviewAlbumsQuery = (
 		};
 	});
 
-/** How long edits must pause before a live sample receipt is requested again. */
-export const SAMPLE_RECEIPT_PAUSE_MS = 300;
-
 export const getLibraryManagementSampleReceiptQuery = (
 	getUserId: Getter<string | null | undefined>,
 	getRequest: Getter<SamplePreviewRequest | null>,
 	enabled: Getter<boolean> = () => true
 ) => {
-	let settled = $state<{ request: SamplePreviewRequest | null; fingerprint: string }>({
-		request: getRequest(),
-		fingerprint: getRequest() ? JSON.stringify(getRequest()) : ''
-	});
-	$effect(() => {
-		const next = getRequest();
-		const fingerprint = next ? JSON.stringify(next) : '';
-		const timer = setTimeout(() => {
-			settled = { request: next, fingerprint };
-		}, SAMPLE_RECEIPT_PAUSE_MS);
-		return () => clearTimeout(timer);
-	});
+	const settled = settledInput(getRequest, requestKey);
 	return createQuery(() => ({
-		enabled: enabled() && Boolean(settled.request),
-		queryKey: LibraryManagementQueryKeyFactory.sampleReceipt(getUserId(), settled.fingerprint),
+		enabled: enabled() && settled.key !== '',
+		queryKey: LibraryManagementQueryKeyFactory.sampleReceipt(getUserId(), settled.key),
 		queryFn: ({ signal }): Promise<ManagementSampleReceiptResponse> => {
-			const body = settled.request;
+			const body = settled.value;
 			if (!body) throw new Error('Missing sample preview request');
 			return api.v3.POST(v3('/api/v3/library/management/preview-sample'), body, { signal });
 		},

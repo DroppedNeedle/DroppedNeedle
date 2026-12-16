@@ -63,8 +63,8 @@ export const NAMING_BLOCKS: ScriptBlockGroup[] = [
 			inBrackets('Year in brackets', 'year'),
 			ready(
 				'Disc number, multi-disc only',
-				'{conditional(equals(total_discs, "1"), "", concat(pad(disc, 2), "-"))}',
-				(values) => (values.total_discs === '1' ? '' : `${pad2(values.disc ?? '')}-`)
+				'{conditional(is_multi_disc, concat(pad(disc, 2), "-"), "")}',
+				(values) => (values.is_multi_disc === 'true' ? `${pad2(values.disc ?? '')}-` : '')
 			),
 			inBrackets('Edition note in brackets', 'album_disambiguation'),
 			inBrackets('Artist disambiguation in brackets', 'albumartist_disambiguation'),
@@ -85,8 +85,11 @@ export const NAMING_BLOCKS: ScriptBlockGroup[] = [
 		blocks: [
 			value('Album', 'album'),
 			value('Year', 'year'),
-			value('Release type', 'release_type'),
-			value('Edition note', 'album_disambiguation')
+			value('Release type', 'display_release_type'),
+			value('Primary type', 'primary_release_type'),
+			value('Secondary type', 'secondary_release_type'),
+			value('Edition note', 'album_disambiguation'),
+			value('Release type tag', 'release_type')
 		]
 	},
 	{
@@ -159,6 +162,29 @@ export const TAGGING_BLOCKS: ScriptBlockGroup[] = [
 		]
 	}
 ];
+
+/**
+ * `text` put into `source` in place of the selection from `start` to `end`.
+ * A line block gets line breaks around it where it would join another
+ * line. `from` is where `text` itself starts in `next`.
+ */
+export function insertBlock(
+	source: string,
+	start: number,
+	end: number,
+	text: string,
+	ownLine = false
+): { next: string; from: number } {
+	let insert = text;
+	if (ownLine) {
+		if (start > 0 && source[start - 1] !== '\n') insert = `\n${insert}`;
+		if (end < source.length && source[end] !== '\n') insert = `${insert}\n`;
+	}
+	return {
+		next: source.slice(0, start) + insert + source.slice(end),
+		from: start + insert.indexOf(text)
+	};
+}
 
 /**
  * The span of `next` that differs from `previous`: what is left once the

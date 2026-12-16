@@ -10766,6 +10766,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/settings/library/naming-rules-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview candidate Library Management naming scripts and conditional path
+         *     rules across the built-in release-type examples. Nothing is saved; script
+         *     and rule faults answer in the 200 body.
+         */
+        post: operations["preview_library_naming_rules"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/settings/library/policy-apply-preview": {
         parameters: {
             query?: never;
@@ -18653,12 +18674,10 @@ export interface components {
          */
         EvidenceSource: "listenbrainz" | "lastfm" | "musicbrainz";
         /**
-         * @description The built-in example albums a script is shown against: one disc, two
-         *     discs with an edition note, and an album artist whose name another
-         *     artist shares, told apart by MusicBrainz's disambiguation.
+         * @description The built-in example albums scripts and path rules are shown against.
          * @enum {string}
          */
-        ExampleAlbum: "one_disc" | "two_discs" | "name_shared";
+        ExampleAlbum: "one_disc" | "two_discs" | "name_shared" | "single" | "ep" | "live" | "demo" | "soundtrack" | "compilation";
         /** @description Answer for `GET /api/v3/custom-cards/{card_id}/export`. */
         ExportCustomCardResponse: {
             content: string;
@@ -23225,6 +23244,52 @@ export interface components {
             /** @description Their shares, newest first. */
             shares: components["schemas"]["MyShare"][];
         };
+        /** @description Compile or validation faults for one rule, aligned 1:1 with `path_rules`. */
+        NamingRulePreviewFault: {
+            condition_fault?: null | components["schemas"]["ScriptPreviewFault"];
+            id: string;
+            multi_disc_fault?: null | components["schemas"]["ScriptPreviewFault"];
+            template_fault?: null | components["schemas"]["ScriptPreviewFault"];
+        };
+        /** @description Candidate naming scripts and path rules to preview across release types. */
+        NamingRulesPreviewRequest: {
+            /** @description Optional path compatibility settings (defaults when omitted). */
+            compatibility?: null | components["schemas"]["PathCompatibilitySettings"];
+            /** @description Optional fallback multi-disc naming template source. */
+            multi_disc_source?: string | null;
+            /** @description Fallback single-disc naming template source. */
+            naming_source: string;
+            /** @description Ordered conditional path rules evaluated before the fallback scripts. */
+            path_rules?: components["schemas"]["PathRule"][];
+        };
+        /** @description Preview of candidate naming scripts and path rules across release types. */
+        NamingRulesPreviewResponse: {
+            multi_disc_fault?: null | components["schemas"]["ScriptPreviewFault"];
+            naming_fault?: null | components["schemas"]["ScriptPreviewFault"];
+            rule_faults: components["schemas"]["NamingRulePreviewFault"][];
+            samples: components["schemas"]["NamingRulesPreviewSample"][];
+        };
+        /** @description Rendered preview for one example release type. */
+        NamingRulesPreviewSample: {
+            /** @description Path parts as written when any folder or file name came out empty. */
+            empty_name_parts?: string[] | null;
+            /** @description Fault encountered while compiling or rendering the active template. */
+            fault?: null | components["schemas"]["ScriptPreviewFault"];
+            /** @description Identifier of the matched rule, if any. */
+            matched_rule_id?: string | null;
+            /**
+             * Format: int32
+             * @description Zero-based index into `path_rules` when a rule matched.
+             */
+            matched_rule_index?: number | null;
+            /** @description Label (or fallback id) of the matched rule, if any. */
+            matched_rule_label?: string | null;
+            /** @description Rendered destination path when evaluation succeeded. */
+            path?: string | null;
+            sample: components["schemas"]["ExampleAlbum"];
+            /** @description True when a multi-disc template (on the matched rule or fallback) was used. */
+            used_multi_disc: boolean;
+        };
         /** @description One naming script. */
         NamingScript: {
             /**
@@ -25054,25 +25119,18 @@ export interface components {
         };
         /** @description One conditional naming rule evaluated before the profile's default scripts. */
         PathRule: {
-            /**
-             * @description Naming-language condition expression.
-             * @default
-             */
+            /** @description Naming-language condition expression. */
             condition: string;
-            /**
-             * @description Stable identifier within the profile.
-             * @default
-             */
+            /** @description Stable identifier within the profile. */
             id: string;
-            /**
-             * @description Human-readable label shown in diagnostics and settings.
-             * @default
-             */
+            /** @description Human-readable label shown in diagnostics and settings. */
             label: string;
             /**
-             * @description Naming-language destination template used when `condition` is truthy.
-             * @default
+             * @description Optional naming-language destination template used instead of `template`
+             *     when `condition` is truthy on a multi-disc release.
              */
+            multi_disc_template?: string | null;
+            /** @description Naming-language destination template used when `condition` is truthy. */
             template: string;
         };
         /** @description One penalty's share of a candidate's distance. */
@@ -62470,6 +62528,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ImportFolderStatusResponse"];
+                };
+            };
+        };
+    };
+    preview_library_naming_rules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NamingRulesPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Preview across example release types */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NamingRulesPreviewResponse"];
+                };
+            };
+            /** @description Too many rules, oversized script, or invalid compatibility settings */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

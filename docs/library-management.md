@@ -106,13 +106,29 @@ The script must give a relative path: it can't start with `/` or have a `.` or `
 
 A rule set's path settings can change these (transliterate non-ASCII letters, spaces to underscores, the replacement character, the length limits, the extension's case). The import naming script always uses the defaults. A name that comes out empty for an album (a value with nothing in it, with nothing else in that folder name) means the file can't be placed: an import stops with "The import naming script gave no usable path", and Library Management leaves the file where it is. Use a ready-made block that adds a piece only when there is one, such as "Edition note in brackets". The import naming script's file name must also end in `.{ext}`.
 
-A rule set has a default single-disc naming script, an optional multi-disc naming script, and an ordered list of conditional **Path rules** (under **Customize naming**). Each path rule pairs a naming-language condition expression (such as `equals(compilation, "1")` or `contains(release_type, "soundtrack")`) with its own destination template. Path rules are checked from top to bottom before the default scripts, and the first matching rule wins.
+### Path rules
+
+A rule set can send each kind of release to its own folder layout: albums one way, singles and EPs another, live albums and demos in folders of their own. Under **Customize naming**, the Naming tab reads in the order an album is checked:
+
+1. **Path rules**, numbered. They are checked from top to bottom, and the first one that matches decides where the album goes.
+2. **If no rule matches**: the rule set's default script, and its multi-disc script for releases of more than one disc (or the default script again when none is picked).
+
+Each rule has:
+
+- **Match**, what the rule takes: Single or EP, Single, EP, Live album, Demo, Soundtrack, Compilation, Any multi-disc release, or Custom expression. Each choice is a condition written for you; Custom expression shows the condition box for your own, such as `and(is_multi_disc, equals(primary_release_type, "Album"))`. Switching from a choice to Custom expression starts the box from that choice's condition. Conditions saved by older versions, such as `contains(release_type, "live")`, still show as their choice.
+- **Name**, shown in the list and the preview. It follows Match until you change it.
+- **Path template**, a naming script used for the albums the rule takes.
+- **Different layout for multi-disc releases**, an optional second template the rule uses when the release has more than one disc. Turning it on starts it from the path template with a disc folder (`{default(medium_format, "Disc")} - {disc:02d}/`) above the file name. Turned off, the rule uses its path template for every release and the second template isn't saved.
+
+Rules fold to one line: the number, the name, what it matches and the start of its template. A new rule, or one with a mistake, opens by itself. The arrows move a rule up or down; Remove rule and Duplicate are inside it. The blocks under an open rule add to whichever template you were last in.
+
+**Where each type lands**, beside the rules (below them on a narrow screen), shows the path eight example albums would get as you type: an album, a two-disc album, a single, an EP, a two-disc live album, a demo, a soundtrack and a compilation. Each says which rule took it, or that the default or multi-disc script did; press a rule's badge to open that rule. Nothing is written. A preset rule whose own example is always taken by an earlier rule is marked **Never reached**, with a button that moves it above the rule that catches it. A mistake in a rule shows under its field and on its folded line, and Done waits until it is fixed; a preview that is slow or fails to load never stops Done.
 
 ### Values
 
 Every tag the file will have is a value under its field name (see [Rules, presets and the live receipt](#rules-presets-and-the-live-receipt)): `title`, `album`, `artist`, `artists`, `artist_sort`, `album_artist`, `album_artists`, `album_artist_sort`, `track_number`, `total_tracks`, `disc_number`, `total_discs`, `disc_subtitle`, `date`, `original_date`, `release_status`, `release_country`, `release_type`, `compilation`, `asin`, `media`, `label`, `catalog_number`, `barcode`, `isrc`, the `musicbrainz_..._id` fields, and in Library Management also `genre` and the credit fields (`composer`, `conductor` and the rest) when the profile writes them. A tag with one value is text, a tag with several is a list, which reads as its values joined by `; `. Tag values are text: `total_discs` is `"1"`, not `1`.
 
-Naming scripts can also read these. Tagging scripts read `year`, `artist_display`, `album_artist_display`, `genres` and `primary_genre` too.
+Naming scripts and path rules can also read these. Tagging scripts read `year`, `artist_display`, `album_artist_display`, `genres` and `primary_genre` too.
 
 | Value | What it holds | On the one-disc sample |
 | --- | --- | --- |
@@ -128,7 +144,12 @@ Naming scripts can also read these. Tagging scripts read `year`, `artist_display
 | `initial` | The album artist's first letter, past a leading "The", in capitals; `#` when it isn't a letter | R |
 | `year` | The first four characters of `date` (the edition's release date) | 1997 |
 | `album_disambiguation` | MusicBrainz's note telling the edition apart ("deluxe edition") | (empty; "remastered" on Two discs) |
-| `release_type` | The release group's primary type then its secondary types, in lower case: `album`, `single`, `ep`, `broadcast`, `other`, with `compilation`, `live`, `soundtrack`, `remix` and the like after it | album |
+| `release_type` | The release group's primary type then its secondary types, in lower case, as the file's tag has them: `album`, `single`, `ep`, `broadcast`, `other`, with `compilation`, `live`, `soundtrack`, `remix` and the like after it | album |
+| `primary_release_type` | The primary type as MusicBrainz writes it: `Album`, `Single`, `EP`, `Broadcast` or `Other`; empty when there is none | Album |
+| `secondary_release_types` | The secondary types, as a list: `Compilation`, `Soundtrack`, `Live`, `Remix`, `DJ-mix`, `Mixtape/Street`, `Demo` and the rest | (empty; `Live` on the live example) |
+| `secondary_release_type` | The first secondary type, or empty | (empty) |
+| `display_release_type` | The first secondary type when there is one, else the primary type: what to call the release in a folder name | Album |
+| `is_multi_disc` | Whether the release has more than one disc (a yes or no, for conditions) | false |
 | `track`, `disc` | The track and disc number, as numbers | 2, 1 |
 | `medium_number` | The disc number, as a number | 1 |
 | `medium`, `medium_format` | The disc's format | CD |
@@ -199,15 +220,16 @@ delete comment
 The disc number only on albums of more than one disc, as Lidarr's single-disc and multi-disc formats do:
 
 ```
-{albumartist}/{album}{conditional(is_empty(year), "", concat(" (", year, ")"))}/{conditional(equals(total_discs, "1"), "", concat(pad(disc, 2), "-"))}{track:02d} - {title}.{ext}
+{albumartist}/{album}{conditional(is_empty(year), "", concat(" (", year, ")"))}/{conditional(is_multi_disc, concat(pad(disc, 2), "-"), "")}{track:02d} - {title}.{ext}
 ```
 
-gives `Radiohead/OK Computer (1997)/02 - Paranoid Android.flac` and `The Smashing Pumpkins/Mellon Collie and the Infinite Sadness (2012)/02-02 - Bodies.flac`. To put each disc in a folder of its own, give a profile a multi-disc script such as `{albumartist}/{album}/Disc {disc}/{track:02d} - {title}.{ext}`: a `/` that an expression gives becomes `_`, so a conditional can't make a folder.
+gives `Radiohead/OK Computer (1997)/02 - Paranoid Android.flac` and `The Smashing Pumpkins/Mellon Collie and the Infinite Sadness (2012)/02-02 - Bodies.flac`. To put each disc in a folder of its own, give a profile a multi-disc script (or a path rule a multi-disc layout) such as `{albumartist}/{album}/Disc {disc}/{track:02d} - {title}.{ext}`: a `/` that an expression gives becomes `_`, so a conditional can't make a folder.
 
 - Two artists of one name kept apart: `{albumartist}{conditional(is_empty(albumartist_disambiguation), "", concat(" (", albumartist_disambiguation, ")"))}/...` gives `Alice Cooper (1964-1975 American rock band)/...`.
 - The edition in the album folder: `{album}{conditional(is_empty(album_disambiguation), "", concat(" (", album_disambiguation, ")"))}`.
 - The year the album first came out, not the edition's: `{slice(default(original_date, date), 0, 4)}`.
-- Release type in the folder: `{album} [{title(first(release_type))}]` gives `OK Computer [Album]`.
+- Release type in the folder: `{album} [{display_release_type}]` gives `OK Computer [Album]`, `My Iron Lung [EP]` and `At Folsom Prison [Live]`.
+- Singles and EPs in folders of their own: a path rule matching Single or EP with `{albumartist}/{display_release_type}s/{album}/{track:02d} - {title}.{ext}` gives `Radiohead/Singles/Creep/...` and `Radiohead/EPs/My Iron Lung/...`.
 - Letter folders: `{initial}/{albumartist}/...` gives `R/Radiohead/...`.
 - One folder per main artist: `{primary_album_artist}/...` files an album by "A Day to Remember & Someone" under `A Day to Remember/...`.
 - Sort-name artist folders: `{default(album_artist_sort, albumartist)}/...` gives `Beatles, The/...`.

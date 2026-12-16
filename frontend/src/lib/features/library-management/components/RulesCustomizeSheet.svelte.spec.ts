@@ -110,6 +110,8 @@ const namingScripts: ManagementScriptSettings[] = [
 	}
 ];
 
+const NO_PREVIEW = { naming_fault: null, multi_disc_fault: null, rule_faults: [], samples: [] };
+
 const managedFields: ManagedFieldInfo[] = [
 	{
 		name: 'title',
@@ -127,7 +129,8 @@ describe('RulesCustomizeSheet', () => {
 			'POST /api/v3/settings/library/script-preview': {
 				fault: null,
 				samples: []
-			}
+			},
+			'POST /api/v3/settings/library/naming-rules-preview': NO_PREVIEW
 		});
 
 		const onapply = vi.fn();
@@ -143,23 +146,24 @@ describe('RulesCustomizeSheet', () => {
 
 		await expect.element(page.getByRole('heading', { name: 'Customize rules' })).toBeVisible();
 
-		// Add two path rules, reorder them, then delete one.
-		await page.getByRole('button', { name: 'Add path rule' }).click();
-		await page.getByRole('combobox', { name: 'Starter path rule' }).selectOptions('soundtrack');
-		await page.getByRole('button', { name: 'Add path rule' }).click();
-		await expect.element(page.getByText('Rule 2')).toBeVisible();
+		// Add two path rules, reorder them, then remove one.
+		await page.getByRole('button', { name: 'Compilation', exact: true }).click();
+		await page.getByRole('button', { name: 'Add rule' }).click();
+		await page.getByRole('button', { name: 'Soundtrack', exact: true }).click();
+		await expect.element(page.getByRole('button', { name: /^Rule 2: Soundtracks/ })).toBeVisible();
 
 		await page.getByRole('button', { name: 'Move Soundtracks up' }).click();
-		await page.getByRole('button', { name: 'Delete Compilations' }).click();
+		await page
+			.getByRole('group', { name: 'Rule 2, Compilations' })
+			.getByRole('button', { name: 'Remove rule' })
+			.click();
 
-		// Blank rule label disables Done with an inline validation alert.
-		const labelInput = page.getByRole('textbox', { name: 'Rule label' });
+		// Blank rule name disables Done with an inline validation alert.
+		const labelInput = page.getByRole('textbox', { name: 'Name', exact: true });
 		await labelInput.fill('');
 		await expect.element(page.getByRole('button', { name: 'Done' })).toBeDisabled();
 		await expect
-			.element(
-				page.getByText('Fill in label, condition, and destination template for every path rule.')
-			)
+			.element(page.getByText('Give every path rule a name, a condition and a path template.'))
 			.toBeVisible();
 		await labelInput.fill('Soundtracks');
 		await expect.element(page.getByRole('button', { name: 'Done' })).toBeEnabled();
@@ -194,7 +198,8 @@ describe('RulesCustomizeSheet', () => {
 			'POST /api/v3/settings/library/script-preview': {
 				fault: null,
 				samples: []
-			}
+			},
+			'POST /api/v3/settings/library/naming-rules-preview': NO_PREVIEW
 		});
 
 		const onapply = vi.fn();
@@ -208,11 +213,12 @@ describe('RulesCustomizeSheet', () => {
 			onapply
 		});
 
-		await page.getByRole('button', { name: 'Add path rule' }).click();
-		await expect.element(page.getByText('Rule 1')).toBeVisible();
+		await page.getByRole('button', { name: 'Live album', exact: true }).click();
+		const rule = page.getByRole('button', { name: /^Rule 1: Live albums/ });
+		await expect.element(rule).toBeVisible();
 
 		await page.getByRole('button', { name: 'Reset to preset' }).click();
-		await expect.element(page.getByText('Rule 1')).not.toBeInTheDocument();
+		await expect.element(rule).not.toBeInTheDocument();
 
 		await page.getByRole('button', { name: 'Done' }).click();
 		const applied = onapply.mock.calls[0][0] as { profile: LibraryManagementProfile };
@@ -224,7 +230,8 @@ describe('RulesCustomizeSheet', () => {
 			'POST /api/v3/settings/library/script-preview': {
 				fault: null,
 				samples: []
-			}
+			},
+			'POST /api/v3/settings/library/naming-rules-preview': NO_PREVIEW
 		});
 
 		const onapply = vi.fn();
