@@ -1,6 +1,6 @@
 <!--
-	The person's switch for lists on rotation, on Profile. Off deletes the
-	lists; on makes them again within a minute or so.
+	The person's switch for lists on rotation, on its row in Profile. Off
+	deletes the lists; on makes them again within a minute or so.
 -->
 <script lang="ts">
 	import { authStore } from '$lib/stores/authStore.svelte';
@@ -25,8 +25,8 @@
 
 {#if rotationQuery.data}
 	<ToggleRow
+		bare
 		label="Lists on rotation"
-		description="Five playlists from your library, changed every Monday."
 		disabled={setRotation.isPending}
 		bind:checked={() => rotationQuery.data?.enabled ?? true, (on) => void save(on)}
 	/>

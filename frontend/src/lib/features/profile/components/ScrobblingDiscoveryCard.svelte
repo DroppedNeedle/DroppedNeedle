@@ -6,7 +6,6 @@
 		LoaderCircle,
 		ExternalLink,
 		Check,
-		Sparkles,
 		Eraser,
 		Download,
 		Upload
@@ -23,7 +22,6 @@
 		createSetLastFmCredentialsMutation
 	} from '$lib/features/profile/queries/ConnectionsMutations.svelte';
 	import {
-		createRefreshPersonalMixMutation,
 		createUpdateScrobblePreferencesMutation,
 		getScrobblePreferencesQuery,
 		getScrobbleStatusQuery
@@ -34,10 +32,6 @@
 		ServiceScrobbleStatus
 	} from '$lib/features/profile/queries/scrobble-preferences.svelte';
 	import { createForgetDiscoverHistoryMutation } from '$lib/features/profile/queries/discover-history.svelte';
-	import {
-		createSaveDiscoverPrefsMutation,
-		getDiscoverPrefsQuery
-	} from '$lib/features/discover/queries/week.svelte';
 	import {
 		createImportListeningHistoryMutation,
 		createUploadListeningHistoryMutation,
@@ -81,15 +75,8 @@
 	const connectLbMutation = createConnectListenBrainzMutation();
 	const disconnectMutation = createDisconnectMutation();
 	const updatePrefsMutation = createUpdateScrobblePreferencesMutation();
-	const refreshMixMutation = createRefreshPersonalMixMutation();
 	const forgetHistoryMutation = createForgetDiscoverHistoryMutation();
 	let forgetOpen = $state(false);
-
-	const discoverPrefsQuery = getDiscoverPrefsQuery();
-	const discoverPrefs = $derived(discoverPrefsQuery.data);
-	const saveDiscoverPrefs = createSaveDiscoverPrefsMutation();
-	// The switch just moved shows while it saves.
-	let appPlaylistsChosen = $state<boolean | null>(null);
 
 	const historyQuery = getListeningHistoryQuery();
 	const uploadHistoryMutation = createUploadListeningHistoryMutation();
@@ -196,17 +183,6 @@
 	let scrobbleListenbrainz = $state(false);
 	let navidromeHandlesExternalScrobbles = $state(true);
 	let nowPlayingVisibility = $state<NowPlayingVisibility>('full');
-	let autoRequestPersonalMix = $state(false);
-	let mixRefreshMessage = $state<string | null>(null);
-	const autoRequestState = $derived(prefs?.auto_request_state ?? 'none');
-	const autoRequestNote = $derived.by(() => {
-		if (!lb) return 'Link ListenBrainz above to enable.';
-		if (autoRequestPersonalMix && autoRequestState === 'pending')
-			return 'Waiting for an admin to approve auto-requests.';
-		if (autoRequestState === 'rejected' || autoRequestState === 'revoked')
-			return 'An admin declined auto-requests for your mix.';
-		return undefined;
-	});
 	const visibilityId = $props.id();
 	let prefsSeeded = false;
 	let pendingPrefsSaves = 0;
@@ -224,9 +200,6 @@
 		}
 		if (!dirtyPrefsKeys.has('now_playing_visibility')) {
 			nowPlayingVisibility = source.now_playing_visibility ?? 'full';
-		}
-		if (!dirtyPrefsKeys.has('auto_request_personal_mix')) {
-			autoRequestPersonalMix = source.auto_request_personal_mix ?? false;
 		}
 	}
 
@@ -336,21 +309,6 @@
 			if (prefs) syncPrefsFromQuery(prefs);
 		} finally {
 			pendingPrefsSaves -= 1;
-		}
-	}
-
-	async function refreshPersonalMix() {
-		mixRefreshMessage = null;
-		try {
-			const result = await refreshMixMutation.mutateAsync();
-			// the build runs in the background; completion arrives as a toast via
-			// the personal_mix_refreshed SSE event
-			mixRefreshMessage =
-				result.status === 'already_running'
-					? 'A refresh is already running - hang tight.'
-					: "Refreshing in the background - we'll let you know when it's ready.";
-		} catch (e) {
-			mixRefreshMessage = errorMessage(e, "Couldn't refresh Your Weekly Mix.");
 		}
 	}
 
@@ -798,65 +756,6 @@
 				<option value="track_hidden">Show I'm listening, hide the track</option>
 				<option value="offline">Don't show my activity</option>
 			</select>
-		</div>
-
-		<hr class="border-line" />
-
-		<div class="space-y-2 px-1">
-			<div class="flex items-center gap-2">
-				<Sparkles class="h-4 w-4 text-accent" />
-				<span class="text-sm font-semibold">Your Weekly Mix</span>
-			</div>
-			<p class="text-xs text-muted">
-				A playlist built from your ListenBrainz listening history, refreshed weekly.
-			</p>
-			<ToggleRow
-				label="Auto-request missing music from Your Weekly Mix"
-				description={autoRequestNote}
-				disabled={!lb || updatePrefsMutation.isPending}
-				bind:checked={
-					() => autoRequestPersonalMix,
-					(checked) => {
-						autoRequestPersonalMix = checked;
-						void savePrefs({ auto_request_personal_mix: checked });
-					}
-				}
-			/>
-			<div class="flex items-center gap-3">
-				<Button
-					variant="outline"
-					size="sm"
-					loading={refreshMixMutation.isPending}
-					disabled={!lb}
-					onclick={refreshPersonalMix}
-				>
-					Refresh my mix
-				</Button>
-				{#if mixRefreshMessage}
-					<p class="grow-0 text-xs text-muted">{mixRefreshMessage}</p>
-				{/if}
-			</div>
-		</div>
-
-		<hr class="border-line" />
-
-		<div class="px-1">
-			<ToggleRow
-				label="Discover playlists in apps"
-				description="Your weekly set, shelves and Daily Mixes, in your Subsonic and Jellyfin apps."
-				disabled={!discoverPrefs || saveDiscoverPrefs.isPending}
-				bind:checked={
-					() => appPlaylistsChosen ?? discoverPrefs?.app_playlists ?? true,
-					(checked) => {
-						if (!discoverPrefs) return;
-						appPlaylistsChosen = checked;
-						saveDiscoverPrefs.mutate(
-							{ ...discoverPrefs, app_playlists: checked },
-							{ onSettled: () => (appPlaylistsChosen = null) }
-						);
-					}
-				}
-			/>
 		</div>
 
 		<hr class="border-line" />

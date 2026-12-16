@@ -1,9 +1,6 @@
-// What "Search settings" finds: every block's name and the settings inside
-// it, as the page shows them, with the other words people use for them. A
-// block drawn as a row takes its title and icon from here too.
-// Only /settings loads this file; where each block lives is in
-// `state/settingsPages.ts`.
-import type { Component } from 'svelte';
+// The Settings area's words for search, and each block's row title and
+// icon. Only /settings loads this file, and Profile for an admin; where each
+// block lives is in `state/settingsPages.ts`.
 import {
 	Activity,
 	Archive,
@@ -60,7 +57,6 @@ import {
 	TrendingUp,
 	Users
 } from 'lucide-svelte';
-import type { KitIcon } from '$lib/ui/Button.svelte';
 import JellyfinIcon from '$lib/media/icons/JellyfinIcon.svelte';
 import NavidromeIcon from '$lib/media/icons/NavidromeIcon.svelte';
 import PlexIcon from '$lib/media/icons/PlexIcon.svelte';
@@ -71,22 +67,10 @@ import {
 	SETTINGS_GROUPS,
 	SETTINGS_PAGES,
 	canOpenSettingsPage,
+	settingsHref,
 	type SettingsBlockId
 } from '../state/settingsPages';
-
-type RowIcon = KitIcon | Component<{ class?: string }>;
-
-/** A setting's label on screen, then other words for it. */
-type Setting = readonly [label: string, words?: string];
-
-interface SearchBlock {
-	/** The block's name: its row's title, and what search shows. */
-	label: string;
-	/** Its row's icon, on a page drawn as rows: a Lucide icon or a service's own mark. */
-	icon?: RowIcon;
-	words?: string;
-	settings?: readonly Setting[];
-}
+import { findSettings, type RowIcon, type SearchArea, type SearchBlock } from './blockSearch';
 
 const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	'library-folders': {
@@ -630,46 +614,20 @@ export function blockIcon(block: SettingsBlockId): RowIcon | undefined {
 	return SEARCH[block].icon;
 }
 
-export interface SettingsMatch {
-	block: SettingsBlockId;
-	label: string;
-	/** Group / page, then the block when the label is a setting in a block named otherwise. */
-	where: string;
+/** The Settings area as search sees it. */
+export function settingsArea(isAdmin: boolean): SearchArea<SettingsBlockId> {
+	return {
+		blocks: SEARCH,
+		opens: (block) => canOpenSettingsPage(SETTINGS_BLOCKS[block], isAdmin),
+		place: (block) => {
+			const page = SETTINGS_PAGES[SETTINGS_BLOCKS[block]];
+			return { page: page.label, where: `${SETTINGS_GROUPS[page.group]} / ${page.label}` };
+		},
+		href: settingsHref
+	};
 }
 
-const wordsOf = (text: string) =>
-	text
-		.toLowerCase()
-		.split(/[^\p{L}\p{N}]+/u)
-		.filter(Boolean);
-
-/**
- * The settings where every typed word starts a word of the label, the other
- * words, the block or the page ("cover" finds Covers, not Discover). Labels
- * that start with the typed text come first, then labels holding every
- * word, then the rest; among equals a block comes before the settings inside
- * one, in page order. A member finds only what they can open.
- */
-export function searchSettings(query: string, isAdmin: boolean): SettingsMatch[] {
-	const typed = wordsOf(query);
-	if (typed.length === 0) return [];
-	const phrase = query.trim().toLowerCase();
-	const holds = (words: string[]) => typed.every((word) => words.some((w) => w.startsWith(word)));
-	const ranked: { match: SettingsMatch; rank: number }[] = [];
-	for (const [block, entry] of Object.entries(SEARCH) as [SettingsBlockId, SearchBlock][]) {
-		const pageId = SETTINGS_BLOCKS[block];
-		if (!canOpenSettingsPage(pageId, isAdmin)) continue;
-		const page = SETTINGS_PAGES[pageId];
-		const place = `${SETTINGS_GROUPS[page.group]} / ${page.label}`;
-		const around = `${entry.label} ${entry.words ?? ''} ${page.label}`;
-		const rows: Setting[] = [[entry.label], ...(entry.settings ?? [])];
-		rows.forEach(([label, extra], index) => {
-			if (!holds(wordsOf(`${label} ${extra ?? ''} ${around}`))) return;
-			const tier = label.toLowerCase().startsWith(phrase) ? 0 : holds(wordsOf(label)) ? 1 : 2;
-			const rank = tier + (index === 0 ? 0 : 0.5);
-			const where = index === 0 || entry.label === page.label ? place : `${place} / ${entry.label}`;
-			ranked.push({ match: { block, label, where }, rank });
-		});
-	}
-	return ranked.sort((a, b) => a.rank - b.rank).map(({ match }) => match);
+/** What "Search settings" finds on the Settings page. */
+export function searchSettings(query: string, isAdmin: boolean) {
+	return findSettings(query, [settingsArea(isAdmin)]);
 }

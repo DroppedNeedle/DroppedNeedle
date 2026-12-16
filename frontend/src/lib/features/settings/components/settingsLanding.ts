@@ -1,4 +1,4 @@
-// The one way a Settings block is a link target. `settingsBlock` marks a
+// The one way a block, in Settings or Profile, is a link target. `settingsBlock` marks a
 // block with its id; `landOn` opens the fold it sits in, scrolls it to the
 // top, moves focus to it and rings it briefly. Pages load their data late, so
 // a block that has not drawn yet is landed on as soon as it does, and one
@@ -8,7 +8,7 @@
 // up) leaves the page at its top.
 import type { Attachment } from 'svelte/attachments';
 
-import type { SettingsBlockId } from '../state/settingsPages';
+import type { BlockId } from '../state/settingsPages';
 
 interface Target {
 	node: HTMLElement;
@@ -21,8 +21,8 @@ const STEER_MS = 5_000;
 const RING_MS = 1_600;
 const STOP_ON = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 
-const targets = new Map<SettingsBlockId, Target>();
-let wanted: SettingsBlockId | null = null;
+const targets = new Map<BlockId, Target>();
+let wanted: BlockId | null = null;
 let session = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let steering: ResizeObserver | null = null;
@@ -31,7 +31,7 @@ let steering: ResizeObserver | null = null;
  * Marks the element as the block `id`. Pass `open` when the block is a fold
  * the component opens itself; a `<details>` around it opens without help.
  */
-export function settingsBlock(id: SettingsBlockId, open?: () => void): Attachment<HTMLElement> {
+export function settingsBlock(id: BlockId, open?: () => void): Attachment<HTMLElement> {
 	return (node) => {
 		node.id = id;
 		node.dataset.settingsBlock = '';
@@ -45,7 +45,7 @@ export function settingsBlock(id: SettingsBlockId, open?: () => void): Attachmen
 }
 
 /** Lands on the block now if it is drawn, otherwise as soon as it draws. */
-export function landOn(id: SettingsBlockId): void {
+export function landOn(id: BlockId): void {
 	stopLanding();
 	wanted = id;
 	for (const type of STOP_ON) addEventListener(type, stopLanding, { capture: true, passive: true });

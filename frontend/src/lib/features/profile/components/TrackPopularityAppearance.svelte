@@ -1,4 +1,4 @@
-<!-- Album pages: which popular-track flames they show. Saved on pick. -->
+<!-- Album pages: which popular-track flames they show, in Profile's Popular tracks row. Saved on pick. -->
 <script lang="ts">
 	import { Flame, TriangleAlert } from 'lucide-svelte';
 	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
@@ -30,12 +30,8 @@
 	}
 </script>
 
-<p class="pf-group mt-6" aria-hidden="true">Album pages</p>
 <div class="space-y-2">
-	<div>
-		<p class="text-sm font-semibold">Popular tracks</p>
-		<p class="text-xs text-muted">Flames from ListenBrainz listener counts.</p>
-	</div>
+	<p class="text-sm text-muted">Flames from ListenBrainz listener counts, on album pages.</p>
 	<SegmentedChoice label="Popular tracks" {options} {value} onchange={choose} />
 	<p class="flex min-h-5 flex-wrap gap-x-4 gap-y-1 text-xs text-muted" role="status">
 		{#if value === 'off'}
@@ -58,7 +54,5 @@
 			<TriangleAlert class="size-3.5" aria-hidden="true" />
 			Not saved to your account.
 		</p>
-	{:else}
-		<p class="text-xs text-muted">Saved to your account.</p>
 	{/if}
 </div>

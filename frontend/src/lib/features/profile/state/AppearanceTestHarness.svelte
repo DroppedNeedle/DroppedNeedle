@@ -1,5 +1,8 @@
 <script lang="ts">
-	import AppearanceCard from '$lib/features/profile/components/AppearanceCard.svelte';
+	import { authStore } from '$lib/stores/authStore.svelte';
+	import CustomCssSection from '$lib/features/profile/components/CustomCssSection.svelte';
+	import ThemeChooser from '$lib/features/profile/components/ThemeChooser.svelte';
+	import TrackPopularityAppearance from '$lib/features/profile/components/TrackPopularityAppearance.svelte';
 	import { sidebarStore } from '$lib/stores/sidebar.svelte';
 	import { applyAppearance, createSidebarSaver } from './appearance.svelte';
 
@@ -13,4 +16,11 @@
 	checked={sidebarStore.expanded}
 	onchange={(event) => saveSidebar(event.currentTarget.checked)}
 />
-<AppearanceCard />
+<!-- Profile's Appearance rows' bodies, as the rows draw them once opened. -->
+<ThemeChooser />
+{#key authStore.user?.id}
+	{#if authStore.user}
+		<TrackPopularityAppearance />
+		<CustomCssSection />
+	{/if}
+{/key}

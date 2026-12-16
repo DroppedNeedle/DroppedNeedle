@@ -22,8 +22,10 @@
 	or page is left, and `confirmDiscard` before one form is closed or swapped.
 
 	A section made inside a page that saves its sections together (a page
-	that called `hostSettingsSections`, as Settings pages do) joins that
-	page's one bar by itself: its own `SaveBar` then keeps only Test.
+	that called `hostSettingsSections` with `join`, as Settings pages do)
+	joins that page's one bar by itself: its own `SaveBar` then keeps only
+	Test. A page that only `watch`es (a Profile section) keeps each form's
+	own bar and hears which drafts are unsaved, `guardUnsaved` ones too.
 */
 import { getContext, setContext, untrack } from 'svelte';
 import { SvelteSet } from 'svelte/reactivity';
@@ -164,15 +166,23 @@ export interface JoinedSection {
 	readonly error: string | null;
 }
 
-/** A page that saves its sections together. */
+/** A page that holds settings sections. */
 export interface SettingsSectionHost {
-	/** Called while the section's component initialises; returns the leave. */
-	join(section: JoinedSection): () => void;
+	/**
+	 * Saves the page's sections together. Called while the section's
+	 * component initialises; returns the leave.
+	 */
+	join?(section: JoinedSection): () => void;
+	/**
+	 * Hears a draft made on the page, form or not, while it lives. Called
+	 * while its component initialises; returns the leave.
+	 */
+	watch?(draft: { readonly dirty: boolean }): () => void;
 }
 
 const HOST = Symbol('settings-section-host');
 
-/** Makes the calling component's page save every section made inside it. */
+/** Makes the calling component's page the host of every section made inside it. */
 export function hostSettingsSections(host: SettingsSectionHost): void {
 	setContext(HOST, host);
 }
@@ -195,6 +205,8 @@ let pendingLeave = $state<{ proceed: () => void; only?: readonly Guarded[] } | n
  * Call while the component initialises.
  */
 export function guardUnsaved(draft: { readonly dirty: boolean; discard(): void }): void {
+	const leave = getContext<SettingsSectionHost | undefined>(HOST)?.watch?.(draft);
+	if (leave) $effect(() => leave);
 	$effect(() => {
 		mounted.add(draft);
 		return () => {
@@ -306,7 +318,9 @@ export function createSettingsSection<T extends object>(
 		for (const [key, field] of Object.entries(value)) if (split.owns(key)) merged[key] = field;
 		return normalize(merged as T);
 	};
-	const host = getContext<SettingsSectionHost | undefined>(HOST);
+	const found = getContext<SettingsSectionHost | undefined>(HOST);
+	// A page that saves its sections together; otherwise the form keeps its own bar.
+	const host = found?.join ? { join: found.join } : undefined;
 
 	// The server's copy: the query's data, or a save's answer when that is newer.
 	let saved = $state.raw<T | undefined>(undefined);
@@ -369,6 +383,8 @@ export function createSettingsSection<T extends object>(
 			clearTimeout(clearTimer);
 		};
 	});
+	const unwatch = found?.watch?.(entry);
+	if (unwatch) $effect(() => unwatch);
 	if (host) {
 		const leave = host.join({
 			get dirty() {

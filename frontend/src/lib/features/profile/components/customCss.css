@@ -52,13 +52,16 @@
 .css-footer {
 	grid-area: footer;
 	position: sticky;
-	bottom: 0.75rem;
+	/* clear of the phone's bottom bar, and of the player while it shows */
+	bottom: calc(var(--ms-bottom-nav-offset, 0px) + 0.75rem);
 	z-index: 2;
 	padding: 0.625rem 0.75rem;
 	border: 1px solid var(--dn-line);
 	border-radius: 0.625rem;
-	background-color: color-mix(in oklab, var(--color-base-200) 94%, transparent);
-	backdrop-filter: blur(6px);
+	background-color: var(--color-base-200);
+}
+.droppedneedle-player-visible .css-footer {
+	bottom: calc(var(--ms-bottom-nav-offset, 0px) + var(--ms-player-clearance, 0px) + 0.75rem);
 }
 .css-footer:has(.dn-savebar[data-dirty]) {
 	border-color: var(--dn-action-edge);

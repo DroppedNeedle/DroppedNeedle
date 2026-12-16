@@ -198,6 +198,7 @@
 	"playlists": [
 		"components/AddToPlaylistModal.svelte",
 		"components/PlaylistPlayButtons.svelte",
+		"components/RotationSwitch.svelte",
 		"queries/PlaylistQueryKeyFactory.ts",
 		"queries/PlaylistV3Queries.svelte.ts",
 		"queries/playlistV3Adapter.ts",
@@ -241,6 +242,9 @@
 		"queries/unifiedSearchQuery.ts"
 	],
 	"settings": [
+		"components/SettingsRow.svelte",
+		"components/SettingsValue.svelte",
+		"components/profileSection.svelte.ts",
 		"components/qualityTiers.ts",
 		"components/soundAnalysisStatus.ts",
 		"queries/SectionSettingsQueries.svelte.ts",

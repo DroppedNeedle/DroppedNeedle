@@ -107,6 +107,10 @@
 .dn-val--quiet {
 	color: var(--dn-muted);
 }
+/* A switch row's note explains the switch, so it wraps rather than cut off. */
+.dn-val--note {
+	white-space: normal;
+}
 .dn-val--mono {
 	font-family: var(--font-mono);
 	font-size: 0.8125rem;

@@ -1,8 +1,9 @@
 <!--
-	One folded row on a Settings page (see settingsPage.svelte.ts): the
-	block's icon and title in big caps, what it is set to now, a chip for its
-	state, and a chevron. The title and icon come from the block's search
-	entry, so a row and its search result read the same. The whole head opens
+	One folded row on a page of rows, in Settings or Profile (see
+	rowsPage.svelte.ts): the block's icon and title in big caps, what it is
+	set to now, a chip for its state, and a chevron. The title and icon come
+	from the block's search entry, so a row and its search result read the
+	same. The whole head opens
 	and closes the row; the body is drawn the first time it opens and stays
 	mounted while folded, so its edits stay. A row with unsaved edits says so
 	while folded. With `control` (a switch) the row has no body: the switch
@@ -13,13 +14,12 @@
 	import { untrack, type Snippet } from 'svelte';
 	import { ChevronDown } from 'lucide-svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
-	import type { SettingsBlockId } from '../state/settingsPages';
+	import type { BlockId } from '../state/settingsPages';
 	import { settingsBlock } from './settingsLanding';
-	import { settingsPageOf } from './settingsPage.svelte';
-	import { blockIcon, blockTitle } from './settingsSearch';
+	import { settingsPageOf } from './rowsPage.svelte';
 
 	interface Props {
-		block: SettingsBlockId;
+		block: BlockId;
 		/** What it is set to now, drawn as what it is: words, a path, pills, a bar. */
 		value?: Snippet;
 		/** A state chip: Watching, Needs you, Not loaded. Its words carry the state. */
@@ -40,8 +40,8 @@
 	const leave = page.addRow(id);
 	$effect(() => leave);
 
-	const title = blockTitle(id);
-	const Icon = blockIcon(id);
+	const title = page.title(id);
+	const Icon = page.icon(id);
 	const open = $derived(!control && page.isOpen(block));
 	const unsaved = $derived(page.isChanged(id));
 </script>
@@ -70,7 +70,7 @@
 			{/if}
 		</h3>
 		<div class="dn-row__value" id="{block}-value">
-			{#if note}<p class="dn-val">{note}</p>{:else}{@render value?.()}{/if}
+			{#if note}<p class="dn-val dn-val--note">{note}</p>{:else}{@render value?.()}{/if}
 		</div>
 		{#if unsaved && !open}<StatusChip tone="info">Unsaved</StatusChip>{/if}
 		{#if chip}<StatusChip tone={chip.tone}>{chip.label}</StatusChip>{/if}
