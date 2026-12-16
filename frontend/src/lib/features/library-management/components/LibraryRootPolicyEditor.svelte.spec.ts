@@ -69,9 +69,9 @@ describe('LibraryRootPolicyEditor', () => {
 				}
 			} as unknown as Parameters<typeof render>[1]);
 
-			await page.getByRole('button', { name: 'Rules' }).click();
+			await page.getByRole('button', { name: 'Folder overrides' }).click();
 			await page.getByRole('button', { name: 'Add override' }).click();
-			const dialog = page.getByRole('dialog', { name: 'Add directory override' });
+			const dialog = page.getByRole('dialog', { name: 'Add folder override' });
 			await dialog.getByLabelText('Relative path').fill('Bootlegs/Live');
 			await dialog.getByRole('button', { name: 'Add override', exact: true }).click();
 
@@ -91,7 +91,7 @@ describe('LibraryRootPolicyEditor', () => {
 				/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 			);
 			await expect
-				.element(page.getByRole('heading', { name: 'Add directory override' }))
+				.element(page.getByRole('heading', { name: 'Add folder override' }))
 				.not.toBeInTheDocument();
 		} finally {
 			restoreRandomUuid();

@@ -8,7 +8,9 @@
 	its own scroll area may set `--dn-savebar-bottom` to pin to its own foot.
 	The pinned bar is a solid surface one tone above the page with a 1px
 	edge, never see-through. `tone="warning"` gives the Save button and pinned border an
-	amber edge for changes that widen file writes.
+	amber edge for changes that widen file writes. `joined`: the form is one
+	of a Settings page's, whose own bar saves it, so this keeps only Test and
+	its result.
 -->
 <script lang="ts">
 	import { CircleCheck, CircleX, Info } from 'lucide-svelte';
@@ -40,6 +42,8 @@
 		testLabel?: string;
 		/** The last save or test result. */
 		status?: Status | null;
+		/** The page's bar saves this form; only Test and its result show here. */
+		joined?: boolean;
 	}
 
 	let {
@@ -55,59 +59,73 @@
 		ontest,
 		testing = false,
 		testLabel = 'Test',
-		status = null
+		status = null,
+		joined = false
 	}: Props = $props();
 
 	const tones = { success: 'text-success', error: 'text-error', info: 'text-muted' };
 </script>
 
-<div
-	class="dn-savebar flex flex-col items-stretch gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
-	data-dirty={dirty || undefined}
-	data-sticky={sticky || undefined}
-	data-tone={tone}
->
-	<div class="min-w-0 flex-1 items-center gap-3 {!status && !ontest ? 'hidden sm:flex' : 'flex'}">
-		{#if ontest}
+{#if joined}
+	{#if ontest}
+		<div class="flex min-w-0 items-center gap-3">
 			<AsyncButton size="sm" onclick={ontest} pending={testing} {disabled}>
 				{testLabel}
 			</AsyncButton>
-		{/if}
-		<p
-			class="flex min-w-0 flex-1 items-start gap-1.5 text-sm sm:items-center {status
-				? tones[status.tone]
-				: ''}"
-			role="status"
-		>
-			{#if status}
-				{#if status.tone === 'success'}
-					<CircleCheck class="mt-0.5 size-4 shrink-0 sm:mt-0" aria-hidden="true" />
-				{:else if status.tone === 'error'}
-					<CircleX class="mt-0.5 size-4 shrink-0 sm:mt-0" aria-hidden="true" />
-				{:else}
-					<Info class="mt-0.5 size-4 shrink-0 sm:mt-0" aria-hidden="true" />
-				{/if}
-				<span class="min-w-0">{status.message}</span>
+			<p class="min-w-0 flex-1 text-sm {status ? tones[status.tone] : ''}" role="status">
+				{status?.message ?? ''}
+			</p>
+		</div>
+	{/if}
+{:else}
+	<div
+		class="dn-savebar flex flex-col items-stretch gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
+		data-dirty={dirty || undefined}
+		data-sticky={sticky || undefined}
+		data-tone={tone}
+	>
+		<div class="min-w-0 flex-1 items-center gap-3 {!status && !ontest ? 'hidden sm:flex' : 'flex'}">
+			{#if ontest}
+				<AsyncButton size="sm" onclick={ontest} pending={testing} {disabled}>
+					{testLabel}
+				</AsyncButton>
 			{/if}
-		</p>
+			<p
+				class="flex min-w-0 flex-1 items-start gap-1.5 text-sm sm:items-center {status
+					? tones[status.tone]
+					: ''}"
+				role="status"
+			>
+				{#if status}
+					{#if status.tone === 'success'}
+						<CircleCheck class="mt-0.5 size-4 shrink-0 sm:mt-0" aria-hidden="true" />
+					{:else if status.tone === 'error'}
+						<CircleX class="mt-0.5 size-4 shrink-0 sm:mt-0" aria-hidden="true" />
+					{:else}
+						<Info class="mt-0.5 size-4 shrink-0 sm:mt-0" aria-hidden="true" />
+					{/if}
+					<span class="min-w-0">{status.message}</span>
+				{/if}
+			</p>
+		</div>
+		<div class="flex shrink-0 flex-wrap items-center justify-end gap-2">
+			{#if ondiscard && dirty}
+				<Button variant="ghost" size="sm" onclick={ondiscard} disabled={saving}>
+					{discardLabel}
+				</Button>
+			{/if}
+			<AsyncButton
+				variant={tone}
+				size="sm"
+				onclick={onsave}
+				pending={saving}
+				disabled={disabled || !dirty}
+			>
+				{saveLabel}
+			</AsyncButton>
+		</div>
 	</div>
-	<div class="flex shrink-0 flex-wrap items-center justify-end gap-2">
-		{#if ondiscard && dirty}
-			<Button variant="ghost" size="sm" onclick={ondiscard} disabled={saving}>
-				{discardLabel}
-			</Button>
-		{/if}
-		<AsyncButton
-			variant={tone}
-			size="sm"
-			onclick={onsave}
-			pending={saving}
-			disabled={disabled || !dirty}
-		>
-			{saveLabel}
-		</AsyncButton>
-	</div>
-</div>
+{/if}
 
 <style>
 	.dn-savebar[data-sticky][data-dirty] {

@@ -4,8 +4,12 @@ import { fakeApi } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { SECRET_MASK } from '$lib/ui/secretMask';
 
+import {
+	createSaveAdvancedSettingsMutation,
+	getAdvancedSettingsQuery
+} from '../queries/SectionSettingsQueries.svelte';
 import type { AdvancedSettings } from './advanced-settings-types';
-import SettingsCovers from './SettingsCovers.svelte';
+import SettingsSwitch from './SettingsSwitch.svelte';
 
 const READ = 'GET /api/v3/settings/advanced';
 const SAVE = 'PUT /api/v3/settings/advanced';
@@ -21,12 +25,17 @@ const stored: AdvancedSettings = {
 	store_prune_interval_hours: 6
 };
 
-describe('SettingsCovers', () => {
-	it('saves the switch off with every other advanced value and the AudioDB key mask', async () => {
+describe('a settings switch', () => {
+	it('saves the switch off with every other value of its record and the AudioDB key mask', async () => {
 		const api = fakeApi({ [READ]: stored, [SAVE]: ({ body }) => body as AdvancedSettings });
-		await renderWithQuery(SettingsCovers, {});
+		await renderWithQuery(SettingsSwitch<AdvancedSettings>, {
+			read: getAdvancedSettingsQuery,
+			save: createSaveAdvancedSettingsMutation,
+			field: 'prefer_local_cover_art',
+			label: 'Local covers first'
+		});
 
-		const local = page.getByRole('checkbox', { name: 'Prefer local cover art' });
+		const local = page.getByRole('checkbox', { name: 'Local covers first' });
 		await expect.element(local).toBeChecked();
 		await local.click();
 		await expect.element(page.getByRole('button', { name: 'Save' })).toBeEnabled();

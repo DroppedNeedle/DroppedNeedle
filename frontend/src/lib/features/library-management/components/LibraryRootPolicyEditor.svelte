@@ -122,17 +122,13 @@
 	}
 </script>
 
-<section class="space-y-3" aria-labelledby="library-roots-title">
+<section class="space-y-3" aria-label="Library folders">
 	<div class="flex flex-wrap items-center justify-between gap-3">
-		<div>
-			<h3 id="library-roots-title" class="font-semibold">Library roots</h3>
-			<p class="text-xs text-muted">
-				Set the default identification policy for each root, then add directory overrides only where
-				needed.
-			</p>
-		</div>
+		<p class="min-w-0 flex-1 text-sm text-muted">
+			How each folder is identified. Add overrides for subfolders only where needed.
+		</p>
 		<Button variant="outline" size="sm" icon={FolderPlus} onclick={() => (rootOpen = true)}>
-			Add root
+			Add folder
 		</Button>
 	</div>
 
@@ -140,7 +136,7 @@
 		<div
 			class="rounded-box border border-dashed border-base-content/20 p-6 text-center text-sm text-muted"
 		>
-			No library roots configured.
+			No library folders yet.
 		</div>
 	{/if}
 	{#each roots as root (root.id)}
@@ -150,7 +146,7 @@
 			<div class="grid gap-3 p-4 lg:grid-cols-[minmax(0,1fr)_14rem_auto] lg:items-start">
 				<div class="min-w-0">
 					<div class="flex flex-wrap items-center gap-2">
-						<h4 class="font-semibold">{root.label}</h4>
+						<h5 class="font-semibold">{root.label}</h5>
 						{#if treeRoot && !treeRoot.available}<span class="badge badge-warning badge-sm">
 								Unavailable
 							</span>{/if}
@@ -192,7 +188,7 @@
 					>
 						<ChevronDown
 							class={`h-4 w-4 transition-transform ${expanded.includes(root.id) ? 'rotate-180' : ''}`}
-						/> Rules
+						/> Folder overrides
 					</Button>
 					<IconButton
 						variant="danger-ghost"
@@ -206,14 +202,13 @@
 			</div>
 			{#if expanded.includes(root.id)}
 				<div class="border-t border-base-content/10 p-3">
-					<div class="mb-2 flex items-center justify-between">
-						<h5 class="text-sm font-semibold">Directory overrides</h5>
+					<div class="mb-2 flex items-center justify-end">
 						<Button variant="ghost" size="xs" icon={Plus} onclick={() => openRule(root.id)}>
 							Add override
 						</Button>
 					</div>
 					{#if effectiveRows.length === 0}<p class="text-xs text-muted">
-							Every directory inherits {root.policy.replace('_', ' ')}.
+							Every subfolder follows {root.policy.replace('_', ' ')}.
 						</p>{/if}
 					<div class="space-y-1">
 						{#each effectiveRows as node (node.id)}
@@ -278,8 +273,8 @@
 
 <Modal
 	bind:open={rootOpen}
-	title="Add library root"
-	description="Choose the folder DroppedNeedle should index and how new albums should be identified."
+	title="Add library folder"
+	description="The folder DroppedNeedle indexes, and how new albums in it are identified."
 	icon={FolderPlus}
 	size="lg"
 	focusTitle
@@ -324,15 +319,15 @@
 			variant="primary"
 			disabled={!newRootLabel.trim() || !newRootPath.trim()}
 		>
-			Add root
+			Add folder
 		</Button>
 	{/snippet}
 </Modal>
 
 <Modal
 	bind:open={ruleOpen}
-	title="Add directory override"
-	description="Enter a path relative to this library root. Globs and regular expressions are not used."
+	title="Add folder override"
+	description="A path inside this library folder. Globs and regular expressions are not used."
 	focusTitle
 >
 	<div class="space-y-3">

@@ -1,3 +1,4 @@
+import { ApiError } from '$lib/api/errors';
 import {
 	createPreviewLibraryPolicyImpactMutation,
 	createSaveTargetLibrarySettingsMutation
@@ -7,8 +8,12 @@ import type {
 	TargetLibrarySettingsResponse,
 	TypedLibrarySettings
 } from '$lib/features/library-management/queries/LibraryOperationsTypes';
+import type { components } from '$lib/api/v3/openapi';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { createSettingsSection } from '$lib/ui/settingsSection.svelte';
+import type { SettingsBlockId } from '../state/settingsPages';
+
+type LibraryPolicyImpact = components['schemas']['LibraryPolicyImpactResponse'];
 
 function toForm(data: TargetLibrarySettingsResponse): TypedLibrarySettings {
 	return {
@@ -28,19 +33,66 @@ function toForm(data: TargetLibrarySettingsResponse): TypedLibrarySettings {
 	};
 }
 
+/** The row on Settings > Library that shows each field. */
+const ROWS: Record<keyof TypedLibrarySettings, SettingsBlockId> = {
+	enabled: 'library-folders',
+	library_roots: 'library-folders',
+	staging_path: 'library-folders',
+	naming_script: 'file-naming',
+	import_write_tags: 'on-import',
+	import_embed_artwork: 'on-import',
+	import_external_cover: 'on-import',
+	import_move_sidecars: 'on-import',
+	acoustid_api_key: 'acoustid',
+	acoustid_user_key: 'acoustid'
+};
+
 /**
- * The library folders and AcoustID form: its section, and the preview the
- * save goes through. Settings > Library shares one with the page around the
- * card. Call while a component initialises.
+ * The library folders, naming, import and AcoustID form, and the check its
+ * save goes through: a preview, which carries the revision the save needs,
+ * and a question only when the preview says folders, files or queued work
+ * are affected or warns. Settings > Library shares one form across four
+ * rows. Call while a component initialises.
  */
 export function createLibraryCard() {
 	const settingsQuery = getTargetLibrarySettingsQuery(() => authStore.isAdmin);
 	const impact = createPreviewLibraryPolicyImpactMutation();
 	const save = createSaveTargetLibrarySettingsMutation();
 	let savedSettings = $state<TargetLibrarySettingsResponse | null>(null);
+	// The last preview, whose revision the save sends; the mutation's own
+	// `data` lags a tick behind its answer.
+	let preview = $state<LibraryPolicyImpact | null>(null);
+	// The answer the save waits for while the dialog asks.
+	let answer = $state<((go: boolean) => void) | null>(null);
+	let opener: HTMLElement | null = null;
 
-	// Saving goes through a preview first; the save itself sends the revision
-	// the preview was made against.
+	async function check(): Promise<boolean> {
+		const draft = section.draft;
+		if (!draft) return false;
+		opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+		let result: LibraryPolicyImpact;
+		try {
+			result = await impact.mutateAsync({
+				settings: $state.snapshot(draft) as TypedLibrarySettings,
+				expected_policy_revision: currentSettings?.policy_revision ?? null
+			});
+		} catch (error) {
+			if (error instanceof ApiError && error.status > 0 && error.status < 500) throw error;
+			throw new Error("Couldn't preview these settings, so nothing was saved. Try again.", {
+				cause: error
+			});
+		}
+		preview = result;
+		if (result.stale) throw new Error('Library settings changed. Reload this page before saving.');
+		const affects =
+			result.affected_scope_ids.length > 0 ||
+			result.content_will_become_unavailable ||
+			result.queued_work_will_be_cancelled ||
+			result.warnings.length > 0;
+		if (!affects) return true;
+		return new Promise((resolve) => (answer = resolve));
+	}
+
 	const section = createSettingsSection<TypedLibrarySettings>(
 		{
 			get data() {
@@ -61,13 +113,17 @@ export function createLibraryCard() {
 			mutateAsync: async (form) => {
 				savedSettings = await save.mutateAsync({
 					settings: form,
-					expected_policy_revision: impact.data?.current_policy_revision ?? ''
+					expected_policy_revision: preview?.current_policy_revision ?? ''
 				});
 				return toForm(savedSettings);
 			},
 			get isPending() {
 				return save.isPending;
 			}
+		},
+		{
+			beforeSave: check,
+			rowOf: (field) => ROWS[field as keyof TypedLibrarySettings]
 		}
 	);
 	const currentSettings = $derived(savedSettings ?? settingsQuery.data);
@@ -80,6 +136,22 @@ export function createLibraryCard() {
 		/** The saved settings: a save's answer, else the query's. */
 		get currentSettings() {
 			return currentSettings;
+		},
+		/** The last preview: what the question shows. */
+		get preview() {
+			return preview;
+		},
+		/** Previews the draft; true when it may be saved, asking first when it affects files. */
+		check,
+		/** True while the save waits on the person's answer. */
+		get asking() {
+			return answer !== null;
+		},
+		/** The person's answer to the question. */
+		answer(go: boolean) {
+			answer?.(go);
+			answer = null;
+			if (!go) opener?.focus();
 		}
 	};
 }

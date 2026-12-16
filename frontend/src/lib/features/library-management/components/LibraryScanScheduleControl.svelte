@@ -1,5 +1,4 @@
 <script lang="ts">
-	import Button from '$lib/ui/Button.svelte';
 	import Field from '$lib/ui/Field.svelte';
 	import Input from '$lib/ui/Input.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
@@ -8,6 +7,7 @@
 	import { SCAN_FREQUENCY_OPTIONS } from '$lib/features/library-management/components/scanFrequency';
 	import type { components } from '$lib/api/v3/openapi';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import SaveBar from '$lib/ui/SaveBar.svelte';
 	import { createSettingsSection } from '$lib/ui/settingsSection.svelte';
 
 	type LibraryScanSchedule = components['schemas']['LibraryScanSchedule'];
@@ -25,7 +25,6 @@
 
 	const timezone = $derived(scheduleQuery.data?.server_timezone ?? '');
 	const lastScan = $derived(scheduleQuery.data?.last_scan_at ?? null);
-	const tones = { success: 'text-success', error: 'text-error', info: 'text-muted' };
 
 	function formatLastScan(ts: number | null): string {
 		if (!ts) return 'Never';
@@ -54,20 +53,7 @@
 						{/snippet}
 					</Field>
 				{/if}
-				<Button
-					variant="primary"
-					loading={section.saving}
-					disabled={!section.dirty}
-					onclick={section.save}
-				>
-					Save
-				</Button>
 			</div>
-			{#if section.status}
-				<p class="text-xs {tones[section.status.tone]}" role="status">
-					{section.status.message}
-				</p>
-			{/if}
 			{#if draft.scan_frequency === 'daily'}
 				<p class="text-xs text-muted">
 					Scans every day at {draft.daily_scan_time}{timezone ? ` (${timezone})` : ''}. If the app
@@ -77,6 +63,7 @@
 			{#if lastScan != null}
 				<p class="text-xs text-muted">Last scan: {formatLastScan(lastScan)}</p>
 			{/if}
+			<SaveBar {...section.bar} />
 		</div>
 	{/snippet}
 </QueryBoundary>

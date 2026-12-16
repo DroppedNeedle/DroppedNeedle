@@ -1,7 +1,21 @@
 // What "Search settings" finds: every block's name and the settings inside
-// it, as the page shows them, with the other words people use for them.
+// it, as the page shows them, with the other words people use for them. A
+// block drawn as a row takes its title and icon from here too.
 // Only /settings loads this file; where each block lives is in
 // `state/settingsPages.ts`.
+import {
+	AudioLines,
+	Download,
+	Fingerprint,
+	FolderDown,
+	FolderOpen,
+	HardDrive,
+	Image,
+	MicVocal,
+	RefreshCw,
+	TextCursorInput
+} from 'lucide-svelte';
+import type { KitIcon } from '$lib/ui/Button.svelte';
 import {
 	SETTINGS_BLOCKS,
 	SETTINGS_GROUPS,
@@ -14,24 +28,31 @@ import {
 type Setting = readonly [label: string, words?: string];
 
 interface SearchBlock {
+	/** The block's name: its row's title, and what search shows. */
 	label: string;
+	/** Its row's icon, on a page drawn as rows. */
+	icon?: KitIcon;
 	words?: string;
 	settings?: readonly Setting[];
 }
 
 const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	'library-folders': {
-		label: 'Library roots',
-		words: 'folders music folder path directory',
+		label: 'Folders',
+		icon: FolderOpen,
+		words:
+			'library roots add root music folder path directory overrides rules removed restore apply changes',
 		settings: [
 			['Local library', 'pause library on off'],
 			['Default identification', 'identify match tags'],
-			['Add directory override', 'subfolder policy']
+			['Add folder', 'add root library root'],
+			['Folder overrides', 'directory override rules subfolder policy']
 		]
 	},
 	scanning: {
-		label: 'Automatic scanning',
-		words: 'scan rescan schedule',
+		label: 'Scanning',
+		icon: RefreshCw,
+		words: 'automatic scan rescan schedule',
 		settings: [
 			['Scheduled scan frequency', 'nightly daily weekly'],
 			['Time of day'],
@@ -40,48 +61,55 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 		]
 	},
 	'file-naming': {
-		label: 'Import naming script',
-		words: 'file naming rename folder layout template'
+		label: 'File naming',
+		icon: TextCursorInput,
+		words: 'import naming script rename folder layout template',
+		settings: [['Import naming script', 'template']]
 	},
 	'on-import': {
-		label: 'Import options',
-		words: 'on import',
+		label: 'On import',
+		icon: Download,
+		words: 'import options',
 		settings: [
-			['Write tags on import', 'tagging metadata'],
-			['Embed cover art on import', 'artwork cover embedded'],
-			['Save cover image beside tracks', 'cover.jpg folder.jpg artwork'],
-			['Move sidecar files on import', 'lyrics cue booklet']
+			['Write tags', 'on import tagging metadata'],
+			['Embed cover art', 'on import artwork cover embedded'],
+			['Save a cover image beside tracks', 'on import cover.jpg folder.jpg artwork'],
+			['Move sidecar files', 'on import lyrics cue booklet']
 		]
 	},
 	acoustid: {
 		label: 'AcoustID',
+		icon: Fingerprint,
 		words: 'fingerprint identify untagged',
 		settings: [['AcoustID application key', 'api key'], ['AcoustID user key']]
 	},
 	'import-folder': {
 		label: 'Import folder',
+		icon: FolderDown,
 		words: 'drop folder existing music bring in',
 		settings: [['Folder', 'path']]
 	},
 	'storage-cap': {
 		label: 'Storage cap',
+		icon: HardDrive,
 		words: 'disk space limit quota',
 		settings: [['Maximum library size (GB)', 'size']]
 	},
 	'sound-analysis': {
 		label: 'Sound analysis',
+		icon: AudioLines,
 		words: 'audio analysis similar sounds like',
 		settings: [['Analyse how tracks sound', 'analyze']]
 	},
 	'online-lyrics': {
-		label: 'Lyrics',
-		words: 'online lyrics lrclib synced',
-		settings: [['Look up lyrics online']]
+		label: 'Online lyrics',
+		icon: MicVocal,
+		words: 'look up lyrics lrclib synced'
 	},
 	'local-covers': {
-		label: 'Covers',
-		words: 'cover art artwork album art folder.jpg',
-		settings: [['Prefer local cover art', 'embedded']]
+		label: 'Local covers first',
+		icon: Image,
+		words: 'prefer local covers cover art artwork album art folder.jpg embedded'
 	},
 	'edition-choice': {
 		label: 'Edition preferences',
@@ -504,6 +532,16 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 		words: 'version update release check for updates'
 	}
 };
+
+/** A block's name, as its row's title and in search. */
+export function blockTitle(block: SettingsBlockId): string {
+	return SEARCH[block].label;
+}
+
+/** A block's row icon, where its page is drawn as rows. */
+export function blockIcon(block: SettingsBlockId): KitIcon | undefined {
+	return SEARCH[block].icon;
+}
 
 export interface SettingsMatch {
 	block: SettingsBlockId;
