@@ -17,41 +17,57 @@ const CLIENTS: Record<string, string> = {
 	deemix: 'Deemix'
 };
 
-/** The settings tab each stored section is saved on. */
-const SECTION_TABS: Record<string, string> = {
-	download_client: 'download-client',
-	download_clients: 'download-client',
-	deemix_connection: 'download-client',
-	usenet_backend: 'download-client',
-	download_policy: 'download-client',
-	source_priority: 'download-client',
-	indexers: 'indexers',
-	prowlarr_connection: 'indexers',
-	lidarr_import_connection: 'lidarr-import',
-	typed_library: 'library',
-	import_folder: 'library',
-	library_scan_schedule: 'library',
-	filesystem_watcher: 'library',
-	wanted_watcher: 'library',
-	edition_preferences: 'editions',
-	jellyfin_connection: 'jellyfin',
-	navidrome_connection: 'navidrome',
-	plex_connection: 'plex',
-	youtube_connection: 'youtube',
-	lastfm_settings: 'lastfm',
-	listenbrainz_settings: 'listenbrainz',
-	spotify_settings: 'spotify',
-	events_settings: 'events',
-	get_it: 'get-it',
-	musicbrainz_settings: 'musicbrainz',
-	security_settings: 'security',
-	public_address: 'security',
-	oidc_connection: 'security',
-	connect_apps: 'connect-apps',
-	app_connect: 'connect-apps',
-	backups: 'backups',
-	wrapped_settings: 'wrapped',
-	appearance: 'appearance'
+const settingsTab = (tab: string) => `/settings?tab=${tab}`;
+
+/**
+ * The page each stored settings section is edited on, by the key the server
+ * names it with (each section's `KEY`). `_internal` holds the ids the app
+ * mints for itself and no page edits it, so its row has no Fix. A gate in
+ * `server/gates` fails when this list and the server's sections differ.
+ */
+const SECTION_FIX: Record<string, string | null> = {
+	library_settings: settingsTab('library'),
+	library_scan_schedule: settingsTab('library'),
+	library_scan_filesystem_watcher: settingsTab('library'),
+	library_import_folder: settingsTab('library'),
+	library_sound_analysis: settingsTab('library'),
+	lyrics_settings: settingsTab('library'),
+	edition_preferences: settingsTab('editions'),
+	download_client: settingsTab('download-client'),
+	download_clients: settingsTab('download-client'),
+	deemix: settingsTab('download-client'),
+	download_policy: settingsTab('download-client'),
+	source_priority: settingsTab('download-client'),
+	wanted: settingsTab('download-client'),
+	indexers: settingsTab('indexers'),
+	usenet_search_backend: settingsTab('indexers'),
+	prowlarr: settingsTab('indexers'),
+	lidarr_import: settingsTab('lidarr-import'),
+	connect_apps: settingsTab('connect-apps'),
+	app_connect: settingsTab('connect-apps'),
+	jellyfin_settings: settingsTab('jellyfin'),
+	navidrome_settings: settingsTab('navidrome'),
+	plex_settings: settingsTab('plex'),
+	youtube_settings: settingsTab('youtube'),
+	lastfm_settings: settingsTab('lastfm'),
+	listenbrainz_settings: settingsTab('listenbrainz'),
+	spotify_settings: settingsTab('spotify'),
+	events: settingsTab('events'),
+	get_it: settingsTab('get-it'),
+	user_preferences: settingsTab('settings'),
+	appearance: settingsTab('appearance'),
+	personalization: settingsTab('personalization'),
+	custom_cards: settingsTab('personalization'),
+	musicbrainz_settings: settingsTab('musicbrainz'),
+	backups: settingsTab('backups'),
+	security_settings: settingsTab('security'),
+	public_address: settingsTab('security'),
+	oidc_settings: settingsTab('security'),
+	plugins: settingsTab('plugins'),
+	wrapped_settings: settingsTab('wrapped'),
+	advanced_settings: settingsTab('advanced'),
+	library_management: '/library/management?tab=rules',
+	_internal: null
 };
 
 /** Short names for the background loops a person may see here. */
@@ -72,8 +88,6 @@ const ROLES: Record<string, string> = {
 	downloads: 'A downloads disk',
 	import_folder: 'The import folder disk'
 };
-
-const settingsTab = (tab: string) => `/settings?tab=${tab}`;
 
 const DISK_LOW_FIX: Record<string, string> = {
 	data: settingsTab('backups'),
@@ -122,7 +136,7 @@ export function describeProblem(problem: Problem): ProblemView {
 			return {
 				sentence: `Saved settings don't read (${subject ?? 'a section'}). Save them again.`,
 				detail: null,
-				fixHref: settingsTab((subject && SECTION_TABS[subject]) ?? 'advanced')
+				fixHref: (subject && SECTION_FIX[subject]) ?? null
 			};
 		case 'loop_failing':
 			return {

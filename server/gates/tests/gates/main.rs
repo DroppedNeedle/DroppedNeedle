@@ -16,5 +16,6 @@ mod http_gate;
 mod providers_gate;
 mod raw_sql;
 mod route_gate;
+mod settings_pages_gate;
 mod source_gates;
 mod wiring_gate;
