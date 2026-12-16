@@ -15,6 +15,7 @@ export type PlaylistTrackV3 = components['schemas']['PlaylistTrack'];
 export type PlaylistListItemV3 = components['schemas']['PlaylistListItem'];
 export type TrackInputV3 = components['schemas']['TrackInput'];
 export type CheckTracksResponseV3 = components['schemas']['CheckTracksResponse'];
+export type TrackIdentifierV3 = components['schemas']['TrackIdentifier'];
 
 /** V3 epoch seconds to the ISO strings the playlist pages render. */
 export function epochSecToIso(epochSec: number): string {
@@ -147,6 +148,48 @@ export function trackDataToV3Input(data: TrackData): TrackInputV3 {
 		plex_rating_key: data.plex_rating_key ?? null,
 		recording_mbid: data.recording_mbid ?? null
 	};
+}
+
+/**
+ * A track as the membership check reads it: its names, and its library file
+ * or else the recording it names, so the check also finds playlists holding
+ * another copy of the recording.
+ */
+export function trackDataToIdentifier(data: TrackData): TrackIdentifierV3 {
+	const file = data.source_type === 'local' ? (data.track_source_id ?? null) : null;
+	return {
+		track_name: data.track_name,
+		artist_name: data.artist_name,
+		album_name: data.album_name,
+		local_track_id: file,
+		recording_mbid: file ? null : (data.recording_mbid ?? null)
+	};
+}
+
+/** A playlist's held copies: which asked tracks it has another copy of, and the first copy's album. */
+export interface HeldCopies {
+	indices: number[];
+	albumTitle: string | null;
+}
+
+/**
+ * V3 held copies (`track index -> playlists holding another copy`) to the
+ * page shape (`playlist id -> held copies`).
+ */
+export function transposeHeldCopies(
+	held: CheckTracksResponseV3['other_copies']
+): Record<string, HeldCopies> {
+	const transposed: Record<string, HeldCopies> = {};
+	for (const [index, copies] of Object.entries(held ?? {})) {
+		const trackIndex = Number(index);
+		if (!Number.isInteger(trackIndex)) continue;
+		for (const { playlist_id, album_title } of copies) {
+			const existing = (transposed[playlist_id] ??= { indices: [], albumTitle: null });
+			existing.indices.push(trackIndex);
+			existing.albumTitle ??= album_title || null;
+		}
+	}
+	return transposed;
 }
 
 /**

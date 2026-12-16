@@ -6,7 +6,8 @@
 	browse tile, a ticket), `acid` a torn sheet of the acid action colour with
 	dark ink (a short static note beside a page's paper), `note` a callout
 	with an action-coloured edge and a faint action tint (a hint beside a
-	page's main actions), `index` a typed index card: a head line, a rule, then
+	page's main actions; `tone="warning"` makes it a real warning: a 1px
+	amber edge all round and a faint amber tint, never a left bar), `index` a typed index card: a head line, a rule, then
 	the body (a pick's reason at `size="sm"`, its evidence in a paper Modal at
 	`size="lg"`); `lifted` raises it 4px, for a hover its parent reports;
 	`selected` highlights the card with the `--dn-selected` fill while keeping
@@ -28,6 +29,8 @@
 
 	interface Props extends Omit<HTMLAttributes<HTMLElement>, 'title' | 'children'> {
 		variant?: 'flat' | 'bordered' | 'raised' | 'paper' | 'torn' | 'acid' | 'note' | 'index';
+		/** `warning` turns a `note` into a warning: amber edge and tint. Other variants ignore it. */
+		tone?: 'default' | 'warning';
 		/** Ignored by `index`, which pads itself by `size`. */
 		padding?: 'none' | 'sm' | 'md' | 'lg';
 		/** The index card's size: `sm` on a pick, `lg` in a paper Modal. */
@@ -49,6 +52,7 @@
 
 	let {
 		variant = 'flat',
+		tone = 'default',
 		padding = 'lg',
 		size = 'sm',
 		lifted = false,
@@ -109,9 +113,11 @@
 				: ''
 	);
 
+	const warns = $derived(variant === 'note' && tone === 'warning');
+
 	const classes = $derived(
 		[
-			variants[variant],
+			warns ? 'card border border-warning bg-warning/10' : variants[variant],
 			surface,
 			href !== undefined ? linkHover[variant] : '',
 			href !== undefined ? 'focus-visible:outline-2 focus-visible:outline-focus' : '',

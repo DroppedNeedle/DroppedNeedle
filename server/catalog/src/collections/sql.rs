@@ -11,7 +11,7 @@ use droppedneedle_kernel::db::time::Millis;
 use super::models::{AlbumPick, FiledKind, SourceAlbumKind};
 
 use droppedneedle_auth::{listed_user, shown_name};
-use droppedneedle_library::{copy_of_group, holds_recording, owns_group};
+use droppedneedle_library::{copy_of_group, current_track, holds_recording, owns_group};
 
 /// The playlist over an alias is not one only the app writes: a list on
 /// rotation (`super::rotation`) or a list Discover keeps for its owner's
@@ -203,6 +203,42 @@ droppedneedle_kernel::sql! {
          JOIN q ON q.track_name = t.track_name \
          AND q.artist_name = t.artist_name AND q.album_name = t.album_name \
          ORDER BY q.idx, t.playlist_id";
+
+    /// For each `[file, recording]` in the JSON array `?2`, by its index,
+    /// the playlists the caller may change holding another copy of its
+    /// recording, with the album of the copy a linked entry holds. A file
+    /// (over its alias) is judged by its verified recording only and its
+    /// own entries are left to [`MEMBERSHIP`]; a linked entry counts by its
+    /// file's recording, never the recording it was saved with, and an
+    /// unlinked one by the recording it names. Driven from the asked
+    /// tracks, so no playlist's entries are walked.
+    pub(crate) HELD_COPIES = "WITH asked(idx, id, rec) AS (SELECT CAST(key AS INTEGER), \
+         json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?2)), \
+         files(idx, file_id, rec) AS MATERIALIZED (SELECT a.idx, (" + (current_track!("a.id")) + "), a.rec \
+         FROM asked a), \
+         cand(idx, file_id, rec) AS MATERIALIZED (SELECT f.idx, f.file_id, \
+         CASE WHEN f.file_id IS NULL THEN f.rec ELSE (SELECT m.recording_mbid \
+         FROM library_track_recordings m WHERE m.local_track_id = f.file_id) END FROM files f) \
+         SELECT idx, playlist_id, MAX(album_title) AS album_title FROM ( \
+         SELECT c.idx AS idx, e.playlist_id AS playlist_id, la.title AS album_title FROM cand c \
+         CROSS JOIN library_track_recordings h ON h.recording_mbid = c.rec \
+         CROSS JOIN catalog_playlist_tracks e ON e.library_file_id = h.local_track_id \
+         CROSS JOIN local_tracks lt ON lt.id = h.local_track_id \
+         CROSS JOIN local_albums la ON la.id = lt.local_album_id \
+         CROSS JOIN catalog_playlists p ON p.id = e.playlist_id \
+         WHERE c.rec IS NOT NULL AND h.local_track_id IS NOT c.file_id AND " + EDITABLE + " \
+         UNION ALL SELECT c.idx, e.playlist_id, NULL FROM cand c \
+         CROSS JOIN catalog_playlist_tracks e ON lower(e.recording_mbid) = c.rec \
+         AND e.library_file_id IS NULL AND e.recording_mbid IS NOT NULL \
+         CROSS JOIN catalog_playlists p ON p.id = e.playlist_id \
+         WHERE c.rec IS NOT NULL AND " + EDITABLE + ") \
+         GROUP BY idx, playlist_id ORDER BY idx, playlist_id";
+    /// One playlist holding another copy of an asked track.
+    pub(crate) row HeldCopyRow for [HELD_COPIES] {
+        idx: i64,
+        playlist_id: String,
+        album_title: Option<String>,
+    }
 
     /// Whether playlist `?1` is user `?2`'s to change: theirs and not a
     /// list only the app writes.

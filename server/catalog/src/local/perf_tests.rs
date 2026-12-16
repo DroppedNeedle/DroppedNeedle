@@ -2310,6 +2310,35 @@ async fn assert_hot_plans(db: &Db) {
         "an album's verified tracks read its tracks and the map by key: {plan:?}"
     );
 
+    // The add-to-playlist check walks from the asked tracks: their copies
+    // by recording, the entries holding each copy by file, the unlinked
+    // entries by recording. No playlist's entries are scanned.
+    let plan = explain(
+        db,
+        crate::collections::sql::HELD_COPIES.text(),
+        &[
+            ExplainBind::Text(Some("u1")),
+            ExplainBind::Text(Some(r#"[["t1", null], [null, "rec"]]"#)),
+        ],
+    )
+    .await;
+    for index in [
+        "idx_library_track_recordings_recording",
+        "idx_catalog_playlist_tracks_library_file",
+        "idx_catalog_playlist_tracks_unlinked_recording",
+    ] {
+        assert!(
+            plan.iter().any(|line| line.contains(index)),
+            "the held copies check reads {index}: {plan:?}"
+        );
+    }
+    assert!(
+        !plan
+            .iter()
+            .any(|line| line.starts_with("SCAN e") || line.contains("SCAN catalog_playlist")),
+        "the held copies check scans no playlist entries: {plan:?}"
+    );
+
     assert_filter_plans(db).await;
 }
 

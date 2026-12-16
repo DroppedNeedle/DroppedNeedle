@@ -588,7 +588,10 @@ async fn a_member_with_no_chosen_name_stays_editable() {
 /// songs; a member who may not edit changes nothing. Name, visibility,
 /// cover, members and delete stay the owner's, though a name sent back as
 /// it is (as apps do with every save) is no change. Taking the right away
-/// takes the edits with it.
+/// takes the edits with it. Adding a song, the playlists the caller may
+/// change that hold another copy of its verified recording are named, with
+/// the library album of the copy: never the same file, a copy of a
+/// detached album, a list only readable to them or one the app keeps.
 #[tokio::test]
 async fn editors_change_songs_and_only_songs() {
     let rig = Rig::open().await;
@@ -723,6 +726,89 @@ async fn editors_change_songs_and_only_songs() {
             after["tracks"].as_array().map(Vec::len)
         ),
         (Some("Road Trip"), Some(false), Some(1))
+    );
+
+    rig.runtime
+        .db()
+        .write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "seed copies",
+            |tx| {
+                tx.execute_batch(
+                    "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) VALUES ('art-c', 'Copies', 'copies', 'group', 1, 1); \
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, album_artist_id, grouping_source, created_at, updated_at) VALUES \
+              ('alb-x', 'r1', 'gx', 'Original', 'original', 'art-c', 'automatic', 1, 1), \
+              ('alb-y', 'r1', 'gy', 'Remaster', 'remaster', 'art-c', 'automatic', 1, 1), \
+              ('alb-d', 'r1', 'gd', 'Detached', 'detached', 'art-c', 'automatic', 1, 1); \
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, album_title, album_title_folded, file_format, availability, ingest_source, imported_at, membership_source) VALUES \
+              ('trk-x', 'alb-x', 'r1', '/m/x.flac', 'x.flac', 'hx', 1, 1, 'sx', 'Song', 'song', 'Original', 'original', 'flac', 'indexed', 'scan', 1, 'automatic'), \
+              ('trk-old', 'alb-x', 'r1', '/m/old.flac', 'old.flac', 'hold', 1, 1, 'sold', 'Song', 'song', 'Original', 'original', 'flac', 'missing', 'scan', 1, 'automatic'), \
+              ('trk-y', 'alb-y', 'r1', '/m/y.flac', 'y.flac', 'hy', 1, 1, 'sy', 'Song', 'song', 'Tagged Remaster', 'tagged remaster', 'flac', 'indexed', 'scan', 1, 'automatic'), \
+              ('trk-d', 'alb-d', 'r1', '/m/d.flac', 'd.flac', 'hd', 1, 1, 'sd', 'Song', 'song', 'Detached', 'detached', 'flac', 'indexed', 'scan', 1, 'automatic'); \
+             INSERT INTO local_track_aliases (alias, local_track_id, created_at) VALUES ('trk-old', 'trk-x', 1); \
+             INSERT INTO local_album_external_identities (local_album_id, provider, release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
+              ('alb-x', 'musicbrainz', 'gx', 'rel-x', 'manual', 1), ('alb-y', 'musicbrainz', 'gy', 'rel-y', 'manual', 1), ('alb-d', 'musicbrainz', 'gd', 'rel-d', 'manual', 1); \
+             INSERT INTO library_album_match_state (local_album_id, state, reason_code, updated_at) VALUES ('alb-d', 'unmatched', 'DETACHED_BY_PERSON', 1); \
+             INSERT INTO local_track_external_identities (local_track_id, provider, recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at) VALUES \
+              ('trk-x', 'musicbrainz', 'cccccccc-0000-4000-8000-000000000001', 'rel-x', 'rt-x', 'manual', 1), \
+              ('trk-y', 'musicbrainz', 'cccccccc-0000-4000-8000-000000000001', 'rel-y', 'rt-y', 'manual', 1), \
+              ('trk-d', 'musicbrainz', 'cccccccc-0000-4000-8000-000000000001', 'rel-d', 'rt-d', 'manual', 1); \
+             INSERT INTO catalog_playlists (id, name, created_at, updated_at, source_ref, user_id, is_public) VALUES \
+              ('pl-1', 'Linked', 1, 1, NULL, 'u-ada', 0), \
+              ('pl-2', 'Unlinked', 1, 1, NULL, 'u-ada', 0), \
+              ('pl-3', 'Stale', 1, 1, NULL, 'u-ada', 0), \
+              ('pl-4', 'Same file', 1, 1, NULL, 'u-ada', 0), \
+              ('pl-5', 'Shared to edit', 1, 1, NULL, 'u-bob', 0), \
+              ('pl-6', 'Public', 1, 1, NULL, 'u-bob', 1), \
+              ('pl-7', 'For apps', 1, 1, 'discover-list:week', 'u-ada', 0), \
+              ('pl-8', 'On rotation', 1, 1, NULL, 'u-ada', 0); \
+             INSERT INTO catalog_playlist_members (playlist_id, user_id, can_edit, added_at) VALUES ('pl-5', 'u-ada', 1, 1); \
+             INSERT INTO catalog_rotation_lists (user_id, idea, playlist_id) VALUES ('u-ada', 'five_stars', 'pl-8'); \
+             INSERT INTO catalog_playlist_tracks (id, playlist_id, position, track_name, artist_name, album_name, source_type, created_at, library_file_id, recording_mbid) VALUES \
+              ('e-1', 'pl-1', 0, 'Song', 'Copies', 'Remaster', 'local', 1, 'trk-y', NULL), \
+              ('e-2', 'pl-2', 0, 'Song', 'Copies', 'Elsewhere', 'spotify', 1, NULL, 'CCCCCCCC-0000-4000-8000-000000000001'), \
+              ('e-3', 'pl-3', 0, 'Song', 'Copies', 'Detached', 'local', 1, 'trk-d', 'cccccccc-0000-4000-8000-000000000001'), \
+              ('e-4', 'pl-4', 0, 'Song', 'Copies', 'Original', 'local', 1, 'trk-x', NULL), \
+              ('e-5', 'pl-5', 0, 'Song', 'Copies', 'Remaster', 'local', 1, 'trk-y', NULL), \
+              ('e-6', 'pl-6', 0, 'Song', 'Copies', 'Remaster', 'local', 1, 'trk-y', NULL), \
+              ('e-7', 'pl-7', 0, 'Song', 'Copies', 'Remaster', 'local', 1, 'trk-y', NULL), \
+              ('e-8', 'pl-8', 0, 'Song', 'Copies', 'Remaster', 'local', 1, 'trk-y', NULL);",
+                )?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+        .await
+        .unwrap();
+    let asked = |file: Option<&str>, recording: Option<&str>| {
+        json!({"track_name": "Song", "artist_name": "Copies", "album_name": "Asked",
+            "local_track_id": file, "recording_mbid": recording})
+    };
+    let (status, checked) = call(
+        &app,
+        Method::POST,
+        "/api/v3/playlists/check-tracks",
+        Some(ADA),
+        Some(json!({"tracks": [
+            // A missing track answers for the track it continued into.
+            asked(Some("trk-old"), None),
+            asked(None, Some("CCCCCCCC-0000-4000-8000-000000000001")),
+            asked(Some("trk-d"), None),
+        ]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{checked}");
+    let held = |id: &str, album: Option<&str>| json!({"playlist_id": id, "album_title": album});
+    assert_eq!(
+        checked["other_copies"],
+        json!({
+            "0": [held("pl-1", Some("Remaster")), held("pl-2", None), held("pl-5", Some("Remaster"))],
+            "1": [
+                held("pl-1", Some("Remaster")),
+                held("pl-2", None),
+                held("pl-4", Some("Original")),
+                held("pl-5", Some("Remaster")),
+            ],
+        })
     );
 }
 

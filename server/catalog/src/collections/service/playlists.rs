@@ -19,7 +19,7 @@ use crate::collections::error::CollectionsError;
 use crate::collections::import;
 use crate::collections::models::{
     AddTracksBody, AddTracksResponse, CheckTracksBody, CheckTracksResponse, CoverUploadBody,
-    CreatePlaylistBody, ExportFormat, ImportPlaylistBody, ImportPlaylistResponse,
+    CreatePlaylistBody, ExportFormat, HeldCopy, ImportPlaylistBody, ImportPlaylistResponse,
     ImportUnmatchedReason as Reason, MembersResponse, PlaylistDetail, PlaylistKind,
     PlaylistListItem, PlaylistListResponse, PlaylistSummary, PlaylistTrack, RedactedPlaylist,
     ResolveSourcesResponse, RotationInfo, TrackInput, UpdatePlaylistBody, UpdateTrackBody,
@@ -1215,15 +1215,44 @@ impl CollectionsService<'_> {
                 album_name: &query.album_name,
             })
             .collect::<Vec<_>>();
+        let copies = body
+            .tracks
+            .iter()
+            .map(|query| match query.local_track_id.as_deref() {
+                Some(file) => (Some(file), None),
+                None => (
+                    None,
+                    query.recording_mbid.as_deref().and_then(clean_recording),
+                ),
+            })
+            .collect::<Vec<_>>();
         let mut membership = (0..asked.len())
             .map(|index| (index.to_string(), Vec::new()))
             .collect::<HashMap<_, _>>();
-        for (index, playlist_id) in self.playlists().visible_to(user_id).holding(&asked).await? {
+        let (exact, held) = self
+            .playlists()
+            .visible_to(user_id)
+            .holding(&asked, &copies)
+            .await?;
+        for (index, playlist_id) in exact {
             if let Some(holding) = membership.get_mut(&index.to_string()) {
                 holding.push(playlist_id);
             }
         }
-        Ok(CheckTracksResponse { membership })
+        let mut other_copies = HashMap::<String, Vec<HeldCopy>>::new();
+        for row in held {
+            other_copies
+                .entry(row.idx.to_string())
+                .or_default()
+                .push(HeldCopy {
+                    playlist_id: row.playlist_id,
+                    album_title: row.album_title,
+                });
+        }
+        Ok(CheckTracksResponse {
+            membership,
+            other_copies,
+        })
     }
 
     /// Link every playlist's entries to the library copies it now holds,

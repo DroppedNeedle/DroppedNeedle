@@ -137,10 +137,122 @@ describe('AddToPlaylistModal.svelte', () => {
 			recording_mbid: 'rec-opener'
 		};
 		await openWith([entry]);
+		// With no library file, the check asks by the recording it names.
+		const [checked] = api.calls(CHECK);
+		expect((checked?.body as { tracks: unknown[] }).tracks).toEqual([
+			expect.objectContaining({ local_track_id: null, recording_mbid: 'rec-opener' })
+		]);
 		await page.getByLabelText('Add to My Playlist').click();
 
 		await expect.poll(() => api.calls(ADD).length).toBe(1);
 		const [call] = api.calls(ADD);
 		expect((call?.body as { tracks: TrackData[] }).tracks).toEqual([entry]);
+	});
+
+	it('asks before adding a song a playlist holds another copy of', async () => {
+		const copyIn = (album: string | null) => ({
+			[CHECK]: {
+				membership: {},
+				other_copies: { '0': [{ playlist_id: 'p1', album_title: album }] }
+			}
+		});
+		let api = serve(copyIn('OKNOTOK 1997 2017'));
+		const view = await openWith([makeTrack()]);
+		const [checked] = api.calls(CHECK);
+		expect((checked?.body as { tracks: unknown[] }).tracks).toEqual([
+			expect.objectContaining({ local_track_id: 'v1', recording_mbid: null })
+		]);
+		await expect.element(page.getByText('Same recording')).toBeVisible();
+		expect(page.getByText('Same recording').elements()).toHaveLength(1);
+
+		await page.getByLabelText('Add to My Playlist, same recording already in list').click();
+		const note = page.getByRole('alert');
+		await expect
+			.element(note)
+			.toHaveTextContent(
+				'My Playlist already has another copy of this recording (from OKNOTOK 1997 2017).'
+			);
+		await note.getByRole('button', { name: 'Cancel' }).click();
+		await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
+		expect(api.calls(ADD)).toHaveLength(0);
+
+		await page.getByLabelText('Add to My Playlist, same recording already in list').click();
+		await page.getByRole('button', { name: 'Add anyway' }).click();
+		await expect.poll(() => api.calls(ADD).length).toBe(1);
+		expect(addedNames(api)).toEqual(['Test Track']);
+		view.unmount();
+
+		// A copy held only as an entry with no library file names no album.
+		api = serve(copyIn(null));
+		await openWith([makeTrack()]);
+		await page.getByLabelText('Add to My Playlist, same recording already in list').click();
+		const plain = page.getByRole('alert');
+		await expect
+			.element(plain)
+			.toHaveTextContent('My Playlist already has another copy of this recording.');
+		await expect.element(plain).not.toHaveTextContent('(from');
+	});
+
+	it('adds only the new songs, or all of them, when a playlist holds copies of some', async () => {
+		const tracks = ['Track 0', 'Track 1', 'Track 2', 'Track 3'].map((trackName, i) =>
+			makeTrack({ trackName, trackSourceId: `v${i}` })
+		);
+		const answer = {
+			// Track 0 is in My Playlist itself; it holds other copies of 0, 1 and 2.
+			membership: { '0': ['p1'] },
+			other_copies: {
+				'0': [{ playlist_id: 'p1', album_title: 'Elsewhere' }],
+				'1': [{ playlist_id: 'p1', album_title: 'Elsewhere' }],
+				'2': [{ playlist_id: 'p1', album_title: null }]
+			}
+		};
+		for (const [choice, added] of [
+			['Add 1 new only', ['Track 3']],
+			['Add all 3 anyway', ['Track 1', 'Track 2', 'Track 3']]
+		] as const) {
+			const api = serve({ [CHECK]: answer });
+			const view = await openWith(tracks);
+			await expect.element(page.getByText('2 already in list')).toBeVisible();
+			await page
+				.getByLabelText('Add the remaining tracks to My Playlist, 2 already in list')
+				.click();
+			await expect
+				.element(page.getByRole('alert'))
+				.toHaveTextContent('My Playlist already has copies of 2 of these 3 recordings.');
+			await page.getByRole('button', { name: choice }).click();
+			await expect.poll(() => api.calls(ADD).length).toBe(1);
+			expect(addedNames(api)).toEqual(added);
+			view.unmount();
+		}
+	});
+
+	it('drops a check that answers after the modal opened for other songs', async () => {
+		let answerFirst: (() => void) | undefined;
+		let checks = 0;
+		let firstDone = false;
+		serve({
+			[CHECK]: async () => {
+				checks += 1;
+				const first = checks === 1;
+				const membership: Record<string, string[]> = first ? { '0': ['p1'] } : {};
+				if (first) {
+					await new Promise<void>((resolve) => (answerFirst = resolve));
+					firstDone = true;
+				}
+				return { membership };
+			}
+		});
+		const view = await renderWithQuery(AddToPlaylistModal, {});
+		const modal = view.component as unknown as ModalRef;
+		modal.open([makeTrack({ trackName: 'First' })]);
+		await expect.poll(() => answerFirst).toBeDefined();
+		modal.open([makeTrack({ trackName: 'Second', trackSourceId: 'v2' })]);
+		await expect.element(page.getByLabelText('Add to My Playlist')).toBeVisible();
+
+		answerFirst?.();
+		await expect.poll(() => firstDone).toBe(true);
+		await Promise.resolve();
+		await expect.element(page.getByLabelText('Add to My Playlist')).toBeVisible();
+		expect(page.getByLabelText('Already added').elements()).toHaveLength(0);
 	});
 });
