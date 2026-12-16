@@ -74,12 +74,20 @@ export const getDiscoverPrefsQuery = () =>
 	}));
 
 /**
- * Keeps the caller's set day and depth, both sent; this week's set stays as
- * it is, and a new depth rebuilds their pool.
+ * Keeps one change to the caller's Discover prefs: their set day, depth or
+ * app playlists. The route takes the whole record, and three places each
+ * change one part, so a save reads the record again and sends it with only
+ * this change over it; saves run one at a time. Two quick changes, or an
+ * older tab, never undo each other. This week's set stays as it is, and a
+ * new depth rebuilds their pool.
  */
 export const createSaveDiscoverPrefsMutation = () =>
 	createAppMutation(() => ({
-		mutationFn: (prefs: DiscoverPrefs) => api.v3.PUT(v3('/api/v3/discover/prefs'), prefs),
+		scope: { id: 'discover-prefs' },
+		mutationFn: async (change: Partial<DiscoverPrefs>) => {
+			const stored = await api.v3.GET(v3('/api/v3/discover/prefs'));
+			return api.v3.PUT(v3('/api/v3/discover/prefs'), { ...stored, ...change });
+		},
 		effects: () => [discoverPrefsChanged(authStore.user?.id)],
 		onError: () => toastStore.show({ message: "Couldn't save that change.", type: 'error' })
 	}));
