@@ -15,6 +15,7 @@ import { MAX_CUSTOM_CSS } from '$lib/stores/customCss.svelte';
 import { sidebarStore } from '$lib/stores/sidebar.svelte';
 import { themeStore } from '$lib/stores/theme.svelte';
 import { toastStore } from '$lib/stores/toast';
+import { directRemoteImages } from './appearance.svelte';
 import AppearanceTestHarness from './AppearanceTestHarness.svelte';
 import { apiError, fakeApi, type FakeApi } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
@@ -54,7 +55,7 @@ function signIn(id: string): void {
 	flushSync();
 }
 
-let site = { css: '', allow_user_css: true };
+let site = { css: '', allow_user_css: true, direct_remote_images: true };
 let accounts: Map<string, MyAppearance>;
 let api: FakeApi;
 
@@ -117,7 +118,7 @@ async function save(css: string): Promise<void> {
 beforeEach(() => {
 	localStorage.clear();
 	sidebarStore.show(false);
-	site = { css: '', allow_user_css: true };
+	site = { css: '', allow_user_css: true, direct_remote_images: true };
 	accounts = new Map();
 	api = serve();
 });
@@ -814,5 +815,25 @@ describe('account appearance', () => {
 		} finally {
 			release();
 		}
+	});
+
+	it('waits for the account before outside images, and keeps them here when it cannot be read', async () => {
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => (release = resolve));
+		api.use({
+			'GET /api/v3/me/appearance': async () => {
+				await held;
+				return apiError(403, 'FORBIDDEN', 'No.');
+			}
+		});
+		signIn('user-img');
+		await mount();
+		expect(directRemoteImages.current).toBe(null);
+		release();
+		await expect.poll(() => directRemoteImages.current).toBe(false);
+
+		api.use({ 'GET /api/v3/me/appearance': () => account('user-img') });
+		await queryClient.refetchQueries({ queryKey: AppearanceQueryKeyFactory.mine('user-img') });
+		await expect.poll(() => directRemoteImages.current).toBe(true);
 	});
 });

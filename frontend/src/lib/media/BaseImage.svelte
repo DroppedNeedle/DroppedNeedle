@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { coverSrc, coverSrcset, type CoverKind } from '$lib/api/covers';
-	import { directRemoteImages } from '$lib/features/settings/queries/AdvancedSettingsReads.svelte';
+	import { directRemoteImages } from '$lib/features/profile/state/appearance.svelte';
 	import { onDestroy } from 'svelte';
 	import { lazyImage, resetLazyImage, swapEagerImage } from '$lib/media/lazyImage';
 	import { coverPreferenceEpoch, coverRefreshToken } from '$lib/media/coverRefresh.svelte';
@@ -171,9 +171,11 @@
 			? withCoverParams(resolvedCustomUrl, refreshToken, preferenceEpoch)
 			: null
 	);
-	let useRemoteUrl = $derived(
-		remoteUrl && directRemoteImages.current && !refreshToken && !preferredCustomAlbumUrl
-	);
+	let mayUseRemoteUrl = $derived(Boolean(remoteUrl) && !refreshToken && !preferredCustomAlbumUrl);
+	let useRemoteUrl = $derived(mayUseRemoteUrl && directRemoteImages.current === true);
+	// Until the site's choice is known, an outside address waits: no outside
+	// request first, and no image loaded twice.
+	let remoteChoicePending = $derived(mayUseRemoteUrl && directRemoteImages.current === null);
 	let resolvedRemoteUrl = $derived(
 		remoteUrl ? appendAudioDBSizeSuffix(remoteUrl, remoteRequestSize) : null
 	);
@@ -215,7 +217,9 @@
 			: (resolvedCustomUrl ?? fallbackCoverUrl ?? '')
 	);
 	let hasSource = $derived(
-		available && ((useRemoteUrl && resolvedRemoteUrl && !remoteError) || Boolean(coverUrl))
+		available &&
+			!remoteChoicePending &&
+			((useRemoteUrl && resolvedRemoteUrl && !remoteError) || Boolean(coverUrl))
 	);
 	let displayCoverUrl = $derived(warmResolvedUrl ?? coverUrl);
 	let displayCoverSrcset = $derived.by(() => {

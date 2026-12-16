@@ -40,6 +40,9 @@ pub struct SiteAppearance {
     pub css: String,
     /// Whether people's own CSS applies.
     pub allow_user_css: bool,
+    /// Whether images may load straight from their outside host. False
+    /// while the advanced section cannot be read.
+    pub direct_remote_images: bool,
 }
 
 /// A change to the caller's appearance. A field left out keeps its value.

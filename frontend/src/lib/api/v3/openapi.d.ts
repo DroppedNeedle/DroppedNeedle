@@ -30616,6 +30616,11 @@ export interface components {
             allow_user_css: boolean;
             /** @description CSS loaded under every person's own. */
             css: string;
+            /**
+             * @description Whether images may load straight from their outside host. False
+             *     while the advanced section cannot be read.
+             */
+            direct_remote_images: boolean;
         };
         /** @description Reviews one reason held back. */
         SkippedReviews: {

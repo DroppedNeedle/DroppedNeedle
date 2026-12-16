@@ -1,7 +1,8 @@
 //! A person's theme and custom CSS on their account: a change is checked
 //! whole and saves all or nothing, the site's switch stops new CSS but not
 //! a clear or a switch-off, the browser's copy moves up once, the newest
-//! ten saves are kept, and an admin's switch-off reaches only its user.
+//! ten saves are kept, an admin's switch-off reaches only its user, and
+//! every person learns whether images may load from their outside host.
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -54,7 +55,41 @@ async fn appearance_preferences_css_history_imports_and_admin_controls() {
     assert_eq!(status, StatusCode::OK, "{body}");
 
     phase_sidebar_expanded(&app, &admin).await;
+    let app = phase_direct_remote_images(app, &admin).await;
     app.stop().await;
+}
+
+/// Direct remote images reaches every person through their appearance
+/// (on by default, as the refused-change phase reads): off once an admin
+/// turns it off, and off while the advanced section cannot be read, since
+/// it is a privacy choice.
+async fn phase_direct_remote_images(app: TestApp, admin: &str) -> TestApp {
+    const ADVANCED: &str = "/api/v3/settings/advanced";
+    let member = app.login_user("images-ada").await.authorization;
+    let (status, mut advanced) = call(&app, admin, "GET", ADVANCED, None).await;
+    assert_eq!(status, StatusCode::OK, "{advanced}");
+    advanced["direct_remote_images_enabled"] = json!(false);
+    let (status, body) = call(&app, admin, "PUT", ADVANCED, Some(advanced)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, body) = call(&app, &member, "GET", MINE, None).await;
+    assert_eq!(body["site"]["direct_remote_images"], json!(false), "{body}");
+
+    // Stored as on, but with a secret that does not open: it reads as off.
+    let (app, ()) = app
+        .while_stopped(|config| {
+            let db = rusqlite::Connection::open(&config.library_db_path).unwrap();
+            db.execute(
+                "UPDATE config_sections SET value_json = ?1 WHERE key = 'advanced_settings'",
+                [r#"{"direct_remote_images_enabled": true, "audiodb_api_key": "v3:bm90LWEtcmVhbC1zZWFs"}"#],
+            )
+            .unwrap();
+        })
+        .await;
+    let member = app.login_user("images-bob").await.authorization;
+    let (status, body) = call(&app, &member, "GET", MINE, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["site"]["direct_remote_images"], json!(false), "{body}");
+    app
 }
 
 /// A refused, oversized or turned-off change saves none of its parts,
@@ -71,7 +106,10 @@ async fn phase_refused_change_saves_nothing(app: &TestApp, admin: &str) {
         body["custom_css"],
         json!({"text": "", "enabled": true, "saved_at": null})
     );
-    assert_eq!(body["site"], json!({"css": "", "allow_user_css": true}));
+    assert_eq!(
+        body["site"],
+        json!({"css": "", "allow_user_css": true, "direct_remote_images": true})
+    );
 
     let refused = json!({"theme": "dark", "custom_css": {"text": "a {}\nb { c: url(x); }"}});
     let (status, body) = call(app, &ada, "PUT", MINE, Some(refused)).await;
@@ -136,7 +174,11 @@ async fn phase_refused_change_saves_nothing(app: &TestApp, admin: &str) {
     );
     assert_eq!(
         body["site"],
-        json!({"css": ":root { --site: 1px; }", "allow_user_css": false})
+        json!({
+            "css": ":root { --site: 1px; }",
+            "allow_user_css": false,
+            "direct_remote_images": true
+        })
     );
 
     let off = json!({"theme": "light", "custom_css": {"enabled": false}});

@@ -62,7 +62,7 @@ pub async fn get_my_appearance(
     State(setup): State<AppearanceSetup>,
     User(caller): User,
 ) -> Result<Json<MyAppearance>, ApiError> {
-    service::read(&setup.store, &setup.section, caller.user_id())
+    service::read(&setup.store, setup.site(), caller.user_id())
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -88,7 +88,7 @@ pub async fn put_my_appearance(
 ) -> Result<Json<MyAppearance>, ApiError> {
     service::save(
         &setup.store,
-        &setup.section,
+        setup.site(),
         &setup.rules,
         caller.user_id(),
         body,
@@ -118,7 +118,7 @@ pub async fn import_my_appearance(
 ) -> Result<Json<AppearanceImported>, ApiError> {
     service::import(
         &setup.store,
-        &setup.section,
+        setup.site(),
         &setup.rules,
         caller.user_id(),
         body,

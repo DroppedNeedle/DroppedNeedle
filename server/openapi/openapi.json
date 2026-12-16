@@ -87414,7 +87414,8 @@
         "description": "The site's appearance as every signed-in person reads it.",
         "required": [
           "css",
-          "allow_user_css"
+          "allow_user_css",
+          "direct_remote_images"
         ],
         "properties": {
           "allow_user_css": {
@@ -87424,6 +87425,10 @@
           "css": {
             "type": "string",
             "description": "CSS loaded under every person's own."
+          },
+          "direct_remote_images": {
+            "type": "boolean",
+            "description": "Whether images may load straight from their outside host. False\nwhile the advanced section cannot be read."
           }
         }
       },

@@ -11,6 +11,9 @@
 //!   `appearance` settings section. It controls none of the work a section
 //!   that cannot be read holds back, so such a section reads as no site CSS
 //!   with people's CSS allowed.
+//! - Every person's view also carries the advanced section's direct remote
+//!   images switch, the one part of that admin-only section a browser
+//!   needs; an unreadable section reads as off.
 //! - Every sheet passes [`check`] before it is stored. The browser applies
 //!   the stored sheets, running its copy of the check again first.
 //! - An admin can switch a person's CSS off and see a summary of it, never

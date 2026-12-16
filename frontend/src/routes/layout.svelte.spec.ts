@@ -72,11 +72,6 @@ vi.mock('$lib/features/home/queries/home.svelte', () => ({
 	getIntegrationStatusQuery: vi.fn(() => ({ data: integrationState })),
 	useIntegrationStatus: () => ({ current: integrationState })
 }));
-vi.mock('$lib/features/settings/queries/AdvancedSettingsReads.svelte', () => ({
-	loadAdvancedSettings: vi.fn(() => ({ data: undefined })),
-	setDirectRemoteImagesEnabled: vi.fn(),
-	directRemoteImages: { current: true }
-}));
 vi.mock('$lib/features/player/state/nowPlayingSessions.svelte', () => ({
 	nowPlayingStore: { sessions: [], start: vi.fn(), stop: vi.fn() }
 }));
@@ -331,7 +326,7 @@ describe('+layout.svelte sidebar', () => {
 			custom_css: { text: '', enabled: true, saved_at: null },
 			sidebar_expanded: true,
 			track_popularity_flames: 'all',
-			site: { css: '', allow_user_css: true },
+			site: { css: '', allow_user_css: true, direct_remote_images: true },
 			stored: true
 		};
 		const api = fakeApi({
@@ -439,7 +434,7 @@ describe('+layout.svelte sidebar', () => {
 			custom_css: { text: '', enabled: true, saved_at: null },
 			sidebar_expanded: true,
 			track_popularity_flames: 'all',
-			site: { css: '', allow_user_css: true },
+			site: { css: '', allow_user_css: true, direct_remote_images: true },
 			stored: true
 		};
 		fakeApi({
@@ -522,7 +517,7 @@ describe('+layout.svelte sidebar', () => {
 			custom_css: { text: '', enabled: true, saved_at: null },
 			sidebar_expanded: true,
 			track_popularity_flames: 'all',
-			site: { css: '', allow_user_css: true },
+			site: { css: '', allow_user_css: true, direct_remote_images: true },
 			stored: true
 		};
 		const api = fakeApi({

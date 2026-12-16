@@ -4,11 +4,13 @@ use std::sync::Arc;
 
 use super::check::CssRules;
 use super::handlers as h;
+use super::models::SiteAppearance;
 use super::store::AppearanceStore;
 use crate::settings::services::SettingsService;
 use droppedneedle_kernel::mount::{Routes, routes};
 use droppedneedle_kernel::platform::Platform;
 use droppedneedle_kernel::runtime_config::Live;
+use droppedneedle_kernel::runtime_config::secret_sections::AdvancedSettings;
 use droppedneedle_kernel::runtime_config::sections::Appearance;
 
 /// What the appearance routes need, built once with the settings bundle.
@@ -18,6 +20,9 @@ pub struct AppearanceSetup {
     pub store: AppearanceStore,
     /// The site section, read on every request.
     pub section: Live<Appearance>,
+    /// The advanced section, for its one switch every person's browser
+    /// needs: whether images load straight from their outside host.
+    pub advanced: Live<AdvancedSettings>,
     /// The section service the site section saves through, so its save
     /// runs like every other section's.
     pub settings: Arc<SettingsService>,
@@ -36,9 +41,15 @@ impl AppearanceSetup {
         Self {
             store,
             section: platform.settings.live(),
+            advanced: platform.settings.live(),
             settings,
             rules: Arc::new(CssRules::compiled()),
         }
+    }
+
+    /// The site's part of every person's appearance, read now.
+    pub fn site(&self) -> SiteAppearance {
+        super::service::site(&self.section, &self.advanced)
     }
 }
 
