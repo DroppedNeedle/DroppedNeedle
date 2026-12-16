@@ -20,7 +20,7 @@ use super::blocking;
 use super::error::refused;
 use super::models::{
     AggregateScope, ManageUndoBody, ManageUndoResponse, PluginFileState, PluginFileView,
-    PluginFilesQuery, RunDetailResponse, ScanFileView, ScanRunView, ScanScopeView,
+    PluginFilesQuery, RunDetailResponse, ScanRunView, ScanScopeView,
 };
 use crate::scan::models::{ScanRun, ScanScope};
 use droppedneedle_auth::{Admin, Curator, Principal, User};
@@ -98,19 +98,10 @@ pub async fn get_run(
     User(caller): User,
     Path(id): Path<String>,
 ) -> Result<Json<RunDetailResponse>, ApiError> {
-    let (run, scopes, files) = blocking(move || state.run_detail(&id)).await?;
+    let (run, scopes) = blocking(move || state.run_detail(&id)).await?;
     Ok(Json(RunDetailResponse {
         run: caller_run_view(&caller, &run),
         scopes: scopes.iter().map(scope_view).collect(),
-        files: files
-            .iter()
-            .map(|file| ScanFileView {
-                root_id: file.root_id.clone(),
-                relative_path: file.relative_path.clone(),
-                track_id: file.local_track_id.clone(),
-                verdict: file.comparison_result,
-            })
-            .collect(),
     }))
 }
 

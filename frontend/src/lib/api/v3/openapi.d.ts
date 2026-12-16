@@ -29107,10 +29107,8 @@ export interface components {
          * @enum {string}
          */
         RuleMatch: "all" | "any";
-        /** @description Run detail: the run, its scopes, and its discovered files. */
+        /** @description Run detail: the run and its scopes. */
         RunDetailResponse: {
-            /** @description Discovered files (bounded to the latest 500). */
-            files: components["schemas"]["ScanFileView"][];
             /** @description The run. */
             run: components["schemas"]["ScanRunView"];
             /** @description Scopes in the run. */
@@ -29277,22 +29275,6 @@ export interface components {
          * @enum {string}
          */
         ScanDisposition: "started" | "queued" | "coalesced" | "expanded" | "conflict";
-        /**
-         * @description Classify verdict. Its spelling is kept from v2, since the values are stored.
-         * @enum {string}
-         */
-        ScanFileVerdict: "new" | "changed" | "unchanged" | "excluded" | "candidate_missing";
-        /** @description One discovered file inside a run, with its scan-assigned track id. */
-        ScanFileView: {
-            /** @description Path relative to the root. */
-            relative_path: string;
-            /** @description Root id. */
-            root_id: string;
-            /** @description Scan-assigned stable track id, once indexed. */
-            track_id?: string | null;
-            /** @description Classify verdict. */
-            verdict: components["schemas"]["ScanFileVerdict"];
-        };
         /**
          * @description Automatic-scan cadence values.
          * @enum {string}

@@ -261,26 +261,6 @@ impl SqliteScanStore {
         }
     }
 
-    /// The run's last `limit` current-generation inventory rows in
-    /// discovery order, each with the catalog track id its path holds.
-    pub fn inventory_for_run(
-        &self,
-        run_id: &str,
-        limit: usize,
-    ) -> Result<Vec<ScanInventoryItem>, ScanStoreError> {
-        // Inventory rows freeze at discovery; the track id lands in the
-        // catalog at index time, so it comes from there when missing.
-        let mut rows = self.read("scan_run_files", |conn| {
-            let mut stmt = conn.prepare(crate::scan::sql::INVENTORY_FOR_RUN.text())?;
-            let rows = stmt
-                .query_map(params![run_id, limit as i64], map_inventory)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(rows)
-        })?;
-        rows.reverse();
-        Ok(rows)
-    }
-
     /// One bounded page of the run's unprocessed inventory rows in
     /// `(root_id, relative_path)` order,
     /// starting after `after` (none for the first page). Returns the page
