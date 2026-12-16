@@ -6890,6 +6890,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/library/tracks/{id}/copies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The playable copies of the recording a track is verified as, the track
+         *     itself first. An unverified track answers no recording and no copies.
+         */
+        get: operations["list_track_copies"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/library/tracks/{id}/loudness": {
         parameters: {
             query?: never;
@@ -31651,6 +31671,23 @@ export interface components {
             local_track_id: string;
             provider_position: string | null;
         };
+        /** @description The copies of one track's verified recording. */
+        TrackCopies: {
+            /** @description The asked track first, then its other playable copies; at most 200. */
+            copies: components["schemas"]["TrackCopy"][];
+            /**
+             * @description The verified recording; `None`, with no copies, when the track's
+             *     recording is not verified.
+             */
+            recording_mbid?: string | null;
+        };
+        /** @description One playable copy of a verified recording. */
+        TrackCopy: {
+            /** @description True for the track the copies were asked for. */
+            this_copy: boolean;
+            /** @description The copy's track. */
+            track: components["schemas"]["TrackView"];
+        };
         /** @description Track-level local-vs-candidate diff for transparent match inspection. */
         TrackDiffView: {
             /** Format: int32 */
@@ -31865,6 +31902,12 @@ export interface components {
              * @description Tracks matching the filter, all pages.
              */
             total: number;
+            /**
+             * @description The album's tracks, on any page, whose recording is verified: a
+             *     strict MusicBrainz match (accepted album, file placed on that
+             *     release). Only these have other copies to find.
+             */
+            verified_track_ids: string[];
         };
         /**
          * @description Which flames a person's album pages show on popular tracks.
@@ -53550,6 +53593,47 @@ export interface operations {
             };
             /** @description The file could not be recycled; nothing changed */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_track_copies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Local track id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The recording's copies */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrackCopies"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown track id */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

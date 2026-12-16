@@ -14,6 +14,7 @@ How DroppedNeedle scans your music, works out which album and edition each folde
 - [Artist links](#artist-links)
 - [Duplicate artists](#duplicate-artists)
 - [Duplicate albums](#duplicate-albums)
+- [Other copies of a song](#other-copies-of-a-song)
 - [Removing albums and tracks](#removing-albums-and-tracks)
 - [Albums with no files](#albums-with-no-files)
 - [Downloading from the library](#downloading-from-the-library)
@@ -171,6 +172,10 @@ Names that differ only in capitals, spacing or the accents of Latin letters ("Be
 ## Duplicate albums
 
 Duplicates (in the menu for curators) lists every album your library holds more than once: two or more albums in the same MusicBrainz release group, by their match or by their files' tags. An album that isn't matched to MusicBrainz is listed beside albums with the same title and album artist, and two such albums are listed together. A group also says when it holds two copies of the same release, copies of different releases (a deluxe and a standard edition, say), or a copy with fewer tracks than another. Each copy shows its cover, how many tracks it has, their formats and size, and how it was matched. Clicking a matched copy opens that exact copy on the album page (`?copy=<id>`), where "Copies in your library" lets you switch between copies in place (updating the tracklist, edition plate, ratings, heart, history, rescan and remove actions for the active copy) with each copy's track count, edition summary, format and first track shown so copies are easy to tell apart. Admins also get a **Merge copies...** button in each group on Duplicates and in "Copies in your library" on the album page to open the merge dialog with the other copies pre-listed. An album whose match is a guess its files' tags contradict is listed with the albums whose group its tags name, not the one it guessed, and opens on its own page.
+
+## Other copies of a song
+
+A track whose recording is verified has **Find other copies** in its menu on the album page. It lists every other playable copy of the same recording in your library, such as the song on a remaster or a compilation, with its album, year, disc and track, format, and your rating of it; each album title opens that copy's page. A recording is verified only when its album is matched to an exact MusicBrainz release (not a guess, not a custom edition, and not one you detached) and the file is placed on a track of that release. File tags alone never count, so tracks of an unmatched album, a guessed one, or one you detached don't show the item. Downloaded albums count as soon as they land on their release.
 
 ## Albums from the import folder
 

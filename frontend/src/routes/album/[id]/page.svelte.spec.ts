@@ -194,7 +194,8 @@ function routes(): FakeApi {
 			items: params.mbid === albumId ? songs.map((_, i) => localTrack(i, localAlbumId)) : [],
 			total: params.mbid === albumId ? 4 : 0,
 			offset: 0,
-			limit: 500
+			limit: 500,
+			verified_track_ids: []
 		}),
 		'GET /api/v3/remotes/{source}/match': ({ params }) => ({
 			found: params.source === 'navidrome',
@@ -1172,7 +1173,8 @@ describe('a local album opened by its own id', () => {
 				items: songs.map((_, i) => localTrack(i, localAlbumId)),
 				total: songs.length,
 				offset: 0,
-				limit: 500
+				limit: 500,
+				verified_track_ids: []
 			},
 			'GET /api/v3/library/albums/{album_id}/reidentification/releases': {
 				items: [],
@@ -1364,7 +1366,13 @@ describe('empty copies and forgetting an empty album', () => {
 					: params.id === liveCopyId
 						? liveCopy()
 						: apiError(404, 'NOT_FOUND', 'Unknown album'),
-			'GET /api/v3/library/albums/{id}/tracks': { items: [], total: 0, offset: 0, limit: 100 },
+			'GET /api/v3/library/albums/{id}/tracks': {
+				items: [],
+				total: 0,
+				offset: 0,
+				limit: 100,
+				verified_track_ids: []
+			},
 			'GET /api/v3/library/albums': { items: [], total: 0, next: null },
 			'GET /api/v3/library/albums/{id}/copies': {
 				items: [liveCopy()],
@@ -1672,7 +1680,8 @@ describe('per-copy album switcher and admin merge', () => {
 				items: params.mbid === copy2Id ? [copy2Track] : [copy1Track],
 				total: 1,
 				offset: 0,
-				limit: 500
+				limit: 500,
+				verified_track_ids: []
 			}),
 			'GET /api/v3/library/albums/{album_id}/edition': ({ params }) => ({
 				album_id: params.album_id,

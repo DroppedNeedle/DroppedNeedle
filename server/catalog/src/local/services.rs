@@ -683,6 +683,26 @@ async fn favorites_for(
         .map_err(LibraryFailure::from)
 }
 
+/// Track records as the caller sees them, in order: each with whether the
+/// caller favorited it and whether its album's cover is known missing.
+pub(crate) async fn track_views(
+    deps: &LibraryDeps,
+    user_id: &str,
+    records: Vec<TrackRecord>,
+) -> Result<Vec<TrackView>, LibraryFailure> {
+    let ids: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
+    let favorites = favorites_for(deps, user_id, "track", &ids).await?;
+    let missing = track_albums_missing_art(deps, &records).await?;
+    Ok(records
+        .into_iter()
+        .map(|record| {
+            let favorite = favorites.contains(&record.id);
+            let art_missing = missing.contains(&record.album_id);
+            TrackView::from((record, favorite, art_missing))
+        })
+        .collect())
+}
+
 /// The catalog album an id names now. A merged or retired album's old id
 /// answers for the album it was merged into. Unknown ids are 404.
 async fn album_record(deps: &LibraryDeps, id: &str) -> Result<AlbumRecord, LibraryFailure> {
@@ -872,21 +892,12 @@ pub async fn album_tracks(
     let (limit, offset) = page(query.limit, query.offset, 200, 1000)?;
     let album = album_record(deps, album_id).await?;
     let (records, total) = deps.catalog.album_tracks(&album.id, limit, offset).await?;
-    let ids: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
-    let favorites = favorites_for(deps, user_id, "track", &ids).await?;
-    let missing = track_albums_missing_art(deps, &records).await?;
     Ok(TrackPage {
-        items: records
-            .into_iter()
-            .map(|record| {
-                let favorite = favorites.contains(&record.id);
-                let art_missing = missing.contains(&record.album_id);
-                TrackView::from((record, favorite, art_missing))
-            })
-            .collect(),
+        items: track_views(deps, user_id, records).await?,
         total,
         offset,
         limit,
+        verified_track_ids: deps.catalog.verified_tracks(&album.id).await?,
     })
 }
 
@@ -1407,21 +1418,10 @@ pub(crate) async fn list_smart_tracks(
         .catalog
         .list_tracks(&filter, sort, descending, limit, &after)
         .await?;
-    let ids: Vec<String> = page.items.iter().map(|record| record.id.clone()).collect();
-    let favorites = favorites_for(deps, user_id, "track", &ids).await?;
-    let missing = track_albums_missing_art(deps, &page.items).await?;
     Ok(TrackListPage {
         server_plays: None,
         play_stats: None,
-        items: page
-            .items
-            .into_iter()
-            .map(|record| {
-                let favorite = favorites.contains(&record.id);
-                let art_missing = missing.contains(&record.album_id);
-                TrackView::from((record, favorite, art_missing))
-            })
-            .collect(),
+        items: track_views(deps, user_id, page.items).await?,
         total: page.total,
         next: next_cursor(order, &after, None, page.next),
     })

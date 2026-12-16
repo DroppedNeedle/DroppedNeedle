@@ -82,6 +82,8 @@ export type LocalAlbumMatch = {
 	tracks: LocalTrackInfo[];
 	total_size_bytes: number;
 	primary_format?: string | null;
+	/** The tracks whose recording is verified: only these have other copies to find. */
+	verified_track_ids?: string[];
 };
 
 /** A held file with the entry it belongs to, as an album page's track row shows it. */

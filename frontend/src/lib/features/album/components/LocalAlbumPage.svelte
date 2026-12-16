@@ -66,6 +66,7 @@
 		notesByFile
 	} from './albumEdition';
 	import AddToPlaylistModal from '$lib/features/playlists/components/AddToPlaylistModal.svelte';
+	import TrackCopiesDialog from './TrackCopiesDialog.svelte';
 	import { getTrackContextMenuItems } from './albumPlaybackHandlers';
 	import type { QueueItem } from '$lib/features/player/playback/types';
 	import { authStore } from '$lib/stores/authStore.svelte';
@@ -160,6 +161,9 @@
 
 	let tagEditorTrack = $state<TrackView | null>(null);
 	let tagEditorOpen = $state(false);
+	// The track whose other copies are shown, '' while none.
+	let copiesTrackId = $state('');
+	const verifiedTrackIds = $derived(new Set(tracksQuery.data?.verified_track_ids ?? []));
 
 	function openTagEditor(track: TrackView): void {
 		tagEditorTrack = track;
@@ -199,7 +203,8 @@
 			playlistModal,
 			downloadAllowed,
 			undefined,
-			shareLink.can ? () => void shareLink.share('track', track.id) : undefined
+			shareLink.can ? () => void shareLink.share('track', track.id) : undefined,
+			verifiedTrackIds.has(track.id) ? () => (copiesTrackId = track.id) : undefined
 		);
 		if (authStore.isAdmin) {
 			items.push({
@@ -590,6 +595,9 @@
 		{/if}
 		<AddToPlaylistModal bind:this={playlistModal} />
 		<ShareLinkModal link={shareLink} />
+		{#if copiesTrackId}
+			<TrackCopiesDialog trackId={copiesTrackId} onclose={() => (copiesTrackId = '')} />
+		{/if}
 		{#if authStore.isAdmin && tagEditorTrack}
 			{#key tagEditorTrack.id}
 				<TagEditor track={tagEditorTrack} bind:open={tagEditorOpen} />

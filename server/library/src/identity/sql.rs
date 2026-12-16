@@ -544,10 +544,10 @@ droppedneedle_kernel::sql! {
              OR local_album_external_identities.decision_source IN " + REVISABLE;
     /// Save a track's match, guarded like the album's.
     pub(super) SAVE_TRACK_IDENTITY = "INSERT INTO local_track_external_identities \
-             (local_track_id, provider, recording_mbid, release_track_mbid, decision_source, \
-             selected_at, row_revision) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+             (local_track_id, provider, recording_mbid, release_mbid, release_track_mbid, \
+             decision_source, selected_at, row_revision) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
              ON CONFLICT (local_track_id, provider) DO UPDATE SET \
-             recording_mbid = excluded.recording_mbid, \
+             recording_mbid = excluded.recording_mbid, release_mbid = excluded.release_mbid, \
              release_track_mbid = excluded.release_track_mbid, \
              decision_source = excluded.decision_source, \
              selected_at = excluded.selected_at, row_revision = excluded.row_revision \
@@ -735,8 +735,8 @@ droppedneedle_kernel::sql! {
              row_revision FROM local_album_external_identities \
              WHERE local_album_id = ?1 AND provider = ?2";
     /// One track's match (`?1`, provider `?2`).
-    pub(super) TRACK_IDENTITY = "SELECT recording_mbid, release_track_mbid, decision_source, \
-             row_revision FROM local_track_external_identities \
+    pub(super) TRACK_IDENTITY = "SELECT recording_mbid, release_mbid, release_track_mbid, \
+             decision_source, row_revision FROM local_track_external_identities \
              WHERE local_track_id = ?1 AND provider = ?2";
     /// The album's match row (`?1`, provider `?2`), every column an undo
     /// puts back.
@@ -1515,6 +1515,7 @@ droppedneedle_kernel::sql! {
     }
     pub(super) row TrackIdentityRow for [TRACK_IDENTITY] {
         recording_mbid: String,
+        release_mbid: Option<String>,
         release_track_mbid: Option<String>,
         decision_source: DecisionSource,
         row_revision: i64,

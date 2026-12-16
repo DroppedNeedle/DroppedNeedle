@@ -686,7 +686,8 @@ export function createAlbumPageState(
 		resolvedJellyfin: RemoteTrack | null,
 		resolvedNavidrome: RemoteTrack | null = null,
 		resolvedPlex: RemoteTrack | null = null,
-		onShare?: () => void
+		onShare?: () => void,
+		onFindCopies?: () => void
 	): MenuItem[] {
 		if (!album) return [];
 		return getTrackContextMenuItemsImpl(
@@ -701,7 +702,8 @@ export function createAlbumPageState(
 			authStore.isTrusted
 				? (fileId: string) => openRemoveFileDialog(fileId, track.title)
 				: undefined,
-			onShare
+			onShare,
+			onFindCopies
 		);
 	}
 

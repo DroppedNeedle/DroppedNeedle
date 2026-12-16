@@ -72,13 +72,13 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 229);
+    assert_eq!(table_names(&connection).len(), 230);
     assert_eq!(
         scalar(
             &connection,
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'"
         ),
-        86
+        101
     );
 
     let catalog: (i64, i64) = connection
@@ -658,6 +658,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0221_live_event_providers.sql",
         "ef4e8648ca0c5a63fdc1e920ed778fe8314c8ed5d8fbb1d78ebe1ce25f597486",
     ),
+    (
+        "0222_verified_recordings.sql",
+        "15f02c850d9e8f33bdf56f8403020a518b7084ad4871d267e8abf0fee8ee6619",
+    ),
 ];
 
 /// 0221 keys live-event cursors and resolutions by source and admits
@@ -782,6 +786,298 @@ fn live_event_providers_upgrade_keys_cursor_and_resolutions_by_source() {
              VALUES ('jambase', 'e2', 'a', 'A', 'Gig', '2027-01-01', 'mbid', 1, 2);",
     )
     .expect("0221 lets jambase through");
+}
+
+/// 0222 places downloaded tracks on their album's release and keeps
+/// `library_track_recordings` equal to the strict rule: an accepted album
+/// (the identity crate's own `accepted!`) on a live album, and the track
+/// placed on that release with a release track and a well-formed recording.
+/// Every write kind the triggers follow keeps it equal, and writes that
+/// cannot change it (an availability flip, a reseal, a refresh of an
+/// unchanged album) write no map row.
+#[test]
+fn track_recordings_upgrade_follows_the_rule() {
+    const REC_A: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+    const REC_B: &str = "AAAAAAAA-0000-4000-8000-000000000002";
+    const REC_C: &str = "aaaaaaaa-0000-4000-8000-000000000003";
+    let at = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 222)
+        .expect("migration 222");
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    let albums = [
+        "ok", "land", "detached", "unsure", "custom", "retired", "tags", "new",
+    ];
+    for album in albums {
+        conn.execute(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                 album_artist_id, grouping_source, created_at, updated_at)
+             VALUES (?1, 'r', ?1, ?1, ?1, '00000000-0000-4000-8000-000000000002',
+                 'automatic', 1, 1)",
+            [album],
+        )
+        .unwrap();
+    }
+    // (track, album, recording, release, release track, decision source);
+    // an empty recording means no identity row, only a tag.
+    let tracks = [
+        ("t-ok", "ok", REC_A, "R1", "rt", "automatic"),
+        ("t-upper", "ok", REC_B, " r1 ", "rt", "manual"),
+        ("t-unplaced", "ok", REC_C, "R1", " ", "automatic"),
+        ("t-other", "ok", REC_C, "R9", "rt", "automatic"),
+        ("t-badrec", "ok", "not-a-recording", "R1", "rt", "automatic"),
+        ("t-land", "land", REC_A, "", "rt", "automatic"),
+        ("t-land-person", "land", REC_C, "", "rt", "manual"),
+        ("t-detached", "detached", REC_A, "R1", "rt", "automatic"),
+        ("t-unsure", "unsure", REC_A, "R1", "rt", "automatic"),
+        ("t-custom", "custom", REC_A, "R1", "rt", "automatic"),
+        ("t-retired", "retired", REC_A, "R1", "rt", "automatic"),
+        ("t-tags", "tags", "", "", "", ""),
+        ("t-new", "new", REC_C, "R5", "rt", "automatic"),
+    ];
+    for (track, album, recording, release, release_track, source) in tracks {
+        conn.execute(
+            "INSERT INTO local_tracks (id, local_album_id, root_id, file_path,
+                 relative_path, path_hash, file_size_bytes, file_mtime_ns,
+                 stat_revision, title, title_folded, album_title, album_title_folded,
+                 file_format, ingest_source, imported_at, membership_source,
+                 availability, embedded_recording_mbid)
+             VALUES (?1, ?2, 'r', '/m/' || ?1, ?1, ?1, 1, 1, 's', 'T', 't', 'A', 'a',
+                 'flac', 'scan', 1, 'automatic', 'indexed', ?3)",
+            [track, album, REC_A],
+        )
+        .unwrap();
+        if recording.is_empty() {
+            continue;
+        }
+        conn.execute(
+            "INSERT INTO local_track_external_identities (local_track_id, provider,
+                 recording_mbid, release_mbid, release_track_mbid, decision_source,
+                 selected_at)
+             VALUES (?1, 'musicbrainz', ?2, NULLIF(?3, ''), ?4, ?5, 1)",
+            [track, recording, release, release_track, source],
+        )
+        .unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'Admin', 1);
+         INSERT INTO local_album_external_identities (local_album_id, provider,
+             release_group_mbid, release_mbid, decision_source, selected_at)
+         VALUES ('ok', 'musicbrainz', 'G', 'R1', 'automatic', 1),
+                ('land', 'musicbrainz', 'G', 'R2', 'automatic', 1),
+                ('detached', 'musicbrainz', 'G', 'R1', 'manual', 1),
+                ('unsure', 'musicbrainz', 'G', 'R1', 'automatic', 1),
+                ('custom', 'musicbrainz', 'G', 'R1', 'manual', 1),
+                ('retired', 'musicbrainz', 'G', 'R1', 'automatic', 1);
+         INSERT INTO library_album_match_state (local_album_id, state, reason_code, updated_at)
+         VALUES ('detached', 'unmatched', 'DETACHED_BY_PERSON', 1),
+                ('unsure', 'unconfirmed', 'UNCONFIRMED_MATCH', 1);
+         INSERT INTO library_custom_edition_manifests (id, local_album_id, version,
+             release_group_mbid, album_title, album_artist_name, source_album_revision,
+             input_revision, content_hash, sealed_by_user_id, sealed_at)
+         VALUES ('m1', 'custom', 1, 'G', 'A', 'Artist', 1, 'i', 'h', 'u1', 1);
+         INSERT INTO library_custom_edition_active (local_album_id, manifest_id, activated_at)
+         VALUES ('custom', 'm1', 1);
+         UPDATE local_albums SET retired_into_album_id = 'ok' WHERE id = 'retired';",
+    )
+    .unwrap();
+
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&conn, "PRAGMA user_version"), 222);
+    let map = |conn: &Connection| {
+        texts(
+            conn,
+            "SELECT local_track_id || ' ' || recording_mbid FROM library_track_recordings
+             ORDER BY 1",
+            [],
+        )
+    };
+    let oracle_sql = concat!(
+        "SELECT ti.local_track_id || ' ' || lower(ti.recording_mbid) \
+         FROM local_track_external_identities ti \
+         JOIN local_tracks t ON t.id = ti.local_track_id \
+         JOIN local_albums a ON a.id = t.local_album_id \
+         JOIN local_album_external_identities ae \
+           ON ae.local_album_id = t.local_album_id AND ae.provider = 'musicbrainz' \
+         WHERE ti.provider = 'musicbrainz' AND a.retired_into_album_id IS NULL AND ",
+        droppedneedle_library::accepted!("ae"),
+        " AND lower(ti.recording_mbid) GLOB '",
+        droppedneedle_library::mbid_shape!(),
+        "' AND trim(COALESCE(ti.release_track_mbid, '')) <> '' \
+         AND lower(trim(COALESCE(ti.release_mbid, ''))) \
+           = lower(trim(COALESCE(ae.release_mbid, ''))) \
+         ORDER BY 1"
+    );
+    let oracle = |conn: &Connection| texts(conn, oracle_sql, []);
+    let lower_b = REC_B.to_lowercase();
+    assert_eq!(
+        map(&conn),
+        [
+            format!("t-land {REC_A}"),
+            format!("t-ok {REC_A}"),
+            format!("t-upper {lower_b}"),
+        ],
+        "a landed track maps; flagged, custom, retired, unplaced, mismatched \
+         and tags-only tracks do not"
+    );
+    assert_eq!(map(&conn), oracle(&conn));
+    assert_eq!(
+        texts(
+            &conn,
+            "SELECT local_track_id || ' ' || COALESCE(release_mbid, '-')
+             FROM local_track_external_identities WHERE local_track_id LIKE 't-land%'
+             ORDER BY 1",
+            [],
+        ),
+        ["t-land R2", "t-land-person -"],
+        "only automatic landed rows take the album's release"
+    );
+
+    // Every write kind the triggers follow, checked against the oracle.
+    for (step, sql) in [
+        (
+            "track identity insert",
+            "INSERT INTO local_track_external_identities (local_track_id, provider,
+                 recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at)
+             VALUES ('t-tags', 'musicbrainz', 'aaaaaaaa-0000-4000-8000-000000000003', 'R1',
+                 'rt', 'automatic', 1);
+             UPDATE local_tracks SET local_album_id = 'ok' WHERE id = 't-tags';",
+        ),
+        (
+            "track identity release",
+            "UPDATE local_track_external_identities SET release_mbid = 'R1'
+             WHERE local_track_id = 't-other'",
+        ),
+        (
+            "track identity recording",
+            "UPDATE local_track_external_identities
+             SET recording_mbid = 'aaaaaaaa-0000-4000-8000-000000000009'
+             WHERE local_track_id = 't-ok'",
+        ),
+        (
+            "track identity unplaced",
+            "UPDATE local_track_external_identities SET release_track_mbid = NULL
+             WHERE local_track_id = 't-other'",
+        ),
+        (
+            "track identity delete",
+            "DELETE FROM local_track_external_identities WHERE local_track_id = 't-upper'",
+        ),
+        (
+            "track moves",
+            "UPDATE local_tracks SET local_album_id = 'ok' WHERE id = 't-detached';
+             UPDATE local_tracks SET local_album_id = 'custom' WHERE id = 't-ok';",
+        ),
+        (
+            "album retired",
+            "UPDATE local_albums SET retired_into_album_id = 'ok' WHERE id = 'land'",
+        ),
+        (
+            "album back",
+            "UPDATE local_albums SET retired_into_album_id = NULL WHERE id = 'retired'",
+        ),
+        (
+            "album identity insert",
+            "INSERT INTO local_album_external_identities (local_album_id, provider,
+                 release_group_mbid, release_mbid, decision_source, selected_at)
+             VALUES ('new', 'musicbrainz', 'G', 'R5', 'automatic', 1)",
+        ),
+        (
+            "album identity release",
+            "UPDATE local_album_external_identities SET release_mbid = 'R6'
+             WHERE local_album_id = 'new'",
+        ),
+        (
+            "album identity release back",
+            "UPDATE local_album_external_identities SET release_mbid = 'r5'
+             WHERE local_album_id = 'new'",
+        ),
+        (
+            "album identity delete",
+            "DELETE FROM local_album_external_identities WHERE local_album_id = 'new'",
+        ),
+        (
+            "flag insert",
+            "INSERT INTO library_album_match_state (local_album_id, state, reason_code,
+                 updated_at) VALUES ('ok', 'unconfirmed', 'UNCONFIRMED_MATCH', 1)",
+        ),
+        (
+            "flag moves",
+            "UPDATE library_album_match_state SET local_album_id = 'new'
+             WHERE local_album_id = 'ok'",
+        ),
+        (
+            "flag delete",
+            "DELETE FROM library_album_match_state WHERE local_album_id IN ('new', 'unsure')",
+        ),
+        (
+            "custom edition delete",
+            "DELETE FROM library_custom_edition_active WHERE local_album_id = 'custom'",
+        ),
+        (
+            "custom edition insert",
+            "INSERT INTO library_custom_edition_active (local_album_id, manifest_id,
+                 activated_at) VALUES ('ok', 'm1', 1)",
+        ),
+        (
+            "custom edition moves",
+            "UPDATE library_custom_edition_active SET local_album_id = 'unsure'
+             WHERE local_album_id = 'ok'",
+        ),
+    ] {
+        let before = map(&conn);
+        conn.execute_batch(sql).unwrap();
+        assert_ne!(map(&conn), before, "{step} changes the map");
+        assert_eq!(map(&conn), oracle(&conn), "{step}");
+    }
+
+    // Writes that cannot change the map write none of its rows.
+    conn.execute_batch(
+        "CREATE TEMP TABLE map_writes (n INTEGER);
+         CREATE TEMP TRIGGER map_insert AFTER INSERT ON main.library_track_recordings
+         BEGIN INSERT INTO map_writes VALUES (1); END;
+         CREATE TEMP TRIGGER map_update AFTER UPDATE ON main.library_track_recordings
+         BEGIN INSERT INTO map_writes VALUES (1); END;
+         CREATE TEMP TRIGGER map_delete AFTER DELETE ON main.library_track_recordings
+         BEGIN INSERT INTO map_writes VALUES (1); END;",
+    )
+    .unwrap();
+    for (step, sql) in [
+        (
+            "availability flip",
+            "UPDATE local_tracks SET availability = 'missing' WHERE local_album_id = 'ok';
+             UPDATE local_tracks SET availability = 'indexed' WHERE local_album_id = 'ok';",
+        ),
+        (
+            "reseal",
+            "UPDATE local_track_external_identities
+             SET row_revision = row_revision + 1, recording_mbid = recording_mbid,
+                 release_mbid = release_mbid, decision_source = 'manual'",
+        ),
+        (
+            "album reseal",
+            "UPDATE local_album_external_identities
+             SET row_revision = row_revision + 1, release_mbid = release_mbid",
+        ),
+        (
+            "album refresh",
+            "INSERT INTO library_track_recordings_refresh VALUES (NULL, 'ok')",
+        ),
+    ] {
+        let before = map(&conn);
+        assert!(!before.is_empty());
+        conn.execute_batch(sql).unwrap();
+        assert_eq!(map(&conn), before, "{step}");
+        assert_eq!(
+            scalar(&conn, "SELECT COUNT(*) FROM map_writes"),
+            0,
+            "{step}"
+        );
+    }
 }
 
 /// 0219 adds optimistic revision tracking and time-bounded create-retry
@@ -7078,6 +7374,7 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("library_track_management_state", "baseline_id", "library_management_baselines", "RESTRICT"),
     ("library_track_management_state", "last_operation_job_id", "library_operation_jobs", "RESTRICT"),
     ("library_track_management_state", "local_track_id", "local_tracks", "RESTRICT"),
+    ("library_track_recordings", "local_track_id", "local_tracks", "CASCADE"),
     ("library_user_album_plays", "local_album_id", "local_albums", "CASCADE"),
     ("library_work_control", "requested_by_user_id", "auth_users", "SET NULL"),
     ("local_album_aliases", "local_album_id", "local_albums", "RESTRICT"),

@@ -489,6 +489,7 @@ async fn automatic_pass_skips_protected_track_rows() {
             local_track_id: "t2".to_owned(),
             provider: "musicbrainz".to_owned(),
             recording_mbid: Some(RECORDING_2.to_owned()),
+            release_mbid: None,
             release_track_mbid: None,
             decision_source: DecisionSource::Manual,
             row_revision: 7,
@@ -2415,6 +2416,7 @@ fn a_continuation_backlog_moves_in_bounded_turns() {
             local_track_id: "t1".to_owned(),
             provider: "musicbrainz".to_owned(),
             recording_mbid: Some(RECORDING_1.to_owned()),
+            release_mbid: None,
             release_track_mbid: Some("rt-1".to_owned()),
             decision_source: DecisionSource::Automatic,
             row_revision: 1,
@@ -3241,6 +3243,7 @@ fn resealing_an_unchanged_match_writes_nothing() {
                 local_track_id: (*file).to_owned(),
                 provider: "musicbrainz".to_owned(),
                 recording_mbid: Some((*recording).to_owned()),
+                release_mbid: None,
                 release_track_mbid: Some(format!("rt-{file}")),
                 decision_source: DecisionSource::Automatic,
                 row_revision: 0,
@@ -3357,6 +3360,7 @@ fn resealing_the_held_release_keeps_its_bookkeeping_and_revisions() {
                 local_track_id: (*file).to_owned(),
                 provider: "musicbrainz".to_owned(),
                 recording_mbid: Some((*recording).to_owned()),
+                release_mbid: None,
                 release_track_mbid: Some(format!("rt-{file}")),
                 decision_source: DecisionSource::Automatic,
                 row_revision: 0,
@@ -3470,6 +3474,7 @@ fn an_automatic_placement_never_takes_a_persons_track() {
             local_track_id: "t2".to_owned(),
             provider: "musicbrainz".to_owned(),
             recording_mbid: Some(RECORDING_2.to_owned()),
+            release_mbid: None,
             release_track_mbid: Some("rt-t2".to_owned()),
             decision_source: DecisionSource::Automatic,
             row_revision: 1,
@@ -3512,6 +3517,7 @@ fn an_admin_undo_keeps_the_persons_undo() {
                     local_track_id: track.to_owned(),
                     provider: "musicbrainz".to_owned(),
                     recording_mbid: Some(RECORDING_1.to_owned()),
+                    release_mbid: None,
                     release_track_mbid: Some(format!("rt-{track}")),
                     decision_source: DecisionSource::Automatic,
                     row_revision: 1,
@@ -3618,6 +3624,7 @@ fn an_admin_undo_keeps_the_persons_undo() {
             local_track_id: "t3".to_owned(),
             provider: "musicbrainz".to_owned(),
             recording_mbid: Some(RECORDING_1.to_owned()),
+            release_mbid: None,
             release_track_mbid: Some("rt-t3".to_owned()),
             decision_source: DecisionSource::Automatic,
             row_revision: 1,
@@ -3754,7 +3761,9 @@ fn an_automatic_edition_undo_outlives_a_later_track() {
 
 /// A download landing on an album a person detached, or on a guess the
 /// files' tags contradict, keeps the album's row and flag as they are: the
-/// landing adds its files and their recordings only.
+/// landing adds its files and their recordings only, dropping a placement
+/// left from an earlier match. A landing on an album with no flag places
+/// its file on the release it names.
 #[test]
 fn a_landing_keeps_a_detach_and_a_named_group_flag() {
     use droppedneedle_library::identity::{ImportedFile, ReleaseIdentity, adopt_import};
@@ -3772,6 +3781,7 @@ fn a_landing_keeps_a_detach_and_a_named_group_flag() {
     // would otherwise take as confirming it.
     tagged_album(&rig, "album-1", "t1", GROUP_A);
     tagged_album(&rig, "album-2", "t2", GROUP_B);
+    tagged_album(&rig, "album-3", "t3", GROUP_A);
     rig.run(&format!(
         "INSERT INTO library_album_match_state (local_album_id, state, reason_code, \
          candidates_json, updated_at) VALUES \
@@ -3779,9 +3789,21 @@ fn a_landing_keeps_a_detach_and_a_named_group_flag() {
          ('album-2', 'unconfirmed', 'NAMED_GROUP_DIFFERS', '[]', 0); \
          INSERT INTO local_album_external_identities (local_album_id, provider, \
          release_group_mbid, release_mbid, decision_source, selected_at, row_revision) \
-         VALUES ('album-2', 'musicbrainz', '{GROUP_A}', '{RELEASE_A1}', 'automatic', 0, 1);"
+         VALUES ('album-2', 'musicbrainz', '{GROUP_A}', '{RELEASE_A1}', 'automatic', 0, 1); \
+         INSERT INTO local_track_external_identities (local_track_id, provider, \
+         recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at, \
+         row_revision) VALUES ('t2', 'musicbrainz', '{RECORDING_1}', '{RELEASE_A1}', \
+         'rt-old', 'automatic', 0, 1);"
     ));
-    for (album, track) in [("album-1", "t1"), ("album-2", "t2")] {
+    for (album, track, placed) in [
+        ("album-1", "t1", "- - -/- automatic 1"),
+        ("album-2", "t2", "- - -/- automatic 2"),
+        (
+            "album-3",
+            "t3",
+            &format!("{RELEASE_A1} rt-landed -/- automatic 1"),
+        ),
+    ] {
         let before: Vec<String> = rig
             .identity_tables(album)
             .into_iter()
@@ -3802,16 +3824,19 @@ fn a_landing_keeps_a_detach_and_a_named_group_flag() {
         });
         assert_eq!(adopted, Ok(()));
         let tables = rig.identity_tables(album);
+        assert!(
+            tables.contains(&format!("track {track} {RECORDING_1} {placed}")),
+            "{album}: {tables:?}"
+        );
+        if album == "album-3" {
+            continue;
+        }
         let after: Vec<String> = tables
             .iter()
             .filter(|line| !line.starts_with("track "))
             .cloned()
             .collect();
         assert_eq!(after, before, "{album}");
-        assert!(
-            tables.contains(&format!("track {track} {RECORDING_1} - - -/- automatic 1")),
-            "{album}: {tables:?}"
-        );
     }
 }
 
@@ -3837,6 +3862,7 @@ fn no_revisable_row_is_left_on_a_release_the_album_left() {
         local_track_id: file.to_owned(),
         provider: "musicbrainz".to_owned(),
         recording_mbid: Some(recording.to_owned()),
+        release_mbid: None,
         release_track_mbid: Some(format!("rt-{file}")),
         decision_source: DecisionSource::Automatic,
         row_revision: 1,
@@ -4086,6 +4112,7 @@ fn album_history_lists_sealed_editions_and_a_withdrawn_match() {
                     local_track_id: "t1".to_owned(),
                     provider: "musicbrainz".to_owned(),
                     recording_mbid: Some(RECORDING_1.to_owned()),
+                    release_mbid: None,
                     release_track_mbid: Some("rt-t1".to_owned()),
                     decision_source: DecisionSource::Automatic,
                     row_revision: 1,
@@ -4833,6 +4860,7 @@ async fn person_commands_leave_what_their_rule_says() {
                         local_track_id: track.to_owned(),
                         provider: "musicbrainz".to_owned(),
                         recording_mbid: Some(RECORDING_1.to_owned()),
+                        release_mbid: None,
                         release_track_mbid: Some(format!("rt-{track}")),
                         decision_source: DecisionSource::Automatic,
                         row_revision: 1,

@@ -1,0 +1,160 @@
+<!--
+	"Other copies" of a verified track: this copy in an inset panel, then
+	every other playable copy of the same recording, each linking to its
+	album page. Stars are read only and come from the shared ratings cache,
+	so a rating changed anywhere shows here. Mounted while open; `onclose`
+	unmounts it.
+-->
+<script lang="ts">
+	import { Layers } from 'lucide-svelte';
+	import Modal from '$lib/ui/Modal.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import RatingStars from '$lib/ui/RatingStars.svelte';
+	import AlbumImage from '$lib/media/AlbumImage.svelte';
+	import {
+		cachedTrackRatings,
+		warmTrackRatings
+	} from '$lib/features/library/queries/ratings.svelte';
+	import type { TrackView } from '$lib/features/library/queries/types';
+	import { albumCopyHref, localAlbumHref } from '$lib/utils/entityRoutes';
+	import { getTrackCopiesQuery } from '../queries/trackCopies.svelte';
+
+	interface Props {
+		/** The verified track the menu was opened on. */
+		trackId: string;
+		onclose: () => void;
+	}
+
+	let { trackId, onclose }: Props = $props();
+
+	let open = $state(true);
+	const query = getTrackCopiesQuery(() => trackId);
+	const ids = $derived((query.data?.copies ?? []).map((copy) => copy.track.id));
+	const ratings = $derived(cachedTrackRatings(ids));
+	$effect(() => warmTrackRatings(ids));
+
+	function place(track: TrackView): string {
+		return track.disc_number > 1
+			? `Disc ${track.disc_number}, track ${track.track_number}`
+			: `Track ${track.track_number}`;
+	}
+
+	function quality(track: TrackView): string {
+		const format = track.format.toUpperCase();
+		if (track.bit_depth && track.sample_rate) {
+			const khz = track.sample_rate / 1000;
+			return `${format} · ${track.bit_depth}-bit / ${Number.isInteger(khz) ? khz : khz.toFixed(1)} kHz`;
+		}
+		return track.bit_rate ? `${format} · ${track.bit_rate} kbps` : format;
+	}
+
+	function albumLink(track: TrackView): string {
+		return track.release_group_mbid
+			? albumCopyHref(track.release_group_mbid, track.album_id)
+			: localAlbumHref(track.album_id);
+	}
+</script>
+
+{#snippet cover(track: TrackView)}
+	<span class="relative size-11 shrink-0 sm:size-12">
+		<AlbumImage
+			albumId={track.album_id}
+			mbid={track.release_group_mbid ?? ''}
+			available={track.cover_available}
+			artMissing={track.art_missing}
+			alt=""
+			size="full"
+			requestSize={250}
+			rounded="md"
+			className="size-11 sm:size-12"
+		/>
+	</span>
+{/snippet}
+
+{#snippet meta(parts: (string | number | null | undefined)[])}
+	<p class="text-xs text-muted">
+		{#each parts.filter((part) => part !== null && part !== undefined && part !== '') as part, index (index)}
+			{#if index > 0}<span aria-hidden="true">&nbsp;·&nbsp;</span>{/if}{part}
+		{/each}
+	</p>
+{/snippet}
+
+<Modal bind:open title="Other copies" size="md" closeButton icon={Layers} {onclose}>
+	<QueryBoundary {query} what="the other copies">
+		{#snippet loading()}
+			<div class="space-y-3" aria-hidden="true">
+				<div class="skeleton h-16 w-full rounded-box"></div>
+				<div class="skeleton h-14 w-full rounded-box"></div>
+				<div class="skeleton h-14 w-full rounded-box"></div>
+			</div>
+		{/snippet}
+		{#snippet children(found)}
+			{@const mine = found.copies.find((copy) => copy.this_copy)?.track}
+			{@const others = found.copies.filter((copy) => !copy.this_copy)}
+			<div class="space-y-4">
+				{#if mine}
+					<section
+						aria-label="This copy"
+						class="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-3 rounded-box border border-line bg-base-300 p-3 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-center"
+					>
+						{@render cover(mine)}
+						<div class="min-w-0">
+							<p class="text-sm font-semibold text-base-content">{mine.title}</p>
+							{@render meta([mine.artist_name, mine.album_title, place(mine)])}
+							<p class="mt-0.5 font-mono text-xs text-muted tabular-nums">{quality(mine)}</p>
+						</div>
+						<RatingStars
+							readonly
+							value={ratings.get(mine.id) ?? 0}
+							label={mine.title}
+							class="col-start-2 sm:col-start-auto"
+						/>
+					</section>
+				{/if}
+				{#if others.length === 0}
+					<div class="grid justify-items-center gap-2 px-2 py-6 text-center">
+						<Layers class="size-8 text-muted" aria-hidden="true" />
+						<p class="text-sm font-semibold text-muted">
+							No other copies of this recording in your library
+						</p>
+					</div>
+				{:else}
+					<div>
+						<p class="font-mono text-xs font-semibold tracking-[0.16em] text-muted uppercase">
+							{others.length === 1 ? '1 other copy' : `${others.length} other copies`}
+						</p>
+						<ul class="mt-2 divide-y divide-line border-y border-line">
+							{#each others as { track } (track.id)}
+								<li
+									class="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-3 px-1 py-2.5 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-center"
+								>
+									{@render cover(track)}
+									<div class="min-w-0">
+										<p class="text-sm font-semibold text-base-content">
+											<a
+												href={albumLink(track)}
+												class="hover:underline"
+												onclick={() => (open = false)}
+											>
+												{track.album_title}
+											</a>
+										</p>
+										{@render meta([track.artist_name, track.year, place(track)])}
+										<p class="mt-0.5 font-mono text-xs text-muted tabular-nums">{quality(track)}</p>
+									</div>
+									<RatingStars
+										readonly
+										quiet
+										value={ratings.get(track.id) ?? 0}
+										label={track.album_title}
+										class="col-start-2 sm:col-start-auto"
+									/>
+								</li>
+							{/each}
+						</ul>
+					</div>
+				{/if}
+			</div>
+		{/snippet}
+	</QueryBoundary>
+</Modal>

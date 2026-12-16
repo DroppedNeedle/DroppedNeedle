@@ -138,6 +138,9 @@ pub struct TrackIdentity {
     pub local_track_id: String,
     pub provider: String,
     pub recording_mbid: Option<String>,
+    /// The release the track is placed on: set exactly when
+    /// `release_track_mbid` is.
+    pub release_mbid: Option<String>,
     pub release_track_mbid: Option<String>,
     pub decision_source: DecisionSource,
     pub row_revision: u64,

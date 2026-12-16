@@ -118,6 +118,7 @@ pub(crate) fn read_track_identity(
             local_track_id: local_track_id.to_owned(),
             provider: PROVIDER.to_owned(),
             recording_mbid: Some(row.recording_mbid),
+            release_mbid: row.release_mbid,
             release_track_mbid: row.release_track_mbid,
             decision_source: row.decision_source,
             row_revision: row.row_revision as u64,

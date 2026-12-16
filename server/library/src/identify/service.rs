@@ -1068,6 +1068,10 @@ impl IdentifyService {
                     local_track_id: track.local_track_id.clone(),
                     provider: "musicbrainz".to_owned(),
                     recording_mbid: Some(track.recording_mbid.clone()?),
+                    release_mbid: track
+                        .release_track_mbid
+                        .as_ref()
+                        .and(winner.release_mbid.clone()),
                     release_track_mbid: track.release_track_mbid.clone(),
                     decision_source: DecisionSource::Automatic,
                     row_revision: 1,
