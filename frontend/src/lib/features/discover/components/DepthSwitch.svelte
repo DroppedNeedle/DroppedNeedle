@@ -28,11 +28,10 @@
 	const meaning = $derived(DEPTHS.find((each) => each.value === depth) ?? DEPTHS[1]);
 
 	function choose(next: Depth) {
-		const prefs = prefsQuery.data;
-		if (!prefs || save.isPending || next === depth) return;
+		if (!prefsQuery.data || save.isPending || next === depth) return;
 		chosen = next;
 		save.mutate(
-			{ ...prefs, depth: next },
+			{ depth: next },
 			{
 				onSuccess: () => (changed = true),
 				onError: () => (chosen = null)
