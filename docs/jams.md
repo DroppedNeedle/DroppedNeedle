@@ -89,7 +89,7 @@ By default only you control playback and the order of the songs. Turn on **Other
 
 ## Guests
 
-If share links are on under Settings > Connect Apps and you are an admin or a trusted user who may download, you can make a guest link for your Jam. Anyone with the link and its 6-digit code joins without an account.
+If share links are on under Settings > Sign-in and access and you are an admin or a trusted user who may download, you can make a guest link for your Jam. Anyone with the link and its 6-digit code joins without an account.
 
 - **What guests see:** what plays now, what is next, their own songs, and a search over every title and artist in the library. Guests never hear audio, see covers, or see other people's names. Guest searches stay in your library and call no outside service.
 - **Changing the code:** **New code**, or taking a joined guest out, picks a new 6-digit code and clears anyone waiting at the door. Guests who are already in stay in.

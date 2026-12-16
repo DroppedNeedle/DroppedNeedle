@@ -83,7 +83,7 @@ impl LiveYouTube {
         };
         found.map_err(|error| match error {
             YoutubeError::NotConfigured(_) => ProviderFailure::not_configured(
-                "YouTube search needs an API key under Settings > YouTube.",
+                "YouTube search needs an API key under Settings > Services, YouTube.",
             ),
             YoutubeError::QuotaExhausted => ProviderFailure::Exhausted(
                 "Today's YouTube search quota is used up; it resets at 08:00 UTC.".to_owned(),

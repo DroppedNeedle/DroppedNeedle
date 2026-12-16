@@ -4783,7 +4783,7 @@
             }
           },
           "409": {
-            "description": "The server has no HTTPS public address for this origin; an admin adds it under Settings, Security",
+            "description": "The server has no HTTPS public address for this origin; an admin adds it under Settings, Network",
             "content": {
               "application/json": {
                 "schema": {

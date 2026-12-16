@@ -346,7 +346,7 @@ pub async fn get_spotify_redirect_uri(
 
 /// What a caller reads when the callback address cannot be built.
 const NO_CALLBACK_ADDRESS: &str = "DroppedNeedle could not work out its own address for the \
-     Spotify link. An admin needs to fill in Redirect Origin under Settings > Spotify.";
+     Spotify link. An admin needs to fill in Redirect address under Settings > Services, Spotify.";
 
 /// The redirect URI this server sends Spotify. Without a configured origin
 /// it is built on the address the session origin check works out for this

@@ -523,7 +523,7 @@ impl Reason {
                 "Review the held files: import the right ones where Import is offered, discard the rest."
             }
             Self::NoArtistEvidence => {
-                "Listen to the held files and import the right ones. With an AcoustID key (Settings > Library), untagged files are checked by their sound."
+                "Listen to the held files and import the right ones. With an AcoustID key (Settings > Metadata), untagged files are checked by their sound."
             }
             Self::MostlyUnmatched => {
                 "Review the held files: import the ones that are right, discard the rest."
@@ -576,7 +576,7 @@ impl Reason {
                 "Compare it with the one in your library: discard it if it is the same, otherwise move yours and try again."
             }
             Self::UpgradeBlocked => {
-                "Nothing to do: DroppedNeedle tries again by itself. If it keeps happening, check the recycle bin folder in Settings, Library."
+                "Nothing to do: DroppedNeedle tries again by itself. If it keeps happening, check the recycle bin folder in Library Management, Rules."
             }
             Self::AlbumNeedsCheck => {
                 "Discard it, or choose Import: it replaces yours only if it is better, and yours then goes to the recycle bin."
@@ -658,10 +658,10 @@ impl Reason {
             Self::AccountRefused => "Nothing to do: DroppedNeedle tries another copy.",
             Self::ClientDropped => "Nothing to do: DroppedNeedle tries again.",
             Self::NoDownloadSource => {
-                "Turn on slskd, SABnzbd, NZBGet, Deemix or a plugin source in Settings, Download Client. It starts by itself."
+                "Turn on slskd, SABnzbd, NZBGet, Deemix or a plugin source in Settings, Sources. It starts by itself."
             }
             Self::SettingsUnreadable => {
-                "Save Settings, Download Client again. The import then goes ahead by itself."
+                "Save Settings, Sources again. The import then goes ahead by itself."
             }
             Self::JournalUnreadable => "Nothing to do: DroppedNeedle tries again by itself.",
             Self::MusicbrainzUnavailable => {

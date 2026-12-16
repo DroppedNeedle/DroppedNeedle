@@ -44,8 +44,9 @@
 				<span>{item.label}</span>
 			</button>
 		{:else}
+			<!-- Settings opens its list of pages here, where About carries the update badge -->
 			<a
-				href={navHref(item, updateAvailable)}
+				href={navHref(item, false)}
 				class="droppedneedle-bottom-nav__item"
 				class:active
 				aria-current={active ? 'page' : undefined}

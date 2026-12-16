@@ -1,13 +1,15 @@
+<!--
+	Your Discover: the day your weekly set comes out and the sections Discover
+	shows you. The Discover section on Profile; each change saves at once.
+-->
 <script lang="ts">
-	import { settingsBlock } from './settingsLanding';
-	import SectionPrefsManager from './SectionPrefsManager.svelte';
-	import Card from '$lib/ui/Card.svelte';
-	import SelectField from '$lib/ui/SelectField.svelte';
 	import {
 		createSaveDiscoverPrefsMutation,
 		getDiscoverPrefsQuery,
 		type SetDay
 	} from '$lib/features/discover/queries/week.svelte';
+	import SelectField from '$lib/ui/SelectField.svelte';
+	import SectionPrefsManager from './SectionPrefsManager.svelte';
 
 	const prefsQuery = getDiscoverPrefsQuery();
 	const save = createSaveDiscoverPrefsMutation();
@@ -34,14 +36,8 @@
 	}
 </script>
 
-<div class="space-y-5">
-	<SectionPrefsManager
-		block="discover-sections"
-		page="discover"
-		title="Discover"
-		description="Pick which discovery sections appear on your Discover page. Changes save automatically and only affect your account."
-	/>
-	<Card variant="bordered" {@attach settingsBlock('weekly-set')}>
+<div class="flex flex-col gap-5">
+	<div class="max-w-xs">
 		<SelectField
 			label="New set on"
 			help="The day your weekly set comes out. This week's set stays as it is."
@@ -49,5 +45,6 @@
 			disabled={!prefsQuery.data}
 			bind:value={() => setDay, choose}
 		/>
-	</Card>
+	</div>
+	<SectionPrefsManager page="discover" />
 </div>

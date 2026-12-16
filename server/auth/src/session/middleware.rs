@@ -401,7 +401,7 @@ fn warn_refused_origin(
             "Refused a change from a page at {source}: this server sees itself at {target}. \
              If that page is DroppedNeedle, the reverse proxy {fault}. Fix the proxy (see \
              docs/reverse-proxy-and-security.md), or state the address \
-             under Settings > Security > Public address or with `droppedneedle-tool \
+             under Settings > Network > Public address or with `droppedneedle-tool \
              public-address`."
         );
     }

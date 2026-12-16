@@ -26,12 +26,7 @@ it('counts only the switches a person can use', async () => {
 			}
 		}
 	});
-	await renderWithQuery(SectionPrefsManager, {
-		block: 'discover-sections',
-		page: 'discover',
-		title: 'Discover',
-		description: ''
-	});
+	await renderWithQuery(SectionPrefsManager, { page: 'discover' });
 
 	await expect.element(page.getByText('1 of 2 sections shown')).toBeVisible();
 });

@@ -185,7 +185,7 @@ fn build_doc(
     if jellyfin_carried {
         notes.push(
             "Jellyfin address: v2 kept it only in an older setting, so it moved to \
-             Settings > Jellyfin. Check it there."
+             Settings > Services, Jellyfin. Check it there."
                 .to_owned(),
         );
     }

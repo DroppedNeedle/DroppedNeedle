@@ -1,6 +1,6 @@
 # MusicBrainz sources and self-hosted mirrors
 
-DroppedNeedle looks up artists, albums and tracks on MusicBrainz. Under **Settings > MusicBrainz** you pick which server answers those lookups. There are four choices:
+DroppedNeedle looks up artists, albums and tracks on MusicBrainz. Under **Settings > Metadata > MusicBrainz source** you pick which server answers those lookups. There are four choices:
 
 - **BrainzMash** (Recommended): a read-only public pool of MusicBrainz copies. A new install starts on it.
 - **Official**: the public `musicbrainz.org` service, at a careful pace DroppedNeedle sets.
@@ -24,7 +24,7 @@ This page covers which source you start on, using BrainzMash, contributing a mir
 
 A server with no MusicBrainz settings, a fresh install or a reset one, starts on BrainzMash. Settings carried over from v2 keep their source, Official included. Settings that cannot be read stop MusicBrainz lookups until they are saved again.
 
-Check **Settings > MusicBrainz** after setting up or upgrading. An admin can switch to Official, a Self-hosted mirror or Community / external by saving it.
+Check **Settings > Metadata > MusicBrainz source** after setting up or upgrading. An admin can switch to Official, a Self-hosted mirror or Community / external by saving it.
 
 ## Using BrainzMash
 
@@ -221,7 +221,7 @@ For personal or non-commercial use, get the free token and follow the terms that
 
 ### 8. Point DroppedNeedle at your mirror
 
-Open **Settings > MusicBrainz** and choose **Self-hosted mirror**. Set:
+Open **Settings > Metadata > MusicBrainz source** and choose **Self-hosted mirror**. Set:
 
 - **Mirror API Endpoint URL:** `http://<mirror-host>:5000/ws/2` with the Compose stack's published port, or the URL and port your deployment uses.
 - **Rate limit:** 0.1 to 500 requests a second, or `0` for Unlimited, which only a mirror or a Community server accepts.

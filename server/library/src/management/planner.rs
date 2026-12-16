@@ -3138,11 +3138,11 @@ fn acoustid_values_cached(
             "The library settings could not be read; the files keep their AcoustID IDs.".to_owned(),
         ),
         (AcoustIdLookup::NoKey, _) if refused => Some(
-            "AcoustID refused the key in Settings > Library; the files keep their AcoustID IDs."
+            "AcoustID refused the key in Settings > Metadata; the files keep their AcoustID IDs."
                 .to_owned(),
         ),
         (AcoustIdLookup::NoKey, _) => Some(
-            "AcoustID IDs need an AcoustID key in Settings > Library; the files keep theirs."
+            "AcoustID IDs need an AcoustID key in Settings > Metadata; the files keep theirs."
                 .to_owned(),
         ),
         (AcoustIdLookup::Unavailable, Some(Unanswered::Paused)) => {

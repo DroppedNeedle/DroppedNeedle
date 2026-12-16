@@ -118,7 +118,7 @@ checks the library against your files on its first scan.
 
 If your provider allows only one callback address, change it as you run the
 upgrade, not before. When v2's single sign-on address ends in v2's path, the
-upgrade changes it under Settings > Security for you; otherwise enter the new
+upgrade changes it under Settings > Sign-in and access for you; otherwise enter the new
 one there after the upgrade. `upgrade-report.json` lists the addresses you
 ticked under `acknowledged`. With single sign-on, the pre-flight lists it as
 something to fix when no admin has a password or a username, since nobody
@@ -555,13 +555,13 @@ Then check:
 - Your Subsonic or Jellyfin app still connects with its app password. For
   the first moments after each start, while the server records its
   Jellyfin ids, Jellyfin apps are told the server is busy and try again.
-- Settings > Download Client and Settings > Indexers / Prowlarr look right.
-- If you use Jellyfin, Settings > Jellyfin shows your address. An address v2
+- Settings > Sources, its clients and Usenet search, looks right.
+- If you use Jellyfin, Settings > Services > Jellyfin shows your address. An address v2
   kept only in its older top-level setting moves there, and "Worth a look"
   says so.
 - If v2 had **Allow login with Plex** switched on without a valid Plex server
   URL and token, the upgrade switches it off and notes this in the summary.
-  Configure Plex under Settings > Plex before turning it back on.
+  Configure Plex under Settings > Services > Plex before turning it back on.
 - Your library folders are listed under Settings > Library. They come across
   with your settings, so check them rather than adding them again: a folder
   added a second time gets a new id, and your carried library is filed under

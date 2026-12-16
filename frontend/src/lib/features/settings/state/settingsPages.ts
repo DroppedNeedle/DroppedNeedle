@@ -19,8 +19,6 @@ export type SettingsGroupId = keyof typeof SETTINGS_GROUPS;
 export interface SettingsPage {
 	label: string;
 	group: SettingsGroupId;
-	/** Members may open it too; every other page is an admin's. */
-	members?: true;
 }
 
 const pages = {
@@ -34,8 +32,6 @@ const pages = {
 	'sign-in': { label: 'Sign-in and access', group: 'people' },
 	apps: { label: 'Apps and keys', group: 'people' },
 	'home-look': { label: 'Home and look', group: 'look' },
-	discover: { label: 'Discover', group: 'look', members: true },
-	sidebar: { label: 'Sidebar', group: 'look' },
 	health: { label: 'Health', group: 'server' },
 	backups: { label: 'Backups', group: 'server' },
 	storage: { label: 'Storage and cache', group: 'server' },
@@ -100,9 +96,6 @@ const blocks = {
 	'code-cards': 'home-look',
 	'site-css': 'home-look',
 	'buy-links': 'home-look',
-	'discover-sections': 'discover',
-	'weekly-set': 'discover',
-	sidebar: 'sidebar',
 	status: 'health',
 	'setup-checklist': 'health',
 	diagnostics: 'health',
@@ -130,8 +123,22 @@ export function isSettingsBlock(id: string): id is SettingsBlockId {
 	return Object.hasOwn(SETTINGS_BLOCKS, id);
 }
 
+/** Settings is an admin's; what only affects one person is on Profile. */
 export function canOpenSettingsPage(id: string, isAdmin: boolean): boolean {
-	return isSettingsPage(id) && (isAdmin || SETTINGS_PAGES[id].members === true);
+	return isAdmin && isSettingsPage(id);
+}
+
+// Old Settings pages that only affected one person, and the Profile section
+// that holds each now.
+const ON_PROFILE: Record<string, string> = { discover: 'discover', sidebar: 'sidebar' };
+
+/**
+ * Where a link into Settings goes instead, for everyone: Profile at the
+ * section an old Discover or Sidebar link was for. Null when it stays in
+ * Settings. Before the base path.
+ */
+export function profilePathFor(tab: string | null): string | null {
+	return tab && Object.hasOwn(ON_PROFILE, tab) ? `/profile#${ON_PROFILE[tab]}` : null;
 }
 
 // The page ids Settings had before its pages were regrouped, and where each

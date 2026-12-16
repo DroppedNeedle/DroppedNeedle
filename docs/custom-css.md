@@ -12,7 +12,7 @@ If you used custom CSS or picked a theme before they moved to the account, the f
 
 ## Site CSS
 
-An admin can add CSS for the whole server under Settings > Appearance (up to 50,000 characters). It loads on every signed-in page on top of the app's own styles, and your CSS loads on top of it, so your rules win where the two disagree. The site editor runs the same check and offers the same variables and snippets as yours; it keeps no history. A save the server refuses marks the lines it named.
+An admin can add CSS for the whole server under Settings > Home and look > Site CSS (up to 50,000 characters). It loads on every signed-in page on top of the app's own styles, and your CSS loads on top of it, so your rules win where the two disagree. The site editor runs the same check and offers the same variables and snippets as yours; it keeps no history. A save the server refuses marks the lines it named.
 
 The same section has "Let people add their own CSS", on by default. While it is off, nobody's own CSS is applied or can be saved. Your text is kept, the editor shows it read-only and says custom CSS is turned off on this server, and you can still clear it.
 

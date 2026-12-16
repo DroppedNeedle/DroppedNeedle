@@ -281,7 +281,7 @@ If a card breaks Home, open it with `?nocustomcards=1` (for example `https://mus
 
 ## For admins
 
-Everything here is under **Settings > Personalization > Custom cards**.
+Everything here is under **Settings > Home and look > Code cards**.
 
 - **Code cards**: **Off** (none runs, house ones included), **Admins only** (the default: admins make them, and everyone sees the ones on the house layout) or **Everyone**. The section counts the cards placed and where, and says what a narrower choice would stop before you save it. Studio cards are not affected.
 - **Plugin routes for cards**: each route an enabled plugin offers to cards, with a switch. A plugin opts a route in with `cards = true` and an optional `description` in its `plugin.toml` (see [Plugins](../PLUGINS.md)). A card calls an allowed route with `dn.plugin`; one that sends something runs only on a click.

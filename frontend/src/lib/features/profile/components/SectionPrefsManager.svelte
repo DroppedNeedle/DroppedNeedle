@@ -1,8 +1,12 @@
+<!--
+	One person's sections for a page, Discover's or the sidebar's: a switch
+	each, grouped, and one for all. Each change saves at once, for this
+	person only. Used by the Discover and Sidebar sections on Profile.
+-->
 <script lang="ts">
-	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { onDestroy } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
-	import { Check, ExternalLink } from 'lucide-svelte';
+	import { ExternalLink } from 'lucide-svelte';
 	import type {
 		SectionPage,
 		SectionPrefItem
@@ -15,20 +19,10 @@
 	import { toastStore } from '$lib/stores/toast';
 	import { withBasePath } from '$lib/utils/basePath';
 	import Button from '$lib/ui/Button.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
-	import { settingsHref, type SettingsBlockId } from '../state/settingsPages';
-	import { settingsBlock } from './settingsLanding';
+	import { settingsHref, type SettingsBlockId } from '$lib/features/settings/state/settingsPages';
 
-	interface Props {
-		/** The block a link lands on. */
-		block: SettingsBlockId;
-		page: SectionPage;
-		title: string;
-		description: string;
-	}
-
-	let { block, page, title, description }: Props = $props();
+	let { page }: { page: SectionPage } = $props();
 
 	const prefsQuery = getSectionPrefsQuery();
 
@@ -70,7 +64,6 @@
 	const usable = $derived(sections.filter((s) => s.available));
 	const enabledCount = $derived(usable.filter((s) => s.enabled).length);
 	const allOn = $derived(usable.length > 0 && enabledCount === usable.length);
-	const allOff = $derived(enabledCount === 0);
 
 	function scheduleSave() {
 		if (saveTimer) clearTimeout(saveTimer);
@@ -136,94 +129,69 @@
 	});
 </script>
 
-<div class="space-y-5">
-	<SettingsPaneHeader {title} {description}>
-		{#snippet actions()}
-			<div
-				class="flex items-center gap-1.5 text-sm font-semibold text-success transition-opacity duration-300"
-				class:opacity-0={!savedFlash}
-				aria-hidden={!savedFlash}
-			>
-				<Check class="h-4 w-4" />
-				Saved
-			</div>
-		{/snippet}
-	</SettingsPaneHeader>
-	<Card variant="bordered" {@attach settingsBlock(block)}>
-		{#if prefsQuery.isLoading && sections.length === 0}
-			<div class="flex justify-center items-center py-12">
-				<span class="loading loading-spinner loading-lg"></span>
-			</div>
-		{:else if prefsQuery.isError && sections.length === 0}
-			<div class="alert alert-error mt-4">
-				<span>Couldn't load your section settings.</span>
-				<Button size="sm" onclick={() => prefsQuery.refetch()}>Retry</Button>
-			</div>
-		{:else if sections.length > 0}
-			<label
-				class="mt-2 flex cursor-pointer items-start justify-between gap-3 rounded-xl bg-base-100/60 px-4 py-3"
-			>
-				<span class="min-w-0">
-					<span class="block text-sm font-semibold">All sections</span>
-					<span class="mt-0.5 block text-xs text-muted">
-						{enabledCount} of {usable.length} sections shown
-					</span>
-				</span>
-				<input
-					type="checkbox"
-					class="toggle toggle-sm toggle-primary shrink-0"
-					checked={allOn}
-					indeterminate={!allOn && !allOff}
-					onchange={() => toggleAll(!allOn)}
-				/>
-			</label>
+<div class="flex flex-col gap-3">
+	<p class="text-sm text-muted" role="status">
+		{saving ? 'Saving…' : savedFlash ? 'Saved' : 'Changes save by themselves, for you only.'}
+	</p>
+	{#if prefsQuery.isLoading && sections.length === 0}
+		<div class="skeleton h-40 w-full rounded-box" aria-label="Loading"></div>
+	{:else if prefsQuery.isError && sections.length === 0}
+		<div class="alert alert-error mt-4">
+			<span>Couldn't load your section settings.</span>
+			<Button size="sm" onclick={() => prefsQuery.refetch()}>Retry</Button>
+		</div>
+	{:else if sections.length > 0}
+		<ToggleRow
+			label="All sections"
+			description="{enabledCount} of {usable.length} sections shown"
+			bind:checked={() => allOn, () => toggleAll(!allOn)}
+		/>
 
-			<div class="mt-2 space-y-5">
-				{#each zones as group (group.zone)}
-					<div>
-						<h3 class="mb-1 px-1 text-xs font-semibold uppercase tracking-widest text-muted">
-							{group.zone}
-						</h3>
-						<div class="divide-y divide-base-content/5 rounded-xl bg-base-100/40">
-							{#each group.items as section (section.key)}
-								<div class="px-4 py-3 {section.available ? '' : 'opacity-55'}">
-									<ToggleRow
-										label={section.title}
-										description={section.description}
-										bind:checked={() => section.enabled, () => toggleSection(section.key)}
-										disabled={!section.available}
-									/>
-									{#if !section.available && section.turned_off}
-										{@const href = authStore.isAdmin ? settingsFor(section.requires) : null}
-										<p class="mt-1 text-xs text-muted">
-											Turned off.
-											{#if href}
-												<a {href} class="link inline-flex items-center gap-1 text-primary/80">
-													Settings
-													<ExternalLink class="h-3 w-3" />
-												</a>
-											{/if}
-										</p>
-									{:else if !section.available && section.requires}
-										{@const link = connectLink(section.requires)}
-										{#if link}
-											<a
-												href={link.href}
-												class="link mt-1 inline-flex items-center gap-1 text-xs text-primary/80"
-											>
-												{link.label}
+		<div class="mt-2 space-y-5">
+			{#each zones as group (group.zone)}
+				<div>
+					<h3 class="mb-1 px-1 text-xs font-semibold uppercase tracking-widest text-muted">
+						{group.zone}
+					</h3>
+					<div class="divide-y divide-base-content/5 rounded-xl bg-base-100/40">
+						{#each group.items as section (section.key)}
+							<div class="px-4 py-3 {section.available ? '' : 'opacity-55'}">
+								<ToggleRow
+									label={section.title}
+									description={section.description}
+									bind:checked={() => section.enabled, () => toggleSection(section.key)}
+									disabled={!section.available}
+								/>
+								{#if !section.available && section.turned_off}
+									{@const href = authStore.isAdmin ? settingsFor(section.requires) : null}
+									<p class="mt-1 text-xs text-muted">
+										Turned off.
+										{#if href}
+											<a {href} class="link inline-flex items-center gap-1 text-primary/80">
+												Settings
 												<ExternalLink class="h-3 w-3" />
 											</a>
-										{:else}
-											<p class="mt-1 text-xs text-muted">Ask an admin to set this up.</p>
 										{/if}
+									</p>
+								{:else if !section.available && section.requires}
+									{@const link = connectLink(section.requires)}
+									{#if link}
+										<a
+											href={link.href}
+											class="link mt-1 inline-flex items-center gap-1 text-xs text-primary/80"
+										>
+											{link.label}
+											<ExternalLink class="h-3 w-3" />
+										</a>
+									{:else}
+										<p class="mt-1 text-xs text-muted">Ask an admin to set this up.</p>
 									{/if}
-								</div>
-							{/each}
-						</div>
+								{/if}
+							</div>
+						{/each}
 					</div>
-				{/each}
-			</div>
-		{/if}
-	</Card>
+				</div>
+			{/each}
+		</div>
+	{/if}
 </div>

@@ -207,7 +207,7 @@ fn setting_reason(key: &str) -> String {
     let named = |name: &str| name.eq_ignore_ascii_case(key);
     if key == "jellyfin_url" {
         "older copy of the Jellyfin address. Nothing to do: v3 keeps the one under \
-         Settings > Jellyfin"
+         Settings > Services, Jellyfin"
             .to_owned()
     } else if key == "contact_email" {
         "v3 reads its contact address from CONTACT_EMAIL in the environment. If v2 had \

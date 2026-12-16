@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { untrack } from 'svelte';
 	import { prefersReducedMotion } from 'svelte/motion';
 	import {
@@ -1045,7 +1044,7 @@
 							variant="ghost"
 							size="xs"
 							icon={SlidersHorizontal}
-							href={settingsHref('discover-sections')}
+							href={withBasePath('/profile#discover')}
 							title="Choose which sections appear here"
 						>
 							<span class="hidden sm:inline">Customise</span>

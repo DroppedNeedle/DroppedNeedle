@@ -75,9 +75,8 @@ it('hides Apps and keys for non-admin users and loads it only for admins', async
 	expect(state.appsLoads).toBe(1);
 });
 
-it('shows a member only the tabs they can use', async () => {
-	expect(canOpenSettingsPage('discover', false)).toBe(true);
-	for (const tab of ['library', 'apps', 'sidebar', 'home-look', 'about']) {
+it("opens no page for a member: Settings is an admin's", async () => {
+	for (const tab of ['library', 'apps', 'home-look', 'about']) {
 		expect(canOpenSettingsPage(tab, false)).toBe(false);
 	}
 	expect(canOpenSettingsPage('home-look', true)).toBe(true);

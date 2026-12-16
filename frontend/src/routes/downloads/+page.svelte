@@ -137,7 +137,7 @@
 						icon={Download}
 						title="Download client not configured"
 						description="Connect a download client to request albums."
-						ctaLabel="Configure Download Client"
+						ctaLabel="Set up a download source"
 						ctaHref={settingsPagePath('sources')}
 					/>
 				{:else}

@@ -110,7 +110,7 @@ impl SearchReason {
     pub fn action(self) -> &'static str {
         match self {
             Self::NoSources => {
-                "Turn on slskd, SABnzbd, NZBGet, Deemix or a plugin source in Settings, Download Client."
+                "Turn on slskd, SABnzbd, NZBGet, Deemix or a plugin source in Settings, Sources."
             }
             Self::SourcesFailed => {
                 "Check that your download clients and indexers are running, then search again."

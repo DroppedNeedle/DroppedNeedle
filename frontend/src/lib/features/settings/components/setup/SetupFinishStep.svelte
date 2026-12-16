@@ -123,7 +123,7 @@
 				</SetupSuggestion>
 				<p class="text-xs text-muted">
 					Or set it up later in <a class="link" href={settingsHref(NEXT[service.kind].block)}>
-						Settings > {SERVICE_NAMES[service.kind]}
+						Settings > Services, {SERVICE_NAMES[service.kind]}
 					</a>.
 				</p>
 			{/each}
@@ -133,7 +133,7 @@
 						class="link"
 						href={settingsHref('acoustid')}
 					>
-						Settings > Library
+						Settings > Metadata
 					</a>.
 				</p>
 			{/if}

@@ -671,7 +671,7 @@
 				<p class="mt-2 px-1 text-xs text-muted">
 					Last.fm is off on this server.
 					{#if authStore.isAdmin}
-						<a class="link" href={settingsHref('lastfm')}>Settings &gt; Last.fm</a>
+						<a class="link" href={settingsHref('lastfm')}>Settings &gt; Services</a>
 					{/if}
 				</p>
 			{/if}

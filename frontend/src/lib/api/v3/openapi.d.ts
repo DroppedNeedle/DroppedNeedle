@@ -37365,7 +37365,7 @@ export interface operations {
                     "application/json": components["schemas"]["AppConnectTokenError"];
                 };
             };
-            /** @description The server has no HTTPS public address for this origin; an admin adds it under Settings, Security */
+            /** @description The server has no HTTPS public address for this origin; an admin adds it under Settings, Network */
             409: {
                 headers: {
                     [name: string]: unknown;

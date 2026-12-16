@@ -13,7 +13,9 @@
 		Settings,
 		SunMoon,
 		UserCog,
-		Waypoints
+		Waypoints,
+		Compass,
+		PanelLeft
 	} from 'lucide-svelte';
 	import { tick } from 'svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
@@ -39,7 +41,11 @@
 		APP_PASSWORD_CAP,
 		getAppPasswordsQuery
 	} from '$lib/features/profile/queries/connect-apps.svelte';
+	import { getSectionPrefsQuery } from '$lib/features/settings/queries/section-prefs.svelte';
+	import { getDiscoverPrefsQuery } from '$lib/features/discover/queries/week.svelte';
 	import AccountCard from '$lib/features/profile/components/AccountCard.svelte';
+	import ProfileDiscover from '$lib/features/profile/components/ProfileDiscover.svelte';
+	import SectionPrefsManager from '$lib/features/profile/components/SectionPrefsManager.svelte';
 	import ConnectedServicesGrid from '$lib/features/profile/components/ConnectedServicesGrid.svelte';
 	import LibraryStatsList from '$lib/features/profile/components/LibraryStatsList.svelte';
 	import MediaServerAccountsCard from '$lib/features/profile/components/MediaServerAccountsCard.svelte';
@@ -81,6 +87,8 @@
 	const libraryStatsQuery = getLibraryStatsQuery();
 	// the closed sections' summaries read the same queries their sections do
 	const sessionsQuery = getSessionsQuery();
+	const sectionPrefsQuery = getSectionPrefsQuery();
+	const discoverPrefsQuery = getDiscoverPrefsQuery();
 	const connectionsQuery = getConnectionsQuery();
 	const appPasswordsQuery = getAppPasswordsQuery();
 	const profile = $derived(profileQuery.data);
@@ -173,6 +181,8 @@
 				? [{ id: 'navidrome-music-folders', label: 'Music Folders', icon: FolderOpen }]
 				: []),
 			{ id: 'scrobbling', label: 'Scrobbling', icon: RadioTower },
+			{ id: 'discover', label: 'Discover', icon: Compass },
+			{ id: 'sidebar', label: 'Sidebar', icon: PanelLeft },
 			{ id: 'spotify', label: 'Spotify', icon: ListMusic },
 			...(libraryStats.length > 0
 				? [{ id: 'libraries', label: 'Your Libraries', icon: Library }]
@@ -253,6 +263,12 @@
 		midnight: 'Midnight',
 		system: 'System'
 	} as const;
+	// "4 of 9 sections": the switches a person can use that are on.
+	function shown(page: 'discover' | 'sidebar', what: string): string | null {
+		const items = sectionPrefsQuery.data?.pages?.[page]?.filter((item) => item.available);
+		if (!items) return null;
+		return `${items.filter((item) => item.enabled).length} of ${items.length} ${what}`;
+	}
 	const count = (n: number) => n.toLocaleString();
 	const plural = (n: number, one: string, many: string) => `${count(n)} ${n === 1 ? one : many}`;
 </script>
@@ -459,6 +475,40 @@
 				</ProfileSection>
 
 				<ProfileSection
+					id="discover"
+					title="Discover"
+					blurb="The sections Discover shows you, and your weekly set's day."
+					icon={Compass}
+					open={isOpen('discover')}
+					ontoggle={(open) => setOpen('discover', open)}
+				>
+					{#snippet summary()}
+						{#if shown('discover', 'sections')}<span>{shown('discover', 'sections')}</span>{/if}
+						{#if discoverPrefsQuery.data}
+							<span>
+								New set on {discoverPrefsQuery.data.set_day.charAt(0).toUpperCase() +
+									discoverPrefsQuery.data.set_day.slice(1)}
+							</span>
+						{/if}
+					{/snippet}
+					<ProfileDiscover />
+				</ProfileSection>
+
+				<ProfileSection
+					id="sidebar"
+					title="Sidebar"
+					blurb="The services in your sidebar."
+					icon={PanelLeft}
+					open={isOpen('sidebar')}
+					ontoggle={(open) => setOpen('sidebar', open)}
+				>
+					{#snippet summary()}
+						{#if shown('sidebar', 'services')}<span>{shown('sidebar', 'services')}</span>{/if}
+					{/snippet}
+					<SectionPrefsManager page="sidebar" />
+				</ProfileSection>
+
+				<ProfileSection
 					id="spotify"
 					title="Spotify"
 					blurb="Import your own Spotify playlists."
@@ -498,14 +548,16 @@
 				{/if}
 
 				<div class="pf-foot">
-					<Button
-						variant="outline"
-						size="display-sm"
-						icon={Settings}
-						href={withBasePath('/settings')}
-					>
-						Open Settings
-					</Button>
+					{#if authStore.isAdmin}
+						<Button
+							variant="outline"
+							size="display-sm"
+							icon={Settings}
+							href={withBasePath('/settings')}
+						>
+							Open Settings
+						</Button>
+					{/if}
 					<Button
 						variant="danger-outline"
 						size="display-sm"

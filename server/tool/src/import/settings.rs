@@ -307,7 +307,7 @@ fn carry_oidc_redirect(section: &mut Value, report: &mut ReportBuilder) {
     } else if enabled && !text.is_empty() && !text.ends_with(OIDC_CALLBACK_PATH) {
         report.add_note(format!(
             "Single sign-on still redirects to {text}, v2's address. Enter v3's under \
-             Settings > Security."
+             Settings > Sign-in and access."
         ));
     }
 }
@@ -341,7 +341,7 @@ fn carry_plex_login(
         object.insert("login_enabled".to_owned(), Value::Bool(false));
         report.add_note(
             "Plex login was switched off because no valid Plex server URL and token were set. \
-             Configure Plex under Settings > Plex to turn it back on."
+             Configure Plex under Settings > Services to turn it back on."
                 .to_owned(),
         );
     }

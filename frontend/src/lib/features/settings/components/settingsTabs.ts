@@ -51,14 +51,6 @@ export const SETTINGS_PAGE_CODE: Record<SettingsPageId, PageCode> = {
 		line: 'What everyone sees by default.',
 		load: () => import('./SettingsHomeLook.svelte')
 	},
-	discover: {
-		line: 'The sections Discover shows you.',
-		load: () => import('./SettingsDiscover.svelte')
-	},
-	sidebar: {
-		line: 'The services in your sidebar.',
-		load: () => import('./SettingsSidebar.svelte')
-	},
 	health: {
 		line: 'What is wrong right now.',
 		load: () => import('./SettingsHealth.svelte')

@@ -535,18 +535,6 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 		words: 'get it where to buy bandcamp itunes store shop',
 		settings: [['Store region', 'country']]
 	},
-	'discover-sections': {
-		label: 'Discover',
-		words: 'discover sections shelves recommendations'
-	},
-	'weekly-set': {
-		label: 'New set on',
-		words: 'weekly set day week'
-	},
-	sidebar: {
-		label: 'Sidebar',
-		words: 'services navigation menu'
-	},
 	status: {
 		label: 'Status',
 		icon: HeartPulse,

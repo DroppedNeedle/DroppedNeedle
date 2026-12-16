@@ -33,7 +33,7 @@ pub const OIDC_CALLBACK_PATH: &str = "/api/v3/auth/oidc/callback";
 /// Said of a single sign-on address that does not end in v2's path: the
 /// import cannot tell what v3's should be, so it keeps v2's.
 const OIDC_KEPT: &str = "The upgrade keeps v2's single sign-on address in v3's settings. \
-     After it, enter the new one under Settings > Security too.";
+     After it, enter the new one under Settings > Sign-in and access too.";
 
 /// The flag that lets the upgrade or the export go on past the list.
 pub const CALLBACKS_CHANGED_FLAG: &str = "--callbacks-changed";

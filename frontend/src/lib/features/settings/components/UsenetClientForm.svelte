@@ -1,7 +1,7 @@
 <!--
 	A Usenet client's connection, setup first: address and sign-in, category,
 	where its downloads land, Test, then the switch that turns it on. Shared
-	by SABnzbd and NZBGet. On Settings > Download Client it is the client's
+	by SABnzbd and NZBGet. On Settings > Sources it is the client's
 	row body and saves with the page; in the setup guide it has its own Save.
 -->
 <script

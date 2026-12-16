@@ -85,7 +85,7 @@ fn warn_on_incomplete_plex_login(sign_in: &SignInSettings) {
     if sign_in.plex_login_incomplete() {
         tracing::warn!(concat!(
             "Plex login is enabled without a valid Plex server URL and token; ",
-            "Plex sign-in stays off until both are set under Settings > Plex.",
+            "Plex sign-in stays off until both are set under Settings > Services, Plex.",
         ));
     }
 }

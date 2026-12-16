@@ -265,7 +265,7 @@ impl DeviceVerificationAddress {
     responses(
         (status = 200, description = "Short code and private polling credential", body = DeviceAuthorizationResponse),
         (status = 400, description = "Refused as RFC 6749 section 5.2 names it: a malformed request, an app not opted in (`invalid_client`), or every pending slot taken (`temporarily_unavailable`; start again shortly)", body = AppConnectTokenError),
-        (status = 409, description = "The server has no HTTPS public address for this origin; an admin adds it under Settings, Security"),
+        (status = 409, description = "The server has no HTTPS public address for this origin; an admin adds it under Settings, Network"),
         (status = 429, description = "Too many starts from this address; see Retry-After")
     )
 )]
@@ -281,7 +281,7 @@ pub async fn app_connect_device_handler(
     }
     let Some(verification_uri) = address.verification_uri(&request) else {
         return Err(ApiError::conflict(
-            "Add this HTTPS origin under Settings, Security, Public address before linking devices.",
+            "Add this HTTPS origin under Settings, Network, Public address before linking devices.",
         ));
     };
     let client_address = client_key(&request, &address.trusted);
