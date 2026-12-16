@@ -189,6 +189,3 @@ export function encodeRuleGroupParam(group: AnyRuleGroup | null): string | null 
 	const serialized = serializeRuleGroup(group);
 	return utf8ByteLength(serialized) <= MAX_RULE_GROUP_QUERY_BYTES ? serialized : null;
 }
-
-export const encodeTrackRuleGroupParam: (group: TrackRuleGroup | null) => string | null =
-	encodeRuleGroupParam;

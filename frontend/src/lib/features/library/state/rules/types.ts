@@ -103,8 +103,6 @@ export function normalizeRule<R extends AnyRule>(rule: R): R {
 	}
 }
 
-export const normalizeTrackRule: (rule: TrackRule) => TrackRule = normalizeRule;
-
 function isValidYear(value: number | null | undefined): value is number {
 	return (
 		typeof value === 'number' && Number.isInteger(value) && value >= MIN_YEAR && value <= MAX_YEAR
@@ -220,8 +218,6 @@ export function validateRule(rule: AnyRule): string | null {
 	}
 }
 
-export const validateTrackRule: (rule: TrackRule) => string | null = validateRule;
-
 /** Default starter rule for a given field when switching fields or adding a rule. */
 export function defaultRuleForField(field: AnyRule['field']): AnyRule {
 	switch (field) {
@@ -249,5 +245,3 @@ export function serializeRuleGroup(group: AnyRuleGroup): string {
 		rules: group.rules.map(normalizeRule)
 	});
 }
-
-export const serializeTrackRuleGroup: (group: TrackRuleGroup) => string = serializeRuleGroup;
