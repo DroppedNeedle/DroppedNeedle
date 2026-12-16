@@ -328,18 +328,26 @@ impl Sessions {
         Ok(sessions)
     }
 
-    /// Revoke one session, but only when it belongs to the user. Returns
-    /// false for unknown or foreign ids (no cross-user oracle).
+    /// Revoke one session, and any device sessions it approved in-app, when it
+    /// belongs to the user. Returns false for unknown or foreign ids (no
+    /// cross-user oracle).
     pub async fn revoke_scoped(&self, user_id: &str, session_id: &str) -> Result<bool, StoreError> {
         let (user_id, session_id) = (user_id.to_owned(), session_id.to_owned());
         let changed: usize = self
             .db
             .lane()
             .write(Lane::Foreground, "auth.sessions.revoke", move |tx| {
-                Ok(tx.execute(
+                let changed = tx.execute(
                     sql::REVOKE_SESSION.text(),
                     rusqlite::params![session_id, user_id],
-                )?)
+                )?;
+                if changed > 0 {
+                    tx.execute(
+                        sql::REVOKE_APPROVED_CHILDREN.text(),
+                        rusqlite::params![user_id, session_id],
+                    )?;
+                }
+                Ok(changed)
             })
             .await
             .map_err(store_error)?;
@@ -374,7 +382,7 @@ impl Sessions {
         expires_at: i64,
     ) -> Result<ManagedSession, StoreError> {
         let session = self.companion(user_id, label, issued_at, expires_at);
-        self.store_companion(session.clone(), token_hash, None)
+        self.store_companion(session.clone(), token_hash, None, None)
             .await?;
         Ok(session)
     }
@@ -413,8 +421,31 @@ impl Sessions {
             .await
     }
 
+    /// The App Connect device key of a live, non-child companion session
+    /// owned by `user_id`. Returns `None` when the session is absent, revoked,
+    /// expired, not from App Connect, or itself approved by another device.
+    pub(crate) async fn companion_approver_key(
+        &self,
+        user_id: &str,
+        session_id: &str,
+    ) -> Result<Option<String>, StoreError> {
+        let (user_id, session_id) = (user_id.to_owned(), session_id.to_owned());
+        let now = self.db.now_unix();
+        self.db
+            .read("auth.sessions.companion_approver", move |conn| {
+                conn.prepare_cached(sql::LIVE_ROOT_APPROVER.text())?
+                    .query_row(
+                        rusqlite::params![session_id, user_id, secs_to_ms(now)],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()
+            })
+            .await
+    }
+
     /// Replace only the connected device identity bound to the traded grant.
-    /// Return false when the other active devices have filled the allowance.
+    /// Return false when the other active devices have filled the allowance,
+    /// or when an in-app approver session is no longer live.
     pub(crate) async fn replace_connected_device(
         &self,
         device: &crate::app_connect::ConnectedDevice,
@@ -422,8 +453,13 @@ impl Sessions {
     ) -> Result<bool, StoreError> {
         let now = self.db.now_unix();
         let session = self.companion(device.user_id(), device.label(), now, expires_at(now));
-        self.store_companion(session, token_hash, Some(device.key().to_owned()))
-            .await
+        self.store_companion(
+            session,
+            token_hash,
+            Some(device.key().to_owned()),
+            device.approved_by().map(str::to_owned),
+        )
+        .await
     }
 
     async fn store_companion(
@@ -431,11 +467,28 @@ impl Sessions {
         session: ManagedSession,
         token_hash: &str,
         key: Option<String>,
+        approved_by: Option<String>,
     ) -> Result<bool, StoreError> {
         let token_hash = token_hash.to_owned();
         self.db
             .lane()
             .write(Lane::Foreground, "auth.sessions.replace", move |tx| {
+                if let Some(approver_id) = &approved_by {
+                    let live: Option<String> = tx
+                        .query_row(
+                            sql::LIVE_ROOT_APPROVER.text(),
+                            rusqlite::params![
+                                approver_id,
+                                session.user_id,
+                                secs_to_ms(session.created_at)
+                            ],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    if live.is_none() {
+                        return Ok(false);
+                    }
+                }
                 if let Some(key) = &key {
                     let (_, full) =
                         connected_device_status(tx, &session.user_id, key, session.created_at)?;
@@ -461,7 +514,8 @@ impl Sessions {
                         secs_to_ms(session.created_at),
                         secs_to_ms(session.expires_at),
                         session.label,
-                        key
+                        key,
+                        approved_by
                     ],
                 )
                 .map_err(op_error)?;

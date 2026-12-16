@@ -421,6 +421,9 @@ pub struct AppConnectClient {
     /// Let this native API client ask for device approval by short code.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub device_authorization: bool,
+    /// Let this app's signed-in device sessions approve its own short codes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_app_approval: bool,
 }
 
 /// Native app sign-in ("app connect"): the apps that may get a
@@ -561,6 +564,12 @@ impl Section for AppConnect {
                     format!("{id:?} must use device sessions to enable device authorization"),
                 ));
             }
+            if client.in_app_approval && !client.device_authorization {
+                return Err(app_connect_error(
+                    "in_app_approval",
+                    format!("{id:?} must enable device authorization to allow in-app approval"),
+                ));
+            }
             if (client.redirect_uris.is_empty() && !client.device_authorization)
                 || client.redirect_uris.len() > MAX_APP_CONNECT_REDIRECTS
             {
@@ -678,6 +687,7 @@ mod tests {
             name: name.to_owned(),
             credential_kind: AppConnectCredentialKind::AppPassword,
             device_authorization: false,
+            in_app_approval: false,
             redirect_uris: redirects.iter().map(|&uri| uri.to_owned()).collect(),
         }
     }
@@ -744,6 +754,23 @@ mod tests {
         assert!(refused(vec![app("a", "A", ok), app("a", "B", ok)]));
         let nine: Vec<AppConnectClient> = (0..9).map(|n| app(&format!("a{n}"), "A", ok)).collect();
         assert!(refused(nine.clone()));
+
+        // in_app_approval requires device_authorization (and therefore device_session).
+        let mut no_device_auth = app("a", "A", ok);
+        no_device_auth.credential_kind = AppConnectCredentialKind::DeviceSession;
+        no_device_auth.in_app_approval = true;
+        assert!(refused(vec![no_device_auth]));
+        let mut wrong_kind = app("a", "A", ok);
+        wrong_kind.device_authorization = true;
+        wrong_kind.in_app_approval = true;
+        assert!(refused(vec![wrong_kind]));
+        let mut valid_in_app = app("a", "A", &[]);
+        valid_in_app.credential_kind = AppConnectCredentialKind::DeviceSession;
+        valid_in_app.device_authorization = true;
+        valid_in_app.in_app_approval = true;
+        assert!(!refused(vec![valid_in_app]));
+        let plain_json = serde_json::to_value(app("a", "A", ok)).unwrap();
+        assert!(plain_json.get("in_app_approval").is_none());
 
         // A file edited by hand keeps only the apps a save would accept.
         let mut edited = AppConnect {

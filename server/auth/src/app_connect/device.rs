@@ -6,7 +6,10 @@
 //! `user_code` from a 32-letter alphabet (30 bits, held as its SHA-256)
 //! that a person types or opens from a link. The approval binds to the
 //! approver's own account and session (`request_id` is hashed with the
-//! session id), and only a standard session decides. A decided grant leaves
+//! session id). A standard session may always decide; a root App Connect
+//! device session may decide for another device of its own app when the app's
+//! `in_app_approval` setting is on, and the minted session records
+//! `approved_by` so it cannot approve further devices. A decided grant leaves
 //! the pool on the device's first poll after it, so it trades once.
 //!
 //! The pool's limits, reclaim rule and the denial-of-service limit it
@@ -22,6 +25,7 @@ use utoipa::ToSchema;
 use super::request::{credential_label, device_key, device_name};
 use super::token::{AppConnectTokenErrorCode, AppConnectTokenResponse, DeviceTokenRequest};
 use super::{AppConnectError, AppConnectService, ConnectedDevice, TokenStepError, token_response};
+use crate::session::store::SessionKind;
 use crate::session::tokens::{self, TokenError, hash_token, secret_eq};
 use crate::users::services::MAX_DEVICE_LABEL_LEN;
 use crate::users::{Principal, UsersError, services};
@@ -119,8 +123,53 @@ impl Device {
 
 enum Decision {
     Pending,
-    Approved(String),
+    Approved {
+        user_id: String,
+        approved_by: Option<String>,
+    },
     Denied,
+}
+
+enum Approver {
+    Standard,
+    Companion {
+        session_id: String,
+        client_id: String,
+        device_key: String,
+    },
+}
+
+impl Approver {
+    fn session_id(&self) -> Option<&str> {
+        match self {
+            Self::Standard => None,
+            Self::Companion { session_id, .. } => Some(session_id.as_str()),
+        }
+    }
+}
+
+fn forbidden_device_approver() -> AppConnectError {
+    AppConnectError::Users(UsersError::Forbidden {
+        message: "This session may not approve this code; open the link in a browser.".to_owned(),
+    })
+}
+
+fn check_approver_target(approver: &Approver, device: &Device) -> Result<(), AppConnectError> {
+    let Approver::Companion {
+        client_id,
+        device_key,
+        ..
+    } = approver
+    else {
+        return Ok(());
+    };
+    if client_id != &device.client.client_id
+        || !device.client.in_app_approval
+        || device_key == &device.key()
+    {
+        return Err(forbidden_device_approver());
+    }
+    Ok(())
 }
 
 struct PendingDevice {
@@ -254,21 +303,28 @@ impl PendingDevices {
         })
     }
 
-    fn lookup(&self, raw: &str, now: i64) -> Option<(String, Device, String)> {
+    fn peek(&self, raw: &str, now: i64) -> Option<(String, String, Device, String)> {
         let code = normalize(raw)?;
         let hash = hash_token(&code);
-        let mut pending = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
-        let row = pending.values_mut().find(|row| {
+        let pending = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        let (key, row) = pending.iter().find(|(_, row)| {
             row.user_code_hash == hash
                 && row.expires_at > now
                 && matches!(row.decision, Decision::Pending)
         })?;
-        row.reviewed = true;
         Some((
+            key.clone(),
             row.request_id.clone(),
             row.device.clone(),
             display_code(&code),
         ))
+    }
+
+    fn mark_reviewed(&self, key: &str) {
+        let mut pending = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some(row) = pending.get_mut(key) {
+            row.reviewed = true;
+        }
     }
 
     fn decide(&self, user_code: &str, request_id: &str, decision: Decision, now: i64) -> bool {
@@ -321,11 +377,15 @@ impl PendingDevices {
         }
         let row = pending.remove(&hash).ok_or(InvalidGrant)?;
         match row.decision {
-            Decision::Approved(_) if &row.device.client != client => Err(InvalidGrant),
-            Decision::Approved(user_id) => Ok(ConnectedDevice {
+            Decision::Approved { .. } if &row.device.client != client => Err(InvalidGrant),
+            Decision::Approved {
+                user_id,
+                approved_by,
+            } => Ok(ConnectedDevice {
                 user_id,
                 label: row.device.label(),
                 key: row.device.key(),
+                approved_by,
             }),
             Decision::Denied => Err(AccessDenied),
             Decision::Pending => Err(AuthorizationPending),
@@ -375,17 +435,53 @@ impl AppConnectService {
         Ok(())
     }
 
+    async fn approver(&self, caller: &Principal) -> Result<Approver, AppConnectError> {
+        if caller.session_kind() == SessionKind::Standard {
+            return Ok(Approver::Standard);
+        }
+        if caller.api_key_id().is_some() || caller.session_id().is_empty() {
+            return Err(forbidden_device_approver());
+        }
+        let Some(device_key) = self
+            .users
+            .sessions
+            .companion_approver_key(caller.user_id(), caller.session_id())
+            .await
+            .map_err(services::store_internal)?
+        else {
+            return Err(forbidden_device_approver());
+        };
+        let Some((client_id, _)) = device_key.split_once('/') else {
+            return Err(forbidden_device_approver());
+        };
+        let apps = self.apps().ok_or(AppConnectError::SettingsUnreadable)?;
+        if !apps
+            .device_client(client_id)
+            .is_some_and(|client| client.in_app_approval)
+        {
+            return Err(forbidden_device_approver());
+        }
+        Ok(Approver::Companion {
+            session_id: caller.session_id().to_owned(),
+            client_id: client_id.to_owned(),
+            device_key,
+        })
+    }
+
     pub(super) async fn device_request(
         &self,
         caller: &Principal,
         body: &DeviceCodeLookup,
     ) -> Result<DeviceConsentView, AppConnectError> {
-        caller.require_standard_session()?;
-        let (request_id, device, user_code) = self
+        let approver = self.approver(caller).await?;
+        let now = self.users.clock.now_unix();
+        let (key, request_id, device, user_code) = self
             .devices
-            .lookup(&body.user_code, self.users.clock.now_unix())
+            .peek(&body.user_code, now)
             .ok_or(AppConnectError::UnknownDevice)?;
+        check_approver_target(&approver, &device)?;
         self.confirm_registration(&device)?;
+        self.devices.mark_reviewed(&key);
         let (replaces_existing, at_limit) = self
             .users
             .sessions
@@ -407,16 +503,18 @@ impl AppConnectService {
         caller: &Principal,
         body: &DeviceConsentDecision,
     ) -> Result<(), AppConnectError> {
-        caller.require_standard_session()?;
+        let approver = self.approver(caller).await?;
         let now = self.users.clock.now_unix();
-        let (request_id, device, _) = self
+        let (key, request_id, device, _) = self
             .devices
-            .lookup(&body.user_code, now)
+            .peek(&body.user_code, now)
             .ok_or(AppConnectError::UnknownDevice)?;
+        check_approver_target(&approver, &device)?;
         if !secret_eq(&consent_id(&request_id, caller), &body.request_id) {
             return Err(AppConnectError::UnknownDevice);
         }
         self.confirm_registration(&device)?;
+        self.devices.mark_reviewed(&key);
         let decision = if body.approved {
             // As on `/connect`: a full allowance refuses here, not at the
             // device's poll, so the grant stays for after a revoke.
@@ -431,7 +529,10 @@ impl AppConnectService {
                     AppConnectCredentialKind::DeviceSession,
                 ));
             }
-            Decision::Approved(caller.user_id().to_owned())
+            Decision::Approved {
+                user_id: caller.user_id().to_owned(),
+                approved_by: approver.session_id().map(str::to_owned),
+            }
         } else {
             Decision::Denied
         };
@@ -552,17 +653,23 @@ mod tests {
         }
 
         let reviewing = &issued[0];
-        let (review_id, _, _) = grants
-            .lookup(&reviewing.user_code, 1)
+        let (review_key, review_id, _, _) = grants
+            .peek(&reviewing.user_code, 1)
             .expect("reviewable code");
+        grants.mark_reviewed(&review_key);
         let approved = &issued[1];
-        let (approval_id, _, _) = grants
-            .lookup(&approved.user_code, 1)
+        let (_, approval_id, _, _) = grants
+            .peek(&approved.user_code, 1)
             .expect("approvable code");
+        // Peeking without mark_reviewed leaves a grant reclaimable.
+        assert!(grants.peek(&issued[2].user_code, 1).is_some());
         assert!(grants.decide(
             &approved.user_code,
             &approval_id,
-            Decision::Approved("listener".into()),
+            Decision::Approved {
+                user_id: "listener".into(),
+                approved_by: None,
+            },
             1
         ));
 

@@ -4840,7 +4840,7 @@
             }
           },
           "403": {
-            "description": "Only a standard session may decide",
+            "description": "This session may not approve devices here; open the approval link in a browser",
             "content": {
               "application/json": {
                 "schema": {
@@ -4928,7 +4928,7 @@
             }
           },
           "403": {
-            "description": "Only a standard session may review a device",
+            "description": "This session may not approve devices here; open the approval link in a browser",
             "content": {
               "application/json": {
                 "schema": {
@@ -48445,6 +48445,10 @@
           "device_authorization": {
             "type": "boolean",
             "description": "Let this native API client ask for device approval by short code."
+          },
+          "in_app_approval": {
+            "type": "boolean",
+            "description": "Let this app's signed-in device sessions approve its own short codes."
           },
           "name": {
             "type": "string",

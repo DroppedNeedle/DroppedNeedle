@@ -666,7 +666,98 @@ const SHIPPED: &[(&str, &str)] = &[
         "0223_shared_recording_ratings.sql",
         "9d9e9ac4ee0dec81fa48f429f9fa8d111a9b8ec6ec204573002f6a062b880c68",
     ),
+    (
+        "0224_app_connect_in_app_approval.sql",
+        "9648aa7d8abdd4196109a016424bbcc7d98e6ca6307b59c7c02c4bbd4d05f1a4",
+    ),
 ];
+
+/// 0224 adds `approved_by` and its partial index on `auth_tokens`: existing
+/// sessions keep `approved_by = NULL`, the CHECK constraint rejects setting
+/// `approved_by` on non-App-Connect or self-referencing rows, and revoking a
+/// session's children uses `idx_auth_tokens_approved_by` with no table scan.
+#[test]
+fn app_connect_in_app_approval_upgrade_keeps_sessions_and_indexes_children() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 224)
+        .expect("migration 224");
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u', 'Listener', 1);
+         INSERT INTO auth_tokens
+             (id, user_id, token_hash, issued_at, expires_at, last_seen_at, session_kind, label, app_connect_key)
+         VALUES ('browser', 'u', 'browser-hash', 1, 100, 1, 'standard', NULL, NULL),
+                ('manual',  'u', 'manual-hash',  1, 100, 1, 'companion', 'Script', NULL),
+                ('phone',   'u', 'phone-hash',   1, 100, 1, 'companion', 'App · Phone', 'app/Phone');",
+    )
+    .unwrap();
+
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&conn, "PRAGMA user_version"), 224);
+    assert_eq!(
+        texts(
+            &conn,
+            "SELECT id FROM auth_tokens WHERE approved_by IS NULL ORDER BY id",
+            []
+        ),
+        ["browser", "manual", "phone"]
+    );
+
+    // Valid child row: App Connect companion approved by another session.
+    conn.execute(
+        "INSERT INTO auth_tokens
+             (id, user_id, token_hash, issued_at, expires_at, last_seen_at, session_kind, label, app_connect_key, approved_by)
+         VALUES ('tv', 'u', 'tv-hash', 2, 200, 2, 'companion', 'App · TV', 'app/TV', 'phone')",
+        [],
+    )
+    .expect("App Connect child row accepted");
+
+    // CHECK refuses approved_by without app_connect_key or pointing at itself.
+    for (id, kind, key, approver) in [
+        ("bad-standard", "standard", None, "phone"),
+        ("bad-manual", "companion", None, "phone"),
+        ("bad-self", "companion", Some("app/Self"), "bad-self"),
+    ] {
+        assert!(
+            conn.execute(
+                "INSERT INTO auth_tokens
+                     (id, user_id, token_hash, issued_at, expires_at, last_seen_at, session_kind, app_connect_key, approved_by)
+                 VALUES (?1, 'u', ?2, 2, 200, 2, ?3, ?4, ?5)",
+                rusqlite::params![id, format!("{id}-hash"), kind, key, approver],
+            )
+            .is_err(),
+            "CHECK must reject {id}"
+        );
+    }
+
+    let plan: Vec<String> = conn
+        .prepare(
+            "EXPLAIN QUERY PLAN
+             UPDATE auth_tokens SET revoked = 1
+             WHERE user_id = ?1 AND approved_by = ?2 AND revoked = 0",
+        )
+        .unwrap()
+        .query_map(rusqlite::params!["u", "phone"], |row| {
+            row.get::<_, String>(3)
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|step| step.contains("idx_auth_tokens_approved_by")),
+        "REVOKE_APPROVED_CHILDREN must use idx_auth_tokens_approved_by, got {plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|step| step.contains("SCAN")),
+        "REVOKE_APPROVED_CHILDREN must not SCAN, got {plan:?}"
+    );
+}
 
 /// 0221 keys live-event cursors and resolutions by source and admits
 /// 'jambase' across all four source-keyed tables in one pass: existing
