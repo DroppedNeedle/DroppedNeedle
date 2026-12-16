@@ -44,15 +44,7 @@ export function createSaveTargetLibrarySettingsMutation() {
 			settings: TypedLibrarySettings;
 			expected_policy_revision: string;
 		}) => await api.v3.PUT(v3('/api/v3/settings/library'), input),
-		effects: policies,
-		onSuccess: () => {
-			toastStore.show({ message: 'Library policies saved', type: 'success' });
-		},
-		onError: (error) =>
-			toastStore.show({
-				message: serverErrorMessage(error, 'Could not save library policies'),
-				type: 'error'
-			})
+		effects: policies
 	}));
 }
 
@@ -62,11 +54,11 @@ export function createRestoreLibraryRootsMutation() {
 			await api.v3.POST(v3('/api/v3/settings/library/restore-roots'), input),
 		effects: policies,
 		onSuccess: () => {
-			toastStore.show({ message: 'Library roots restored', type: 'success' });
+			toastStore.show({ message: 'Folders restored', type: 'success' });
 		},
 		onError: (error) =>
 			toastStore.show({
-				message: serverErrorMessage(error, 'Could not restore library roots'),
+				message: serverErrorMessage(error, 'Could not restore those folders'),
 				type: 'error'
 			})
 	}));

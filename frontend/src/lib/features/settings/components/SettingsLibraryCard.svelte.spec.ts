@@ -9,10 +9,14 @@ import SettingsLibraryCard from './SettingsLibraryCard.svelte';
 const OVERLAP = 'Library folder Music overlaps the download folder /downloads.';
 const MISSING = 'Library folder Archive does not exist.';
 
+const LOADING = () => new Promise<never>(() => {});
+
 function routes(warnings: string[]): FakeRoutes {
 	return {
 		'GET /api/v3/settings/library': settings(warnings),
-		'GET /api/v3/settings/library/policy-tree': { policy_revision: 'r1', roots: [], warnings: [] }
+		'GET /api/v3/settings/library/policy-tree': { policy_revision: 'r1', roots: [], warnings: [] },
+		'GET /api/v3/settings/library-management': LOADING,
+		'GET /api/v3/settings/library-management/activation-health': LOADING
 	};
 }
 
@@ -75,18 +79,12 @@ describe('the library folders card', () => {
 		fakeApi(routes([]));
 		await renderWithQuery(SettingsLibraryCard, {});
 
+		await expect.element(page.getByRole('checkbox', { name: 'Write tags' })).toBeChecked();
+		await expect.element(page.getByRole('checkbox', { name: 'Embed cover art' })).not.toBeChecked();
 		await expect
-			.element(page.getByRole('checkbox', { name: 'Write tags on import' }))
-			.toBeChecked();
-		await expect
-			.element(page.getByRole('checkbox', { name: 'Embed cover art on import' }))
+			.element(page.getByRole('checkbox', { name: 'Save a cover image beside tracks' }))
 			.not.toBeChecked();
-		await expect
-			.element(page.getByRole('checkbox', { name: 'Save cover image beside tracks' }))
-			.not.toBeChecked();
-		await expect
-			.element(page.getByRole('checkbox', { name: 'Move sidecar files on import' }))
-			.toBeChecked();
+		await expect.element(page.getByRole('checkbox', { name: 'Move sidecar files' })).toBeChecked();
 	});
 
 	it('renders both AcoustID key fields and accepts values', async () => {

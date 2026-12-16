@@ -44,7 +44,7 @@ function status(overrides: Partial<Status> = {}): Status {
 }
 
 describe('the sound analysis card on Settings > Library', () => {
-	it('is off by default and turns on with one press', async () => {
+	it('is off by default and turns on when saved', async () => {
 		signIn();
 		let saved: Saved = { sound_analysis_enabled: false, sound_analysis_paused: false };
 		const api = fakeApi({
@@ -63,17 +63,17 @@ describe('the sound analysis card on Settings > Library', () => {
 		await expect
 			.element(page.getByText('About 6 hours for this library', { exact: false }))
 			.toBeVisible();
-		await expect.element(page.getByText('Off')).toBeVisible();
 		await expect.element(page.getByRole('button', { name: 'Pause' })).not.toBeInTheDocument();
 
 		await toggle.click();
-
 		await expect.element(toggle).toBeChecked();
+		expect(api.calls('PUT /api/v3/settings/library/sound-analysis')).toEqual([]);
+		await page.getByRole('button', { name: 'Save' }).click();
+
+		await expect.element(page.getByRole('button', { name: 'Pause' })).toBeVisible();
 		expect(
 			api.calls('PUT /api/v3/settings/library/sound-analysis').map((call) => call.body)
 		).toEqual([{ sound_analysis_enabled: true, sound_analysis_paused: false }]);
-		await expect.element(page.getByText('Running')).toBeVisible();
-		await expect.element(page.getByRole('button', { name: 'Pause' })).toBeVisible();
 	});
 
 	it('shows how far it has come, why it waits and the last file it could not read', async () => {
@@ -103,7 +103,6 @@ describe('the sound analysis card on Settings > Library', () => {
 		});
 		await renderWithQuery(SettingsSoundAnalysis, {}, { client: queryClient });
 
-		await expect.element(page.getByText('Waiting', { exact: true })).toBeVisible();
 		await expect.element(page.getByText('1,240')).toBeVisible();
 		await expect.element(page.getByText('876')).toBeVisible();
 		await expect.element(page.getByText('~3 h')).toBeVisible();
@@ -118,15 +117,16 @@ describe('the sound analysis card on Settings > Library', () => {
 			.toBeVisible();
 		await expect.element(page.getByText('Model MSD_musicnn - analysis version 1')).toBeVisible();
 
+		// Pause acts at once on what is saved and leaves an unsaved switch unsaved.
+		const toggle = page.getByRole('checkbox', { name: 'Analyse how tracks sound' });
+		await toggle.click();
 		await page.getByRole('button', { name: 'Pause' }).click();
 
 		await expect.element(page.getByRole('button', { name: 'Resume' })).toBeVisible();
 		expect(
 			api.calls('PUT /api/v3/settings/library/sound-analysis').map((call) => call.body)
 		).toEqual([{ sound_analysis_enabled: true, sound_analysis_paused: true }]);
-		await expect
-			.element(page.getByRole('checkbox', { name: 'Analyse how tracks sound' }))
-			.toBeChecked();
-		await expect.element(page.getByText('Paused', { exact: true })).toBeVisible();
+		await expect.element(toggle).not.toBeChecked();
+		await expect.element(page.getByRole('button', { name: 'Save' })).toBeEnabled();
 	});
 });
