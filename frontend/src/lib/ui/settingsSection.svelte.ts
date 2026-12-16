@@ -102,8 +102,8 @@ export interface SettingsSectionOptions<T> {
 	 * says why.
 	 */
 	beforeSave?: () => Promise<boolean>;
-	/** Why the draft cannot be saved yet, or null. Holds the page's Save. */
-	blocked?: (draft: T) => string | null;
+	/** What must be fixed before the draft can be saved, and in which field, or null. Holds Save. */
+	blocked?: (draft: T) => { field: keyof T & string; reason: string } | null;
 	/** On a page, the row that shows `field`, when the form spans several rows. */
 	rowOf?: (field: string) => string | undefined;
 }
@@ -113,7 +113,7 @@ export interface JoinedSection {
 	readonly dirty: boolean;
 	/** The top-level fields with unsaved edits. */
 	readonly changed: string[];
-	readonly blocked: string | null;
+	readonly blocked: { field: string; reason: string } | null;
 	/** The field the last save refused, or null. */
 	readonly refused: string | null;
 	/** That refusal's field name on screen and the server's reason, or null. */

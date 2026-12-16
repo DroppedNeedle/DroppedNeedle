@@ -31,20 +31,7 @@ const signedIn: Status = {
 	warnings: []
 };
 
-describe('the Deemix card', () => {
-	it("shows the connection and the Deezer account's quality", async () => {
-		fakeApi({
-			'GET /api/v3/settings/download-clients/deemix': saved,
-			'GET /api/v3/acquire/deemix/status': signedIn
-		});
-		await renderWithQuery(SettingsDeemix, {});
-
-		await expect
-			.element(page.getByText('Connected · v4.8.0 · Deezer account: FLAC 16-bit'))
-			.toBeVisible();
-		await expect.element(page.getByRole('status', { name: 'Connected' })).toBeVisible();
-	});
-
+describe('the Deemix form', () => {
 	it('shows what to change in Deemix first', async () => {
 		fakeApi({
 			'GET /api/v3/settings/download-clients/deemix': saved,
@@ -54,7 +41,6 @@ describe('the Deemix card', () => {
 			}
 		});
 		await renderWithQuery(SettingsDeemix, {});
-		await page.getByRole('button', { name: 'Expand' }).click();
 
 		await expect.element(page.getByText('Set Overwrite files to Yes in Deemix.')).toBeVisible();
 		await expect
@@ -73,31 +59,12 @@ describe('the Deemix card', () => {
 			}
 		});
 		await renderWithQuery(SettingsDeemix, {});
-		await page.getByRole('button', { name: 'Expand' }).click();
 
 		await expect
 			.element(
 				page.getByText("Your Deezer account gives MP3 128; your quality settings don't allow it.")
 			)
 			.toBeVisible();
-	});
-
-	it("shows no quality warning the server didn't raise", async () => {
-		fakeApi({
-			'GET /api/v3/settings/download-clients/deemix': saved,
-			'GET /api/v3/acquire/deemix/status': {
-				...signedIn,
-				account_quality: 'mp3_128',
-				best_quality: null
-			}
-		});
-		await renderWithQuery(SettingsDeemix, {});
-		await page.getByRole('button', { name: 'Expand' }).click();
-
-		await expect
-			.element(page.getByText('Connected · v4.8.0 · Deezer account: MP3 128'))
-			.toBeVisible();
-		await expect.element(page.getByText(/quality settings don't allow/)).not.toBeInTheDocument();
 	});
 
 	it('passes a Test of a signed-out Deemix that offers its saved sign-in', async () => {
@@ -115,7 +82,6 @@ describe('the Deemix card', () => {
 			}
 		});
 		await renderWithQuery(SettingsDeemix, {});
-		await page.getByRole('button', { name: 'Expand' }).click();
 		await page.getByRole('button', { name: 'Test connection' }).click();
 
 		await expect
@@ -135,7 +101,6 @@ describe('the Deemix card', () => {
 		});
 		// A save's refresh goes to the app's client.
 		await renderWithQuery(SettingsDeemix, {}, { client: queryClient });
-		await page.getByRole('button', { name: 'Expand' }).click();
 		await page.getByRole('button', { name: 'Test connection' }).click();
 		const overwrite = page.getByText('Set Overwrite files to Yes in Deemix.').first();
 		await expect.element(overwrite).toBeVisible();
@@ -160,7 +125,6 @@ describe('the Deemix card', () => {
 			}
 		});
 		await renderWithQuery(SettingsDeemix, {});
-		await page.getByRole('button', { name: 'Expand' }).click();
 		await page.getByRole('textbox', { name: 'Deemix URL' }).fill('http://deemix.lan:6595');
 		await page.getByRole('button', { name: 'Test connection' }).click();
 

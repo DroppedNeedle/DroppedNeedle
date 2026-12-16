@@ -5,15 +5,25 @@
 // `state/settingsPages.ts`.
 import {
 	AudioLines,
+	Blocks,
+	CopyCheck,
 	Download,
 	Fingerprint,
 	FolderDown,
 	FolderOpen,
+	Gem,
 	HardDrive,
 	Image,
+	ListChecks,
+	ListOrdered,
 	MicVocal,
+	Radio,
 	RefreshCw,
-	TextCursorInput
+	RotateCcw,
+	Rss,
+	SlidersHorizontal,
+	TextCursorInput,
+	TrendingUp
 } from 'lucide-svelte';
 import type { KitIcon } from '$lib/ui/Button.svelte';
 import {
@@ -131,12 +141,14 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 		]
 	},
 	'source-order': {
-		label: 'Source priority',
-		words: 'order first fallback'
+		label: 'Order',
+		icon: ListOrdered,
+		words: 'source priority first fallback'
 	},
 	slskd: {
 		label: 'slskd',
-		words: 'soulseek p2p download client',
+		icon: Radio,
+		words: 'soulseek p2p download client use enable',
 		settings: [
 			['slskd URL', 'address'],
 			['API key'],
@@ -146,7 +158,8 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	sabnzbd: {
 		label: 'SABnzbd',
-		words: 'usenet nzb download client',
+		icon: Rss,
+		words: 'usenet nzb download client use enable',
 		settings: [
 			['SABnzbd URL', 'address'],
 			['API key (full)'],
@@ -156,7 +169,8 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	nzbget: {
 		label: 'NZBGet',
-		words: 'usenet nzb download client',
+		icon: Rss,
+		words: 'usenet nzb download client use enable',
 		settings: [
 			['NZBGet URL', 'address'],
 			['Username'],
@@ -167,7 +181,8 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	deemix: {
 		label: 'Deemix',
-		words: 'deezer arl download client',
+		icon: AudioLines,
+		words: 'deezer arl download client use enable',
 		settings: [
 			['Deemix URL', 'address'],
 			['Downloads folder', 'path']
@@ -175,13 +190,15 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	'plugin-sources': {
 		label: 'Plugin sources',
+		icon: Blocks,
 		words: 'plugin download source'
 	},
 	quality: {
-		label: 'Acquisition quality',
-		words: 'quality format flac mp3 lossless bitrate',
+		label: 'Quality',
+		icon: Gem,
+		words: 'acquisition quality order recipe format flac mp3 lossless bitrate preset custom step',
 		settings: [
-			['Quality presets'],
+			['Presets', 'quality presets'],
 			['Try in this order', 'quality recipe'],
 			['Custom FLAC bit depth', '24 bit hi-res'],
 			['Custom FLAC sample rate', 'khz'],
@@ -191,6 +208,7 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	upgrades: {
 		label: 'Upgrades',
+		icon: TrendingUp,
 		words: 'upgrade better quality',
 		settings: [
 			['Allow automatic upgrades'],
@@ -202,12 +220,14 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	'picking-a-copy': {
 		label: 'Picking a copy',
+		icon: CopyCheck,
 		words: 'manual review choose release',
 		settings: [['When to let me pick a copy']]
 	},
 	'download-behaviour': {
-		label: 'Download behavior (advanced)',
-		words: 'download behaviour advanced',
+		label: 'Download behaviour',
+		icon: SlidersHorizontal,
+		words: 'download behavior advanced retention',
 		settings: [
 			['Auto-accept score', 'preflight'],
 			['Manual-review score', 'preflight'],
@@ -216,12 +236,13 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 			['Max failover attempts'],
 			['Auto-retry failed downloads', 'retry'],
 			['Auto-retry attempts', 'retry'],
-			['Usenet Retention (days)', 'old releases']
+			['Usenet retention (days)', 'old releases']
 		]
 	},
 	'failed-requests': {
-		label: 'Wanted watcher',
-		words: 'failed requests wanted missing',
+		label: 'Failed requests',
+		icon: RotateCcw,
+		words: 'wanted watcher failed requests missing',
 		settings: [
 			['Watch failed requests'],
 			['Download when a verified copy appears'],
@@ -231,6 +252,7 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	'setup-checklist': {
 		label: 'Setup checklist',
+		icon: ListChecks,
 		words: 'setup guide getting started onboarding'
 	},
 	'usenet-search': {
