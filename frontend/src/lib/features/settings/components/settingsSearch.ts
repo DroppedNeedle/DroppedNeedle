@@ -5,33 +5,60 @@
 // `state/settingsPages.ts`.
 import type { Component } from 'svelte';
 import {
+	Activity,
+	Archive,
 	AudioLines,
 	Blocks,
 	CalendarClock,
 	CloudDownload,
+	Code,
 	CopyCheck,
+	Database,
+	DatabaseBackup,
 	Disc3,
 	Download,
+	FileDown,
 	Fingerprint,
 	FolderDown,
 	FolderOpen,
+	Gauge,
 	Gem,
+	Gift,
 	Globe,
 	HardDrive,
+	Heart,
+	HeartPulse,
+	History,
 	Image,
 	Images,
+	Info,
+	Key,
+	KeyRound,
+	LayoutDashboard,
+	Link,
 	ListChecks,
 	ListOrdered,
+	Lock,
+	LogIn,
+	MapPin,
 	MicVocal,
+	PackagePlus,
+	Palette,
+	Puzzle,
 	Radio,
 	RefreshCw,
 	RotateCcw,
 	Rss,
 	Search,
+	ShieldCheck,
+	ShoppingBag,
 	SlidersHorizontal,
+	Smartphone,
 	Tags,
 	TextCursorInput,
-	TrendingUp
+	Ticket,
+	TrendingUp,
+	Users
 } from 'lucide-svelte';
 import type { KitIcon } from '$lib/ui/Button.svelte';
 import JellyfinIcon from '$lib/media/icons/JellyfinIcon.svelte';
@@ -244,11 +271,6 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 		icon: Blocks,
 		words: 'plugin download source'
 	},
-	'setup-checklist': {
-		label: 'Setup checklist',
-		icon: ListChecks,
-		words: 'setup guide getting started onboarding'
-	},
 	quality: {
 		label: 'Quality',
 		icon: Gem,
@@ -398,6 +420,7 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	accounts: {
 		label: 'Accounts',
+		icon: Users,
 		words: 'users user management accounts people roles members',
 		settings: [
 			['Create User', 'new user add'],
@@ -409,11 +432,13 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	'default-limits': {
 		label: 'Default limits',
+		icon: Gauge,
 		words: 'quota defaults limits',
 		settings: [['Requests'], ['Window (days)'], ['Storage (GB)']]
 	},
 	passwords: {
 		label: 'Passwords',
+		icon: KeyRound,
 		words: 'password security',
 		settings: [
 			['Minimum password length'],
@@ -423,6 +448,7 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	'single-sign-on': {
 		label: 'Single sign-on',
+		icon: LogIn,
 		words: 'sso oidc oauth authentik keycloak login',
 		settings: [
 			['Issuer URL'],
@@ -436,15 +462,18 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	'library-downloads': {
 		label: 'Library downloads',
+		icon: FileDown,
 		words: 'download zip export who can download'
 	},
 	'share-links': {
 		label: 'Share links',
+		icon: Link,
 		words: 'share guest jam link',
 		settings: [['Longest a link lasts', 'expire days']]
 	},
 	'music-apps': {
 		label: 'Music apps',
+		icon: Smartphone,
 		words: 'protocols connect apps subsonic symfonium finamp streaming',
 		settings: [
 			['OpenSubsonic API', 'subsonic symfonium feishin'],
@@ -456,10 +485,12 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	'app-passwords': {
 		label: 'App-passwords',
+		icon: Ticket,
 		words: 'connected app password revoke'
 	},
 	'sign-in-from-apps': {
 		label: 'Sign-in from apps',
+		icon: LogIn,
 		words: 'oauth device code app registration',
 		settings: [
 			['App registrations', 'client id'],
@@ -470,35 +501,37 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	'api-keys': {
 		label: 'API keys',
+		icon: Key,
 		words: 'token dashboard script',
 		settings: [['Create API key'], ['Scope'], ['Expires']]
 	},
 	'wrapped-api': {
 		label: 'Wrapped API',
+		icon: Gift,
 		words: 'year in review newsletterr stats',
 		settings: [['API key']]
 	},
 	'home-layout': {
 		label: 'Home layout',
+		icon: LayoutDashboard,
 		words: 'home page house layout personalization',
 		settings: [['House layout'], ['Edit house layout']]
 	},
 	'code-cards': {
 		label: 'Code cards',
+		icon: Code,
 		words: 'custom cards html javascript widgets personalization',
-		settings: [['Code cards']]
-	},
-	'named-feeds': {
-		label: 'Named feeds',
-		words: 'named read-only feeds feed code cards json'
+		settings: [['Code cards'], ['Plugin routes'], ['Named feeds', 'feed read-only json dn.feed']]
 	},
 	'site-css': {
 		label: 'Site CSS',
+		icon: Palette,
 		words: 'appearance custom css style theme',
 		settings: [['Let people add their own CSS', 'user css'], ['Site CSS'], ['Editor helpers']]
 	},
 	'buy-links': {
 		label: 'Buy links',
+		icon: ShoppingBag,
 		words: 'get it where to buy bandcamp itunes store shop',
 		settings: [['Store region', 'country']]
 	},
@@ -516,10 +549,17 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	status: {
 		label: 'Status',
+		icon: HeartPulse,
 		words: 'health problems warnings errors wrong'
+	},
+	'setup-checklist': {
+		label: 'Setup checklist',
+		icon: ListChecks,
+		words: 'setup guide getting started onboarding'
 	},
 	diagnostics: {
 		label: 'Diagnostics',
+		icon: Activity,
 		words: 'debug stats support bundle logs',
 		settings: [
 			['Outbound provider calls'],
@@ -531,52 +571,63 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	'backup-schedule': {
 		label: 'Schedule',
+		icon: DatabaseBackup,
 		words: 'backup nightly schedule back up every night',
 		settings: [['Second folder', 'copy disk']]
 	},
 	'saved-copies': {
 		label: 'Saved copies',
+		icon: Archive,
 		words: 'backups backup restore check'
 	},
 	'cached-data': {
 		label: 'Cached data',
+		icon: Database,
 		words: 'cache management clear provider data disk',
 		settings: [['Provider data'], ['Library images', 'covers artwork'], ['Clear cache']]
 	},
 	retention: {
 		label: 'Retention',
+		icon: History,
 		words: 'history clean up prune advanced',
 		settings: [['Request History (days)'], ['Ignored Albums (days)'], ['Clean-up Interval (hours)']]
 	},
 	'public-address': {
 		label: 'Public address',
+		icon: MapPin,
 		words: 'domain url hostname reverse proxy origin not allowed',
 		settings: [['Addresses']]
 	},
 	'content-policy': {
 		label: 'Content policy',
+		icon: ShieldCheck,
 		words: 'content-security policy csp frame iframe embed',
 		settings: [['Policy', 'enforce report only'], ['Allowed to frame DroppedNeedle']]
 	},
 	hsts: {
 		label: 'HTTPS only (HSTS)',
+		icon: Lock,
 		words: 'http strict transport security https hsts',
 		settings: [['Max-Age (seconds)'], ['Include Subdomains'], ['Preload']]
 	},
 	'installed-plugins': {
 		label: 'Installed',
+		icon: Puzzle,
 		words: 'installed plugins extensions'
 	},
 	'install-plugin': {
 		label: 'Install from GitHub',
+		icon: PackagePlus,
 		words: 'install plugin'
 	},
 	version: {
 		label: 'Version',
+		icon: Info,
 		words: 'droppedneedle version update release check for updates'
 	},
 	'support-development': {
 		label: 'Support development',
+		icon: Heart,
 		words: 'donate ko-fi github sponsors'
 	}
 };

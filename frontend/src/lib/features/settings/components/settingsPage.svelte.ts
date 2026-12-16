@@ -52,7 +52,7 @@ function failureLine(member: Member): string {
 	const row = failedRow(member);
 	const reason = section.error ?? 'Could not save. Try again.';
 	if (!row) return reason;
-	const title = blockTitle(row);
+	const title = section.name ?? blockTitle(row);
 	const refusal = section.refusal;
 	if (!refusal) return `${title}: ${reason}`;
 	const fields =
@@ -73,16 +73,19 @@ function said(error: unknown): string {
 	return 'Could not save. Try again.';
 }
 
-/** Call while the page's component initialises, before it makes any section. */
-export function createSettingsPage(pageId: SettingsPageId) {
+/**
+ * Call while the page's component initialises, before it makes any section.
+ * `open` names rows that start open, such as Health's status.
+ */
+export function createSettingsPage(pageId: SettingsPageId, open: readonly SettingsBlockId[] = []) {
 	const members = new SvelteSet<Member>();
 	// Rows in page order: each row adds itself as it is made.
 	const rows = new SvelteSet<SettingsBlockId>();
-	const opened = new SvelteSet<SettingsBlockId>();
+	const opened = new SvelteSet<SettingsBlockId>(open);
 	// Rows closed by hand on a page that opens its rows by itself.
 	const shut = new SvelteSet<SettingsBlockId>();
 	// Rows whose body has been drawn: it stays mounted while folded.
-	const seen = new SvelteSet<SettingsBlockId>();
+	const seen = new SvelteSet<SettingsBlockId>(open);
 	let saving = $state(false);
 	let failure = $state<string | null>(null);
 
@@ -103,7 +106,8 @@ export function createSettingsPage(pageId: SettingsPageId) {
 				const row =
 					(member.section.rowOf?.(held.field) as SettingsBlockId | undefined) ??
 					changedRows(member)[0];
-				return row ? `${blockTitle(row)}: ${held.reason}` : held.reason;
+				const title = member.section.name ?? (row ? blockTitle(row) : null);
+				return title ? `${title}: ${held.reason}` : held.reason;
 			}
 		}
 		return null;
@@ -116,14 +120,14 @@ export function createSettingsPage(pageId: SettingsPageId) {
 		return opensAll ? !shut.has(row) : opened.has(row);
 	}
 
-	function open(row: SettingsBlockId): void {
+	function openRow(row: SettingsBlockId): void {
 		seen.add(row);
 		opened.add(row);
 		shut.delete(row);
 	}
 
 	function toggle(row: SettingsBlockId): void {
-		if (!isOpen(row)) return open(row);
+		if (!isOpen(row)) return openRow(row);
 		seen.add(row);
 		opened.delete(row);
 		shut.add(row);
@@ -162,7 +166,7 @@ export function createSettingsPage(pageId: SettingsPageId) {
 			}
 			for (const member of failed) {
 				const row = failedRow(member);
-				if (row) open(row);
+				if (row) openRow(row);
 			}
 			await tick();
 			failure = failed.map(failureLine).join(' ');
@@ -188,7 +192,7 @@ export function createSettingsPage(pageId: SettingsPageId) {
 		isOpen,
 		/** The row's body has been drawn, so it stays mounted while folded. */
 		isDrawn: (row: SettingsBlockId) => isOpen(row) || seen.has(row),
-		open,
+		open: openRow,
 		toggle,
 		/** Adds a row in page order; called by the row as it is made. */
 		addRow(row: SettingsBlockId): () => void {
@@ -200,7 +204,12 @@ export function createSettingsPage(pageId: SettingsPageId) {
 		discard,
 		/** The page bar's props: `<SaveBar {...page.bar} />`. */
 		get bar() {
-			const names = [...rows].filter((row) => changed.includes(row)).map(blockTitle);
+			// A named form ("Ada's quota") is called by its name, not its row's.
+			const unnamed = unsaved.filter((member) => !member.section.name).flatMap(changedRows);
+			const names = [
+				...[...rows].filter((row) => unnamed.includes(row)).map(blockTitle),
+				...unsaved.flatMap((member) => member.section.name ?? [])
+			];
 			const status = failure
 				? { tone: 'error' as const, message: failure }
 				: blocked
@@ -224,6 +233,11 @@ export function createSettingsPage(pageId: SettingsPageId) {
 }
 
 export type SettingsPage = ReturnType<typeof createSettingsPage>;
+
+/** The page a part sits on, or undefined outside a Settings page (the setup guide). */
+export function settingsPageIfAny(): SettingsPage | undefined {
+	return getContext<SettingsPage | undefined>(PAGE);
+}
 
 /** The page a row sits on. */
 export function settingsPageOf(): SettingsPage {

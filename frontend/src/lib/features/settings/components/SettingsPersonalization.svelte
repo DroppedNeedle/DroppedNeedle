@@ -1,18 +1,12 @@
 <!--
-	Personalization, for admins: who arranges Home (everyone their own, the
-	house layout as everyone's start, or the house layout for all), the house
-	layout in a line of real facts with the way to edit it, and, while House
-	default is the saved mode, resetting everyone who arranged their own Home
-	back to the house layout. Below it, custom cards: who may make Code
-	cards and the plugin routes they may call, saved on their own, then
-	the named feeds cards read, each saved on its own.
+	Who arranges Home (everyone their own, the house layout as everyone's
+	start, or the house layout for all), the house layout in a line of real
+	facts with the way to edit it, and, while House default is the saved
+	mode, resetting everyone who arranged their own Home back to the house
+	layout: the Home layout row on Settings > Home and look.
 -->
 <script lang="ts">
-	import { settingsBlock } from './settingsLanding';
 	import { LayoutDashboard, RotateCcw } from 'lucide-svelte';
-	import CustomCardsSection from './CustomCardsSection.svelte';
-	import NamedFeedsCard from './NamedFeedsCard.svelte';
-	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import {
 		createResetEveryoneMutation,
 		createSavePersonalizationMutation,
@@ -88,61 +82,46 @@
 	}
 </script>
 
-<div class="space-y-5">
-	<SettingsPaneHeader title="Personalization" description="How Home is laid out for everyone." />
-
-	<Card variant="bordered" {@attach settingsBlock('home-layout')}>
-		<h2 class="dn-set-title">Home layout</h2>
-		<QueryBoundary query={section} what="the personalization settings">
-			{#snippet children(draft)}
-				<div class="mt-4 space-y-5">
-					<RadioCards
-						label="Home layout"
-						options={MODES}
-						bind:value={() => draft.mode ?? 'allow', (mode) => (draft.mode = mode)}
-					/>
-
-					<Card variant="bordered" padding="md">
-						<p class="dn-set-kicker">
-							<LayoutDashboard class="size-4" aria-hidden="true" />
-							House layout
-						</p>
-						<p class="mt-2 text-sm" role="status">
-							{#if house.isError}
-								Couldn't read the house layout.
-							{:else}
-								{facts}{#if house.data}<span aria-hidden="true">
-										&nbsp;·&nbsp;
-									</span>{ownLayouts}{/if}
-							{/if}
-						</p>
-						<div class="mt-4 flex flex-wrap gap-2">
-							<Button variant="outline" size="sm" href={withBasePath('/?customise=house')}>
-								Edit house layout
-							</Button>
-							{#if savedMode === 'house_default'}
-								<Button
-									variant="danger-outline"
-									size="sm"
-									icon={RotateCcw}
-									disabled={overrides === 0}
-									onclick={() => (confirming = true)}
-								>
-									Reset everyone to the house layout
-								</Button>
-							{/if}
-						</div>
-					</Card>
-
-					<SaveBar {...section.bar} />
-				</div>
-			{/snippet}
-		</QueryBoundary>
-	</Card>
-
-	<CustomCardsSection />
-	<NamedFeedsCard />
-</div>
+<QueryBoundary query={section} what="the personalization settings">
+	{#snippet children(draft)}
+		<RadioCards
+			label="Home layout"
+			class="md:grid-cols-3"
+			options={MODES}
+			bind:value={() => draft.mode ?? 'allow', (mode) => (draft.mode = mode)}
+		/>
+		<Card variant="bordered" padding="md">
+			<p class="dn-set-kicker">
+				<LayoutDashboard class="size-4" aria-hidden="true" />
+				House layout
+			</p>
+			<p class="mt-2 text-sm" role="status">
+				{#if house.isError}
+					Couldn't read the house layout.
+				{:else}
+					{facts}{#if house.data}<span aria-hidden="true"> &nbsp;·&nbsp; </span>{ownLayouts}{/if}
+				{/if}
+			</p>
+			<div class="mt-4 flex flex-wrap gap-2">
+				<Button variant="outline" size="sm" href={withBasePath('/?customise=house')}>
+					Edit house layout
+				</Button>
+				{#if savedMode === 'house_default'}
+					<Button
+						variant="danger-outline"
+						size="sm"
+						icon={RotateCcw}
+						disabled={overrides === 0}
+						onclick={() => (confirming = true)}
+					>
+						Reset everyone to the house layout
+					</Button>
+				{/if}
+			</div>
+		</Card>
+		<SaveBar {...section.bar} />
+	{/snippet}
+</QueryBoundary>
 
 <ConfirmDialog
 	bind:open={confirming}

@@ -1,6 +1,10 @@
+<!--
+	What is cached on disk, refreshing every library image, and clearing the
+	cache: the Cached data row on Settings > Storage and cache. Refreshing and
+	clearing act at once; clearing asks first. Cleared data is fetched again
+	on demand.
+-->
 <script lang="ts">
-	import { settingsBlock } from './settingsLanding';
-	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { ApiError } from '$lib/api/errors';
 	import {
 		createClearCacheMutation,
@@ -10,7 +14,6 @@
 	} from '$lib/features/settings/queries/AdminCacheQueries.svelte';
 	import { syncStatus } from '$lib/stores/syncStatus.svelte';
 	import Button from '$lib/ui/Button.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import { formatBytes } from '$lib/utils/formatting';
 	import { formatCount, providerLabel } from './diagnosticsDisplay';
@@ -93,12 +96,8 @@
 	}
 </script>
 
-<div class="space-y-5">
-	<SettingsPaneHeader
-		title="Cache management"
-		description="Provider data and images are kept on disk. Anything cleared is fetched again on demand."
-	/>
-	<Card {@attach settingsBlock('cached-data')}>
+<div class="flex flex-col gap-4">
+	<div>
 		{#if statsQuery.isPending}
 			<div class="flex justify-center items-center py-12">
 				<span class="loading loading-spinner loading-lg"></span>
@@ -162,13 +161,13 @@
 			{/if}
 
 			<div class="space-y-2 mb-6">
-				<h3 class="text-xl font-semibold">Library images</h3>
+				<h4 class="dn-set-kicker">Library images</h4>
 				<p class="text-sm text-muted">
-					Fetch artist images, album covers and page details for your whole library now, so pages
-					load fast later. It runs in the background and skips anything already cached.
+					Fetches artist images, covers and page details for the whole library now, so pages load
+					fast later. Runs in the background and skips what is cached.
 				</p>
 				<Button
-					variant="primary"
+					variant="outline"
 					size="sm"
 					onclick={refreshImages}
 					loading={precacheMutation.isPending}
@@ -179,7 +178,7 @@
 			</div>
 
 			<div class="space-y-4">
-				<h3 class="text-xl font-semibold">Clear cache</h3>
+				<h4 class="dn-set-kicker">Clear cache</h4>
 				<div class="flex flex-wrap gap-2">
 					<Button
 						variant="outline"
@@ -215,7 +214,7 @@
 				<span>{message}</span>
 			</div>
 		{/if}
-	</Card>
+	</div>
 </div>
 
 <ConfirmDialog

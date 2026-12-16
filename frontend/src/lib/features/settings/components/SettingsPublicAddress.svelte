@@ -1,6 +1,10 @@
+<!--
+	The addresses people open DroppedNeedle at, for when a reverse proxy makes
+	the server refuse saves with "Origin not allowed": the Public address row
+	on Settings > Network.
+-->
 <script lang="ts">
-	import { settingsBlock } from './settingsLanding';
-	import { CircleAlert, Globe } from 'lucide-svelte';
+	import { TriangleAlert } from 'lucide-svelte';
 	import {
 		createSavePublicAddressMutation,
 		getPublicAddressQuery,
@@ -43,65 +47,45 @@
 	}
 </script>
 
-<Card {@attach settingsBlock('public-address')}>
-	{#snippet header()}
-		<div class="flex items-center gap-2">
-			<div class="bg-secondary/10 rounded-lg p-2">
-				<Globe class="h-5 w-5 text-secondary" />
-			</div>
-			<div>
-				<h3 class="font-semibold">Public address</h3>
-				<p class="text-xs text-muted">
-					Where people open DroppedNeedle, for when saving is refused there.
-				</p>
-			</div>
-		</div>
-	{/snippet}
-	<div class="mt-2 flex flex-col gap-4">
-		<p class="text-sm text-muted">
-			Behind some reverse proxies the server gets its own address wrong and answers every change
-			with "Origin not allowed". List the address from the browser's address bar here and changes
-			made from it are accepted. Most installs never need this.
-		</p>
-
-		<div class="alert alert-warning alert-soft text-sm">
-			<CircleAlert class="h-4 w-4 shrink-0" />
-			<span>
-				Only list addresses at which this DroppedNeedle opens. A page at a listed address can make
-				changes as whoever is signed in.
-			</span>
-		</div>
-
-		<QueryBoundary query={section} what="the public address">
-			{#snippet children(draft)}
-				<ListField
-					label="Addresses"
-					itemLabel="Address"
-					addLabel="Add an address"
-					bind:values={draft.origins}
-					max={MAX_ADDRESSES}
-					mono
-					placeholder="https://music.example.com"
-					empty="No address listed."
-					help="The scheme, host and port, such as https://music.example.com or http://192.168.1.5:8688. Leave out any path. Up to {MAX_ADDRESSES}."
-					disabled={section.saving}
-					error={section.fieldError('origins', 'Addresses')}
-				>
-					{#snippet actions()}
-						<Button
-							size="sm"
-							disabled={section.saving ||
-								listsPage(draft.origins) ||
-								draft.origins.length >= MAX_ADDRESSES}
-							onclick={() => addPageAddress(draft)}
-						>
-							Use this page's address
-						</Button>
-					{/snippet}
-				</ListField>
-
-				<SaveBar {...section.bar} />
-			{/snippet}
-		</QueryBoundary>
-	</div>
+<p class="text-sm text-muted">
+	Only needed if saving fails with "Origin not allowed". Most installs never need it.
+</p>
+<Card variant="note" tone="warning" padding="sm">
+	<p class="flex items-start gap-2 text-sm">
+		<TriangleAlert class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+		<span>
+			Only list addresses at which this DroppedNeedle opens. A page at a listed address can make
+			changes as whoever is signed in.
+		</span>
+	</p>
 </Card>
+<QueryBoundary query={section} what="the public address">
+	{#snippet children(draft)}
+		<ListField
+			label="Addresses"
+			itemLabel="Address"
+			addLabel="Add an address"
+			bind:values={draft.origins}
+			max={MAX_ADDRESSES}
+			mono
+			placeholder="https://music.example.com"
+			empty="No address listed."
+			help="Scheme, host and port, such as https://music.example.com or http://192.168.1.5:8688. No path. Up to {MAX_ADDRESSES}."
+			disabled={section.saving}
+			error={section.fieldError('origins', 'Addresses')}
+		>
+			{#snippet actions()}
+				<Button
+					size="sm"
+					disabled={section.saving ||
+						listsPage(draft.origins) ||
+						draft.origins.length >= MAX_ADDRESSES}
+					onclick={() => addPageAddress(draft)}
+				>
+					Use this page's address
+				</Button>
+			{/snippet}
+		</ListField>
+		<SaveBar {...section.bar} />
+	{/snippet}
+</QueryBoundary>

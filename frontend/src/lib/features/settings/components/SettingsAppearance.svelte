@@ -1,10 +1,10 @@
 <!--
 	The site's CSS, under every person's own, and the switch that lets people
-	add their own. The editor marks what the check refuses as you type; a save
+	add their own: the Site CSS row on Settings > Home and look. The editor
+	loads when the row first opens. The editor marks what the check refuses as you type; a save
 	the server refuses marks the lines the server named.
 -->
 <script lang="ts">
-	import { settingsBlock } from './settingsLanding';
 	import {
 		createSaveSiteAppearanceMutation,
 		getSiteAppearanceQuery,
@@ -22,7 +22,6 @@
 		describeCssProblems,
 		MAX_SITE_CSS
 	} from '$lib/stores/customCss.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import CodeField from '$lib/ui/CodeField.svelte';
 	import type { CodeProblem } from '$lib/ui/codeEditor';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
@@ -30,7 +29,6 @@
 	import { createSettingsSection } from '$lib/ui/settingsSection.svelte';
 	import Tabs from '$lib/ui/Tabs.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
-	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 
 	type CssProblem = components['schemas']['CssProblem'];
 	type RailTab = 'variables' | 'snippets';
@@ -60,7 +58,13 @@
 				return saveSite.isPending;
 			}
 		},
-		{ explain: (error) => customCssSaveError(error, 'site') }
+		{
+			explain: (error) => customCssSaveError(error, 'site'),
+			blocked: (draft) =>
+				customCssProblems(draft.site_css, 'site').length > 0
+					? { field: 'site_css', reason: 'Fix the marked lines first.' }
+					: null
+		}
 	);
 
 	let field = $state<CodeField | null>(null);
@@ -95,61 +99,51 @@
 	});
 </script>
 
-<div class="space-y-5">
-	<SettingsPaneHeader
-		title="Appearance"
-		description="Site CSS applies to everyone, under each person's own CSS."
-	/>
-	<Card variant="bordered" as="section" {@attach settingsBlock('site-css')}>
-		<QueryBoundary query={section} what="the site appearance">
-			{#snippet children(draft)}
-				<div class="space-y-5">
-					<ToggleRow
-						label="Let people add their own CSS"
-						description="Off hides everyone's own CSS and keeps their text."
-						bind:checked={draft.allow_user_css}
-						disabled={section.saving}
+<QueryBoundary query={section} what="the site appearance">
+	{#snippet children(draft)}
+		<ToggleRow
+			label="Let people add their own CSS"
+			description="Off hides everyone's own CSS and keeps their text."
+			bind:checked={draft.allow_user_css}
+			disabled={section.saving}
+		/>
+		<div class="site-css-root">
+			<div class="site-css">
+				<div class="site-css__editor">
+					<CodeField
+						bind:this={field}
+						bind:value={draft.site_css}
+						label="Site CSS"
+						limit={MAX_SITE_CSS}
+						words={[...CSS_WORDS]}
+						problems={markers}
+						placeholder={CSS_PLACEHOLDER}
+						error={describeCssProblems(typedProblems, 'site')}
+						help="Applies to everyone, under each person's own. Add ?nocustomcss=1 to the address to turn it off."
 					/>
-					<div class="site-css-root">
-						<div class="site-css">
-							<div class="site-css__editor">
-								<CodeField
-									bind:this={field}
-									bind:value={draft.site_css}
-									label="Site CSS"
-									limit={MAX_SITE_CSS}
-									words={[...CSS_WORDS]}
-									problems={markers}
-									placeholder={CSS_PLACEHOLDER}
-									error={describeCssProblems(typedProblems, 'site')}
-									help="Add ?nocustomcss=1 to the address to turn it off."
-								/>
-							</div>
-							<div class="site-css__rail">
-								<Tabs
-									{tabs}
-									selected={rail}
-									onselect={(id) => (rail = id)}
-									label="Editor helpers"
-									idPrefix="site-css-rail"
-									look="border"
-									panelClass="css-rail-panel"
-								>
-									{#if rail === 'variables'}
-										<CssVariablesPanel oninsert={(css) => field?.insert(css)} />
-									{:else}
-										<CssSnippetsMenu oninsert={(css) => field?.insert(css)} />
-									{/if}
-								</Tabs>
-							</div>
-						</div>
-					</div>
-					<SaveBar {...section.bar} disabled={typedProblems.length > 0} />
 				</div>
-			{/snippet}
-		</QueryBoundary>
-	</Card>
-</div>
+				<div class="site-css__rail">
+					<Tabs
+						{tabs}
+						selected={rail}
+						onselect={(id) => (rail = id)}
+						label="Editor helpers"
+						idPrefix="site-css-rail"
+						look="border"
+						panelClass="css-rail-panel"
+					>
+						{#if rail === 'variables'}
+							<CssVariablesPanel oninsert={(css) => field?.insert(css)} />
+						{:else}
+							<CssSnippetsMenu oninsert={(css) => field?.insert(css)} />
+						{/if}
+					</Tabs>
+				</div>
+			</div>
+		</div>
+		<SaveBar {...section.bar} />
+	{/snippet}
+</QueryBoundary>
 
 <style>
 	.site-css-root {

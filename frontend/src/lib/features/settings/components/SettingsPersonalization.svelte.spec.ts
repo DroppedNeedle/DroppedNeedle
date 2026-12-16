@@ -5,6 +5,7 @@ import type { CardFeedAdminView } from '$lib/features/settings/queries/cardFeeds
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { renderWithQuery } from '$lib/test/render';
+import CustomCardsSection from './CustomCardsSection.svelte';
 import SettingsPersonalization from './SettingsPersonalization.svelte';
 
 type House = RouteData<'GET /api/v3/admin/layouts/{page}'>;
@@ -93,7 +94,7 @@ it('offers no reset while the saved mode is not House default', async () => {
 	).toBeNull();
 });
 
-it('saves the code card policy on its own SaveBar, saying first what a narrower choice stops', async () => {
+it('saves the code card policy, saying first what a narrower choice stops', async () => {
 	const api = fakeApi({
 		'GET /api/v3/settings/personalization': { mode: 'allow' },
 		'GET /api/v3/admin/layouts/{page}': house(0),
@@ -102,7 +103,7 @@ it('saves the code card policy on its own SaveBar, saying first what a narrower 
 		...NO_SOURCES,
 		'PUT /api/v3/settings/custom-cards': (request) => request.body as { code_cards_policy: 'off' }
 	});
-	await renderWithQuery(SettingsPersonalization, {});
+	await renderWithQuery(CustomCardsSection, {});
 
 	await expect
 		.element(page.getByText("2 on admins' Homes · 1 on members' Homes · 1 on the house layout"))
@@ -117,16 +118,13 @@ it('saves the code card policy on its own SaveBar, saying first what a narrower 
 	await page.getByText('Off', { exact: true }).click();
 	await expect.element(page.getByText('Saving stops 4 code cards, house ones too.')).toBeVisible();
 
-	// the Home layout's draft is dirty too; saving custom cards leaves it alone
-	await page.getByText('Force', { exact: true }).click();
-	const saves = page.getByRole('button', { name: 'Save', exact: true });
-	await saves.nth(1).click();
+	const save = page.getByRole('button', { name: 'Save', exact: true });
+	await save.click();
 	await expect.poll(() => api.calls('PUT /api/v3/settings/custom-cards').length).toBe(1);
 	expect(api.calls('PUT /api/v3/settings/custom-cards')[0]?.body).toEqual({
 		code_cards_policy: 'off'
 	});
-	await expect.element(saves.nth(0)).toBeEnabled();
-	await expect.element(saves.nth(1)).toBeDisabled();
+	await expect.element(save).toBeDisabled();
 });
 
 it('says no code cards are placed yet when none are', async () => {
@@ -137,7 +135,7 @@ it('says no code cards are placed yet when none are', async () => {
 		'GET /api/v3/admin/custom-cards/usage': usage(0, 0, 0),
 		...NO_SOURCES
 	});
-	await renderWithQuery(SettingsPersonalization, {});
+	await renderWithQuery(CustomCardsSection, {});
 	await expect.element(page.getByText('No code cards placed yet.')).toBeVisible();
 });
 
@@ -203,7 +201,7 @@ it('lets Code cards call a plugin route, saved with the code card choice, and ke
 		'PUT /api/v3/settings/custom-cards': (request) =>
 			request.body as { code_cards_policy: 'admins_only'; allowed_plugin_card_routes: string[] }
 	});
-	await renderWithQuery(SettingsPersonalization, {});
+	await renderWithQuery(CustomCardsSection, {});
 
 	await expect.element(page.getByText('Plugin routes for cards')).toBeVisible();
 	await expect
@@ -212,7 +210,7 @@ it('lets Code cards call a plugin route, saved with the code card choice, and ke
 	await page
 		.getByRole('checkbox', { name: 'Let cards call Home Assistant POST amp/power' })
 		.click();
-	await page.getByRole('button', { name: 'Save', exact: true }).nth(1).click();
+	await page.getByRole('button', { name: 'Save', exact: true }).click();
 	await expect.poll(() => api.calls('PUT /api/v3/settings/custom-cards').length).toBe(1);
 	expect(api.calls('PUT /api/v3/settings/custom-cards')[0]?.body).toEqual({
 		code_cards_policy: 'admins_only',
@@ -258,7 +256,7 @@ it('adds, tests, edits and removes a named feed, each saved on its own', async (
 		'PUT /api/v3/admin/card-feeds/{slug}': () => feeds[0]!,
 		'DELETE /api/v3/admin/card-feeds/{slug}': () => undefined
 	});
-	await renderWithQuery(SettingsPersonalization, {});
+	await renderWithQuery(CustomCardsSection, {});
 
 	await expect.element(page.getByText('Answered 2 min ago')).toBeVisible();
 	await expect.element(page.getByRole('img', { name: 'Has a secret header' })).toBeVisible();

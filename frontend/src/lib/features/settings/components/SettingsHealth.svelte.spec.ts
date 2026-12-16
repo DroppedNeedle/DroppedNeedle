@@ -2,7 +2,20 @@ import { page } from 'vitest/browser';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
-import { fakeApi } from '$lib/test/api';
+import { fakeApi, type FakeRoutes } from '$lib/test/api';
+
+// The setup checklist's reads, which these tests are not about.
+const waits = () => new Promise<never>(() => {});
+const CHECKLIST_WAITS: FakeRoutes = {
+	'GET /api/v3/settings/library': waits,
+	'GET /api/v3/library/scan/runs/history': waits,
+	'GET /api/v3/settings/download-client/config': waits,
+	'GET /api/v3/acquire/slskd/status': waits,
+	'GET /api/v3/settings/download-clients/sabnzbd': waits,
+	'GET /api/v3/settings/download-clients/nzbget': waits,
+	'GET /api/v3/settings/download-clients/deemix': waits,
+	'GET /api/v3/home/integration-status': waits
+};
 import { renderWithQuery } from '$lib/test/render';
 import SettingsHealth from './SettingsHealth.svelte';
 
@@ -23,7 +36,10 @@ describe('the Health tab', () => {
 	afterEach(() => authStore.clear());
 
 	it('says nothing is wrong when the list is empty', async () => {
-		fakeApi({ 'GET /api/v3/admin/problems': { checked_at: Date.now(), problems: [] } });
+		fakeApi({
+			...CHECKLIST_WAITS,
+			'GET /api/v3/admin/problems': { checked_at: Date.now(), problems: [] }
+		});
 		await renderWithQuery(SettingsHealth, {});
 
 		await expect.element(page.getByText('Nothing is wrong.')).toBeInTheDocument();
@@ -31,6 +47,7 @@ describe('the Health tab', () => {
 
 	it('puts a broken row under Needs you with its fix', async () => {
 		fakeApi({
+			...CHECKLIST_WAITS,
 			'GET /api/v3/admin/problems': {
 				checked_at: Date.now(),
 				problems: [
@@ -59,6 +76,7 @@ describe('the Health tab', () => {
 		const MIB = 1024 * 1024;
 		const GIB = 1024 * MIB;
 		fakeApi({
+			...CHECKLIST_WAITS,
 			'GET /api/v3/admin/problems': {
 				checked_at: Date.now(),
 				problems: [
@@ -93,6 +111,7 @@ describe('the Health tab', () => {
 		const MIB = 1024 * 1024;
 		const GIB = 1024 * MIB;
 		fakeApi({
+			...CHECKLIST_WAITS,
 			'GET /api/v3/admin/problems': {
 				checked_at: Date.now(),
 				problems: [
@@ -185,6 +204,7 @@ describe('the Health tab', () => {
 		const MIB = 1024 * 1024;
 		const GIB = 1024 * MIB;
 		fakeApi({
+			...CHECKLIST_WAITS,
 			'GET /api/v3/admin/problems': {
 				checked_at: Date.now(),
 				problems: [

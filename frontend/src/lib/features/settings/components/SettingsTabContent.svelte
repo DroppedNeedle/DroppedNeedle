@@ -10,7 +10,7 @@
 	}
 
 	let { tab, isAdmin }: Props = $props();
-	let parts = $state<Component[] | null>(null);
+	let ActiveTab = $state<Component | null>(null);
 	let loadedTab = $state<string | null>(null);
 	let loadFailed = $state(false);
 	let loadAttempt = $state(0);
@@ -20,17 +20,17 @@
 		const requestedAdminState = isAdmin;
 		const requestedAttempt = loadAttempt;
 		let cancelled = false;
-		parts = null;
+		ActiveTab = null;
 		loadedTab = null;
 		loadFailed = false;
 		void loadSettingsTab(requestedTab, requestedAdminState)
-			.then((loaded) => {
+			.then((component) => {
 				if (cancelled || requestedAttempt !== loadAttempt) return;
-				if (loaded === null) {
+				if (component === null) {
 					loadFailed = true;
 					return;
 				}
-				parts = loaded;
+				ActiveTab = component;
 				loadedTab = requestedTab;
 			})
 			.catch(() => {
@@ -46,12 +46,8 @@
 	}
 </script>
 
-{#if parts && loadedTab === tab}
-	<div class="flex flex-col gap-8">
-		{#each parts as Part, index (index)}
-			<Part />
-		{/each}
-	</div>
+{#if ActiveTab && loadedTab === tab}
+	<ActiveTab />
 {:else if loadFailed}
 	<div class="alert alert-error" role="alert">
 		<div>

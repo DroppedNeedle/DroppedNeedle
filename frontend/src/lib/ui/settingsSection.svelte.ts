@@ -136,6 +136,11 @@ export interface SettingsSectionOptions<T> {
 	blocked?: (draft: T) => { field: keyof T & string; reason: string } | null;
 	/** On a page, the row that shows `field`, when the form spans several rows. */
 	rowOf?: (field: string) => string | undefined;
+	/**
+	 * On a page, what the save bar calls this form when it is one of several in
+	 * a row ("Ada's quota", a plugin's name), in place of the row's title.
+	 */
+	name?: () => string;
 }
 
 /** One section, as the page that saves its sections together sees it. */
@@ -149,6 +154,8 @@ export interface JoinedSection {
 	/** That refusal's field name on screen and the server's reason, or null. */
 	readonly refusal: { label: string; reason: string } | null;
 	readonly rowOf?: (field: string) => string | undefined;
+	/** What the save bar calls it in place of its row's title. */
+	readonly name?: string;
 	beforeSave?: () => Promise<boolean>;
 	/** Saves; true when it was stored. A refusal stays on the section. */
 	save(): Promise<boolean>;
@@ -391,6 +398,9 @@ export function createSettingsSection<T extends object>(
 				return status?.tone === 'error' ? status.message : null;
 			},
 			rowOf: options.rowOf,
+			get name() {
+				return options.name?.();
+			},
 			beforeSave: options.beforeSave,
 			save,
 			discard: entry.discard

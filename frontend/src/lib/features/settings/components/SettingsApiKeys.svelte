@@ -1,5 +1,9 @@
+<!--
+	Keys for dashboards and scripts: the API keys row on Settings > Apps and
+	keys. Creating and revoking act at once. A new key shows once, in a dialog
+	that stays until Done, as it is stored hashed.
+-->
 <script lang="ts">
-	import { settingsBlock } from './settingsLanding';
 	import { Check, Copy, KeyRound, Plus, TriangleAlert } from 'lucide-svelte';
 
 	import {
@@ -11,7 +15,6 @@
 		type ApiKeySummary,
 		type CreateApiKeyResponse
 	} from '$lib/features/settings/queries/apiKeys.svelte';
-	import SettingsPaneHeader from '$lib/features/settings/components/SettingsPaneHeader.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
@@ -180,23 +183,21 @@
 	}
 </script>
 
-<div {@attach settingsBlock('api-keys')}>
-	<div class="space-y-6">
-		<SettingsPaneHeader title="API Keys" description="Long-lived keys for dashboards and scripts.">
-			<p class="text-xs opacity-80">
-				<code>/health</code> stays public and needs no key.
+<div>
+	<div class="flex flex-col gap-4">
+		<div class="flex flex-wrap items-center gap-3">
+			<p class="min-w-0 flex-1 text-sm text-muted">
+				For dashboards and scripts. <code>/health</code> needs no key.
 			</p>
-			{#snippet actions()}
-				<Button variant="primary" icon={Plus} onclick={openCreate} disabled={showCreate}>
-					New key
-				</Button>
-			{/snippet}
-		</SettingsPaneHeader>
+			<Button variant="outline" size="sm" icon={Plus} onclick={openCreate} disabled={showCreate}>
+				New key
+			</Button>
+		</div>
 
 		{#if showCreate}
-			<Card variant="bordered">
+			<Card variant="bordered" padding="md">
 				<form class="flex flex-col gap-4" onsubmit={handleCreate}>
-					<h3 class="dn-set-kicker">Create API key</h3>
+					<h4 class="dn-set-kicker">Create API key</h4>
 
 					<TextField
 						label="Key name"
@@ -251,9 +252,9 @@
 			</Card>
 		{/if}
 
-		<Card variant="bordered">
+		<Card variant="bordered" padding="md">
 			<div class="flex items-center justify-between gap-2">
-				<h3 class="dn-set-kicker">Keys</h3>
+				<h4 class="dn-set-kicker">Keys</h4>
 				{#if keysQuery.data}
 					<StatusChip tone="neutral" size="xs">{keysQuery.data.keys.length}</StatusChip>
 				{/if}

@@ -1,6 +1,11 @@
+<!--
+	Live numbers from the server, the jobs it runs, recent problems and the
+	support bundle: the Diagnostics row on Settings > Health. Counts reset
+	when the server restarts. It reads nothing until its row first opens, and
+	polls every five seconds only while the row is open and the window shows.
+-->
 <script lang="ts">
-	import { settingsBlock } from './settingsLanding';
-	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
+	import { settingsPageIfAny } from './settingsPage.svelte';
 	import { ArrowUpRight, Gauge, ListChecks } from 'lucide-svelte';
 
 	import {
@@ -21,9 +26,8 @@
 	import SupportBundleModal from './SupportBundleModal.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 
-	// The section mounts only while its settings tab is active; document
-	// visibility is mirrored into state so both query `enabled` flags flip
-	// without a remount and a hidden window stops issuing requests.
+	// Document visibility is mirrored into state so both query `enabled`
+	// flags flip without a remount and a hidden window stops issuing requests.
 	let sectionVisible = $state(
 		typeof document === 'undefined' || document.visibilityState === 'visible'
 	);
@@ -32,8 +36,10 @@
 		sectionVisible = document.visibilityState === 'visible';
 	}
 
-	const queueQuery = getQueueStatsQuery(() => isDiagnosticsPollingEnabled(sectionVisible));
-	const providerQuery = getProviderStatsQuery(() => isDiagnosticsPollingEnabled(sectionVisible));
+	const page = settingsPageIfAny();
+	const showing = () => sectionVisible && (page?.isOpen('diagnostics') ?? true);
+	const queueQuery = getQueueStatsQuery(() => isDiagnosticsPollingEnabled(showing()));
+	const providerQuery = getProviderStatsQuery(() => isDiagnosticsPollingEnabled(showing()));
 
 	const jobs = $derived(queueQuery.data?.jobs ?? []);
 	const queues = $derived(queueQuery.data?.queues ?? []);
@@ -46,12 +52,8 @@
 
 <svelte:window onvisibilitychange={handleVisibilityChange} />
 
-<div class="space-y-5">
-	<SettingsPaneHeader
-		title="Diagnostics"
-		description="Live numbers from the server. Counts reset when it restarts. Refreshes every five seconds while open."
-	/>
-	<Card {@attach settingsBlock('diagnostics')}>
+<div class="flex flex-col gap-4">
+	<Card variant="bordered" padding="md">
 		<QueryBoundary query={providerQuery} what="provider stats">
 			{#snippet loading()}
 				<div

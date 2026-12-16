@@ -192,21 +192,6 @@
 	font-weight: 700;
 }
 
-/* A card's own title on a section with several cards. */
-.dn-set-title {
-	font-family: var(--font-display);
-	font-size: 1.5rem;
-	font-weight: 400;
-	line-height: 1.05;
-	letter-spacing: 0.02em;
-	text-transform: uppercase;
-	color: var(--color-base-content);
-	font-synthesis: none;
-}
-.dn-set-title + p {
-	margin-top: 0.25rem;
-}
-
 /* A sub-head inside a card ("Downloads mount", "Quota defaults"). */
 .dn-set-kicker {
 	display: flex;
