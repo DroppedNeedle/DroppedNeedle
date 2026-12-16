@@ -1,7 +1,6 @@
 <script lang="ts">
 	import {
 		getSabnzbdConfigQuery,
-		getSabnzbdStatusQuery,
 		createSaveSabnzbdConfigMutation,
 		createTestSabnzbdMutation,
 		type SabnzbdConnectionSettings,
@@ -10,13 +9,12 @@
 	import SecretField from '$lib/ui/SecretField.svelte';
 	import { SECRET_MASK } from '$lib/ui/secretMask';
 
-	import UsenetClientCard from './UsenetClientCard.svelte';
+	import UsenetClientForm from './UsenetClientForm.svelte';
 
 	// An address the setup guide found, filled in while none is set.
 	let { suggested }: { suggested?: string } = $props();
 
 	const configQuery = getSabnzbdConfigQuery();
-	const statusQuery = getSabnzbdStatusQuery();
 	const saveMutation = createSaveSabnzbdConfigMutation();
 	const testMutation = createTestSabnzbdMutation();
 
@@ -34,13 +32,11 @@
 	}
 </script>
 
-<UsenetClientCard
-	block="sabnzbd"
+<UsenetClientForm
 	name="SABnzbd"
 	{suggested}
 	{configQuery}
 	{saveMutation}
-	{statusQuery}
 	{testMutation}
 	{normalize}
 	urlPlaceholder="http://sabnzbd:8080"
@@ -66,4 +62,4 @@
 		SABnzbd downloads the NZBs your indexers find. Use the <strong>full</strong> API key (Config → General),
 		not the NZB key - the NZB key can't manage the queue.
 	{/snippet}
-</UsenetClientCard>
+</UsenetClientForm>

@@ -3,7 +3,6 @@
 
 	import {
 		getNzbgetConfigQuery,
-		getNzbgetStatusQuery,
 		getSabnzbdConfigQuery,
 		createSaveNzbgetConfigMutation,
 		createTestNzbgetMutation,
@@ -14,13 +13,12 @@
 	import TextField from '$lib/ui/TextField.svelte';
 	import { SECRET_MASK } from '$lib/ui/secretMask';
 
-	import UsenetClientCard from './UsenetClientCard.svelte';
+	import UsenetClientForm from './UsenetClientForm.svelte';
 
 	// An address the setup guide found, filled in while none is set.
 	let { suggested }: { suggested?: string } = $props();
 
 	const configQuery = getNzbgetConfigQuery();
-	const statusQuery = getNzbgetStatusQuery();
 	const saveMutation = createSaveNzbgetConfigMutation();
 	const testMutation = createTestNzbgetMutation();
 	const sabnzbdQuery = getSabnzbdConfigQuery();
@@ -46,13 +44,11 @@
 	}
 </script>
 
-<UsenetClientCard
-	block="nzbget"
+<UsenetClientForm
 	name="NZBGet"
 	{suggested}
 	{configQuery}
 	{saveMutation}
-	{statusQuery}
 	{testMutation}
 	{normalize}
 	urlPlaceholder="http://nzbget:6789"
@@ -65,13 +61,13 @@
 >
 	{#snippet extraWarning(draft)}
 		{#if draft.enabled && sabnzbdOn}
-			<div class="alert alert-warning items-start text-sm">
-				<TriangleAlert class="size-5 shrink-0" aria-hidden="true" />
-				<p>
+			<p class="flex items-start gap-2 text-sm">
+				<TriangleAlert class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+				<span>
 					<span class="font-semibold">SABnzbd is also on.</span> New downloads go to SABnzbd. NZBGet finishes
 					the ones it already has.
-				</p>
-			</div>
+				</span>
+			</p>
 		{/if}
 	{/snippet}
 
@@ -95,4 +91,4 @@
 		Use NZBGet's control username and password (Settings → Security), the same sign-in as its web
 		UI.
 	{/snippet}
-</UsenetClientCard>
+</UsenetClientForm>

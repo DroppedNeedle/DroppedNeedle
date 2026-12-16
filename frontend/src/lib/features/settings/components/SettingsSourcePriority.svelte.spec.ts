@@ -39,6 +39,8 @@ describe('the source priority list', () => {
 		await expect.element(page.getByText('· Removed')).not.toBeInTheDocument();
 
 		await page.getByRole('button', { name: 'Move Deezer down' }).click();
+		expect(api.calls('PUT /api/v3/settings/download-clients/source-priority')).toEqual([]);
+		await page.getByRole('button', { name: 'Save', exact: true }).click();
 		await expect
 			.poll(() => api.calls('PUT /api/v3/settings/download-clients/source-priority').length)
 			.toBe(1);

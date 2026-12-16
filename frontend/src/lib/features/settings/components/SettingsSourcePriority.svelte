@@ -1,5 +1,8 @@
+<!--
+	The order sources are tried in. Moving one is an edit like any other and
+	waits for Save.
+-->
 <script lang="ts">
-	import { settingsBlock } from './settingsLanding';
 	import {
 		AudioLines,
 		ChevronDown,
@@ -17,9 +20,10 @@
 		createSaveSourcePriorityMutation
 	} from '$lib/features/downloads/queries/DownloadClientsQueries.svelte';
 	import { getPluginSourcesQuery } from '$lib/features/settings/queries/plugins/PluginSourceQueries.svelte';
-	import { toastStore } from '$lib/stores/toast';
-	import Card from '$lib/ui/Card.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import SaveBar from '$lib/ui/SaveBar.svelte';
+	import { createSettingsSection } from '$lib/ui/settingsSection.svelte';
 
 	const priorityQuery = getSourcePriorityQuery();
 	const reorder = createSaveSourcePriorityMutation();
@@ -60,9 +64,43 @@
 		...(sourcesQuery.data?.sources ?? []).map((source) => source.key)
 	]);
 	// Saved order wins; newly installed plugin keys append, and keys from removed
-	// plugins stay visible (greyed) so the saved order never silently reorders.
-	const savedOrder = $derived(priorityQuery.data?.order ?? knownKeys);
-	const order = $derived([...savedOrder, ...knownKeys.filter((key) => !savedOrder.includes(key))]);
+	// plugins stay visible (marked) so the saved order never silently reorders.
+	const section = createSettingsSection<{ order: string[] }>(
+		{
+			get data() {
+				const saved = priorityQuery.data?.order;
+				if (!priorityQuery.data) return undefined;
+				const base = saved ?? knownKeys;
+				return { order: [...base, ...knownKeys.filter((key) => !base.includes(key))] };
+			},
+			get isPending() {
+				return priorityQuery.isPending;
+			},
+			get isError() {
+				return priorityQuery.isError;
+			},
+			get error() {
+				return priorityQuery.error;
+			},
+			refetch: () => priorityQuery.refetch()
+		},
+		{
+			mutateAsync: async (form) => {
+				const roster = sourcesQuery.data?.sources;
+				await reorder.mutateAsync(
+					roster
+						? form.order.filter(
+								(key) => BUILT_IN.includes(key) || roster.some((source) => source.key === key)
+							)
+						: form.order
+				);
+				return form;
+			},
+			get isPending() {
+				return reorder.isPending;
+			}
+		}
+	);
 
 	function metaFor(source: string) {
 		if (source === 'usenet')
@@ -76,31 +114,15 @@
 
 	let dragSource = $state<string | null>(null);
 
-	function persist(next: string[]) {
-		const roster = sourcesQuery.data?.sources;
-		const payload = roster
-			? next.filter((key) => BUILT_IN.includes(key) || roster.some((source) => source.key === key))
-			: next;
-		reorder.mutate(payload, {
-			onError: (error: Error) =>
-				toastStore.show({
-					message: error.message || 'Could not save source priority',
-					type: 'error'
-				})
-		});
-	}
-
-	function move(index: number, delta: number) {
-		const next = [...order];
+	function move(order: string[], index: number, delta: number) {
 		const target = index + delta;
-		if (target < 0 || target >= next.length) return;
-		[next[index], next[target]] = [next[target], next[index]];
-		persist(next);
+		if (target < 0 || target >= order.length) return;
+		[order[index], order[target]] = [order[target], order[index]];
 	}
 
-	function onDrop(targetIndex: number) {
+	function onDrop(order: string[], targetIndex: number) {
 		if (!dragSource) return;
-		const next = [...order];
+		const next = order;
 		const from = next.indexOf(dragSource);
 		if (from === -1 || from === targetIndex) {
 			dragSource = null;
@@ -108,29 +130,23 @@
 		}
 		next.splice(targetIndex, 0, next.splice(from, 1)[0]);
 		dragSource = null;
-		persist(next);
 	}
 </script>
 
-<Card variant="bordered" {@attach settingsBlock('source-order')}>
-	<div class="space-y-3">
-		<div>
-			<h3 class="dn-set-title">Source priority</h3>
-			<p class="text-sm text-muted">
-				Drag (or use ↑/↓) to set which source is tried first for automatic downloads. The top
-				enabled source is tried first; the next is the fallback.
-			</p>
-		</div>
-
+<QueryBoundary query={section} what="the source order">
+	{#snippet children(draft)}
+		{@const order = draft.order}
+		<p class="text-sm text-muted">
+			The top source that is on is tried first; the next is the fallback. Drag, or use the arrows.
+		</p>
 		<ul class="space-y-2">
 			{#each order as source, index (source)}
 				{@const meta = metaFor(source)}
 				{@const Icon = meta.icon}
 				<li
 					class="flex items-center gap-2 rounded-box border border-line bg-base-100 p-2.5 sm:gap-3"
-					class:opacity-60={meta.missing}
 					ondragover={(e) => e.preventDefault()}
-					ondrop={() => onDrop(index)}
+					ondrop={() => onDrop(order, index)}
 					role="listitem"
 				>
 					<button
@@ -143,10 +159,10 @@
 						onkeydown={(e) => {
 							if (e.key === 'ArrowUp') {
 								e.preventDefault();
-								move(index, -1);
+								move(order, index, -1);
 							} else if (e.key === 'ArrowDown') {
 								e.preventDefault();
-								move(index, 1);
+								move(order, index, 1);
 							}
 						}}
 					>
@@ -169,7 +185,7 @@
 							size="xs"
 							shape="square"
 							disabled={index === 0}
-							onclick={() => move(index, -1)}
+							onclick={() => move(order, index, -1)}
 						/>
 						<IconButton
 							label={`Move ${meta.label} down`}
@@ -177,11 +193,12 @@
 							size="xs"
 							shape="square"
 							disabled={index === order.length - 1}
-							onclick={() => move(index, 1)}
+							onclick={() => move(order, index, 1)}
 						/>
 					</div>
 				</li>
 			{/each}
 		</ul>
-	</div>
-</Card>
+		<SaveBar {...section.bar} />
+	{/snippet}
+</QueryBoundary>

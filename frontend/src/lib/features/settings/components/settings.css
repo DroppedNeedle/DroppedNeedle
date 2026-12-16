@@ -171,6 +171,22 @@
 	}
 }
 
+/* Rarely needed settings inside a row: a quiet fold that says what is in it. */
+.dn-set-details {
+	border: 1px solid var(--dn-line);
+	border-radius: var(--radius-field);
+	padding: 0 0.875rem;
+}
+.dn-set-details > summary {
+	padding-block: 0.625rem;
+	cursor: pointer;
+	font-size: 0.875rem;
+	color: var(--dn-muted);
+}
+.dn-set-details[open] {
+	padding-bottom: 0.875rem;
+}
+
 /* Field labels are bold. */
 .dn-set-pane .fieldset-legend {
 	font-weight: 700;

@@ -98,10 +98,12 @@ export function createSettingsPage(pageId: SettingsPageId) {
 	const changed = $derived(unsaved.flatMap(changedRows));
 	const blocked = $derived.by(() => {
 		for (const member of unsaved) {
-			const reason = member.section.blocked;
-			if (reason) {
-				const row = changedRows(member)[0];
-				return row ? `${blockTitle(row)}: ${reason}` : reason;
+			const held = member.section.blocked;
+			if (held) {
+				const row =
+					(member.section.rowOf?.(held.field) as SettingsBlockId | undefined) ??
+					changedRows(member)[0];
+				return row ? `${blockTitle(row)}: ${held.reason}` : held.reason;
 			}
 		}
 		return null;
