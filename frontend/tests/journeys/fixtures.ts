@@ -88,3 +88,30 @@ export async function setUpAdmin(page: Page): Promise<void> {
 	await page.getByRole('button', { name: 'Create Admin Account' }).click();
 	await expect(page.getByRole('button', { name: 'Log out' })).toBeVisible();
 }
+
+/** Saves what is unsaved on the open Settings page, and waits for its one bar to go. */
+export async function savePage(page: Page): Promise<void> {
+	await page.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(page.getByText(/^Unsaved:/)).toBeHidden();
+}
+
+/** Adds /music, which the script mounts, as a library folder, and scans it. */
+export async function addLibraryFolder(page: Page): Promise<void> {
+	await page.goto('/settings?tab=library#library-folders');
+	await page.getByRole('button', { name: 'Add folder', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	await dialog.getByLabel('Name').fill('Journey music');
+	await dialog.getByLabel('Folder path').fill('/music');
+	await dialog.getByRole('button', { name: 'Add folder', exact: true }).click();
+	await page.getByRole('button', { name: 'Save', exact: true }).click();
+	// A new folder affects files, so the save asks first.
+	await page.getByRole('dialog').getByRole('button', { name: 'Save policies' }).click();
+	// The new folder may already be scanned by itself, so its counts are not
+	// checked here.
+	await expect(page.getByText(/^Unsaved:/)).toBeHidden();
+	await expect(page.getByRole('heading', { name: 'Journey music' })).toBeVisible();
+
+	await page.getByRole('button', { name: 'Scanning', exact: true }).click();
+	await page.getByRole('button', { name: 'Scan for changes' }).click();
+	await expect(page.getByText('2 indexed · 2 on disk')).toBeVisible();
+}

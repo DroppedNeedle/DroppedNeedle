@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { test, expect, setUpAdmin } from './fixtures';
+import { test, expect, addLibraryFolder, setUpAdmin } from './fixtures';
 
 // The script mounts Radiohead's "Airbag" and "Paranoid Android" at /music.
 // One artist cannot fill a year, so the journey adds plays of four more by
@@ -9,17 +9,7 @@ const OTHERS = ['Portishead', 'Massive Attack', 'Bjork', 'Tricky'];
 test('a year with enough plays saves its story image as a PNG', async ({ page, baseURL }) => {
 	await setUpAdmin(page);
 
-	await page.goto('/settings?tab=library');
-	await page.getByRole('button', { name: 'Add root' }).click();
-	const addRoot = page.getByRole('dialog');
-	await addRoot.getByLabel('Name').fill('Journey music');
-	await addRoot.getByLabel('Folder path').fill('/music');
-	await addRoot.getByRole('button', { name: 'Add root', exact: true }).click();
-	await page.getByRole('button', { name: 'Preview and save settings' }).click();
-	await page.getByRole('dialog').getByRole('button', { name: 'Save policies' }).click();
-	await expect(page.getByRole('heading', { name: 'Journey music' })).toBeVisible();
-	await page.getByRole('button', { name: 'Scan for changes' }).click();
-	await expect(page.getByText('2 indexed · 2 on disk')).toBeVisible();
+	await addLibraryFolder(page);
 
 	const listed = await page.request.get('/api/v3/library/tracks');
 	expect(listed.ok()).toBe(true);
