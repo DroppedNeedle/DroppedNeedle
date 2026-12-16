@@ -150,7 +150,7 @@ pub fn offer_album(conn: &Connection, local_album_id: &str, now_ms: i64) -> rusq
     }
     let settled: bool = conn.query_row(
         crate::identify::sql::INPUT_ALREADY_HANDLED.text(),
-        params![key],
+        params![key, local_album_id],
         |row| row.get(0),
     )?;
     if settled {

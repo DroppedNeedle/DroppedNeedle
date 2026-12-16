@@ -1137,7 +1137,7 @@ impl InventoryScanner {
         match self.store.add_inventory_batch(
             stop,
             run_id,
-            build_items()?,
+            &build_items()?,
             row_revision,
             self.clock.now_secs(),
             generation,
@@ -1148,7 +1148,7 @@ impl InventoryScanner {
                 match self.store.add_inventory_batch(
                     stop,
                     run_id,
-                    build_items()?,
+                    &build_items()?,
                     fresh,
                     self.clock.now_secs(),
                     generation,

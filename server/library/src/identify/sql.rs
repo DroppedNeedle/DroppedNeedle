@@ -159,8 +159,12 @@ droppedneedle_kernel::sql! {
              ORDER BY created_at LIMIT 1";
     pub(super) REVISE_WAITING_JOB = "UPDATE OR IGNORE library_identify_jobs SET input_revision = ?1, \
              idempotency_key = ?2, updated_at = ?3 WHERE id = ?4";
+    /// A job of album `?2` ran or is running on key `?1` (the key starts
+    /// with the album id): read through the album's jobs, never the jobs
+    /// of every album.
     pub(super) INPUT_ALREADY_HANDLED = "SELECT EXISTS(SELECT 1 FROM library_identify_jobs \
-             WHERE idempotency_key = ?1 AND state IN ('running','succeeded'))";
+             WHERE local_album_id = ?2 AND idempotency_key = ?1 \
+             AND state IN ('running','succeeded'))";
     pub(super) ADD_OFFERED_JOB = "INSERT INTO library_identify_jobs (id, local_album_id, kind, priority, state, \
          attempts, not_before_at, input_revision, idempotency_key, created_at, updated_at) \
          VALUES (?1, ?2, 'automatic', ?3, 'queued', 0, ?4, ?5, ?6, ?4, ?4) \
@@ -191,20 +195,29 @@ droppedneedle_kernel::sql! {
              AND e.decision_source IN " + PERSONS + ") \
          AND NOT EXISTS (SELECT 1 FROM library_identify_jobs w WHERE w.local_album_id = b.id \
              AND w.state IN ('queued','running','deferred','attention'))";
-    /// Albums due another look at `?1`, longest waiting first, at most
-    /// `?2`: unmatched or guessed, and open to a look ([`RELOOK_OPEN`]).
-    /// One is due once its last job is older than `?3`, `?4`, `?5` or `?6`
-    /// after its first to fourth finished look, then `?7`.
-    pub(super) RELOOK_DUE = "SELECT b.id FROM local_albums b \
-         WHERE " + RELOOK_OPEN + " AND " + (crate::match_flagged!("b.id")) + " \
+    /// Album `b` is due another look at `?1`: unmatched or guessed, and
+    /// open to a look ([`RELOOK_OPEN`]). One is due once its last job is
+    /// older than `?3`, `?4`, `?5` or `?6` after its first to fourth
+    /// finished look, then `?7`.
+    fragment RELOOK_DUE_WHERE = RELOOK_OPEN + " AND " + (crate::match_flagged!("b.id")) + " \
          AND COALESCE((SELECT max(l.updated_at) FROM library_identify_jobs l \
              WHERE l.local_album_id = b.id), 0) \
            + CASE (SELECT COUNT(*) FROM library_identify_jobs s \
              WHERE s.local_album_id = b.id AND s.state = 'succeeded') \
              WHEN 0 THEN ?3 WHEN 1 THEN ?3 WHEN 2 THEN ?4 WHEN 3 THEN ?5 WHEN 4 THEN ?6 \
-             ELSE ?7 END <= ?1 \
-         ORDER BY COALESCE((SELECT max(l.updated_at) FROM library_identify_jobs l \
-             WHERE l.local_album_id = b.id), 0), b.id LIMIT ?2";
+             ELSE ?7 END <= ?1";
+    /// Longest waiting first, at most `?2`.
+    fragment RELOOK_DUE_ORDER = "ORDER BY COALESCE((SELECT max(l.updated_at) \
+         FROM library_identify_jobs l WHERE l.local_album_id = b.id), 0), b.id LIMIT ?2";
+    /// Albums due another look ([`RELOOK_DUE_WHERE`]), longest waiting
+    /// first, at most `?2`.
+    pub(super) RELOOK_DUE = "SELECT b.id FROM local_albums b \
+         WHERE " + RELOOK_DUE_WHERE + " " + RELOOK_DUE_ORDER;
+    /// The albums of the list `?8` still due another look, read by id:
+    /// [`RELOOK_DUE`]'s rule on a list read before the write.
+    pub(super) RELOOK_STILL_DUE = "SELECT b.id FROM local_albums b \
+         WHERE b.id IN (SELECT value FROM json_each(?8)) \
+         AND " + RELOOK_DUE_WHERE + " " + RELOOK_DUE_ORDER;
     /// The album (`?1`) carries the flag a person's decline left.
     pub(super) ALBUM_DECLINED = "SELECT " + (crate::declined_flag!("?1"));
     pub(super) BUMP_IDENTIFICATION_STREAM = "INSERT INTO library_event_stream_revisions (stream_kind, value) \

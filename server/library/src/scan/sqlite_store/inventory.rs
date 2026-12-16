@@ -114,9 +114,21 @@ impl SqliteScanStore {
                 crate::scan::sql::RESET_SCOPES_FOR_RESUME.text(),
                 params![run_id],
             )?;
-            tx.execute(crate::scan::sql::RECOUNT_DISCOVERED.text(), params![run_id])?;
             Ok(())
-        })
+        })?;
+        let discovered = self.current_inventory_count(stop, run_id)?;
+        self.write(
+            stop,
+            Lane::Background,
+            "scan_discovery_resume_count",
+            |tx| {
+                tx.execute(
+                    crate::scan::sql::SET_DISCOVERED_COUNT.text(),
+                    params![run_id, discovered],
+                )?;
+                Ok(())
+            },
+        )
     }
 
     pub fn finalize_discovery(
@@ -125,6 +137,7 @@ impl SqliteScanStore {
         run_id: &str,
         updated_at: f64,
     ) -> Result<ScanRun, ScanStoreError> {
+        let discovered = self.current_inventory_count(stop, run_id)?;
         self.write(stop, Lane::Background, "scan_discovery_done", |tx| {
             if load_run(tx, run_id)?.is_none() {
                 return Err(ScanStoreError::NotFound {
@@ -133,12 +146,27 @@ impl SqliteScanStore {
             }
             tx.execute(
                 crate::scan::sql::FINALIZE_DISCOVERY.text(),
-                params![run_id, crate::clock::ms(updated_at)],
+                params![run_id, discovered, crate::clock::ms(updated_at)],
             )?;
             bump_scan_stream(tx)?;
             load_run(tx, run_id)?.ok_or_else(|| ScanStoreError::NotFound {
                 run_id: run_id.to_owned(),
             })
+        })
+    }
+
+    /// The run's current-generation inventory rows, read before the write
+    /// that stores the number: counting a large run inside a write outlasts
+    /// its time budget on a slow disk. Only the run's own drive changes
+    /// which rows are current, one step at a time, so nothing moves the
+    /// number between this read and that write.
+    fn current_inventory_count(&self, stop: &RunStop, run_id: &str) -> Result<i64, ScanStoreError> {
+        self.read_long(stop, "scan_discovery_count", |conn| {
+            Ok(conn.query_row(
+                crate::scan::sql::CURRENT_INVENTORY_COUNT.text(),
+                params![run_id],
+                |row| row.get(0),
+            )?)
         })
     }
 
@@ -167,12 +195,14 @@ impl SqliteScanStore {
     /// Record one inventory page. Returns the run revision after the
     /// write plus how many rows could not be stored: when the page fails
     /// as a whole it lands row by row, and each refused row gets a
-    /// `WALK_ERROR` failure naming the store error.
+    /// `WALK_ERROR` failure naming the store error. A page that runs out
+    /// of time is written in two halves, each half the same way, down to
+    /// one row.
     pub fn add_inventory_batch(
         &self,
         stop: &RunStop,
         run_id: &str,
-        items: Vec<ScanInventoryItem>,
+        items: &[ScanInventoryItem],
         expected_run_revision: u64,
         updated_at: f64,
         generation: u64,
@@ -191,17 +221,41 @@ impl SqliteScanStore {
                     });
                 }
                 Ok(write_inventory(
-                    tx, run_id, &items, updated_at, generation, isolate,
+                    tx, run_id, items, updated_at, generation, isolate,
                 )?)
             })
         };
-        match write(false, "scan_inventory_page") {
+        let written = match write(false, "scan_inventory_page") {
             Err(ScanStoreError::Internal { message }) => {
                 tracing::warn!(
                     error = message,
                     "inventory page failed whole; storing row by row"
                 );
                 write(true, "scan_inventory_page_rows")
+            }
+            other => other,
+        };
+        // Every row upserts on its own key, so each half is a complete
+        // change; the second half's gate expects the first half's revision.
+        match written {
+            Err(ScanStoreError::TxTimeout { operation }) if items.len() > 1 => {
+                tracing::warn!(
+                    operation,
+                    files = items.len(),
+                    "inventory page ran out of time; storing it in two halves"
+                );
+                let (first, second) = items.split_at(items.len() / 2);
+                let (revision, refused) = self.add_inventory_batch(
+                    stop,
+                    run_id,
+                    first,
+                    expected_run_revision,
+                    updated_at,
+                    generation,
+                )?;
+                let (revision, more) = self
+                    .add_inventory_batch(stop, run_id, second, revision, updated_at, generation)?;
+                Ok((revision, refused + more))
             }
             other => other,
         }

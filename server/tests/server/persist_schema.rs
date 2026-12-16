@@ -670,6 +670,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0224_app_connect_in_app_approval.sql",
         "9648aa7d8abdd4196109a016424bbcc7d98e6ca6307b59c7c02c4bbd4d05f1a4",
     ),
+    (
+        "0225_identify_backlog_and_root_top_indexes.sql",
+        "a2e3e163bbb365501e57f1017047591b144810864fa11bc7a4810a80a11c1d51",
+    ),
 ];
 
 /// 0224 adds `approved_by` and its partial index on `auth_tokens`: existing
@@ -9129,7 +9133,7 @@ const TRACK_WALKS: &[&str] = &[
     "droppedneedle::admin::sql::BUNDLE_COUNTS",
 ];
 
-/// The six large tables guarded against accidental full scans when the planner
+/// The seven large tables guarded against accidental full scans when the planner
 /// has no statistics. `local_tracks` also rejects `SEARCH ... USING INDEX
 /// idx_local_tracks_* (availability=?)`, which walks nearly every row.
 const GUARDED_SCAN_TABLES: &[(&str, &[&str])] = &[
@@ -9139,6 +9143,7 @@ const GUARDED_SCAN_TABLES: &[(&str, &[&str])] = &[
     ("media_imported_listens", IMPORTED_LISTENS_WALKS),
     ("download_tasks", DOWNLOAD_TASK_WALKS),
     ("catalog_playlist_tracks", PLAYLIST_TRACK_WALKS),
+    ("library_identify_jobs", IDENTIFY_JOB_WALKS),
 ];
 
 /// Intentional full scans of `local_albums`: catalog browse/count/letter/year
@@ -9199,6 +9204,11 @@ const DOWNLOAD_TASK_WALKS: &[&str] = &[
     "droppedneedle_acquire::downloads::sql::STORED_REASONS",
 ];
 
+/// Intentional scans of `library_identify_jobs`, which holds every
+/// identification ever run: the Activity card's job totals by state.
+const IDENTIFY_JOB_WALKS: &[&str] =
+    &["droppedneedle_library::activity::sql::JOB_COUNTS_BY_LIVE_STATE"];
+
 /// Intentional scans of `catalog_playlist_tracks`: background playlist-to-local
 /// relinking and album-cover cleanup on removal.
 const PLAYLIST_TRACK_WALKS: &[&str] = &[
@@ -9210,11 +9220,12 @@ const PLAYLIST_TRACK_WALKS: &[&str] = &[
 /// statistics, and an index led by `availability` can look as good as a
 /// key: a read of one album's tracks then walks every indexed track. Every
 /// registered statement outside the stale-checked allowlists in
-/// [`GUARDED_SCAN_TABLES`] reaches all six large tables (`local_tracks`,
+/// [`GUARDED_SCAN_TABLES`] reaches all seven large tables (`local_tracks`,
 /// `local_albums`, `library_play_history`, `media_imported_listens`,
-/// `download_tasks`, `catalog_playlist_tracks`) by a key, never by a full
-/// `SCAN` (or, for `local_tracks`, an index led only by `availability`). The
-/// importer's statements are left out: they run offline on the bundle's rows.
+/// `download_tasks`, `catalog_playlist_tracks`, `library_identify_jobs`)
+/// by a key, never by a full `SCAN` (or, for `local_tracks`, an index led
+/// only by `availability`). The importer's statements are left out: they
+/// run offline on the bundle's rows.
 #[test]
 fn registered_statements_reach_tracks_by_key() {
     let dir = crate::common::ScratchDir::new("track-plans");
@@ -9349,9 +9360,11 @@ fn registered_statements_reach_tracks_by_key() {
 /// every move of the run for each track. Either walk grows with the rows
 /// already there: the first made a 100,000-file first scan five times
 /// slower by its end, the second makes a large retag's run end quadratic.
-/// The end of discovery and a resumed run's recount count the run's files
-/// from an index alone: reading each inventory row for its scope ran past
-/// the write's budget on a 500,000-file library (#900).
+/// The discovery count seeks each scope's current files instead of walking
+/// every inventory row of the run: inside the write it ran past the budget
+/// on a 500,000-file library (#900). An index window's already-handled
+/// check and a root's top-level tracks are reached by key, so splitting a
+/// window that ran out of time makes it cheaper.
 #[test]
 fn scan_lookups_reach_albums_and_moves_by_key() {
     let dir = crate::common::ScratchDir::new("scan-plans");
@@ -9368,12 +9381,18 @@ fn scan_lookups_reach_albums_and_moves_by_key() {
             Regex::new(r"^SEARCH m USING (?:COVERING )?INDEX \w+ \(run_id=\?\)$").unwrap(),
         ),
         (
-            "droppedneedle_library::scan::sql::FINALIZE_DISCOVERY",
-            Regex::new(r"^(?:SCAN i\b|SEARCH i USING INDEX )").unwrap(),
+            "droppedneedle_library::identify::sql::INPUT_ALREADY_HANDLED",
+            Regex::new(r"idx_identify_jobs_claim \(state=\?\)|^SCAN library_identify_jobs")
+                .unwrap(),
         ),
         (
-            "droppedneedle_library::scan::sql::RECOUNT_DISCOVERED",
-            Regex::new(r"^(?:SCAN i\b|SEARCH i USING INDEX )").unwrap(),
+            "droppedneedle_library::scan::sql::DIRECTORY_TRACKS_ROOT",
+            Regex::new(r"sqlite_autoindex_local_tracks_2 \(root_id=\?\)$").unwrap(),
+        ),
+        (
+            "droppedneedle_library::scan::sql::CURRENT_INVENTORY_COUNT",
+            Regex::new(r"^(?:SCAN i\b|SEARCH i USING (?:COVERING )?INDEX \w+ \(run_id=\?\)$)")
+                .unwrap(),
         ),
     ];
     let texts: BTreeMap<&str, String> = droppedneedle_library::test_support::statement_files()
@@ -9386,9 +9405,10 @@ fn scan_lookups_reach_albums_and_moves_by_key() {
         .collect();
     let mut wrong = Vec::new();
     for (name, walk) in &walks {
-        let text = texts
-            .get(name)
-            .unwrap_or_else(|| panic!("{name} is registered"));
+        let Some(text) = texts.get(name) else {
+            wrong.push(format!("{name}: not registered"));
+            continue;
+        };
         let mut statement = app
             .prepare(&format!("EXPLAIN QUERY PLAN {text}"))
             .expect("registered statement prepares");
@@ -11620,6 +11640,57 @@ fn scan_inventory_scope_upgrade_adds_one_index() {
             "discovery_generation"
         ]
     );
+}
+
+/// 0225 adds only two partial indexes: the day's backlog looks counted by
+/// creation time, and a root's tracks at most one folder deep.
+#[test]
+fn identify_backlog_and_root_top_upgrade_adds_two_indexes() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 225)
+        .expect("migration 0225 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    let before = schema_rows(&connection);
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 225);
+    let mut after = schema_rows(&connection);
+    after.retain(|row| !before.contains(row));
+    assert_eq!(
+        after
+            .iter()
+            .map(|(kind, name, table, _)| (kind.as_str(), name.as_str(), table.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "index",
+                "idx_identify_jobs_historical_created",
+                "library_identify_jobs"
+            ),
+            ("index", "idx_local_tracks_root_top", "local_tracks"),
+        ]
+    );
+    for (index, columns) in [
+        ("idx_identify_jobs_historical_created", &["created_at"][..]),
+        (
+            "idx_local_tracks_root_top",
+            &["root_id", "relative_path"][..],
+        ),
+    ] {
+        assert_eq!(
+            texts(
+                &connection,
+                "SELECT name FROM pragma_index_info(?1) ORDER BY seqno",
+                [index],
+            ),
+            columns,
+            "{index}"
+        );
+    }
 }
 
 /// 0204 creates app_page_layouts and app_shared_page_layouts, seeds only users
