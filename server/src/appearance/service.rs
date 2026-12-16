@@ -4,6 +4,7 @@
 
 use droppedneedle_kernel::db::DbError;
 use droppedneedle_kernel::runtime_config::Live;
+use droppedneedle_kernel::runtime_config::secret_sections::AdvancedSettings;
 use droppedneedle_kernel::runtime_config::sections::Appearance;
 
 use super::check::{self, CssProblem, CssRules, Limit};
@@ -53,18 +54,25 @@ pub fn check_sheet(css: &str, limit: Limit, rules: &CssRules) -> Result<(), Appe
     }
 }
 
-/// The site section as the routes read it. A section that cannot be read
-/// (logged once per revision) reads as no site CSS with people's own
-/// allowed: it holds back none of the work an unreadable section must.
-pub fn site(section: &Live<Appearance>) -> SiteAppearance {
+/// The site's part of every person's appearance. An appearance section
+/// that cannot be read (logged once per revision) reads as no site CSS with
+/// people's own allowed: it holds back none of the work an unreadable
+/// section must. Direct remote images is a privacy choice, so an advanced
+/// section that cannot be read keeps images on this server.
+pub fn site(section: &Live<Appearance>, advanced: &Live<AdvancedSettings>) -> SiteAppearance {
+    let direct_remote_images = advanced
+        .read()
+        .is_some_and(|advanced| advanced.direct_remote_images_enabled);
     match section.read() {
         Some(section) => SiteAppearance {
             css: section.site_css.clone(),
             allow_user_css: section.allow_user_css,
+            direct_remote_images,
         },
         None => SiteAppearance {
             css: String::new(),
             allow_user_css: true,
+            direct_remote_images,
         },
     }
 }
@@ -91,11 +99,11 @@ pub fn view(stored: Option<Stored>, site: SiteAppearance) -> MyAppearance {
 /// The caller's appearance.
 pub async fn read(
     store: &AppearanceStore,
-    section: &Live<Appearance>,
+    site: SiteAppearance,
     user_id: &str,
 ) -> Result<MyAppearance, AppearanceError> {
     let stored = store.read(user_id).await?;
-    Ok(view(stored, site(section)))
+    Ok(view(stored, site))
 }
 
 /// `text` with what JavaScript's `trim()` removes taken off both ends. Rust's
@@ -143,12 +151,11 @@ fn checked(
 /// Check and save the caller's change, all or nothing.
 pub async fn save(
     store: &AppearanceStore,
-    section: &Live<Appearance>,
+    site: SiteAppearance,
     rules: &CssRules,
     user_id: &str,
     update: AppearanceUpdate,
 ) -> Result<MyAppearance, AppearanceError> {
-    let site = site(section);
     let change = checked(update, &site, rules)?;
     let stored = match store.write(user_id, change, false).await? {
         Written::Saved(stored) | Written::AlreadyStored(stored) => stored,
@@ -162,12 +169,11 @@ pub async fn save(
 /// saved as [`save`] does.
 pub async fn import(
     store: &AppearanceStore,
-    section: &Live<Appearance>,
+    site: SiteAppearance,
     rules: &CssRules,
     user_id: &str,
     update: AppearanceUpdate,
 ) -> Result<AppearanceImported, AppearanceError> {
-    let site = site(section);
     if let Some(stored) = store.read(user_id).await? {
         return Ok(AppearanceImported {
             appearance: view(Some(stored), site),

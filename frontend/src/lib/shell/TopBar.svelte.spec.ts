@@ -20,7 +20,7 @@ describe('TopBar theme toggle', () => {
 				track_popularity_flames: 'all',
 				custom_css: { text: '', enabled: true, saved_at: null },
 				sidebar_expanded: false,
-				site: { css: '', allow_user_css: true },
+				site: { css: '', allow_user_css: true, direct_remote_images: true },
 				stored: true
 			})
 		});

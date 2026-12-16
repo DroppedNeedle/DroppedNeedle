@@ -149,7 +149,7 @@ const defaultAppearance: RouteData<'GET /api/v3/me/appearance'> = {
 	theme: null,
 	sidebar_expanded: false,
 	custom_css: { text: '', enabled: true, saved_at: null },
-	site: { css: '', allow_user_css: true },
+	site: { css: '', allow_user_css: true, direct_remote_images: true },
 	stored: false,
 	track_popularity_flames: 'all'
 };

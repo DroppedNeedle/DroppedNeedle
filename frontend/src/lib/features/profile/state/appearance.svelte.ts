@@ -73,6 +73,20 @@ function ownsBrowserSidebar(tag: string): boolean {
 	return sidebarOwner() === tag;
 }
 
+// Whether images may load straight from their outside host: the site's
+// choice, which every person's appearance carries. Null while the signed-in
+// account has not answered, so an image with an outside address waits rather
+// than reach that host first. Signed out, or when the account can't be read,
+// images go through this server.
+let directRemote = $state<boolean | null>(false);
+
+/** The site's direct remote images choice, read by every image without per-image observers. */
+export const directRemoteImages = {
+	get current() {
+		return directRemote;
+	}
+};
+
 function isRefusal(error: unknown): boolean {
 	return error instanceof ApiError && (error.status === 400 || error.status === 403);
 }
@@ -294,6 +308,10 @@ export function applyAppearance(): void {
 	const importer = createImportAppearanceMutation();
 	const sheetSaver = createSaveAppearanceMutation();
 	const mountedAt = Date.now();
+	directRemote = null;
+	$effect(() => () => {
+		directRemote = false;
+	});
 	// The users this page already tried to move, so a refusal is not retried on every answer.
 	const moveTried: string[] = [];
 
@@ -379,11 +397,14 @@ export function applyAppearance(): void {
 		// answer never applies it.
 		void query.data;
 		void query.dataUpdatedAt;
+		const failed = query.isError;
 		if (!userId) return;
 		untrack(() => {
 			const appearance = queryClient.getQueryData<MyAppearance>(
 				AppearanceQueryKeyFactory.mine(userId)
 			);
+			// a copy saved in the browser before the choice existed waits for the account
+			directRemote = appearance?.site.direct_remote_images ?? (failed ? false : null);
 			if (!appearance) return;
 			customCssStore.showFor(userId, appearance);
 			const tag = ownerTag(userId);

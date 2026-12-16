@@ -241,7 +241,6 @@
 	"settings": [
 		"components/qualityTiers.ts",
 		"components/soundAnalysisStatus.ts",
-		"queries/AdvancedSettingsReads.svelte.ts",
 		"queries/SectionSettingsQueries.svelte.ts",
 		"queries/cardFeeds.svelte.ts",
 		"queries/musicbrainz/types.ts",

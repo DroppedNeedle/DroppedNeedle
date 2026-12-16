@@ -22,6 +22,11 @@ vi.mock('$lib/media/lazyImage', async (importOriginal) => {
 	};
 });
 
+// The site lets images load straight from their outside host.
+vi.mock('$lib/features/profile/state/appearance.svelte', () => ({
+	directRemoteImages: { current: true }
+}));
+
 const REMOTE_ALBUM_ID = 'al-4f8b92c7e1a03d651209ab';
 const REMOTE_COVER_PATH = '/covers/remote/navidrome/al-4f8b92c7e1a03d651209ab';
 const RELEASE_GROUP = 'b1392450-e666-3926-a536-22c65f834433';

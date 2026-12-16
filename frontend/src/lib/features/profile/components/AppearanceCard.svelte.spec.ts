@@ -44,7 +44,7 @@ beforeEach(async () => {
 		track_popularity_flames: 'all',
 		custom_css: { text: '', enabled: true, saved_at: null },
 		sidebar_expanded: false,
-		site: { css: '', allow_user_css: true },
+		site: { css: '', allow_user_css: true, direct_remote_images: true },
 		stored: true
 	};
 	saves = [{ id: 1, css: ':root { --dn-spec-old: 3px; }', saved_at: Date.now() - 60_000 }];

@@ -13,10 +13,6 @@
 	import { libraryStore } from '$lib/stores/library';
 	import { getIntegrationStatusQuery } from '$lib/features/home/queries/home.svelte';
 	import { provideAlbumCardAccess } from '$lib/features/album/queries/albumCardAccess.svelte';
-	import {
-		loadAdvancedSettings,
-		setDirectRemoteImagesEnabled
-	} from '$lib/features/settings/queries/AdvancedSettingsReads.svelte';
 	import { getDownloadActivitySummaryQuery } from '$lib/features/downloads/queries/DownloadQueries.svelte';
 	import {
 		createDownloadActivityObservation,
@@ -116,14 +112,9 @@
 	const PLAIN_PAGES = /^\/(settings|library\/management|downloads)(\/|$)/;
 	const framed = $derived(!PLAIN_PAGES.test(currentPath));
 
-	// Session-wide reads: the sidebar, page gates, album cards and images use them.
+	// Session-wide reads: the sidebar, page gates and album cards use them.
 	getIntegrationStatusQuery();
 	provideAlbumCardAccess();
-	const advancedSettings = loadAdvancedSettings();
-	$effect(() => {
-		setDirectRemoteImagesEnabled(advancedSettings.data?.direct_remote_images_enabled ?? true);
-		return () => setDirectRemoteImagesEnabled(true);
-	});
 	// Kept in the shell so download landing reconciliation still runs on mobile when SidebarNav is unmounted.
 	const downloadActivityQuery = getDownloadActivitySummaryQuery();
 	const downloadActivityObserved = createDownloadActivityObservation();
