@@ -15,7 +15,7 @@ use crate::identity::DecisionSource;
 use crate::publish::publisher::PublishOutcome;
 use crate::scan::models::{
     Counters, EffectivePolicy, FailureCode, RequestedControl, ScanKind, ScanPhase, ScanState,
-    ScanTrigger, Verdict,
+    ScanTrigger,
 };
 
 /// Which roots a scan run covers.
@@ -97,28 +97,13 @@ pub struct ScanScopeView {
     pub effective_policy: EffectivePolicy,
 }
 
-/// One discovered file inside a run, with its scan-assigned track id.
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct ScanFileView {
-    /// Root id.
-    pub root_id: String,
-    /// Path relative to the root.
-    pub relative_path: String,
-    /// Scan-assigned stable track id, once indexed.
-    pub track_id: Option<String>,
-    /// Classify verdict.
-    pub verdict: Verdict,
-}
-
-/// Run detail: the run, its scopes, and its discovered files.
+/// Run detail: the run and its scopes.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct RunDetailResponse {
     /// The run.
     pub run: ScanRunView,
     /// Scopes in the run.
     pub scopes: Vec<ScanScopeView>,
-    /// Discovered files (bounded to the latest 500).
-    pub files: Vec<ScanFileView>,
 }
 
 /// One scored candidate inside a review.

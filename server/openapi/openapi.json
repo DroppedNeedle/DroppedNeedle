@@ -83831,20 +83831,12 @@
       },
       "RunDetailResponse": {
         "type": "object",
-        "description": "Run detail: the run, its scopes, and its discovered files.",
+        "description": "Run detail: the run and its scopes.",
         "required": [
           "run",
-          "scopes",
-          "files"
+          "scopes"
         ],
         "properties": {
-          "files": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ScanFileView"
-            },
-            "description": "Discovered files (bounded to the latest 500)."
-          },
           "run": {
             "$ref": "#/components/schemas/ScanRunView",
             "description": "The run."
@@ -84312,47 +84304,6 @@
           "expanded",
           "conflict"
         ]
-      },
-      "ScanFileVerdict": {
-        "type": "string",
-        "description": "Classify verdict. Its spelling is kept from v2, since the values are stored.",
-        "enum": [
-          "new",
-          "changed",
-          "unchanged",
-          "excluded",
-          "candidate_missing"
-        ]
-      },
-      "ScanFileView": {
-        "type": "object",
-        "description": "One discovered file inside a run, with its scan-assigned track id.",
-        "required": [
-          "root_id",
-          "relative_path",
-          "verdict"
-        ],
-        "properties": {
-          "relative_path": {
-            "type": "string",
-            "description": "Path relative to the root."
-          },
-          "root_id": {
-            "type": "string",
-            "description": "Root id."
-          },
-          "track_id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Scan-assigned stable track id, once indexed."
-          },
-          "verdict": {
-            "$ref": "#/components/schemas/ScanFileVerdict",
-            "description": "Classify verdict."
-          }
-        }
       },
       "ScanFrequency": {
         "type": "string",

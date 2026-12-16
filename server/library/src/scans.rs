@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use super::scan::coordinator::ScanRequestError;
 use super::scan::models::{
-    EffectivePolicy, Event, RunState, ScanFailureRecord, ScanInventoryItem, ScanKind, ScanRequest,
-    ScanRequestResult, ScanRun, ScanScope, ScanTrigger, scope_covers_path,
+    EffectivePolicy, Event, RunState, ScanFailureRecord, ScanKind, ScanRequest, ScanRequestResult,
+    ScanRun, ScanScope, ScanTrigger, scope_covers_path,
 };
 use super::scan::pool::BlockingPool;
 use super::scan::roots::{LibraryRoot, RootRegistry};
@@ -36,8 +36,6 @@ use droppedneedle_kernel::runtime_config::secret_sections::TypedLibrary;
 pub const MAX_PAGE: usize = 50;
 /// Most failure rows one page carries.
 pub const MAX_FAILURE_PAGE: usize = 200;
-/// Inventory rows a run detail view shows: the most recent ones.
-const RUN_DETAIL_FILES: usize = 500;
 
 /// What a caller asks a run to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -308,17 +306,10 @@ impl Scans {
         Ok((root, revision))
     }
 
-    /// Run detail plus discovered files (bounded to the latest 500).
-    pub fn run_detail(
-        &self,
-        run_id: &str,
-    ) -> Result<(ScanRun, Vec<ScanScope>, Vec<ScanInventoryItem>), ServiceError> {
+    /// Run detail: the run and its scopes.
+    pub fn run_detail(&self, run_id: &str) -> Result<(ScanRun, Vec<ScanScope>), ServiceError> {
         let (run, scopes, _) = self.coordinator.snapshot(run_id).map_err(store_error)?;
-        let files = self
-            .scan_store
-            .inventory_for_run(run_id, RUN_DETAIL_FILES)
-            .map_err(store_error)?;
-        Ok((run, scopes, files))
+        Ok((run, scopes))
     }
 
     /// Configured library folders currently held back by the mass-missing guard,

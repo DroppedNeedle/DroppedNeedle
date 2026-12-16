@@ -602,9 +602,8 @@ pub struct ScanInventoryItem {
 }
 
 /// Classify verdict. Its spelling is kept from v2, since the values are stored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-#[schema(as = ScanFileVerdict)]
 pub enum Verdict {
     New,
     Changed,

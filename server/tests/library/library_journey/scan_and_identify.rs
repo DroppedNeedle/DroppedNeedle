@@ -1612,9 +1612,15 @@ async fn library_journey_scan_controls_and_activity() {
     // it could not read is still listed with its code, a plain reason and
     // an action.
     app.until("the finished scan's file list is cleared", || async {
-        let (status, body) = get(format!("/api/v3/library/scan/runs/{run_id}")).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        body["files"].as_array()?.is_empty().then_some(())
+        let left: i64 = app
+            .db()
+            .query_row(
+                "SELECT COUNT(*) FROM library_scan_inventory WHERE run_id = ?1",
+                [&run_id],
+                |row| row.get(0),
+            )
+            .expect("inventory counts");
+        (left == 0).then_some(())
     })
     .await;
     let (status, body) = get(format!("/api/v3/library/scan/runs/{run_id}/failures")).await;

@@ -842,17 +842,6 @@ droppedneedle_kernel::sql! {
     pub(super) FINALIZE_DISCOVERY = "UPDATE library_scan_runs SET total_count = ?2, \
                  discovered_count = ?2, updated_at = ?3, row_revision = row_revision + 1, \
                  event_revision = event_revision + 1 WHERE id = ?1";
-    pub(super) INVENTORY_FOR_RUN = "SELECT i.root_id, i.relative_path, i.absolute_path, i.file_size_bytes, \
-                 i.file_mtime_ns, i.stat_revision, i.effective_policy, i.comparison_result, \
-                 i.policy_revision, COALESCE(i.local_track_id, t.id) AS local_track_id, \
-                 i.scope_relative_path \
-                 FROM library_scan_inventory i \
-                 JOIN library_scan_run_scopes s ON s.run_id = i.run_id \
-                 AND s.root_id = i.root_id AND s.relative_path = i.scope_relative_path \
-                 LEFT JOIN local_tracks t ON t.root_id = i.root_id \
-                 AND t.relative_path = i.relative_path \
-                 WHERE i.run_id = ?1 AND s.discovery_generation = i.discovery_generation \
-                 ORDER BY i.rowid DESC LIMIT ?2";
     pub(super) INVENTORY_PAGE = "SELECT i.root_id, i.relative_path, i.absolute_path, i.file_size_bytes, \
                  i.file_mtime_ns, i.stat_revision, i.effective_policy, i.comparison_result, \
                  i.policy_revision, i.local_track_id, i.scope_relative_path \
@@ -1298,7 +1287,7 @@ droppedneedle_kernel::sql! {
         policy_revision: String,
         estimated_count: Option<i64>,
     }
-    pub(super) row InventoryRow for [INVENTORY_FOR_RUN, INVENTORY_PAGE] {
+    pub(super) row InventoryRow for [INVENTORY_PAGE] {
         root_id: String,
         relative_path: String,
         absolute_path: String,
