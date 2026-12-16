@@ -110,7 +110,8 @@ services:
 | Library Management profiles, previews, recovery, the recycle bin folder and retention | Library Management (admin), also reached from Organize files under Settings > Library |
 | Download clients (slskd, SABnzbd, NZBGet), Deemix ([below](#deemix)), source priority, quality tiers, picking a copy, wanted watcher, Usenet retention days | Settings > Download Client |
 | Newznab indexers or Prowlarr | Settings > Indexers / Prowlarr |
-| Edition preferences, managing unconfirmed matches | Settings > Editions |
+| Edition preferences | Settings > Editions |
+| Organizing best-guess matches | Library Management > Rules |
 | Lidarr import ([below](#lidarr-import)) | Settings > Lidarr Import |
 | Subsonic and Jellyfin APIs, app passwords, transcoding, apps that sign in through the browser | Settings > Connect Apps |
 | Jellyfin | Settings > Jellyfin |
