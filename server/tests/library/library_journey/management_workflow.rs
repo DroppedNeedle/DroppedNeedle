@@ -4407,7 +4407,7 @@ async fn sidecars_and_file_errors_name_exact_paths_and_fix_lrc_bugs() {
     assert!(
         !reason
             .message
-            .contains(&managed.music.to_string_lossy().as_ref()),
+            .contains(managed.music.to_string_lossy().as_ref()),
         "must never leak host path: {}",
         reason.message
     );
