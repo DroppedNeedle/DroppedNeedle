@@ -60,12 +60,9 @@ pub(crate) fn extract_safe_rel_path(detail: &Detail) -> Option<String> {
         rest.split_once(':').map(|(_, rel)| rel)
     } else if let Some(rest) = msg.strip_prefix("destination is a symlink: ") {
         rest.split_once(':').map(|(_, rel)| rel)
-    } else if let Some(rest) = msg.strip_prefix("dir rename dest collision: ") {
-        Some(rest)
-    } else if let Some(rest) = msg.strip_prefix("dir rename temp collision: ") {
-        Some(rest)
     } else {
-        None
+        msg.strip_prefix("dir rename dest collision: ")
+            .or_else(|| msg.strip_prefix("dir rename temp collision: "))
     };
     candidate
         .filter(|rel| is_safe_relative_display(rel))
@@ -161,7 +158,7 @@ pub fn unconfirmed_match() -> ItemReason {
     ItemReason::new(
         "UNCONFIRMED_MATCH",
         "This album's edition is a best guess nobody has confirmed yet, so its files are left alone.",
-        "Confirm the match on the album page, or turn on \"Also manage unconfirmed matches\" in Settings > Editions.",
+        "Confirm the match on the album page, or turn on \"Also organize best-guess matches\" in Library Management > Rules.",
     )
 }
 
