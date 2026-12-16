@@ -84,8 +84,8 @@ async fn a_failing_tick_backs_off_then_recovers() {
         .windows(2)
         .map(|pair| (pair[1] - pair[0]).as_secs())
         .collect();
-    // Interval plus 2, 4 and 8 s of backoff, then the plain interval.
-    assert_eq!(gaps, [12, 14, 18, 10]);
+    // Backoff alone after a failure, then the plain interval.
+    assert_eq!(gaps, [2, 4, 8, 10]);
     let row = loop_row(&supervisor, "flaky", |row| row.last_error.is_none()).await;
     assert_eq!(row.state, JobState::Running);
 

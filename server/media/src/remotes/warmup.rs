@@ -254,9 +254,13 @@ where
     F: FnMut() -> Fut + Send + 'static,
     Fut: Future<Output = Result<WarmupStats, String>> + Send,
 {
+    // A failed pass tries again after a backoff that grows to the interval;
+    // from then on a server that stays down is asked no more often than a
+    // healthy one.
     let schedule = Schedule::new(WARMUP_INTERVAL)
         .with_jitter(WARMUP_JITTER)
-        .with_initial_delay(startup_delay(source));
+        .with_initial_delay(startup_delay(source))
+        .with_backoff(Duration::from_secs(30), WARMUP_INTERVAL);
     supervisor.periodic(job_name(source), schedule, WarmupTick { source, work })
 }
 

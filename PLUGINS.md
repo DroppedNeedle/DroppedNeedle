@@ -369,9 +369,9 @@ Example: `examples/plugins/metadata-joke-toy`.
 
 `on_tick()` runs every `interval_minutes` (at least 5). One tick at a time per
 plugin; a tick still running when the next is due is cancelled; a failed or
-cancelled tick is logged, and the next one comes a little later: one extra
-second, doubling while ticks keep failing, up to five minutes. Missed ticks
-are not made up. With `run_on_load = true` the first tick runs right after the
+cancelled tick is logged and tried again sooner: after about two minutes,
+doubling while ticks keep failing, up to the interval. Missed ticks are not
+made up. With `run_on_load = true` the first tick runs right after the
 plugin starts.
 
 For state that should survive restarts, use `await ctx.state_set(key, value)`

@@ -74,9 +74,12 @@ impl Schedule {
         self
     }
 
-    /// Recovery pacing: while cycles fail in a row, each wait grows by
-    /// `base * 2^failures` on top of interval plus jitter, capped at `cap`.
-    /// One clean cycle resets the count to zero.
+    /// Recovery pacing: after `failures` failed cycles in a row the next
+    /// try comes after jitter plus `base * 2^failures`, capped at `cap`, in
+    /// place of the interval; one clean cycle resets the count. A loop whose
+    /// try dials a server sets `cap` to at least its interval (and
+    /// `base * 1024 >= cap`), so once its backoff reaches the interval a
+    /// failing loop runs no more often than a healthy one.
     pub fn with_backoff(mut self, base: Duration, cap: Duration) -> Self {
         self.backoff_base = base;
         self.backoff_cap = cap;
@@ -110,18 +113,17 @@ impl Schedule {
         self.min_delay
     }
 
-    /// Delay before the next cycle after `failures` consecutive failures.
-    /// Interval plus a fresh jitter draw plus doubled backoff, never below
-    /// the floor.
-    pub fn next_delay(&self, rng: &mut SplitMix64, failures: u32) -> Duration {
+    /// Delay before the next cycle after a clean one: the interval plus a
+    /// fresh jitter draw, never below the floor.
+    pub fn next_delay(&self, rng: &mut SplitMix64) -> Duration {
         self.interval
-            .saturating_add(self.spread(rng, failures))
+            .saturating_add(self.spread(rng, 0))
             .max(self.min_delay)
     }
 
-    /// Delay before retrying after `failures` consecutive failures, for
-    /// loops that wake on a signal and do not wait out the interval: a fresh
-    /// jitter draw plus doubled backoff, never below the floor.
+    /// Delay before retrying after `failures` consecutive failures: a fresh
+    /// jitter draw plus doubled backoff, without the interval, never below
+    /// the floor.
     pub fn retry_delay(&self, rng: &mut SplitMix64, failures: u32) -> Duration {
         self.spread(rng, failures).max(self.min_delay)
     }
@@ -195,14 +197,14 @@ impl SplitMix64 {
 mod tests {
     use super::*;
 
-    /// A loop waits its interval plus jitter within bounds, backs off by
-    /// doubling up to its cap, and never waits less than the floor.
+    /// A loop waits its interval plus jitter within bounds, retries after a
+    /// backoff doubling up to its cap, and never waits less than the floor.
     #[test]
-    fn next_delay_follows_interval_jitter_backoff_and_floor() {
+    fn next_and_retry_delays_follow_interval_jitter_backoff_and_floor() {
         let fixed = Schedule::new(Duration::from_secs(30));
         let mut rng = SplitMix64::new(7);
         assert_eq!(
-            fixed.next_delay(&mut rng, 0),
+            fixed.next_delay(&mut rng),
             Duration::from_secs(30),
             "fixed: interval without jitter"
         );
@@ -210,7 +212,7 @@ mod tests {
         let jittered = Schedule::new(Duration::from_secs(60)).with_jitter(Duration::from_secs(5));
         let mut rng = SplitMix64::new(1);
         for _ in 0..500 {
-            let delay = jittered.next_delay(&mut rng, 0);
+            let delay = jittered.next_delay(&mut rng);
             assert!(delay >= Duration::from_secs(60), "jitter: {delay:?}");
             assert!(
                 delay <= Duration::from_secs(65) + Duration::from_millis(1),
@@ -221,7 +223,7 @@ mod tests {
         let backoff = Schedule::new(Duration::ZERO)
             .with_backoff(Duration::from_secs(1), Duration::from_secs(8));
         let mut rng = SplitMix64::new(3);
-        let delays: Vec<Duration> = (1..=6).map(|f| backoff.next_delay(&mut rng, f)).collect();
+        let delays: Vec<Duration> = (1..=6).map(|f| backoff.retry_delay(&mut rng, f)).collect();
         for (index, secs) in [(0, 2), (1, 4), (2, 8), (3, 8), (5, 8)] {
             assert_eq!(
                 delays[index],
@@ -234,12 +236,12 @@ mod tests {
         let floor = Schedule::new(Duration::ZERO).with_min_delay(Duration::ZERO);
         let mut rng = SplitMix64::new(9);
         assert_eq!(
-            floor.next_delay(&mut rng, 0),
+            floor.next_delay(&mut rng),
             ABSOLUTE_MIN_DELAY,
             "floor: zero interval"
         );
         assert_eq!(
-            floor.next_delay(&mut rng, 100),
+            floor.retry_delay(&mut rng, 100),
             Duration::from_secs(5 * 60),
             "floor: failures stack capped backoff, never spinning"
         );
