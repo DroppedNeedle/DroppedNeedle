@@ -1,3 +1,4 @@
+import type { ComponentProps } from 'svelte';
 import { page, userEvent } from 'vitest/browser';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -131,26 +132,43 @@ describe('requests restores', () => {
 			.toBe('reimportable');
 	});
 
-	it('combines the admin requester and status filters', async () => {
+	it('combines the admin requester and status filters, each change back on page 1', async () => {
 		signIn('admin');
-		const api = fakeApi(emptyHistory);
-		await renderWithQuery(HistoryTab, { active: true });
+		const api = fakeApi({
+			...emptyHistory,
+			'GET /api/v3/requests/history': {
+				items: [],
+				total: 40,
+				page: 1,
+				page_size: 20,
+				total_pages: 2
+			}
+		});
+		const view = await renderWithQuery<ComponentProps<typeof HistoryTab>>(HistoryTab, {
+			active: true
+		});
+		const lastQuery = () => {
+			const query = api.calls('GET /api/v3/requests/history').at(-1)?.query;
+			return [query?.get('requester'), query?.get('status'), query?.get('page')];
+		};
 
 		await userEvent.selectOptions(
 			page.getByRole('combobox', { name: 'Filter by status' }),
 			'failed'
 		);
+		await page.getByRole('button', { name: 'Next page' }).click();
+		await expect.poll(lastQuery).toEqual([null, 'failed', '2']);
 		await userEvent.selectOptions(
 			page.getByRole('combobox', { name: 'Filter by requester' }),
 			'others'
 		);
+		await expect.poll(lastQuery).toEqual(['others', 'failed', '1']);
 
-		await expect
-			.poll(() => {
-				const query = api.calls('GET /api/v3/requests/history').at(-1)?.query;
-				return [query?.get('requester'), query?.get('status'), query?.get('page')];
-			})
-			.toEqual(['others', 'failed', '1']);
+		// the Active tab shares the requester, so a change made there starts over too
+		await page.getByRole('button', { name: 'Next page' }).click();
+		await expect.poll(lastQuery).toEqual(['others', 'failed', '2']);
+		await view.rerender({ requester: 'mine' });
+		await expect.poll(lastQuery).toEqual(['mine', 'failed', '1']);
 	});
 
 	it('offers the reimport filter to admins only', async () => {

@@ -2099,73 +2099,11 @@ async fn a_weekly_mix_without_this_weeks_playlists_deals_the_recommendations() {
     assert_eq!(asked, vec![once; 4], "a failed read never starts a deal");
 }
 
-#[tokio::test]
-async fn admin_history_filters_by_owner_before_counting_and_paging() {
-    let (state, _db, dispatch) = setup().await;
-    ask(&state, ADMIN, MBID_A).await;
-    for mbid in [MBID_B, MBID_C] {
-        ask(&state, TRUSTED, mbid).await;
-    }
-    ask(&state, BOB, MBID_B).await;
-    let tasks = dispatch.take_calls().await;
-    assert_eq!(tasks.len(), 3);
-    for task in &tasks {
-        dispatch.land(&task.id).await;
-    }
-
-    let (invalid, _) = call(
-        &state,
-        Method::GET,
-        "/api/v3/requests/history?requester=unknown",
-        Some(ADMIN),
-        None,
-    )
-    .await;
-    assert_eq!(invalid, StatusCode::BAD_REQUEST);
-
-    for (requester, total, owner) in [("mine", 1, ADMIN.0), ("others", 2, TRUSTED.0)] {
-        let uri =
-            format!("/api/v3/requests/history?requester={requester}&status=imported&page_size=1");
-        let (status, result) = call(&state, Method::GET, &uri, Some(ADMIN), None).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(result["total"], total);
-        assert_eq!(result["total_pages"], total);
-        assert_eq!(result["items"].as_array().unwrap().len(), 1);
-        assert_eq!(result["items"][0]["user_id"], owner);
-        assert_eq!(
-            call(&state, Method::GET, &uri, Some(BOB), None).await.0,
-            StatusCode::FORBIDDEN
-        );
-    }
-
-    let (status, second) = call(
-        &state,
-        Method::GET,
-        "/api/v3/requests/history?requester=others&status=imported&page_size=1&page=2",
-        Some(ADMIN),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(second["total"], 2);
-    assert_eq!(second["items"][0]["user_id"], TRUSTED.0);
-
-    let (_, own) = call(
-        &state,
-        Method::GET,
-        "/api/v3/requests/history",
-        Some(BOB),
-        None,
-    )
-    .await;
-    assert_eq!(own["total"], 1);
-    assert_eq!(own["items"][0]["musicbrainz_id"], MBID_B);
-}
-
 // History pages; a user hides a row from their own view while an admin
-// deletes it, a rejected row included, and `status=reimportable` lists
-// only the failed requests whose download kept its files, and only for an
-// admin.
+// deletes it, a rejected row included, `status=reimportable` lists only the
+// failed requests whose download kept its files, and an admin's `requester`
+// splits rows by primary owner before counting and paging. The last two are
+// for an admin only.
 #[tokio::test]
 async fn history_pages_hides_and_lists_reimportable() {
     let case = "pages and clears";
@@ -2295,6 +2233,89 @@ async fn history_pages_hides_and_lists_reimportable() {
 
     let (status, body) = call(&state, Method::GET, uri, Some(TRUSTED), None).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{case}: {body}");
+
+    // A co-request never makes a row the admin's, and a row whose owner was
+    // deleted belongs to the other users.
+    let case = "requester";
+    let (state, db, dispatch) = setup().await;
+    const GONE: Who = ("u-gone", Role::Trusted, "Gone");
+    db.add_user(GONE.0, GONE.2, "trusted")
+        .await
+        .expect("user row");
+    ask(&state, ADMIN, MBID_A).await;
+    ask(&state, TRUSTED, MBID_B).await;
+    ask(&state, GONE, MBID_C).await;
+    for who in [ADMIN, BOB] {
+        ask(&state, who, MBID_B).await;
+    }
+    let tasks = dispatch.take_calls().await;
+    assert_eq!(tasks.len(), 3, "{case}");
+    for task in &tasks {
+        dispatch.land(&task.id).await;
+    }
+    db.write("test.delete_gone", |tx| {
+        tx.execute(
+            "DELETE FROM auth_users WHERE id = 'u-gone'",
+            rusqlite::params![],
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("account deleted");
+
+    let history = "/api/v3/requests/history?status=imported&page_size=1";
+    let (status, body) = call(
+        &state,
+        Method::GET,
+        &format!("{history}&requester=unknown"),
+        Some(ADMIN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{case}: {body}");
+    for (requester, expected) in [
+        ("mine", vec![(MBID_A, json!(ADMIN.0))]),
+        (
+            "others",
+            vec![(MBID_B, json!(TRUSTED.0)), (MBID_C, Value::Null)],
+        ),
+    ] {
+        let mut rows = Vec::new();
+        for page in 1..=expected.len() {
+            let uri = format!("{history}&requester={requester}&page={page}");
+            let (status, body) = call(&state, Method::GET, &uri, Some(ADMIN), None).await;
+            assert_eq!(status, StatusCode::OK, "{case} {requester}: {body}");
+            assert_eq!(body["total"], expected.len(), "{case} {requester}: {body}");
+            assert_eq!(body["total_pages"], expected.len(), "{case} {requester}");
+            let item = &body["items"][0];
+            let mbid = item["musicbrainz_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            rows.push((mbid, item["user_id"].clone()));
+        }
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|(mbid, owner)| (mbid.to_owned(), owner))
+            .collect();
+        assert_eq!(rows, expected, "{case} {requester}");
+        for who in [BOB, TRUSTED] {
+            let uri = format!("{history}&requester={requester}");
+            let (status, body) = call(&state, Method::GET, &uri, Some(who), None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{case} {}: {body}", who.2);
+        }
+    }
+    let (_, bobs) = call(
+        &state,
+        Method::GET,
+        "/api/v3/requests/history",
+        Some(BOB),
+        None,
+    )
+    .await;
+    assert_eq!(bobs["total"], 1, "{case}: Bob still sees his co-request");
+    assert_eq!(bobs["items"][0]["musicbrainz_id"], MBID_B, "{case}");
 }
 
 // Startup recovery finishes an interrupted cancel and dispatches an

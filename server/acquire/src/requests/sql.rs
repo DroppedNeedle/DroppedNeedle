@@ -13,6 +13,8 @@
 use droppedneedle_kernel::db::statement::ListLen;
 
 use super::sqlite::HistoryOrder;
+use droppedneedle_library::identity::asked_groups;
+use droppedneedle_library::{owned_album, owns_group, recording_mbid};
 
 droppedneedle_kernel::sql_choice! {
     /// Keep owner-only history indexable without broadening member access.
@@ -32,8 +34,6 @@ impl HistoryFilter {
         }
     }
 }
-use droppedneedle_library::identity::asked_groups;
-use droppedneedle_library::{owned_album, owns_group, recording_mbid};
 
 droppedneedle_kernel::sql! {
     /// Settle the rows linked to one task (`?1`) as `?2`, stamping

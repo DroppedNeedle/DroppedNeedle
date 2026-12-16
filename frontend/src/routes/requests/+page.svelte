@@ -36,7 +36,6 @@
 	// The URL names the open tab, so a sidebar link or a reload lands on it.
 	// A click switches at once and rewrites the URL to match, through `goto`:
 	// `replaceState` leaves `page.url` behind, and the sidebar highlights from it.
-	let requester = $state<HistoryRequester | ''>('');
 	let activeTab = $derived(tabFromUrl(page.url.searchParams.get('tab')));
 
 	function switchTab(tab: RequestsTab) {
@@ -44,6 +43,14 @@
 		const url = new URL(page.url);
 		url.searchParams.set('tab', tab);
 		void goto(url, { replaceState: true, noScroll: true, keepFocus: true });
+	}
+
+	// Active and History share the requester filter; History starts over on each pick.
+	let requester = $state<HistoryRequester | ''>('');
+	let requesterPicks = $state(0);
+	function pickRequester(value: HistoryRequester | '') {
+		requester = value;
+		requesterPicks += 1;
 	}
 
 	// The header's counts show on every tab, so the page reads the list itself.
@@ -175,9 +182,10 @@
 			{/each}
 		</div>
 
-		<ActiveTab bind:requester active={activeTab === 'active'} />
+		<ActiveTab bind:requester={() => requester, pickRequester} active={activeTab === 'active'} />
 		<HistoryTab
-			bind:requester
+			bind:requester={() => requester, pickRequester}
+			{requesterPicks}
 			active={activeTab === 'history'}
 			oncount={(n) => (counts.history = n)}
 		/>
