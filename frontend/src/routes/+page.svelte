@@ -452,12 +452,7 @@
 								<span class="badge badge-accent badge-lg">{feature}</span>
 							{/each}
 						</div>
-						<Button
-							variant="accent"
-							size="lg"
-							icon={Download}
-							href={settingsPageHref('download-client')}
-						>
+						<Button variant="accent" size="lg" icon={Download} href={settingsPageHref('sources')}>
 							Configure Download Client
 						</Button>
 					</div>

@@ -1,7 +1,8 @@
 // What a download client's folded row on Settings > Download Client says:
 // its chip (Connected, Not reachable, Off, Not set up, or Needs you when
 // something waits on the person) and its value line, from the reads the page
-// makes anyway. Deemix's words are here too, as its form tells the same.
+// makes anyway. The saved settings answer at once; the chip waits for the
+// live status, which can be slow, and the value never does. Deemix's words are here too, as its form tells the same.
 import type { DownloadClientConfig } from '$lib/features/downloads/queries/DownloadClientQueries.svelte';
 import type {
 	DeemixConnectionSettings,
@@ -17,7 +18,8 @@ import type { components } from '$lib/api/v3/openapi';
 type SlskdStatus = components['schemas']['SlskdStatusResponse'];
 
 export interface ClientRow {
-	chip: { label: string; tone: 'success' | 'warning' | 'neutral' };
+	/** Null while the client's live status is still being read. */
+	chip: { label: string; tone: 'success' | 'warning' | 'neutral' } | null;
 	/** The value line: what it is, then a quieter part. */
 	value: string;
 	quiet?: string;
@@ -70,7 +72,7 @@ export function slskdRow(
 	if (!config) return null;
 	if (!config.url.trim()) return { chip: NOT_SET_UP, value: 'Soulseek' };
 	if (!config.enabled) return { chip: OFF, value: 'Soulseek', quiet: config.url };
-	if (!status) return null;
+	if (!status) return { chip: null, value: 'Soulseek', quiet: config.url };
 	if (!status.reachable) return { chip: UNREACHABLE, value: status.message || 'Not reachable' };
 	if (status.mount && !status.mount.ok) {
 		return { chip: NEEDS_YOU, value: "Can't reach slskd's downloads folder" };
@@ -88,7 +90,7 @@ export function usenetRow(
 	if (!config.enabled) return { chip: OFF, value: 'Usenet', quiet: config.url };
 	if (hasIndexer === false)
 		return { chip: NEEDS_YOU, value: 'Add an indexer: with none it stays idle' };
-	if (!status) return null;
+	if (!status) return { chip: null, value: 'Usenet', quiet: config.url };
 	if (!status.valid) return { chip: UNREACHABLE, value: status.message || 'Not reachable' };
 	return { chip: CONNECTED, value: 'Usenet', quiet: status.version ? `v${status.version}` : '' };
 }
@@ -100,7 +102,7 @@ export function deemixRow(
 	if (!config) return null;
 	if (!config.url.trim()) return { chip: NOT_SET_UP, value: 'Deezer' };
 	if (!config.enabled) return { chip: OFF, value: 'Deezer', quiet: config.url };
-	if (!status) return null;
+	if (!status) return { chip: null, value: 'Deezer', quiet: config.url };
 	if (!status.reachable) return { chip: UNREACHABLE, value: status.message || 'Not reachable' };
 	const warning = deemixWarning(status);
 	if (warning) return { chip: NEEDS_YOU, value: warning };

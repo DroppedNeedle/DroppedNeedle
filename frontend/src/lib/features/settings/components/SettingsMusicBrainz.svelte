@@ -1,6 +1,12 @@
+<!--
+	Where MusicBrainz data comes from: the MusicBrainz source row on
+	Settings > Metadata. A chosen source saves with the page once its Test
+	passes (a community server also needs its risk ticked); until then the
+	page's Save is held and says why. BrainzMash is switched to with its own
+	button, and a pending BrainzMash proposal goes through consent, Test and
+	Activate here, each acting at once.
+-->
 <script lang="ts">
-	import { settingsBlock } from './settingsLanding';
-	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { tick } from 'svelte';
 	import { invalidateMusicBrainzProviderQueries } from '$lib/queries/QueryClient';
 	import {
@@ -22,44 +28,25 @@
 	import Card from '$lib/ui/Card.svelte';
 	import NumberField from '$lib/ui/NumberField.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import RadioCards from '$lib/ui/RadioCards.svelte';
 	import SaveBar from '$lib/ui/SaveBar.svelte';
 	import TextField from '$lib/ui/TextField.svelte';
 	import { createSettingsSection } from '$lib/ui/settingsSection.svelte';
-	import { docsUrl } from '$lib/ui/docsUrl';
 	import { outsideLink } from '$lib/ui/outsideLink';
-	import {
-		CircleAlert,
-		ExternalLink,
-		Globe,
-		Network,
-		Server,
-		ShieldCheck,
-		Users
-	} from 'lucide-svelte';
+	import { TriangleAlert } from 'lucide-svelte';
 
 	import {
-		BRAINZMASH_ACTIVE_BINDING_COPY,
 		BRAINZMASH_ENDPOINT_URL,
-		BRAINZMASH_LOCAL_POLICY_COPY,
-		BRAINZMASH_NO_ALTERNATE_PROBE_COPY,
-		BRAINZMASH_PENDING_TRANSPORT_COPY,
 		BRAINZMASH_PRIVACY_DISCLOSURE,
+		BRAINZMASH_PRIVACY_LINE,
 		BRAINZMASH_RATE_MAX,
-		BRAINZMASH_SUPPORTED_ROUTE_FAMILIES,
-		BRAINZMASH_TRANSPORT_DISABLED_COPY,
-		COMMUNITY_CONFIRM_BUTTON_HINT,
 		COMMUNITY_CONFIRM_LABEL,
-		COMMUNITY_RISK_BANNER,
+		COMMUNITY_RISK_LINE,
 		displayVerifyMessage,
-		MIRROR_BANNER_LINES,
-		MORE_INFO_DISCLOSURES,
-		MORE_INFO_SUMMARY,
 		musicBrainzGuideHref,
 		MUSICBRAINZ_SOURCE_CARDS,
 		OFFICIAL_ENDPOINT_URL,
-		CLAMPED_WARNING,
-		sourceBounds,
-		UNLIMITED_RATE_LABEL
+		sourceBounds
 	} from './musicBrainzSourceCopy';
 
 	interface MusicBrainzTestResult {
@@ -81,13 +68,6 @@
 	const stageMutation = stageBrainzMashMutation();
 	const activateMutation = createActivateBrainzMashMutation();
 
-	const CARD_ICONS = {
-		brainzmash: Network,
-		official: ShieldCheck,
-		mirror: Server,
-		community: Users
-	};
-
 	// The server's latest answer: the query, or a save or lifecycle action's reply.
 	let settings = $state.raw<MusicBrainzSettingsResponse | null>(null);
 	let testResult = $state<MusicBrainzTestResult | null>(null);
@@ -99,6 +79,27 @@
 		const data = settingsQuery.data;
 		if (data) settings = data;
 	});
+
+	// Why a source cannot be saved or put in use yet, or null.
+	function held(form: SourceForm): { field: keyof SourceForm; reason: string } | null {
+		if (form.source_mode === 'brainzmash') {
+			if (activeMode === 'brainzmash') return null;
+			return {
+				field: 'source_mode',
+				reason: pendingBrainzMash
+					? 'Finish the BrainzMash steps in this row.'
+					: 'Switch to BrainzMash with its button in this row.'
+			};
+		}
+		if (!form.api_url.trim()) return { field: 'api_url', reason: 'Add the server address.' };
+		if (form.source_mode === 'community' && !form.community_acknowledged) {
+			return { field: 'community_acknowledged', reason: 'Tick the risk notice first.' };
+		}
+		if (!switchingAwayFromBrainz && testResult?.valid !== true) {
+			return { field: 'source_mode', reason: 'Test the connection first.' };
+		}
+		return null;
+	}
 
 	const section = createSettingsSection<SourceForm>(
 		{
@@ -129,7 +130,10 @@
 				return saveMutation.isPending;
 			}
 		},
-		{ savedMessage: 'MusicBrainz settings saved.' }
+		{
+			savedMessage: 'MusicBrainz settings saved.',
+			blocked: held
+		}
 	);
 
 	let selectedMode = $derived(section.draft?.source_mode ?? 'brainzmash');
@@ -141,9 +145,8 @@
 	let activeSourceLabel = $derived(
 		MUSICBRAINZ_SOURCE_CARDS.find((card) => card.mode === activeMode)?.title ?? activeMode
 	);
-	let selectedCard = $derived(
-		MUSICBRAINZ_SOURCE_CARDS.find((card) => card.mode === selectedMode) ??
-			MUSICBRAINZ_SOURCE_CARDS[0]
+	let selectedLabel = $derived(
+		MUSICBRAINZ_SOURCE_CARDS.find((card) => card.mode === selectedMode)?.title ?? selectedMode
 	);
 	let selectedBounds = $derived(sourceBounds(selectedMode));
 	let isBrainzMash = $derived(selectedMode === 'brainzmash');
@@ -156,28 +159,8 @@
 			stageMutation.isPending ||
 			activateMutation.isPending
 	);
-	let nonBrainzTestPassed = $derived(testResult?.valid === true);
-	let nonBrainzTestRequired = $derived(!switchingAwayFromBrainz);
-	let communityNeedsAcknowledgment = $derived(
-		selectedMode === 'community' && !section.draft?.community_acknowledged
-	);
-	let saveDisabled = $derived(
-		actionBusy ||
-			(nonBrainzTestRequired && !nonBrainzTestPassed) ||
-			communityNeedsAcknowledgment ||
-			!apiUrl.trim()
-	);
-	// Why Save is off, when the reason is not already on screen.
-	let saveHint = $derived(
-		switchingAwayFromBrainz
-			? ''
-			: communityNeedsAcknowledgment
-				? COMMUNITY_CONFIRM_BUTTON_HINT
-				: nonBrainzTestRequired && !nonBrainzTestPassed
-					? 'Test the connection before saving.'
-					: ''
-	);
-	// A chosen source that is not yet the active one can be saved as it stands.
+	// A source saved earlier as the choice but not yet put in use. Not an
+	// edit: the row says so and has its own button to finish it.
 	let needsSave = $derived(
 		settings !== null &&
 			(settings.selected_source_mode ?? settings.source_mode) !== settings.source_mode
@@ -265,8 +248,7 @@
 		}
 		providerSweepPending = !succeeded;
 		if (!succeeded) {
-			actionError =
-				'Settings saved, but cached MusicBrainz data could not be cleared. Save again to retry.';
+			actionError = "Saved, but cached MusicBrainz data wasn't cleared. Save again to retry.";
 		}
 	}
 
@@ -298,9 +280,9 @@
 		try {
 			const next = await stageMutation.mutateAsync();
 			await adoptResponse(previous, next);
-			actionNotice = 'BrainzMash is active. No provider request was made.';
+			actionNotice = 'BrainzMash is active. No request was sent to it yet.';
 		} catch (error) {
-			actionError = errorMessage(error, 'Could not stage BrainzMash.');
+			actionError = errorMessage(error, "Couldn't switch to BrainzMash.");
 		}
 	}
 
@@ -312,18 +294,15 @@
 		try {
 			const next = await consentMutation.mutateAsync(bindingFor(proposal));
 			await adoptResponse(settings, next);
-			actionNotice = 'Disclosure accepted locally. Test Connection is now enabled.';
+			actionNotice = 'Accepted. You can test BrainzMash now.';
 		} catch (error) {
-			actionError = errorMessage(error, 'Could not record BrainzMash consent.');
+			actionError = errorMessage(error, "Couldn't record your consent.");
 		}
 	}
 
 	async function testConnection(): Promise<void> {
 		const proposal = pendingBrainzMash;
-		if (switchingAwayFromBrainz) {
-			actionError = BRAINZMASH_NO_ALTERNATE_PROBE_COPY;
-			return;
-		}
+		if (switchingAwayFromBrainz) return;
 		if (isBrainzMash && (!proposal || !proposal.consented)) return;
 		actionError = '';
 		actionNotice = '';
@@ -342,11 +321,10 @@
 				message: isBrainzMash ? 'Connected to BrainzMash.' : 'Connected to MusicBrainz.'
 			};
 			actionNotice = isBrainzMash
-				? 'BrainzMash connection verified. Activate to finish binding this proposal.'
+				? 'BrainzMash answered. Activate it to finish.'
 				: 'MusicBrainz connection verified.';
 		} catch (error) {
 			testResult = { valid: false, message: errorMessage(error, 'Connection test failed.') };
-			actionError = testResult.message;
 		}
 	}
 
@@ -360,12 +338,23 @@
 			await adoptResponse(settings, next);
 			actionNotice = 'BrainzMash is active.';
 		} catch (error) {
-			actionError = errorMessage(error, 'Could not activate BrainzMash.');
+			actionError = errorMessage(error, "Couldn't activate BrainzMash.");
 		}
 	}
 
-	function resetToDefaults(): void {
-		void stageBrainzMash();
+	async function useChosenSource(): Promise<void> {
+		const draft = section.draft;
+		if (!draft || section.dirty || held(draft)) return;
+		actionError = '';
+		actionNotice = '';
+		const previous = settings;
+		try {
+			const next = await saveMutation.mutateAsync(toUpdate(draft));
+			await adoptResponse(previous, next);
+			actionNotice = `${selectedLabel} is in use.`;
+		} catch (error) {
+			actionError = errorMessage(error, "Couldn't switch the source.");
+		}
 	}
 
 	function selectMode(form: SourceForm, mode: MusicBrainzSourceMode): void {
@@ -396,468 +385,249 @@
 			}
 		}
 	}
-
-	function onRadioKeydown(
-		event: KeyboardEvent,
-		form: SourceForm,
-		mode: MusicBrainzSourceMode
-	): void {
-		if (event.key === 'Enter' || event.key === ' ') {
-			event.preventDefault();
-			selectMode(form, mode);
-			return;
-		}
-		if (
-			event.key !== 'ArrowRight' &&
-			event.key !== 'ArrowDown' &&
-			event.key !== 'ArrowLeft' &&
-			event.key !== 'ArrowUp'
-		) {
-			return;
-		}
-		event.preventDefault();
-		const index = MUSICBRAINZ_SOURCE_CARDS.findIndex((card) => card.mode === mode);
-		const delta = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1;
-		const nextIndex =
-			(index + delta + MUSICBRAINZ_SOURCE_CARDS.length) % MUSICBRAINZ_SOURCE_CARDS.length;
-		const nextMode = MUSICBRAINZ_SOURCE_CARDS[nextIndex].mode;
-		selectMode(form, nextMode);
-		const nextRadio = document.getElementById(`musicbrainz-source-${nextMode}`);
-		if (nextRadio instanceof HTMLInputElement) {
-			nextRadio.focus();
-			nextRadio.click();
-		}
-	}
 </script>
 
-<div class="space-y-5">
-	<SettingsPaneHeader
-		title="MusicBrainz"
-		description="Choose where MusicBrainz data comes from. BrainzMash is the built-in default and is active unless you choose a custom mirror or community server."
-	/>
-	<Card variant="bordered" {@attach settingsBlock('musicbrainz-source')}>
-		<QueryBoundary query={section} what="the MusicBrainz settings">
-			{#snippet children(draft)}
-				<div class="space-y-4">
-					{#if settings?.clamped_to_official_limits}
-						<div class="alert alert-warning text-sm" role="status">
-							<CircleAlert class="h-5 w-5 shrink-0" aria-hidden="true" />
-							<span>{CLAMPED_WARNING}</span>
-						</div>
-					{/if}
+<QueryBoundary query={section} what="the MusicBrainz settings">
+	{#snippet children(draft)}
+		<div class="flex flex-col gap-4">
+			{#if settings?.clamped_to_official_limits}
+				<Card variant="note" tone="warning" padding="sm">
+					<p class="flex items-start gap-2 text-sm">
+						<TriangleAlert class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+						<span>Saved at 1 request a second, the most Official allows.</span>
+					</p>
+				</Card>
+			{/if}
 
-					{#if activeMode !== selectedMode}
-						<div
-							class="alert alert-info text-sm"
-							role="status"
-							data-testid="active-source-preserved"
-						>
-							<Globe class="h-5 w-5 shrink-0" aria-hidden="true" />
+			{#if needsSave && !section.dirty && !isBrainzMash}
+				<Card variant="note" tone="warning" padding="sm">
+					<div class="flex flex-wrap items-center gap-3" data-testid="active-source-preserved">
+						<p class="flex min-w-0 flex-1 items-start gap-2 text-sm">
+							<TriangleAlert class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
 							<span>
-								Active source: <strong>{activeSourceLabel}</strong>. It stays active until the
-								pending source is saved or activated.
+								{selectedLabel} is chosen but not in use yet. {activeSourceLabel} stays in use until you
+								switch.
 							</span>
-						</div>
-					{/if}
-					{#if activeBrainzMash && pendingBrainzMash}
-						<div
-							class="alert alert-success text-sm"
-							role="status"
-							data-testid="active-brainzmash-binding"
+						</p>
+						<Button
+							variant="outline"
+							size="sm"
+							loading={saveMutation.isPending}
+							locked={held(draft)?.reason ?? null}
+							onclick={useChosenSource}
 						>
-							<Network class="h-5 w-5 shrink-0" aria-hidden="true" />
-							<span>{BRAINZMASH_ACTIVE_BINDING_COPY}</span>
-						</div>
-					{/if}
-					{#if activeBrainzMash && pendingBrainzMash && !isBrainzMash}
-						<div
-							class="alert alert-info text-sm"
-							role="status"
-							data-testid="pending-brainzmash-disabled"
+							Use {selectedLabel}
+						</Button>
+					</div>
+				</Card>
+			{:else if activeMode !== selectedMode}
+				<p class="text-sm text-muted" data-testid="active-source-preserved">
+					{activeSourceLabel} stays in use until this is saved or activated.
+				</p>
+			{/if}
+
+			<RadioCards
+				label="MusicBrainz data source"
+				class="sm:grid-cols-2"
+				value={selectedMode}
+				onchange={(mode) => selectMode(draft, mode)}
+				options={MUSICBRAINZ_SOURCE_CARDS.map((card) => ({
+					value: card.mode,
+					label: card.title,
+					description: card.blurb
+				}))}
+			/>
+
+			{#if isBrainzMash}
+				<p class="font-mono text-sm break-all text-muted">
+					{pendingBrainzMash?.endpoint ?? BRAINZMASH_ENDPOINT_URL}
+				</p>
+				<p class="text-sm text-muted">
+					{BRAINZMASH_PRIVACY_LINE} DroppedNeedle sends it at most 10 requests a second.
+				</p>
+
+				{#if selectedModeNeedsStage}
+					<div>
+						<Button
+							variant="outline"
+							size="sm"
+							loading={stageMutation.isPending}
+							disabled={actionBusy}
+							onclick={stageBrainzMash}
 						>
-							<Network class="h-5 w-5 shrink-0" aria-hidden="true" />
-							<span>{BRAINZMASH_PENDING_TRANSPORT_COPY}</span>
+							Switch to BrainzMash
+						</Button>
+					</div>
+				{:else if pendingBrainzMash}
+					<div class="flex flex-col gap-3 rounded-field border border-line p-4">
+						<p class="text-sm font-semibold">
+							Privacy notice {pendingBrainzMash.disclosure_version}
+						</p>
+						<p class="text-sm text-muted">{BRAINZMASH_PRIVACY_DISCLOSURE}</p>
+						<p class="text-sm text-muted" data-testid="pending-brainzmash-disabled">
+							{activeBrainzMash
+								? 'BrainzMash stays in use while you review this.'
+								: 'Nothing is sent to BrainzMash until you accept, test and activate.'}
+						</p>
+						<label class="flex cursor-pointer items-start gap-3 text-sm" for="brainzmash-consent">
+							<input
+								id="brainzmash-consent"
+								class="checkbox checkbox-sm mt-0.5 shrink-0"
+								type="checkbox"
+								checked={hasConsent}
+								disabled={hasConsent || actionBusy}
+								aria-label="Accept BrainzMash privacy notice"
+								onchange={(event) => {
+									if ((event.currentTarget as HTMLInputElement).checked)
+										void acceptBrainzMashDisclosure();
+								}}
+							/>
+							<span>
+								I understand the risks of routing MusicBrainz query data through BrainzMash.
+							</span>
+						</label>
+						<div class="flex flex-wrap gap-2">
+							<Button
+								variant="outline"
+								size="sm"
+								loading={verifyMutation.isPending}
+								disabled={actionBusy || !hasConsent}
+								onclick={testConnection}
+							>
+								Test connection
+							</Button>
+							<Button
+								variant="outline"
+								size="sm"
+								loading={activateMutation.isPending}
+								disabled={actionBusy || !hasConsent || !hasVerification}
+								onclick={activateBrainzMashSource}
+							>
+								Activate BrainzMash
+							</Button>
 						</div>
-					{/if}
-
-					<fieldset>
-						<legend class="mb-2 text-sm font-semibold">MusicBrainz data source</legend>
-						<div
-							class="grid grid-cols-1 gap-3 md:grid-cols-2"
-							data-testid="musicbrainz-source-grid"
-						>
-							{#each MUSICBRAINZ_SOURCE_CARDS as card (card.mode)}
-								{@const CardIcon = CARD_ICONS[card.mode]}
-								{@const isSelected = selectedMode === card.mode}
-								<label
-									class="flex cursor-pointer items-start gap-3 rounded-box border p-4 transition-colors focus-within:outline-2 focus-within:outline-primary {isSelected
-										? 'border-primary bg-primary/5'
-										: 'border-base-content/15 bg-base-100/60 hover:border-base-content/30'}"
-									for={`musicbrainz-source-${card.mode}`}
-									data-testid={`musicbrainz-card-${card.mode}`}
-								>
-									<input
-										id={`musicbrainz-source-${card.mode}`}
-										class="radio radio-sm mt-0.5 shrink-0"
-										type="radio"
-										name="musicbrainz-source"
-										value={card.mode}
-										tabindex={isSelected ? 0 : -1}
-										checked={isSelected}
-										aria-label={card.title}
-										aria-describedby={`musicbrainz-source-${card.mode}-description`}
-										onchange={() => selectMode(draft, card.mode)}
-										onkeydown={(event) => onRadioKeydown(event, draft, card.mode)}
-									/>
-									<span class="min-w-0 space-y-2">
-										<span class="flex items-center justify-between gap-2">
-											<span class="flex items-center gap-2 font-semibold">
-												<CardIcon
-													class="h-4 w-4 {isSelected ? 'text-primary' : 'text-muted'}"
-													aria-hidden="true"
-												/>
-												{card.title}
-											</span>
-											{#if card.badge}
-												<span class="badge badge-primary badge-sm">{card.badge}</span>
-											{/if}
-										</span>
-										<span
-											id={`musicbrainz-source-${card.mode}-description`}
-											class="block text-xs text-muted"
-										>
-											{card.blurb}
-										</span>
-									</span>
-								</label>
-							{/each}
+					</div>
+				{/if}
+			{:else}
+				<div class="grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2">
+					{#if selectedMode === 'official'}
+						<div>
+							<p class="text-sm font-medium">Address</p>
+							<p class="mt-1 font-mono text-sm text-muted">{OFFICIAL_ENDPOINT_URL}</p>
 						</div>
-					</fieldset>
-
-					<details
-						class="rounded-box border border-base-content/10 bg-base-100/40 p-3 text-xs text-muted"
-					>
-						<summary class="cursor-pointer select-none font-medium text-muted">
-							{MORE_INFO_SUMMARY}: {selectedCard.title}
-						</summary>
-						<div class="mt-3 space-y-2">
-							{#each MORE_INFO_DISCLOSURES[selectedMode] as paragraph (paragraph.slice(0, 40))}
-								<p>{paragraph}</p>
-							{/each}
-							{#if selectedMode !== 'official' && selectedMode !== 'brainzmash'}
-								<a
-									href={outsideLink(musicBrainzGuideHref(selectedMode))}
-									target="_blank"
-									rel="noopener noreferrer"
-									class="link link-hover inline-flex items-center gap-1 text-primary"
-								>
-									<ExternalLink class="h-3 w-3" aria-hidden="true" />
-									Setup guide
-								</a>
-							{/if}
-						</div>
-					</details>
-
-					{#if isBrainzMash}
-						<Card
-							variant="bordered"
-							padding="md"
-							as="section"
-							aria-labelledby="brainzmash-pending-heading"
-						>
-							<div class="space-y-3">
-								<div class="flex items-start gap-3">
-									<Network class="mt-0.5 h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
-									<div class="min-w-0 space-y-1">
-										<h3 id="brainzmash-pending-heading" class="font-semibold">BrainzMash setup</h3>
-										<p class="text-sm text-muted">
-											Built-in endpoint: <code>
-												{pendingBrainzMash?.endpoint ?? BRAINZMASH_ENDPOINT_URL}
-											</code>
-										</p>
-										<p class="text-xs text-muted">
-											Supported read-only route families: {BRAINZMASH_SUPPORTED_ROUTE_FAMILIES.join(
-												', '
-											)}.
-										</p>
-									</div>
-								</div>
-
-								{#if selectedModeNeedsStage}
-									<p class="text-sm text-muted">
-										Stage the built-in endpoint locally to receive a fresh pending access revision
-										and source identity.
-									</p>
-									<Button
-										variant="primary"
-										size="sm"
-										loading={stageMutation.isPending}
-										disabled={actionBusy}
-										onclick={stageBrainzMash}
-									>
-										Stage BrainzMash
-									</Button>
-								{:else if pendingBrainzMash}
-									<div class="space-y-3">
-										<div
-											class="rounded-box border border-warning/30 bg-warning/5 p-3 text-sm"
-											role="note"
-										>
-											<p class="font-medium">
-												Privacy disclosure {pendingBrainzMash.disclosure_version}
-											</p>
-											<p class="mt-1 text-muted">{BRAINZMASH_PRIVACY_DISCLOSURE}</p>
-										</div>
-										<p class="text-sm text-muted">{BRAINZMASH_LOCAL_POLICY_COPY}</p>
-										{#if activeBrainzMash}
-											<p class="text-sm text-muted" data-testid="pending-brainzmash-disabled">
-												{BRAINZMASH_PENDING_TRANSPORT_COPY}
-											</p>
-										{:else}
-											<p class="text-sm text-muted">{BRAINZMASH_TRANSPORT_DISABLED_COPY}</p>
-										{/if}
-
-										<label
-											class="flex items-start gap-3 rounded-box border border-base-content/15 bg-base-100/50 p-3"
-											for="brainzmash-consent"
-										>
-											<input
-												id="brainzmash-consent"
-												class="checkbox checkbox-sm mt-0.5 shrink-0"
-												type="checkbox"
-												checked={hasConsent}
-												disabled={hasConsent || actionBusy}
-												aria-label="Accept BrainzMash privacy disclosure"
-												onchange={(event) => {
-													if ((event.currentTarget as HTMLInputElement).checked)
-														void acceptBrainzMashDisclosure();
-												}}
-											/>
-											<span class="text-sm">
-												{COMMUNITY_CONFIRM_LABEL.replace(
-													'routing identity data through a server I do not control',
-													'routing MusicBrainz query data through BrainzMash'
-												)}
-											</span>
-										</label>
-
-										<div class="flex flex-wrap gap-2">
-											<Button
-												variant="ghost"
-												size="sm"
-												loading={verifyMutation.isPending}
-												disabled={actionBusy || !hasConsent}
-												onclick={testConnection}
-											>
-												Test Connection
-											</Button>
-											<Button
-												variant="primary"
-												size="sm"
-												loading={activateMutation.isPending}
-												disabled={actionBusy || !hasConsent || !hasVerification}
-												onclick={activateBrainzMashSource}
-											>
-												Activate BrainzMash
-											</Button>
-										</div>
-									</div>
-								{:else if activeMode === 'brainzmash'}
-									<p class="text-sm text-success">
-										BrainzMash is the active runtime source. Traffic uses the local 10
-										requests/second policy.
-									</p>
-								{/if}
-								<Button
-									variant="danger-ghost"
-									size="sm"
-									onclick={resetToDefaults}
-									disabled={actionBusy}
-								>
-									Reset to Defaults
-								</Button>
-							</div>
-						</Card>
 					{:else}
-						<div class="grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2">
-							{#if selectedMode !== 'official'}
-								<div>
-									<TextField
-										label={selectedMode === 'mirror'
-											? 'Mirror API Endpoint URL'
-											: 'Community Server API Endpoint URL'}
-										placeholder={selectedMode === 'mirror'
-											? 'http://mirror-host:5000/ws/2'
-											: 'https://mb.example.org/ws/2'}
-										help="The full URL to the server's MusicBrainz API, including the version path."
-										bind:value={draft.api_url}
-										error={section.fieldError('api_url', 'API endpoint URL')}
-									/>
-									{#if selectedMode === 'mirror'}
-										<p class="mt-1 ml-1 text-xs text-muted">
-											Test Connection checks the server is alive. Data vintage is documented in the
-											<a
-												href={outsideLink(
-													docsUrl(
-														'musicbrainz-mirror-selfhosting',
-														'checking-how-fresh-your-data-is'
-													)
-												)}
-												target="_blank"
-												rel="noopener noreferrer"
-												class="link link-hover text-primary"
-											>
-												setup guide
-											</a>.
-										</p>
-									{/if}
-								</div>
-							{:else}
-								<Card variant="bordered" padding="md">
-									<div>
-										<p class="font-medium">Official endpoint</p>
-										<p class="mt-1 text-muted">{OFFICIAL_ENDPOINT_URL}</p>
-										<p class="mt-1 text-xs text-muted">
-											Endpoint editing is disabled for the official source.
-										</p>
-									</div>
-								</Card>
-							{/if}
-
-							<div class="space-y-4">
-								<NumberField
-									label="Rate Limit (requests/sec)"
-									min={selectedBounds.allowUnlimitedRate ? 0 : 0.1}
-									max={selectedBounds.rateMax}
-									step={0.1}
-									help={selectedBounds.allowUnlimitedRate
-										? `Up to ${selectedBounds.rateMax} req/sec on your own or a chosen server. 0 = ${UNLIMITED_RATE_LABEL}. Be polite with servers you do not own.`
-										: 'DroppedNeedle keeps this source at 1 request/second.'}
-									bind:value={() => draft.rate_limit, (next) => (draft.rate_limit = Number(next))}
-									error={section.fieldError('rate_limit', 'Rate limit')}
-								/>
-							</div>
-						</div>
-
-						{#if selectedMode === 'community'}
-							<div class="alert alert-warning text-sm" role="alert">
-								<CircleAlert class="h-5 w-5 shrink-0" aria-hidden="true" />
-								<span>{COMMUNITY_RISK_BANNER}</span>
-							</div>
-							<label
-								class="label cursor-pointer justify-start gap-3 rounded-box border border-base-content/15 bg-base-100/60 p-4"
-								for="community-acknowledgment"
-							>
-								<input
-									id="community-acknowledgment"
-									type="checkbox"
-									class="checkbox checkbox-sm"
-									checked={draft.community_acknowledged}
-									onchange={(event) =>
-										(draft.community_acknowledged = (
-											event.currentTarget as HTMLInputElement
-										).checked)}
-								/>
-								<span class="text-sm">{COMMUNITY_CONFIRM_LABEL}</span>
-							</label>
-						{/if}
-
-						{#if selectedMode !== 'official'}
-							<div class="alert alert-info text-sm" role="status">
-								<CircleAlert class="h-5 w-5 shrink-0" aria-hidden="true" />
-								<div class="space-y-1">
-									{#each MIRROR_BANNER_LINES as line (line.slice(0, 40))}<p>{line}</p>{/each}
-									<a
-										href={outsideLink(musicBrainzGuideHref(selectedMode))}
-										target="_blank"
-										rel="noopener noreferrer"
-										class="link link-hover inline-flex items-center gap-1 text-primary"
-									>
-										<ExternalLink class="h-3 w-3" aria-hidden="true" />{selectedMode === 'mirror'
-											? 'Mirror setup guide'
-											: 'Setup guide'}
-									</a>
-								</div>
-							</div>
-						{/if}
-
-						{#if testResult}
-							<div
-								class="alert"
-								class:alert-success={testResult.valid}
-								class:alert-error={!testResult.valid}
-								role="status"
-							>
-								<span>{displayedTestMessage}</span>
-							</div>
-						{/if}
-
-						{#if switchingAwayFromBrainz}
-							<div
-								class="alert alert-info text-sm"
-								role="status"
-								data-testid="brainzmash-no-alternate-test"
-							>
-								<Globe class="h-5 w-5 shrink-0" aria-hidden="true" />
-								<span>{BRAINZMASH_NO_ALTERNATE_PROBE_COPY}</span>
-							</div>
-						{/if}
-						<div class="space-y-2 border-t border-base-300 pt-4">
-							<div class="flex flex-wrap items-center gap-3">
-								<Button
-									variant="danger-ghost"
-									size="sm"
-									onclick={resetToDefaults}
-									disabled={actionBusy}
-								>
-									Reset to Defaults
-								</Button>
-								<Button
-									size="sm"
-									loading={verifyMutation.isPending}
-									disabled={actionBusy || !apiUrl.trim() || switchingAwayFromBrainz}
-									onclick={testConnection}
-								>
-									Test Connection
-								</Button>
-								<div class="min-w-0 flex-1">
-									<SaveBar
-										{...section.bar}
-										dirty={section.dirty || needsSave}
-										ondiscard={section.dirty ? section.discard : undefined}
-										disabled={saveDisabled}
-										saveLabel="Save Settings"
-									/>
-								</div>
-							</div>
-							{#if saveHint && (section.dirty || needsSave)}
-								<p class="text-xs text-muted">{saveHint}</p>
-							{/if}
-						</div>
+						<TextField
+							label={selectedMode === 'mirror' ? 'Mirror address' : 'Server address'}
+							mono
+							placeholder={selectedMode === 'mirror'
+								? 'http://mirror-host:5000/ws/2'
+								: 'https://mb.example.org/ws/2'}
+							help="Its MusicBrainz API, ending in /ws/2."
+							bind:value={draft.api_url}
+							error={section.fieldError('api_url', 'Address')}
+						/>
 					{/if}
-
-					{#if testResult && isBrainzMash}
-						<div
-							class="alert"
-							class:alert-success={testResult.valid}
-							class:alert-error={!testResult.valid}
-							role="status"
-						>
-							<span>{displayedTestMessage}</span>
-						</div>
-					{/if}
-					{#if actionError}
-						<div class="alert alert-error" role="alert">
-							<CircleAlert class="h-5 w-5 shrink-0" aria-hidden="true" /><span>{actionError}</span>
-						</div>
-					{/if}
-					{#if actionNotice}
-						<div class="alert alert-success" role="status" aria-live="polite">
-							<span>{actionNotice}</span>
-						</div>
-					{/if}
+					<NumberField
+						label="Requests a second"
+						min={selectedBounds.allowUnlimitedRate ? 0 : 0.1}
+						max={selectedBounds.rateMax}
+						step={0.1}
+						help={selectedBounds.allowUnlimitedRate
+							? `Up to ${selectedBounds.rateMax}. 0 means no limit: keep it low on servers you don't run.`
+							: 'Fixed at 1 for this source.'}
+						bind:value={() => draft.rate_limit, (next) => (draft.rate_limit = Number(next))}
+						error={section.fieldError('rate_limit', 'Requests a second')}
+					/>
 				</div>
-			{/snippet}
-		</QueryBoundary>
-	</Card>
-</div>
+
+				{#if selectedMode === 'community'}
+					<Card variant="note" tone="warning" padding="sm">
+						<p class="flex items-start gap-2 text-sm" role="alert">
+							<TriangleAlert class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+							<span>{COMMUNITY_RISK_LINE}</span>
+						</p>
+					</Card>
+					<label
+						class="flex cursor-pointer items-start gap-3 text-sm"
+						for="community-acknowledgment"
+					>
+						<input
+							id="community-acknowledgment"
+							type="checkbox"
+							class="checkbox checkbox-sm mt-0.5 shrink-0"
+							checked={draft.community_acknowledged}
+							onchange={(event) =>
+								(draft.community_acknowledged = (event.currentTarget as HTMLInputElement).checked)}
+						/>
+						<span>{COMMUNITY_CONFIRM_LABEL}</span>
+					</label>
+				{/if}
+
+				{#if selectedMode !== 'official'}
+					<p class="text-sm text-muted">
+						Search and freshness depend on how this server is run.
+						<a
+							href={outsideLink(musicBrainzGuideHref(selectedMode))}
+							target="_blank"
+							rel="noopener noreferrer"
+							class="link link-primary"
+						>
+							{selectedMode === 'mirror' ? 'Mirror setup guide' : 'Choosing a server'}
+						</a>
+					</p>
+				{/if}
+
+				<div class="flex flex-wrap items-center gap-3">
+					<Button
+						variant="outline"
+						size="sm"
+						loading={verifyMutation.isPending}
+						disabled={actionBusy || !apiUrl.trim() || switchingAwayFromBrainz}
+						onclick={testConnection}
+					>
+						Test connection
+					</Button>
+					<p
+						class="min-w-0 flex-1 text-sm"
+						class:text-success={testResult?.valid}
+						class:text-error={testResult && !testResult.valid}
+						class:text-muted={!testResult}
+						role="status"
+					>
+						{#if testResult}
+							{displayedTestMessage}
+						{:else if switchingAwayFromBrainz}
+							Test is off while BrainzMash is in use: no other source is asked before you save.
+						{/if}
+					</p>
+				</div>
+				<SaveBar {...section.bar} />
+			{/if}
+
+			{#if testResult && isBrainzMash}
+				<p
+					class="text-sm"
+					class:text-success={testResult.valid}
+					class:text-error={!testResult.valid}
+					role="status"
+				>
+					{displayedTestMessage}
+				</p>
+			{/if}
+			{#if actionError}
+				<p class="text-sm text-error" role="alert">{actionError}</p>
+			{/if}
+			{#if actionNotice}
+				<p class="text-sm text-success" role="status" aria-live="polite">{actionNotice}</p>
+			{/if}
+
+			{#if !(activeBrainzMash && isBrainzMash && !pendingBrainzMash)}
+				<div>
+					<Button variant="danger-ghost" size="sm" onclick={stageBrainzMash} disabled={actionBusy}>
+						Reset to BrainzMash
+					</Button>
+				</div>
+			{/if}
+		</div>
+	{/snippet}
+</QueryBoundary>

@@ -280,7 +280,7 @@
 							<p class="text-sm text-muted">
 								{NO_SOURCE_SENTENCE}
 								{#if authStore.isAdmin}
-									<a class="link" href={settingsPageHref('download-client')}> Download settings </a>
+									<a class="link" href={settingsPageHref('sources')}> Download settings </a>
 								{:else}
 									Ask an admin to set up a download source.
 								{/if}

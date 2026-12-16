@@ -1,6 +1,6 @@
 <!--
-	The head of a settings section: a torn paper block with the section's
-	Anton title, its one-line description and the section's own buttons
+	The head of a Settings page: a torn paper block with the page's Anton
+	title, its one line (from the page's entry when `page` is given) and its own buttons
 	(refresh, import, new) at the right. Inside, the sheet's theme applies, so
 	the buttons are already measured for that stock. `children` holds a
 	further line under the description (a link, a count).
@@ -8,22 +8,28 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { themeStore } from '$lib/stores/theme.svelte';
+	import { SETTINGS_PAGES, type SettingsPageId } from '../state/settingsPages';
+	import { SETTINGS_PAGE_CODE } from './settingsTabs';
 
 	interface Props {
-		title: string;
+		/** The page whose title and line it shows. */
+		page?: SettingsPageId;
+		title?: string;
 		description?: string;
 		actions?: Snippet;
 		children?: Snippet;
 	}
 
-	let { title, description, actions, children }: Props = $props();
+	let { page, title, description, actions, children }: Props = $props();
+	const heading = $derived(page ? SETTINGS_PAGES[page].label : title);
+	const line = $derived(page ? SETTINGS_PAGE_CODE[page].line : description);
 </script>
 
 <header class="dn-set-head">
 	<div class="dn-set-head__sheet dn-card-torn" data-theme={themeStore.paper}>
 		<div class="dn-set-head__text">
-			<h2 class="dn-set-head__title">{title}</h2>
-			{#if description}<p class="dn-set-head__lede">{description}</p>{/if}
+			<h2 class="dn-set-head__title">{heading}</h2>
+			{#if line}<p class="dn-set-head__lede">{line}</p>{/if}
 			{@render children?.()}
 		</div>
 		{#if actions}

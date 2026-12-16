@@ -52,7 +52,7 @@
 	{@attach settingsBlock(block, () => page.open(block))}
 >
 	<div class="dn-row__head" data-switch={control ? '' : undefined}>
-		{#if Icon}<Icon class="dn-row__icon" aria-hidden="true" />{/if}
+		{#if Icon}<Icon class="dn-row__icon" />{/if}
 		<h3 class="dn-row__title">
 			{#if control}
 				{title}

@@ -90,8 +90,6 @@ function routes(saved: Library = library()): FakeRoutes {
 			policy_revision: 'policy-1',
 			restorable_roots: []
 		},
-		'GET /api/v3/settings/advanced': LOADING,
-		'GET /api/v3/settings/lyrics': { enabled: true },
 		'GET /api/v3/settings/library/policy-tree': {
 			policy_revision: 'policy-1',
 			warnings: [],
@@ -140,7 +138,8 @@ describe('Settings > Library', () => {
 			'POST /api/v3/settings/library/policy-impact': impact(),
 			'PUT /api/v3/settings/library': ({ body }) =>
 				library((body as { settings: Partial<Library> }).settings),
-			'PUT /api/v3/settings/lyrics': ({ body }) => body as { enabled: boolean },
+			'PUT /api/v3/settings/library/watcher': ({ body }) =>
+				body as RouteData<'GET /api/v3/settings/library/watcher'>,
 			'PUT /api/v3/settings/library/import-folder': apiError(
 				400,
 				'INVALID_INPUT',
@@ -153,12 +152,14 @@ describe('Settings > Library', () => {
 		await row('On import').click();
 		await page.getByRole('checkbox', { name: 'Write tags' }).click();
 		await row('On import').click();
-		await page.getByRole('checkbox', { name: 'Online lyrics' }).click();
+		await row('Scanning').click();
+		await page.getByRole('checkbox', { name: 'Watch folders for changes' }).click();
+		await row('Scanning').click();
 		await row('Import folder').click();
 		await page.getByLabelText('Folder', { exact: true }).fill('relative/folder');
 		await row('Import folder').click();
 		await expect
-			.element(page.getByText('Unsaved: On import, Import folder, Online lyrics'))
+			.element(page.getByText('Unsaved: Scanning, On import, Import folder'))
 			.toBeVisible();
 
 		await save().click();
@@ -173,8 +174,8 @@ describe('Settings > Library', () => {
 				expected_policy_revision: 'policy-1'
 			}
 		]);
-		expect(api.calls('PUT /api/v3/settings/lyrics').map((call) => call.body)).toEqual([
-			{ enabled: false }
+		expect(api.calls('PUT /api/v3/settings/library/watcher').map((call) => call.body)).toEqual([
+			{ enabled: false, poll_interval_seconds: 300, batch_window_seconds: 60 }
 		]);
 		const folder = page.getByLabelText('Folder', { exact: true });
 		await expect.element(row('Import folder')).toHaveAttribute('aria-expanded', 'true');
@@ -203,7 +204,8 @@ describe('Settings > Library', () => {
 					reconciliation_state: 'awaiting_reconciliation',
 					affected_scope_ids: ['root-1']
 				}),
-			'PUT /api/v3/settings/lyrics': ({ body }) => body as { enabled: boolean }
+			'PUT /api/v3/settings/library/watcher': ({ body }) =>
+				body as RouteData<'GET /api/v3/settings/library/watcher'>
 		});
 		await renderWithQuery(SettingsLibrary, {});
 		await expect.element(row('Folders')).toBeVisible();
@@ -211,7 +213,8 @@ describe('Settings > Library', () => {
 
 		await row('Folders').click();
 		await page.getByRole('combobox').first().selectOptions('excluded');
-		await page.getByRole('checkbox', { name: 'Online lyrics' }).click();
+		await row('Scanning').click();
+		await page.getByRole('checkbox', { name: 'Watch folders for changes' }).click();
 		await save().click();
 
 		await expect
@@ -221,14 +224,14 @@ describe('Settings > Library', () => {
 		await expect.element(page.getByText('Saving does not start a scan.')).toBeVisible();
 		await page.getByRole('button', { name: 'Cancel' }).click();
 		expect(api.calls('PUT /api/v3/settings/library')).toEqual([]);
-		expect(api.calls('PUT /api/v3/settings/lyrics')).toEqual([]);
-		await expect.element(page.getByText('Unsaved: Folders, Online lyrics')).toBeVisible();
+		expect(api.calls('PUT /api/v3/settings/library/watcher')).toEqual([]);
+		await expect.element(page.getByText('Unsaved: Folders, Scanning')).toBeVisible();
 
 		await save().click();
 		await page.getByRole('button', { name: 'Save policies' }).click();
 		await expect.element(page.getByText('Changes waiting to be applied').first()).toBeVisible();
 		expect(api.calls('PUT /api/v3/settings/library')).toHaveLength(1);
-		expect(api.calls('PUT /api/v3/settings/lyrics')).toHaveLength(1);
+		expect(api.calls('PUT /api/v3/settings/library/watcher')).toHaveLength(1);
 		expect(api.calls('POST /api/v3/library/scan/runs')).toEqual([]);
 	});
 
@@ -386,7 +389,7 @@ describe('Settings > Library', () => {
 
 	it('says on folded rows what needs the person and what is running', async () => {
 		fakeApi({
-			...routes(library({ acoustid_user_key: '' })),
+			...routes(library({ reconciliation_required: true })),
 			'GET /api/v3/settings/library/sound-analysis': {
 				sound_analysis_enabled: true,
 				sound_analysis_paused: false
@@ -406,9 +409,7 @@ describe('Settings > Library', () => {
 			}
 		});
 		const view = await renderWithQuery(SettingsLibrary, {});
-		await expect
-			.element(page.getByText('Add your user key. Needed from 1 January 2027'))
-			.toBeVisible();
+		await expect.element(page.getByText('Changes waiting to be applied')).toBeVisible();
 		await expect.element(page.getByText('Needs you')).toBeVisible();
 		await expect
 			.element(page.getByText('Waiting for the scan to finish. Carries on by itself.'))
@@ -419,7 +420,7 @@ describe('Settings > Library', () => {
 
 		fakeApi(routes());
 		await renderWithQuery(SettingsLibrary, {});
-		await expect.element(page.getByText('Application and user keys set')).toBeVisible();
+		await expect.element(page.getByText('1 folder', { exact: true })).toBeVisible();
 		await expect.element(page.getByText('Needs you')).not.toBeInTheDocument();
 	});
 });

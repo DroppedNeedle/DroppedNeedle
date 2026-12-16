@@ -1,9 +1,8 @@
 <!--
-	Settings > Download Client as folded rows with one save for the page:
-	the source order, each client, plugin sources, the download policy across
-	four rows, failed requests, and the setup checklist. Each row's value
+	Settings > Sources as folded rows with one save for the page: the source
+	order, each client, Usenet search and plugin sources. Each row's value
 	comes from a read the page makes anyway; its body is drawn when it first
-	opens. Enable switches and the order wait for Save like any other edit.
+	opens. Enable switches and orders wait for Save like any other edit.
 -->
 <script lang="ts">
 	import {
@@ -17,19 +16,19 @@
 		getNzbgetStatusQuery,
 		getSabnzbdConfigQuery,
 		getSabnzbdStatusQuery,
-		getSourcePriorityQuery,
-		getWantedSettingsQuery
+		getSourcePriorityQuery
 	} from '$lib/features/downloads/queries/DownloadClientsQueries.svelte';
 	import { getPluginSourcesQuery } from '$lib/features/settings/queries/plugins/PluginSourceQueries.svelte';
 	import { getUsenetIndexerState } from '$lib/features/settings/queries/usenetIndexer.svelte';
-	import { PRESETS, PRESET_KEYS, SEARCH_REVIEW_OPTIONS } from './acquisition/qualityRecipeModel';
-	import { presetMatches, recipeEntrySummary } from './acquisition/qualityRecipeModel';
-	import { createDownloadPolicy } from './downloadPolicy.svelte';
+	import {
+		getIndexersQuery,
+		getSearchBackendQuery
+	} from '$lib/features/downloads/queries/IndexerQueries.svelte';
+	import { getProwlarrConfigQuery } from '$lib/features/downloads/queries/ProwlarrQueries.svelte';
 	import { deemixRow, slskdRow, usenetRow, type ClientRow } from './downloadClientRows';
-	import { QUALITY_TIERS } from './qualityTiers';
 	import SettingsDeemix from './SettingsDeemix.svelte';
 	import SettingsDownloadClient from './SettingsDownloadClient.svelte';
-	import SettingsDownloadPolicy from './SettingsDownloadPolicy.svelte';
+	import SettingsIndexers from './SettingsIndexers.svelte';
 	import SettingsNzbget from './SettingsNzbget.svelte';
 	import SettingsOnboardingChecklist from './SettingsOnboardingChecklist.svelte';
 	import SettingsPageBar from './SettingsPageBar.svelte';
@@ -39,26 +38,28 @@
 	import SettingsSabnzbd from './SettingsSabnzbd.svelte';
 	import SettingsSourcePriority from './SettingsSourcePriority.svelte';
 	import SettingsValue from './SettingsValue.svelte';
-	import SettingsWanted from './SettingsWanted.svelte';
 	import { createSettingsPage } from './settingsPage.svelte';
 	import { createSetupChecklist } from './setupChecklist.svelte';
 
-	const page = createSettingsPage('download-client');
-	const policy = createDownloadPolicy();
+	const page = createSettingsPage('sources');
 	const checklist = createSetupChecklist();
 
+	// The saved settings first: each row's value comes from them. The live
+	// statuses and plugin health, which can take seconds, only add chips.
 	const slskdConfig = getDownloadClientConfigQuery();
-	const slskdStatus = getDownloadClientStatusQuery();
 	const sabConfig = getSabnzbdConfigQuery();
-	const sabStatus = getSabnzbdStatusQuery();
 	const nzbgetConfig = getNzbgetConfigQuery();
-	const nzbgetStatus = getNzbgetStatusQuery();
 	const deemixConfig = getDeemixConfigQuery();
-	const deemixStatus = getDeemixStatusQuery();
 	const priorityQuery = getSourcePriorityQuery();
-	const pluginsQuery = getPluginSourcesQuery();
-	const wantedQuery = getWantedSettingsQuery();
+	const indexersQuery = getIndexersQuery();
+	const backendQuery = getSearchBackendQuery();
+	const prowlarrQuery = getProwlarrConfigQuery();
 	const indexer = getUsenetIndexerState();
+	const slskdStatus = getDownloadClientStatusQuery();
+	const sabStatus = getSabnzbdStatusQuery();
+	const nzbgetStatus = getNzbgetStatusQuery();
+	const deemixStatus = getDeemixStatusQuery();
+	const pluginsQuery = getPluginSourcesQuery();
 
 	const NOT_LOADED = { label: 'Not loaded', tone: 'error' } as const;
 	const NEEDS_YOU = { label: 'Needs you', tone: 'warning' } as const;
@@ -110,15 +111,34 @@
 		)
 	);
 
-	const saved = $derived(policy.saved);
-	const preset = $derived(
-		saved ? PRESET_KEYS.find((key) => presetMatches(saved.recipe, PRESETS[key])) : undefined
+	// What Usenet searches go through, from the reads the row's body makes too.
+	const search = $derived.by(() => {
+		// All three are read before any return: a query first read after its answer
+		// has landed is not told about it.
+		const backend = backendQuery.data?.backend;
+		const list = indexersQuery.data;
+		const prowlarr = prowlarrQuery.data;
+		if (!backend) return null;
+		if (backend === 'prowlarr') {
+			if (!prowlarr) return null;
+			return {
+				text: 'Prowlarr',
+				quiet: !prowlarr.url.trim() ? 'not set up' : prowlarr.enabled ? prowlarr.url : 'off'
+			};
+		}
+		if (!list) return null;
+		const on = list.filter((entry) => entry.enabled).length;
+		return {
+			text: 'Own list',
+			quiet:
+				list.length === 0
+					? 'no indexers yet'
+					: `${on.toLocaleString()} of ${list.length.toLocaleString()} ${list.length === 1 ? 'indexer' : 'indexers'} on`
+		};
+	});
+	const searchFailed = $derived(
+		!search && (backendQuery.isError || indexersQuery.isError || prowlarrQuery.isError)
 	);
-	const firstStep = $derived(saved?.recipe[0]);
-	const tier = (key: string) => QUALITY_TIERS.find((t) => t.key === key)?.label ?? key;
-	const plural = (count: number, one: string, many = `${one}s`) =>
-		`${count.toLocaleString()} ${count === 1 ? one : many}`;
-	const policyFailed = $derived(!saved && policy.isError);
 
 	const clientChip = (row: ClientRow | null, failed: boolean) =>
 		row ? row.chip : failed ? NOT_LOADED : null;
@@ -129,10 +149,7 @@
 {/snippet}
 
 <div class="flex flex-col gap-4">
-	<SettingsPaneHeader
-		title="Download Client"
-		description="What DroppedNeedle downloads from, and what it accepts."
-	/>
+	<SettingsPaneHeader page="sources" />
 
 	<div class="dn-set-rows">
 		<SettingsRow block="source-order" chip={!order && priorityQuery.isError ? NOT_LOADED : null}>
@@ -165,6 +182,20 @@
 			{#snippet value()}{@render client(deemix, deemixConfig.isError)}{/snippet}
 			<SettingsDeemix />
 		</SettingsRow>
+	</div>
+
+	<div class="dn-set-rows">
+		<SettingsRow block="usenet-search" chip={searchFailed ? NOT_LOADED : null}>
+			{#snippet value()}
+				<SettingsValue
+					loading={!search && !searchFailed}
+					failed={searchFailed}
+					text={search?.text}
+					quiet={search?.quiet}
+				/>
+			{/snippet}
+			<SettingsIndexers />
+		</SettingsRow>
 		<SettingsRow
 			block="plugin-sources"
 			chip={sickPlugins.length > 0
@@ -186,90 +217,6 @@
 				/>
 			{/snippet}
 			<SettingsPluginSources />
-		</SettingsRow>
-	</div>
-
-	<div class="dn-set-rows">
-		<SettingsRow block="quality" chip={policyFailed ? NOT_LOADED : null}>
-			{#snippet value()}
-				<SettingsValue
-					loading={!saved}
-					failed={policyFailed}
-					text={preset
-						? PRESETS[preset].label
-						: firstStep
-							? `${recipeEntrySummary(firstStep)} first`
-							: 'No order'}
-					quiet={saved ? plural(saved.recipe.length, 'step') : undefined}
-				/>
-			{/snippet}
-			<SettingsDownloadPolicy {policy} part="quality" />
-		</SettingsRow>
-		<SettingsRow block="upgrades" chip={policyFailed ? NOT_LOADED : null}>
-			{#snippet value()}
-				{#if saved && !saved.upgrade_allowed}
-					<SettingsValue text="Off" />
-				{:else}
-					<SettingsValue
-						loading={!saved}
-						failed={policyFailed}
-						pills={saved && [
-							{
-								label: saved.background_upgrade_scan_enabled
-									? `Every ${plural(saved.background_upgrade_scan_interval_hours, 'hour')}`
-									: 'When you ask',
-								on: true
-							},
-							{ label: `Until ${tier(saved.quality_cutoff)}`, on: true }
-						]}
-					/>
-				{/if}
-			{/snippet}
-			<SettingsDownloadPolicy {policy} part="upgrades" />
-		</SettingsRow>
-		<SettingsRow block="picking-a-copy" chip={policyFailed ? NOT_LOADED : null}>
-			{#snippet value()}
-				<SettingsValue
-					loading={!saved}
-					failed={policyFailed}
-					text={SEARCH_REVIEW_OPTIONS.find((o) => o.value === saved?.search_review)?.label}
-				/>
-			{/snippet}
-			<SettingsDownloadPolicy {policy} part="picking" />
-		</SettingsRow>
-		<SettingsRow
-			block="failed-requests"
-			chip={!wantedQuery.data && wantedQuery.isError ? NOT_LOADED : null}
-		>
-			{#snippet value()}
-				{@const wanted = wantedQuery.data}
-				<SettingsValue
-					loading={!wanted}
-					failed={!wanted && wantedQuery.isError}
-					text={wanted?.enabled ? 'Watching' : 'Off'}
-					quiet={wanted?.enabled
-						? wanted.auto_download_on_find
-							? 'downloads a verified copy when one appears'
-							: 'lists new copies to review'
-						: undefined}
-				/>
-			{/snippet}
-			<SettingsWanted />
-		</SettingsRow>
-		<SettingsRow block="download-behaviour" chip={policyFailed ? NOT_LOADED : null}>
-			{#snippet value()}
-				<SettingsValue
-					loading={!saved}
-					failed={policyFailed}
-					text={saved ? `${saved.max_concurrent_downloads} at a time` : ''}
-					quiet={saved
-						? saved.auto_retry_enabled
-							? `retries ${plural(saved.auto_retry_max_attempts, 'time')}`
-							: 'no automatic retry'
-						: undefined}
-				/>
-			{/snippet}
-			<SettingsDownloadPolicy {policy} part="behaviour" />
 		</SettingsRow>
 	</div>
 

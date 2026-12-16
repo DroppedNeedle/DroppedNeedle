@@ -59,6 +59,28 @@ export function pickQuery<Q, T>(query: QueryLike<Q>, pick: (data: Q) => T): Quer
 	};
 }
 
+/**
+ * A form over some of a stored record's fields when other pages edit the
+ * rest (see `split` below).
+ */
+export interface SplitRecord<T> {
+	/** True for the fields this form shows; the rest are edited elsewhere. */
+	owns: (field: string) => boolean;
+	/** Reads the record again as stored now; throws when it cannot. */
+	read: () => Promise<T>;
+}
+
+/** `split.read` for a query: reads it again now, and throws when that fails. */
+export async function readAgain<T>(
+	refetch: () => Promise<{ data: T | undefined; error: unknown }>
+): Promise<T> {
+	const answer = await refetch();
+	if (answer.error || answer.data === undefined) {
+		throw answer.error ?? new Error('The settings did not read.');
+	}
+	return answer.data;
+}
+
 interface MutationLike<T> {
 	mutateAsync: (body: T) => Promise<T>;
 	isPending: boolean;
@@ -86,6 +108,14 @@ export interface SettingsSectionOptions<T> {
 	 * drops its blank rows.
 	 */
 	normalize?: (draft: T) => T;
+	/**
+	 * For a form over some fields of a record other pages also edit. Its
+	 * other fields count as the record last read, so an edit elsewhere never
+	 * shows as unsaved here; and a save reads the record again first and sends
+	 * only the fields changed here over it, so an older tab or another page's
+	 * save is never undone. When that read fails, nothing is saved.
+	 */
+	split?: SplitRecord<T>;
 	/** Replaces the message shown for a refused save. */
 	explain?: (error: ApiError) => string | undefined;
 	/** Re-reads which integrations are connected after a save (the sidebar dots). */
@@ -259,11 +289,22 @@ export function createSettingsSection<T extends object>(
 	mutation: MutationLike<T>,
 	options: SettingsSectionOptions<T> = {}
 ) {
-	const tidy = (value: T): T => (options.normalize ? options.normalize(value) : value);
+	const normalize = (value: T): T => (options.normalize ? options.normalize(value) : value);
+	// A split form's other fields, as the record last read.
+	const tidy = (value: T): T => {
+		const split = options.split;
+		const base = saved;
+		if (!split || !base) return normalize(value);
+		const merged = { ...base } as Record<string, unknown>;
+		for (const [key, field] of Object.entries(value)) if (split.owns(key)) merged[key] = field;
+		return normalize(merged as T);
+	};
 	const host = getContext<SettingsSectionHost | undefined>(HOST);
 
 	// The server's copy: the query's data, or a save's answer when that is newer.
 	let saved = $state.raw<T | undefined>(undefined);
+	// The copy the draft started from: what a split form's save counts its changes against.
+	let origin: T | undefined;
 	let draft = $state<T | undefined>(undefined);
 	let status = $state<SettingsStatus | null>(null);
 	let refused = $state<RefusedField | null>(null);
@@ -293,7 +334,10 @@ export function createSettingsSection<T extends object>(
 			saved === undefined ||
 			same(tidy($state.snapshot(draft) as T), tidy(saved));
 		saved = latest;
-		if (untouched) draft = structuredClone(latest);
+		if (untouched) {
+			draft = structuredClone(latest);
+			origin = latest;
+		}
 	}
 
 	// Runs before the markup reads the draft, so the form never renders empty.
@@ -355,7 +399,10 @@ export function createSettingsSection<T extends object>(
 	}
 
 	function discard() {
-		if (saved !== undefined) draft = structuredClone(saved);
+		if (saved !== undefined) {
+			draft = structuredClone(saved);
+			origin = saved;
+		}
 		lastError = null;
 		setStatus(null);
 	}
@@ -364,6 +411,7 @@ export function createSettingsSection<T extends object>(
 	function adoptSaved(next: T) {
 		saved = next;
 		draft = structuredClone(next);
+		origin = next;
 		lastError = null;
 		setStatus(null);
 	}
@@ -372,10 +420,34 @@ export function createSettingsSection<T extends object>(
 		if (draft === undefined) return false;
 		lastError = null;
 		setStatus(null);
+		let body = tidy($state.snapshot(draft) as T);
+		const split = options.split;
+		if (split) {
+			const from = origin ? tidy(origin) : undefined;
+			let fresh: T;
+			try {
+				fresh = await split.read();
+			} catch (error) {
+				lastError = error;
+				setStatus({
+					tone: 'error',
+					message: "Couldn't read the latest settings, so nothing was saved. Try again."
+				});
+				return false;
+			}
+			const merged = { ...fresh } as Record<string, unknown>;
+			const now = body as Record<string, unknown>;
+			const was = from as Record<string, unknown> | undefined;
+			for (const key of Object.keys(now)) {
+				if (split.owns(key) && (!was || !same(now[key], was[key]))) merged[key] = now[key];
+			}
+			body = normalize(merged as T);
+		}
 		try {
-			const stored = await mutation.mutateAsync(tidy($state.snapshot(draft) as T));
+			const stored = await mutation.mutateAsync(body);
 			saved = stored;
 			draft = structuredClone(stored);
+			origin = stored;
 			// on a page, the page's bar says it saved
 			if (!host) setStatus({ tone: 'success', message: options.savedMessage ?? 'Saved.' }, true);
 			if (options.refreshIntegration) await refreshIntegration();
@@ -486,3 +558,5 @@ async function refreshIntegration() {
 		// The dots catch up on the next page load.
 	}
 }
+
+export type SettingsSection<T extends object> = ReturnType<typeof createSettingsSection<T>>;

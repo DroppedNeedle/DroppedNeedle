@@ -1,13 +1,16 @@
+<!--
+	The Jellyfin connection, setup first: address, key and user, Test, then
+	its two switches, which stay locked until a Test passes unless already
+	on. The Jellyfin row on Settings > Services; the setup guide shows it with
+	its own Save.
+-->
 <script lang="ts">
-	import { settingsBlock } from './settingsLanding';
-	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import {
 		createSaveJellyfinSettingsMutation,
 		createVerifyJellyfinMutation,
 		getJellyfinSettingsQuery,
 		type JellyfinVerifyResult
 	} from '$lib/features/settings/queries/JellyfinSettingsQueries.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SaveBar from '$lib/ui/SaveBar.svelte';
 	import SecretField from '$lib/ui/SecretField.svelte';
@@ -55,73 +58,70 @@
 	const loginLocked = $derived(!section.testPassed && !section.saved?.login_enabled);
 </script>
 
-<div class="space-y-5">
-	<SettingsPaneHeader
-		title="Jellyfin"
-		description="Recently played and favorites from your server."
+{#snippet switches(draft: { enabled: boolean; login_enabled: boolean })}
+	<ToggleRow
+		label="Use Jellyfin"
+		description={enableLocked
+			? 'Test the connection first.'
+			: 'Recently played and favourite artists on Home.'}
+		bind:checked={draft.enabled}
+		disabled={enableLocked}
 	/>
-	<Card variant="bordered" as="section" {@attach settingsBlock('jellyfin')}>
-		<QueryBoundary query={section} what="the Jellyfin settings">
-			{#snippet children(draft)}
-				<div class="mt-2 flex flex-col gap-5">
-					<TextField
-						label="Jellyfin URL"
-						type="url"
-						mono
-						placeholder="http://jellyfin:8096"
-						bind:value={draft.jellyfin_url}
-						error={section.fieldError('jellyfin_url', 'Jellyfin URL')}
+	<ToggleRow
+		label="Sign in with Jellyfin"
+		description={loginLocked
+			? 'Test the connection first.'
+			: 'People sign in with their Jellyfin account.'}
+		bind:checked={draft.login_enabled}
+		disabled={loginLocked}
+	/>
+{/snippet}
+
+<QueryBoundary query={section} what="the Jellyfin settings">
+	{#snippet children(draft)}
+		<div class="flex flex-col gap-4">
+			<TextField
+				label="Jellyfin URL"
+				type="url"
+				mono
+				placeholder="http://jellyfin:8096"
+				bind:value={draft.jellyfin_url}
+				error={section.fieldError('jellyfin_url', 'Jellyfin URL')}
+			/>
+			<div class="grid gap-4 md:grid-cols-2">
+				<SecretField
+					label="API key"
+					mask={SECRET_MASK}
+					placeholder="Your Jellyfin API key"
+					help="Jellyfin: Dashboard, API Keys, Create."
+					bind:value={draft.api_key}
+					error={section.fieldError('api_key', 'API key')}
+				/>
+				{#if users.length > 0}
+					<SelectField
+						label="User"
+						bind:value={draft.user_id}
+						options={users.map((user) => ({ value: user.id, label: user.name }))}
+						error={section.fieldError('user_id', 'User')}
 					/>
-					<div class="grid gap-4 md:grid-cols-2">
-						<SecretField
-							label="API key"
-							mask={SECRET_MASK}
-							placeholder="Your Jellyfin API key"
-							help="Dashboard → API Keys → Create"
-							bind:value={draft.api_key}
-							error={section.fieldError('api_key', 'API key')}
-						/>
-						{#if users.length > 0}
-							<SelectField
-								label="User"
-								bind:value={draft.user_id}
-								options={users.map((user) => ({ value: user.id, label: user.name }))}
-								error={section.fieldError('user_id', 'User')}
-							/>
-						{:else}
-							<TextField
-								label="User ID"
-								mono
-								placeholder="Test to pick a user"
-								help="Test the connection to choose from a list."
-								bind:value={draft.user_id}
-								error={section.fieldError('user_id', 'User ID')}
-							/>
-						{/if}
-					</div>
-
-					<div class="flex flex-col gap-4 border-t border-base-300 pt-5">
-						<ToggleRow
-							label="Use Jellyfin"
-							description={enableLocked
-								? 'Test the connection first.'
-								: 'Show recently played and favorite artists on Home.'}
-							bind:checked={draft.enabled}
-							disabled={enableLocked}
-						/>
-						<ToggleRow
-							label="Sign in with Jellyfin"
-							description={loginLocked
-								? 'Test the connection first.'
-								: 'People sign in with their Jellyfin account.'}
-							bind:checked={draft.login_enabled}
-							disabled={loginLocked}
-						/>
-					</div>
-
-					<SaveBar {...section.bar} testLabel="Test connection" />
-				</div>
-			{/snippet}
-		</QueryBoundary>
-	</Card>
-</div>
+				{:else}
+					<TextField
+						label="User ID"
+						mono
+						placeholder="Test to pick a user"
+						help="Test the connection to choose from a list."
+						bind:value={draft.user_id}
+						error={section.fieldError('user_id', 'User ID')}
+					/>
+				{/if}
+			</div>
+			{#if section.bar.joined}
+				<SaveBar {...section.bar} testLabel="Test connection" />
+				{@render switches(draft)}
+			{:else}
+				{@render switches(draft)}
+				<SaveBar {...section.bar} testLabel="Test connection" />
+			{/if}
+		</div>
+	{/snippet}
+</QueryBoundary>

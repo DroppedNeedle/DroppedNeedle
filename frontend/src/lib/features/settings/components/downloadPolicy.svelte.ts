@@ -3,7 +3,7 @@ import {
 	getDownloadPolicyQuery
 } from '$lib/features/downloads/queries/DownloadClientsQueries.svelte';
 import type { DownloadPolicySettings as DownloadPolicyView } from '$lib/features/downloads/queries/DownloadClientsQueries.svelte';
-import { createSettingsSection, pickQuery } from '$lib/ui/settingsSection.svelte';
+import { createSettingsSection, pickQuery, readAgain } from '$lib/ui/settingsSection.svelte';
 import type { SettingsBlockId } from '../state/settingsPages';
 import {
 	legacyRangeFromRecipe,
@@ -76,11 +76,20 @@ const ROWS: Partial<Record<keyof PolicyDraft, SettingsBlockId>> = {
 	usenet_retention_days: 'download-behaviour'
 };
 
+// The policy's fields edited on other pages: the storage cap on Library and
+// the default limits on Users.
+const ELSEWHERE: readonly (keyof PolicyDraft)[] = [
+	'max_library_size_gb',
+	'default_request_quota_count',
+	'default_request_quota_days',
+	'default_storage_quota_gb'
+];
+
 /**
  * The download policy form: quality, upgrades, picking a copy and download
- * behaviour, one stored record shown across four rows. The storage cap on
- * Settings > Library is a field of the same record, so a save sends the cap
- * as last read rather than this form's copy of it. An order that is empty
+ * behaviour, one stored record shown across four rows. A save reads the
+ * policy again and sends only what changed here over it, so the storage cap
+ * and default limits set elsewhere are kept. An order that is empty
  * or has a broken step holds the page's Save. Call while a component
  * initialises.
  */
@@ -90,18 +99,16 @@ export function createDownloadPolicy() {
 	const section = createSettingsSection<PolicyDraft>(
 		pickQuery(policyQuery, toDraft),
 		{
-			mutateAsync: async (draft) =>
-				toDraft(
-					await save.mutateAsync({
-						...toPolicy(draft),
-						max_library_size_gb: policyQuery.data?.max_library_size_gb ?? draft.max_library_size_gb
-					})
-				),
+			mutateAsync: async (draft) => toDraft(await save.mutateAsync(toPolicy(draft))),
 			get isPending() {
 				return save.isPending;
 			}
 		},
 		{
+			split: {
+				owns: (field) => !ELSEWHERE.includes(field as keyof PolicyDraft),
+				read: async () => toDraft(await readAgain(() => policyQuery.refetch()))
+			},
 			rowOf: (field) => ROWS[field as keyof PolicyDraft],
 			blocked: (draft) => {
 				const reason = recipeProblem(draft.recipe);

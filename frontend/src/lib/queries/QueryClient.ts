@@ -23,6 +23,7 @@ import {
 import { subscribeDownloadRoleChange } from '$lib/features/downloads/queries/downloadScope.svelte';
 import { DownloadQueryKeyFactory } from '$lib/features/downloads/queries/DownloadQueryKeyFactory';
 import { STALE_DEFAULT } from './staleTime';
+import { watchAnswers } from './watchAnswers';
 import { recordServiceStatus } from '$lib/stores/serviceStatus';
 
 // The MusicBrainz source the cached provider answers were read under, once any was.
@@ -151,6 +152,7 @@ export const queryClient = new QueryClient({
 		mutations: { gcTime: 1000 }
 	}
 });
+watchAnswers(queryClient.getQueryCache());
 
 subscribeDownloadRoleChange((userId) => {
 	const filters = { queryKey: DownloadQueryKeyFactory.tasksPrefix(userId) };

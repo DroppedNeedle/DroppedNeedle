@@ -25,7 +25,7 @@ const CLIENTS = {
 
 const isClient = (subject: string | null | undefined): subject is keyof typeof CLIENTS =>
 	!!subject && Object.hasOwn(CLIENTS, subject);
-const DOWNLOADS = settingsPagePath('download-client');
+const DOWNLOADS = settingsPagePath('sources');
 const BACKUPS = settingsPagePath('backups');
 
 /**
@@ -48,9 +48,9 @@ const SECTION_FIX: Record<string, string | null> = {
 	download_policy: settingsPath('quality'),
 	source_priority: settingsPath('source-order'),
 	wanted: settingsPath('failed-requests'),
-	indexers: settingsPath('newznab-indexers'),
+	indexers: settingsPath('usenet-search'),
 	usenet_search_backend: settingsPath('usenet-search'),
-	prowlarr: settingsPath('prowlarr'),
+	prowlarr: settingsPath('usenet-search'),
 	lidarr_import: settingsPath('lidarr-import'),
 	connect_apps: settingsPath('music-apps'),
 	app_connect: settingsPath('sign-in-from-apps'),
@@ -69,12 +69,12 @@ const SECTION_FIX: Record<string, string | null> = {
 	custom_cards: settingsPath('code-cards'),
 	musicbrainz_settings: settingsPath('musicbrainz-source'),
 	backups: settingsPath('backup-schedule'),
-	security_settings: settingsPagePath('security'),
+	security_settings: settingsPagePath('sign-in'),
 	public_address: settingsPath('public-address'),
 	oidc_settings: settingsPath('single-sign-on'),
 	plugins: settingsPath('installed-plugins'),
 	wrapped_settings: settingsPath('wrapped-api'),
-	advanced_settings: settingsPagePath('advanced'),
+	advanced_settings: settingsPath('artist-images'),
 	library_management: '/library/management?tab=rules',
 	_internal: null
 };
