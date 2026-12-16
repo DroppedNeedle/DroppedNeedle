@@ -1848,13 +1848,16 @@ impl VisiblePlaylists<'_> {
 
     /// For each asked track, by its index, the ids of the playlists the
     /// caller may read holding an entry with exactly its names, in id
-    /// order. One statement for the whole list.
-    pub async fn holding(
+    /// order, and the playlists the caller may change holding another copy
+    /// of its recording (`copies[i]` is track i's library file, else the
+    /// recording it names). One read, so the two answers agree.
+    pub(crate) async fn holding(
         &self,
         tracks: &[EntryNames<'_>],
-    ) -> Result<Vec<(usize, String)>, StoreError> {
+        copies: &[(Option<&str>, Option<String>)],
+    ) -> Result<(Vec<(usize, String)>, Vec<sql::HeldCopyRow>), StoreError> {
         if tracks.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
         let asked = serde_json::Value::from(
             tracks
@@ -1865,16 +1868,28 @@ impl VisiblePlaylists<'_> {
                 .collect::<Vec<_>>(),
         )
         .to_string();
+        let copies = serde_json::Value::from(
+            copies
+                .iter()
+                .map(|(file, recording)| serde_json::json!([file, recording]))
+                .collect::<Vec<_>>(),
+        )
+        .to_string();
         let user_id = self.user_id.to_owned();
         self.store
             .db
             .read("playlists.holding", move |conn| {
-                Ok(conn
+                let exact = conn
                     .prepare_cached(sql::MEMBERSHIP.text())?
                     .query_map(params![user_id, asked], |row| {
                         Ok((count(row.get(0)?), row.get::<_, String>(1)?))
                     })?
-                    .collect::<rusqlite::Result<_>>()?)
+                    .collect::<rusqlite::Result<_>>()?;
+                let held = conn
+                    .prepare_cached(sql::HELD_COPIES.text())?
+                    .query_map(params![user_id, copies], sql::HeldCopyRow::read)?
+                    .collect::<rusqlite::Result<_>>()?;
+                Ok((exact, held))
             })
             .await
     }

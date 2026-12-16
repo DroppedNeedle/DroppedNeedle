@@ -623,6 +623,13 @@ pub struct TrackIdentifier {
     pub artist_name: String,
     /// Album name.
     pub album_name: String,
+    /// The library file, when the track is one: its other copies are the
+    /// files of its verified recording.
+    #[serde(default)]
+    pub local_track_id: Option<String>,
+    /// The recording a track with no library file names.
+    #[serde(default)]
+    pub recording_mbid: Option<String>,
 }
 
 /// Membership-check body.
@@ -638,6 +645,20 @@ pub struct CheckTracksBody {
 pub struct CheckTracksResponse {
     /// Request index (as a string) to playlist ids.
     pub membership: HashMap<String, Vec<String>>,
+    /// Request index (as a string) to the caller's editable playlists that
+    /// hold another copy of the track's recording; absent for none.
+    #[serde(default)]
+    pub other_copies: HashMap<String, Vec<HeldCopy>>,
+}
+
+/// An editable playlist holding another copy of an asked recording.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct HeldCopy {
+    /// The playlist.
+    pub playlist_id: String,
+    /// The library album of the copy it holds; `None` for an entry with
+    /// no library file.
+    pub album_title: Option<String>,
 }
 
 /// Source-resolution answer: each track id maps to its known sources.

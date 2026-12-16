@@ -15487,6 +15487,13 @@ export interface components {
             membership: {
                 [key: string]: string[];
             };
+            /**
+             * @description Request index (as a string) to the caller's editable playlists that
+             *     hold another copy of the track's recording; absent for none.
+             */
+            other_copies?: {
+                [key: string]: components["schemas"]["HeldCopy"][];
+            };
         };
         /**
          * @description Which checkpoint mode produced an outcome record.
@@ -19380,6 +19387,16 @@ export interface components {
          * @enum {string}
          */
         HeldBulkStatus: "done" | "failed";
+        /** @description An editable playlist holding another copy of an asked recording. */
+        HeldCopy: {
+            /**
+             * @description The library album of the copy it holds; `None` for an entry with
+             *     no library file.
+             */
+            album_title?: string | null;
+            /** @description The playlist. */
+            playlist_id: string;
+        };
         /** @description One entry of the held list: one download or upload, with its files. */
         HeldEntryResponse: {
             album_title?: string | null;
@@ -31731,6 +31748,13 @@ export interface components {
             album_name: string;
             /** @description Artist name. */
             artist_name: string;
+            /**
+             * @description The library file, when the track is one: its other copies are the
+             *     files of its verified recording.
+             */
+            local_track_id?: string | null;
+            /** @description The recording a track with no library file names. */
+            recording_mbid?: string | null;
             /** @description Track title. */
             track_name: string;
         };

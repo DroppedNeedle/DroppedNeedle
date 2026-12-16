@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { browser } from '$app/environment';
-	import { Disc3, Search, Plus, Check, CircleCheck } from 'lucide-svelte';
+	import { Disc3, Search, Plus, Check, CircleCheck, TriangleAlert } from 'lucide-svelte';
 	import { fly } from '$lib/ui/motion';
 	import {
 		queueItemToTrackData,
@@ -17,11 +17,18 @@
 	import {
 		toPageDetail,
 		toPageList,
+		trackDataToIdentifier,
 		trackDataToV3Input,
-		transposeMembership
+		transposeHeldCopies,
+		transposeMembership,
+		type CheckTracksResponseV3,
+		type HeldCopies
 	} from '$lib/features/playlists/queries/playlistV3Adapter';
 	import PlaylistMosaic from '$lib/media/PlaylistMosaic.svelte';
+	import Button from '$lib/ui/Button.svelte';
+	import Card from '$lib/ui/Card.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import Input from '$lib/ui/Input.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
 	import { SvelteSet } from 'svelte/reactivity';
@@ -43,6 +50,10 @@
 	let addedSet = new SvelteSet<string>();
 	let addingSet = new SvelteSet<string>();
 	let membership = $state<Record<string, number[]>>({});
+	// Playlists holding another copy of an asked track's recording.
+	let heldCopies = $state<Record<string, HeldCopies>>({});
+	// The playlist whose copies the note at the foot asks about.
+	let warning = $state<PlaylistSummary | null>(null);
 	let newName = $state('');
 	let creating = $state(false);
 	let search = $state('');
@@ -66,6 +77,12 @@
 		return count > 0 && count < trackCount;
 	}
 
+	// Asked tracks the playlist holds another copy of, but not the track itself.
+	function copiesHeld(playlistId: string): number[] {
+		const exact = new Set(membership[playlistId] ?? []);
+		return (heldCopies[playlistId]?.indices ?? []).filter((index) => !exact.has(index));
+	}
+
 	// A song the library lacks comes as its entry; it fills in when its album lands.
 	export function open(items: (QueueItem | TrackData)[]) {
 		pendingTracks = items.map((item) => ('trackName' in item ? queueItemToTrackData(item) : item));
@@ -73,6 +90,8 @@
 		addedSet.clear();
 		addingSet.clear();
 		membership = {};
+		heldCopies = {};
+		warning = null;
 		newName = '';
 		search = '';
 		fetchError = null;
@@ -87,34 +106,41 @@
 	}
 
 	async function loadPlaylists() {
+		// A reply for an earlier opening is dropped: the modal moved on.
+		const selection = pendingTracks;
+		const current = () => selection === pendingTracks && shown;
 		try {
 			// Offer only playlists the user may add songs to.
-			playlists = toPageList(await fetchPlaylistListV3()).filter(
+			const list = await fetchPlaylistListV3();
+			if (!current()) return;
+			playlists = toPageList(list).filter(
 				(p): p is PlaylistSummary => !isRedactedPlaylist(p) && p.can_edit
 			);
 			if (pendingTracks.length > 0) {
-				const trackIdentifiers = pendingTracks.map((t) => ({
-					track_name: t.track_name,
-					artist_name: t.artist_name,
-					album_name: t.album_name
-				}));
+				const trackIdentifiers = pendingTracks.map(trackDataToIdentifier);
 				// The server checks at most CHECK_CHUNK tracks per call; each
 				// answer's keys index into its own chunk.
 				const merged: Record<string, string[]> = {};
+				const held: NonNullable<CheckTracksResponseV3['other_copies']> = {};
 				for (let start = 0; start < trackIdentifiers.length; start += CHECK_CHUNK) {
 					const checked = await checkTracksMutation.mutateAsync({
 						tracks: trackIdentifiers.slice(start, start + CHECK_CHUNK)
 					});
+					if (!current()) return;
 					for (const [index, playlistIds] of Object.entries(checked.membership)) {
 						merged[String(start + Number(index))] = playlistIds;
 					}
+					for (const [index, copies] of Object.entries(checked.other_copies ?? {})) {
+						held[String(start + Number(index))] = copies;
+					}
 				}
 				membership = transposeMembership(merged);
+				heldCopies = transposeHeldCopies(held);
 			}
 		} catch {
-			fetchError = "Couldn't load your playlists.";
+			if (current()) fetchError = "Couldn't load your playlists.";
 		} finally {
-			loading = false;
+			if (selection === pendingTracks) loading = false;
 		}
 	}
 
@@ -125,13 +151,24 @@
 		}, 3000);
 	}
 
-	async function handleAdd(playlist: PlaylistSummary) {
+	// `all` adds the copies too, `new` leaves them out; with neither, a
+	// playlist holding another copy asks first in the note at the foot.
+	async function handleAdd(playlist: PlaylistSummary, copies?: 'all' | 'new') {
 		if (addedSet.has(playlist.id) || addingSet.has(playlist.id)) return;
 		if (allTracksExist(playlist.id)) return;
 		if (pendingTracks.length === 0) return;
+		const held = copiesHeld(playlist.id);
+		if (held.length > 0 && copies === undefined) {
+			warning = playlist;
+			return;
+		}
+		warning = null;
 		addingSet.add(playlist.id);
 		try {
-			const existingIndices = new Set(membership[playlist.id] ?? []);
+			const existingIndices = new Set([
+				...(membership[playlist.id] ?? []),
+				...(copies === 'new' ? held : [])
+			]);
 			const trackData = pendingTracks.filter((_, i) => !existingIndices.has(i));
 			if (trackData.length === 0) {
 				addedSet.add(playlist.id);
@@ -205,8 +242,15 @@
 		const s = sleeveState(p.id);
 		if (s === 'added') return 'Already added';
 		if (s === 'adding') return 'Adding tracks';
-		if (s === 'partial') return `Add the remaining tracks to ${p.name}`;
-		return `Add to ${p.name}`;
+		const held = copiesHeld(p.id).length;
+		const note =
+			held > 0
+				? trackCount === 1
+					? ', same recording already in list'
+					: `, ${held} already in list`
+				: '';
+		if (s === 'partial') return `Add the remaining tracks to ${p.name}${note}`;
+		return `Add to ${p.name}${note}`;
 	}
 
 	let trackLabel = $derived(trackCount === 1 ? '1 track' : `${trackCount} tracks`);
@@ -294,6 +338,7 @@
 							<button
 								type="button"
 								class="crate-row crate-row--button is-{state}"
+								class:is-selected={warning?.id === playlist.id}
 								onclick={() => handleAdd(playlist)}
 								disabled={state === 'added' || state === 'adding' || !canAdd}
 								aria-label={sleeveAria(playlist)}
@@ -313,10 +358,19 @@
 								<span class="min-w-0 flex-1">
 									<span class="crate-name">{playlist.name}</span>
 									<span class="crate-meta">
-										{playlist.track_count} track{playlist.track_count === 1 ? '' : 's'}{state ===
-										'partial'
-											? ` · ${existingCount(playlist.id)} here`
-											: ''}
+										<span>
+											{playlist.track_count} track{playlist.track_count === 1 ? '' : 's'}{state ===
+											'partial'
+												? ` · ${existingCount(playlist.id)} here`
+												: ''}
+										</span>
+										{#if state !== 'added' && copiesHeld(playlist.id).length > 0}
+											<StatusChip tone="warning" icon={TriangleAlert}>
+												{trackCount === 1
+													? 'Same recording'
+													: `${copiesHeld(playlist.id).length} already in list`}
+											</StatusChip>
+										{/if}
 									</span>
 								</span>
 								<span class="crate-badge" aria-hidden="true">
@@ -342,7 +396,55 @@
 			{/if}
 		</div>
 
-		{#if statusMessage}
+		{#if warning}
+			{@const playlist = warning}
+			{@const held = copiesHeld(playlist.id).length}
+			{@const addable = trackCount - existingCount(playlist.id)}
+			{@const from = heldCopies[playlist.id]?.albumTitle}
+			<Card variant="note" tone="warning" padding="sm" role="alert">
+				<p class="flex items-start gap-2 text-sm">
+					<TriangleAlert class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+					<span>
+						{#if trackCount === 1}
+							{playlist.name} already has another copy of this recording{from
+								? ` (from ${from})`
+								: ''}.
+						{:else if held === 1}
+							{playlist.name} already has a copy of 1 of these {addable} recordings.
+						{:else}
+							{playlist.name} already has copies of {held} of these {addable} recordings.
+						{/if}
+					</span>
+				</p>
+				<div class="mt-2 flex flex-wrap justify-end gap-2">
+					<Button
+						size="sm"
+						variant="ghost"
+						class="max-sm:min-h-11 max-sm:flex-1"
+						onclick={() => (warning = null)}
+					>
+						Cancel
+					</Button>
+					<Button
+						size="sm"
+						variant="outline"
+						class="max-sm:min-h-11 max-sm:flex-1"
+						onclick={() => handleAdd(playlist, 'all')}
+					>
+						{trackCount === 1 ? 'Add anyway' : `Add all ${addable} anyway`}
+					</Button>
+					{#if trackCount > 1 && addable > held}
+						<Button
+							size="sm"
+							class="max-sm:order-first max-sm:min-h-11 max-sm:w-full"
+							onclick={() => handleAdd(playlist, 'new')}
+						>
+							Add {addable - held} new only
+						</Button>
+					{/if}
+				</div>
+			</Card>
+		{:else if statusMessage}
 			<div
 				role="alert"
 				class="status-strip {statusMessage.type === 'success'
@@ -385,6 +487,9 @@
 	.crate-row--button:disabled {
 		cursor: default;
 	}
+	.crate-row--button.is-selected {
+		background-color: var(--dn-selected);
+	}
 
 	.crate-art {
 		flex: none;
@@ -403,7 +508,10 @@
 		white-space: nowrap;
 	}
 	.crate-meta {
-		display: block;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.375rem;
 		margin-top: 0.125rem;
 		font-family: var(--font-mono);
 		font-size: 0.6875rem;

@@ -53637,6 +53637,19 @@
             "propertyNames": {
               "type": "string"
             }
+          },
+          "other_copies": {
+            "type": "object",
+            "description": "Request index (as a string) to the caller's editable playlists that\nhold another copy of the track's recording; absent for none.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/HeldCopy"
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           }
         }
       },
@@ -62236,6 +62249,26 @@
           "done",
           "failed"
         ]
+      },
+      "HeldCopy": {
+        "type": "object",
+        "description": "An editable playlist holding another copy of an asked recording.",
+        "required": [
+          "playlist_id"
+        ],
+        "properties": {
+          "album_title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The library album of the copy it holds; `None` for an entry with\nno library file."
+          },
+          "playlist_id": {
+            "type": "string",
+            "description": "The playlist."
+          }
+        }
       },
       "HeldEntryResponse": {
         "type": "object",
@@ -90045,6 +90078,20 @@
           "artist_name": {
             "type": "string",
             "description": "Artist name."
+          },
+          "local_track_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The library file, when the track is one: its other copies are the\nfiles of its verified recording."
+          },
+          "recording_mbid": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The recording a track with no library file names."
           },
           "track_name": {
             "type": "string",
