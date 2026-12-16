@@ -7,7 +7,7 @@
 //! loop runs under a child of it, so one loop can be cancelled alone.
 //!
 //! - [`Supervisor::periodic`] ticks after the hold-off, then after every
-//!   `next_delay`.
+//!   `next_delay`, or `retry_delay` after a failed tick.
 //! - [`Supervisor::on_wakeup`] ticks when its watch channel changes, when
 //!   the schedule's interval (the idle ceiling) passes, or after a backoff
 //!   when the last tick failed.
@@ -609,7 +609,12 @@ async fn run_periodic(
         if !settle(&ctx, result, &mut failures) {
             return Ok(());
         }
-        if !ctx.sleep(schedule.next_delay(&mut rng, failures)).await {
+        let gap = if failures == 0 {
+            schedule.next_delay(&mut rng)
+        } else {
+            schedule.retry_delay(&mut rng, failures)
+        };
+        if !ctx.sleep(gap).await {
             return Ok(());
         }
     }

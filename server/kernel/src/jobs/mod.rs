@@ -1,8 +1,8 @@
 //! Background jobs: the loop supervisor plus the kernel's own loops.
 //!
 //! Every loop runs on the [`Supervisor`] under its own name: it answers
-//! stop promptly, paces itself with interval plus jitter plus backoff, and
-//! recovers from failed ticks without hot-looping. One-shots (the events
+//! stop promptly, paces itself with interval plus jitter, retries a failed
+//! tick after a growing backoff, and never hot-loops. One-shots (the events
 //! kick, precache runs) are live only while they run. Plugin ticks run per
 //! plugin and keep their state on the store, never in files.
 //!

@@ -323,9 +323,13 @@ impl NightlyBackup {
 
     /// Start the loop on the supervisor.
     pub fn spawn_on(self, supervisor: &Supervisor) -> Result<(), AlreadyRunning> {
+        // A failed pass retries after a backoff that grows to the tick, so a
+        // lasting failure retries no more often than the tick: each try may
+        // copy the whole database.
         let schedule = Schedule::new(BACKUP_TICK)
             .with_jitter(Duration::from_secs(5 * 60))
-            .with_initial_delay(BACKUP_FIRST_TICK);
+            .with_initial_delay(BACKUP_FIRST_TICK)
+            .with_backoff(Duration::from_secs(60), BACKUP_TICK);
         supervisor.periodic(BACKUP_JOB, schedule, self)
     }
 

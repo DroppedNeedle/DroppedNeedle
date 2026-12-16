@@ -407,7 +407,14 @@ pub fn spawn_tick<H: TickHost>(
     };
     supervisor.periodic(
         format!("{}{}", TICK_PREFIX, spec.name),
-        Schedule::new(spec.interval).with_initial_delay(first),
+        // A failed tick retries after a backoff that grows to the interval;
+        // from then on a failing plugin ticks no more often than a healthy one.
+        Schedule::new(spec.interval)
+            .with_initial_delay(first)
+            .with_backoff(
+                (spec.interval / 1024).max(Duration::from_secs(60)),
+                spec.interval,
+            ),
         FnTick(move |ctx: TickCtx| {
             let plugin = host.get(&spec.name);
             let name = spec.name.clone();
