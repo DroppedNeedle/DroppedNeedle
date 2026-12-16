@@ -10,6 +10,7 @@
 </script>
 
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import {
 		ArrowDown,
 		ArrowUp,
@@ -44,7 +45,6 @@
 	import TextAreaField from '$lib/ui/TextAreaField.svelte';
 	import TextField from '$lib/ui/TextField.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 	import { createUuid } from '$lib/utils/uuid';
 	import PathRulesEditor, { type PathRuleSessions } from './PathRulesEditor.svelte';
 	import ScriptWorkbench from './ScriptWorkbench.svelte';
@@ -596,7 +596,7 @@
 
 						<p class="text-xs text-muted">
 							New downloads and import-folder drops land using your Import naming script in
-							<a class="link link-primary" href={withBasePath('/settings?tab=library')}>
+							<a class="link link-primary" href={settingsHref('file-naming')}>
 								Settings &gt; Library
 							</a>.
 						</p>

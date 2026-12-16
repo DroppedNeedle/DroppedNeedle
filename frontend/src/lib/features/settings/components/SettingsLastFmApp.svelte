@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { SECRET_MASK } from '$lib/ui/secretMask';
 	import {
@@ -41,7 +42,7 @@
 		title="Last.fm"
 		description="Scrobbling and Now Playing for the whole server."
 	/>
-	<Card variant="bordered">
+	<Card variant="bordered" {@attach settingsBlock('lastfm')}>
 		<div class="mt-2 flex flex-col gap-4">
 			<div class="rounded-xl border border-info/20 bg-info/5 p-3 text-sm text-muted">
 				Save one Last.fm API key and shared secret here so users can link and scrobble from their

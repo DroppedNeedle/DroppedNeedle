@@ -27,6 +27,7 @@ it('counts only the switches a person can use', async () => {
 		}
 	});
 	await renderWithQuery(SectionPrefsManager, {
+		block: 'discover-sections',
 		page: 'discover',
 		title: 'Discover',
 		description: ''

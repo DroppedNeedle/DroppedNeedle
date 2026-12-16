@@ -9,13 +9,13 @@
 		getImportFolderStatusQuery
 	} from '$lib/features/settings/queries/SectionSettingsQueries.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
-	import { IMPORT_FOLDER_ANCHOR, describeImportFolder } from './importFolderStatus';
+	import { settingsHref } from '../state/settingsPages';
+	import { describeImportFolder } from './importFolderStatus';
 
 	const settingsQuery = getImportFolderSettingsQuery(() => authStore.isAdmin);
 	const statusQuery = getImportFolderStatusQuery(() => authStore.isAdmin);
 
-	const href = withBasePath(`/settings?tab=library#${IMPORT_FOLDER_ANCHOR}`);
+	const href = settingsHref('import-folder');
 	const path = $derived(settingsQuery.data?.path.trim() ?? '');
 	const status = $derived(statusQuery.data ? describeImportFolder(statusQuery.data) : null);
 </script>

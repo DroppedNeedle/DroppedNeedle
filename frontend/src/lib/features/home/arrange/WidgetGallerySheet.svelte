@@ -10,6 +10,7 @@
 	only; a new widget lands at the first place in view.
 -->
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { Check, Code, LayoutPanelTop, Pencil, Plus, Trash2, Upload } from 'lucide-svelte';
 	import { ApiError } from '$lib/api/errors';
 	import { SheetBar } from '$lib/features/cards/state/sheetBar.svelte';
@@ -752,7 +753,7 @@
 												<span class="dn-gallery__why">
 													Code cards are off.&nbsp;<a
 														class="underline"
-														href={withBasePath('/settings?tab=personalization')}
+														href={settingsHref('code-cards')}
 													>
 														Settings
 													</a>

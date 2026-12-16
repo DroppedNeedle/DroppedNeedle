@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import { ShieldAlert } from 'lucide-svelte';
 	import {
 		githubWaitMessage,
@@ -39,7 +40,11 @@
 	}
 </script>
 
-<form class="mt-2 flex flex-wrap items-end gap-2" onsubmit={submitPreview}>
+<form
+	class="mt-2 flex flex-wrap items-end gap-2"
+	onsubmit={submitPreview}
+	{@attach settingsBlock('install-plugin')}
+>
 	<div class="min-w-0 flex-1">
 		<Field label="Install from GitHub">
 			{#snippet children(control)}

@@ -1,9 +1,9 @@
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { EAGER_IMAGE_COUNT } from '$lib/media/lazyImage';
 	import type { Album } from '$lib/features/album/queries/types';
 	import type { AlbumRef } from '$lib/features/discover/queries/types';
 	import { authStore } from '$lib/stores/authStore.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 	import HorizontalCarousel from '$lib/ui/HorizontalCarousel.svelte';
 	import CarouselSkeleton from '$lib/ui/CarouselSkeleton.svelte';
 	import AlbumCard from './AlbumCard.svelte';
@@ -50,12 +50,7 @@
 			<div class="text-center">
 				<p class="text-muted">Recommendations are turned off.</p>
 				{#if authStore.isAdmin}
-					<Button
-						variant="primary"
-						size="sm"
-						href={withBasePath('/settings?tab=listenbrainz')}
-						class="mt-3"
-					>
+					<Button variant="primary" size="sm" href={settingsHref('listenbrainz')} class="mt-3">
 						Settings
 					</Button>
 				{/if}

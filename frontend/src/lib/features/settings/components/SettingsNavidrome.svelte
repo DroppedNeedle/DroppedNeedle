@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { SECRET_MASK } from '$lib/ui/secretMask';
 	import {
@@ -94,7 +95,7 @@
 		title="Navidrome"
 		description="Connect your Navidrome server for music streaming, recently played tracks, and favorites."
 	/>
-	<Card variant="bordered">
+	<Card variant="bordered" {@attach settingsBlock('navidrome')}>
 		<QueryBoundary query={section} what="the Navidrome settings">
 			{#snippet children(draft)}
 				<div class="space-y-4">

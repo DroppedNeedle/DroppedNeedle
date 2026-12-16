@@ -5,9 +5,10 @@ import {
 import { getSectionPrefsQuery } from '$lib/features/settings/queries/section-prefs.svelte';
 import { duration } from '$lib/features/settings/components/soundAnalysisStatus';
 import { authStore } from '$lib/stores/authStore.svelte';
+import { settingsPath } from '$lib/features/settings/state/settingsPages';
 
 /** Where both hints send an admin: Settings > Library, which holds the switch. */
-export const SOUND_ANALYSIS_SETTINGS = '/settings?tab=library';
+export const SOUND_ANALYSIS_SETTINGS = settingsPath('sound-analysis');
 
 /**
  * Whether to point an admin at sound analysis on Discover: they are an

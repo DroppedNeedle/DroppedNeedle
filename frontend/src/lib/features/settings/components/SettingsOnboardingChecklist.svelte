@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import { Circle, CircleCheck } from 'lucide-svelte';
 
 	import {
@@ -96,7 +97,11 @@
 	const expanded = $derived(manualToggle ?? !requiredDone);
 </script>
 
-<Card variant="bordered" padding="none">
+<Card
+	variant="bordered"
+	padding="none"
+	{@attach settingsBlock('setup-checklist', () => (manualToggle = true))}
+>
 	<button
 		type="button"
 		class="flex w-full items-center justify-between px-6 py-4 text-left"

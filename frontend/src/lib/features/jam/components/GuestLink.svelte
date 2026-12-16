@@ -5,6 +5,7 @@
 	this sheet is open and never stored in the browser's persisted cache.
 -->
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { Copy, Share2, TriangleAlert, X } from 'lucide-svelte';
 	import { ApiError } from '$lib/api/errors';
 	import {
@@ -19,7 +20,6 @@
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 	import {
 		closeGuestLink,
 		createCloseGuestLinkMutation,
@@ -268,7 +268,7 @@
 								This link only works on your network.
 								{#if authStore.isAdmin}Set a public address in
 									<a
-										href={withBasePath('/settings?tab=security')}
+										href={settingsHref('public-address')}
 										class="underline underline-offset-2"
 										onclick={() => (open = false)}
 									>

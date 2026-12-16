@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import { Radar } from 'lucide-svelte';
 	import {
 		getWantedSettingsQuery,
@@ -17,7 +18,7 @@
 	);
 </script>
 
-<Card variant="bordered" as="section">
+<Card variant="bordered" as="section" {@attach settingsBlock('failed-requests')}>
 	{#snippet header()}
 		<div class="flex items-center gap-2">
 			<div class="rounded-lg bg-secondary/10 p-2">

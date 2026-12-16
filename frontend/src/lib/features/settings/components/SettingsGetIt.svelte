@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { Coffee, ExternalLink } from 'lucide-svelte';
 	import GitHubIcon from '$lib/media/icons/GitHubIcon.svelte';
@@ -35,7 +36,7 @@
 		title="Buy links"
 		description="Album pages show a &quot;Where to buy&quot; section: Bandcamp first, then other stores, with an iTunes fallback when MusicBrainz has no links."
 	/>
-	<Card>
+	<Card {@attach settingsBlock('buy-links')}>
 		<QueryBoundary query={section} what="the buy link settings">
 			{#snippet children(draft)}
 				<div class="flex flex-col gap-4 pt-2">
@@ -53,7 +54,10 @@
 			{/snippet}
 		</QueryBoundary>
 
-		<div class="mt-2 border-t border-base-content/10 pt-4">
+		<div
+			class="mt-2 border-t border-base-content/10 pt-4"
+			{@attach settingsBlock('support-development')}
+		>
 			<p class="text-sm font-medium">Support development</p>
 			<p class="mt-1 text-xs text-muted">
 				DroppedNeedle is free to use. If you'd like to help with development, you can donate

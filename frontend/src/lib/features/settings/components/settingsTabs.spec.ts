@@ -35,7 +35,8 @@ vi.mock('./SettingsApiKeys.svelte', () => {
 	return { default: Component };
 });
 
-import { isSettingsTabVisible, loadSettingsTab } from './settingsTabs';
+import { canOpenSettingsPage } from '../state/settingsPages';
+import { loadSettingsTab } from './settingsTabs';
 
 describe('settings tab loader', () => {
 	it('loads only the requested tab and never imports an unauthorized admin tab', async () => {
@@ -64,13 +65,13 @@ describe('settings tab loader', () => {
 });
 
 it('hides MusicBrainz for non-admin route tabs while retaining admin visibility', () => {
-	expect(isSettingsTabVisible('musicbrainz', false)).toBe(false);
-	expect(isSettingsTabVisible('musicbrainz', true)).toBe(true);
+	expect(canOpenSettingsPage('musicbrainz', false)).toBe(false);
+	expect(canOpenSettingsPage('musicbrainz', true)).toBe(true);
 });
 
 it('hides API Keys for non-admin users and loads it only for admins', async () => {
-	expect(isSettingsTabVisible('api-keys', false)).toBe(false);
-	expect(isSettingsTabVisible('api-keys', true)).toBe(true);
+	expect(canOpenSettingsPage('api-keys', false)).toBe(false);
+	expect(canOpenSettingsPage('api-keys', true)).toBe(true);
 
 	await expect(loadSettingsTab('api-keys', false)).resolves.toBeNull();
 	expect(state.apiKeysLoads).toBe(0);
@@ -80,15 +81,15 @@ it('hides API Keys for non-admin users and loads it only for admins', async () =
 });
 
 it('shows a member only the tabs they can use', async () => {
-	expect(isSettingsTabVisible('discover', false)).toBe(true);
+	expect(canOpenSettingsPage('discover', false)).toBe(true);
 	for (const tab of ['library', 'connect-apps', 'sidebar', 'personalization', 'about']) {
-		expect(isSettingsTabVisible(tab, false)).toBe(false);
+		expect(canOpenSettingsPage(tab, false)).toBe(false);
 	}
-	expect(isSettingsTabVisible('personalization', true)).toBe(true);
+	expect(canOpenSettingsPage('personalization', true)).toBe(true);
 	await expect(loadSettingsTab('music-source', true)).resolves.toBeNull();
 });
 
 it('has no Home tab: Home is arranged on Home', async () => {
-	expect(isSettingsTabVisible('home', false)).toBe(false);
+	expect(canOpenSettingsPage('home', false)).toBe(false);
 	await expect(loadSettingsTab('home', true)).resolves.toBeNull();
 });

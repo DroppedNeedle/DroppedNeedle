@@ -47,6 +47,7 @@
 </script>
 
 <UsenetClientCard
+	block="nzbget"
 	name="NZBGet"
 	{suggested}
 	{configQuery}

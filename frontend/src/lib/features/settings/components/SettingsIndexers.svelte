@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { SECRET_MASK } from '$lib/ui/secretMask';
 	import {
@@ -257,7 +258,7 @@
 		description="Usenet search sources. Pick one backend: your prioritized Newznab list, or a single Prowlarr connection. The other side stays saved for later."
 	/>
 
-	<Card variant="bordered" padding="md">
+	<Card variant="bordered" padding="md" {@attach settingsBlock('usenet-search')}>
 		<div class="flex flex-col gap-3">
 			<div>
 				<h3 class="font-semibold">Search via</h3>
@@ -310,6 +311,7 @@
 	</Card>
 
 	<SettingsSectionCollapse
+		block="newznab-indexers"
 		title="Individual indexers"
 		description="Your prioritized Newznab list - higher is searched first"
 		icon={Rss}
@@ -480,6 +482,7 @@
 	</SettingsSectionCollapse>
 
 	<SettingsSectionCollapse
+		block="prowlarr"
 		title="Prowlarr"
 		description="One connection that searches all of its indexers at once"
 		icon={Radar}

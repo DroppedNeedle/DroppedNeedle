@@ -7,6 +7,7 @@
 	in the narrow and medium looks.
 -->
 <script lang="ts">
+	import { settingsPath } from '$lib/features/settings/state/settingsPages';
 	import type {
 		AlbumRef,
 		ChartSection,
@@ -115,7 +116,7 @@
 			case 'listenbrainz':
 				return { name: 'ListenBrainz', href: '/profile#scrobbling' };
 			case 'jellyfin':
-				return authStore.isAdmin ? { name: 'Jellyfin', href: '/settings?tab=jellyfin' } : null;
+				return authStore.isAdmin ? { name: 'Jellyfin', href: settingsPath('jellyfin') } : null;
 			default:
 				return null;
 		}

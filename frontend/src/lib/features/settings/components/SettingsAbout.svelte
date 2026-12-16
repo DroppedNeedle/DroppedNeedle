@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import '$lib/shell/release-notes.css';
 	import {
@@ -58,7 +59,7 @@
 			</div>
 		</Card>
 	{:else if version}
-		<Card variant="bordered" class="relative overflow-hidden">
+		<Card variant="bordered" class="relative overflow-hidden" {@attach settingsBlock('version')}>
 			<div
 				class="absolute inset-0 bg-gradient-to-br from-primary/5 via-transparent to-accent/5 pointer-events-none"
 			></div>

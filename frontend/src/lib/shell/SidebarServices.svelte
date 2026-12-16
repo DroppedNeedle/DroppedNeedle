@@ -66,7 +66,7 @@
 			</a>
 		</li>
 	{:else if services.integrations.loaded && authStore.isAdmin}
-		<SidebarServiceHint label="YouTube" settingsTab="youtube">
+		<SidebarServiceHint label="YouTube" setting="youtube">
 			{#snippet icon()}<YouTubeIcon class="h-5 w-5 text-error" />{/snippet}
 		</SidebarServiceHint>
 	{/if}
@@ -99,7 +99,7 @@
 			</a>
 		</li>
 	{:else if services.integrations.loaded && authStore.isAdmin}
-		<SidebarServiceHint label="Jellyfin" settingsTab="jellyfin">
+		<SidebarServiceHint label="Jellyfin" setting="jellyfin">
 			{#snippet icon()}<JellyfinIcon class="h-5 w-5 text-info" />{/snippet}
 		</SidebarServiceHint>
 	{/if}
@@ -132,7 +132,7 @@
 			</a>
 		</li>
 	{:else if services.integrations.loaded && authStore.isAdmin}
-		<SidebarServiceHint label="Navidrome" settingsTab="navidrome">
+		<SidebarServiceHint label="Navidrome" setting="navidrome">
 			{#snippet icon()}<NavidromeIcon class="h-5 w-5 text-primary" />{/snippet}
 		</SidebarServiceHint>
 	{/if}
@@ -165,7 +165,7 @@
 			</a>
 		</li>
 	{:else if services.integrations.loaded && authStore.isAdmin}
-		<SidebarServiceHint label="Plex" settingsTab="plex">
+		<SidebarServiceHint label="Plex" setting="plex">
 			{#snippet icon()}<PlexIcon class="h-5 w-5 text-[rgb(var(--brand-plex))]" />{/snippet}
 		</SidebarServiceHint>
 	{/if}
@@ -194,7 +194,7 @@
 			</a>
 		</li>
 	{:else if services.integrations.loaded && authStore.isAdmin}
-		<SidebarServiceHint label="Local Files" settingsTab="library">
+		<SidebarServiceHint label="Local Files" setting="library-folders">
 			{#snippet icon()}<LocalFilesIcon class="h-5 w-5 text-accent" />{/snippet}
 		</SidebarServiceHint>
 	{/if}

@@ -1,9 +1,10 @@
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
+	import { settingsBlock } from './settingsLanding';
 	import { Puzzle } from 'lucide-svelte';
 
 	import { getPluginSourcesQuery } from '$lib/features/settings/queries/plugins/PluginSourceQueries.svelte';
 	import Card from '$lib/ui/Card.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 
 	import PluginHealthBadge from './PluginHealthBadge.svelte';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
@@ -29,7 +30,7 @@
 	<SettingsSabnzbd />
 	<SettingsNzbget />
 	<SettingsDeemix />
-	<Card variant="bordered">
+	<Card variant="bordered" {@attach settingsBlock('plugin-sources')}>
 		<div class="space-y-3">
 			<div>
 				<h3 class="dn-set-title">Plugin sources</h3>
@@ -44,7 +45,7 @@
 				<p class="text-sm text-muted">
 					No plugin sources installed.
 					<a
-						href={withBasePath('/settings?tab=plugins')}
+						href={settingsHref('installed-plugins')}
 						class="link link-hover font-semibold text-primary"
 					>
 						Configure in Plugins
@@ -77,7 +78,7 @@
 								<PluginHealthBadge health={source.health} />
 							</span>
 							<a
-								href={withBasePath('/settings?tab=plugins')}
+								href={settingsHref('installed-plugins')}
 								class="link link-hover whitespace-nowrap text-sm font-semibold text-primary"
 							>
 								Configure in Plugins

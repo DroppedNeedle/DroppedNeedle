@@ -17,14 +17,18 @@
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
+	import { settingsHref, type SettingsBlockId } from '../state/settingsPages';
+	import { settingsBlock } from './settingsLanding';
 
 	interface Props {
+		/** The block a link lands on. */
+		block: SettingsBlockId;
 		page: SectionPage;
 		title: string;
 		description: string;
 	}
 
-	let { page, title, description }: Props = $props();
+	let { block, page, title, description }: Props = $props();
 
 	const prefsQuery = getSectionPrefsQuery();
 
@@ -104,9 +108,14 @@
 		scheduleSave();
 	}
 
-	// The settings tab a requirement's switch lives on.
-	const settingsTab = (requires: string | null | undefined) =>
-		requires === 'sound_analysis' ? 'library' : requires;
+	// Where in Settings each requirement is switched on or set up.
+	const REQUIRED: Record<string, SettingsBlockId> = {
+		listenbrainz: 'listenbrainz',
+		library: 'library-folders',
+		sound_analysis: 'sound-analysis'
+	};
+	const settingsFor = (requires: string | null | undefined) =>
+		requires && Object.hasOwn(REQUIRED, requires) ? settingsHref(REQUIRED[requires]) : null;
 
 	// Scrobble accounts are each user's own, on /profile. Anything else is
 	// an admin's settings tab, so a member is told to ask instead.
@@ -114,8 +123,8 @@
 		if (requires === 'listenbrainz') {
 			return { href: withBasePath('/profile#scrobbling'), label: 'Connect ListenBrainz' };
 		}
-		if (!authStore.isAdmin) return null;
-		return { href: withBasePath(`/settings?tab=${settingsTab(requires)}`), label: 'Open settings' };
+		const href = authStore.isAdmin ? settingsFor(requires) : null;
+		return href ? { href, label: 'Open settings' } : null;
 	}
 
 	onDestroy(() => {
@@ -140,7 +149,7 @@
 			</div>
 		{/snippet}
 	</SettingsPaneHeader>
-	<Card variant="bordered">
+	<Card variant="bordered" {@attach settingsBlock(block)}>
 		{#if prefsQuery.isLoading && sections.length === 0}
 			<div class="flex justify-center items-center py-12">
 				<span class="loading loading-spinner loading-lg"></span>
@@ -185,13 +194,11 @@
 										disabled={!section.available}
 									/>
 									{#if !section.available && section.turned_off}
+										{@const href = authStore.isAdmin ? settingsFor(section.requires) : null}
 										<p class="mt-1 text-xs text-muted">
 											Turned off.
-											{#if authStore.isAdmin}
-												<a
-													href={withBasePath(`/settings?tab=${settingsTab(section.requires)}`)}
-													class="link inline-flex items-center gap-1 text-primary/80"
-												>
+											{#if href}
+												<a {href} class="link inline-flex items-center gap-1 text-primary/80">
 													Settings
 													<ExternalLink class="h-3 w-3" />
 												</a>

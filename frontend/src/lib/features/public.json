@@ -246,7 +246,8 @@
 		"queries/musicbrainz/types.ts",
 		"queries/plex.svelte.ts",
 		"queries/plugins/PluginSourceQueries.svelte.ts",
-		"queries/section-prefs.svelte.ts"
+		"queries/section-prefs.svelte.ts",
+		"state/settingsPages.ts"
 	],
 	"upgrade": [],
 	"year": ["components/YearHomeTicket.svelte", "components/YearReviewCard.svelte"],

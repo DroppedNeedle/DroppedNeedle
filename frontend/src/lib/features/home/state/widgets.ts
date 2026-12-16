@@ -14,6 +14,7 @@ import type {
 	ResolvedPageLayoutDocument,
 	UnavailableReason
 } from '../queries/layouts.svelte';
+import { settingsHref } from '$lib/features/settings/state/settingsPages';
 
 const ALL_WIDTHS: readonly BoardWidth[] = ['quarter', 'half', 'three_quarter', 'full'];
 const NON_FULL_WIDTHS: readonly BoardWidth[] = ['quarter', 'half', 'three_quarter'];
@@ -166,7 +167,7 @@ export function unavailableText(
 			return {
 				unavailableReason: 'Needs a library',
 				unavailableFix: isAdmin
-					? { label: 'Settings', href: withBasePath('/settings?tab=library') }
+					? { label: 'Settings', href: settingsHref('library-folders') }
 					: undefined
 			};
 		case 'source_gone':

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { ArrowDown, ArrowUp, Plus, X } from 'lucide-svelte';
 	import {
@@ -126,7 +127,7 @@
 		title="Edition preferences"
 		description="Most albums come in several editions: the original CD, a remaster, a deluxe set, a vinyl pressing. DroppedNeedle picks the edition that fits your files best. When two editions fit equally well, or when you request an album you don't have yet, it uses these preferences. An edition you pick yourself always wins."
 	/>
-	<Card>
+	<Card {@attach settingsBlock('edition-choice')}>
 		<div class="flex flex-col gap-4">
 			<QueryBoundary query={section} what="the edition preferences">
 				{#snippet children(draft)}

@@ -11,16 +11,14 @@
 		getImportFolderSettingsQuery,
 		getImportFolderStatusQuery
 	} from '$lib/features/settings/queries/SectionSettingsQueries.svelte';
-	import { IMPORT_FOLDER_ANCHOR, describeImportFolder } from './importFolderStatus';
+	import { describeImportFolder } from './importFolderStatus';
+	import { settingsBlock } from './settingsLanding';
 
 	interface Props {
-		// Whether the settings drawn above this card have loaded: until then a
-		// scroll to the card lands short of it.
-		aboveReady?: boolean;
 		// A folder the setup guide found, filled in while none is set.
 		suggested?: string;
 	}
-	let { aboveReady = true, suggested }: Props = $props();
+	let { suggested }: Props = $props();
 
 	const section = createSettingsSection(
 		getImportFolderSettingsQuery(),
@@ -35,23 +33,12 @@
 	);
 	const statusQuery = getImportFolderStatusQuery();
 
-	// A link from the Downloads page lands here once the tab has drawn.
-	let card = $state<HTMLElement | null>(null);
-	let landed = false;
-	$effect(() => {
-		if (landed || !aboveReady || !card) return;
-		landed = true;
-		if (window.location.hash !== `#${IMPORT_FOLDER_ANCHOR}`) return;
-		const target = card;
-		requestAnimationFrame(() => target.scrollIntoView({ block: 'start' }));
-	});
-
 	const status = $derived(statusQuery.data ? describeImportFolder(statusQuery.data) : null);
 	const overlapPath = $derived(statusQuery.data?.overlap_path ?? null);
 	const overlapName = $derived(overlapPath?.split('/').filter(Boolean).pop() ?? null);
 </script>
 
-<section id={IMPORT_FOLDER_ANCHOR} bind:this={card} class="scroll-mt-20">
+<section {@attach settingsBlock('import-folder')}>
 	<Card as="div" variant="bordered">
 		<div class="flex flex-col gap-4">
 			<div class="space-y-1">

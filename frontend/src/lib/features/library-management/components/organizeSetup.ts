@@ -3,6 +3,7 @@
 // which folders are left alone.
 
 import type { LibraryManagementRootOverrides } from '$lib/features/library-management/queries/types';
+import { settingsPath } from '$lib/features/settings/state/settingsPages';
 
 export interface SetupFolder {
 	id: string;
@@ -167,7 +168,7 @@ export function setupBand(folders: SetupFolder[], profileName: (id: string) => s
 				full: text,
 				link: 'Settings',
 				linkName: 'Library folders in Settings',
-				href: '/settings?tab=library'
+				href: settingsPath('library-folders')
 			}
 		};
 	}

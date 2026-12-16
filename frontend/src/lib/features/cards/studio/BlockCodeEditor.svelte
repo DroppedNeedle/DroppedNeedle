@@ -6,6 +6,7 @@
 	storage, plugin routes and named feeds, plus Use card sources), and Console.
 -->
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { untrack } from 'svelte';
 	import { ArrowLeft, ClipboardPaste, Copy, Play, Sparkles } from 'lucide-svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
@@ -16,7 +17,6 @@
 	import Tabs from '$lib/ui/Tabs.svelte';
 	import TextAreaField from '$lib/ui/TextAreaField.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 	import { CardBridgeError } from '../bridge/errors';
 	import { cardConsole } from '../console/log.svelte';
 	import { buildBlockAgentSkill, skillSize, type SkillNamedFeed } from '../make/agentSkill';
@@ -465,11 +465,7 @@
 								<p class="dn-bce__notice-title">{label}</p>
 								<p class="dn-bce__notice-copy">{FRAME_CSP_OFF}</p>
 								{#if authStore.isAdmin}
-									<Button
-										variant="caps-link"
-										size="xs"
-										href={withBasePath('/settings?tab=security')}
-									>
+									<Button variant="caps-link" size="xs" href={settingsHref('content-policy')}>
 										Security settings
 									</Button>
 								{/if}

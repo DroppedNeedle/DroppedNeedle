@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { onMount } from 'svelte';
 	import { CalendarClock, Settings, Users } from 'lucide-svelte';
 	import EventCityManager from '$lib/features/following/components/EventCityManager.svelte';
@@ -128,7 +129,7 @@
 						variant="primary"
 						size="display-sm"
 						icon={Settings}
-						href={withBasePath('/settings?tab=events')}
+						href={settingsHref('live-events')}
 					>
 						Open Settings
 					</Button>

@@ -5,6 +5,7 @@
 	phone's bottom bar.
 -->
 <script lang="ts">
+	import { settingsPageHref } from '$lib/features/settings/state/settingsPages';
 	import type { Snippet } from 'svelte';
 	import { ExternalLink, EyeOff, Trash2, Undo2 } from 'lucide-svelte';
 	import { ApiError } from '$lib/api/errors';
@@ -20,7 +21,6 @@
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 	import type { EditionPlan } from '$lib/features/library/queries/EditionQueries.svelte';
 	import EditionCompare from './EditionCompare.svelte';
 	import EditionDetailSkeleton from './EditionDetailSkeleton.svelte';
@@ -280,9 +280,7 @@
 							<p class="text-sm text-muted">
 								{NO_SOURCE_SENTENCE}
 								{#if authStore.isAdmin}
-									<a class="link" href={withBasePath('/settings?tab=download-client')}>
-										Download settings
-									</a>
+									<a class="link" href={settingsPageHref('download-client')}> Download settings </a>
 								{:else}
 									Ask an admin to set up a download source.
 								{/if}

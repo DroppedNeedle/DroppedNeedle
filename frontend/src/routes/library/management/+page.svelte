@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { FolderCog } from 'lucide-svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
@@ -13,7 +14,6 @@
 	import { getTargetLibrarySettingsQuery } from '$lib/features/library-management/queries/LibraryPolicyQueries.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 
 	const settingsQuery = getTargetLibrarySettingsQuery(() => authStore.isAdmin);
 	const roots = $derived(settingsQuery.data?.library_roots ?? []);
@@ -88,9 +88,7 @@
 									{activeTab === 'organize'
 										? 'No files change while it is off. Turn it on in'
 										: 'Automatic organizing is paused. Turn it on in'}
-									<a class="link link-primary" href={withBasePath('/settings?tab=library')}>
-										Settings
-									</a>
+									<a class="link link-primary" href={settingsHref('library-folders')}> Settings </a>
 									{activeTab === 'organize' ? 'to organize files again.' : 'to manage rule sets.'}
 								</p>
 							</div>

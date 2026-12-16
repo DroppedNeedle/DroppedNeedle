@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { ApiError } from '$lib/api/errors';
 	import {
@@ -97,7 +98,7 @@
 		title="Cache management"
 		description="Provider data and images are kept on disk. Anything cleared is fetched again on demand."
 	/>
-	<Card>
+	<Card {@attach settingsBlock('cached-data')}>
 		{#if statsQuery.isPending}
 			<div class="flex justify-center items-center py-12">
 				<span class="loading loading-spinner loading-lg"></span>

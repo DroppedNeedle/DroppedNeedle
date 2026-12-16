@@ -4,6 +4,7 @@
 	the server refuses marks the lines the server named.
 -->
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import {
 		createSaveSiteAppearanceMutation,
 		getSiteAppearanceQuery,
@@ -99,7 +100,7 @@
 		title="Appearance"
 		description="Site CSS applies to everyone, under each person's own CSS."
 	/>
-	<Card variant="bordered" as="section">
+	<Card variant="bordered" as="section" {@attach settingsBlock('site-css')}>
 		<QueryBoundary query={section} what="the site appearance">
 			{#snippet children(draft)}
 				<div class="space-y-5">

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { APP_PASSWORD_CAP } from '$lib/features/profile/queries/connect-apps.svelte';
 	import { ChevronDown, Copy, Plus, Trash2, TriangleAlert, Wifi } from 'lucide-svelte';
 	import JellyfinIcon from '$lib/media/icons/JellyfinIcon.svelte';
@@ -25,7 +26,6 @@
 	import Input from '$lib/ui/Input.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 
 	const settingsQuery = getConnectAppsSettingsQuery();
 	const passwordsQuery = getAppPasswordsQuery();
@@ -154,7 +154,7 @@
 				{#if isAdmin}
 					<p>
 						Streaming isn't turned on yet. You can still create an app-password below, then
-						<a href={withBasePath('/settings?tab=connect-apps')} class="link link-accent">
+						<a href={settingsHref('music-apps')} class="link link-accent">
 							enable it in Settings
 						</a>.
 					</p>

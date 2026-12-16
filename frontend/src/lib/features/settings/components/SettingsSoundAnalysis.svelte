@@ -4,6 +4,7 @@
 	background work and keeps what is analysed serving.
 -->
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import { Pause, Play, Clock } from 'lucide-svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
@@ -69,7 +70,7 @@
 	}
 </script>
 
-<Card as="section" variant="bordered">
+<Card as="section" variant="bordered" {@attach settingsBlock('sound-analysis')}>
 	<div class="flex flex-col gap-4">
 		<div class="flex flex-wrap items-center justify-between gap-2">
 			<h3 class="font-semibold">Sound analysis</h3>

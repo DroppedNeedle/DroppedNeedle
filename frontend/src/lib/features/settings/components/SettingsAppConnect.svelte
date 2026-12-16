@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import { Plus, Smartphone, Trash2 } from 'lucide-svelte';
 
 	import {
@@ -53,7 +54,7 @@
 	);
 </script>
 
-<Card variant="bordered">
+<Card variant="bordered" {@attach settingsBlock('sign-in-from-apps')}>
 	{#snippet header()}
 		<CardTitle as="h3" class="text-base">
 			<Smartphone class="h-4 w-4" aria-hidden="true" />

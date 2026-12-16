@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { SECRET_MASK } from '$lib/ui/secretMask';
 	import { onDestroy } from 'svelte';
@@ -161,7 +162,7 @@
 		title="Plex"
 		description="Connect Plex to browse your library, play music, and keep your listening history in sync."
 	/>
-	<Card variant="bordered">
+	<Card variant="bordered" {@attach settingsBlock('plex')}>
 		<QueryBoundary query={section} what="the Plex settings">
 			{#snippet children(draft)}
 				<div class="space-y-4">

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { onMount, onDestroy } from 'svelte';
 	import { browser } from '$app/environment';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
@@ -530,7 +531,7 @@
 					<p class="text-sm text-muted">
 						{#if authStore.isAdmin}
 							Add a music folder in <a
-								href={withBasePath('/settings?tab=library')}
+								href={settingsHref('library-folders')}
 								class="link link-accent"
 							>
 								Settings &rarr; Library

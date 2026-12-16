@@ -14,6 +14,7 @@
 	which asks for its album at once.
 -->
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { onDestroy } from 'svelte';
 	import { formatDurationSec, isValidMbid } from '$lib/utils/formatting';
 	import { part } from '$lib/ui/parts';
@@ -448,7 +449,7 @@
 								{/if}
 								{#if unplayableReason === 'converting_off' && authStore.isAdmin}
 									<a
-										href={withBasePath('/settings?tab=connect-apps')}
+										href={settingsHref('music-apps')}
 										class="dn-player__link max-sm:inline-flex max-sm:items-center max-sm:self-stretch max-sm:underline"
 									>
 										Turn on<span class="sm:hidden">&nbsp;transcoding</span>

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import { untrack } from 'svelte';
 	import { CircleCheckBig, TriangleAlert } from 'lucide-svelte';
 	import { ApiError } from '$lib/api/errors';
@@ -92,7 +93,7 @@
 	}
 </script>
 
-<Card as="section" variant="bordered">
+<Card as="section" variant="bordered" {@attach settingsBlock('library-folders')}>
 	{#if authStore.isAdmin}
 		<QueryBoundary query={section} what="the library settings">
 			{#snippet loading()}
@@ -129,7 +130,7 @@
 
 					<div class="divider my-0"></div>
 
-					<section class="space-y-4">
+					<section class="space-y-4" {@attach settingsBlock('file-naming')}>
 						<ScriptWorkbench
 							kind="import_naming"
 							label="Import naming script"
@@ -137,7 +138,7 @@
 							bind:value={draft.naming_script}
 							error={section.fieldError('naming_script', 'Import naming script')}
 						/>
-						<div class="space-y-3 pt-1">
+						<div class="space-y-3 pt-1" {@attach settingsBlock('on-import')}>
 							<p class="text-xs text-muted">
 								These import options apply when automatic Library Management is off for the
 								destination folder.
@@ -167,7 +168,7 @@
 
 					<div class="divider my-0"></div>
 
-					<div class="space-y-4">
+					<div class="space-y-4" {@attach settingsBlock('acoustid')}>
 						<SecretField
 							label="AcoustID application key"
 							mask={SECRET_MASK}

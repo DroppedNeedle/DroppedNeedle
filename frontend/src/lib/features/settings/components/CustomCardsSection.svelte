@@ -7,6 +7,7 @@
 	the choice and save with it; while off, one line says what is kept.
 -->
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import {
 		createSaveCustomCardsSettingsMutation,
 		getCustomCardUsageQuery,
@@ -39,7 +40,7 @@
 	});
 </script>
 
-<Card variant="bordered">
+<Card variant="bordered" {@attach settingsBlock('code-cards')}>
 	<h2 class="dn-set-title">Custom cards</h2>
 	<p class="text-sm text-muted">Code cards run their own HTML and JS, sealed off from the app.</p>
 	<QueryBoundary query={section} what="the custom card settings">

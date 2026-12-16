@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from './settingsLanding';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import { SECRET_MASK } from '$lib/ui/secretMask';
 	import {
@@ -39,7 +40,7 @@
 		title="YouTube"
 		description="Enable YouTube features across the app: manage album links, search YouTube, and optionally enable the API for automatic link generation."
 	/>
-	<Card variant="bordered">
+	<Card variant="bordered" {@attach settingsBlock('youtube')}>
 		<QueryBoundary query={section} what="the YouTube settings">
 			{#snippet children(draft)}
 				<div class="space-y-6">

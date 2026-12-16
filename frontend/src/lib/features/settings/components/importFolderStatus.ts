@@ -2,9 +2,6 @@ import type { ImportFolderStatus } from '$lib/features/settings/queries/SectionS
 
 export type ImportFolderTone = 'neutral' | 'info' | 'success' | 'warning';
 
-/** Where the import folder card sits, so a link can land on it. */
-export const IMPORT_FOLDER_ANCHOR = 'import-folder';
-
 const OVERLAPS: Record<NonNullable<ImportFolderStatus['overlap']>, string> = {
 	library: 'Overlaps a library folder',
 	recycle_bin: 'Overlaps the recycle bin',

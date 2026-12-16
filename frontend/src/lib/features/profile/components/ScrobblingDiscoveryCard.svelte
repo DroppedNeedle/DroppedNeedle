@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import {
 		Radio,
 		Music,
@@ -13,7 +14,6 @@
 	import { ApiError } from '$lib/api/errors';
 	import { getIntegrationStatusQuery } from '$lib/features/home/queries/home.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 	import { getConnectionsQuery } from '$lib/features/profile/queries/ConnectionsQuery.svelte';
 	import {
 		createConnectListenBrainzMutation,
@@ -671,7 +671,7 @@
 				<p class="mt-2 px-1 text-xs text-muted">
 					Last.fm is off on this server.
 					{#if authStore.isAdmin}
-						<a class="link" href={withBasePath('/settings?tab=lastfm')}>Settings &gt; Last.fm</a>
+						<a class="link" href={settingsHref('lastfm')}>Settings &gt; Last.fm</a>
 					{/if}
 				</p>
 			{/if}

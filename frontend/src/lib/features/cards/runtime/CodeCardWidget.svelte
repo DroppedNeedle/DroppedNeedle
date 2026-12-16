@@ -5,11 +5,11 @@
 	frame (`plain`, `bordered`, or `paper`), and mounts `CodeCardFrame`.
 -->
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import Button from '$lib/ui/Button.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import type { BoardLook, BoardWidth } from '$lib/ui/board/layout';
 	import { authStore } from '$lib/stores/authStore.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 	import {
 		getCardQuery,
 		type CardCapabilities,
@@ -81,7 +81,7 @@
 			<p class="dn-code-widget-title">{title}</p>
 			<p class="dn-code-widget-copy">{FRAME_CSP_OFF}</p>
 			{#if authStore.isAdmin}
-				<Button variant="caps-link" size="xs" href={withBasePath('/settings?tab=security')}>
+				<Button variant="caps-link" size="xs" href={settingsHref('content-policy')}>
 					Security settings
 				</Button>
 			{/if}

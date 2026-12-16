@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsBlock } from '../settingsLanding';
 	import NumberField from '$lib/ui/NumberField.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 
@@ -40,7 +41,11 @@
 	});
 </script>
 
-<details class="collapse collapse-arrow border border-base-300 bg-base-200/40" bind:open>
+<details
+	class="collapse collapse-arrow border border-base-300 bg-base-200/40"
+	bind:open
+	{@attach settingsBlock('download-behaviour')}
+>
 	<summary class="collapse-title text-sm font-medium">Download behavior (advanced)</summary>
 	<div class="collapse-content flex flex-col gap-4">
 		<div class="grid gap-4 sm:grid-cols-2">

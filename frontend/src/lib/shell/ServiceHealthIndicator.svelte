@@ -6,6 +6,7 @@
 </script>
 
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { Activity, TriangleAlert } from 'lucide-svelte';
 	import { getSystemHealthQuery } from '$lib/features/settings/queries/system.svelte';
 	import { toastStore } from '$lib/stores/toast';
@@ -16,7 +17,6 @@
 	import { getAdminProblemsQuery } from '$lib/features/health/queries/problems.svelte';
 	import { countBySeverity, describeProblem } from '$lib/features/health/components/problemText';
 	import { authStore } from '$lib/stores/authStore.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 
 	interface Props {
 		/** On a phone, the admin's mark is its icon alone: the bar has no room for its words. */
@@ -36,7 +36,6 @@
 	const problems = $derived(problemsQuery.data?.problems ?? []);
 	const counts = $derived(countBySeverity(problems));
 	const lookAt = $derived(counts.warning + counts.info);
-	const HEALTH_TAB = '/settings?tab=health';
 	const degraded = $derived<ServiceHealthItem[]>(query.data?.degraded ?? []);
 	const hasDegradation = $derived(degraded.length > 0);
 
@@ -143,7 +142,7 @@
 						{/each}
 					</ul>
 					<div class="border-t border-base-200 px-4 py-2.5">
-						<Button variant="ghost" size="xs" href={withBasePath(HEALTH_TAB)} onclick={close}>
+						<Button variant="ghost" size="xs" href={settingsHref('status')} onclick={close}>
 							See all problems
 						</Button>
 					</div>

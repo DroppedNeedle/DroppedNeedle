@@ -4,12 +4,12 @@
 	else is told an admin can connect it.
 -->
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { ArrowRight, CirclePlay, Disc3, Download, Info, Link } from 'lucide-svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import Illustration from '$lib/ui/Illustration.svelte';
 	import type { RemoteSourceDescriptor } from '$lib/features/remote-library/queries/remoteSources';
-	import { withBasePath } from '$lib/utils/basePath';
 
 	interface Props {
 		remote: RemoteSourceDescriptor;
@@ -48,7 +48,7 @@
 				variant="primary"
 				size="display"
 				icon={Link}
-				href={withBasePath(`/settings?tab=${remote.source}`)}
+				href={settingsHref(remote.source)}
 				class="ns__go"
 			>
 				Set up {remote.label}

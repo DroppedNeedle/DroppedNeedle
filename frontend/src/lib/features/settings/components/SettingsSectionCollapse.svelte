@@ -1,8 +1,12 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import type { KitIcon } from '$lib/ui/Button.svelte';
+	import type { SettingsBlockId } from '../state/settingsPages';
+	import { settingsBlock } from './settingsLanding';
 
 	type Props = {
+		/** The block a link lands on; landing opens the section. */
+		block: SettingsBlockId;
 		title: string;
 		description: string;
 		icon: KitIcon;
@@ -16,6 +20,7 @@
 	};
 
 	let {
+		block,
 		title,
 		description,
 		icon: Icon,
@@ -34,7 +39,13 @@
 	});
 </script>
 
-<div class="collapse collapse-arrow bg-base-200 rounded-box">
+<div
+	class="collapse collapse-arrow bg-base-200 rounded-box"
+	{@attach settingsBlock(block, () => {
+		if (radio) radio.checked = true;
+		isOpen = true;
+	})}
+>
 	<input
 		bind:this={radio}
 		type="radio"

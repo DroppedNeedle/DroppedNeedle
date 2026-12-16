@@ -1,11 +1,11 @@
 <script lang="ts">
+	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import '$lib/shell/release-notes.css';
 	import { goto } from '$app/navigation';
 	import { dismissWhatsNew } from '$lib/stores/version.svelte';
 	import SafeHtml from '$lib/ui/SafeHtml.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 	import { Sparkles, ExternalLink } from 'lucide-svelte';
 	import type { GitHubRelease } from '$lib/shell/version.svelte';
 
@@ -38,7 +38,7 @@
 
 	function handleViewChangelog() {
 		close();
-		goto(withBasePath('/settings?tab=about'));
+		goto(settingsHref('version'));
 	}
 </script>
 

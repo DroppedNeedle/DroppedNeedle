@@ -15,14 +15,15 @@
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import TextField from '$lib/ui/TextField.svelte';
 	import { createSettingsSection } from '$lib/ui/settingsSection.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 	import { fillConnection, useSuggestion } from './setup/suggest.svelte';
 
+	import { settingsHref, type SettingsBlockId } from '../state/settingsPages';
 	import DownloadClientCard from './DownloadClientCard.svelte';
 
 	type Section = ReturnType<typeof createSettingsSection<T>>;
 
 	interface Props {
+		block: SettingsBlockId;
 		name: string;
 		suggested?: string;
 		configQuery: Parameters<typeof createSettingsSection<T>>[0];
@@ -47,6 +48,7 @@
 	}
 
 	let {
+		block,
 		name,
 		suggested,
 		configQuery,
@@ -121,6 +123,7 @@
 	{/snippet}
 	{#snippet children(draft)}
 		<DownloadClientCard
+			{block}
 			open={suggested !== undefined}
 			title={name}
 			sourceLabel="Usenet"
@@ -141,7 +144,7 @@
 							{name} downloads the NZBs your indexers find - with none set up, Usenet search returns nothing
 							and this client stays idle.
 						</p>
-						<a class="link link-warning font-medium" href={withBasePath('/settings?tab=indexers')}>
+						<a class="link link-warning font-medium" href={settingsHref('usenet-search')}>
 							Add an indexer →
 						</a>
 					</div>
