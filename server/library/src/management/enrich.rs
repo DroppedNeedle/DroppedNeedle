@@ -350,6 +350,12 @@ pub fn naming_scripts_read(pinned: &super::models::PinnedProfile, names: &[&str]
             || super::script::compile_naming(&rule.template)
                 .ok()
                 .is_some_and(|segments| segments.into_iter().any(segment_reads))
+            || rule
+                .multi_disc_template
+                .as_deref()
+                .filter(|source| !source.trim().is_empty())
+                .and_then(|source| super::script::compile_naming(source).ok())
+                .is_some_and(|segments| segments.into_iter().any(segment_reads))
     })
 }
 

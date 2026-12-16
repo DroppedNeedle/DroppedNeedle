@@ -49,6 +49,8 @@ export const LibraryManagementQueryKeyFactory = {
 		[...LibraryManagementQueryKeyFactory.user(userId), 'sample-receipt', fingerprint] as const,
 	scriptPreview: (kind: string, source: string) =>
 		key(ADMIN, 'library-management', 'script-preview', kind, source),
+	namingRulesPreview: (fingerprint: string) =>
+		key(ADMIN, 'library-management', 'naming-rules-preview', fingerprint),
 	settings: (userId: UserId) =>
 		[...LibraryManagementQueryKeyFactory.user(userId), 'settings'] as const,
 	profile: (userId: UserId, profileId: string) =>

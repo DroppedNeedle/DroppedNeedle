@@ -19,7 +19,7 @@ use super::script::{validate_naming_language, validate_tagging_language};
 use droppedneedle_kernel::runtime_config::sections::{
     FieldMode, LibraryManagement, LibraryManagementProfile, LibraryManagementRootAssignment,
     LibraryManagementRootOverrides, ManagedField, MultiDiscNamingMode, NamingScript,
-    OrganizationManagementSettings, TaggingScript,
+    OrganizationManagementSettings, PathCompatibilitySettings, TaggingScript,
 };
 use droppedneedle_kernel::runtime_config::settings_error::SettingsError;
 
@@ -588,6 +588,27 @@ impl Compile<'_> {
                 }),
         }
     }
+
+    fn path_rule_multi_disc_template(
+        &self,
+        profile_id: &str,
+        rule: &droppedneedle_kernel::runtime_config::sections::PathRule,
+    ) -> bool {
+        match self {
+            Self::All => true,
+            Self::None => false,
+            Self::ChangedFrom(current) => !current
+                .profiles
+                .iter()
+                .find(|profile| profile.id == profile_id)
+                .is_some_and(|profile| {
+                    profile.organization.path_rules.iter().any(|stored| {
+                        stored.id == rule.id
+                            && stored.multi_disc_template == rule.multi_disc_template
+                    })
+                }),
+        }
+    }
 }
 
 /// Normalize, validate, and populate deterministic derived revisions, for
@@ -1002,11 +1023,23 @@ fn validate_profile_blocks(
         let condition_label = format!("Path rule \"{}\"", rule.label);
         rule.condition = validate_script_source(&rule.condition, &condition_label)?;
         rule.template = validate_script_source(&rule.template, &condition_label)?;
+        rule.multi_disc_template = rule
+            .multi_disc_template
+            .take()
+            .filter(|source| !source.trim().is_empty());
+        if let Some(source) = &mut rule.multi_disc_template {
+            *source = validate_script_source(source, &condition_label)?;
+        }
         if compile.path_rule_condition(&profile_id, rule) {
             super::script::validate_path_rule_condition(&rule.condition, &condition_label)?;
         }
         if compile.path_rule_template(&profile_id, rule) {
             validate_naming_language(&rule.template, &condition_label)?;
+        }
+        if compile.path_rule_multi_disc_template(&profile_id, rule)
+            && let Some(source) = &rule.multi_disc_template
+        {
+            validate_naming_language(source, &condition_label)?;
         }
     }
     if organization.sidecar_patterns.len() > 100 {
@@ -1025,7 +1058,14 @@ fn validate_profile_blocks(
     {
         return Err(invalid("Sidecar patterns cannot contain duplicates."));
     }
-    let compatibility = &organization.compatibility;
+    validate_path_compatibility(&organization.compatibility)?;
+    Ok(())
+}
+
+/// Check path compatibility limits and separator replacement.
+pub(crate) fn validate_path_compatibility(
+    compatibility: &PathCompatibilitySettings,
+) -> Result<(), SettingsError> {
     if compatibility.separator_replacement.chars().count() != 1
         || matches!(
             compatibility.separator_replacement.as_str(),
@@ -1086,4 +1126,72 @@ pub fn validate_preset_provenance(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::management::settings::initial_settings;
+    use droppedneedle_kernel::runtime_config::sections::PathRule;
+
+    #[test]
+    fn path_rule_multi_disc_template_normalizes_blank_and_respects_changed_from() {
+        let mut settings = initial_settings();
+        let profile_id = settings.default_profile_id.clone();
+        settings.profiles[0].organization.path_rules = vec![PathRule {
+            id: "rule-live".to_owned(),
+            label: "Live".to_owned(),
+            condition: "contains(secondary_release_types, \"Live\")".to_owned(),
+            template: "Live/{albumartist}/{album}/{track:02d} - {title}.{ext}".to_owned(),
+            multi_disc_template: Some("   \t ".to_owned()),
+        }];
+
+        // `normalize_stored` strips whitespace-only `multi_disc_template` to `None`.
+        let mut stored = settings.clone();
+        normalize_stored(&mut stored).expect("stored normalizes");
+        let stored_profile = stored
+            .profiles
+            .iter()
+            .find(|p| p.id == settings.profiles[0].id)
+            .expect("profile");
+        assert_eq!(
+            stored_profile.organization.path_rules[0].multi_disc_template,
+            None
+        );
+
+        // `normalize` strips whitespace-only `multi_disc_template` to `None`.
+        normalize(&mut settings).expect("normalize succeeds");
+        let prof = settings
+            .profiles
+            .iter()
+            .find(|p| p.id == stored_profile.id)
+            .expect("profile");
+        assert_eq!(prof.organization.path_rules[0].multi_disc_template, None);
+
+        // Invalid `multi_disc_template` is rejected on `normalize` and on `normalize_changes` when edited.
+        let mut bad = settings.clone();
+        bad.profiles
+            .iter_mut()
+            .find(|p| p.id == profile_id)
+            .expect("default profile")
+            .organization
+            .path_rules = vec![PathRule {
+            id: "rule-bad".to_owned(),
+            label: "Bad".to_owned(),
+            condition: "is_multi_disc".to_owned(),
+            template: "{albumartist}/{title}.{ext}".to_owned(),
+            multi_disc_template: Some("{albumartist}/{no_such_var}.{ext}".to_owned()),
+        }];
+        let err = normalize(&mut bad.clone()).expect_err("unknown var rejected");
+        assert!(err.to_string().contains("no_such_var"), "{err}");
+        let err = normalize_changes(&mut bad.clone(), &settings)
+            .expect_err("edited invalid multi_disc_template rejected");
+        assert!(err.to_string().contains("no_such_var"), "{err}");
+
+        // Unchanged invalid stored `multi_disc_template` does not block unrelated saves.
+        let mut unrelated = bad.clone();
+        unrelated.undo_retention_days = 14;
+        normalize_changes(&mut unrelated, &bad)
+            .expect("unchanged stored multi_disc_template is not recompiled");
+    }
 }

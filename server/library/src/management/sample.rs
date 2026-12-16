@@ -307,13 +307,14 @@ fn validate_and_pin_draft(
         _ => None,
     };
 
+    let mut profile = profile.clone();
     if profile.organization.path_rules.len() > 100 {
         return Err(ManagementError::Invalid(
             "A profile has too many path rules.".to_owned(),
         ));
     }
     let mut rule_ids = BTreeSet::new();
-    for rule in &profile.organization.path_rules {
+    for rule in &mut profile.organization.path_rules {
         let id = rule.id.trim();
         if id.is_empty() || id.len() > 120 || id.contains('\0') {
             return Err(ManagementError::Invalid(
@@ -330,8 +331,17 @@ fn validate_and_pin_draft(
         } else {
             format!("Path rule \"{}\"", rule.label.trim())
         };
+        rule.multi_disc_template = rule
+            .multi_disc_template
+            .take()
+            .filter(|source| !source.trim().is_empty());
+        let multi_disc_too_long = rule
+            .multi_disc_template
+            .as_deref()
+            .is_some_and(|source| source.chars().count() > MAX_SOURCE_CHARACTERS);
         if rule.condition.chars().count() > MAX_SOURCE_CHARACTERS
             || rule.template.chars().count() > MAX_SOURCE_CHARACTERS
+            || multi_disc_too_long
         {
             return Err(ManagementError::Invalid(format!(
                 "{label} is longer than {MAX_SOURCE_CHARACTERS} characters."
@@ -341,6 +351,10 @@ fn validate_and_pin_draft(
             .map_err(|error| ManagementError::Invalid(error.to_string()))?;
         validate_naming_language(&rule.template, &label)
             .map_err(|error| ManagementError::Invalid(error.to_string()))?;
+        if let Some(multi) = rule.multi_disc_template.as_deref() {
+            validate_naming_language(multi, &label)
+                .map_err(|error| ManagementError::Invalid(error.to_string()))?;
+        }
     }
 
     let mut resolved_tagging = Vec::with_capacity(profile.metadata.tagging_script_ids.len());
@@ -370,7 +384,7 @@ fn validate_and_pin_draft(
     }
 
     Ok(PinnedProfile {
-        profile: profile.clone(),
+        profile,
         naming_script,
         multi_disc_naming_script,
         tagging_scripts: resolved_tagging,
@@ -790,8 +804,13 @@ fn build_synthetic_receipt(pinned: &PinnedProfile) -> ManagementSampleReceiptRes
         .cloned()
         .or_else(|| example.release.artists.first().map(|a| a.name.clone()))
         .unwrap_or_default();
+    let extension = script::cased_extension(
+        example.format,
+        profile.organization.compatibility.extension_case,
+    );
+    let multi_disc = profile::is_multi_disc(&example.release);
     let facts = NamingFacts {
-        extension: example.format,
+        extension: &extension,
         codec: example.format,
         bit_rate: example.header.bitrate_kbps.map(i64::from),
         sample_rate: example.header.sample_rate.map(i64::from),
@@ -813,25 +832,27 @@ fn build_synthetic_receipt(pinned: &PinnedProfile) -> ManagementSampleReceiptRes
             .and_then(|a| a.disambiguation.clone())
             .unwrap_or_default(),
         primary_album_artist,
+        release_types: profile::release_types(&example.release),
+        is_multi_disc: multi_disc,
     };
     let variables = profile::naming_variables(&after, &facts);
-    let mut template_source = pinned.naming_script.source.as_str();
-    for rule in &profile.organization.path_rules {
-        if let Ok(expr) = script::compile_expression(&rule.condition, 1, 1)
-            && let Ok(val) = script::evaluate(&expr, &variables, &mut script::Budget::default())
-            && val.truthy()
-        {
-            template_source = rule.template.as_str();
-            break;
-        }
-    }
+    let compiled = CompiledScripts::new(pinned);
+    let mut budget = script::Budget::default();
     let after_rel = if profile.organization.rename_enabled || profile.organization.move_enabled {
-        match script::render_path(
-            template_source,
-            &variables,
-            &profile.organization.compatibility,
-            "/music",
-        ) {
+        let rendered = match compiled.select_template(pinned, &variables, multi_disc, &mut budget) {
+            Ok(selected) => match selected.template {
+                Ok(segments) => script::render_compiled_path(
+                    segments,
+                    &variables,
+                    &profile.organization.compatibility,
+                    "/music",
+                ),
+                Err(fault) => Err(fault.clone()),
+            },
+            Err(profile::RuleConditionFault::Compile { fault, .. }) => Err(fault.clone()),
+            Err(profile::RuleConditionFault::Eval { fault, .. }) => Err(fault),
+        };
+        match rendered {
             Ok(rendered) => {
                 let rendered_path = std::path::Path::new(&rendered);
                 let source_path = std::path::Path::new(&before_rel);
@@ -975,5 +996,60 @@ fn build_synthetic_receipt(pinned: &PinnedProfile) -> ManagementSampleReceiptRes
             changed_fields: identity_changed_fields.into_iter().collect(),
             deferred: acoustid_enabled || mb_deferred,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::management::settings::initial_settings;
+    use droppedneedle_kernel::runtime_config::sections::PathRule;
+
+    #[test]
+    fn draft_validation_and_synthetic_receipt_handle_path_rule_multi_disc_template() {
+        let settings = initial_settings();
+        let mut profile = settings
+            .profiles
+            .iter()
+            .find(|p| p.id == super::super::settings::NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID)
+            .expect("default profile")
+            .clone();
+        profile.organization.rename_enabled = true;
+        profile.organization.move_enabled = true;
+        profile.organization.path_rules = vec![PathRule {
+            id: "rule-album".to_owned(),
+            label: "Albums".to_owned(),
+            condition: "equals(primary_release_type, \"Album\")".to_owned(),
+            template: "Albums/{albumartist}/{album}/{track:02d} - {title}.{ext}".to_owned(),
+            multi_disc_template: Some("   ".to_owned()),
+        }];
+
+        let pinned = validate_and_pin_draft(
+            &profile,
+            &settings.naming_scripts,
+            &settings.tagging_scripts,
+        )
+        .expect("blank multi_disc_template normalizes to None");
+        assert_eq!(
+            pinned.profile.organization.path_rules[0].multi_disc_template,
+            None
+        );
+
+        let receipt = build_synthetic_receipt(&pinned);
+        assert!(receipt.blockers.is_empty(), "{:?}", receipt.blockers);
+        assert_eq!(
+            receipt.naming_and_paths.samples[0].after_relative_path,
+            "Albums/Radiohead/OK Computer/02 - Paranoid Android.flac"
+        );
+
+        profile.organization.path_rules[0].multi_disc_template =
+            Some("{albumartist}/{unknown_field}.{ext}".to_owned());
+        let err = validate_and_pin_draft(
+            &profile,
+            &settings.naming_scripts,
+            &settings.tagging_scripts,
+        )
+        .expect_err("invalid multi_disc_template rejected");
+        assert!(err.to_string().contains("unknown_field"), "{err}");
     }
 }

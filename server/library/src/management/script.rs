@@ -524,7 +524,7 @@ fn slice_bounds(len: usize, start: i64, end: Option<i64>) -> (usize, usize) {
     (from, to.max(from))
 }
 
-fn title_case(text: &str) -> String {
+pub(crate) fn title_case(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut previous_cased = false;
@@ -1133,7 +1133,17 @@ fn render_compiled_text(
     variables: &Variables,
     compat: &PathCompatibilitySettings,
 ) -> Result<String, ScriptFault> {
-    let mut budget = Budget::default();
+    render_compiled_text_with_budget(segments, variables, compat, &mut Budget::default())
+}
+
+/// Render an already-compiled naming template into uncleaned path text using
+/// a caller-supplied [`Budget`].
+pub(crate) fn render_compiled_text_with_budget(
+    segments: &[Segment],
+    variables: &Variables,
+    compat: &PathCompatibilitySettings,
+    budget: &mut Budget,
+) -> Result<String, ScriptFault> {
     let mut rendered = String::new();
     for segment in segments {
         let text = match segment {
@@ -1167,7 +1177,7 @@ fn render_compiled_text(
                     }
                 }
             }
-            Segment::Expression(expr) => evaluate(expr, variables, &mut budget)?.text(),
+            Segment::Expression(expr) => evaluate(expr, variables, budget)?.text(),
         };
         rendered.push_str(&sanitize_value(&text, compat));
     }
@@ -1212,7 +1222,7 @@ pub(crate) fn check_path_limits(
     Ok(())
 }
 
-fn finish_path(
+pub(crate) fn finish_path(
     rendered: &str,
     compat: &PathCompatibilitySettings,
     root: &str,

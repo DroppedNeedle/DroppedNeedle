@@ -493,16 +493,27 @@ impl Default for PathCompatibilitySettings {
 
 /// One conditional naming rule evaluated before the profile's default scripts.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
-#[serde(default)]
 pub struct PathRule {
     /// Stable identifier within the profile.
+    #[serde(default)]
+    #[schema(required = true)]
     pub id: String,
     /// Human-readable label shown in diagnostics and settings.
+    #[serde(default)]
+    #[schema(required = true)]
     pub label: String,
     /// Naming-language condition expression.
+    #[serde(default)]
+    #[schema(required = true)]
     pub condition: String,
     /// Naming-language destination template used when `condition` is truthy.
+    #[serde(default)]
+    #[schema(required = true)]
     pub template: String,
+    /// Optional naming-language destination template used instead of `template`
+    /// when `condition` is truthy on a multi-disc release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_disc_template: Option<String>,
 }
 
 /// Organization management block.

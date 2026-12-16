@@ -726,10 +726,6 @@ pub(crate) struct RenderedPathInput<'a> {
 /// scripts and path rules. Shared by management planning and single-pass import.
 pub(crate) fn render_profile_path(input: &RenderedPathInput<'_>) -> Result<String, ItemReason> {
     let organization = &input.pinned.profile.organization;
-    let naming = match &input.pinned.multi_disc_naming_script {
-        Some(multi) if input.release.media.len() > 1 => multi,
-        _ => &input.pinned.naming_script,
-    };
     let medium = input
         .release
         .media
@@ -749,6 +745,7 @@ pub(crate) fn render_profile_path(input: &RenderedPathInput<'_>) -> Result<Strin
         }
         None => String::new(),
     };
+    let multi_disc = profile::is_multi_disc(input.release);
     let facts = NamingFacts {
         extension: &script::cased_extension(
             input.extension,
@@ -764,30 +761,25 @@ pub(crate) fn render_profile_path(input: &RenderedPathInput<'_>) -> Result<Strin
         album_artist_disambiguation,
         artist_disambiguation,
         primary_album_artist,
+        release_types: profile::release_types(input.release),
+        is_multi_disc: multi_disc,
     };
     let variables = profile::naming_variables(input.fields, &facts);
-    let mut matched_rule: Option<(&str, &Result<Vec<script::Segment>, script::ScriptFault>)> = None;
-    for rule in &input.scripts.path_rules {
-        let expr = rule
-            .condition
-            .as_ref()
-            .map_err(|fault| reasons::script_failed(&rule.name, &fault.to_string()))?;
-        let truthy = script::evaluate(expr, &variables, &mut script::Budget::default())
-            .map_err(|fault| reasons::script_failed(&rule.name, &fault.to_string()))?
-            .truthy();
-        if truthy {
-            matched_rule = Some((rule.name.as_str(), &rule.template));
-            break;
-        }
-    }
-    let default_compiled = match &input.scripts.multi_disc_naming {
-        Some(multi) if input.release.media.len() > 1 => multi,
-        _ => &input.scripts.naming,
-    };
-    let (template_name, compiled_template) =
-        matched_rule.unwrap_or((naming.name.as_str(), default_compiled));
-    let segments = compiled_template
-        .as_ref()
+    let mut budget = script::Budget::default();
+    let selected = input
+        .scripts
+        .select_template(input.pinned, &variables, multi_disc, &mut budget)
+        .map_err(|err| match err {
+            profile::RuleConditionFault::Compile { rule_name, fault } => {
+                reasons::script_failed(rule_name, &fault.to_string())
+            }
+            profile::RuleConditionFault::Eval { rule_name, fault } => {
+                reasons::script_failed(rule_name, &fault.to_string())
+            }
+        })?;
+    let template_name = selected.template_name;
+    let segments = selected
+        .template
         .map_err(|fault| reasons::script_failed(template_name, &fault.to_string()))?;
     let rendered = script::render_compiled_path(
         segments,

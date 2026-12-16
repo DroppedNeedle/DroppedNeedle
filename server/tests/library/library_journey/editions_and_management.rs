@@ -6506,12 +6506,14 @@ async fn conditional_path_rules_pick_first_match_or_fallback() {
                 label: "Japanese editions".to_owned(),
                 condition: "equals(release_country, \"JP\")".to_owned(),
                 template: "Japan/{album}/{title}.{ext}".to_owned(),
+                multi_disc_template: None,
             },
             PathRule {
                 id: "rule-2020".to_owned(),
                 label: "2020 releases".to_owned(),
                 condition: "equals(year, \"2020\")".to_owned(),
                 template: "Year2020/{albumartist}/{album}/{title}.{ext}".to_owned(),
+                multi_disc_template: None,
             },
         ];
     })

@@ -345,9 +345,11 @@ pub fn seal_revision(revision: &str) -> u64 {
 
 /// One path rule's condition and template compiled once per job.
 pub struct CompiledPathRule {
+    pub id: String,
     pub name: String,
     pub condition: Result<script::Expr, script::ScriptFault>,
     pub template: Result<Vec<script::Segment>, script::ScriptFault>,
+    pub multi_disc_template: Option<Result<Vec<script::Segment>, script::ScriptFault>>,
 }
 
 /// Tagging scripts, naming templates, and path rules compiled once per job.
@@ -356,6 +358,101 @@ pub struct CompiledScripts {
     pub naming: Result<Vec<script::Segment>, script::ScriptFault>,
     pub multi_disc_naming: Option<Result<Vec<script::Segment>, script::ScriptFault>>,
     pub path_rules: Vec<CompiledPathRule>,
+}
+
+/// One compiled rule passed into [`select_naming_template`].
+pub(crate) struct NamingRuleCandidate<'a, E> {
+    pub index: usize,
+    pub id: &'a str,
+    pub label: &'a str,
+    pub condition: Result<&'a script::Expr, &'a E>,
+    pub template: Result<&'a [script::Segment], &'a E>,
+    pub multi_disc_template: Option<Result<&'a [script::Segment], &'a E>>,
+}
+
+/// Which naming template [`select_naming_template`] picked for a track.
+pub(crate) struct SelectedNamingTemplate<'a, E> {
+    pub matched_rule_index: Option<usize>,
+    pub matched_rule_id: Option<&'a str>,
+    pub matched_rule_label: Option<&'a str>,
+    pub used_multi_disc: bool,
+    pub template_name: &'a str,
+    pub template: Result<&'a [script::Segment], &'a E>,
+}
+
+/// Failure while evaluating a rule condition during [`select_naming_template`].
+pub(crate) enum RuleConditionFault<'a, E> {
+    Compile {
+        rule_name: &'a str,
+        fault: &'a E,
+    },
+    Eval {
+        rule_name: &'a str,
+        fault: script::ScriptFault,
+    },
+}
+
+/// Evaluate compiled path rules in order and pick the active template,
+/// honoring `multi_disc_template` on a matching rule and `multi_disc_naming`
+/// on fallback.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn select_naming_template<'a, E>(
+    rules: &[NamingRuleCandidate<'a, E>],
+    default_name: &'a str,
+    default_template: Result<&'a [script::Segment], &'a E>,
+    multi_disc_name: Option<&'a str>,
+    multi_disc_template: Option<Result<&'a [script::Segment], &'a E>>,
+    variables: &Variables,
+    multi_disc: bool,
+    skip_uncompiled_conditions: bool,
+    budget: &mut script::Budget,
+) -> Result<SelectedNamingTemplate<'a, E>, RuleConditionFault<'a, E>> {
+    for rule in rules {
+        let expr = match rule.condition {
+            Ok(expr) => expr,
+            Err(fault) => {
+                if skip_uncompiled_conditions {
+                    continue;
+                }
+                return Err(RuleConditionFault::Compile {
+                    rule_name: rule.label,
+                    fault,
+                });
+            }
+        };
+        let truthy = script::evaluate(expr, variables, budget)
+            .map_err(|fault| RuleConditionFault::Eval {
+                rule_name: rule.label,
+                fault,
+            })?
+            .truthy();
+        if truthy {
+            let (used_multi_disc, template) = match rule.multi_disc_template {
+                Some(multi) if multi_disc => (true, multi),
+                _ => (false, rule.template),
+            };
+            return Ok(SelectedNamingTemplate {
+                matched_rule_index: Some(rule.index),
+                matched_rule_id: Some(rule.id),
+                matched_rule_label: Some(rule.label),
+                used_multi_disc,
+                template_name: rule.label,
+                template,
+            });
+        }
+    }
+    let (used_multi_disc, template_name, template) = match multi_disc_template {
+        Some(multi) if multi_disc => (true, multi_disc_name.unwrap_or(default_name), multi),
+        _ => (false, default_name, default_template),
+    };
+    Ok(SelectedNamingTemplate {
+        matched_rule_index: None,
+        matched_rule_id: None,
+        matched_rule_label: None,
+        used_multi_disc,
+        template_name,
+        template,
+    })
 }
 
 impl CompiledScripts {
@@ -381,10 +478,17 @@ impl CompiledScripts {
                 } else {
                     rule.label.clone()
                 };
+                let multi_disc_template = rule
+                    .multi_disc_template
+                    .as_deref()
+                    .filter(|source| !source.trim().is_empty())
+                    .map(script::compile_naming);
                 CompiledPathRule {
+                    id: rule.id.clone(),
                     name,
                     condition: script::compile_expression(&rule.condition, 1, 1),
                     template: script::compile_naming(&rule.template),
+                    multi_disc_template,
                 }
             })
             .collect();
@@ -394,6 +498,51 @@ impl CompiledScripts {
             multi_disc_naming,
             path_rules,
         }
+    }
+
+    /// Select the active compiled naming template for `variables` and `multi_disc`.
+    pub(crate) fn select_template<'a>(
+        &'a self,
+        pinned: &'a PinnedProfile,
+        variables: &Variables,
+        multi_disc: bool,
+        budget: &mut script::Budget,
+    ) -> Result<
+        SelectedNamingTemplate<'a, script::ScriptFault>,
+        RuleConditionFault<'a, script::ScriptFault>,
+    > {
+        let candidates: Vec<NamingRuleCandidate<'a, script::ScriptFault>> = self
+            .path_rules
+            .iter()
+            .enumerate()
+            .map(|(index, rule)| NamingRuleCandidate {
+                index,
+                id: rule.id.as_str(),
+                label: rule.name.as_str(),
+                condition: rule.condition.as_ref(),
+                template: rule.template.as_ref().map(Vec::as_slice),
+                multi_disc_template: rule
+                    .multi_disc_template
+                    .as_ref()
+                    .map(|res| res.as_ref().map(Vec::as_slice)),
+            })
+            .collect();
+        select_naming_template(
+            &candidates,
+            &pinned.naming_script.name,
+            self.naming.as_ref().map(Vec::as_slice),
+            pinned
+                .multi_disc_naming_script
+                .as_ref()
+                .map(|script| script.name.as_str()),
+            self.multi_disc_naming
+                .as_ref()
+                .map(|res| res.as_ref().map(Vec::as_slice)),
+            variables,
+            multi_disc,
+            false,
+            budget,
+        )
     }
 }
 
@@ -1610,6 +1759,21 @@ pub fn json_value(values: &[String]) -> serde_json::Value {
     }
 }
 
+/// True when `release` spans more than one medium.
+pub(crate) fn is_multi_disc(release: &Release) -> bool {
+    release.media.len() > 1
+}
+
+/// The release group's primary and secondary types in order.
+pub(crate) fn release_types(release: &Release) -> Vec<String> {
+    release
+        .primary_type
+        .iter()
+        .chain(&release.secondary_types)
+        .cloned()
+        .collect()
+}
+
 /// Facts about a file that naming reads besides its tags.
 pub struct NamingFacts<'a> {
     pub extension: &'a str,
@@ -1629,6 +1793,11 @@ pub struct NamingFacts<'a> {
     /// The release's first credited artist, named as the album artist
     /// is, or empty.
     pub primary_album_artist: String,
+    /// The release group's primary and secondary types, used as fallback when
+    /// planned tags carry no `release_type`.
+    pub release_types: Vec<String>,
+    /// True when the release spans more than one medium.
+    pub is_multi_disc: bool,
 }
 
 /// How a profile names a release's artists. A custom edition, or a
@@ -1733,6 +1902,87 @@ fn initial(artist: &str) -> String {
     script::initial_bucket(artist)
 }
 
+/// Split one raw release-type string on `;`, and on `/` unless the token is
+/// `"mixtape/street"` (case-insensitive) so ID3v2.3 `/`-joined tags parse
+/// cleanly without corrupting `"Mixtape/Street"`.
+fn split_release_type_tokens(raw: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    for piece in raw.split(';') {
+        let trimmed = piece.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.eq_ignore_ascii_case("mixtape/street") {
+            tokens.push(trimmed);
+            continue;
+        }
+        let parts: Vec<&str> = trimmed
+            .split('/')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .collect();
+        let mut idx = 0;
+        while idx < parts.len() {
+            if idx + 1 < parts.len()
+                && parts[idx].eq_ignore_ascii_case("mixtape")
+                && parts[idx + 1].eq_ignore_ascii_case("street")
+            {
+                tokens.push("mixtape/street");
+                idx += 2;
+            } else {
+                tokens.push(parts[idx]);
+                idx += 1;
+            }
+        }
+    }
+    tokens
+}
+
+/// Classify raw release-type entries into display-cased primary and
+/// deduplicated secondary lists.
+fn classify_release_types(raw_entries: &[String]) -> (String, Vec<String>) {
+    let mut primary = String::new();
+    let mut secondary = Vec::new();
+    for entry in raw_entries {
+        for token in split_release_type_tokens(entry) {
+            let folded = token.to_ascii_lowercase();
+            let mb_primary = match folded.as_str() {
+                "album" => Some("Album"),
+                "single" => Some("Single"),
+                "ep" => Some("EP"),
+                "broadcast" => Some("Broadcast"),
+                "other" => Some("Other"),
+                _ => None,
+            };
+            if let Some(canonical) = mb_primary {
+                if primary.is_empty() {
+                    primary = canonical.to_owned();
+                }
+                continue;
+            }
+            let label = match folded.as_str() {
+                "compilation" => "Compilation".to_owned(),
+                "soundtrack" => "Soundtrack".to_owned(),
+                "spokenword" => "Spokenword".to_owned(),
+                "interview" => "Interview".to_owned(),
+                "audiobook" => "Audiobook".to_owned(),
+                "audio drama" => "Audio drama".to_owned(),
+                "live" => "Live".to_owned(),
+                "remix" => "Remix".to_owned(),
+                "dj-mix" => "DJ-mix".to_owned(),
+                "mixtape/street" => "Mixtape/Street".to_owned(),
+                "demo" => "Demo".to_owned(),
+                "field recording" => "Field recording".to_owned(),
+                _ => script::title_case(token),
+            };
+            if !secondary.iter().any(|existing| existing == &label) {
+                secondary.push(label);
+            }
+        }
+    }
+    (primary, secondary)
+}
+
 /// The variables a naming script reads, from the file's planned tags.
 pub fn naming_variables(
     fields: &BTreeMap<String, Vec<String>>,
@@ -1755,6 +2005,17 @@ pub fn naming_variables(
         albumartist.clone()
     } else {
         facts.primary_album_artist.clone()
+    };
+    let raw_release_types: &[String] = match fields.get("release_type") {
+        Some(values) if values.iter().any(|value| !value.trim().is_empty()) => values.as_slice(),
+        _ => &facts.release_types,
+    };
+    let (primary_release_type, secondary_release_types) = classify_release_types(raw_release_types);
+    let secondary_release_type = secondary_release_types.first().cloned().unwrap_or_default();
+    let display_release_type = if !secondary_release_type.is_empty() {
+        secondary_release_type.clone()
+    } else {
+        primary_release_type.clone()
     };
     let kbps = facts.bit_rate.unwrap_or(0);
     let pairs = [
@@ -1816,6 +2077,17 @@ pub fn naming_variables(
             "artist_disambiguation",
             Value::Text(facts.artist_disambiguation.clone()),
         ),
+        ("primary_release_type", Value::Text(primary_release_type)),
+        (
+            "secondary_release_types",
+            Value::List(secondary_release_types),
+        ),
+        (
+            "secondary_release_type",
+            Value::Text(secondary_release_type),
+        ),
+        ("display_release_type", Value::Text(display_release_type)),
+        ("is_multi_disc", Value::Bool(facts.is_multi_disc)),
     ];
     for (name, value) in pairs {
         variables.insert(name.to_owned(), value);
@@ -1893,6 +2165,8 @@ mod tests {
             album_artist_disambiguation: String::new(),
             artist_disambiguation: String::new(),
             primary_album_artist: primary_album_artist.to_owned(),
+            release_types: Vec::new(),
+            is_multi_disc: false,
         }
     }
 
@@ -3786,6 +4060,8 @@ mod tests {
             album_artist_disambiguation: String::new(),
             artist_disambiguation: String::new(),
             primary_album_artist: String::new(),
+            release_types: Vec::new(),
+            is_multi_disc: false,
         };
         let vars = naming_variables(&fields, &facts);
         assert_eq!(
@@ -3948,6 +4224,323 @@ mod tests {
                 .targets()
                 .any(|t| matches!(t, TagTarget::Field(TagField::MusicBrainzReleaseId))),
             "no MBID update emitted"
+        );
+    }
+
+    #[test]
+    fn release_type_variables_classify_all_mb_types_id3v23_fallback_and_overrides() {
+        let mut facts = naming_facts("Radiohead");
+
+        // All 5 MB primary types (case-insensitive, including "EP").
+        for (raw, expected) in [
+            ("album", "Album"),
+            ("SINGLE", "Single"),
+            ("ep", "EP"),
+            ("Broadcast", "Broadcast"),
+            ("OTHER", "Other"),
+        ] {
+            let fields = BTreeMap::from([("release_type".to_owned(), vec![raw.to_owned()])]);
+            let vars = naming_variables(&fields, &facts);
+            assert_eq!(
+                vars.get("primary_release_type"),
+                Some(&Value::Text(expected.to_owned())),
+                "primary {raw}"
+            );
+            assert_eq!(
+                vars.get("secondary_release_types"),
+                Some(&Value::List(Vec::new())),
+                "secondary list {raw}"
+            );
+            assert_eq!(
+                vars.get("secondary_release_type"),
+                Some(&Value::Text(String::new())),
+                "secondary first {raw}"
+            );
+            assert_eq!(
+                vars.get("display_release_type"),
+                Some(&Value::Text(expected.to_owned())),
+                "display {raw}"
+            );
+        }
+
+        // All 12 MB secondary types (including DJ-mix and Mixtape/Street).
+        for (raw, expected) in [
+            ("compilation", "Compilation"),
+            ("soundtrack", "Soundtrack"),
+            ("spokenword", "Spokenword"),
+            ("interview", "Interview"),
+            ("audiobook", "Audiobook"),
+            ("audio drama", "Audio drama"),
+            ("live", "Live"),
+            ("remix", "Remix"),
+            ("dj-mix", "DJ-mix"),
+            ("mixtape/street", "Mixtape/Street"),
+            ("demo", "Demo"),
+            ("field recording", "Field recording"),
+        ] {
+            let fields = BTreeMap::from([(
+                "release_type".to_owned(),
+                vec!["album".to_owned(), raw.to_owned()],
+            )]);
+            let vars = naming_variables(&fields, &facts);
+            assert_eq!(
+                vars.get("primary_release_type"),
+                Some(&Value::Text("Album".to_owned())),
+                "primary for {raw}"
+            );
+            assert_eq!(
+                vars.get("secondary_release_types"),
+                Some(&Value::List(vec![expected.to_owned()])),
+                "secondary list for {raw}"
+            );
+            assert_eq!(
+                vars.get("secondary_release_type"),
+                Some(&Value::Text(expected.to_owned())),
+                "secondary first for {raw}"
+            );
+            assert_eq!(
+                vars.get("display_release_type"),
+                Some(&Value::Text(expected.to_owned())),
+                "display for {raw}"
+            );
+        }
+
+        // ID3v2.3 `/`-joined tags split without corrupting "Mixtape/Street".
+        let id3_fields = BTreeMap::from([(
+            "release_type".to_owned(),
+            vec!["album/live".to_owned(), "mixtape/street".to_owned()],
+        )]);
+        let vars = naming_variables(&id3_fields, &facts);
+        assert_eq!(
+            vars.get("primary_release_type"),
+            Some(&Value::Text("Album".to_owned()))
+        );
+        assert_eq!(
+            vars.get("secondary_release_types"),
+            Some(&Value::List(vec![
+                "Live".to_owned(),
+                "Mixtape/Street".to_owned()
+            ]))
+        );
+        assert_eq!(
+            vars.get("display_release_type"),
+            Some(&Value::Text("Live".to_owned()))
+        );
+
+        let slashed_mixtape = BTreeMap::from([(
+            "release_type".to_owned(),
+            vec!["album/mixtape/street".to_owned()],
+        )]);
+        let vars = naming_variables(&slashed_mixtape, &facts);
+        assert_eq!(
+            vars.get("secondary_release_types"),
+            Some(&Value::List(vec!["Mixtape/Street".to_owned()]))
+        );
+
+        // Secondary-only list has empty primary and secondary as display.
+        let sec_only =
+            BTreeMap::from([("release_type".to_owned(), vec!["Compilation".to_owned()])]);
+        let vars = naming_variables(&sec_only, &facts);
+        assert_eq!(
+            vars.get("primary_release_type"),
+            Some(&Value::Text(String::new()))
+        );
+        assert_eq!(
+            vars.get("secondary_release_types"),
+            Some(&Value::List(vec!["Compilation".to_owned()]))
+        );
+        assert_eq!(
+            vars.get("secondary_release_type"),
+            Some(&Value::Text("Compilation".to_owned()))
+        );
+        assert_eq!(
+            vars.get("display_release_type"),
+            Some(&Value::Text("Compilation".to_owned()))
+        );
+
+        // Unrecognized tokens are smart title-cased and deduplicated preserving order.
+        let custom = BTreeMap::from([(
+            "release_type".to_owned(),
+            vec!["album; don't stop; LIVE; Don't Stop; live".to_owned()],
+        )]);
+        let vars = naming_variables(&custom, &facts);
+        assert_eq!(
+            vars.get("secondary_release_types"),
+            Some(&Value::List(vec![
+                "Don't Stop".to_owned(),
+                "Live".to_owned()
+            ]))
+        );
+
+        // Fallback to `facts.release_types` when `fields["release_type"]` is absent or blank
+        // ("Names and folders", disabled/preserved field, or unwritable format).
+        facts.release_types = vec!["Album".to_owned(), "Live".to_owned()];
+        facts.is_multi_disc = true;
+        let blank_tag = BTreeMap::from([("release_type".to_owned(), vec!["   ".to_owned()])]);
+        for fields in [BTreeMap::new(), blank_tag] {
+            let vars = naming_variables(&fields, &facts);
+            assert_eq!(
+                vars.get("primary_release_type"),
+                Some(&Value::Text("Album".to_owned()))
+            );
+            assert_eq!(
+                vars.get("secondary_release_types"),
+                Some(&Value::List(vec!["Live".to_owned()]))
+            );
+            assert_eq!(vars.get("is_multi_disc"), Some(&Value::Bool(true)));
+        }
+
+        // Tagging-script override in `fields["release_type"]` takes precedence over `facts`.
+        let overridden = BTreeMap::from([(
+            "release_type".to_owned(),
+            vec!["album".to_owned(), "demo".to_owned()],
+        )]);
+        facts.is_multi_disc = false;
+        let vars = naming_variables(&overridden, &facts);
+        assert_eq!(
+            vars.get("secondary_release_type"),
+            Some(&Value::Text("Demo".to_owned()))
+        );
+        assert_eq!(vars.get("is_multi_disc"), Some(&Value::Bool(false)));
+
+        // Tagging variables never expose the 5 naming-only variables.
+        let tag_vars = tagging_variables(&overridden, &Variables::new());
+        for name in [
+            "primary_release_type",
+            "secondary_release_types",
+            "secondary_release_type",
+            "display_release_type",
+            "is_multi_disc",
+        ] {
+            assert!(
+                !tag_vars.contains_key(name),
+                "tagging_variables must not expose {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn path_rule_multi_disc_template_selects_and_reads_variables() {
+        use crate::matching::model::{CreditedArtist, ReleaseMedium};
+        use droppedneedle_kernel::runtime_config::sections::PathRule;
+
+        let mut settings = settings::initial_settings();
+        let profile = settings
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == settings::NAMES_AND_FOLDERS_PROFILE_ID)
+            .expect("names and folders preset");
+        profile.organization.path_rules = vec![
+            PathRule {
+                id: "rule-live".to_owned(),
+                label: "Live albums".to_owned(),
+                condition: "contains(secondary_release_types, \"Live\")".to_owned(),
+                template: "Live/{albumartist}/{album}/{track:02d} - {title}.{ext}".to_owned(),
+                multi_disc_template: Some(
+                    "Live/{primary_album_artist}/{album}/{default(medium_format, \"Disc\")} {disc:02d}/{track:02d} - {title}.{ext}"
+                        .to_owned(),
+                ),
+            },
+            PathRule {
+                id: "rule-demo".to_owned(),
+                label: "Demos".to_owned(),
+                condition: "contains(secondary_release_types, \"Demo\")".to_owned(),
+                template: "Demos/{albumartist}/{album}/{track:02d} - {title}.{ext}".to_owned(),
+                multi_disc_template: None,
+            },
+        ];
+        let pinned = pin(&settings, settings::NAMES_AND_FOLDERS_PROFILE_ID, None).expect("pinned");
+        assert!(
+            super::super::enrich::naming_scripts_read(&pinned, &["primary_album_artist"]),
+            "naming_scripts_read must inspect rule.multi_disc_template"
+        );
+        let scripts = CompiledScripts::new(&pinned);
+
+        let track = ReleaseTrack {
+            title: "Folsom Prison Blues".to_owned(),
+            disc: 2,
+            position: 1,
+            absolute_position: 17,
+            ..ReleaseTrack::default()
+        };
+        let mut live_release = Release {
+            title: "At Folsom Prison".to_owned(),
+            artists: vec![CreditedArtist {
+                id: "artist-1".to_owned(),
+                name: "Johnny Cash".to_owned(),
+                ..CreditedArtist::default()
+            }],
+            primary_type: Some("Album".to_owned()),
+            secondary_types: vec!["Live".to_owned()],
+            media: vec![
+                ReleaseMedium {
+                    position: 1,
+                    format: Some("CD".to_owned()),
+                    track_count: 16,
+                    ..ReleaseMedium::default()
+                },
+                ReleaseMedium {
+                    position: 2,
+                    format: Some("CD".to_owned()),
+                    track_count: 16,
+                    ..ReleaseMedium::default()
+                },
+            ],
+            tracks: vec![track.clone()],
+            ..Release::default()
+        };
+        // Fields omit `release_type` (simulating "Names and folders" with untagged files).
+        let fields = BTreeMap::from([
+            ("album_artist".to_owned(), vec!["Johnny Cash".to_owned()]),
+            ("album".to_owned(), vec!["At Folsom Prison".to_owned()]),
+            ("title".to_owned(), vec!["Folsom Prison Blues".to_owned()]),
+            ("track_number".to_owned(), vec!["1".to_owned()]),
+            ("disc_number".to_owned(), vec!["2".to_owned()]),
+        ]);
+
+        let render = |release: &Release, disc: u32| {
+            super::super::planner::render_profile_path(&super::super::planner::RenderedPathInput {
+                pinned: &pinned,
+                scripts: &scripts,
+                release,
+                release_track: &track,
+                disc,
+                root_path: std::path::Path::new("/music"),
+                fallback_rel: "old/file.flac",
+                extension: "flac",
+                codec: "flac",
+                bit_rate: Some(1000),
+                sample_rate: Some(44_100),
+                bit_depth: Some(16),
+                fields: &fields,
+                use_rendered_parent: true,
+            })
+            .expect("path renders")
+        };
+
+        assert_eq!(
+            render(&live_release, 2),
+            "Live/Johnny Cash/At Folsom Prison/CD 02/01 - Folsom Prison Blues.flac"
+        );
+
+        // Single-disc Live uses `rule.template`, not `multi_disc_template`.
+        live_release.media.truncate(1);
+        assert_eq!(
+            render(&live_release, 1),
+            "Live/Johnny Cash/At Folsom Prison/01 - Folsom Prison Blues.flac"
+        );
+
+        // Multi-disc Demo has `multi_disc_template: None` -> falls back to `rule.template`.
+        live_release.secondary_types = vec!["Demo".to_owned()];
+        live_release.media.push(ReleaseMedium {
+            position: 2,
+            format: Some("CD".to_owned()),
+            track_count: 10,
+            ..ReleaseMedium::default()
+        });
+        assert_eq!(
+            render(&live_release, 2),
+            "Demos/Johnny Cash/At Folsom Prison/01 - Folsom Prison Blues.flac"
         );
     }
 }

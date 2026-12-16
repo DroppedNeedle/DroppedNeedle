@@ -176,6 +176,10 @@ export type ScriptPreviewKind = Schemas['ScriptPreviewKind'];
 export type ScriptPreviewSample = Schemas['ScriptPreviewSample'];
 export type ScriptPreviewFault = Schemas['ScriptPreviewFault'];
 export type ExampleAlbum = Schemas['ExampleAlbum'];
+export type NamingRulesPreviewRequest = Schemas['NamingRulesPreviewRequest'];
+export type NamingRulesPreviewResponse = Schemas['NamingRulesPreviewResponse'];
+export type NamingRulesPreviewSample = Schemas['NamingRulesPreviewSample'];
+export type NamingRulePreviewFault = Schemas['NamingRulePreviewFault'];
 
 export type ManagementOverviewResponse = Schemas['ManagementOverviewResponse'];
 /** The newest manual Direct Organize run, while it left albums to look at. */

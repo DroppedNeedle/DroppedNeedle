@@ -50,6 +50,11 @@ pub(crate) fn naming_variables() -> BTreeSet<&'static str> {
             "artwork_comment",
             "artwork_extension",
             "artwork_format",
+            "primary_release_type",
+            "secondary_release_types",
+            "secondary_release_type",
+            "display_release_type",
+            "is_multi_disc",
         ]
         .iter()
         .copied(),
@@ -119,6 +124,15 @@ pub(crate) fn validate_path_rule_condition(
 }
 
 fn check_path_rule_condition(source: &str) -> Result<(), LanguageFault> {
+    let variables = naming_variables();
+    compile_checked_path_rule_condition(source, &variables).map(drop)
+}
+
+/// Compile and check a path-rule condition expression in a single pass.
+pub(crate) fn compile_checked_path_rule_condition(
+    source: &str,
+    variables: &BTreeSet<&str>,
+) -> Result<script::Expr, LanguageFault> {
     if source.contains('\n') || source.contains('\r') {
         return Err(rule_fault(
             "Path rule condition must be a single expression.".to_owned(),
@@ -127,7 +141,6 @@ fn check_path_rule_condition(source: &str) -> Result<(), LanguageFault> {
         ));
     }
     let expr = script::compile_expression(source, 1, 1)?;
-    let variables = naming_variables();
     for (name, line, column) in expr.variables() {
         if !variables.contains(name) {
             return Err(unknown(
@@ -138,11 +151,20 @@ fn check_path_rule_condition(source: &str) -> Result<(), LanguageFault> {
             ));
         }
     }
-    Ok(())
+    Ok(expr)
 }
 
 /// [`validate_naming_language`]'s check, answering where and why.
 pub(crate) fn check_naming_language(source: &str) -> Result<(), LanguageFault> {
+    let variables = naming_variables();
+    compile_checked_naming(source, &variables).map(drop)
+}
+
+/// Compile and check a naming template in a single pass.
+pub(crate) fn compile_checked_naming(
+    source: &str,
+    variables: &BTreeSet<&str>,
+) -> Result<Vec<Segment>, LanguageFault> {
     if source.contains('\n') || source.contains('\r') {
         return Err(rule_fault(
             "Naming scripts must be a single path template.".to_owned(),
@@ -169,7 +191,6 @@ pub(crate) fn check_naming_language(source: &str) -> Result<(), LanguageFault> {
             1,
         ));
     }
-    let variables = naming_variables();
     for segment in &segments {
         match segment {
             Segment::Literal(_) => {}
@@ -226,7 +247,7 @@ pub(crate) fn check_naming_language(source: &str) -> Result<(), LanguageFault> {
             }
         }
     }
-    Ok(())
+    Ok(segments)
 }
 
 /// What a tagging script may write, append to, and read.

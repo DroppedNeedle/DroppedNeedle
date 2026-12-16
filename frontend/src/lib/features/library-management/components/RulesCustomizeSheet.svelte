@@ -1,8 +1,9 @@
 <!--
-	Fine-tuning sheet for a Library Management rule set: Naming (scripts, ordered
-	conditional PathRules, sidecars, compatibility), Tag rules (per-field modes,
-	unmatched policy, tag healing, scrubbing, credits, tagging scripts, genres,
-	lyrics, ReplayGain), and Artwork (formats, sizes, archive cover, patterns).
+	Fine-tuning sheet for a Library Management rule set: Naming (ordered path
+	rules with a live preview, default scripts, sidecars, compatibility), Tag
+	rules (per-field modes, unmatched policy, tag healing, scrubbing, credits,
+	tagging scripts, genres, lyrics, ReplayGain), and Artwork (formats, sizes,
+	archive cover, patterns).
 -->
 <script module lang="ts">
 	export type CustomizeTabId = 'naming' | 'tags' | 'artwork';
@@ -27,8 +28,9 @@
 		ManagementFieldMode,
 		ManagementScriptSettings,
 		MetadataManagementSettings,
-		PathRule
+		NamingRulesPreviewRequest
 	} from '$lib/features/library-management/queries/types';
+	import { getNamingRulesPreviewQuery } from '$lib/features/library-management/queries/LibraryManagementQueries.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
@@ -44,7 +46,9 @@
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { createUuid } from '$lib/utils/uuid';
+	import PathRulesEditor, { type PathRuleSessions } from './PathRulesEditor.svelte';
 	import ScriptWorkbench from './ScriptWorkbench.svelte';
+	import { faultsNow, firstFaultSentence } from './pathRulePresets';
 	import { lines, toggled } from './managementProfileLists';
 	import {
 		applyPresetToProfile,
@@ -85,49 +89,13 @@
 	let editingNamingScriptId = $state('');
 	let editingTaggingScriptId = $state('');
 	let fieldFilter = $state('');
-
-	const PATH_RULE_CONDITION_HELP = 'Uses naming script expressions, e.g. equals(compilation, "1").';
-	const PATH_RULE_CONDITION_PLACEHOLDER = 'equals(compilation, "1")';
-	let newRulePreset = $state('compilation');
+	let pathRuleSessions = $state<PathRuleSessions>({});
 
 	const tabs: TabItem<CustomizeTabId>[] = [
 		{ id: 'naming', label: 'Naming' },
 		{ id: 'tags', label: 'Tag rules' },
 		{ id: 'artwork', label: 'Artwork' }
 	];
-
-	const pathRuleStarters: Record<string, { label: string; condition: string; template: string }> = {
-		compilation: {
-			label: 'Compilations',
-			condition: 'equals(compilation, "1")',
-			template:
-				'Compilations/{album}{conditional(is_empty(year), "", concat(" (", year, ")"))}/{track:02d} - {artist} - {title}.{ext}'
-		},
-		soundtrack: {
-			label: 'Soundtracks',
-			condition: 'contains(release_type, "soundtrack")',
-			template:
-				'Soundtracks/{album}{conditional(is_empty(year), "", concat(" (", year, ")"))}/{track:02d} - {title}.{ext}'
-		},
-		multi_disc: {
-			label: 'Multi-disc albums',
-			condition: 'not(equals(total_discs, "1"))',
-			template:
-				'{albumartist}/{album}{conditional(is_empty(year), "", concat(" (", year, ")"))}/Disc {disc:02d}/{track:02d} - {title}.{ext}'
-		},
-		live: {
-			label: 'Live albums',
-			condition: 'contains(release_type, "live")',
-			template:
-				'{albumartist}/Live/{album}{conditional(is_empty(year), "", concat(" (", year, ")"))}/{track:02d} - {title}.{ext}'
-		},
-		custom: {
-			label: 'Custom rule',
-			condition: 'not(is_empty(album))',
-			template:
-				'{albumartist}/{album}{conditional(is_empty(year), "", concat(" (", year, ")"))}/{track:02d} - {title}.{ext}'
-		}
-	};
 
 	const modeLabels: Record<ManagementFieldMode, string> = {
 		disabled: 'Off',
@@ -202,6 +170,7 @@
 				taggingScripts: clonedTagging
 			});
 			discardConfirmOpen = false;
+			pathRuleSessions = {};
 			editingNamingScriptId =
 				clonedProfile.organization.naming_script_id || draftNamingScripts[0]?.id || '';
 			editingTaggingScriptId =
@@ -278,13 +247,40 @@
 		if (
 			rules.some((rule) => !rule.label.trim() || !rule.condition.trim() || !rule.template.trim())
 		) {
-			return 'Fill in label, condition, and destination template for every path rule.';
+			return 'Give every path rule a name, a condition and a path template.';
 		}
 		if (draftProfile.genres.aliases.some((alias) => !alias.source.trim() || !alias.target.trim())) {
 			return 'Fill in both sides of every genre alias, or remove blank rows.';
 		}
 		return null;
 	});
+
+	const sourceOf = (id: string | null | undefined) =>
+		draftNamingScripts.find((script) => script.id === id)?.source ?? '';
+	const namingPreview = getNamingRulesPreviewQuery((): NamingRulesPreviewRequest | null => {
+		if (!open || !draftProfile) return null;
+		const organization = $state.snapshot(draftProfile.organization);
+		return {
+			naming_source: sourceOf(organization.naming_script_id),
+			multi_disc_source: organization.multi_disc_naming_script_id
+				? sourceOf(organization.multi_disc_naming_script_id)
+				: null,
+			// Names are shown from the draft, so typing one asks for nothing.
+			path_rules: (organization.path_rules ?? []).map((rule) => ({ ...rule, label: '' })),
+			compatibility: organization.compatibility
+		};
+	});
+	// Only faults the server reported on the draft as it is now block Done:
+	// never an older answer, a slow one or a failed check.
+	const ruleFault = $derived(
+		firstFaultSentence(
+			faultsNow(
+				namingPreview.current?.rule_faults ?? [],
+				(draftProfile?.organization.path_rules ?? []).map((rule) => rule.id)
+			)
+		)
+	);
+	const blocker = $derived(validationError ?? ruleFault);
 
 	function updateNamingScript(
 		patch: Partial<Pick<ManagementScriptSettings, 'name' | 'source'>>
@@ -358,37 +354,6 @@
 		draftProfile.metadata.tagging_script_ids = ids;
 	}
 
-	function addPathRule(): void {
-		if (!draftProfile) return;
-		const starter = pathRuleStarters[newRulePreset] ?? pathRuleStarters.custom;
-		const nextRule: PathRule = {
-			id: createUuid(),
-			label: starter.label,
-			condition: starter.condition,
-			template: starter.template
-		};
-		draftProfile.organization.path_rules = [
-			...(draftProfile.organization.path_rules ?? []),
-			nextRule
-		];
-	}
-
-	function movePathRule(index: number, direction: -1 | 1): void {
-		if (!draftProfile) return;
-		const list = [...(draftProfile.organization.path_rules ?? [])];
-		const target = index + direction;
-		if (target < 0 || target >= list.length) return;
-		[list[index], list[target]] = [list[target], list[index]];
-		draftProfile.organization.path_rules = list;
-	}
-
-	function removePathRule(id: string): void {
-		if (!draftProfile) return;
-		draftProfile.organization.path_rules = (draftProfile.organization.path_rules ?? []).filter(
-			(rule) => rule.id !== id
-		);
-	}
-
 	function fieldEntry(name: string) {
 		return draftProfile?.metadata.fields.find((field) => field.field === name);
 	}
@@ -432,7 +397,7 @@
 	}
 
 	function handleApply(): void {
-		if (!draftProfile || validationError) return;
+		if (!draftProfile || blocker) return;
 		onapply({
 			profile: structuredClone($state.snapshot(draftProfile) as LibraryManagementProfile),
 			namingScripts: structuredClone(
@@ -470,35 +435,19 @@
 			>
 				{#if activeTab === 'naming'}
 					<div class="space-y-5 pt-4">
-						<Card as="section" variant="bordered" padding="md">
-							<h3 class="text-sm font-semibold">Default naming scripts</h3>
-							<p class="mt-0.5 text-xs text-muted">
-								Used when no conditional path rule matches. Multi-disc albums use the multi-disc
-								script when set.
-							</p>
-							<div class="mt-3 grid gap-3 sm:grid-cols-2">
-								<SelectField
-									label="Single-disc naming script"
-									options={namingScriptOptions}
-									bind:value={draftProfile.organization.naming_script_id}
-								/>
-								<SelectField
-									label="Multi-disc naming script"
-									options={[
-										{ value: '', label: 'Use the single-disc script' },
-										...namingScriptOptions
-									]}
-									bind:value={
-										() => draftProfile?.organization.multi_disc_naming_script_id ?? '',
-										(id) => {
-											if (draftProfile)
-												draftProfile.organization.multi_disc_naming_script_id = id || null;
-										}
-									}
-								/>
-							</div>
+						<PathRulesEditor
+							bind:organization={draftProfile.organization}
+							bind:sessions={pathRuleSessions}
+							{namingScriptOptions}
+							preview={namingPreview}
+						/>
 
-							<div class="mt-4 space-y-3 border-t border-line pt-4">
+						<Card as="section" variant="bordered" padding="md">
+							<h3 class="text-sm font-semibold">Naming scripts</h3>
+							<p class="mt-0.5 text-xs text-muted">
+								Edit the scripts used by your rules and defaults.
+							</p>
+							<div class="mt-3 space-y-3">
 								<div class="flex flex-col gap-2 sm:flex-row sm:items-end">
 									<div class="min-w-0 flex-1">
 										<SelectField
@@ -547,104 +496,6 @@
 									{/key}
 								{/if}
 							</div>
-						</Card>
-
-						<Card as="section" variant="bordered" padding="md">
-							<div class="flex flex-wrap items-start justify-between gap-3">
-								<div>
-									<h3 class="text-sm font-semibold">Conditional path rules</h3>
-									<p class="mt-0.5 text-xs text-muted">
-										Checked from top to bottom before the default naming scripts. The first matching
-										rule decides the path.
-									</p>
-								</div>
-								<div class="flex flex-wrap items-center gap-2">
-									<SelectField
-										bare
-										size="sm"
-										label="Starter path rule"
-										options={[
-											{ value: 'compilation', label: 'Compilation' },
-											{ value: 'soundtrack', label: 'Soundtrack' },
-											{ value: 'multi_disc', label: 'Multi-disc' },
-											{ value: 'live', label: 'Live album' },
-											{ value: 'custom', label: 'Custom rule' }
-										]}
-										bind:value={newRulePreset}
-									/>
-									<Button variant="outline" size="sm" icon={Plus} onclick={addPathRule}>
-										Add path rule
-									</Button>
-								</div>
-							</div>
-
-							{#if (draftProfile.organization.path_rules ?? []).length === 0}
-								<p
-									class="mt-3 rounded-field border border-line bg-base-200/40 p-3 text-xs text-muted"
-								>
-									No conditional path rules yet. Every album uses the default naming scripts above.
-								</p>
-							{:else}
-								<div class="mt-3 space-y-3">
-									{#each draftProfile.organization.path_rules ?? [] as rule, index (rule.id)}
-										<div class="space-y-3 rounded-box border border-line bg-base-200/35 p-3">
-											<div class="flex flex-wrap items-center justify-between gap-2">
-												<span class="font-mono text-xs font-semibold text-muted">
-													Rule {index + 1}
-												</span>
-												<div class="flex items-center gap-1">
-													<IconButton
-														size="xs"
-														shape="square"
-														icon={ArrowUp}
-														label={`Move ${rule.label || `rule ${index + 1}`} up`}
-														disabled={index === 0}
-														onclick={() => movePathRule(index, -1)}
-													/>
-													<IconButton
-														size="xs"
-														shape="square"
-														icon={ArrowDown}
-														label={`Move ${rule.label || `rule ${index + 1}`} down`}
-														disabled={index ===
-															(draftProfile.organization.path_rules?.length ?? 1) - 1}
-														onclick={() => movePathRule(index, 1)}
-													/>
-													<IconButton
-														variant="danger-ghost"
-														size="xs"
-														shape="square"
-														icon={Trash2}
-														label={`Delete ${rule.label || `rule ${index + 1}`}`}
-														onclick={() => removePathRule(rule.id)}
-													/>
-												</div>
-											</div>
-											<div class="grid gap-3 sm:grid-cols-2">
-												<TextField
-													label="Rule label"
-													placeholder="e.g. Compilations"
-													error={rule.label.trim() ? null : 'Required'}
-													bind:value={rule.label}
-												/>
-												<TextField
-													label="Condition expression"
-													help={PATH_RULE_CONDITION_HELP}
-													placeholder={PATH_RULE_CONDITION_PLACEHOLDER}
-													error={rule.condition.trim() ? null : 'Required'}
-													bind:value={rule.condition}
-												/>
-											</div>
-											<TextField
-												label="Destination template"
-												placeholder="Compilations/{'{album}'}/{'{track:02d}'} - {'{title}'}.{'{ext}'}"
-												error={rule.template.trim() ? null : 'Required'}
-												bind:value={rule.template}
-											/>
-										</div>
-									{/each}
-								</div>
-							{/if}
 						</Card>
 
 						<Card as="section" variant="bordered" padding="md">
@@ -1296,8 +1147,8 @@
 
 	{#snippet actions()}
 		<div class="flex w-full flex-col gap-2">
-			{#if validationError}
-				<p class="text-xs text-error" role="alert">{validationError}</p>
+			{#if blocker}
+				<p class="text-xs text-error" role="alert">{blocker}</p>
 			{/if}
 			<div class="flex flex-wrap items-center justify-end gap-2">
 				{#if canResetDefaults}
@@ -1306,12 +1157,7 @@
 					</Button>
 				{/if}
 				<Button variant="ghost" size="sm" onclick={requestClose}>Cancel</Button>
-				<Button
-					variant="primary"
-					size="sm"
-					disabled={Boolean(validationError)}
-					onclick={handleApply}
-				>
+				<Button variant="primary" size="sm" disabled={Boolean(blocker)} onclick={handleApply}>
 					Done
 				</Button>
 			</div>

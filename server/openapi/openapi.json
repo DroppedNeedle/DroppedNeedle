@@ -41712,6 +41712,54 @@
         ]
       }
     },
+    "/api/v3/settings/library/naming-rules-preview": {
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Preview candidate Library Management naming scripts and conditional path\nrules across the built-in release-type examples. Nothing is saved; script\nand rule faults answer in the 200 body.",
+        "operationId": "preview_library_naming_rules",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NamingRulesPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Preview across example release types",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NamingRulesPreviewResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Too many rules, oversized script, or invalid compatibility settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/settings/library/policy-apply-preview": {
       "post": {
         "tags": [
@@ -60575,11 +60623,17 @@
       },
       "ExampleAlbum": {
         "type": "string",
-        "description": "The built-in example albums a script is shown against: one disc, two\ndiscs with an edition note, and an album artist whose name another\nartist shares, told apart by MusicBrainz's disambiguation.",
+        "description": "The built-in example albums scripts and path rules are shown against.",
         "enum": [
           "one_disc",
           "two_discs",
-          "name_shared"
+          "name_shared",
+          "single",
+          "ep",
+          "live",
+          "demo",
+          "soundtrack",
+          "compilation"
         ]
       },
       "ExportCustomCardResponse": {
@@ -70584,6 +70638,196 @@
           }
         }
       },
+      "NamingRulePreviewFault": {
+        "type": "object",
+        "description": "Compile or validation faults for one rule, aligned 1:1 with `path_rules`.",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "condition_fault": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ScriptPreviewFault"
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "multi_disc_fault": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ScriptPreviewFault"
+              }
+            ]
+          },
+          "template_fault": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ScriptPreviewFault"
+              }
+            ]
+          }
+        }
+      },
+      "NamingRulesPreviewRequest": {
+        "type": "object",
+        "description": "Candidate naming scripts and path rules to preview across release types.",
+        "required": [
+          "naming_source"
+        ],
+        "properties": {
+          "compatibility": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PathCompatibilitySettings"
+              }
+            ],
+            "description": "Optional path compatibility settings (defaults when omitted)."
+          },
+          "multi_disc_source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional fallback multi-disc naming template source."
+          },
+          "naming_source": {
+            "type": "string",
+            "description": "Fallback single-disc naming template source."
+          },
+          "path_rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PathRule"
+            },
+            "description": "Ordered conditional path rules evaluated before the fallback scripts."
+          }
+        }
+      },
+      "NamingRulesPreviewResponse": {
+        "type": "object",
+        "description": "Preview of candidate naming scripts and path rules across release types.",
+        "required": [
+          "rule_faults",
+          "samples"
+        ],
+        "properties": {
+          "multi_disc_fault": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ScriptPreviewFault"
+              }
+            ]
+          },
+          "naming_fault": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ScriptPreviewFault"
+              }
+            ]
+          },
+          "rule_faults": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NamingRulePreviewFault"
+            }
+          },
+          "samples": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NamingRulesPreviewSample"
+            }
+          }
+        }
+      },
+      "NamingRulesPreviewSample": {
+        "type": "object",
+        "description": "Rendered preview for one example release type.",
+        "required": [
+          "sample",
+          "used_multi_disc"
+        ],
+        "properties": {
+          "empty_name_parts": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Path parts as written when any folder or file name came out empty."
+          },
+          "fault": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ScriptPreviewFault"
+              }
+            ],
+            "description": "Fault encountered while compiling or rendering the active template."
+          },
+          "matched_rule_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Identifier of the matched rule, if any."
+          },
+          "matched_rule_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Zero-based index into `path_rules` when a rule matched.",
+            "minimum": 0
+          },
+          "matched_rule_label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Label (or fallback id) of the matched rule, if any."
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Rendered destination path when evaluation succeeded."
+          },
+          "sample": {
+            "$ref": "#/components/schemas/ExampleAlbum"
+          },
+          "used_multi_disc": {
+            "type": "boolean",
+            "description": "True when a multi-disc template (on the matched rule or fallback) was used."
+          }
+        }
+      },
       "NamingScript": {
         "type": "object",
         "description": "One naming script.",
@@ -74774,26 +75018,35 @@
       "PathRule": {
         "type": "object",
         "description": "One conditional naming rule evaluated before the profile's default scripts.",
+        "required": [
+          "id",
+          "label",
+          "condition",
+          "template"
+        ],
         "properties": {
           "condition": {
             "type": "string",
-            "description": "Naming-language condition expression.",
-            "default": ""
+            "description": "Naming-language condition expression."
           },
           "id": {
             "type": "string",
-            "description": "Stable identifier within the profile.",
-            "default": ""
+            "description": "Stable identifier within the profile."
           },
           "label": {
             "type": "string",
-            "description": "Human-readable label shown in diagnostics and settings.",
-            "default": ""
+            "description": "Human-readable label shown in diagnostics and settings."
+          },
+          "multi_disc_template": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional naming-language destination template used instead of `template`\nwhen `condition` is truthy on a multi-disc release."
           },
           "template": {
             "type": "string",
-            "description": "Naming-language destination template used when `condition` is truthy.",
-            "default": ""
+            "description": "Naming-language destination template used when `condition` is truthy."
           }
         }
       },

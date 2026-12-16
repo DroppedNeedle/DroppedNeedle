@@ -2056,3 +2056,121 @@ fn unconfirmed_automatic_widening_returns_activation_confirmation_required() {
     assert_eq!(api_error.status(), StatusCode::BAD_REQUEST);
     assert_eq!(api_error.code(), ACTIVATION_CONFIRMATION_REQUIRED);
 }
+
+#[test]
+fn path_rule_multi_disc_template_preserves_revision_and_round_trips_in_bundle() {
+    use droppedneedle_kernel::runtime_config::sections::PathRule;
+    use droppedneedle_library::management::settings::profile_revision;
+
+    let mut profile = golden_profile();
+    profile.organization.path_rules = vec![PathRule {
+        id: "rule-live".to_owned(),
+        label: "Live".to_owned(),
+        condition: "contains(secondary_release_types, \"Live\")".to_owned(),
+        template: "Live/{albumartist}/{album}/{track:02d} - {title}.{ext}".to_owned(),
+        multi_disc_template: None,
+    }];
+    let serialized = serde_json::to_value(&profile).expect("serializes");
+    assert!(
+        serialized["organization"]["path_rules"][0]
+            .get("multi_disc_template")
+            .is_none(),
+        "None multi_disc_template must be omitted to avoid revision churn"
+    );
+    let rev_without = profile_revision(&profile);
+
+    // Bundle round-trip with `None` omits the field and preserves the rule.
+    let bundle_none = export_profile_bundle(&profile, &golden_naming(), &golden_tagging())
+        .expect("exports with None");
+    assert!(!bundle_none.document.contains("multi_disc_template"));
+    let parsed_none = parse_profile_bundle(&bundle_none.document).expect("parses None bundle");
+    let mat_none = preview_materialized_profile(&parsed_none).expect("materializes None");
+    assert_eq!(mat_none.profile.organization.path_rules.len(), 1);
+    assert_eq!(
+        mat_none.profile.organization.path_rules[0].multi_disc_template,
+        None
+    );
+
+    // Bundle round-trip with `Some(...)` preserves the multi-disc template and changes revision.
+    profile.organization.path_rules[0].multi_disc_template =
+        Some("Live/{albumartist}/{album}/Disc {disc:02d}/{track:02d} - {title}.{ext}".to_owned());
+    let rev_with = profile_revision(&profile);
+    assert_ne!(rev_without, rev_with);
+    let bundle_some = export_profile_bundle(&profile, &golden_naming(), &golden_tagging())
+        .expect("exports with Some");
+    let parsed_some = parse_profile_bundle(&bundle_some.share_code).expect("parses Some code");
+    let mat_some = preview_materialized_profile(&parsed_some).expect("materializes Some");
+    assert_eq!(
+        mat_some.profile.organization.path_rules[0]
+            .multi_disc_template
+            .as_deref(),
+        Some("Live/{albumartist}/{album}/Disc {disc:02d}/{track:02d} - {title}.{ext}")
+    );
+}
+
+#[tokio::test]
+async fn naming_rules_preview_endpoint_enforces_admin_and_returns_eight_samples() {
+    use axum::http::StatusCode;
+    use serde_json::json;
+
+    let app = common::TestApp::start("naming-rules-preview-auth").await;
+    let url = "/api/v3/settings/library/naming-rules-preview";
+    let payload = json!({
+        "naming_source": "{albumartist}/{album}/{track:02d} - {title}.{ext}",
+        "multi_disc_source": "{albumartist}/{album}/Disc {disc:02d}/{track:02d} - {title}.{ext}",
+        "path_rules": [
+            {
+                "id": "rule-live",
+                "label": "Live album",
+                "condition": "contains(secondary_release_types, \"Live\")",
+                "template": "Live/{albumartist}/{album}/{track:02d} - {title}.{ext}",
+                "multi_disc_template": "Live/{albumartist}/{album}/Disc {disc:02d}/{track:02d} - {title}.{ext}"
+            }
+        ]
+    });
+
+    // Unauthenticated -> 401.
+    let (status, _) = app.call("POST", url, &[], Some(payload.clone())).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Non-admin user -> 403.
+    let user = app.login_user("preview-user").await;
+    let (status, _) = app
+        .call(
+            "POST",
+            url,
+            &[("authorization", user.authorization.as_str())],
+            Some(payload.clone()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Admin -> 200 with all 8 release-type samples and Live using multi_disc_template.
+    let admin = app.login_admin().await;
+    let headers = [("authorization", admin.as_str())];
+    let (status, body) = app.call("POST", url, &headers, Some(payload)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let samples = body["samples"].as_array().expect("samples array");
+    assert_eq!(samples.len(), 8, "{body}");
+    let live = samples
+        .iter()
+        .find(|s| s["sample"] == "live")
+        .expect("live sample");
+    assert_eq!(live["matched_rule_index"], 0, "{live}");
+    assert_eq!(live["matched_rule_id"], "rule-live", "{live}");
+    assert_eq!(live["used_multi_disc"], true, "{live}");
+    assert_eq!(
+        live["path"],
+        "Live/Johnny Cash/At Folsom Prison/Disc 02/01 - Folsom Prison Blues.flac"
+    );
+
+    // Invalid compatibility settings -> 400.
+    let bad = json!({
+        "naming_source": "{albumartist}/{title}.{ext}",
+        "compatibility": { "separator_replacement": "/" }
+    });
+    let (status, _) = app.call("POST", url, &headers, Some(bad)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    app.stop().await;
+}

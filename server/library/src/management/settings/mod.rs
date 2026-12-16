@@ -16,13 +16,15 @@
 //! ones; a stored script the compiler refuses is kept and fails per item.
 
 use droppedneedle_kernel::runtime_config::settings_error::SettingsError;
+pub(crate) use normalize::validate_path_compatibility;
 pub use normalize::{
     complete_fields, migration_carry, migration_carry_with_roots, normalize,
     validate_preset_provenance,
 };
 pub(crate) use script::{
-    LanguageFault, check_naming_language, check_tagging_language, naming_variables,
-    tagging_variables, validate_naming_language, validate_path_rule_condition,
+    LanguageFault, check_naming_language, check_tagging_language, compile_checked_naming,
+    compile_checked_path_rule_condition, naming_variables, tagging_variables,
+    validate_naming_language, validate_path_rule_condition,
 };
 
 mod activation;

@@ -21,10 +21,12 @@
 	import { docsUrl } from '$lib/ui/docsUrl';
 	import { outsideLink } from '$lib/ui/outsideLink';
 
+	import ScriptBlockTray from './ScriptBlockTray.svelte';
 	import {
 		NAMING_BLOCKS,
 		TAGGING_BLOCKS,
 		changedSpan,
+		insertBlock,
 		replaceName,
 		type ScriptBlock
 	} from './scriptBlocks';
@@ -54,7 +56,7 @@
 
 	const tagging = $derived(kind === 'tagging');
 	const groups = $derived(tagging ? TAGGING_BLOCKS : NAMING_BLOCKS);
-	const anchor = $derived(tagging ? 'tagging-scripts' : 'naming-and-tagging-scripts');
+	const anchor = $derived(tagging ? 'tagging-scripts' : 'naming-path-rules-and-tagging-scripts');
 
 	let element = $state<HTMLTextAreaElement | null>(null);
 	let sample = $state<ExampleAlbum>('one_disc');
@@ -148,23 +150,22 @@
 		setSource(next);
 	}
 
-	async function put(text: string, ownLine = false, caret?: number): Promise<void> {
+	async function put(block: ScriptBlock): Promise<void> {
 		const box = element;
-		const start = box?.selectionStart ?? value.length;
-		const end = box?.selectionEnd ?? value.length;
-		let insert = text;
-		if (ownLine) {
-			if (start > 0 && value[start - 1] !== '\n') insert = `\n${insert}`;
-			if (end < value.length && value[end] !== '\n') insert = `${insert}\n`;
-		}
+		const { next, from } = insertBlock(
+			value,
+			box?.selectionStart ?? value.length,
+			box?.selectionEnd ?? value.length,
+			block.code,
+			block.ownLine
+		);
 		history = [...history, value];
-		setSource(value.slice(0, start) + insert + value.slice(end));
+		setSource(next);
 		await tick();
 		if (!box) return;
-		const from = start + insert.indexOf(text);
 		box.focus();
-		if (caret === undefined) box.setSelectionRange(from, from + text.length);
-		else box.setSelectionRange(from + caret, from + caret);
+		if (block.caret === undefined) box.setSelectionRange(from, from + block.code.length);
+		else box.setSelectionRange(from + block.caret, from + block.caret);
 	}
 
 	function undo(): void {
@@ -327,39 +328,13 @@
 		{/if}
 	</div>
 
-	<div class="space-y-3">
-		<div class="flex flex-wrap items-center justify-between gap-2">
-			<p class="text-sm font-semibold">
-				Add a block <span class="font-normal text-muted">at the cursor</span>
-			</p>
+	<ScriptBlockTray {groups} target="at the cursor" sample={blockSample} onput={put}>
+		{#snippet actions()}
 			{#if history.length > 0}
 				<Button variant="outline" size="sm" icon={Undo2} onclick={undo}>Undo</Button>
 			{/if}
-		</div>
-		{#each groups as group (group.name)}
-			<div class="script-group">
-				<p class="script-group-name">{group.name}</p>
-				<div class="flex flex-wrap gap-2">
-					{#each group.blocks as block (block.label)}
-						{@const shownValue = blockSample(block)}
-						<Button
-							variant={block.look === 'value' ? 'outline' : 'neutral'}
-							wrap
-							title={block.code}
-							onclick={() => put(block.code, block.ownLine, block.caret)}
-						>
-							<span class={['font-semibold', block.look === 'between' && 'font-mono']}>
-								{block.label}
-							</span>
-							{#if shownValue !== null}
-								<span class="font-normal text-muted">{shownValue}</span>
-							{/if}
-						</Button>
-					{/each}
-				</div>
-			</div>
-		{/each}
-	</div>
+		{/snippet}
+	</ScriptBlockTray>
 </div>
 
 <style>
@@ -480,31 +455,7 @@
 		background: color-mix(in oklab, var(--color-primary) 14%, transparent);
 	}
 
-	.script-group {
-		display: grid;
-		grid-template-columns: 7rem minmax(0, 1fr);
-		gap: 0.75rem;
-		align-items: start;
-	}
-
-	.script-group-name {
-		padding-top: 0.6rem;
-		font-size: 0.75rem;
-		letter-spacing: 0.08em;
-		text-transform: uppercase;
-		color: var(--color-muted);
-	}
-
 	@media (max-width: 639px) {
-		.script-group {
-			grid-template-columns: minmax(0, 1fr);
-			gap: 0.35rem;
-		}
-
-		.script-group-name {
-			padding-top: 0;
-		}
-
 		.script-samples {
 			width: 100%;
 		}
