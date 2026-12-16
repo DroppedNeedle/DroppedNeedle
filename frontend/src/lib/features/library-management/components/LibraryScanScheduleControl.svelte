@@ -6,47 +6,26 @@
 	import { getLibraryScanScheduleQuery } from '$lib/features/library/queries/LibraryQueries.svelte';
 	import { createSaveLibraryScanScheduleMutation } from '$lib/features/library/queries/LibraryMutations.svelte';
 	import { SCAN_FREQUENCY_OPTIONS } from '$lib/features/library-management/components/scanFrequency';
-	import { toastStore } from '$lib/stores/toast';
-	import type { ScanFrequency } from '$lib/features/library-management/queries/types';
+	import type { components } from '$lib/api/v3/openapi';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import { createSettingsSection } from '$lib/ui/settingsSection.svelte';
+
+	type LibraryScanSchedule = components['schemas']['LibraryScanSchedule'];
 
 	const scheduleQuery = getLibraryScanScheduleQuery();
-	const save = createSaveLibraryScanScheduleMutation();
-
-	let frequency = $state<ScanFrequency>('24hr');
-	let dailyTime = $state('03:00');
-	let seeded = $state(false);
-
-	$effect(() => {
-		const d = scheduleQuery.data;
-		if (d && !seeded) {
-			frequency = d.scan_frequency;
-			dailyTime = d.daily_scan_time ?? '03:00';
-			seeded = true;
+	const section = createSettingsSection<LibraryScanSchedule>(
+		scheduleQuery,
+		createSaveLibraryScanScheduleMutation(),
+		{
+			// the read also carries the timezone and the last scan, which are not saved
+			normalize: ({ scan_frequency, daily_scan_time }) => ({ scan_frequency, daily_scan_time }),
+			savedMessage: 'Scan schedule saved.'
 		}
-	});
-
-	const isDaily = $derived(frequency === 'daily');
-	const timezone = $derived(scheduleQuery.data?.server_timezone ?? '');
-	const timeChanged = $derived(isDaily && scheduleQuery.data?.daily_scan_time !== dailyTime);
-	const dirty = $derived(
-		seeded && (scheduleQuery.data?.scan_frequency !== frequency || timeChanged)
 	);
-	const lastScan = $derived(scheduleQuery.data?.last_scan_at ?? null);
 
-	async function handleSave() {
-		try {
-			await save.mutateAsync({
-				scan_frequency: frequency,
-				daily_scan_time: dailyTime
-			});
-			toastStore.show({ message: 'Scan schedule saved', type: 'success' });
-		} catch (e) {
-			toastStore.show({
-				message: e instanceof Error ? e.message : 'Failed to save schedule',
-				type: 'error'
-			});
-		}
-	}
+	const timezone = $derived(scheduleQuery.data?.server_timezone ?? '');
+	const lastScan = $derived(scheduleQuery.data?.last_scan_at ?? null);
+	const tones = { success: 'text-success', error: 'text-error', info: 'text-muted' };
 
 	function formatLastScan(ts: number | null): string {
 		if (!ts) return 'Never';
@@ -54,31 +33,50 @@
 	}
 </script>
 
-<div class="space-y-3">
-	<div class="flex flex-wrap items-end gap-3">
-		<SelectField
-			label="Scheduled scan frequency"
-			bind:value={frequency}
-			options={SCAN_FREQUENCY_OPTIONS}
-		/>
-		{#if isDaily}
-			<Field label="Time of day">
-				{#snippet children(control)}
-					<Input {...control} type="time" label="Time of day" bind:value={dailyTime} />
-				{/snippet}
-			</Field>
-		{/if}
-		<Button variant="primary" loading={save.isPending} disabled={!dirty} onclick={handleSave}>
-			Save
-		</Button>
-	</div>
-	{#if isDaily}
-		<p class="text-xs text-muted">
-			Scans every day at {dailyTime}{timezone ? ` (${timezone})` : ''}. If the app is offline at
-			that time, it scans the next time it starts.
-		</p>
-	{/if}
-	{#if lastScan != null}
-		<p class="text-xs text-muted">Last scan: {formatLastScan(lastScan)}</p>
-	{/if}
-</div>
+<QueryBoundary query={section} what="the scan schedule">
+	{#snippet children(draft)}
+		<div class="space-y-3">
+			<div class="flex flex-wrap items-end gap-3">
+				<SelectField
+					label="Scheduled scan frequency"
+					bind:value={draft.scan_frequency}
+					options={SCAN_FREQUENCY_OPTIONS}
+				/>
+				{#if draft.scan_frequency === 'daily'}
+					<Field label="Time of day">
+						{#snippet children(control)}
+							<Input
+								{...control}
+								type="time"
+								label="Time of day"
+								bind:value={draft.daily_scan_time}
+							/>
+						{/snippet}
+					</Field>
+				{/if}
+				<Button
+					variant="primary"
+					loading={section.saving}
+					disabled={!section.dirty}
+					onclick={section.save}
+				>
+					Save
+				</Button>
+			</div>
+			{#if section.status}
+				<p class="text-xs {tones[section.status.tone]}" role="status">
+					{section.status.message}
+				</p>
+			{/if}
+			{#if draft.scan_frequency === 'daily'}
+				<p class="text-xs text-muted">
+					Scans every day at {draft.daily_scan_time}{timezone ? ` (${timezone})` : ''}. If the app
+					is offline at that time, it scans the next time it starts.
+				</p>
+			{/if}
+			{#if lastScan != null}
+				<p class="text-xs text-muted">Last scan: {formatLastScan(lastScan)}</p>
+			{/if}
+		</div>
+	{/snippet}
+</QueryBoundary>

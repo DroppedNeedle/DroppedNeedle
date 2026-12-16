@@ -59,6 +59,7 @@
 	import SpotifyIcon from '$lib/media/icons/SpotifyIcon.svelte';
 	import JumpTabs, { type JumpSection } from '$lib/ui/JumpTabs.svelte';
 	import Button from '$lib/ui/Button.svelte';
+	import UnsavedChangesGuard from '$lib/ui/UnsavedChangesGuard.svelte';
 	import { page } from '$app/state';
 	import { browser } from '$app/environment';
 	import { onMount } from 'svelte';
@@ -518,6 +519,8 @@
 		</div>
 	{/if}
 </div>
+
+<UnsavedChangesGuard />
 
 <style>
 	.pf-page {
