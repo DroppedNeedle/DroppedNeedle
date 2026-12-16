@@ -178,7 +178,6 @@ export type ScriptPreviewFault = Schemas['ScriptPreviewFault'];
 export type ExampleAlbum = Schemas['ExampleAlbum'];
 export type NamingRulesPreviewRequest = Schemas['NamingRulesPreviewRequest'];
 export type NamingRulesPreviewResponse = Schemas['NamingRulesPreviewResponse'];
-export type NamingRulesPreviewSample = Schemas['NamingRulesPreviewSample'];
 export type NamingRulePreviewFault = Schemas['NamingRulePreviewFault'];
 
 export type ManagementOverviewResponse = Schemas['ManagementOverviewResponse'];

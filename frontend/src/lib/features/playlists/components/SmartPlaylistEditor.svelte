@@ -13,9 +13,9 @@
 	import { getLibraryTrackMatchCountQuery } from '$lib/features/library/queries/LibraryQueries.svelte';
 	import {
 		MAX_RULES_PER_GROUP,
-		normalizeTrackRule,
-		serializeTrackRuleGroup,
-		validateTrackRule,
+		normalizeRule,
+		serializeRuleGroup,
+		validateRule,
 		type ArtistOption,
 		type RuleDraftRow,
 		type RuleMatch,
@@ -182,7 +182,7 @@
 	const dirty = $derived(draftSnapshot() !== openedSnapshot);
 
 	const invalidRuleCount = $derived(
-		rows.reduce((count, row) => count + (validateTrackRule(row.rule) ? 1 : 0), 0)
+		rows.reduce((count, row) => count + (validateRule(row.rule) ? 1 : 0), 0)
 	);
 	const limitError = $derived.by((): string | null => {
 		if (!limitEnabled) return null;
@@ -201,10 +201,10 @@
 
 	const validDraftGroup = $derived<TrackRuleGroup | null>(
 		rows.length > 0 && invalidRuleCount === 0
-			? { match, rules: rows.map((row) => normalizeTrackRule(row.rule)) }
+			? { match, rules: rows.map((row) => normalizeRule(row.rule)) }
 			: null
 	);
-	const draftRuleJson = $derived(validDraftGroup ? serializeTrackRuleGroup(validDraftGroup) : null);
+	const draftRuleJson = $derived(validDraftGroup ? serializeRuleGroup(validDraftGroup) : null);
 
 	let debouncedRuleGroup = $state<string | null>(null);
 	$effect(() => {
