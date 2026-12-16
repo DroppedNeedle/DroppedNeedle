@@ -18,7 +18,7 @@ Request buttons show whether or not a download source is turned on. A request ma
 
 The Requests page also lists the downloads that auto-download starts for artists you follow, marked "Followed artist". They count toward your quota like any other request. When your request quota is full, such a download still appears and waits as "Waiting: request quota full" ("Waiting: storage full" when your storage budget or the library's size cap is reached), then starts by itself once there is room. A request you make yourself while either is full is refused with the reason, such as "Request limit reached (10 per 7 days - you've used 10)".
 
-slskd, Usenet and Deezer can run side by side; the source priority control under Settings > Download Client picks who goes first. Deezer comes last until you move it.
+slskd, Usenet and Deezer can run side by side; Order under Settings > Download Client picks who goes first. Deezer comes last until you move it.
 
 ## slskd
 

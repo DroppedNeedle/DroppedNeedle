@@ -152,7 +152,7 @@ Automatic downloads (a new request, a failover, the Wanted list, an upgrade) tak
 - A stray bonus file beside a complete album is left behind, and the album is still taken.
 - A Soulseek folder with none of the edition's tracks is never taken automatically, even with "never wait"; it still shows under "Pick a source".
 
-A copy outside your list is still shown under "Pick a source", marked "Not in your quality settings". Picking it asks you to confirm, and only that one download skips the check. If only such copies exist, the album waits on the Wanted list and says so. With the Wanted watcher off, it retries up to the limit and then stays failed with that reason. Track requests are not watched.
+A copy outside your list is still shown under "Pick a source", marked "Not in your quality settings". Picking it asks you to confirm, and only that one download skips the check. If only such copies exist, the album waits on the Wanted list and says so. With Failed requests off under Settings > Download Client, it retries up to the limit and then stays failed with that reason. Track requests are not watched.
 
 A search doesn't always show a file's format or resolution. If a download turns out not to be on your list, it isn't added to the library: it goes to the held list for you to import or discard, and the next source is tried. An album keeps one held set of these. Once a complete allowed copy imports, the set is discarded, and that download's line on the Downloads page says so. A copy you import from the held list or upload yourself doesn't discard it.
 
@@ -160,7 +160,7 @@ On Best available, a shown higher resolution beats a faster CD folder, because F
 
 ## Deezer
 
-Deezer is a download source once Deemix is turned on (see [Deemix](download-clients.md#deemix)). It comes last in the source priority until you move it.
+Deezer is a download source once Deemix is turned on (see [Deemix](download-clients.md#deemix)). It comes last in the source order until you move it.
 
 DroppedNeedle looks up the album by its barcode first, on Deezer's public API. A barcode match whose tracks all match the edition by ISRC is taken at once. Otherwise it also searches Deezer by artist and album, reads the tracklists of the closest results through Deemix, and takes the one that fits best.
 

@@ -46,7 +46,9 @@ automatically.
 - **Settings forms**: use `createSettingsSection`
   (`src/lib/ui/settingsSection.svelte.ts`) for draft, dirty tracking, save,
   test, `SECRET_MASK` mask-means-keep, and unsaved-changes guard - never
-  hand-roll settings form state.
+  hand-roll settings form state. A Settings page is folded `SettingsRow`s
+  with one save bar (`createSettingsPage`, `SettingsPageBar`): every section
+  made inside it joins that bar; outside a page it keeps its own `SaveBar`.
 
 ## UI kit, tokens, navigation and motion
 
@@ -78,6 +80,8 @@ automatically.
   - Discover tabs: `DISCOVER_PAGES` in
     `lib/features/discover/state/discoverPages.ts`.
   - Discover & Home sections: `server/catalog/src/discover/sections.rs`.
+  - Settings pages and the block each row is: `lib/features/settings/state/settingsPages.ts`,
+    the only source of links into Settings.
 - **Bundle discipline**: keep heavy on-demand editors (`@codemirror`,
   `BoardEditor`, Card Studio, `marked`, `dompurify`) lazy-loaded off initial
   route chunks (`frontend/scripts/home-budget.mjs` enforces Home's budget).
