@@ -6,8 +6,8 @@ declare global {
 			kind?: 'busy' | 'unreachable';
 		}
 		interface PageState {
-			/** A Settings page opened from the phone's list, so Back returns to it. */
-			fromSettingsList?: boolean;
+			/** A page opened from the phone's list, in Settings or Profile, so Back returns to it. */
+			fromList?: boolean;
 		}
 	}
 }

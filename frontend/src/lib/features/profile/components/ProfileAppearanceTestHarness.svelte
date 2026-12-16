@@ -1,11 +1,15 @@
-<!-- Profile > Appearance: the theme cards, album page flames and the person's own CSS. -->
 <script lang="ts">
+	import { applyAppearance } from '$lib/features/profile/state/appearance.svelte';
+	import Toaster from '$lib/ui/Toaster.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import CustomCssSection from './CustomCssSection.svelte';
 	import ThemeChooser from './ThemeChooser.svelte';
 	import TrackPopularityAppearance from './TrackPopularityAppearance.svelte';
+
+	applyAppearance();
 </script>
 
+<!-- Profile's Appearance rows' bodies, as the rows draw them once opened. -->
 <ThemeChooser />
 {#key authStore.user?.id}
 	{#if authStore.user}
@@ -13,3 +17,4 @@
 		<CustomCssSection />
 	{/if}
 {/key}
+<Toaster />

@@ -1,24 +1,25 @@
 <!--
-	What "Search settings" found, shown in place of the open page: a head with
-	the count, then one link per setting with where it lives. Each is a real
+	What "Search settings" found, shown in place of the open page, in Settings
+	or Profile: a head with the count, then one link per setting with where it
+	lives. Each is a real
 	link, so it opens in a new tab too; a plain click is handed to `onopen`,
 	which opens the page in place and lands on the block.
 -->
 <script lang="ts">
 	import Card from '$lib/ui/Card.svelte';
-	import { settingsHref, type SettingsBlockId } from '../state/settingsPages';
-	import type { SettingsMatch } from './settingsSearch';
+	import type { BlockId } from '../state/settingsPages';
+	import type { SettingsMatch } from './blockSearch';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 
 	interface Props {
 		query: string;
 		matches: SettingsMatch[];
-		onopen: (block: SettingsBlockId) => void;
+		onopen: (block: BlockId) => void;
 	}
 
 	let { query, matches, onopen }: Props = $props();
 
-	function open(event: MouseEvent, block: SettingsBlockId) {
+	function open(event: MouseEvent, block: BlockId) {
 		// a new tab or window keeps the browser's own handling
 		if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
 			return;
@@ -40,7 +41,7 @@
 					<Card
 						variant="bordered"
 						padding="sm"
-						href={settingsHref(match.block)}
+						href={match.href}
 						onclick={(event: MouseEvent) => open(event, match.block)}
 					>
 						<span class="dn-set-result">

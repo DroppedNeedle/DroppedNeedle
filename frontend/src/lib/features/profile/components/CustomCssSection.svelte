@@ -4,7 +4,7 @@
 	and the save bar. While live preview is on, a draft the check lets
 	through is applied in place of the saved sheet after a short pause;
 	Cancel, a save or leaving puts the saved one back. Mount it once per
-	signed-in user (the card keys it on the user).
+	signed-in user (Profile's Custom CSS row keys it on the user).
 -->
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
@@ -208,7 +208,6 @@
 	);
 </script>
 
-<p class="pf-group mt-6" aria-hidden="true">Custom CSS</p>
 <QueryBoundary query={section} what="your custom CSS">
 	{#snippet children(draft)}
 		<div class="css-root">

@@ -1,7 +1,9 @@
 <!--
 	One person's sections for a page, Discover's or the sidebar's: a switch
-	each, grouped, and one for all. Each change saves at once, for this
-	person only. Used by the Discover and Sidebar sections on Profile.
+	each, grouped, and one for all, whose line says when a change saved.
+	Each change saves at once, for this person only. The sidebar's switches
+	are named by their service alone; Discover's say what each section is. The bodies of the
+	Discover sections and Sidebar rows on Profile.
 -->
 <script lang="ts">
 	import { onDestroy } from 'svelte';
@@ -130,9 +132,7 @@
 </script>
 
 <div class="flex flex-col gap-3">
-	<p class="text-sm text-muted" role="status">
-		{saving ? 'Saving…' : savedFlash ? 'Saved' : 'Changes save by themselves, for you only.'}
-	</p>
+	<p class="sr-only" role="status">{saving ? 'Saving' : savedFlash ? 'Saved' : ''}</p>
 	{#if prefsQuery.isLoading && sections.length === 0}
 		<div class="skeleton h-40 w-full rounded-box" aria-label="Loading"></div>
 	{:else if prefsQuery.isError && sections.length === 0}
@@ -142,8 +142,12 @@
 		</div>
 	{:else if sections.length > 0}
 		<ToggleRow
-			label="All sections"
-			description="{enabledCount} of {usable.length} sections shown"
+			label={page === 'sidebar' ? 'All services' : 'All sections'}
+			description={saving
+				? 'Saving...'
+				: savedFlash
+					? 'Saved'
+					: `${enabledCount} of ${usable.length} ${page === 'sidebar' ? 'services' : 'sections'} shown`}
 			bind:checked={() => allOn, () => toggleAll(!allOn)}
 		/>
 
@@ -158,7 +162,7 @@
 							<div class="px-4 py-3 {section.available ? '' : 'opacity-55'}">
 								<ToggleRow
 									label={section.title}
-									description={section.description}
+									description={page === 'sidebar' ? undefined : section.description}
 									bind:checked={() => section.enabled, () => toggleSection(section.key)}
 									disabled={!section.available}
 								/>

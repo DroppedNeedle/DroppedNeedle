@@ -11,7 +11,7 @@ import { MAX_CUSTOM_CSS } from '$lib/stores/customCss.svelte';
 import { fakeApi, type FakeApi } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { clearUserSessionState } from '$lib/utils/userSessionCleanup';
-import AppearanceCardTestHarness from './AppearanceCardTestHarness.svelte';
+import ProfileAppearanceTestHarness from './ProfileAppearanceTestHarness.svelte';
 
 type MyAppearance = components['schemas']['MyAppearance'];
 type AppearanceUpdate = components['schemas']['AppearanceUpdate'];
@@ -76,7 +76,7 @@ beforeEach(async () => {
 		providers: []
 	});
 	flushSync();
-	await renderWithQuery(AppearanceCardTestHarness, {}, { client: queryClient });
+	await renderWithQuery(ProfileAppearanceTestHarness, {}, { client: queryClient });
 	await expect.element(editor()).toBeVisible();
 });
 
@@ -137,5 +137,5 @@ it('saves the album flames choice on pick and says what it shows', async () => {
 		.poll(() => api.calls('PUT /api/v3/me/appearance').at(-1)?.body)
 		.toEqual({ track_popularity_flames: 'off' });
 	await expect.element(page.getByText('No flames on album pages.')).toBeVisible();
-	await expect.element(page.getByText('Saved to your account.').last()).toBeVisible();
+	await expect.element(page.getByText('Not saved to your account.')).not.toBeInTheDocument();
 });

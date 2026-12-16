@@ -1,22 +1,24 @@
-// One Settings page drawn as folded rows, with one save for the whole page.
-// Every settings section made under `createSettingsPage` joins the page: its
-// bar shows while any section is unsaved, names the rows that changed and
-// saves them all. A section's checks (`beforeSave`) all run before anything
-// is saved, so a cancelled confirm saves nothing. A refused section keeps its
-// edit and stays unsaved while the others save; its row opens and the field
-// the server refused takes focus. Rows open and close here, so a landing or
-// a refused save can open one.
-import { getContext, setContext, tick } from 'svelte';
+// A Settings page as a page of folded rows with one save. Every settings
+// section made under it joins the page: its bar shows while any section is
+// unsaved, names the rows that changed and saves them all. A section's checks
+// (`beforeSave`) all run before anything is saved, so a cancelled confirm
+// saves nothing. A refused section keeps its edit and stays unsaved while the
+// others save; its row opens and the field the server refused takes focus.
+import { tick } from 'svelte';
 import { SvelteSet } from 'svelte/reactivity';
 
 import { ApiError } from '$lib/api/errors';
 import { toastStore } from '$lib/stores/toast';
 import { hostSettingsSections, type JoinedSection } from '$lib/ui/settingsSection.svelte';
 import { SETTINGS_BLOCKS, type SettingsBlockId, type SettingsPageId } from '../state/settingsPages';
-import { blockTitle } from './settingsSearch';
-
-const PAGE = Symbol('settings-page');
-const ROW = Symbol('settings-row');
+import {
+	createFolds,
+	currentRow,
+	provideRowsPage,
+	rowsPageIfAny,
+	type RowsPage
+} from './rowsPage.svelte';
+import { blockIcon, blockTitle } from './settingsSearch';
 
 interface Member {
 	section: JoinedSection;
@@ -74,24 +76,17 @@ function said(error: unknown): string {
 }
 
 /**
- * Call while the page's component initialises, before it makes any section.
- * `open` names rows that start open, such as Health's status.
+ * Call while the Settings page's component initialises, before it makes any
+ * section. `open` names rows that start open, such as Health's status.
  */
 export function createSettingsPage(pageId: SettingsPageId, open: readonly SettingsBlockId[] = []) {
 	const members = new SvelteSet<Member>();
-	// Rows in page order: each row adds itself as it is made.
-	const rows = new SvelteSet<SettingsBlockId>();
-	const opened = new SvelteSet<SettingsBlockId>(open);
-	// Rows closed by hand on a page that opens its rows by itself.
-	const shut = new SvelteSet<SettingsBlockId>();
-	// Rows whose body has been drawn: it stays mounted while folded.
-	const seen = new SvelteSet<SettingsBlockId>(open);
 	let saving = $state(false);
 	let failure = $state<string | null>(null);
 
 	hostSettingsSections({
 		join(section) {
-			const member = { section, home: getContext<SettingsBlockId | undefined>(ROW) };
+			const member = { section, home: currentRow<SettingsBlockId>() };
 			members.add(member);
 			return () => members.delete(member);
 		}
@@ -99,6 +94,15 @@ export function createSettingsPage(pageId: SettingsPageId, open: readonly Settin
 
 	const unsaved = $derived([...members].filter((member) => member.section.dirty));
 	const changed = $derived(unsaved.flatMap(changedRows));
+	const { folds, rows } = createFolds({
+		blocks: (Object.keys(SETTINGS_BLOCKS) as SettingsBlockId[]).filter(
+			(block) => SETTINGS_BLOCKS[block] === pageId
+		),
+		open,
+		title: (block) => blockTitle(block as SettingsBlockId),
+		icon: (block) => blockIcon(block as SettingsBlockId),
+		isChanged: (row) => changed.includes(row as SettingsBlockId)
+	});
 	const blocked = $derived.by(() => {
 		for (const member of unsaved) {
 			const held = member.section.blocked;
@@ -112,26 +116,6 @@ export function createSettingsPage(pageId: SettingsPageId, open: readonly Settin
 		}
 		return null;
 	});
-	// A page with one or two rows opens them by itself. Counted from the
-	// page's blocks, so no body is drawn while the rows are still being made.
-	const opensAll = Object.values(SETTINGS_BLOCKS).filter((page) => page === pageId).length <= 2;
-
-	function isOpen(row: SettingsBlockId): boolean {
-		return opensAll ? !shut.has(row) : opened.has(row);
-	}
-
-	function openRow(row: SettingsBlockId): void {
-		seen.add(row);
-		opened.add(row);
-		shut.delete(row);
-	}
-
-	function toggle(row: SettingsBlockId): void {
-		if (!isOpen(row)) return openRow(row);
-		seen.add(row);
-		opened.delete(row);
-		shut.add(row);
-	}
 
 	function focusRefused(row: SettingsBlockId): void {
 		const body = document.getElementById(`${row}-body`);
@@ -166,7 +150,7 @@ export function createSettingsPage(pageId: SettingsPageId, open: readonly Settin
 			}
 			for (const member of failed) {
 				const row = failedRow(member);
-				if (row) openRow(row);
+				if (row) folds.open(row);
 			}
 			await tick();
 			failure = failed.map(failureLine).join(' ');
@@ -183,22 +167,10 @@ export function createSettingsPage(pageId: SettingsPageId, open: readonly Settin
 	}
 
 	const page = {
+		...folds,
 		/** True while any section on the page has unsaved edits. */
 		get dirty() {
 			return unsaved.length > 0;
-		},
-		/** True when the row has unsaved edits. */
-		isChanged: (row: SettingsBlockId) => changed.includes(row),
-		isOpen,
-		/** The row's body has been drawn, so it stays mounted while folded. */
-		isDrawn: (row: SettingsBlockId) => isOpen(row) || seen.has(row),
-		open: openRow,
-		toggle,
-		/** Adds a row in page order; called by the row as it is made. */
-		addRow(row: SettingsBlockId): () => void {
-			rows.add(row);
-			setContext(ROW, row);
-			return () => rows.delete(row);
 		},
 		save,
 		discard,
@@ -207,7 +179,9 @@ export function createSettingsPage(pageId: SettingsPageId, open: readonly Settin
 			// A named form ("Ada's quota") is called by its name, not its row's.
 			const unnamed = unsaved.filter((member) => !member.section.name).flatMap(changedRows);
 			const names = [
-				...[...rows].filter((row) => unnamed.includes(row)).map(blockTitle),
+				...[...rows]
+					.filter((row): row is SettingsBlockId => unnamed.includes(row as SettingsBlockId))
+					.map(blockTitle),
 				...unsaved.flatMap((member) => member.section.name ?? [])
 			];
 			const status = failure
@@ -228,20 +202,14 @@ export function createSettingsPage(pageId: SettingsPageId, open: readonly Settin
 			};
 		}
 	};
-	setContext(PAGE, page);
+	provideRowsPage(page satisfies RowsPage);
 	return page;
 }
 
 export type SettingsPage = ReturnType<typeof createSettingsPage>;
 
-/** The page a part sits on, or undefined outside a Settings page (the setup guide). */
+/** The Settings page a part sits on, or undefined outside one (the setup guide). */
 export function settingsPageIfAny(): SettingsPage | undefined {
-	return getContext<SettingsPage | undefined>(PAGE);
-}
-
-/** The page a row sits on. */
-export function settingsPageOf(): SettingsPage {
-	const page = getContext<SettingsPage | undefined>(PAGE);
-	if (!page) throw new Error('A settings row sits inside a page made with createSettingsPage.');
-	return page;
+	const page = rowsPageIfAny();
+	return page && 'bar' in page ? (page as SettingsPage) : undefined;
 }

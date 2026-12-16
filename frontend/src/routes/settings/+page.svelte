@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { goto, replaceState } from '$app/navigation';
-	import { ChevronLeft } from 'lucide-svelte';
+	import { ChevronLeft, CircleArrowUp } from 'lucide-svelte';
 	import { MediaQuery } from 'svelte/reactivity';
 	import SettingsSearchResults from '$lib/features/settings/components/SettingsSearchResults.svelte';
 	import SettingsTabContent from '$lib/features/settings/components/SettingsTabContent.svelte';
@@ -10,13 +10,18 @@
 	import { searchSettings } from '$lib/features/settings/components/settingsSearch';
 	import {
 		SETTINGS_BLOCKS,
+		SETTINGS_GROUPS,
 		SETTINGS_PAGES,
+		isSettingsBlock,
+		profileHref,
 		settingsHref,
 		settingsPageHref,
 		settingsTarget,
-		type SettingsBlockId,
+		type BlockId,
+		type SettingsGroupId,
 		type SettingsPageId
 	} from '$lib/features/settings/state/settingsPages';
+	import { SETTINGS_PAGE_CODE } from '$lib/features/settings/components/settingsTabs';
 	import { getUpdateCheckQuery } from '$lib/shell/version.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import FritEdge from '$lib/ui/FritEdge.svelte';
@@ -32,6 +37,17 @@
 	const updateAvailable = $derived(updateCheckQuery.data?.update_available ?? false);
 	const todo = createSettingsNeeds();
 	const pages = Object.keys(SETTINGS_PAGES) as SettingsPageId[];
+	const groups = (Object.keys(SETTINGS_GROUPS) as SettingsGroupId[]).map((id) => ({
+		id,
+		label: SETTINGS_GROUPS[id],
+		pages: pages
+			.filter((page) => SETTINGS_PAGES[page].group === id)
+			.map((page) => ({
+				id: page,
+				label: SETTINGS_PAGES[page].label,
+				line: SETTINGS_PAGE_CODE[page].line
+			}))
+	}));
 
 	const phone = new MediaQuery('max-width: 1023px');
 	const target = $derived(settingsTarget(page.url.searchParams.get('tab'), page.url.hash.slice(1)));
@@ -49,7 +65,7 @@
 	// From the phone's list a page is its own history entry, so Back returns to the list.
 	function openFromList(href: string) {
 		query = '';
-		void goto(href, { state: { fromSettingsList: true } });
+		void goto(href, { state: { fromList: true } });
 	}
 
 	function selectTab(id: SettingsPageId) {
@@ -68,7 +84,9 @@
 
 	// The open page stays mounted under the results, so its edits stay too;
 	// only a block on another page asks first.
-	function openBlock(block: SettingsBlockId) {
+	function openBlock(block: BlockId) {
+		// a block on Profile is another page
+		if (!isSettingsBlock(block)) return confirmLeave(() => void goto(profileHref(block)));
 		if (atList) return openFromList(settingsHref(block));
 		const go = () => {
 			query = '';
@@ -83,7 +101,7 @@
 	// Back to the list: the step back when the page came from it, else the list
 	// in place of this page. Either asks first while an edit is unsaved.
 	function backToList() {
-		if (page.state.fromSettingsList) history.back();
+		if (page.state.fromList) history.back();
 		else void goto(withBasePath('/settings'), { replaceState: true });
 	}
 
@@ -101,6 +119,17 @@
 </script>
 
 <svelte:head><title>Settings - DroppedNeedle</title></svelte:head>
+
+{#snippet marks(id: string)}
+	{@const waiting = todo(id as SettingsPageId)}
+	{#if waiting > 0}<span class="dn-rail__todo">{waiting} to do</span>{/if}
+	{#if id === 'about' && updateAvailable}
+		<span class="dn-rail__update">
+			<CircleArrowUp class="size-3" aria-hidden="true" />
+			Update
+		</span>
+	{/if}
+{/snippet}
 
 <div class="dn-settings flex min-h-screen flex-col lg:h-full lg:min-h-0">
 	<!-- Desktop is an app-style two-pane layout inside the shell's locked
@@ -127,11 +156,11 @@
 			class:max-lg:hidden={!atList}
 		>
 			<SettingsRail
-				{pages}
+				{groups}
 				active={activeTab}
-				onselect={selectTab}
-				{todo}
-				{updateAvailable}
+				onselect={(id) => selectTab(id as SettingsPageId)}
+				label="Settings pages"
+				{marks}
 				list={!searching}
 				bind:query
 				matches={matches.length}

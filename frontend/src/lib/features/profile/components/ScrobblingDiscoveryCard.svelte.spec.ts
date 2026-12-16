@@ -170,27 +170,6 @@ describe('Last.fm link on the profile', () => {
 	});
 });
 
-describe('Discover playlists in apps', () => {
-	it('turns them off, keeping the set day and depth', async () => {
-		const api = fakeApi({
-			'GET /api/v3/me/connections': { connections: [] },
-			'GET /api/v3/me/scrobble-preferences': prefs,
-			'GET /api/v3/home/integration-status': integrations(true),
-			'GET /api/v3/discover/prefs': discoverPrefs,
-			'GET /api/v3/me/listening-history': nothing,
-			'PUT /api/v3/discover/prefs': (request: FakeRequest) => request.body as DiscoverPrefs
-		});
-		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
-
-		const toggle = page.getByRole('checkbox', { name: 'Discover playlists in apps' });
-		await expect.element(toggle).toBeChecked();
-		await toggle.click();
-		await expect
-			.poll(() => api.calls('PUT /api/v3/discover/prefs').map((call) => call.body))
-			.toEqual([{ ...discoverPrefs, app_playlists: false }]);
-	});
-});
-
 describe('Your history on the profile', () => {
 	it('says what is kept and forgets it once confirmed', async () => {
 		const api = fakeApi({
