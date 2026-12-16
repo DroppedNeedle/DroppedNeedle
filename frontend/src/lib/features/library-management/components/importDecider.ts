@@ -113,3 +113,27 @@ export function importSwitchesLine(
 			};
 	}
 }
+
+/** What a folder's Rules say about who decides, after the folder's name. */
+export function importRulesLine(decision: ImportDecision): string {
+	const { downloads, uploads } = decision;
+	if (downloads === 'rules' && uploads === 'rules') {
+		return decision.naming === 'script'
+			? 'these rules decide new downloads and uploads; the import naming script places the files.'
+			: 'these rules decide new downloads and uploads.';
+	}
+	if (downloads === 'rules')
+		return 'these rules decide new downloads; the import switches decide uploads.';
+	if (uploads === 'rules')
+		return 'these rules decide uploads; the import switches decide new downloads.';
+	switch (decision.why) {
+		case 'not-automatic':
+			return "the import switches decide: it isn't identified automatically.";
+		case 'not-organized':
+			return 'the import switches decide until you let DroppedNeedle organize it.';
+		case 'triggers-off':
+			return 'the import switches decide until automatic organizing is on.';
+		default:
+			return 'the import switches decide until these rules are reviewed and turned on.';
+	}
+}
