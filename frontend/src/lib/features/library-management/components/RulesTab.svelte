@@ -1261,7 +1261,7 @@
 							</p>
 						{/if}
 						<p class="text-xs text-muted">
-							New downloads use your import naming in
+							New downloads that these rules don't rename or move use your import naming in
 							<a class="link link-primary" href={withBasePath('/settings?tab=library')}>
 								Settings &gt; Library
 							</a>.
