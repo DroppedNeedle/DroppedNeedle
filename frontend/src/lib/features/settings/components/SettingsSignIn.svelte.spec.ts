@@ -7,7 +7,7 @@ import { fakeApi, type RouteData } from '$lib/test/api';
 import { queryClient } from '$lib/queries/QueryClient';
 import { renderWithQuery } from '$lib/test/render';
 
-import SettingsSecurity from './SettingsSecurity.svelte';
+import SettingsSignIn from './SettingsSignIn.svelte';
 
 type Security = RouteData<'GET /api/v3/settings/security'>;
 type Oidc = RouteData<'GET /api/v3/settings/oidc'>;
@@ -41,6 +41,8 @@ function defaultSecurity(overrides: Partial<Security> = {}): Security {
 	};
 }
 
+const LOADING = () => new Promise<never>(() => {});
+
 const emptyOidc: Oidc = {
 	enabled: false,
 	issuer: '',
@@ -51,7 +53,7 @@ const emptyOidc: Oidc = {
 	auto_redirect: false
 };
 
-describe('SettingsSecurity minimum password length', () => {
+describe('Sign-in and access, minimum password length', () => {
 	it('shows the default 8-character minimum, preset toggles, warning below 8, and saves', async () => {
 		signIn();
 		let saved = defaultSecurity();
@@ -62,9 +64,10 @@ describe('SettingsSecurity minimum password length', () => {
 				return saved;
 			},
 			'GET /api/v3/settings/oidc': emptyOidc,
-			'GET /api/v3/settings/public-address': { origins: [] }
+			'GET /api/v3/settings/connect-apps': LOADING
 		});
-		await renderWithQuery(SettingsSecurity, {}, { client: queryClient });
+		await renderWithQuery(SettingsSignIn, {}, { client: queryClient });
+		await page.getByRole('button', { name: 'Passwords', exact: true }).click();
 
 		const input = page.getByLabelText('Minimum password length');
 		await expect.element(input).toHaveValue(8);
@@ -116,9 +119,10 @@ describe('SettingsSecurity minimum password length', () => {
 		fakeApi({
 			'GET /api/v3/settings/security': () => defaultSecurity(),
 			'GET /api/v3/settings/oidc': emptyOidc,
-			'GET /api/v3/settings/public-address': { origins: [] }
+			'GET /api/v3/settings/connect-apps': LOADING
 		});
-		await renderWithQuery(SettingsSecurity, {}, { client: queryClient });
+		await renderWithQuery(SettingsSignIn, {}, { client: queryClient });
+		await page.getByRole('button', { name: 'Passwords', exact: true }).click();
 
 		const input = page.getByLabelText('Minimum password length');
 		const saveButton = page.getByRole('button', { name: 'Save', exact: true }).first();

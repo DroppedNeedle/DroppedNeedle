@@ -6,7 +6,6 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { SECRET_MASK } from '$lib/ui/secretMask';
-import { SettingsQueryKeyFactory } from '../queries/SettingsQueryKeyFactory';
 import SettingsMetadata from './SettingsMetadata.svelte';
 
 type Advanced = RouteData<'GET /api/v3/settings/advanced'>;
@@ -41,25 +40,19 @@ beforeEach(() => {
 afterEach(() => authStore.clear());
 
 describe('Settings > Metadata', () => {
-	it('saves its two rows of the advanced record together and keeps what Storage changed', async () => {
-		let stored = ADVANCED;
+	it('saves its two rows of the advanced record in one request', async () => {
 		const api = fakeApi({
-			'GET /api/v3/settings/advanced': () => stored,
+			'GET /api/v3/settings/advanced': ADVANCED,
 			'PUT /api/v3/settings/advanced': ({ body }) => body as Advanced,
 			'GET /api/v3/settings/library': LOADING,
 			'GET /api/v3/settings/musicbrainz': LOADING,
 			'GET /api/v3/settings/lyrics': { enabled: true }
 		});
-		const { client } = await renderWithQuery(SettingsMetadata, {});
+		await renderWithQuery(SettingsMetadata, {});
 
 		await page.getByRole('button', { name: 'Artist images', exact: true }).click();
 		await page.getByRole('checkbox', { name: 'Search by name when the ID finds nothing' }).click();
 		await page.getByRole('checkbox', { name: 'Local covers first' }).click();
-		// Retention is changed on Storage, and the record is read again.
-		stored = { ...ADVANCED, request_history_retention_days: 90 };
-		await client.refetchQueries({
-			queryKey: SettingsQueryKeyFactory.section('admin-1', 'advanced')
-		});
 		await expect
 			.element(page.getByText('Unsaved: Artist images, Local covers first'))
 			.toBeVisible();
@@ -68,7 +61,6 @@ describe('Settings > Metadata', () => {
 		await expect.poll(() => api.calls('PUT /api/v3/settings/advanced').length).toBe(1);
 		expect(api.calls('PUT /api/v3/settings/advanced')[0].body).toEqual({
 			...ADVANCED,
-			request_history_retention_days: 90,
 			audiodb_name_search_fallback: true,
 			prefer_local_cover_art: false
 		});

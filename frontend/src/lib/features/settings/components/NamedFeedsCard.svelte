@@ -1,5 +1,5 @@
 <!--
-	Named read-only feeds, under Custom cards in Personalization: the fixed
+	Named read-only feeds, under Code cards on Settings > Home and look: the fixed
 	addresses Code cards read by name with dn.feed, each saved on its own.
 	A table on a wider screen and stacked rows on a phone: the name (a lock
 	where it sends a secret header) and address, type, cache time, who may
@@ -9,7 +9,6 @@
 	so.
 -->
 <script lang="ts">
-	import { settingsBlock } from './settingsLanding';
 	import { Lock, Pencil, Plus } from 'lucide-svelte';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { getCustomCardsSettingsQuery } from '$lib/features/cards/queries/cards.svelte';
@@ -90,9 +89,9 @@
 	/>
 {/snippet}
 
-<Card variant="bordered" {@attach settingsBlock('named-feeds')}>
+<Card variant="bordered" padding="md">
 	<div class="dn-feeds__head">
-		<h2 class="dn-set-title">Named read-only feeds</h2>
+		<h4 class="dn-set-kicker">Named feeds</h4>
 		{#if feeds.data}
 			<span class="dn-feeds__count">{feeds.data.feeds.length} of {MAX_FEEDS}</span>
 		{/if}

@@ -1,5 +1,11 @@
+<!--
+	Settings > Users as two rows that open by themselves: the accounts, with
+	role changes, renames, recovery codes, sign-out and delete acting at once
+	behind their confirms and each person's quota saving with the page, and
+	the default limits, three fields of the download policy whose other
+	fields go back as last read.
+-->
 <script lang="ts">
-	import { settingsBlock } from './settingsLanding';
 	import {
 		createAdminUserMutation,
 		createDeleteUserMutation,
@@ -52,14 +58,20 @@
 	import Input from '$lib/ui/Input.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SaveBar from '$lib/ui/SaveBar.svelte';
-	import { confirmDiscard, createSettingsSection, pickQuery } from '$lib/ui/settingsSection.svelte';
+	import { confirmDiscard, createSettingsSection, readAgain } from '$lib/ui/settingsSection.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
+	import SettingsPageBar from './SettingsPageBar.svelte';
+	import SettingsRow from './SettingsRow.svelte';
+	import SettingsValue from './SettingsValue.svelte';
+	import { createSettingsPage } from './settingsPage.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import TextField from '$lib/ui/TextField.svelte';
 
 	type UserRecord = AdminUser;
+
+	const settingsPage = createSettingsPage('users');
 
 	const PAGE_SIZE = 20;
 
@@ -148,43 +160,40 @@
 	const policyQuery = getDownloadPolicyQuery();
 	const savePolicy = createSaveDownloadPolicyMutation();
 
-	interface QuotaDefaults {
-		default_request_quota_count: number | null;
-		default_request_quota_days: number | null;
-		default_storage_quota_gb: number | null;
-	}
-
-	function quotaDefaultsOf(policy: QuotaDefaults): QuotaDefaults {
-		return {
-			default_request_quota_count: policy.default_request_quota_count,
-			default_request_quota_days: policy.default_request_quota_days,
-			default_storage_quota_gb: policy.default_storage_quota_gb
-		};
-	}
-
-	// The quota defaults are three fields of the download policy.
-	const quotaDefaults = createSettingsSection<QuotaDefaults>(
-		pickQuery(policyQuery, quotaDefaultsOf),
-		{
-			mutateAsync: async (form) => {
-				const policy = policyQuery.data;
-				if (!policy) throw new Error('The download policy has not loaded.');
-				// A cleared number input binds null: off, or the window as stored.
-				const saved = await savePolicy.mutateAsync({
-					...policy,
-					default_request_quota_count: form.default_request_quota_count ?? 0,
-					default_request_quota_days:
-						form.default_request_quota_days ?? policy.default_request_quota_days,
-					default_storage_quota_gb: form.default_storage_quota_gb ?? 0
-				});
-				return quotaDefaultsOf(saved);
-			},
-			get isPending() {
-				return savePolicy.isPending;
-			}
+	const DEFAULT_LIMITS = [
+		'default_request_quota_count',
+		'default_request_quota_days',
+		'default_storage_quota_gb'
+	];
+	// The default limits are three fields of the download policy: a save reads
+	// the policy again and sends it with only these changed.
+	const quotaDefaults = createSettingsSection(policyQuery, savePolicy, {
+		split: {
+			owns: (field) => DEFAULT_LIMITS.includes(field),
+			read: () => readAgain(() => policyQuery.refetch())
 		},
-		{ savedMessage: 'Quota defaults saved.' }
-	);
+		savedMessage: 'Quota defaults saved.',
+		// A cleared field saves as off (requests, storage) or the window as stored.
+		normalize: (policy) => ({
+			...policy,
+			default_request_quota_count: policy.default_request_quota_count ?? 0,
+			default_request_quota_days:
+				policy.default_request_quota_days ?? policyQuery.data?.default_request_quota_days ?? 7,
+			default_storage_quota_gb: policy.default_storage_quota_gb ?? 0
+		})
+	});
+	const limits = $derived(policyQuery.data);
+	const limitsLine = $derived.by(() => {
+		const policy = limits;
+		if (!policy) return '';
+		const parts = [
+			policy.default_request_quota_count > 0
+				? `${policy.default_request_quota_count} requests per ${policy.default_request_quota_days} days`
+				: null,
+			policy.default_storage_quota_gb > 0 ? `${policy.default_storage_quota_gb} GB` : null
+		].filter(Boolean);
+		return parts.length > 0 ? parts.join(', ') : 'No limits';
+	});
 
 	let showCreateForm = $state(false);
 	let newName = $state('');
@@ -375,32 +384,43 @@
 	}
 </script>
 
-<div class="space-y-5">
-	<SettingsPaneHeader title="User Management" description="Manage accounts and roles.">
-		{#snippet actions()}
-			<IconButton icon={RefreshCw} label="Refresh" {loading} onclick={() => void loadUsers(page)} />
-			<Button variant="paper" size="display-sm" icon={Download} onclick={() => (showImport = true)}>
-				Import
-			</Button>
-			<Button
-				variant="primary"
-				size="display-sm"
-				icon={Plus}
-				aria-expanded={showCreateForm}
-				onclick={() => (showCreateForm = !showCreateForm)}
-			>
-				New User
-			</Button>
-		{/snippet}
-	</SettingsPaneHeader>
+<div class="flex flex-col gap-4">
+	<SettingsPaneHeader page="users" />
 
-	<Card padding="md" {@attach settingsBlock('accounts')}>
-		<div class="space-y-5">
+	<div class="dn-set-rows">
+		<SettingsRow block="accounts" chip={error ? { label: 'Not loaded', tone: 'error' } : null}>
+			{#snippet value()}
+				<SettingsValue
+					loading={!usersQuery.data && !usersQuery.isError}
+					failed={!usersQuery.data && usersQuery.isError}
+					text={`${total.toLocaleString()} ${total === 1 ? 'person' : 'people'}`}
+				/>
+			{/snippet}
+			<div class="flex flex-wrap items-center gap-2">
+				<Button
+					variant="outline"
+					size="sm"
+					icon={Plus}
+					aria-expanded={showCreateForm}
+					onclick={() => (showCreateForm = !showCreateForm)}
+				>
+					New user
+				</Button>
+				<Button variant="outline" size="sm" icon={Download} onclick={() => (showImport = true)}>
+					Import
+				</Button>
+				<IconButton
+					icon={RefreshCw}
+					label="Refresh"
+					{loading}
+					onclick={() => void loadUsers(page)}
+				/>
+			</div>
 			<SettingsImportUsers bind:open={showImport} onImported={() => void loadUsers(page)} />
 
 			{#if showCreateForm}
 				<Card variant="bordered" padding="md">
-					<h3 class="dn-set-kicker mb-1">Create User</h3>
+					<h4 class="dn-set-kicker mb-1">Create user</h4>
 					<form
 						onsubmit={(e) => {
 							e.preventDefault();
@@ -653,97 +673,84 @@
 				</div>
 			{/if}
 
-			<div class="space-y-2 border-t border-line pt-5" {@attach settingsBlock('default-limits')}>
-				<h3 class="dn-set-kicker">Quota defaults</h3>
-				<p class="text-sm text-muted">
-					Limits for every plain user without an override (admin and trusted are exempt). 0 =
-					unlimited. Requests use a rolling window; storage counts each user's own downloads.
-				</p>
-				<QueryBoundary query={quotaDefaults} what="the quota defaults">
-					{#snippet children(draft)}
-						<div class="flex flex-wrap items-start gap-2">
-							<Field
-								label="Requests"
-								error={quotaDefaults.fieldError('default_request_quota_count', 'Requests')}
-							>
-								{#snippet children(control)}
-									<Input
-										{...control}
-										label="Requests"
-										type="number"
-										size="sm"
-										min="0"
-										class="w-24"
-										bind:value={draft.default_request_quota_count}
-									/>
-								{/snippet}
-							</Field>
-							<Field
-								label="Window (days)"
-								error={quotaDefaults.fieldError('default_request_quota_days', 'Window')}
-							>
-								{#snippet children(control)}
-									<Input
-										{...control}
-										label="Window (days)"
-										type="number"
-										size="sm"
-										min="1"
-										class="w-24"
-										bind:value={draft.default_request_quota_days}
-									/>
-								{/snippet}
-							</Field>
-							<Field
-								label="Storage (GB)"
-								error={quotaDefaults.fieldError('default_storage_quota_gb', 'Storage')}
-							>
-								{#snippet children(control)}
-									<Input
-										{...control}
-										label="Storage (GB)"
-										type="number"
-										size="sm"
-										min="0"
-										class="w-28"
-										bind:value={draft.default_storage_quota_gb}
-									/>
-								{/snippet}
-							</Field>
-						</div>
-						<SaveBar {...quotaDefaults.bar} saveLabel="Save defaults" />
-					{/snippet}
-				</QueryBoundary>
-			</div>
+			<p class="text-sm text-muted">
+				<strong class="text-base-content">Admin</strong>: everything, approves requests, manages
+				people. <strong class="text-base-content">Trusted</strong>: requests go through without
+				approval. <strong class="text-base-content">User</strong>: requests wait for an admin.
+			</p>
+		</SettingsRow>
+		<SettingsRow block="default-limits">
+			{#snippet value()}
+				<SettingsValue
+					loading={!limits && !policyQuery.isError}
+					failed={!limits && policyQuery.isError}
+					text={limitsLine}
+					quiet="for plain users without their own"
+				/>
+			{/snippet}
+			<p class="text-sm text-muted">
+				Admins and trusted people are exempt. 0 means no limit. Requests count over a rolling
+				window; storage counts each person's own downloads.
+			</p>
+			<QueryBoundary query={quotaDefaults} what="the quota defaults">
+				{#snippet children(draft)}
+					<div class="flex flex-wrap items-start gap-2">
+						<Field
+							label="Requests"
+							error={quotaDefaults.fieldError('default_request_quota_count', 'Requests')}
+						>
+							{#snippet children(control)}
+								<Input
+									{...control}
+									label="Requests"
+									type="number"
+									size="sm"
+									min="0"
+									class="w-24"
+									bind:value={draft.default_request_quota_count}
+								/>
+							{/snippet}
+						</Field>
+						<Field
+							label="Window (days)"
+							error={quotaDefaults.fieldError('default_request_quota_days', 'Window')}
+						>
+							{#snippet children(control)}
+								<Input
+									{...control}
+									label="Window (days)"
+									type="number"
+									size="sm"
+									min="1"
+									class="w-24"
+									bind:value={draft.default_request_quota_days}
+								/>
+							{/snippet}
+						</Field>
+						<Field
+							label="Storage (GB)"
+							error={quotaDefaults.fieldError('default_storage_quota_gb', 'Storage')}
+						>
+							{#snippet children(control)}
+								<Input
+									{...control}
+									label="Storage (GB)"
+									type="number"
+									size="sm"
+									min="0"
+									class="w-28"
+									bind:value={draft.default_storage_quota_gb}
+								/>
+							{/snippet}
+						</Field>
+					</div>
+					<SaveBar {...quotaDefaults.bar} saveLabel="Save defaults" />
+				{/snippet}
+			</QueryBoundary>
+		</SettingsRow>
+	</div>
 
-			<div class="space-y-3 border-t border-line pt-5">
-				<h3 class="dn-set-kicker">Role guide</h3>
-				<div class="grid gap-2.5 text-sm text-muted">
-					<div class="flex gap-2">
-						<ShieldCheck class="h-4 w-4 text-accent shrink-0 mt-0.5" />
-						<span>
-							<strong class="text-base-content">Admin</strong>, full access, approves requests,
-							manages users.
-						</span>
-					</div>
-					<div class="flex gap-2">
-						<UserCheck class="h-4 w-4 text-info shrink-0 mt-0.5" />
-						<span>
-							<strong class="text-base-content">Trusted</strong>, requests auto-approved, no admin
-							functions.
-						</span>
-					</div>
-					<div class="flex gap-2">
-						<UserX class="h-4 w-4 text-muted shrink-0 mt-0.5" />
-						<span>
-							<strong class="text-base-content">User</strong>, requests need admin approval before
-							downloading.
-						</span>
-					</div>
-				</div>
-			</div>
-		</div>
-	</Card>
+	<SettingsPageBar page={settingsPage} />
 </div>
 
 <ConfirmDialog

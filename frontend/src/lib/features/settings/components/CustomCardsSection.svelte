@@ -1,19 +1,18 @@
 <!--
-	Custom cards, under Home layout in Personalization: who may make Code
-	cards (off, admins only or everyone), how many are placed now and
-	where, and, while a change is unsaved, how many cards it would stop.
-	Its own section and SaveBar, so it never saves the Home layout's draft.
-	While code cards are not off, the plugin routes cards may call sit under
-	the choice and save with it; while off, one line says what is kept.
+	Code cards, the Code cards row on Settings > Home and look: who may make
+	them (off, admins only or everyone), how many are placed now and where,
+	and, while a change is unsaved, how many cards it would stop. Its own
+	form, so it never saves the Home layout's draft. While code cards are not
+	off, the plugin routes cards may call sit under the choice and save with
+	it; while off, one line says what is kept. The named feeds follow.
 -->
 <script lang="ts">
-	import { settingsBlock } from './settingsLanding';
 	import {
 		createSaveCustomCardsSettingsMutation,
 		getCustomCardUsageQuery,
 		getCustomCardsSettingsQuery
 	} from '$lib/features/cards/queries/cards.svelte';
-	import Card from '$lib/ui/Card.svelte';
+	import NamedFeedsCard from './NamedFeedsCard.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import RadioCards from '$lib/ui/RadioCards.svelte';
 	import SaveBar from '$lib/ui/SaveBar.svelte';
@@ -40,54 +39,50 @@
 	});
 </script>
 
-<Card variant="bordered" {@attach settingsBlock('code-cards')}>
-	<h2 class="dn-set-title">Custom cards</h2>
-	<p class="text-sm text-muted">Code cards run their own HTML and JS, sealed off from the app.</p>
-	<QueryBoundary query={section} what="the custom card settings">
-		{#snippet children(draft)}
-			<div class="mt-4 space-y-4">
-				<div class="space-y-2">
-					<p class="text-sm font-semibold" aria-hidden="true">Code cards</p>
-					<RadioCards
-						label="Code cards"
-						class="md:grid-cols-3"
-						options={CODE_CARD_POLICIES}
-						bind:value={
-							() => draft.code_cards_policy ?? 'admins_only',
-							(policy) => (draft.code_cards_policy = policy)
-						}
-					/>
-					<p class="dn-cards-counts" class:is-counted={Boolean(counts?.length)} role="status">
-						{#if usage.isError}
-							Couldn't count the code cards placed.
-						{:else if counts && counts.length}
-							{counts.join(' · ')}
-						{:else if counts}
-							No code cards placed yet.
-						{/if}
-					</p>
-				</div>
-				{#if (draft.code_cards_policy ?? 'admins_only') !== 'off'}
-					<CardPluginRoutes
-						allowed={draft.allowed_plugin_card_routes ?? []}
-						onchange={(allowed) => (draft.allowed_plugin_card_routes = allowed)}
-					/>
-				{:else}
-					<p class="dn-cards-kept">
-						{keptLine(
-							feeds.data ? feeds.data.feeds.length : null,
-							draft.allowed_plugin_card_routes?.length ?? 0
-						)}
-					</p>
+<p class="text-sm text-muted">Code cards run their own HTML and JS, sealed off from the app.</p>
+<QueryBoundary query={section} what="the custom card settings">
+	{#snippet children(draft)}
+		<div class="flex flex-col gap-2">
+			<RadioCards
+				label="Code cards"
+				class="md:grid-cols-3"
+				options={CODE_CARD_POLICIES}
+				bind:value={
+					() => draft.code_cards_policy ?? 'admins_only',
+					(policy) => (draft.code_cards_policy = policy)
+				}
+			/>
+			<p class="dn-cards-counts" class:is-counted={Boolean(counts?.length)} role="status">
+				{#if usage.isError}
+					Couldn't count the code cards placed.
+				{:else if counts && counts.length}
+					{counts.join(' · ')}
+				{:else if counts}
+					No code cards placed yet.
 				{/if}
-				<SaveBar
-					{...section.bar}
-					status={section.status ?? (consequence ? { tone: 'info', message: consequence } : null)}
-				/>
-			</div>
-		{/snippet}
-	</QueryBoundary>
-</Card>
+			</p>
+			{#if consequence}
+				<p class="text-sm text-warning" role="status">{consequence}</p>
+			{/if}
+		</div>
+		{#if (draft.code_cards_policy ?? 'admins_only') !== 'off'}
+			<CardPluginRoutes
+				allowed={draft.allowed_plugin_card_routes ?? []}
+				onchange={(allowed) => (draft.allowed_plugin_card_routes = allowed)}
+			/>
+		{:else}
+			<p class="dn-cards-kept">
+				{keptLine(
+					feeds.data ? feeds.data.feeds.length : null,
+					draft.allowed_plugin_card_routes?.length ?? 0
+				)}
+			</p>
+		{/if}
+		<SaveBar {...section.bar} />
+	{/snippet}
+</QueryBoundary>
+
+<NamedFeedsCard />
 
 <style>
 	.dn-cards-kept {

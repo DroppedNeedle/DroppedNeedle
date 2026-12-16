@@ -56,7 +56,9 @@
 			normalize: override,
 			get savedMessage() {
 				return `Quota saved for ${displayName}.`;
-			}
+			},
+			// On Settings > Users the page's bar says whose quota is unsaved.
+			name: () => `${displayName}'s quota`
 		}
 	);
 
@@ -175,18 +177,20 @@
 						/>
 					{/snippet}
 				</Field>
-				<Button
-					variant="primary"
-					size="sm"
-					class="mb-1"
-					loading={section.saving}
-					disabled={!section.dirty}
-					onclick={section.save}
-				>
-					Save
-				</Button>
+				{#if !section.bar.joined}
+					<Button
+						variant="primary"
+						size="sm"
+						class="mb-1"
+						loading={section.saving}
+						disabled={!section.dirty}
+						onclick={section.save}
+					>
+						Save
+					</Button>
+				{/if}
 			</div>
-			{#if section.status}
+			{#if section.status && !section.bar.joined}
 				<p class="text-xs {tones[section.status.tone]}" role="status">
 					{section.status.message}
 				</p>

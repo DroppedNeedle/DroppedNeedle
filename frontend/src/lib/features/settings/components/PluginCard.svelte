@@ -1,7 +1,8 @@
 <!--
 	One installed plugin: what it is and does, its process and health, its
-	settings with Save, and Remove and Update. The enable switch and the
-	fields are one draft under the leave guard; a secret field keeps the
+	settings, and Remove and Update, which act at once (Remove asks first).
+	The enable switch and the fields are one form that saves with the
+	Settings page, named by the plugin in its bar; a secret field keeps the
 	server's mask until it is typed over.
 -->
 <script lang="ts">
@@ -17,6 +18,8 @@
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
+	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
+	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import SecretField from '$lib/ui/SecretField.svelte';
 	import TextField from '$lib/ui/TextField.svelte';
@@ -56,7 +59,8 @@
 			get isPending() {
 				return update.isPending;
 			}
-		}
+		},
+		{ name: () => plugin.display_name }
 	);
 
 	let confirmingRemoval = $state(false);
@@ -125,14 +129,7 @@
 						{/each}
 					</div>
 				</div>
-				<label class="flex cursor-pointer items-center gap-2">
-					<span class="text-xs text-muted">Enabled</span>
-					<input
-						type="checkbox"
-						class="toggle toggle-primary toggle-sm"
-						bind:checked={draft.enabled}
-					/>
-				</label>
+				<ToggleRow bare label="Use {plugin.display_name}" bind:checked={draft.enabled} />
 			</div>
 
 			{#if plugin.runtime}
@@ -234,48 +231,27 @@
 			{/if}
 
 			<div class="mt-3 flex items-center justify-end gap-2">
-				{#if confirmingRemoval}
-					<span class="text-xs text-muted">Remove this plugin?</span>
+				<IconButton
+					label="Remove {plugin.display_name}"
+					icon={Trash2}
+					variant="danger-ghost"
+					size="xs"
+					shape="square"
+					onclick={() => (confirmingRemoval = true)}
+				/>
+				{#if plugin.install}
 					<Button
 						variant="ghost"
 						size="xs"
-						onclick={() => (confirmingRemoval = false)}
-						disabled={uninstall.isPending}
+						icon={RefreshCw}
+						aria-label="Update {plugin.display_name} from GitHub"
+						onclick={() => sourceUpdate.mutate(plugin.name)}
+						disabled={sourceUpdate.isPending}
 					>
-						Cancel
+						Update
 					</Button>
-					<Button
-						variant="danger"
-						size="xs"
-						onclick={() => {
-							uninstall.mutate(plugin.name);
-							confirmingRemoval = false;
-						}}
-						disabled={uninstall.isPending}
-					>
-						Remove
-					</Button>
-				{:else}
-					<IconButton
-						label="Remove {plugin.display_name}"
-						icon={Trash2}
-						variant="danger-ghost"
-						size="xs"
-						shape="square"
-						onclick={() => (confirmingRemoval = true)}
-					/>
-					{#if plugin.install}
-						<Button
-							variant="ghost"
-							size="xs"
-							icon={RefreshCw}
-							aria-label="Update {plugin.display_name} from GitHub"
-							onclick={() => sourceUpdate.mutate(plugin.name)}
-							disabled={sourceUpdate.isPending}
-						>
-							Update
-						</Button>
-					{/if}
+				{/if}
+				{#if !section.bar.joined}
 					<Button variant="primary" size="xs" onclick={section.save} disabled={section.saving}>
 						{section.saving ? 'Saving…' : 'Save'}
 					</Button>
@@ -284,3 +260,13 @@
 		</div>
 	</Card>
 {/if}
+
+<ConfirmDialog
+	bind:open={confirmingRemoval}
+	title="Remove {plugin.display_name}?"
+	message="It stops and its folder is deleted. Its settings are kept."
+	confirmLabel="Remove"
+	tone="danger"
+	pending={uninstall.isPending}
+	onconfirm={() => uninstall.mutateAsync(plugin.name)}
+/>

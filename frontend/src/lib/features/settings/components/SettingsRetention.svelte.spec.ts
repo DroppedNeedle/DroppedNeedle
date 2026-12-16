@@ -5,7 +5,7 @@ import { renderWithQuery } from '$lib/test/render';
 import { SECRET_MASK } from '$lib/ui/secretMask';
 
 import type { AdvancedSettings } from './advanced-settings-types';
-import SettingsAdvanced from './SettingsAdvanced.svelte';
+import SettingsRetention from './SettingsRetention.svelte';
 
 const READ = 'GET /api/v3/settings/advanced';
 const SAVE = 'PUT /api/v3/settings/advanced';
@@ -21,11 +21,10 @@ const stored: AdvancedSettings = {
 	store_prune_interval_hours: 6
 };
 
-describe('SettingsAdvanced retention', () => {
+describe('Retention', () => {
 	it('shows the retention settings in their units and bounds, and saves them with the other values', async () => {
 		const api = fakeApi({ [READ]: stored, [SAVE]: ({ body }) => body as AdvancedSettings });
-		await renderWithQuery(SettingsAdvanced, {});
-		await page.getByRole('radio', { name: 'Retention' }).click();
+		await renderWithQuery(SettingsRetention, {});
 
 		const history = page.getByRole('spinbutton', { name: 'Request History (days)' });
 		await expect.element(history).toHaveValue(180);
@@ -40,9 +39,7 @@ describe('SettingsAdvanced retention', () => {
 
 		await history.fill('90');
 		await page.getByRole('button', { name: 'Save' }).click();
-		await expect
-			.element(page.getByText('Saved. Some changes apply after a page reload.'))
-			.toBeVisible();
+		await expect.element(page.getByText('Saved.', { exact: true })).toBeVisible();
 		expect(api.calls(SAVE)[0].body).toEqual({ ...stored, request_history_retention_days: 90 });
 	});
 });

@@ -30,7 +30,6 @@
 	import SettingsDownloadClient from './SettingsDownloadClient.svelte';
 	import SettingsIndexers from './SettingsIndexers.svelte';
 	import SettingsNzbget from './SettingsNzbget.svelte';
-	import SettingsOnboardingChecklist from './SettingsOnboardingChecklist.svelte';
 	import SettingsPageBar from './SettingsPageBar.svelte';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import SettingsPluginSources from './SettingsPluginSources.svelte';
@@ -39,10 +38,8 @@
 	import SettingsSourcePriority from './SettingsSourcePriority.svelte';
 	import SettingsValue from './SettingsValue.svelte';
 	import { createSettingsPage } from './settingsPage.svelte';
-	import { createSetupChecklist } from './setupChecklist.svelte';
 
 	const page = createSettingsPage('sources');
-	const checklist = createSetupChecklist();
 
 	// The saved settings first: each row's value comes from them. The live
 	// statuses and plugin health, which can take seconds, only add chips.
@@ -217,22 +214,6 @@
 				/>
 			{/snippet}
 			<SettingsPluginSources />
-		</SettingsRow>
-	</div>
-
-	<div class="dn-set-rows">
-		<SettingsRow
-			block="setup-checklist"
-			chip={checklist.ready && checklist.next ? NEEDS_YOU : null}
-		>
-			{#snippet value()}
-				<SettingsValue
-					loading={!checklist.ready}
-					text={checklist.next ? checklist.next.label : 'Done'}
-					quiet={`${checklist.doneCount} of ${checklist.items.length}`}
-				/>
-			{/snippet}
-			<SettingsOnboardingChecklist {checklist} />
 		</SettingsRow>
 	</div>
 

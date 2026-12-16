@@ -1,6 +1,14 @@
+<!--
+	Settings > Backups as two rows that open by themselves: the nightly
+	schedule, a second folder and Back up now, which acts at once; and the
+	saved copies, each with a Check. Restoring runs on the host.
+-->
 <script lang="ts">
-	import { settingsBlock } from './settingsLanding';
+	import SettingsPageBar from './SettingsPageBar.svelte';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
+	import SettingsRow from './SettingsRow.svelte';
+	import SettingsValue from './SettingsValue.svelte';
+	import { createSettingsPage } from './settingsPage.svelte';
 	import { CircleCheck, CircleX, DatabaseBackup, TriangleAlert } from 'lucide-svelte';
 	import {
 		createRunBackupMutation,
@@ -28,6 +36,7 @@
 	const RESTORE_DOCS = docsUrl('backups-and-restore', 'restoring-a-backup');
 	const STORAGE_DOCS = docsUrl('configuration', 'storage-and-permissions');
 
+	const page = createSettingsPage('backups');
 	const backupsQuery = getBackupsQuery();
 	const runBackup = createRunBackupMutation();
 	const settings = createSettingsSection(
@@ -87,44 +96,49 @@
 	}
 </script>
 
-<div class="space-y-5">
-	<SettingsPaneHeader title="Backups" description="Copies of the database, settings included.">
-		{#if backupsQuery.data}
-			{@const keep = backupsQuery.data.keep}
-			<p>
-				Kept: {keep.daily} daily, {keep.weekly} weekly, {keep.pre_upgrade} before an upgrade,
-				{keep.manual} by hand.
-			</p>
-		{/if}
-		{#snippet actions()}
-			<AsyncButton variant="primary" size="display-sm" icon={DatabaseBackup} onclick={backUpNow}>
-				Back up now
-			</AsyncButton>
-		{/snippet}
-	</SettingsPaneHeader>
-	{#if backupsQuery.data?.database_in_memory}
-		<div class="alert alert-warning items-start" role="status">
-			<TriangleAlert class="mt-0.5 h-5 w-5" aria-hidden="true" />
-			<div class="min-w-0 flex-1 space-y-1 text-sm">
-				<strong>Database in memory</strong>
-				<p>
-					It and its backups are lost on restart. Map /app/cache to a disk or pool path.
-					<a
-						class="link whitespace-nowrap"
-						href={outsideLink(STORAGE_DOCS)}
-						target="_blank"
-						rel="noopener noreferrer"
-					>
-						How to move it
-					</a>
-				</p>
-			</div>
-		</div>
-	{/if}
-	<Card variant="bordered" padding="md" {@attach settingsBlock('backup-schedule')}>
-		<QueryBoundary query={settings} what="the nightly backup setting">
-			{#snippet children(draft)}
-				<div class="space-y-4">
+<div class="flex flex-col gap-4">
+	<SettingsPaneHeader page="backups" />
+
+	<div class="dn-set-rows">
+		<SettingsRow
+			block="backup-schedule"
+			chip={backupsQuery.data?.database_in_memory
+				? { label: 'In memory', tone: 'warning' }
+				: settings.saved && !settings.saved.nightly
+					? { label: 'Off', tone: 'neutral' }
+					: null}
+		>
+			{#snippet value()}
+				<SettingsValue
+					loading={!settings.saved && !settings.isError}
+					failed={!settings.saved && settings.isError}
+					text={settings.saved?.nightly ? 'Every night' : 'Only by hand'}
+					quiet={settings.saved?.second_folder?.trim()
+						? `also to ${settings.saved.second_folder}`
+						: undefined}
+				/>
+			{/snippet}
+			{#if backupsQuery.data?.database_in_memory}
+				<Card variant="note" tone="warning" padding="sm">
+					<p class="flex items-start gap-2 text-sm">
+						<TriangleAlert class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+						<span>
+							<strong>The database is in memory.</strong> It and its backups are lost on restart.
+							Map /app/cache to a disk or pool path.
+							<a
+								class="link whitespace-nowrap"
+								href={outsideLink(STORAGE_DOCS)}
+								target="_blank"
+								rel="noopener noreferrer"
+							>
+								How to move it
+							</a>
+						</span>
+					</p>
+				</Card>
+			{/if}
+			<QueryBoundary query={settings} what="the nightly backup setting">
+				{#snippet children(draft)}
 					<ToggleRow
 						label="Back up every night"
 						description="Once a day, while the server runs."
@@ -133,7 +147,7 @@
 					/>
 					<TextField
 						label="Second folder"
-						help="Optional. Each backup is also copied here. Use an empty folder on another disk. The key file is not copied, so keep it safe yourself."
+						help="Optional. Each backup is also copied here: use an empty folder on another disk. The key file is not copied, so keep it safe yourself."
 						placeholder="/backups"
 						mono
 						bind:value={draft.second_folder}
@@ -141,53 +155,77 @@
 						disabled={settings.saving}
 					/>
 					<SaveBar {...settings.bar} />
-				</div>
+				{/snippet}
+			</QueryBoundary>
+			<div>
+				<AsyncButton variant="outline" size="sm" icon={DatabaseBackup} onclick={backUpNow}>
+					Back up now
+				</AsyncButton>
+			</div>
+		</SettingsRow>
+		<SettingsRow block="saved-copies">
+			{#snippet value()}
+				{@const newest = backupsQuery.data ? newestFirst(backupsQuery.data.backups)[0] : undefined}
+				<SettingsValue
+					loading={!backupsQuery.data && !backupsQuery.isError}
+					failed={!backupsQuery.data && backupsQuery.isError}
+					text={backupsQuery.data ? `${backupsQuery.data.backups.length} saved` : ''}
+					quiet={newest?.created_at_unix != null
+						? `newest ${formatDate(newest.created_at_unix)}`
+						: undefined}
+				/>
 			{/snippet}
-		</QueryBoundary>
-	</Card>
-	<Card variant="bordered" padding="md" {@attach settingsBlock('saved-copies')}>
-		<QueryBoundary
-			query={backupsQuery}
-			what="the backups"
-			isEmpty={(data) => data.backups.length === 0}
-		>
-			{#snippet empty()}
-				<p class="py-4 text-sm text-muted">No backups yet.</p>
-			{/snippet}
-			{#snippet children(data)}
-				<ul class="divide-y divide-line">
-					{#each newestFirst(data.backups) as backup (backup.name)}
-						<li class="flex items-center gap-3 py-3 first:pt-0">
-							<div class="min-w-0 flex-1">
-								<p class="font-mono text-xs break-all sm:text-sm">{backup.name}</p>
-								<p class="mt-0.5 text-xs text-muted">{details(backup)}</p>
-							</div>
-							<Button
-								variant="outline"
-								size="sm"
-								aria-label="Check {backup.name}"
-								onclick={() => openCheck(backup.name)}
-							>
-								Check
-							</Button>
-						</li>
-					{/each}
-				</ul>
-			{/snippet}
-		</QueryBoundary>
-
-		<p class="mt-4 text-xs text-muted">
-			Restoring runs on the host with the server stopped.
-			<a
-				class="link whitespace-nowrap"
-				href={outsideLink(RESTORE_DOCS)}
-				target="_blank"
-				rel="noopener noreferrer"
+			{#if backupsQuery.data}
+				{@const keep = backupsQuery.data.keep}
+				<p class="text-sm text-muted">
+					Kept: {keep.daily} daily, {keep.weekly} weekly, {keep.pre_upgrade} before an upgrade,
+					{keep.manual} by hand.
+				</p>
+			{/if}
+			<QueryBoundary
+				query={backupsQuery}
+				what="the backups"
+				isEmpty={(data) => data.backups.length === 0}
 			>
-				How to restore
-			</a>
-		</p>
-	</Card>
+				{#snippet empty()}
+					<p class="text-sm text-muted">No backups yet.</p>
+				{/snippet}
+				{#snippet children(data)}
+					<ul class="divide-y divide-line">
+						{#each newestFirst(data.backups) as backup (backup.name)}
+							<li class="flex items-center gap-3 py-3 first:pt-0">
+								<div class="min-w-0 flex-1">
+									<p class="font-mono text-xs break-all sm:text-sm">{backup.name}</p>
+									<p class="mt-0.5 text-xs text-muted">{details(backup)}</p>
+								</div>
+								<Button
+									variant="outline"
+									size="sm"
+									aria-label="Check {backup.name}"
+									onclick={() => openCheck(backup.name)}
+								>
+									Check
+								</Button>
+							</li>
+						{/each}
+					</ul>
+				{/snippet}
+			</QueryBoundary>
+			<p class="text-xs text-muted">
+				Restoring runs on the host with the server stopped.
+				<a
+					class="link whitespace-nowrap"
+					href={outsideLink(RESTORE_DOCS)}
+					target="_blank"
+					rel="noopener noreferrer"
+				>
+					How to restore
+				</a>
+			</p>
+		</SettingsRow>
+	</div>
+
+	<SettingsPageBar {page} />
 </div>
 
 <Modal bind:open={checkOpen} title="Check backup" description={checking ?? undefined}>

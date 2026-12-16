@@ -4,7 +4,7 @@ const state = vi.hoisted(() => ({
 	libraryLoads: 0,
 	userLoads: 0,
 	metadataLoads: 0,
-	apiKeysLoads: 0
+	appsLoads: 0
 }));
 
 vi.mock('./SettingsLibrary.svelte', () => {
@@ -28,16 +28,12 @@ vi.mock('./SettingsMetadata.svelte', () => {
 	return { default: Component };
 });
 
-vi.mock('./SettingsApiKeys.svelte', () => {
-	state.apiKeysLoads += 1;
+vi.mock('./SettingsApps.svelte', () => {
+	state.appsLoads += 1;
 	const Component = function () {};
 	Component.prototype = {};
 	return { default: Component };
 });
-
-// The rest of Apps and keys until it is drawn as rows.
-vi.mock('./SettingsConnectApps.svelte', () => ({ default: function () {} }));
-vi.mock('./SettingsWrapped.svelte', () => ({ default: function () {} }));
 
 import { canOpenSettingsPage } from '../state/settingsPages';
 import { loadSettingsTab } from './settingsTabs';
@@ -73,10 +69,10 @@ it('hides Apps and keys for non-admin users and loads it only for admins', async
 	expect(canOpenSettingsPage('apps', true)).toBe(true);
 
 	await expect(loadSettingsTab('apps', false)).resolves.toBeNull();
-	expect(state.apiKeysLoads).toBe(0);
+	expect(state.appsLoads).toBe(0);
 
 	await expect(loadSettingsTab('apps', true)).resolves.not.toBeNull();
-	expect(state.apiKeysLoads).toBe(1);
+	expect(state.appsLoads).toBe(1);
 });
 
 it('shows a member only the tabs they can use', async () => {
