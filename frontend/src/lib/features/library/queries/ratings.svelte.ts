@@ -162,6 +162,8 @@ interface RateVars {
 	itemId: string;
 	/** 1 to 5, or 0 to clear. */
 	rating: number;
+	/** A track: rate every playable copy of its verified recording alike. */
+	includeRecordingCopies?: boolean;
 }
 
 function lookupHolds(key: QueryKey, { kind, itemId }: RateVars): boolean {
@@ -188,10 +190,11 @@ export function createSetRatingMutation() {
 	return createAppMutation(() => ({
 		mutationKey: SET_RATING,
 		scope: { id: 'ratings' },
-		mutationFn: ({ kind, itemId, rating }: RateVars) =>
-			api.v3.PUT(v3('/api/v3/ratings/{kind}/{item_id}', { path: { kind, item_id: itemId } }), {
-				rating
-			}),
+		mutationFn: ({ kind, itemId, rating, includeRecordingCopies }: RateVars) =>
+			api.v3.PUT(
+				v3('/api/v3/ratings/{kind}/{item_id}', { path: { kind, item_id: itemId } }),
+				includeRecordingCopies ? { rating, include_recording_copies: true } : { rating }
+			),
 		onMutate: async (vars: RateVars) => {
 			const user = authStore.user?.id;
 			const root = RatingQueryKeyFactory.user(user);

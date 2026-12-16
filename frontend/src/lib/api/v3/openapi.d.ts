@@ -8402,7 +8402,8 @@ export interface paths {
          * Rate an album, track or artist, or clear the rating.
          * @description Acts on the caller's own rating, the one Subsonic apps show and set.
          *     1 to 5 stars, 0 clears. The old id of a merged item rates the item it
-         *     went into, and the answer names that id.
+         *     went into, and the answer names that id. A track can rate every playable
+         *     copy of its verified recording at once.
          */
         put: operations["set_rating_handler"];
         post?: never;
@@ -27343,6 +27344,11 @@ export interface components {
              * @description The caller's rating now, 0 when cleared.
              */
             rating: number;
+            /**
+             * @description The copies the rating was written to when the body asked for every
+             *     copy and the track is verified, this one included; else empty.
+             */
+            recording_copy_ids: string[];
         };
         /**
          * @description One reason, stored and sent by its snake_case spelling.
@@ -30342,6 +30348,12 @@ export interface components {
         };
         /** @description Set-rating body. */
         SetRatingBody: {
+            /**
+             * @description Rate or clear every playable copy of the track's verified recording
+             *     with it, for the caller only. An unverified track rates just itself
+             *     and answers an empty `recording_copy_ids`. Tracks only.
+             */
+            include_recording_copies?: boolean;
             /**
              * Format: int32
              * @description 1 to 5 stars, or 0 to clear the rating.

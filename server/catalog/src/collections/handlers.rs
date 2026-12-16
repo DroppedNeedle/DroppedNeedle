@@ -674,7 +674,8 @@ pub async fn set_favorite_handler(
 ///
 /// Acts on the caller's own rating, the one Subsonic apps show and set.
 /// 1 to 5 stars, 0 clears. The old id of a merged item rates the item it
-/// went into, and the answer names that id.
+/// went into, and the answer names that id. A track can rate every playable
+/// copy of its verified recording at once.
 #[utoipa::path(
     put,
     path = "/api/v3/ratings/{kind}/{item_id}",
@@ -699,7 +700,13 @@ pub async fn set_rating_handler(
 ) -> HttpResult<Json<RatingStatusResponse>> {
     Ok(Json(
         CollectionsService::new(&state)
-            .rate(caller.user_id(), &kind, &item_id, body.rating)
+            .rate(
+                caller.user_id(),
+                &kind,
+                &item_id,
+                body.rating,
+                body.include_recording_copies,
+            )
             .await?,
     ))
 }

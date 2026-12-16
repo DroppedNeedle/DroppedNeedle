@@ -609,16 +609,22 @@ droppedneedle_kernel::sql! {
         tracks: i64,
     }
     /// A user's ratings per artist, reached as hearts are: how many fives,
-    /// fours, and ones or twos.
-    pub(super) SEED_RATINGS = "WITH s(rating, artist_id) AS (\
+    /// fours, and ones or twos. Copies of one verified recording count once
+    /// per artist, at the latest rating (SQLite takes the bare `rating`
+    /// from the row `MAX` picks).
+    pub(crate) SEED_RATINGS = "WITH s(rating, artist_id) AS (\
          SELECT rating, item_id FROM catalog_user_ratings \
            WHERE user_id = ?1 AND item_kind = 'artist' \
          UNION ALL SELECT f.rating, a.album_artist_id FROM catalog_user_ratings f \
            JOIN local_albums a ON a.id = f.item_id \
            WHERE f.user_id = ?1 AND f.item_kind = 'album' \
-         UNION ALL SELECT f.rating, ta.local_artist_id FROM catalog_user_ratings f \
+         UNION ALL SELECT rating, artist_id FROM (\
+           SELECT f.rating AS rating, ta.local_artist_id AS artist_id, MAX(f.rated_at) \
+           FROM catalog_user_ratings f \
            JOIN local_track_artists ta ON ta.local_track_id = f.item_id AND ta.position = 0 \
-           WHERE f.user_id = ?1 AND f.item_kind = 'track') \
+           LEFT JOIN library_track_recordings m ON m.local_track_id = f.item_id \
+           WHERE f.user_id = ?1 AND f.item_kind = 'track' \
+           GROUP BY ta.local_artist_id, COALESCE(m.recording_mbid, f.item_id))) \
          SELECT lower(ai.provider_artist_id) AS mbid, MIN(r.display_name) AS name, \
          SUM(s.rating = 5) AS fives, SUM(s.rating = 4) AS fours, \
          SUM(s.rating <= 2) AS lows FROM s"

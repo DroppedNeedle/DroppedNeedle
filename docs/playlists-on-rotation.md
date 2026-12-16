@@ -30,7 +30,7 @@ Each list is made from one idea. Only your own rows count: your plays here (in t
 | Long ones | Songs of 7 minutes or more. |
 | Needle Drop 2026 | Your 100 most played songs this year (from 1 January, UTC), most played first. Always on, beside the five. |
 
-A list needs 20 songs to go on (the always-on lists need 10). On the Playlists page, the dashed Ideas tile after the lists names the ideas waiting their turn, with those skipped because they have too few songs under it.
+Forgotten favourites and Five stars take one copy of a song you have on several albums, when its recording is verified ([Other copies of a song](library.md#other-copies-of-a-song)). A list needs 20 songs to go on (the always-on lists need 10). On the Playlists page, the dashed Ideas tile after the lists names the ideas waiting their turn, with those skipped because they have too few songs under it.
 
 ## When they change
 

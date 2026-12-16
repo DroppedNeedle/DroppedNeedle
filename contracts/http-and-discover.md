@@ -122,7 +122,8 @@ rate limit, MetaBrainz/ListenBrainz budget, or background loop change. Read
 
 - **Seeds**: one function `weighted_seeds` (`catalog/src/discover/queue/seeds.rs`)
   weighing plays, imported listens (deduped against local plays via
-  `SAME_PLAY_MS`), hearts, ratings, follows, playlists, requests, Later pile,
+  `SAME_PLAY_MS`), hearts, ratings (track ratings count once per artist and
+  verified recording, the latest), follows, playlists, requests, Later pile,
   "know already" albums, stated artists, and user's own linked accounts (LB top
   artists only while imported history is not current), reading taste build once
   present; library tops up short lists only. `phase` tuning zeroes play/listen

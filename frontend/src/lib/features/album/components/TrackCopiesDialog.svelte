@@ -2,19 +2,23 @@
 	"Other copies" of a verified track: this copy in an inset panel, then
 	every other playable copy of the same recording, each linking to its
 	album page. Stars are read only and come from the shared ratings cache,
-	so a rating changed anywhere shows here. Mounted while open; `onclose`
+	so a rating changed anywhere shows here. With other copies, the footer
+	rates or clears every copy at once. Mounted while open; `onclose`
 	unmounts it.
 -->
 <script lang="ts">
 	import { Layers } from 'lucide-svelte';
+	import AsyncButton from '$lib/ui/AsyncButton.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import RatingStars from '$lib/ui/RatingStars.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import {
 		cachedTrackRatings,
+		createSetRatingMutation,
 		warmTrackRatings
 	} from '$lib/features/library/queries/ratings.svelte';
+	import { toastStore } from '$lib/stores/toast';
 	import type { TrackView } from '$lib/features/library/queries/types';
 	import { albumCopyHref, localAlbumHref } from '$lib/utils/entityRoutes';
 	import { getTrackCopiesQuery } from '../queries/trackCopies.svelte';
@@ -30,8 +34,41 @@
 	let open = $state(true);
 	const query = getTrackCopiesQuery(() => trackId);
 	const ids = $derived((query.data?.copies ?? []).map((copy) => copy.track.id));
+	// The current id of the track the menu was opened on.
+	const thisId = $derived(query.data?.copies.find((copy) => copy.this_copy)?.track.id ?? trackId);
 	const ratings = $derived(cachedTrackRatings(ids));
 	$effect(() => warmTrackRatings(ids));
+
+	const rate = createSetRatingMutation();
+	// The footer's pick, kept for the track it was made on; until then it
+	// shows this copy's own rating.
+	let pick = $state<{ trackId: string; value: number } | null>(null);
+	const picked = $derived(pick?.trackId === trackId ? pick.value : (ratings.get(thisId) ?? 0));
+	const settled = $derived(ids.every((id) => ratings.get(id) === picked));
+
+	function plural(n: number, one: string, many: string): string {
+		return `${n} ${n === 1 ? one : many}`;
+	}
+
+	function rateAll(): void {
+		const rating = picked;
+		rate.mutate(
+			{ kind: 'track', itemId: thisId, rating, includeRecordingCopies: true },
+			{
+				onSuccess: (answer) => {
+					// A track no longer verified rated only itself.
+					const copies = plural(answer.recording_copy_ids.length || 1, 'copy', 'copies');
+					toastStore.show({
+						message:
+							rating > 0
+								? `Rated ${copies} ${plural(rating, 'star', 'stars')}.`
+								: `Cleared rating on ${copies}.`,
+						type: 'success'
+					});
+				}
+			}
+		);
+	}
 
 	function place(track: TrackView): string {
 		return track.disc_number > 1
@@ -152,6 +189,29 @@
 								</li>
 							{/each}
 						</ul>
+					</div>
+					<div class="flex flex-wrap items-center justify-between gap-3">
+						<div class="flex flex-wrap items-center gap-3">
+							<p class="text-sm font-semibold text-base-content">Rate all {ids.length}</p>
+							<RatingStars
+								size="md"
+								value={picked}
+								label="All {ids.length} copies"
+								onchange={(value) => (pick = { trackId, value })}
+							/>
+						</div>
+						<AsyncButton
+							variant="primary"
+							size="sm"
+							class="max-sm:min-h-11 max-sm:w-full"
+							pending={rate.isPending}
+							disabled={settled}
+							onclick={rateAll}
+						>
+							{picked > 0
+								? `Apply to ${ids.length} copies`
+								: `Clear rating on ${ids.length} copies`}
+						</AsyncButton>
 					</div>
 				{/if}
 			</div>
