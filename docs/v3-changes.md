@@ -66,12 +66,12 @@ and the callback addresses and settings to change first are under
 - **The AudioDB daily sweep.** v2 went through your library once a day
   fetching artist and album images from TheAudioDB, and queued what you
   browsed for the same. v3 fetches them after a library scan and when you
-  press "Refresh library images" under Settings > Cache. An artist image is
+  press "Refresh library images" under Settings > Storage and cache. An artist image is
   also fetched when a page first needs it. Nothing to do. A page you have
   never opened may take a moment longer to show its images.
 - **Cache tab buttons and tiles.** v2's cache was split into memory, disk
   metadata and library parts, each with its own count and its own clear
-  button. Those parts no longer exist. Settings > Cache in v3 counts cached
+  button. Those parts no longer exist. Settings > Storage and cache in v3 counts cached
   provider answers per source and cached images, shows the database size,
   and clears the provider data or the images.
   Provider answers are kept in `metadata-cache.db` and survive a restart;
@@ -85,14 +85,14 @@ and the callback addresses and settings to change first are under
   - The primary music source setting (server-wide and per-user). Discovery,
     charts and search popularity use ListenBrainz, and Last.fm is
     scrobbling and Now Playing only.
-  - Settings > Advanced: every server and browser cache lifetime
+  - v2's Settings > Advanced: every server and browser cache lifetime
     (including TheAudioDB's), the memory and disk cache limits, the HTTP
     timeouts and pool size, the library image batch sizes, delays and
     workers, the image refresh's stall and run timeouts, the Discover
     queue's lifetime, card details cache and status polling interval, the
     genre section lifetime, request concurrency and the orphan cover
     cadence.
-  - Settings > Download Client: slskd's verification setting and SABnzbd's
+  - v2's Settings > Download Client: slskd's verification setting and SABnzbd's
     client type and post-processing level. slskd's own copies of the
     quality, scoring, timeout, retry and concurrency settings are not listed:
     they move into the download policy on an install that has none, and v2
@@ -150,7 +150,7 @@ and the callback addresses and settings to change first are under
   upgrade, this is why, and the log names both addresses the first time.
   The fix is to pass the browser's `Host` (or send it as
   `X-Forwarded-Host`) and `X-Forwarded-Proto` through. If you cannot
-  change the proxy, state the address under Settings > Security > Public
+  change the proxy, state the address under Settings > Network > Public
   address, or on the host with `droppedneedle-tool public-address`:
   [Reverse proxy and security](reverse-proxy-and-security.md#public-address)
   has the steps.
@@ -159,15 +159,15 @@ and the callback addresses and settings to change first are under
   places: a dashboard that shows DroppedNeedle in a frame (below), and a
   reverse proxy that rewrites the page or injects a script, such as
   Cloudflare's Rocket Loader, which leaves a blank page whose browser
-  console names the policy. The switch is under Settings > Security >
-  Content-security policy, and on the host with `droppedneedle-tool
+  console names the policy. The switch is under Settings > Network >
+  Content policy, and on the host with `droppedneedle-tool
   content-security-policy` when the page is blank:
   [Reverse proxy and security](reverse-proxy-and-security.md#content-security-policy)
   has the steps.
 - **Showing DroppedNeedle in a dashboard.** v2 could be shown in a frame
   by any page. v3 refuses that by default. If you open DroppedNeedle inside
   a dashboard such as Homarr or Organizr, add the dashboard's address under
-  Settings > Security > Content-security policy > "Allowed to frame
+  Settings > Network > Content policy > "Allowed to frame
   DroppedNeedle" after upgrading. A dashboard on another site (not a
   subdomain of the same domain, nor the same host on another port) shows
   the sign-in page even then, because the browser does not send the

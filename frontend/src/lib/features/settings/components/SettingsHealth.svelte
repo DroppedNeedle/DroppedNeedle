@@ -76,7 +76,11 @@
 </script>
 
 <div class="flex flex-col gap-4">
-	<SettingsPaneHeader page="health" />
+	<SettingsPaneHeader page="health">
+		{#snippet actions()}
+			<Button variant="paper" size="sm" href={withBasePath('/settings/setup')}>Setup guide</Button>
+		{/snippet}
+	</SettingsPaneHeader>
 
 	<div class="dn-set-rows">
 		<SettingsRow block="status" chip={statusChip}>

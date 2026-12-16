@@ -102,60 +102,59 @@ services:
 
 ## Where settings live
 
-Search settings, at the top of Settings, finds a single setting by its name or another word for it (say "soulseek" or "hsts") and opens the page it is on.
+Settings holds what applies to everyone on the server and is for admins. What applies only to you is on your Profile. Settings has six groups of pages, each page a list of rows that fold open; one Save at the foot of a page saves every row you changed on it. Search settings, at the top, finds a single setting by its name or another word for it (say "soulseek" or "hsts") and opens the row it is in. On a phone, Settings opens on the list of pages.
 
 | Setting | Location |
 |-|-|
-| Library paths, import folder, import naming script, scan schedule, folder watching, AcoustID application and user keys, online lyrics (LRCLIB), storage cap | Settings > Library |
-| Local covers first (your own cover art before online covers) | Settings > Library |
-| Sound analysis: on or off, and pause (admin) | Settings > Library |
+| Library folders, local library on or off, scan schedule, folder watching | Settings > Library > Folders, Scanning |
+| Import naming script, what happens on import, the import folder | Settings > Library > File naming, On import, Import folder |
+| Storage cap, sound analysis (on or off, and pause) | Settings > Library > Storage cap, Sound analysis |
 | Library Management profiles, previews, recovery, the recycle bin folder and retention | Library Management (admin), also reached from the Library Management button on Settings > Library |
-| Download clients (slskd, SABnzbd, NZBGet), Deemix ([below](#deemix)), the source order, quality, upgrades, picking a copy, failed requests (the wanted watcher), Usenet retention days | Settings > Download Client |
-| Newznab indexers or Prowlarr | Settings > Indexers / Prowlarr |
-| Edition preferences | Settings > Editions |
 | Organizing best-guess matches | Library Management > Rules |
-| Lidarr import ([below](#lidarr-import)) | Settings > Lidarr Import |
-| Subsonic and Jellyfin APIs, app passwords, transcoding, apps that sign in through the browser | Settings > Connect Apps |
-| Jellyfin | Settings > Jellyfin |
-| Navidrome | Settings > Navidrome |
-| Plex | Settings > Plex |
-| Local files (the built-in library) | Settings > Library |
-| Last.fm scrobbling switch and app key (admin, once per instance; existing keys scrobble free, new keys require Last.fm Pro once) | Settings > Last.fm |
-| YouTube API key | Settings > YouTube |
-| Spotify client ID and secret | Settings > Spotify |
-| JamBase, Ticketmaster and Skiddle keys, sweep scope and source tie-break order (defaults to JamBase, Ticketmaster, Skiddle). A JamBase Developer key is personal and non-commercial with a soft limit of 1,000 calls a month where JamBase bills overage; DroppedNeedle reads the free `/quota` endpoint (sitting JamBase out if unreadable), holds back a 20-call reserve, paces calls across the days left in the period, serializes sweeps so overlapping triggers cannot double-spend, and never auto-retries billed lookups. Turning a source off hides its gigs immediately (re-enabling restores them without extra calls). Saving starts a sweep of artists not checked in the last 20 hours | Settings > Live Events |
-| ListenBrainz recommendations, on by default (admin) | Settings > ListenBrainz |
-| Buy links | Settings > Get it |
-| Scrobbling and discovery accounts | Profile > Scrobbling & Discovery |
-| Release types | Settings > Release Types |
-| Your Home layout | Customise on Home ([Arranging Home](discovery.md#arranging-home)) |
-| Who arranges Home, and the house layout (admin) | Settings > Personalization |
-| Who may make Code cards for Home (admin), see [Custom cards](custom-cards.md#for-admins) | Settings > Personalization > Custom cards |
-| Plugin routes and named feeds Code cards may read (admin), see [Custom cards](custom-cards.md#for-admins) | Settings > Personalization |
-| Discover page sections, the weekly set's day | Settings > Discover |
-| Sidebar | Settings > Sidebar |
-| MusicBrainz server (official or your own mirror) | Settings > MusicBrainz |
-| Database backups (admin) | Settings > Backups |
-| Users, roles, Jellyfin and Plex user import | Settings > Users |
-| Minimum password length, password breach checking, HSTS, the content-security policy, single sign-on (OIDC), who can download library files | Settings > Security |
+| MusicBrainz server (BrainzMash, official, your own mirror or a community server) | Settings > Metadata > MusicBrainz source |
+| AcoustID application and user keys | Settings > Metadata > AcoustID |
+| AudioDB artist images: on or off, key, name search fallback, direct remote images | Settings > Metadata > Artist images |
+| Local covers first (your own cover art before online covers), online lyrics (LRCLIB) | Settings > Metadata > Local covers first, Online lyrics |
+| Edition preferences, release types | Settings > Editions and types |
+| The source order, download clients (slskd, SABnzbd, NZBGet), Deemix ([below](#deemix)) | Settings > Sources |
+| Newznab indexers or Prowlarr | Settings > Sources > Usenet search |
+| Plugin download sources | Settings > Sources > Plugin sources |
+| Quality, upgrades, picking a copy, failed requests (the wanted watcher), download behaviour and Usenet retention days | Settings > Quality and upgrades |
+| Jellyfin, Navidrome, Plex, YouTube API key | Settings > Services |
+| Last.fm scrobbling switch and app key (admin, once per instance; existing keys scrobble free, new keys require Last.fm Pro once) | Settings > Services > Last.fm |
+| ListenBrainz recommendations, on by default | Settings > Services > ListenBrainz |
+| Spotify client ID and secret | Settings > Services > Spotify |
+| JamBase, Ticketmaster and Skiddle keys, sweep scope and source tie-break order (defaults to JamBase, Ticketmaster, Skiddle). A JamBase Developer key is personal and non-commercial with a soft limit of 1,000 calls a month where JamBase bills overage; DroppedNeedle reads the free `/quota` endpoint (sitting JamBase out if unreadable), holds back a 20-call reserve, paces calls across the days left in the period, serializes sweeps so overlapping triggers cannot double-spend, and never auto-retries billed lookups. Turning a source off hides its gigs immediately (re-enabling restores them without extra calls). Saving starts a sweep of artists not checked in the last 20 hours | Settings > Services > Live events |
+| Lidarr import ([below](#lidarr-import)) | Settings > Services > Lidarr import |
+| Users, roles, quotas, Jellyfin and Plex user import, default limits | Settings > Users |
+| Minimum password length, password breach checking, single sign-on (OIDC), who can download library files, share links | Settings > Sign-in and access |
+| Subsonic and Jellyfin APIs, transcoding, everyone's app-passwords, apps that sign in through the browser, API keys | Settings > Apps and keys |
+| Wrapped API key ([Wrapped API](accounts-and-sign-in.md#wrapped-api)) | Settings > Apps and keys > Wrapped API |
+| Who arranges Home, and the house layout | Settings > Home and look > Home layout |
+| Who may make Code cards for Home, the plugin routes they may call and the named feeds they read, see [Custom cards](custom-cards.md#for-admins) | Settings > Home and look > Code cards |
+| Site CSS for every signed-in page, and whether people may add their own | Settings > Home and look > Site CSS |
+| Buy links | Settings > Home and look > Buy links |
+| Current server problems, worst first ([Health](health.md)), and the setup checklist until it is done | Settings > Health |
+| Outbound provider calls, rate limits, background jobs, recent problems (by error ref) and support bundle download | Settings > Health > Diagnostics |
+| Database backups | Settings > Backups |
+| Library images, cache counts and clearing | Settings > Storage and cache > Cached data |
+| Request history, ignored albums and clean-up interval | Settings > Storage and cache > Retention |
+| Public address, the content-security policy, HSTS | Settings > Network |
 | Plugins | Settings > Plugins |
-| Library images, cache counts and clearing | Settings > Cache |
-| Wrapped API key ([Wrapped API](accounts-and-sign-in.md#wrapped-api)) | Settings > Wrapped API |
-| Current server problems, worst first ([Health](health.md)) | Settings > Health |
-| Outbound provider calls, rate limits, background jobs, recent problems (by error ref) and support bundle download | Settings > Diagnostics |
-| AudioDB images: on or off, key, name search fallback, direct remote images | Settings > Advanced |
-| Request history, ignored albums and clean-up interval | Settings > Advanced |
-| App version, update check and release notes | Settings > About |
+| App version, update check, release notes, supporting development | Settings > About |
+| Your Home layout | Customise on Home ([Arranging Home](discovery.md#arranging-home)) |
+| Scrobbling and discovery accounts | Profile > Scrobbling & Discovery |
+| Discover page sections, the weekly set's day | Profile > Discover |
+| Sidebar | Profile > Sidebar |
 | Theme, popular track flames on album pages and your own CSS (kept on your account, along with desktop sidebar expanded state) | Profile > Appearance |
-| Site CSS for every signed-in page, and whether people may add their own (admin) | Settings > Appearance |
 
-The setup guide (Settings > Download Client > Open setup guide, and once by itself after the first account is made) only suggests. It asks nine fixed names on the container network, each at its usual port: `slskd:5030`, `sabnzbd:8080`, `nzbget:6789`, `prowlarr:9696`, `lidarr:8686`, `jellyfin:8096`, `navidrome:4533`, `plex:32400` and `deemix:6595`. The names are looked up through the container's own DNS, so a service shows only when it is on a network the DroppedNeedle container shares. Each gets one request with no key or password, and only to a private or local address. It also looks at the folders mounted into the container and one level inside them, reading folder listings only. Its "Set up" fills in the same form Settings shows, and only that form's Save changes anything. If SABnzbd answers but refuses the name, add `sabnzbd` to its host whitelist (Config > Special in SABnzbd).
+The setup guide (Settings > Health > Setup guide, and once by itself after the first account is made) only suggests. It asks nine fixed names on the container network, each at its usual port: `slskd:5030`, `sabnzbd:8080`, `nzbget:6789`, `prowlarr:9696`, `lidarr:8686`, `jellyfin:8096`, `navidrome:4533`, `plex:32400` and `deemix:6595`. The names are looked up through the container's own DNS, so a service shows only when it is on a network the DroppedNeedle container shares. Each gets one request with no key or password, and only to a private or local address. It also looks at the folders mounted into the container and one level inside them, reading folder listings only. Its "Set up" fills in the same form Settings shows, and only that form's Save changes anything. If SABnzbd answers but refuses the name, add `sabnzbd` to its host whitelist (Config > Special in SABnzbd).
 
 A redirect from a Jellyfin, Navidrome or Plex server is followed only on the same host and port, never from https to http, so its token or password never goes anywhere else. A redirect anywhere else fails, and Test says so: use the address the server answers on.
 
 ### Deemix
 
-Settings > Download Client (admin) has the Deemix card, which saves three values:
+Settings > Sources (admin) has the Deemix row, which saves three values:
 
 - **Turned on**: off by default. Deezer is a download source only while this is on and a URL is set.
 - **URL**: Deemix's address, such as `http://deemix:6595` on the private network in [Deemix](download-clients.md#deemix).
@@ -165,12 +164,12 @@ There is no quality setting: the quality comes from your quality list and your D
 
 ### Lidarr import
 
-Settings > Lidarr Import (admin) adds the artists your Lidarr monitors to your follows, so their new releases reach you as they would for any [followed artist](downloads.md#following-artists).
+Settings > Services > Lidarr import (admin) adds the artists your Lidarr monitors to your follows, so their new releases reach you as they would for any [followed artist](downloads.md#following-artists).
 
 1. Enter your Lidarr address and its API key (in Lidarr under Settings > General > Security), Test, then save. Include any URL Base you set in Lidarr (for example `http://lidarr:8686/lidarr`). A redirect from Lidarr is followed only on the same host and port, never from https to http, so its key never goes anywhere else: use the address Lidarr answers on.
 2. Under Artist sync, every artist Lidarr monitors is listed, except any whose MusicBrainz id is not a valid one. If Lidarr sends an artist with no MusicBrainz id at all, the list does not load. Those you already follow are marked Following; the rest are ticked. Untick any you don't want and press Import.
 
-When Lidarr monitors every new album of an artist, the list marks it Auto-download, and the new follow gets auto-download turned on. An artist you already follow keeps its own auto-download setting. The follows go to the admin who runs the import. DroppedNeedle only reads Lidarr's status and artist list and changes nothing in Lidarr. It does not sync by itself: open the tab again and import to pick up artists added to Lidarr since.
+When Lidarr monitors every new album of an artist, the list marks it Auto-download, and the new follow gets auto-download turned on. An artist you already follow keeps its own auto-download setting. The follows go to the admin who runs the import. DroppedNeedle only reads Lidarr's status and artist list and changes nothing in Lidarr. It does not sync by itself: open the row again and import to pick up artists added to Lidarr since.
 
 ### Custom CSS
 
@@ -178,7 +177,7 @@ Profile > Appearance > Custom CSS takes your own CSS rules and applies them to t
 
 The editor checks your CSS as you type, can preview it live before you save, and keeps your last 10 saves on your account (clearing the sheet leaves them there). [Custom CSS](custom-css.md) covers the editor, the variables and the style hooks you can rely on.
 
-An admin can add site CSS under Settings > Appearance (up to 50,000 characters). It loads on every signed-in page on top of the app's own styles, and each person's CSS loads on top of it. The same section has "Let people add their own CSS", on by default: while it is off, nobody's own CSS is applied or can be saved, and their text is kept. An admin can also turn one person's CSS off under Settings > Users (the "Quota and custom CSS" button on their row); the text stays, and they can switch it back on.
+An admin can add site CSS under Settings > Home and look > Site CSS (up to 50,000 characters). It loads on every signed-in page on top of the app's own styles, and each person's CSS loads on top of it. The same section has "Let people add their own CSS", on by default: while it is off, nobody's own CSS is applied or can be saved, and their text is kept. An admin can also turn one person's CSS off under Settings > Users (the "Quota and custom CSS" button on their row); the text stays, and they can switch it back on.
 
 Nothing in it may load from elsewhere, so a sheet is refused, with what was not allowed, when it holds `url()` or any other CSS function outside the set that only computes values (colours, gradients, maths such as `calc()` and `var()`, transforms, filters, shapes, timing, grid and selector functions), a backslash, `@import` or `@font-face`. The check reads strings and comments too, so a `url(` inside a comment is refused as well, and a few harmless functions such as `sqrt()` or `@supports selector()` are not on the list.
 

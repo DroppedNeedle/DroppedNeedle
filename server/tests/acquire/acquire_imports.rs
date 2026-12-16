@@ -891,7 +891,7 @@ async fn spotify_callback_address_follows_the_origin_or_a_trusted_proxy() {
         assert_eq!(body["error"]["code"], "INVALID_INPUT", "no host: {path}");
         let message = body["error"]["message"].as_str().unwrap_or("");
         assert!(
-            message.contains("Redirect Origin"),
+            message.contains("Redirect address"),
             "no host: saw {message}"
         );
     }

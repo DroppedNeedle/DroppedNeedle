@@ -25,7 +25,7 @@ Asking for an album a User's request already waits for joins that request. If it
 
 The first account is always admin. Later accounts are created by an admin or automatically on first Jellyfin, Plex, or OIDC sign-in (all start as User). Plex, Jellyfin and OIDC sign-in are switched on and off in the UI. Username and password sign-in is on unless the server is started with `ALLOW_PASSWORD_LOGIN=false` (see [Configuration](configuration.md)); then the sign-in page offers only the other methods, and passwords cannot be set, changed or recovered. First-admin setup and app passwords still work.
 
-Local passwords must be at least 8 characters by default. Admins can change the minimum length (4 to 64 characters) under Settings > Security; it applies when passwords are created, changed or reset, and existing shorter passwords keep working on sign-in.
+Local passwords must be at least 8 characters by default. Admins can change the minimum length (4 to 64 characters) under Settings > Sign-in and access > Passwords; it applies when passwords are created, changed or reset, and existing shorter passwords keep working on sign-in.
 
 Deleting an account under Settings > Users also deletes its play history.
 
@@ -81,7 +81,7 @@ The command asks for no password of its own: anyone with access to the machine a
 Any OpenID Connect provider works (Authelia, Keycloak, Authentik, Pocket ID, and others):
 
 1. In your provider, create a client for DroppedNeedle. Set its redirect URI to `https://your-droppedneedle-url/api/v3/auth/oidc/callback`. If you serve DroppedNeedle under a sub-path with `BASE_PATH`, put that in front: `https://example.com/music/api/v3/auth/oidc/callback`.
-2. Under Settings > Security, enter the issuer URL, the client ID, the client secret (leave it empty for a public client), and the same redirect URI. Keep `openid` in the scopes; `openid email profile` is the default.
+2. Under Settings > Sign-in and access > Single sign-on, enter the issuer URL, the client ID, the client secret (leave it empty for a public client), and the same redirect URI. Keep `openid` in the scopes; `openid email profile` is the default.
 3. Test, switch it on and save. A single sign-on button appears on the login page.
 
 When everyone signs in through your provider, turn on "Go straight to SSO" there as well: the login page then starts single sign-on right away instead of showing the sign-in methods. `/login?local` still shows them, for an admin who can't use single sign-on. Signing out lands on `/login?local`, so the provider doesn't sign you straight back in. A single sign-on that fails when your provider sends you back, or that can't reach the provider, lands on the sign-in page too, with a short message on the single sign-on tab: **Continue with SSO** tries again, and the password tab is still there while password sign-in is on. A session that runs out goes to `/login` and signs in again by itself. "Sign out everywhere" ends DroppedNeedle's sessions, not your provider's, so another device sent to sign in again may go straight back in through single sign-on. The switch does nothing while single sign-on is off.
@@ -93,7 +93,7 @@ Things worth knowing:
 - DroppedNeedle checks the signature, audience, expiry and nonce of every login token against the keys your provider publishes, so the server needs to reach your provider directly, not only your browser.
 - A sign-in only joins an existing DroppedNeedle account when the provider says the email address is verified. Otherwise it creates a new account.
 - The first account on a fresh install becomes the admin, whichever way it signs in. While a v2 backup is kept and no account exists yet, first-admin setup must run on `/setup` with the code from the server log before OIDC, Jellyfin or Plex sign-in can be used.
-- Coming from v2? v3 does not answer v2's callback, `/api/v1/auth/oidc/callback`. Add the v3 address at your provider before you upgrade, or as you upgrade if it allows only one. The upgrade stops until you have, and changes the address under Settings > Security for you when it ends in v2's path; otherwise enter the new one there after the upgrade.
+- Coming from v2? v3 does not answer v2's callback, `/api/v1/auth/oidc/callback`. Add the v3 address at your provider before you upgrade, or as you upgrade if it allows only one. The upgrade stops until you have, and changes the address under Settings > Sign-in and access for you when it ends in v2's path; otherwise enter the new one there after the upgrade.
 
 ## Signing in with Plex or Jellyfin
 
@@ -101,7 +101,7 @@ Turn on **Allow login with Plex** on the Plex page (with a valid `http://` or `h
 
 - Jellyfin checks the username and password against your Jellyfin server. A redirect from it to another host or port is not followed, so the password goes nowhere else, and the sign-in fails until the Jellyfin URL is the address the server answers on.
 - Plex sends the user to plex.tv to approve the sign-in, then verifies that the account has access to the configured Plex server. Only accounts that can reach that server get in, and if DroppedNeedle cannot reach the server to check, nobody gets in until it can.
-- Plex login always requires a valid `http://` or `https://` Plex URL (with no credentials, query, or fragment) and a Plex token under Settings > Plex, even when **Enable Plex integration** itself is switched off. Saving **Allow login with Plex** without both is refused, and if an older database already carried the switch without a valid URL and token, Plex sign-in stays off until both are set.
+- Plex login always requires a valid `http://` or `https://` Plex URL (with no credentials, query, or fragment) and a Plex token under Settings > Services > Plex, even when **Enable Plex integration** itself is switched off. Saving **Allow login with Plex** without both is refused, and if an older database already carried the switch without a valid URL and token, Plex sign-in stays off until both are set.
 
 Either way the user's own media account is linked for playback, so plays count for them without extra setup. Admins can also pre-create accounts for everyone on the media server from Settings > Users > Import; those people then sign in with Plex or Jellyfin and land in their account.
 
@@ -154,7 +154,7 @@ A token lasts 30 days from when it was issued, and there is no refresh. After th
 
 ### Wrapped API
 
-The Wrapped API lets an outside service, such as a newsletterr instance, read your users' year in review. It is not the page each person sees for themselves ([Your year in review](year-in-review.md)): that one counts plays made here, and the key cannot read it. An admin sets it up under Settings > Wrapped API: press "Generate new key", save, and paste the same key into the other service. While no key is saved, every Wrapped request is refused.
+The Wrapped API lets an outside service, such as a newsletterr instance, read your users' year in review. It is not the page each person sees for themselves ([Your year in review](year-in-review.md)): that one counts plays made here, and the key cannot read it. An admin sets it up under Settings > Apps and keys > Wrapped API: press "Generate new key", save, and paste the same key into the other service. While no key is saved, every Wrapped request is refused.
 
 The service sends the key in an `X-Wrapped-API-Key` header and needs no account. It can read:
 
@@ -164,6 +164,6 @@ The service sends the key in an `X-Wrapped-API-Key` header and needs no account.
 | `GET /api/v3/wrapped/user/{user_id}` | One user's year so far: their top 10 artists, songs, albums and genres, how many songs they loved (counted up to 100) and an estimate of their listens |
 | `GET /api/v3/wrapped/server` | A leaderboard of those estimates for every user with data, and ListenBrainz's top artist and album across all its listeners this year |
 
-The numbers come from each user's own ListenBrainz account, linked under Profile > Scrobbling & Discovery. A user with no ListenBrainz link, or an id that matches no user, gets an empty answer (`has_data` false), not an error, and so does everyone while "ListenBrainz recommendations" is off under Settings > ListenBrainz. The listen estimate adds up the top artists only, not every play.
+The numbers come from each user's own ListenBrainz account, linked under Profile > Scrobbling & Discovery. A user with no ListenBrainz link, or an id that matches no user, gets an empty answer (`has_data` false), not an error, and so does everyone while "ListenBrainz recommendations" is off under Settings > Services > ListenBrainz. The listen estimate adds up the top artists only, not every play.
 
 Anyone with the key can read every user's name and email address, so keep it like a password. Generating and saving a new key shuts the old one out at once.

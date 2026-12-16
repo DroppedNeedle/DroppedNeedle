@@ -7,7 +7,7 @@ import { settingsPageHref } from '$lib/features/settings/state/settingsPages';
 export const load: PageLoad = async ({ parent }) => {
 	const { user } = await parent();
 	if (user?.role !== 'admin') {
-		throw redirect(302, withBasePath('/'));
+		throw redirect(302, withBasePath('/profile'));
 	}
 	throw redirect(307, settingsPageHref('library'));
 };

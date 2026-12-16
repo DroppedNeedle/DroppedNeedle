@@ -571,7 +571,7 @@ One thing the panel page cannot stop by itself: its script sending its own
 frame to another address, with whatever it writes into that address. The
 web UI's content-security policy holds the frame to DroppedNeedle's own
 address and YouTube's player, so this is closed while that policy is
-enforced or only reporting (Settings > Security), not while it is off.
+enforced or only reporting (Settings > Network), not while it is off.
 
 ## The Python helper
 

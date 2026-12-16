@@ -15,7 +15,7 @@ DroppedNeedle answers the OpenSubsonic and Jellyfin APIs, so music apps can play
 
 ## Before you start
 
-1. **An admin turns the APIs on.** Both are off until an admin switches them on under Settings > Connect Apps: "OpenSubsonic API" for Subsonic apps, "Jellyfin-compatible API" for Jellyfin apps. Transcoding is set there too, and its "On-the-fly transcoding" switch also lets the web player transcode tracks your browser can't play ([Supported formats](library.md#supported-formats)). Just after the Jellyfin-compatible API is turned on, Jellyfin apps may be told the server is busy for a short while, longer on a large library.
+1. **An admin turns the APIs on.** Both are off until an admin switches them on under Settings > Apps and keys > Music apps: "OpenSubsonic API" for Subsonic apps, "Jellyfin-compatible API" for Jellyfin apps. Transcoding is set there too, and its "On-the-fly transcoding" switch also lets the web player transcode tracks your browser can't play ([Supported formats](library.md#supported-formats)). Just after the Jellyfin-compatible API is turned on, Jellyfin apps may be told the server is busy for a short while, longer on a large library.
 2. **You make an app password.** Under Profile > Connect Apps, give it a name (such as `Symfonium (phone)`) and create it. The password is shown only this once; if you lose it, revoke it and make a new one. Make one per app or device, up to 25, so you can revoke one without signing the others out. Your account password never works in a music app.
 
 ## What to enter
@@ -36,7 +36,7 @@ Apps that use OpenSubsonic API keys can send the app password as the key instead
 | App | Server type to pick | Notes |
 |-|-|-|
 | Symfonium | OpenSubsonic | Its Jellyfin mode is not tested with DroppedNeedle |
-| Finamp | Jellyfin | Transcoded playback uses HLS, which needs transcoding on under Settings > Connect Apps |
+| Finamp | Jellyfin | Transcoded playback uses HLS, which needs transcoding on under Settings > Apps and keys > Music apps |
 | Feishin | OpenSubsonic | Shows word-by-word lyrics, singers, background vocals and translations where your lyrics files carry them |
 | Arpeggi | Subsonic | |
 | Jellify | Jellyfin | |
@@ -57,7 +57,7 @@ On a computer you can also install the web UI itself as an app, in its own windo
 
 ## Signing in from the browser
 
-An admin registers the app once under Settings > Connect Apps > Sign-in from apps. In the app, choose browser sign-in, sign in to your DroppedNeedle server as usual, review the access shown and tap Allow. A Subsonic or Jellyfin app gets an app password that you can revoke under Profile > Connect Apps. An app registered for the DroppedNeedle API gets a device session that you can revoke under Profile > Sessions. Some of these, on a TV or console, show a short code to approve instead ([Sessions](accounts-and-sign-in.md#sessions)). See [Signing in apps from the browser](app-connect.md).
+An admin registers the app once under Settings > Apps and keys > Sign-in from apps. In the app, choose browser sign-in, sign in to your DroppedNeedle server as usual, review the access shown and tap Allow. A Subsonic or Jellyfin app gets an app password that you can revoke under Profile > Connect Apps. An app registered for the DroppedNeedle API gets a device session that you can revoke under Profile > Sessions. Some of these, on a TV or console, show a short code to approve instead ([Sessions](accounts-and-sign-in.md#sessions)). See [Signing in apps from the browser](app-connect.md).
 
 ## What apps get
 
@@ -139,14 +139,14 @@ Read matching tracks at `GET /api/v3/smart-playlists/{id}/tracks?limit=50`. Foll
 
 A share link is a link to songs that anyone can open, with no account. It opens a page that shows what was shared: one song in its sleeve, an album with its track list, or a playlist with each song's cover. Make one with **Share link** in the menu of a song, an album or a playlist in the web app, which shows the link with buttons to share or copy it, or with a Subsonic app's Share button (Arpeggi has one). The web app makes links, and links open, with the OpenSubsonic API off; a Subsonic app needs it on to make them. The page offers no download button, but it plays the original files, so whoever has the link can save them. **Open in** links, under a shared song or in each song's menu, search for it on Spotify, Apple Music, YouTube Music and Deezer, for a friend who listens there.
 
-- **Off until an admin turns it on,** under Settings > Connect Apps > Share links. Only admins and trusted users can make links, and only those the download setting under Settings > Security lets download. A link stops working when its owner loses either.
+- **Off until an admin turns it on,** under Settings > Sign-in and access > Share links. Only admins and trusted users can make links, and only those the download setting under Settings > Sign-in and access lets download. A link stops working when its owner loses either.
 - **Every link expires.** The app can ask for a date; with none, or one later than the admin allows ("Longest a link lasts", 365 days unless changed), the link lasts that longest time. Lowering it closes links already older than the new limit. The app can change a link's description and expiry later.
 - **A link plays only what was shared:** the songs it was made with, from a song, an album or a playlist, and nothing else on the server. A song later removed from the library leaves the page.
 - **Your links** are listed in Profile > Connect Apps > Share links, each named for the song, album or playlist it shares, with how many songs it holds, when it stops working and how often it was opened, to send again or delete. Admin API keys can't make, list or delete share links.
 - **Stopping a link:** delete it there or from the app. Links also stop when they expire, while share links are off, and if the server's data key is replaced. A preview a chat app already showed may keep its name and cover after the link stops.
 - **The player:** **Play** and **Shuffle**, or tap a song to play from there. A song's menu has **Play next** and **Add to queue**. The player bar at the foot has previous, play, next, a scrubber, shuffle and repeat (off, the queue, or the song), and its queue button shows what's playing, the songs you queued (drag them, move them with the arrow keys on their handle, or take them out), and what comes next. On a phone, shuffle and repeat sit in the queue. A one-song page has just play/pause and the scrubber. A long list (20 songs or more) has a **Find a song** box. The queue lives in the page only. With scripts off in the browser, each song keeps a plain player.
 - **Link previews:** a chat app that shows previews shows what was shared: the song, album or playlist's name and a line such as "Album · Artist · 2025" or "Playlist · 24 songs · 1 h 32 min". Its cover shows too once a public `https` address is set, since a preview needs the cover's full address. A link to songs picked in an app says how many there are.
-- **The address:** links use the first `https` address under Settings > Security > [Public address](reverse-proxy-and-security.md#public-address), else the address the app or browser used. For links that work outside your network, your reverse proxy only has to publish addresses that start with `/share/` (after any `BASE_PATH`); the rest of the server can stay private.
+- **The address:** links use the first `https` address under Settings > Network > [Public address](reverse-proxy-and-security.md#public-address), else the address the app or browser used. For links that work outside your network, your reverse proxy only has to publish addresses that start with `/share/` (after any `BASE_PATH`); the rest of the server can stay private.
 - **Jam guest links:** a [Jam's](jams.md#guests) guest link follows the same Share links switch, the same role and download rules, and the same `/share/` path (`/share/jam/...`). It opens behind a 6-digit code so people without an account can see the Jam and suggest library songs, with no audio.
 
 The page counts its visits, at most one a minute, which the app can show; a chat app fetching its preview counts as one. Each address may open share pages at the rate limit for requests without sign-in.

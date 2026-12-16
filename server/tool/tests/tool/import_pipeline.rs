@@ -849,7 +849,7 @@ async fn single_sign_on_address_off_the_v2_path_is_kept() {
     assert_eq!(stored["oidc_settings"]["redirect_uri"], json!(proxied));
     let note = format!(
         "Single sign-on still redirects to {proxied}, v2's address. Enter v3's under \
-         Settings > Security."
+         Settings > Sign-in and access."
     );
     assert!(report.notes.contains(&note), "{:?}", report.notes);
 }
@@ -2044,7 +2044,7 @@ async fn a_local_row_keeps_its_uid_on_an_account_with_no_username() {
 #[tokio::test]
 async fn plex_login_import_disables_when_server_missing_and_preserves_when_valid() {
     const DISABLE_NOTE: &str = "Plex login was switched off because no valid Plex server URL and \
-         token were set. Configure Plex under Settings > Plex to turn it back on.";
+         token were set. Configure Plex under Settings > Services to turn it back on.";
     let fixture = Fixture::shared();
 
     let incomplete_cases: &[(&str, Value)] = &[

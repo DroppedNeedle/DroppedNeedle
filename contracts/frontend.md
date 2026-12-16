@@ -42,13 +42,20 @@ automatically.
 - **Reactivity**: prefer `$derived` and event callbacks over `$effect`; use
   `$state.raw` for large immutable arrays where deep proxies add churn. Any
   effect seeding a form from `query.data` must guard itself against re-running
-  on background query refetches.
+  on background query refetches. `lib/queries/watchAnswers.ts` makes a query's
+  answer reach values first read behind another query's; never set
+  `notifyOnChangeProps`, which undoes that or re-runs readers on every refetch.
 - **Settings forms**: use `createSettingsSection`
   (`src/lib/ui/settingsSection.svelte.ts`) for draft, dirty tracking, save,
   test, `SECRET_MASK` mask-means-keep, and unsaved-changes guard - never
   hand-roll settings form state. A Settings page is folded `SettingsRow`s
   with one save bar (`createSettingsPage`, `SettingsPageBar`): every section
   made inside it joins that bar; outside a page it keeps its own `SaveBar`.
+  A form over a record other pages also edit passes `split`: its save reads
+  the record again and sends only its own changes. A new setting goes on the
+  Settings page that already holds what it changes when it affects everyone,
+  and on Profile when it affects only the person; a new Settings page is the
+  maintainer's call, and never one named Advanced, Other or Misc.
 
 ## UI kit, tokens, navigation and motion
 

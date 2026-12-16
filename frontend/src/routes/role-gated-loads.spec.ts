@@ -26,7 +26,7 @@ describe('role-gated loads', () => {
 	it.each([
 		['Unmatched Library', unmatchedLoad, '/library'],
 		['Library Management', libraryManagementLoad, '/library'],
-		['legacy library settings', legacyLibrarySettingsLoad, '/']
+		['legacy library settings', legacyLibrarySettingsLoad, '/profile']
 	])('redirects a regular user from %s after hydration', async (_name, load, location) => {
 		const hydration = delayedParent(regular);
 		const result = load({ parent: hydration.parent } as never);

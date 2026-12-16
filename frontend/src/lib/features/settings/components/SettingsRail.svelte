@@ -2,20 +2,21 @@
 	The Settings pages. Above them, at every width, "Search settings": what
 	is typed shows as results in the pane, Enter opens the first and Escape
 	clears it. On a desktop: every group at once under its mono label, each
-	page a line, the current one an acid pill. A page that needs the person
-	says how many things wait there; About says when an update is out. Below
-	that width: one dropdown that lists every page.
+	page a line, the current one an acid pill. On a phone: the same groups
+	as a list, each page with its one line, in rows a finger can hit. A page
+	that needs the person says how many things wait there; About says when an
+	update is out.
 -->
 <script lang="ts">
-	import { CircleArrowUp, Search, Settings } from 'lucide-svelte';
+	import { ChevronRight, CircleArrowUp, Search } from 'lucide-svelte';
 	import Input from '$lib/ui/Input.svelte';
-	import SelectField from '$lib/ui/SelectField.svelte';
 	import {
 		SETTINGS_GROUPS,
 		SETTINGS_PAGES,
 		type SettingsGroupId,
 		type SettingsPageId
 	} from '../state/settingsPages';
+	import { SETTINGS_PAGE_CODE } from './settingsTabs';
 
 	interface Props {
 		/** The pages this person may open, in rail order. */
@@ -25,6 +26,8 @@
 		/** How many things on the page wait on the person. */
 		todo: (id: SettingsPageId) => number;
 		updateAvailable: boolean;
+		/** Show the phone's list of pages (not while search results show). */
+		list: boolean;
 		/** What is typed in "Search settings". */
 		query: string;
 		/** How many settings match it, for the screen reader's count. */
@@ -39,13 +42,12 @@
 		onselect,
 		todo,
 		updateAvailable,
+		list,
 		query = $bindable(),
 		matches,
 		onfirst
 	}: Props = $props();
 
-	// Bumped when a pick is refused (unsaved changes kept), so the dropdown shows the current page again.
-	let pickKey = $state(0);
 	// The count is read out once typing pauses, not on every key.
 	let announced = $state('');
 	let announceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -55,11 +57,6 @@
 			.map((id) => ({ id, pages: pages.filter((page) => SETTINGS_PAGES[page].group === id) }))
 			.filter((group) => group.pages.length > 0)
 	);
-
-	function pick(id: SettingsPageId) {
-		onselect(id);
-		if (id !== active) pickKey += 1;
-	}
 
 	function announce() {
 		clearTimeout(announceTimer);
@@ -78,16 +75,6 @@
 			onfirst();
 		}
 	}
-
-	const pickerOptions = $derived(
-		groups.flatMap((group) =>
-			group.pages.map((id) => ({
-				value: id,
-				label: SETTINGS_PAGES[id].label,
-				group: SETTINGS_GROUPS[group.id]
-			}))
-		)
-	);
 </script>
 
 <div class="dn-rail-find" role="search">
@@ -104,18 +91,40 @@
 	<p class="sr-only" role="status">{announced}</p>
 </div>
 
-<div class="dn-rail-pick lg:hidden">
-	<Settings class="dn-rail-pick__icon size-4" aria-hidden="true" />
-	{#key pickKey}
-		<SelectField
-			label="Settings page"
-			bare
-			class="dn-rail-pick__select"
-			bind:value={() => active, (next) => pick(next as SettingsPageId)}
-			options={pickerOptions}
-		/>
-	{/key}
-</div>
+{#snippet marks(id: SettingsPageId)}
+	{@const waiting = todo(id)}
+	{#if waiting > 0}<span class="dn-rail__todo">{waiting} to do</span>{/if}
+	{#if id === 'about' && updateAvailable}
+		<span class="dn-rail__update">
+			<CircleArrowUp class="size-3" aria-hidden="true" />
+			Update
+		</span>
+	{/if}
+{/snippet}
+
+{#if list}
+	<nav class="dn-list flex lg:hidden" aria-label="Settings pages">
+		{#each groups as group (group.id)}
+			<section aria-labelledby="settings-list-{group.id}">
+				<h2 class="dn-rail__label" id="settings-list-{group.id}">{SETTINGS_GROUPS[group.id]}</h2>
+				<ul class="dn-list__group">
+					{#each group.pages as id (id)}
+						<li>
+							<button type="button" class="dn-list__item" onclick={() => onselect(id)}>
+								<span class="dn-list__text">
+									<span class="dn-list__name">{SETTINGS_PAGES[id].label}</span>
+									<span class="dn-list__line">{SETTINGS_PAGE_CODE[id].line}</span>
+								</span>
+								{@render marks(id)}
+								<ChevronRight class="dn-list__chevron" aria-hidden="true" />
+							</button>
+						</li>
+					{/each}
+				</ul>
+			</section>
+		{/each}
+	</nav>
+{/if}
 
 <nav class="dn-rail hidden lg:flex" aria-label="Settings pages">
 	{#each groups as group (group.id)}
@@ -124,25 +133,16 @@
 			<ul class="dn-rail__list">
 				{#each group.pages as id (id)}
 					{@const isActive = active === id}
-					{@const waiting = todo(id)}
 					<li>
 						<button
 							type="button"
 							class="dn-rail__item"
 							class:is-active={isActive}
 							aria-current={isActive ? 'page' : undefined}
-							onclick={() => pick(id)}
+							onclick={() => onselect(id)}
 						>
 							<span class="min-w-0 truncate">{SETTINGS_PAGES[id].label}</span>
-							{#if waiting > 0}
-								<span class="dn-rail__todo">{waiting} to do</span>
-							{/if}
-							{#if id === 'about' && updateAvailable}
-								<span class="dn-rail__update">
-									<CircleArrowUp class="size-3" aria-hidden="true" />
-									Update
-								</span>
-							{/if}
+							{@render marks(id)}
 						</button>
 					</li>
 				{/each}
@@ -156,22 +156,60 @@
 		margin-bottom: 0.75rem;
 	}
 
-	.dn-rail-pick {
-		position: relative;
+	.dn-list {
+		flex-direction: column;
+		gap: 1rem;
 	}
-	.dn-rail-pick :global(.dn-rail-pick__icon) {
-		position: absolute;
-		top: 50%;
-		left: 0.875rem;
-		z-index: 1;
-		translate: 0 -50%;
-		color: var(--dn-title);
-		pointer-events: none;
+	.dn-list__group {
+		overflow: hidden;
+		border: 1px solid var(--dn-line);
+		border-radius: var(--radius-box);
+		background-color: var(--color-base-200);
 	}
-	.dn-rail-pick :global(.dn-rail-pick__select) {
+	.dn-list__group > li + li {
+		border-top: 1px solid var(--dn-line);
+	}
+	.dn-list__item {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
 		width: 100%;
-		padding-left: 2.5rem;
-		font-weight: 600;
+		min-height: 3.25rem;
+		padding: 0.5rem 0.875rem;
+		text-align: left;
+	}
+	.dn-list__item:hover {
+		background-color: var(--dn-selected);
+	}
+	.dn-list__item:focus-visible {
+		outline: 2px solid var(--dn-focus);
+		outline-offset: -2px;
+	}
+	.dn-list__text {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		min-width: 0;
+	}
+	.dn-list__name {
+		font-size: 1rem;
+		color: var(--color-base-content);
+	}
+	.dn-list__line {
+		font-size: 0.8125rem;
+		line-height: 1.4;
+		color: var(--dn-muted);
+	}
+	.dn-list__item :global(.dn-list__chevron) {
+		flex: none;
+		width: 1.125rem;
+		height: 1.125rem;
+		margin-left: 0.25rem;
+		color: var(--dn-muted);
+	}
+	.dn-list__item .dn-rail__todo,
+	.dn-list__item .dn-rail__update {
+		margin-left: 0;
 	}
 
 	.dn-rail {

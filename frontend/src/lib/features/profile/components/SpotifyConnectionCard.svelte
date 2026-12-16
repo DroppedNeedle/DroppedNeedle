@@ -32,7 +32,7 @@
 			await connectMutation.mutateAsync();
 		} catch {
 			error = authStore.isAdmin
-				? 'Could not start Spotify sign-in. Check that Spotify is set up in Settings > Spotify.'
+				? 'Could not start Spotify sign-in. Check that Spotify is set up in Settings > Services.'
 				: 'Could not start Spotify sign-in. Ask an admin to set up Spotify.';
 		}
 	}

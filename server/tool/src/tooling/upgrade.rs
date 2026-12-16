@@ -1659,7 +1659,7 @@ fn change_message(check: &CallbackCheck, change: &AddressChange) -> String {
         if matches!(change.new, callbacks::Address::Path(_)) {
             lines.push(
                 "The upgrade keeps v2's address in v3's settings: enter the new one under \
-                 Settings > Security too."
+                 Settings > Sign-in and access too."
                     .to_owned(),
             );
         }

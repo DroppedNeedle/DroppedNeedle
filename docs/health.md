@@ -7,8 +7,8 @@ The list is worked out from what the server already knows. It never calls an out
 ## Needs you
 
 - **Saved settings don't read.** A stored settings section cannot be opened, usually after the key file changed. The work it controls waits. Open its settings page and save it again.
-- **A background job keeps failing.** A loop has failed for ten minutes or stopped. Settings > Diagnostics shows its last error code; the server log has the detail.
-- **A download client isn't answering.** It is on and set up, and its last check failed. Check that it runs and that its address is right under Settings > Download Client.
+- **A background job keeps failing.** A loop has failed for ten minutes or stopped. Settings > Health > Diagnostics shows its last error code; the server log has the detail.
+- **A download client isn't answering.** It is on and set up, and its last check failed. Check that it runs and that its address is right under Settings > Sources.
 - **slskd's downloads folder can't be used.** The folder is not there or cannot be written. Check the container's mounts.
 - **The recycle bin can't be used.** Removals and upgrades wait. Library Management shows why, and "Use this folder" when you moved the bin on purpose.
 - **The import folder can't be used.** It is not there, cannot be written, or overlaps another folder. See Settings > Library.

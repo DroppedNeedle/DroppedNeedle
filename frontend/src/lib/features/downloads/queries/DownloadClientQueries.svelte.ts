@@ -36,7 +36,7 @@ export function createSaveDownloadClientConfigMutation() {
 		mutationFn: (config: DownloadClientConfig) =>
 			api.v3.PUT(v3('/api/v3/settings/download-client/config'), config),
 		// Home reads integration_status.download_client; refresh it or its
-		// "Configure Download Client" prompt lingers until the cache expires
+		// "Set up a download source" prompt lingers until the cache expires
 		effects: () => [slskdSettingsChanged(), downloadReadinessChanged()]
 	}));
 }
