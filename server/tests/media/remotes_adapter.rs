@@ -4,7 +4,7 @@
 //! sealed credentials that never echo, and the per-source feature matrix.
 
 use droppedneedle_media::remotes;
-use droppedneedle_media::remotes::models::AccountMode;
+use droppedneedle_media::remotes::connections::AccountMode;
 
 use crate::common::auth::{test_principal, with_test_principal};
 
@@ -169,6 +169,21 @@ fn authed_app(deps: RemotesDeps) -> Router {
     with_test_principal(
         remotes_handlers::routes().with_state(deps).into_router(),
         test_principal(USER_ID, Role::User, "sess-1", SessionKind::Standard),
+    )
+}
+
+/// The caller's plain connection status through the route: whether the
+/// server is set up, whether they can browse it, their link and the label.
+async fn connection_status(rig: &Rig, source: SourceName) -> (bool, bool, String, String) {
+    let path = format!("/api/v3/remotes/{}/connection", source.as_str());
+    let (status, body) = get_json(rig.app(), &path).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let text = |field: &str| body[field].as_str().unwrap_or_default().to_owned();
+    (
+        body["configured"].as_bool().unwrap_or_default(),
+        body["connected"].as_bool().unwrap_or_default(),
+        text("link"),
+        text("account_label"),
     )
 }
 
@@ -487,7 +502,8 @@ impl Drop for ForbiddenStub {
 /// A refusal is `AdapterError::Auth` on every server, apart from other
 /// faults: Jellyfin signs in through the MediaBrowser header only (verified
 /// against 10.11.11), Navidrome's Subsonic auth codes map to it, and a 403
-/// from any server does too. The version probes run beside them.
+/// from any server does too. The version probes and the account check a
+/// person's link is tried with run beside them.
 #[tokio::test]
 async fn each_server_maps_refusals_to_auth() {
     // Jellyfin: the MediaBrowser header, never the legacy Emby one.
@@ -564,6 +580,29 @@ async fn each_server_maps_refusals_to_auth() {
     );
     let plex = plex_handle(&stub.base_url, Vec::new());
     assert_eq!(plex.stats().await, Err(AdapterError::Auth), "403 plex");
+    for refused in [&jellyfin, &navidrome, &plex] {
+        assert_eq!(
+            refused.check_account().await,
+            Err(AdapterError::Auth),
+            "403 account check on {:?}",
+            refused.source()
+        );
+    }
+    let plex = serve_plex().await.expect("mock serves");
+    let jellyfin = serve_jellyfin().await.expect("mock serves");
+    let navidrome = serve_navidrome().await.expect("mock serves");
+    for taken in [
+        jellyfin_handle(&jellyfin.base_url),
+        navidrome_handle(&navidrome.base_url, None),
+        plex_handle(&plex.base_url, Vec::new()),
+    ] {
+        assert_eq!(
+            taken.check_account().await,
+            Ok(()),
+            "account check on {:?}",
+            taken.source()
+        );
+    }
 }
 
 /// A Navidrome folder scope fails closed: an empty or stale scope sends
@@ -784,9 +823,11 @@ async fn navidrome_folder_scope_fails_closed() {
 // ---------------------------------------------------------------------------
 
 /// A user's own link needs the admin's server (its URL is the admin's), so
-/// without one nothing resolves. With one, a user reads the shared account
-/// until they link, then their own, sealed at rest and never echoed; a link
-/// that no longer opens falls back to the shared account, as unlinking does.
+/// without one nothing resolves, though the status still names the link so
+/// it can be removed. With one, a user reads the shared account until they
+/// link, then their own, sealed at rest and never echoed; a link that no
+/// longer opens falls back to the shared account, as unlinking does, and
+/// the status asks for a reconnect apart from whether the server is set up.
 #[tokio::test]
 async fn a_users_own_link_is_sealed_wins_and_needs_the_admin_server() {
     // No admin server: a saved link resolves nothing.
@@ -814,6 +855,12 @@ async fn a_users_own_link_is_sealed_wins_and_needs_the_admin_server() {
             Err(ResolveError::NotConfigured)
         ),
         "no admin server"
+    );
+    let status = connection_status(&rig, SourceName::Navidrome).await;
+    assert_eq!(
+        (status.0, status.1, status.2.as_str()),
+        (false, false, "linked"),
+        "no admin server: the link is still named"
     );
 
     // The resolver: shared, then the sealed own link, then a stale link
@@ -882,6 +929,28 @@ async fn a_users_own_link_is_sealed_wins_and_needs_the_admin_server() {
         Some(AccountMode::Shared),
         "stale link"
     );
+    let status = connection_status(&rig, SourceName::Navidrome).await;
+    assert_eq!(
+        (status.0, status.1, status.2.as_str(), status.3.as_str()),
+        (true, true, "reconnect", "Shared Navidrome account"),
+        "stale link with a shared account"
+    );
+    rig.navidrome("http://navidrome.test", "", "").await;
+    let status = connection_status(&rig, SourceName::Navidrome).await;
+    assert_eq!(
+        (status.0, status.1, status.2.as_str()),
+        (true, false, "reconnect"),
+        "stale link without a shared account"
+    );
+    rows.delete(USER_ID, "navidrome")
+        .await
+        .expect("row deletes");
+    let status = connection_status(&rig, SourceName::Navidrome).await;
+    assert_eq!(
+        (status.0, status.1, status.2.as_str()),
+        (true, false, "none"),
+        "set up with neither a link nor a shared account"
+    );
 
     // The routes: the same path for a plain user. The link never echoes
     // the password, lists under `/me/connections`, and unlinking falls
@@ -891,8 +960,8 @@ async fn a_users_own_link_is_sealed_wins_and_needs_the_admin_server() {
     assert_eq!(status, StatusCode::OK, "routes: {body}");
     assert_eq!(body.get("connected").and_then(Value::as_bool), Some(true));
     assert_eq!(
-        body.get("account_mode").and_then(Value::as_str),
-        Some("shared"),
+        body.get("link").and_then(Value::as_str),
+        Some("none"),
         "routes: before linking"
     );
 
@@ -901,7 +970,7 @@ async fn a_users_own_link_is_sealed_wins_and_needs_the_admin_server() {
         put_json(app.clone(), "/api/v3/remotes/navidrome/connection", payload).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
-        body.get("account_mode").and_then(Value::as_str),
+        body.get("link").and_then(Value::as_str),
         Some("linked"),
         "routes: linked"
     );
@@ -932,8 +1001,11 @@ async fn a_users_own_link_is_sealed_wins_and_needs_the_admin_server() {
     let (status, body) = delete_json(app.clone(), "/api/v3/remotes/navidrome/connection").await;
     assert_eq!(status, StatusCode::OK, "routes: unlink");
     assert_eq!(
-        body.get("account_mode").and_then(Value::as_str),
-        Some("shared"),
+        (
+            body.get("link").and_then(Value::as_str),
+            body.get("account_label").and_then(Value::as_str)
+        ),
+        (Some("none"), Some("Shared Navidrome account")),
         "routes: unlinked"
     );
 }

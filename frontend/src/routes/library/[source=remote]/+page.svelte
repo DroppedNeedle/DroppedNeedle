@@ -161,7 +161,7 @@
 
 				<PlaylistImportBanner
 					playlists={playlists?.playlists ?? []}
-					accountMode={playlists?.account_mode}
+					ownAccount={playlists?.own_account}
 					accountLabel={playlists?.account_label}
 					loading={playlistsQuery.isPending}
 					errorCode={playlistErrorCode}

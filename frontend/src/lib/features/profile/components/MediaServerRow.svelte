@@ -1,11 +1,15 @@
 <!--
 	Profile > Linked accounts: one media server in one row. Closed, it says
-	linked as whom, that plays still go through the shared account, that a
-	Plex sign-in is waiting, or that the server is not set up here. Open: the
-	server's link, then Disconnect, or the sign-in that links the person's own
-	account (a username and password for Navidrome and Jellyfin, Plex's own
-	page for Plex). Navidrome's music folders sit in its row with their own
-	Save. A server an admin has not set up says who can set it up.
+	linked as whom, that the saved login needs signing in again, that plays
+	still go through the shared account, that a Plex sign-in is waiting, or
+	that the server is not set up here. Open: the server's link, then
+	Disconnect, or the sign-in that links the person's own account (a
+	username and password for Navidrome and Jellyfin, Plex's own page for
+	Plex); a login that needs it gets both. Navidrome's music folders sit in
+	its row with their own Save. A server an admin has not set up says who
+	can set it up, and still lets a leftover link go.
+	The row draws from the plain status at once, then from the one that
+	tried the person's own link on the server.
 -->
 <script lang="ts">
 	import { ExternalLink } from 'lucide-svelte';
@@ -21,6 +25,7 @@
 	} from '$lib/features/profile/queries/ConnectionsMutations.svelte';
 	import { pendingLinks } from '$lib/features/profile/state/pendingLinks.svelte';
 	import {
+		getRemoteCheckedConnectionQuery,
 		getRemoteConnectionQuery,
 		getRemoteFoldersQuery
 	} from '$lib/features/remote-library/queries/RemoteQueries.svelte';
@@ -53,12 +58,25 @@
 	const which = untrack(() => source);
 	const name = NAMES[which];
 
-	const server = getRemoteConnectionQuery(() => which);
-	const setUp = $derived(Boolean(server.data?.connected));
+	const plain = getRemoteConnectionQuery(() => which);
+	const checked = getRemoteCheckedConnectionQuery(
+		() => which,
+		() => plain.data?.configured === true && plain.data.link === 'linked'
+	);
+	// The checked answer counts while the plain one says linked. A sign-in or
+	// Disconnect waits for both to be read again before it settles.
+	const server = $derived(
+		plain.data?.link === 'linked' && checked.data ? checked.data : plain.data
+	);
+	const setUp = $derived(Boolean(server?.configured));
+	const linkState = $derived(server?.link ?? 'none');
+	const reconnect = $derived(linkState === 'reconnect');
 	const connections = getConnectionsQuery();
-	const link = $derived(connections.data?.connections.find((c) => c.service === which));
+	const linkName = $derived(
+		connections.data?.connections.find((c) => c.service === which)?.username ?? ''
+	);
 	const folders = getRemoteFoldersQuery(
-		() => which === 'navidrome' && setUp && Boolean(authStore.user?.id)
+		() => which === 'navidrome' && Boolean(server?.connected) && Boolean(authStore.user?.id)
 	);
 
 	const connectNavidrome = createConnectNavidromeMutation();
@@ -71,7 +89,7 @@
 	let username = $state('');
 	let password = $state('');
 	let error = $state<string | null>(null);
-	const waiting = $derived(which === 'plex' && !link ? pendingLinks.plex : null);
+	const waiting = $derived(which === 'plex' && linkState !== 'linked' ? pendingLinks.plex : null);
 
 	function discard() {
 		username = '';
@@ -126,7 +144,7 @@
 		return () => clearInterval(interval);
 	});
 
-	const openHref = $derived(outsideLink(server.data?.server_url ?? null));
+	const openHref = $derived(outsideLink(server?.server_url ?? null));
 	// Only Navidrome has music folders to choose.
 	const folderCount = $derived.by(() => {
 		if (which !== 'navidrome') return undefined;
@@ -137,27 +155,44 @@
 	});
 
 	const chip = $derived.by(() => {
-		if (!server.data || !connections.data) return null;
+		if (!server || !connections.data) return null;
 		if (!setUp) return null;
 		if (waiting) return { label: 'Waiting', tone: 'info' } as const;
-		return link
+		if (reconnect) return { label: 'Reconnect', tone: 'warning' } as const;
+		return linkState === 'linked'
 			? ({ label: 'Linked', tone: 'success' } as const)
 			: ({ label: 'Not linked', tone: 'neutral' } as const);
 	});
 </script>
 
+{#snippet disconnectButton()}
+	<Button
+		variant="outline"
+		size="sm"
+		loading={disconnect.isPending}
+		onclick={() => disconnect.mutate(which)}
+	>
+		Disconnect
+	</Button>
+{/snippet}
+
 <SettingsRow {block} {chip}>
 	{#snippet value()}
-		{#if !server.data || !connections.data}
-			<SettingsValue loading={!server.isError} failed={server.isError} />
+		{#if !server || !connections.data}
+			<SettingsValue loading={!plain.isError} failed={plain.isError} />
 		{:else if !setUp}
 			<SettingsValue quiet="Not set up on this server" />
-		{:else if link}
-			<SettingsValue text="@{link.username || 'linked'}" quiet={folderCount} />
 		{:else if waiting}
 			<SettingsValue quiet="Waiting for you to approve it on Plex" />
+		{:else if reconnect}
+			<SettingsValue quiet="Login stopped working · sign in again" />
+		{:else if linkState === 'linked'}
+			<SettingsValue
+				text={linkName ? `@${linkName}` : undefined}
+				quiet={folderCount ?? (linkName ? undefined : 'your own account')}
+			/>
 		{:else}
-			<SettingsValue quiet="Uses the shared account" />
+			<SettingsValue quiet={server.connected ? 'Uses the shared account' : 'Link your account'} />
 		{/if}
 	{/snippet}
 	{#if !setUp}
@@ -170,21 +205,21 @@
 		{:else}
 			<p class="text-sm text-muted">An admin can connect {name} in Settings.</p>
 		{/if}
+		{#if linkState !== 'none'}
+			<p class="text-sm">Your old {name} link is still saved.</p>
+			<div>{@render disconnectButton()}</div>
+		{/if}
 	{:else}
-		{#if link}
-			<p class="text-sm">Your plays count as @{link.username || 'your account'}.</p>
-			<div class="flex flex-wrap items-center gap-2">
-				<Button
-					variant="outline"
-					size="sm"
-					loading={disconnect.isPending}
-					onclick={() => disconnect.mutate(which)}
-				>
-					Disconnect
-				</Button>
-			</div>
+		{#if reconnect}
+			<p class="text-sm">Your saved {name} login stopped working. Sign in again.</p>
+		{/if}
+		{#if linkState === 'linked'}
+			<p class="text-sm">Your plays count as {linkName ? `@${linkName}` : 'your account'}.</p>
+			<div>{@render disconnectButton()}</div>
 		{:else if which === 'plex'}
-			<p class="text-sm text-muted">Until you link it, your plays are not sent there.</p>
+			{#if !reconnect}
+				<p class="text-sm text-muted">Until you link it, your plays are not sent there.</p>
+			{/if}
 			{#if waiting}
 				<p class="text-sm">Approve DroppedNeedle in the Plex window that opened.</p>
 				<div>
@@ -193,10 +228,11 @@
 					</Button>
 				</div>
 			{:else}
-				<div>
+				<div class="flex flex-wrap items-center gap-2">
 					<Button variant="primary" size="sm" loading={plexPin.isPending} onclick={startPlex}>
-						Connect Plex
+						{reconnect ? 'Sign in to Plex' : 'Connect Plex'}
 					</Button>
+					{#if reconnect}{@render disconnectButton()}{/if}
 				</div>
 			{/if}
 		{:else}
@@ -207,10 +243,12 @@
 					void linkAccount();
 				}}
 			>
-				<p class="text-sm text-muted">
-					Until you link it, your plays are not sent there.
-					{#if which === 'jellyfin'}The password is swapped for a token and never stored.{/if}
-				</p>
+				{#if !reconnect || which === 'jellyfin'}
+					<p class="text-sm text-muted">
+						{#if !reconnect}Until you link it, your plays are not sent there.{/if}
+						{#if which === 'jellyfin'}The password is swapped for a token and never stored.{/if}
+					</p>
+				{/if}
 				<TextField label="{name} username" autocomplete="off" bind:value={username} />
 				<PasswordField label="{name} password" bind:value={password} />
 				<div class="flex flex-wrap items-center gap-2">
@@ -221,8 +259,9 @@
 						pending={signIn.isPending}
 						disabled={!username.trim() || !password}
 					>
-						Link account
+						{reconnect ? 'Sign in' : 'Link account'}
 					</AsyncButton>
+					{#if reconnect}{@render disconnectButton()}{/if}
 					{#if username || password}
 						<Button variant="ghost" size="sm" onclick={discard}>Discard</Button>
 					{/if}
@@ -243,7 +282,7 @@
 				</a>
 			</p>
 		{/if}
-		{#if which === 'navidrome'}
+		{#if which === 'navidrome' && server?.connected}
 			<NavidromeMusicFoldersCard userId={authStore.user?.id ?? ''} />
 		{/if}
 	{/if}

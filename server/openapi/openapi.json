@@ -35383,7 +35383,7 @@
         "tags": [
           "remotes"
         ],
-        "summary": "Connection status for one source. Never carries credential material.",
+        "summary": "Connection status for one source. Never carries credential material.\n`check=true` also tries the caller's own link on the server.",
         "operationId": "remotes_get_connection",
         "parameters": [
           {
@@ -35393,6 +35393,15 @@
             "required": true,
             "schema": {
               "$ref": "#/components/schemas/SourceName"
+            }
+          },
+          {
+            "name": "check",
+            "in": "query",
+            "description": "Try the caller's own link on the server. Only a refusal turns it\ninto `reconnect`; a server that does not answer leaves it `linked`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -46044,14 +46053,6 @@
           }
         }
       },
-      "AccountMode": {
-        "type": "string",
-        "description": "Whose account a source is reached through.",
-        "enum": [
-          "linked",
-          "shared"
-        ]
-      },
       "AcknowledgedWarning": {
         "type": "object",
         "description": "An address change the caller has made at the outside service, as the\npre-flight listed it.",
@@ -54281,22 +54282,27 @@
         "description": "Connection status for one source. Never carries credential material.",
         "required": [
           "source",
+          "configured",
           "connected",
-          "account_mode",
+          "link",
           "account_label"
         ],
         "properties": {
           "account_label": {
             "type": "string",
-            "description": "Display label, e.g. the login name."
+            "description": "The account browsing goes through: the link's login name, or the\nshared account. Empty when not connected."
           },
-          "account_mode": {
-            "$ref": "#/components/schemas/AccountMode",
-            "description": "Whose account the source is reached through."
+          "configured": {
+            "type": "boolean",
+            "description": "True when the admin set the server up (enabled, with an address)."
           },
           "connected": {
             "type": "boolean",
-            "description": "True when a credential is stored and the source is enabled."
+            "description": "True when the caller can browse the server now, through their own\nlink or the shared account."
+          },
+          "link": {
+            "$ref": "#/components/schemas/LinkState",
+            "description": "The caller's own link. Named even when the server is no longer set\nup, so it can still be removed."
           },
           "server_url": {
             "type": [
@@ -66869,6 +66875,15 @@
         "enum": [
           "ready",
           "needs_reconnect"
+        ]
+      },
+      "LinkState": {
+        "type": "string",
+        "description": "The caller's own link to one server.",
+        "enum": [
+          "none",
+          "linked",
+          "reconnect"
         ]
       },
       "LinkedAccount": {

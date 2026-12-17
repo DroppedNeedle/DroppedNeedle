@@ -299,7 +299,9 @@ async fn a_server_that_is_down_answers_remote_unavailable() {
 
 /// A media server refusing a person's saved link answers 409
 /// `REMOTE_AUTH_FAILED` with no sign-in challenge, never a 401: the person
-/// is still signed in, and the same session goes on reading the app.
+/// is still signed in, and the same session goes on reading the app. The
+/// plain status still reads linked; the checked one asks for a reconnect,
+/// and reads linked again while the server does not answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_saved_link_is_a_conflict_and_the_session_stays() {
     use droppedneedle_media::remotes::connections::UserLink;
@@ -363,6 +365,50 @@ async fn a_refused_saved_link_is_a_conflict_and_the_session_stays() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+
+    let link = |path: &'static str| {
+        let app = &app;
+        let authorization = user.authorization.clone();
+        async move {
+            let (status, body) = app
+                .call(
+                    "GET",
+                    path,
+                    &[("authorization", authorization.as_str())],
+                    None,
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            (body["link"].clone(), body["connected"].clone())
+        }
+    };
+    let plain = "/api/v3/remotes/jellyfin/connection";
+    let checked = "/api/v3/remotes/jellyfin/connection?check=true";
+    assert_eq!(link(plain).await, (json!("linked"), json!(true)), "plain");
+    assert_eq!(
+        link(checked).await,
+        (json!("reconnect"), json!(false)),
+        "checked"
+    );
+    let (status, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/jellyfin",
+            &[("authorization", admin.as_str())],
+            Some(json!({
+                "jellyfin_url": "http://127.0.0.1:9",
+                "api_key": JELLYFIN_KEY,
+                "user_id": "jf-user-1",
+                "enabled": true,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        link(checked).await,
+        (json!("linked"), json!(true)),
+        "server down"
+    );
     app.stop().await;
 }
 

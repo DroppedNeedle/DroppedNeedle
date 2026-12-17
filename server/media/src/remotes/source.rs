@@ -586,6 +586,20 @@ impl RemoteHandle {
         }
     }
 
+    /// Whether the server takes this handle's account, by a read any
+    /// signed-in user of it may make: Navidrome's `ping`, Jellyfin's
+    /// `/Users/Me` (`/System/Info` is not promised to every user), and
+    /// Plex's `/library/sections`, the read a shared user's browsing starts
+    /// from. [`AdapterError::Auth`] is a refusal; anything else says nothing
+    /// about the account.
+    pub async fn check_account(&self) -> Result<(), AdapterError> {
+        match self {
+            Self::Jellyfin(client) => client.current_user().await,
+            Self::Navidrome(client) => client.validate_connection().await.map(drop),
+            Self::Plex(client) => client.music_libraries().await.map(drop),
+        }
+    }
+
     /// Ask the server to rescan its music: Jellyfin's library refresh,
     /// Plex's section refresh, Navidrome's Subsonic scan.
     pub async fn rescan(&self) -> Result<(), AdapterError> {

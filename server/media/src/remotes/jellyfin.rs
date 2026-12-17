@@ -155,6 +155,14 @@ impl JellyfinAdapter {
         ))
     }
 
+    /// The token's own user (`/Users/Me`), which any signed-in user may
+    /// read. A token tied to no user answers 400.
+    pub async fn current_user(&self) -> Result<(), AdapterError> {
+        let user: Option<AuthenticatedUser> = self.get("/Users/Me", &[]).await?;
+        user.map(drop)
+            .ok_or_else(|| AdapterError::Api("Jellyfin has no current user".to_owned()))
+    }
+
     /// The server's users as `(id, name)`, for the admin's user picker.
     pub async fn users(&self) -> Result<Vec<(String, String)>, AdapterError> {
         let users: Option<Vec<AuthenticatedUser>> = self.get("/Users", &[]).await?;

@@ -219,6 +219,7 @@ fn jellyfin_router(recorder: MockRecorder) -> axum::Router {
     axum::Router::new()
         .route("/System/Info", get(jf_system_info))
         .route("/Users", get(jf_users))
+        .route("/Users/Me", get(jf_me))
         .route("/Items", get(jf_items))
         .route("/Artists", get(jf_artists))
         .route("/Items/Latest", get(jf_latest))
@@ -297,6 +298,14 @@ async fn jf_users(State(recorder): State<MockRecorder>, headers: HeaderMap) -> R
         return jf_unauthorized();
     }
     Json(json!([{"Id": "jf-user-1", "Name": "Listener"}])).into_response()
+}
+
+/// The token's own user: any signed-in user may read it.
+async fn jf_me(State(recorder): State<MockRecorder>, headers: HeaderMap) -> Response {
+    if !jf_authorized(&headers, &recorder) {
+        return jf_unauthorized();
+    }
+    Json(json!({"Id": "jf-user-1", "Name": "Listener"})).into_response()
 }
 
 fn jf_albums() -> Vec<Value> {

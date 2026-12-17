@@ -8565,7 +8565,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Connection status for one source. Never carries credential material. */
+        /**
+         * Connection status for one source. Never carries credential material.
+         *     `check=true` also tries the caller's own link on the server.
+         */
         get: operations["remotes_get_connection"];
         /**
          * Link the caller's own Navidrome or Jellyfin account. The password is
@@ -12130,11 +12133,6 @@ export interface components {
             /** @description The recycle bin path the warning was shown for. */
             path: string;
         };
-        /**
-         * @description Whose account a source is reached through.
-         * @enum {string}
-         */
-        AccountMode: "linked" | "shared";
         /**
          * @description An address change the caller has made at the outside service, as the
          *     pre-flight listed it.
@@ -15824,12 +15822,23 @@ export interface components {
         };
         /** @description Connection status for one source. Never carries credential material. */
         ConnectionStatus: {
-            /** @description Display label, e.g. the login name. */
+            /**
+             * @description The account browsing goes through: the link's login name, or the
+             *     shared account. Empty when not connected.
+             */
             account_label: string;
-            /** @description Whose account the source is reached through. */
-            account_mode: components["schemas"]["AccountMode"];
-            /** @description True when a credential is stored and the source is enabled. */
+            /** @description True when the admin set the server up (enabled, with an address). */
+            configured: boolean;
+            /**
+             * @description True when the caller can browse the server now, through their own
+             *     link or the shared account.
+             */
             connected: boolean;
+            /**
+             * @description The caller's own link. Named even when the server is no longer set
+             *     up, so it can still be removed.
+             */
+            link: components["schemas"]["LinkState"];
             /**
              * @description The configured server address. Set only when the caller's own account
              *     is linked to that server, so nobody else learns it.
@@ -21705,6 +21714,11 @@ export interface components {
          * @enum {string}
          */
         LikedSongsAccess: "ready" | "needs_reconnect";
+        /**
+         * @description The caller's own link to one server.
+         * @enum {string}
+         */
+        LinkState: "none" | "linked" | "reconnect";
         /**
          * @description One account the caller linked, on any service. Never carries the
          *     stored secret.
@@ -58780,7 +58794,13 @@ export interface operations {
     };
     remotes_get_connection: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description Try the caller's own link on the server. Only a refusal turns it
+                 *     into `reconnect`; a server that does not answer leaves it `linked`.
+                 */
+                check?: boolean;
+            };
             header?: never;
             path: {
                 /** @description Remote source */

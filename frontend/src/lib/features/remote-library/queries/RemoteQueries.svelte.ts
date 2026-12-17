@@ -70,6 +70,23 @@ export const getRemoteConnectionQuery = (getSource: Source, getEnabled: Enabled 
 		getEnabled
 	}));
 
+// The same status with the caller's own link tried on the server, for
+// Profile's row alone: it waits on the media server, so the row draws from
+// the plain status first.
+export const getRemoteCheckedConnectionQuery = (getSource: Source, getEnabled: Enabled) =>
+	query(() => ({
+		key: RemoteQueryKeyFactory.checkedConnection(userId(), getSource()),
+		load: (signal: AbortSignal) =>
+			api.v3.GET(
+				v3('/api/v3/remotes/{source}/connection', {
+					path: { source: getSource() },
+					query: { check: true }
+				}),
+				{ signal }
+			),
+		getEnabled
+	}));
+
 export const getRemoteArtistIndexQuery = (getSource: Source, getEnabled: Enabled = () => true) =>
 	query(() => ({
 		meta: PERSIST,

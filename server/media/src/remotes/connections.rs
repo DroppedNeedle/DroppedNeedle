@@ -35,7 +35,7 @@ use droppedneedle_providers::RequestPriority;
 use super::source::{AdapterError, BoxFuture, RemoteHandle};
 
 use super::jellyfin::JellyfinAdapter;
-use super::models::{AccountMode, SourceName};
+use super::models::SourceName;
 use super::navidrome::{NavidromeAdapter, NavidromeStatsCache};
 use super::plex::{PlexAdapter, PlexSectionCache};
 use super::sql;
@@ -453,6 +453,15 @@ impl ConfigServers {
 // ---------------------------------------------------------------------------
 // Resolution
 // ---------------------------------------------------------------------------
+
+/// Whose account a connection reaches the server through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountMode {
+    /// The caller's own linked account.
+    Linked,
+    /// The admin's shared account.
+    Shared,
+}
 
 /// Decrypted connection material, ready for adapter construction. Short
 /// lived: build the adapter and drop it.
@@ -977,7 +986,8 @@ impl ConnectionLinks {
     }
 }
 
-fn linked(user_id: &str, server: &ServerSettings, link: UserLink) -> ResolvedConnection {
+/// The connection through the caller's own `link` on `server`.
+pub(super) fn linked(user_id: &str, server: &ServerSettings, link: UserLink) -> ResolvedConnection {
     let label = if link.username().is_empty() {
         link.source().display().to_owned()
     } else {
@@ -1018,7 +1028,9 @@ fn linked(user_id: &str, server: &ServerSettings, link: UserLink) -> ResolvedCon
     }
 }
 
-fn shared(
+/// The connection through the admin's shared account; not configured
+/// when there is none.
+pub(super) fn shared(
     user_id: &str,
     source: SourceName,
     server: &ServerSettings,

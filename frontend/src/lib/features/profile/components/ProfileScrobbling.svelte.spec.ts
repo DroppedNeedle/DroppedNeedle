@@ -42,8 +42,9 @@ const nothing: ListeningHistory = {
 const navidromeOff = {
 	'GET /api/v3/remotes/{source}/connection': {
 		source: 'navidrome' as const,
+		configured: false,
 		connected: false,
-		account_mode: 'shared' as const,
+		link: 'none' as const,
 		account_label: ''
 	}
 };

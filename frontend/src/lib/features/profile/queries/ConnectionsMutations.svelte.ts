@@ -9,6 +9,7 @@ import {
 	connectionsChanged,
 	createAppMutation,
 	listeningHistoryChanged,
+	remoteSourceChanged,
 	sourcePlaylistsChanged,
 	spotifyPlaylistsChanged,
 	type Effect
@@ -35,7 +36,9 @@ function isMediaSource(service: string): service is SourcePlaylistSource {
 function connectionAndPlaylists(service: string): Effect[] {
 	const userId = authStore.user?.id;
 	const effects = connections();
-	if (isMediaSource(service)) effects.push(sourcePlaylistsChanged(userId, service));
+	// A new or removed link changes whose account the server is read as.
+	if (isMediaSource(service))
+		effects.push(sourcePlaylistsChanged(userId, service), remoteSourceChanged(userId, service));
 	if (service === 'spotify') effects.push(spotifyPlaylistsChanged(userId));
 	return effects;
 }

@@ -581,8 +581,8 @@ Then check:
   [Import naming script](downloads.md#import-naming-script).
 - A Navidrome, Jellyfin or Plex account linked in v2 that no longer works
   (an old token or a changed password) stops loading from that server, and
-  its library pages say to reconnect it. Under Profile > Linked accounts,
-  disconnect it and connect it again.
+  its library pages say to reconnect it. Under Profile > Linked accounts
+  its row says Reconnect: sign in again there, or disconnect it.
 - If you import Spotify playlists: the redirect address under Settings >
   Spotify is listed in your Spotify app in the developer dashboard. Linked
   Spotify accounts carry over, so nobody has to click Connect again.
