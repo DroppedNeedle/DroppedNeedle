@@ -1828,7 +1828,7 @@ impl Imports {
         placements: &mut [Placement],
     ) -> Result<(Option<Release>, Option<SinglePassPlan>), ImportError> {
         use super::management::enrich::{
-            Credits, LyricsAnswer, PlanEnrichmentMode, gather, lyrics as fetch_lyrics,
+            Credits, LiveSources, LyricsAnswer, PlanEnrichmentMode, gather, lyrics as fetch_lyrics,
         };
         use super::management::models::Origin;
         use super::management::planner::Overrides;
@@ -1893,7 +1893,7 @@ impl Imports {
             &mut effective_release,
             true,
             true,
-            PlanEnrichmentMode::LiveFetch,
+            LiveSources::ALL,
             true,
         );
         let has_acoustid_key = self

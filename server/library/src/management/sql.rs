@@ -1236,6 +1236,13 @@ droppedneedle_kernel::sql! {
                 AND b.eligibility NOT IN ('eligible', 'warning') \
           ) \
         ORDER BY i.bundle_ordinal, i.ordinal";
+    /// The items of every bundle job `?1` applies, bundle by bundle.
+    pub(super) APPLIED_BUNDLE_ITEMS = "SELECT " + ITEM_COLUMNS + " \
+        FROM library_management_plan_items i \
+        LEFT JOIN local_albums a ON a.id = i.local_album_id \
+        WHERE i.job_id = ?1 AND EXISTS (SELECT 1 FROM library_operation_work w \
+          WHERE w.job_id = i.job_id AND w.ordinal = i.bundle_ordinal) \
+        ORDER BY i.job_id, i.bundle_ordinal, i.ordinal";
     /// Highest ordinal currently used in preview `?1`, or -1 when empty.
     pub(super) MAX_PLAN_ORDINAL = "SELECT COALESCE(MAX(ordinal), -1) \
         FROM library_management_plan_items WHERE job_id = ?1";
@@ -1579,7 +1586,7 @@ droppedneedle_kernel::sql! {
         id: String,
         proposed_settings_revision: Option<String>,
     }
-    pub(super) row ItemRow for [ITEMS_PAGE, BUNDLE_ITEMS, OTHER_WRITABLE_BUNDLE_ITEMS] {
+    pub(super) row ItemRow for [ITEMS_PAGE, BUNDLE_ITEMS, OTHER_WRITABLE_BUNDLE_ITEMS, APPLIED_BUNDLE_ITEMS] {
         ordinal: i64,
         bundle_ordinal: i64,
         local_album_id: Option<String>,

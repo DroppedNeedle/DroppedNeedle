@@ -10,7 +10,7 @@ use std::path::Path;
 use droppedneedle_kernel::db::Lane;
 use rusqlite::{OptionalExtension as _, params};
 
-use super::enrich::PlanEnrichmentMode;
+use super::enrich::LiveSources;
 use super::models::{
     JobIntent, JobMode, ManagementError, Origin, OverrideMode, PreviewHandle, Selection,
     SelectionKind, Summary, TagCardinality, TagEditField, TagEditIntent, TagEditMode, TagScope,
@@ -569,9 +569,10 @@ impl Management {
             tag_edit: Some(&tag_edit_intent),
             job_id: &job_id,
             analysis_until: std::time::Instant::now() + planner::RUN_ANALYSIS_BUDGET,
+            analysis_spent: std::sync::Mutex::default(),
             wide: false,
             activation_dry_run: false,
-            enrichment_mode: PlanEnrichmentMode::LocalCacheOnly,
+            live: LiveSources::NONE,
             persist_side_effects: false,
             hash_source_files: true,
             defer_unmanaged_hash: false,

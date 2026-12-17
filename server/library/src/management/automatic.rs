@@ -399,7 +399,7 @@ pub(crate) fn queue_automatic_management(
 }
 
 /// One indexed file of an album.
-fn album_files(conn: &Connection, album_id: &str) -> rusqlite::Result<Vec<AlbumFile>> {
+pub(super) fn album_files(conn: &Connection, album_id: &str) -> rusqlite::Result<Vec<AlbumFile>> {
     let mut statement = conn.prepare_cached(crate::management::sql::ALBUM_FILES.text())?;
     let rows = statement.query_map(params![album_id], AlbumFile::read)?;
     rows.collect()

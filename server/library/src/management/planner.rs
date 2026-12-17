@@ -176,6 +176,8 @@ pub struct PlanContext<'a> {
     /// When loudness measuring stops for the whole run (see
     /// [`RUN_ANALYSIS_BUDGET`]).
     pub analysis_until: std::time::Instant,
+    /// Time this context's plans spent measuring loudness.
+    pub analysis_spent: std::sync::Mutex<std::time::Duration>,
     /// The preview covers more than one album. Such a preview never
     /// rewrites an album the app stepped back from: a folder, an artist
     /// or a "select all" in a list did not name that album.
@@ -184,8 +186,9 @@ pub struct PlanContext<'a> {
     /// settings: obeys `profile.identity.unmatched_albums` instead of treating
     /// the preview as an explicit manual local-tags run.
     pub activation_dry_run: bool,
-    /// Whether planning uses local caches only or fetches uncached enrichments live.
-    pub enrichment_mode: super::enrich::PlanEnrichmentMode,
+    /// The outside sources planning may ask live; it reads the others from
+    /// local caches only.
+    pub live: super::enrich::LiveSources,
     /// When `false`, planning performs zero DB or blob writes (skips
     /// `link_album_artists`, `blobs.keep`, and `graft_extras`).
     pub persist_side_effects: bool,
@@ -1201,7 +1204,7 @@ fn plan_file(
         effective_release,
         release_track,
         extras.automatic,
-        ctx.enrichment_mode,
+        ctx.live.mode(super::enrich::Source::Lrclib),
     );
     let tag_plan = profile::plan_tags(
         ctx.pinned,
@@ -2257,19 +2260,29 @@ fn drop_shadowed_outputs(items: &mut [PlannedItem]) {
     }
 }
 
-/// Destination paths and cover folders already claimed by earlier writable
+/// Destination paths and cover folders already claimed by other writable
 /// albums in a multi-album preview, keyed with [`collision_key`] to match
-/// [`CollisionGate`]'s NFC and case-fold rules.
+/// [`CollisionGate`]'s NFC and case-fold rules, each with the album that
+/// claimed it: an album never collides with its own claims.
 #[derive(Debug, Default)]
 pub(super) struct ClaimedDestinations {
-    paths: HashSet<crate::publish::CollisionKey>,
-    cover_folders: HashSet<crate::publish::CollisionKey>,
+    paths: HashMap<crate::publish::CollisionKey, String>,
+    cover_folders: HashMap<crate::publish::CollisionKey, String>,
     claimed_album_roots: HashMap<crate::publish::CollisionKey, String>,
 }
 
+/// Whether another album than `album_id` claimed `key` in `claims`.
+fn claimed_by_other(
+    claims: &HashMap<crate::publish::CollisionKey, String>,
+    key: &crate::publish::CollisionKey,
+    album_id: &str,
+) -> bool {
+    claims.get(key).is_some_and(|owner| owner != album_id)
+}
+
 impl ClaimedDestinations {
-    /// Seed claimed destinations from already-planned writable bundles
-    /// (for example, every other bundle in a preview during inline single-album replan).
+    /// Claim the destinations of one writable album's plan; an album with
+    /// a file that is not written claims nothing.
     pub(super) fn seed_bundle(&mut self, local_file_patterns: &[String], items: &[PlannedItem]) {
         if items.iter().any(|item| !item.eligibility.writes()) {
             return;
@@ -2301,8 +2314,9 @@ fn sidecar_is_cover(dest_rel: &str, cover_patterns: &[Vec<char>]) -> bool {
 }
 
 /// Reconcile one album's planned items against destinations already claimed by
-/// earlier writable albums in the same preview, and catch intra-album duplicate
-/// generated outputs.
+/// other writable albums in the same preview, and catch intra-album duplicate
+/// generated outputs. It claims nothing itself: a caller that keeps the plan
+/// adds it with [`ClaimedDestinations::seed_bundle`].
 pub(super) fn resolve_preview_collisions(
     claimed: &mut ClaimedDestinations,
     local_file_patterns: &[String],
@@ -2330,27 +2344,26 @@ pub(super) fn resolve_preview_collisions(
         let Some(plan) = item.desired.plan.as_ref() else {
             continue;
         };
-        if claimed
-            .paths
-            .contains(&collision_key(&plan.dest_root, &plan.dest_rel))
-        {
+        if claimed_by_other(
+            &claimed.paths,
+            &collision_key(&plan.dest_root, &plan.dest_rel),
+            &album_id,
+        ) {
             let dest_rel = plan.dest_rel.clone();
             item.block(reasons::position_collision(Some(&dest_rel)));
             blocked = true;
             continue;
         }
         if let Some(colliding_rel) = plan.sidecars.iter().find_map(|sidecar| {
-            let collides = claimed
-                .paths
-                .contains(&collision_key(&sidecar.dest_root, &sidecar.dest_rel))
-                || (sidecar_is_cover(&sidecar.dest_rel, &cover_patterns) && {
-                    let folder_key = folder_collision_key(&sidecar.dest_root, &sidecar.dest_rel);
-                    claimed.cover_folders.contains(&folder_key)
-                        || claimed
-                            .claimed_album_roots
-                            .get(&folder_key)
-                            .is_some_and(|owner| *owner != album_id)
-                });
+            let collides = claimed_by_other(
+                &claimed.paths,
+                &collision_key(&sidecar.dest_root, &sidecar.dest_rel),
+                &album_id,
+            ) || (sidecar_is_cover(&sidecar.dest_rel, &cover_patterns) && {
+                let folder_key = folder_collision_key(&sidecar.dest_root, &sidecar.dest_rel);
+                claimed_by_other(&claimed.cover_folders, &folder_key, &album_id)
+                    || claimed_by_other(&claimed.claimed_album_roots, &folder_key, &album_id)
+            });
             collides.then(|| sidecar.dest_rel.clone())
         }) {
             item.facts.collision_relative_path = Some(colliding_rel.clone());
@@ -2382,15 +2395,12 @@ pub(super) fn resolve_preview_collisions(
             let path_key = collision_key(&output.dest_root, &output.dest_rel);
             let folder_key = (output.kind == OutputKind::Artwork)
                 .then(|| folder_collision_key(&output.dest_root, &output.dest_rel));
-            let path_taken =
-                claimed.paths.contains(&path_key) || bundle_output_paths.contains(&path_key);
+            let path_taken = claimed_by_other(&claimed.paths, &path_key, &album_id)
+                || bundle_output_paths.contains(&path_key);
             let cover_folder_taken = folder_key.as_ref().is_some_and(|key| {
-                claimed.cover_folders.contains(key)
+                claimed_by_other(&claimed.cover_folders, key, &album_id)
                     || bundle_cover_folders.contains(key)
-                    || claimed
-                        .claimed_album_roots
-                        .get(key)
-                        .is_some_and(|owner| *owner != album_id)
+                    || claimed_by_other(&claimed.claimed_album_roots, key, &album_id)
             });
             if path_taken || cover_folder_taken {
                 let warning = match output.kind {
@@ -2412,8 +2422,6 @@ pub(super) fn resolve_preview_collisions(
             None
         });
     }
-
-    commit_claimed_bundle(claimed, &cover_patterns, items);
 }
 
 fn commit_claimed_bundle(
@@ -2437,7 +2445,8 @@ fn commit_claimed_bundle(
         };
         claimed
             .paths
-            .insert(collision_key(&plan.dest_root, &plan.dest_rel));
+            .entry(collision_key(&plan.dest_root, &plan.dest_rel))
+            .or_insert_with(|| album_id.clone());
         let folder = parent_folder(&plan.dest_rel);
         if !folder.is_empty() && !album_id.is_empty() {
             claimed
@@ -2456,10 +2465,14 @@ fn commit_claimed_bundle(
         for sidecar in &plan.sidecars {
             claimed
                 .paths
-                .insert(collision_key(&sidecar.dest_root, &sidecar.dest_rel));
+                .entry(collision_key(&sidecar.dest_root, &sidecar.dest_rel))
+                .or_insert_with(|| album_id.clone());
             if sidecar_is_cover(&sidecar.dest_rel, cover_patterns) {
                 let key = folder_collision_key(&sidecar.dest_root, &sidecar.dest_rel);
-                claimed.cover_folders.insert(key.clone());
+                claimed
+                    .cover_folders
+                    .entry(key.clone())
+                    .or_insert_with(|| album_id.clone());
                 if !item.album_id.is_empty() {
                     claimed
                         .claimed_album_roots
@@ -2471,10 +2484,14 @@ fn commit_claimed_bundle(
         for output in &plan.outputs {
             claimed
                 .paths
-                .insert(collision_key(&output.dest_root, &output.dest_rel));
+                .entry(collision_key(&output.dest_root, &output.dest_rel))
+                .or_insert_with(|| album_id.clone());
             if output.kind == OutputKind::Artwork {
                 let key = folder_collision_key(&output.dest_root, &output.dest_rel);
-                claimed.cover_folders.insert(key.clone());
+                claimed
+                    .cover_folders
+                    .entry(key.clone())
+                    .or_insert_with(|| album_id.clone());
                 if !item.album_id.is_empty() {
                     claimed
                         .claimed_album_roots
@@ -2631,7 +2648,7 @@ fn measure_replaygain(
     }
     // Local-only preview never decodes audio: a file with no stored
     // measurement waits for apply, and so does the whole album for album gain.
-    let local_only = ctx.enrichment_mode == super::enrich::PlanEnrichmentMode::LocalCacheOnly;
+    let local_only = !ctx.live.contains(super::enrich::Source::Replaygain);
     if tracks
         .iter()
         .any(|track| !known.contains_key(track.id.as_str()))
@@ -3558,7 +3575,7 @@ pub(super) fn plan_album_raw(
         &mut release,
         !person,
         exact,
-        ctx.enrichment_mode,
+        ctx.live,
         ctx.persist_side_effects,
     );
     load_local_folder_cover(ctx, &scope.album_id, &release, tracks, &mut extras);
@@ -3580,6 +3597,7 @@ pub(super) fn plan_album_raw(
     let mut inspections = TrackInspectionCache::default();
     let prepared_cover = prepare_embedded_cover(ctx, &extras);
     // A selection of single files is not the whole album.
+    let measuring = std::time::Instant::now();
     measure_replaygain(
         ctx,
         &scope.album_id,
@@ -3588,6 +3606,9 @@ pub(super) fn plan_album_raw(
         &mut extras,
         &mut inspections,
     );
+    *ctx.analysis_spent
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) += measuring.elapsed();
     let mut saved = ctx.parts.db.read_blocking("management.overrides", |conn| {
         let mut all = Vec::with_capacity(tracks.len());
         for track in tracks {
@@ -3618,7 +3639,7 @@ pub(super) fn plan_album_raw(
         ctx.analysis_until,
         false,
         !person,
-        ctx.enrichment_mode,
+        ctx.live.mode(super::enrich::Source::Acoustid),
         &mut extras,
         Some(&mut inspections),
     );
@@ -3766,7 +3787,7 @@ pub fn plan_one(
                 &mut release,
                 false,
                 false,
-                ctx.enrichment_mode,
+                ctx.live,
                 ctx.persist_side_effects,
             );
             load_local_folder_cover(
@@ -3801,7 +3822,7 @@ pub fn plan_one(
                 // Duplicate resolution is a person's: their priority, as
                 // the gather above.
                 false,
-                ctx.enrichment_mode,
+                ctx.live.mode(super::enrich::Source::Acoustid),
                 &mut extras,
                 Some(&mut inspections),
             );

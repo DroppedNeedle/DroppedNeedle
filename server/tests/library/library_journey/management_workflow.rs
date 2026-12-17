@@ -2157,16 +2157,77 @@ async fn stale_rules_only_preview_plans_only_stale_albums() {
 
 #[tokio::test]
 async fn deferred_fingerprint_apply_safety_and_undo() {
+    use droppedneedle_kernel::runtime_config::sections::FieldMode;
+    use droppedneedle_library::management::enrich::{Cover, LyricsFound, credit_asked};
+    use droppedneedle_library::management::genre::Candidate;
     use droppedneedle_library::management::models::{
         Selection, SelectionKind, UndoMode, UndoOutcome, UndoRequest,
     };
     use droppedneedle_library::management::service::PreviewRequest;
     use droppedneedle_library::management::settings as lm;
     use droppedneedle_library::management::takeover;
+    use droppedneedle_library::tags::save::save_tags_with_pictures;
+    use droppedneedle_library::tags::{TagEdit, TagField, read_fields};
+    use droppedneedle_library::test_support::ScriptedEnrichment;
 
-    let managed = ManagedLibrary::start("deferred-fp-safety", |_| {}).await;
+    // The preview reads caches only; applying it looks up the genre, the
+    // lyrics and the cover it waited for.
+    let mut cover = Vec::new();
+    image::RgbImage::from_pixel(8, 8, image::Rgb([200, 30, 30]))
+        .write_to(
+            &mut std::io::Cursor::new(&mut cover),
+            image::ImageFormat::Png,
+        )
+        .expect("png");
+    // No credits are written, so the only warnings a file gets are those
+    // of the sources it waits for, and filling them in clears them.
+    let managed = ManagedLibrary::scripted(
+        "deferred-fp-safety",
+        |profile| {
+            profile.enrichment.lyrics.enabled = true;
+            let credits: Vec<String> = profile
+                .metadata
+                .fields
+                .iter()
+                .filter(|field| credit_asked(profile, &field.field).is_some())
+                .map(|field| field.field.clone())
+                .collect();
+            for field in &mut profile.metadata.fields {
+                if credits.contains(&field.field) {
+                    field.mode = FieldMode::Preserve;
+                }
+            }
+        },
+        Arc::new(ScriptedEnrichment {
+            listenbrainz: Some(vec![Candidate {
+                name: "Shoegaze".to_owned(),
+                count: Some(10),
+                curated: true,
+            }]),
+            lyrics: Some(LyricsFound {
+                plain: Some("Plain words".to_owned()),
+                synced: Some("[00:01.00]Plain words\n".to_owned()),
+            }),
+            cover: Some(Cover {
+                bytes: cover,
+                mime: "image/png".to_owned(),
+            }),
+            ..Default::default()
+        }),
+    )
+    .await;
     let (album_a, tracks_a) = managed.add_album("Deferred Clean Album", 1).await;
     let (album_b, tracks_b) = managed.add_album("Deferred Mutated Album", 1).await;
+    // Nothing to replace: a looked-up value only fills a gap.
+    for track in [&tracks_a[0], &tracks_b[0]] {
+        save_tags_with_pictures(
+            &managed.path(track),
+            &[TagEdit::verbatim(TagField::Genre, Vec::new())],
+            Some(&[]),
+        )
+        .expect("genre and art taken off");
+    }
+    rescan(&managed.library).await;
 
     // Record exact original SHA-256 of Album A before preview.
     let rel_a: String = managed
@@ -2225,9 +2286,24 @@ async fn deferred_fingerprint_apply_safety_and_undo() {
         let plan = item.desired.plan.as_ref().expect("plan");
         assert!(plan.fingerprint.sha256.is_empty());
         assert!(plan.fingerprint.stat.is_some(), "FileStat must be pinned");
+        assert!(
+            ["listenbrainz", "lrclib", "cover"].iter().all(|source| item
+                .diff
+                .deferred_sources
+                .iter()
+                .any(|s| s == source)),
+            "{:?}",
+            item.diff.deferred_sources
+        );
     }
 
-    // 2. Modify Album B on disk AFTER preview and BEFORE apply -> must be rejected!
+    // 2. Modify Album B on disk AFTER preview and BEFORE apply -> must be
+    // rejected, though its lookups would replan it. A tag no rule manages
+    // changes no planned field: only the pinned bytes tell.
+    let genre_before = read_fields(track_file(&managed.path(&tracks_a[0])))
+        .expect("tags read")
+        .get(&TagField::Genre)
+        .cloned();
     let rel_b: String = managed
         .db()
         .query_row(
@@ -2237,8 +2313,11 @@ async fn deferred_fingerprint_apply_safety_and_undo() {
         )
         .expect("rel_b");
     let path_b = managed.music.join(&rel_b);
-    droppedneedle_library::tags::save_tags(&path_b, &[title_edit("Tampered After Preview")])
-        .expect("tamper album b");
+    droppedneedle_library::tags::save_tags(
+        &path_b,
+        &[TagEdit::native("vorbis:MOOD", vec!["Tampered".to_owned()])],
+    )
+    .expect("tamper album b");
     let tampered_sha_b = droppedneedle_library::publish::paths::hash_regular_file(&path_b)
         .expect("hash tampered b")
         .sha256;
@@ -2279,6 +2358,23 @@ async fn deferred_fingerprint_apply_safety_and_undo() {
         )
         .expect("written_sha256");
     assert_eq!(written_sha_a.len(), 64);
+    let filled_a = managed.path(&tracks_a[0]);
+    let folder_a = filled_a.parent().expect("album folder").to_path_buf();
+    let lrc_a = filled_a.with_extension("lrc");
+    let genre = |path: &std::path::Path| {
+        read_fields(track_file(path))
+            .expect("tags read")
+            .get(&TagField::Genre)
+            .cloned()
+    };
+    assert!(has_cover(&folder_a), "the looked-up cover is written");
+    assert!(lrc_a.exists(), "the looked-up lyrics are written");
+    assert!(
+        genre(&filled_a).is_some_and(|genres| genres
+            .iter()
+            .any(|genre| genre.eq_ignore_ascii_case("shoegaze"))),
+        "the looked-up genre is written"
+    );
 
     // 3. Undo Album A works cleanly.
     let apply_detail = management.detail(&applied.job.id).expect("apply detail");
@@ -2300,6 +2396,15 @@ async fn deferred_fingerprint_apply_safety_and_undo() {
     assert!(
         managed.music.join(&rel_a).exists(),
         "undo must restore Album A back to its original path"
+    );
+    assert!(
+        !folder_a.exists() || (!lrc_a.exists() && !has_cover(&folder_a)),
+        "undo takes the looked-up cover and lyrics away"
+    );
+    assert_eq!(
+        genre(&managed.music.join(&rel_a)),
+        genre_before,
+        "undo puts the genre back"
     );
     let after_undo_detail = management
         .detail(&applied.job.id)
@@ -2357,6 +2462,240 @@ async fn deferred_fingerprint_apply_safety_and_undo() {
         Some(takeover::CHANGED_OUTSIDE),
         "externally edited managed track must trigger CHANGED_OUTSIDE"
     );
+}
+
+/// Whether `folder` holds a `cover.*` file.
+fn has_cover(folder: &std::path::Path) -> bool {
+    std::fs::read_dir(folder)
+        .expect("folder lists")
+        .any(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .starts_with("cover.")
+        })
+}
+
+/// Applying a person's cache-only preview on the default rules looks up
+/// the genres and cover it waited for and never asks MusicBrainz; writes
+/// the reviewed plan as shown when the genres would change the path or the
+/// cover would replace one the file holds; says what a lookup that failed
+/// left out; and writes nothing when Stop is pressed during the lookups.
+#[tokio::test]
+async fn applying_a_cache_only_preview_fills_in_only_what_it_waited_for() {
+    use droppedneedle_kernel::runtime_config::sections::{LibraryManagement, NamingScript};
+    use droppedneedle_library::management::enrich::Cover;
+    use droppedneedle_library::management::genre::Candidate;
+    use droppedneedle_library::management::models::{PlannedItem, PreviewHandle, SelectionKind};
+    use droppedneedle_library::management::service::ApplyRequest;
+    use droppedneedle_library::management::settings as lm;
+    use droppedneedle_library::publish::paths::hash_regular_file;
+    use droppedneedle_library::tags::save::save_tags_with_pictures;
+    use droppedneedle_library::tags::{TagEdit, TagField, read_fields};
+    use droppedneedle_library::test_support::ScriptedEnrichment;
+
+    async fn cache_only(
+        managed: &ManagedLibrary,
+        album: &str,
+        profile: &str,
+    ) -> (PreviewHandle, Vec<PlannedItem>) {
+        managed
+            .preview_as(SelectionKind::Albums, &[album], album, |request| {
+                request.profile_id = Some(profile.to_owned());
+                request.fetch_online = false;
+            })
+            .await
+    }
+    let genres = |path: &std::path::Path| {
+        read_fields(track_file(path))
+            .expect("tags read")
+            .get(&TagField::Genre)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let mut cover = Vec::new();
+    image::RgbImage::from_pixel(8, 8, image::Rgb([30, 30, 200]))
+        .write_to(
+            &mut std::io::Cursor::new(&mut cover),
+            image::ImageFormat::Png,
+        )
+        .expect("png");
+    let genre = |name: &str| Candidate {
+        name: name.to_owned(),
+        count: Some(10),
+        curated: true,
+    };
+    // MusicBrainz is down: a credits lookup would be recorded and fail.
+    let enrichment = Arc::new(ScriptedEnrichment {
+        listenbrainz: Some(vec![genre("Shoegaze"), genre("Dream Pop")]),
+        cover: Some(Cover {
+            bytes: cover,
+            mime: "image/png".to_owned(),
+        }),
+        ..Default::default()
+    });
+    let managed = ManagedLibrary::scripted("fill-in-default", |_| {}, enrichment.clone()).await;
+    let management = managed.management();
+    let left_out = |job_id: &str| -> Vec<Value> {
+        let results = management.results(job_id, -1, 10, None).expect("results");
+        results.items[0].result["warnings"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let (album, tracks) = managed.add_album("Fill In Album", 1).await;
+    let (path_album, path_tracks) = managed.add_album("Genre Path Album", 1).await;
+    let (stop_album, stop_tracks) = managed.add_album("Stopped Album", 1).await;
+    let (kept_album, kept_tracks) = managed.add_album("Kept Cover Album", 1).await;
+    let (down_album, down_tracks) = managed.add_album("Unanswered Album", 1).await;
+    for (track, genre) in [
+        (&tracks[0], true),
+        (&path_tracks[0], true),
+        (&down_tracks[0], false),
+    ] {
+        let edits = [TagEdit::verbatim(TagField::Genre, Vec::new())];
+        save_tags_with_pictures(
+            &managed.path(track),
+            &edits[..usize::from(genre)],
+            Some(&[]),
+        )
+        .expect("genre and art taken off");
+    }
+    rescan(&managed.library).await;
+    // The default rules, filing albums under their first genre.
+    let genre_folders = "44444444-4444-4444-8444-444444444444";
+    managed.edit_settings(|settings: &mut LibraryManagement| {
+        settings.naming_scripts.push(NamingScript {
+            id: genre_folders.to_owned(),
+            name: "Genre folders".to_owned(),
+            source: "{default(primary_genre, \"No genre\")}/{album}/{track:02d} - {title}.{ext}"
+                .to_owned(),
+            ..NamingScript::default()
+        });
+        let mut profile = lm::names_folders_and_missing_tags_profile();
+        profile.id = genre_folders.to_owned();
+        profile.name = "Genre folders".to_owned();
+        profile.preset_origin = None;
+        profile.organization.naming_script_id = genre_folders.to_owned();
+        profile.organization.multi_disc_naming_script_id = None;
+        settings.profiles.push(profile);
+    });
+    let default_rules = lm::NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID;
+
+    // 1. Credits not cached: the album is organized with the genres and the
+    // cover, and MusicBrainz is never asked.
+    let (handle, reviewed) = cache_only(&managed, &album, default_rules).await;
+    let waited = &reviewed[0].diff.deferred_sources;
+    assert!(
+        ["musicbrainz", "listenbrainz", "cover"]
+            .iter()
+            .all(|source| waited.iter().any(|s| s == source)),
+        "{waited:?}"
+    );
+    let applied = management_apply(&managed.library, &handle).await;
+    assert_eq!(applied.job.state.as_str(), "succeeded");
+    let written = managed.path(&tracks[0]);
+    assert!(written.ends_with(reviewed[0].dest_rel.as_deref().expect("dest")));
+    assert_ne!(reviewed[0].dest_rel, Some(reviewed[0].source_rel.clone()));
+    assert!(
+        genres(&written)
+            .iter()
+            .any(|genre| genre.eq_ignore_ascii_case("shoegaze")),
+        "{:?}",
+        genres(&written)
+    );
+    assert!(has_cover(written.parent().expect("folder")));
+    assert!(
+        enrichment.lookups.lock().expect("lookups").is_empty(),
+        "MusicBrainz is never asked"
+    );
+    let stored = management
+        .items(&handle.job_id, -1, 50, &Default::default())
+        .expect("items")
+        .items;
+    assert_eq!(stored[0].ordinal, reviewed[0].ordinal);
+    let still = &stored[0].diff.deferred_sources;
+    assert!(
+        still.contains(&"musicbrainz".to_owned())
+            && !still.contains(&"listenbrainz".to_owned())
+            && !still.contains(&"cover".to_owned()),
+        "{still:?}"
+    );
+    assert!(
+        !left_out(&handle.job_id)
+            .iter()
+            .any(|w| w.as_str().is_some_and(|w| w.starts_with("Not added")))
+    );
+
+    // 2. A genre would change the path: the album is written as reviewed,
+    // and its result says what was left out.
+    let (handle, reviewed) = cache_only(&managed, &path_album, genre_folders).await;
+    let dest = reviewed[0].dest_rel.as_deref().expect("dest");
+    assert!(dest.starts_with("No genre/"), "{dest}");
+    let applied = management_apply(&managed.library, &handle).await;
+    assert_eq!(applied.job.state.as_str(), "succeeded");
+    let written = managed.path(&path_tracks[0]);
+    assert!(written.ends_with(dest));
+    assert!(genres(&written).is_empty(), "{:?}", genres(&written));
+    assert!(left_out(&handle.job_id).contains(&"Not added: genres and cover.".into()));
+
+    // 3. The file has a cover the preview kept: the archive's is not
+    // written over it.
+    let (handle, _) = cache_only(&managed, &kept_album, default_rules).await;
+    let applied = management_apply(&managed.library, &handle).await;
+    assert_eq!(applied.job.state.as_str(), "succeeded");
+    assert!(left_out(&handle.job_id).contains(&"Not added: cover.".into()));
+    assert!(!has_cover(
+        managed.path(&kept_tracks[0]).parent().expect("folder")
+    ));
+
+    // 4. The archive does not answer: the album is organized without the
+    // cover, and its result says so.
+    enrichment.down.lock().expect("down").push("front_cover");
+    let (handle, reviewed) = cache_only(&managed, &down_album, default_rules).await;
+    let applied = management_apply(&managed.library, &handle).await;
+    assert_eq!(applied.job.state.as_str(), "succeeded");
+    let written = managed.path(&down_tracks[0]);
+    assert!(written.ends_with(reviewed[0].dest_rel.as_deref().expect("dest")));
+    assert!(left_out(&handle.job_id).contains(&"Not added: cover.".into()));
+
+    // 5. Stop pressed during the lookups: nothing of the album is written.
+    let before = managed.path(&stop_tracks[0]);
+    let sha = hash_regular_file(&before).expect("hash").sha256;
+    let (handle, _) = cache_only(&managed, &stop_album, default_rules).await;
+    let db = managed.db();
+    let job_id = handle.job_id.clone();
+    enrichment
+        .on_live_call
+        .lock()
+        .expect("hooks")
+        .push(Box::new(move || {
+            db.execute(
+                "UPDATE library_operation_jobs SET control_request = 'stop' WHERE id = ?1",
+                [&job_id],
+            )
+            .expect("stop pressed");
+        }));
+    let detail = management.detail(&handle.job_id).expect("detail");
+    management
+        .apply(
+            &handle.job_id,
+            ApplyRequest {
+                preview_token: handle.preview_token.clone(),
+                expected_row_revision: detail.job.row_revision,
+                idempotency_key: "apply-fill-in-stop".to_owned(),
+                confirmation: true,
+                selection: None,
+            },
+            "admin",
+        )
+        .expect("apply queued");
+    management_step(&managed.library).await;
+    let detail = management.detail(&handle.job_id).expect("detail");
+    assert_eq!(detail.job.state.as_str(), "stopped");
+    assert_eq!(managed.path(&stop_tracks[0]), before);
+    assert_eq!(hash_regular_file(&before).expect("hash").sha256, sha);
 }
 
 #[tokio::test]

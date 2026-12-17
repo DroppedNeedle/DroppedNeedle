@@ -15,23 +15,26 @@ use super::duplicates::{
     apply_alternate_destination, apply_keep_existing, check_alternate_extension,
     hash_existing_file, safe_relative,
 };
-use super::enrich::PlanEnrichmentMode;
+use super::enrich::LiveSources;
 use super::models::{
-    DuplicateAction, Eligibility, ItemDiff, JobMode, ManagementError, PlannedAlbum, PlannedItem,
-    ReplanAction, Selection, SelectionKind, Summary, album_will_fetch_on_apply,
-    classify_album_bucket, classify_album_risk,
+    DuplicateAction, Eligibility, ItemDiff, JobIntent, JobMode, ManagementError, PinnedProfile,
+    PlannedAlbum, PlannedItem, ReplanAction, Selection, SelectionKind, Summary,
+    album_will_fetch_on_apply, classify_album_bucket, classify_album_risk,
 };
 use super::planner::{self, ClaimedDestinations, PlanContext};
 use super::profile::CompiledScripts;
 use super::reasons::{self, ItemReason};
 use super::selection::{self, AlbumScope};
-use super::service::{Management, PREVIEW_EXPIRED, STALE_REVISION, expired_unapplied, stale};
-use super::store;
+use super::service::{
+    Management, ManagementParts, PREVIEW_EXPIRED, STALE_REVISION, expired_unapplied, stale,
+};
+use super::store::{self, Snapshot};
 use super::takeover;
 use crate::jobs::{self, ManagementPhase, OperationState};
 use crate::publish::planner::{CollisionGate, PlanKind};
-use crate::publish::{PublishError, collision_key};
+use crate::publish::{PublishError, Sandbox, collision_key};
 use crate::scan::models::EffectivePolicy;
+use crate::scan::roots::RootRegistry;
 
 /// Outcome of an inline single-album re-plan.
 #[derive(Debug, Clone)]
@@ -39,6 +42,65 @@ pub struct ReplanAlbumResult {
     pub album: PlannedAlbum,
     pub summary: Summary,
     pub operation_row_revision: i64,
+}
+
+/// What planning one album of a stored preview again owns: its folder's
+/// pinned rules and their scripts, the publish sandbox and the live
+/// folder registry. [`Self::context`] lends them to a plan.
+pub(super) struct Replanner {
+    pinned: PinnedProfile,
+    scripts: CompiledScripts,
+    sandbox: Sandbox,
+    registry: RootRegistry,
+}
+
+impl Replanner {
+    /// Plan as the stored preview did: its folder, tag edit and job, at
+    /// `wide`, asking `live` sources live and hashing every file.
+    pub(super) fn context<'a>(
+        &'a self,
+        parts: &'a ManagementParts,
+        snapshot: &'a Snapshot,
+        intent: &'a JobIntent,
+        wide: bool,
+        live: LiveSources,
+    ) -> PlanContext<'a> {
+        PlanContext {
+            parts,
+            pinned: &self.pinned,
+            scripts: &self.scripts,
+            sandbox: &self.sandbox,
+            registry: &self.registry,
+            target_root: snapshot.target_root_id.as_deref(),
+            manage_unconfirmed: planner::manage_unconfirmed(parts),
+            tag_edit: intent.tag_edit.as_ref(),
+            job_id: &snapshot.job.id,
+            analysis_until: std::time::Instant::now() + planner::RUN_ANALYSIS_BUDGET,
+            analysis_spent: std::sync::Mutex::default(),
+            wide,
+            activation_dry_run: false,
+            live,
+            persist_side_effects: true,
+            hash_source_files: true,
+            defer_unmanaged_hash: false,
+            force_local_tags: false,
+            persisted_blobs: std::sync::Mutex::default(),
+        }
+    }
+}
+
+/// Whether a stored preview was a wide one: more than one album, or a
+/// folder, an artist or a filter whatever it held.
+pub(super) fn preview_was_wide(snapshot: &Snapshot) -> Result<bool, ManagementError> {
+    let selection: Selection = serde_json::from_str(&snapshot.selection_json)?;
+    let summary = snapshot.summary();
+    Ok(snapshot.intent().direct_apply
+        || matches!(
+            selection.kind,
+            SelectionKind::Roots | SelectionKind::Artists | SelectionKind::Filter
+        )
+        || (selection.kind == SelectionKind::Albums && selection.ids.len() > 1)
+        || (summary.bundle_count + summary.organized_album_count) > 1)
 }
 
 fn skipped_by_user_reason() -> ItemReason {
@@ -58,6 +120,17 @@ fn multi_track_recycle_incoming_reason() -> ItemReason {
 }
 
 impl Management {
+    pub(super) fn replanner(&self, pinned: PinnedProfile) -> Result<Replanner, ManagementError> {
+        Ok(Replanner {
+            scripts: CompiledScripts::new(&pinned),
+            pinned,
+            sandbox: self.parts.publishing.publish_sandbox().map_err(|error| {
+                ManagementError::Conflict(format!("No library folder can be written: {error}"))
+            })?,
+            registry: self.parts.core.live_registry(),
+        })
+    }
+
     /// Re-plan a single album in place inside a ready preview job. Blocking.
     pub fn replan_preview_album(
         &self,
@@ -109,15 +182,7 @@ impl Management {
 
         let pinned_base = Self::pinned(&snapshot)?;
         let intent = snapshot.intent();
-        let selection: Selection = serde_json::from_str(&snapshot.selection_json)?;
-        let snapshot_summary = snapshot.summary();
-        let preview_was_wide = intent.direct_apply
-            || matches!(
-                selection.kind,
-                SelectionKind::Roots | SelectionKind::Artists | SelectionKind::Filter
-            )
-            || (selection.kind == SelectionKind::Albums && selection.ids.len() > 1)
-            || (snapshot_summary.bundle_count + snapshot_summary.organized_album_count) > 1;
+        let preview_was_wide = preview_was_wide(&snapshot)?;
         let skip_cross_bundle_collisions = matches!(action, ReplanAction::SkipAlbum);
 
         let mut new_items = match action {
@@ -220,41 +285,21 @@ impl Management {
                     ReplanAction::SkipAlbum => None,
                 };
 
-                let scripts = CompiledScripts::new(&pinned);
-                let sandbox = self.parts.publishing.publish_sandbox().map_err(|error| {
-                    ManagementError::Conflict(format!("No library folder can be written: {error}"))
-                })?;
-                let registry = self.parts.core.live_registry();
-                let enrichment_mode = if intent.fetch_online {
-                    PlanEnrichmentMode::LiveFetch
+                let replanner = self.replanner(pinned)?;
+                let live = if intent.fetch_online {
+                    LiveSources::ALL
                 } else {
-                    PlanEnrichmentMode::LocalCacheOnly
+                    LiveSources::NONE
                 };
                 let override_external_edit = matches!(action, ReplanAction::OverrideExternalEdit);
-                let target_root = if matches!(action, ReplanAction::NormalizeTags) {
-                    None
-                } else {
-                    snapshot.target_root_id.as_deref()
-                };
                 let ctx = PlanContext {
-                    parts: &self.parts,
-                    pinned: &pinned,
-                    scripts: &scripts,
-                    sandbox: &sandbox,
-                    registry: &registry,
-                    target_root,
-                    manage_unconfirmed: planner::manage_unconfirmed(&self.parts),
-                    tag_edit: intent.tag_edit.as_ref(),
-                    job_id,
-                    analysis_until: std::time::Instant::now() + planner::RUN_ANALYSIS_BUDGET,
-                    wide,
-                    activation_dry_run: false,
-                    enrichment_mode,
-                    persist_side_effects: true,
-                    hash_source_files: true,
-                    defer_unmanaged_hash: false,
+                    target_root: if matches!(action, ReplanAction::NormalizeTags) {
+                        None
+                    } else {
+                        snapshot.target_root_id.as_deref()
+                    },
                     force_local_tags,
-                    persisted_blobs: std::sync::Mutex::default(),
+                    ..replanner.context(&self.parts, &snapshot, &intent, wide, live)
                 };
 
                 if let Some(dup_action) = collision_action {
