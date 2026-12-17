@@ -36,6 +36,12 @@ use crate::common::sources::workspace_sources;
 const READ_THROUGH: &[(&str, &str)] = &[
     ("security_settings.frame_ancestors", "framing_sources"),
     ("app_connect.clients[].redirect_uris", "client"),
+    ("events.jambase_enabled", "source"),
+    ("events.jambase_api_key", "source"),
+    ("events.ticketmaster_enabled", "source"),
+    ("events.ticketmaster_api_key", "source"),
+    ("events.skiddle_enabled", "source"),
+    ("events.skiddle_api_key", "source"),
 ];
 
 /// Rust source that defines, carries or edits settings rather than acting
