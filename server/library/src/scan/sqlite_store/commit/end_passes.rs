@@ -33,7 +33,7 @@ pub(in crate::scan::sqlite_store) fn albums_left(
 ///    edition with no track in common join into one
 ///    (`join_copies_for_release`);
 /// 4. the tracks that left an album are kept on record past the run
-///    ([`keep_departures_of`], [`tidy_departures`]);
+///    ([`keep_departures_of`], [`SqliteScanStore::tidy_departures`]);
 /// 5. files filed onto an album with an edition are placed on its tracks
 ///    by their own ids (`place_album_scanned`);
 /// 6. missing tracks continue into the tracks that took their place
@@ -678,20 +678,50 @@ pub(in crate::scan::sqlite_store) fn keep_departures_of(
     Ok(())
 }
 
-/// After [`keep_departures_of`] for every album: every row of a track this
-/// run moved takes this run as the time it arrived where it is. Then, in
-/// one statement, drop the rows whose track is back on the album it left,
-/// and those of an album merged into another.
-pub(in crate::scan::sqlite_store) fn tidy_departures(
-    tx: &Connection,
-    run_id: &str,
-    now: f64,
-) -> rusqlite::Result<()> {
-    tx.prepare_cached(crate::scan::sql::STAMP_DEPARTURE_ARRIVALS.text())?
-        .execute(params![run_id, crate::clock::ms(now)])?;
-    tx.prepare_cached(crate::scan::sql::DROP_RETURNED_DEPARTURES.text())?
-        .execute([])?;
-    Ok(())
+impl SqliteScanStore {
+    /// After [`keep_departures_of`] for every album: every row of a track
+    /// this run moved takes this run as the time it arrived where it is, and
+    /// the rows whose track is back on the album it left, or of an album
+    /// merged into another, go. The rows are listed first and each is
+    /// re-checked by key in the write, so no write reads the whole table or
+    /// every move of the run. The list reads each departure on record with
+    /// up to three key seeks: on a cold HDD about 20 ms a row, so a thousand
+    /// rows take some 20 s on the read pool. The table holds only retag
+    /// leftovers, usually a handful.
+    pub(in crate::scan::sqlite_store) fn tidy_departures(
+        &self,
+        stop: &RunStop,
+        name: &'static str,
+        run_id: &str,
+        now: f64,
+    ) -> Result<(), ScanStoreError> {
+        let listed = self.read_long(stop, name, |conn| {
+            let mut statement = conn.prepare_cached(crate::scan::sql::DEPARTURES_TO_TIDY.text())?;
+            let rows = statement.query_map(params![run_id], |row| {
+                crate::scan::sql::DepartureToTidy::read(row)
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        if listed.is_empty() {
+            return Ok(());
+        }
+        let at = crate::clock::ms(now);
+        self.write_chunked(stop, name, &listed, |chunk, tx| {
+            for row in chunk {
+                tx.prepare_cached(crate::scan::sql::STAMP_DEPARTURE_ARRIVAL.text())?
+                    .execute(params![
+                        run_id,
+                        at,
+                        row.local_track_id,
+                        row.previous_album_id
+                    ])?;
+                tx.prepare_cached(crate::scan::sql::DROP_RETURNED_DEPARTURE.text())?
+                    .execute(params![row.local_track_id, row.previous_album_id])?;
+            }
+            Ok(chunk.len())
+        })?;
+        Ok(())
+    }
 }
 
 /// The albums a run was still holding back when it ended, however it

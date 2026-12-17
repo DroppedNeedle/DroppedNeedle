@@ -93,7 +93,6 @@ pub(super) use end_passes::{
     END_PASSES, albums_left, carry_failed_pair, carry_pairs, carry_run_pair,
     join_across_scans_album, join_across_scans_albums, keep_departures_of, moved_track_candidates,
     moved_track_pair, offer_held_back_album, offer_held_back_albums, owe_end_passes,
-    tidy_departures,
 };
 pub(crate) use follow::{RetagPair, awaits_retag, waits_for_the_rest};
 pub(crate) use published::{
