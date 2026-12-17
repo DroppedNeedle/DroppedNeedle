@@ -2062,7 +2062,7 @@ async fn an_album_without_files_leaves_the_lists() {
     let music = app.config.root_app_dir.join("music");
     plant(&music, "a/01.flac", "flac_full_01.flac");
     plant(&music, "b/01.flac", "flac_full_01.flac");
-    rig.pause_identification().await;
+    rig.hold_identification().await;
     app.add_library_folder("music", &music).await;
     app.scan_library().await;
     let store = &rig.scan_store;

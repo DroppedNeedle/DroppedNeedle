@@ -1618,9 +1618,6 @@ impl SqliteIdentifyStore {
             .write_blocking(Lane::Background, "identify.claim", |tx| {
                 changing(tx, |tx| {
                     let now = now_ms as i64;
-                    // While identification is paused nothing is claimed, lapsed
-                    // leases included; the check sits in the same statement so a
-                    // pause can never race a claim.
                     let job = tx
                         .query_row(
                             crate::identify::sql::NEXT_CLAIMABLE_JOB.text(),

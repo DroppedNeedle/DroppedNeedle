@@ -98,47 +98,38 @@ impl Rig {
         }
     }
 
-    /// Pause identification as the owner. Returns the switch's revision.
-    /// Identification pause/resume has no public route, so the journey calls
-    /// the service directly.
-    pub(super) async fn pause_identification(&self) -> u64 {
-        let _ = self.app.login_admin().await;
-        let owner: String = self
-            .app
-            .db()
-            .query_row(
-                "SELECT id FROM auth_users WHERE role = 'admin'",
-                [],
-                |row| row.get(0),
-            )
-            .expect("owner");
-        let activity = self.app.state().library_services.activity.clone();
-        tokio::task::spawn_blocking(move || activity.set_identification_paused(true, &owner, None))
-            .await
-            .expect("pause joins")
-            .expect("identification paused")
+    /// Hold identification still: its loop stops, so a job a scan queues
+    /// and the artist and release lookups it makes when idle wait until
+    /// [`Rig::release_identification`] or a restart.
+    pub(super) async fn hold_identification(&self) {
+        self.app
+            .state()
+            .jobs
+            .supervisor()
+            .cancel("library-identify", std::time::Duration::from_secs(10))
+            .await;
     }
 
-    /// Let identification run again; the loop wakes at once. Returns the
-    /// switch's revision.
-    pub(super) async fn resume_identification(&self, paused_at: u64) -> u64 {
-        let _ = self.app.login_admin().await;
-        let owner: String = self
-            .app
-            .db()
-            .query_row(
-                "SELECT id FROM auth_users WHERE role = 'admin'",
-                [],
-                |row| row.get(0),
-            )
-            .expect("owner");
-        let activity = self.app.state().library_services.activity.clone();
-        tokio::task::spawn_blocking(move || {
-            activity.set_identification_paused(false, &owner, Some(paused_at))
-        })
-        .await
-        .expect("resume joins")
-        .expect("identification resumed")
+    /// Start identification's loop again as the library starts it; it
+    /// takes the jobs that waited at once.
+    pub(super) fn release_identification(&self) {
+        let state = self.app.state();
+        state
+            .library_services
+            .start_identification(state.jobs.supervisor())
+            .expect("identification starts again");
+    }
+
+    /// Answer every recall with the release the first album asked about
+    /// names in its tags. Set before a scan, it is in place whenever
+    /// identification gets to the album, and later looks get the same
+    /// answer whatever the files say by then.
+    pub(super) fn recall_tagged(&self) {
+        let first = std::sync::OnceLock::new();
+        self.identify.recall_from(move |facts| RecallResult {
+            releases: vec![first.get_or_init(|| tagged_from(facts)).clone()],
+            ..RecallResult::default()
+        });
     }
 
     /// Queue the album for identification again, as the owner. No route
@@ -508,14 +499,6 @@ pub(super) fn identification_card(activity: &Value) -> Option<&Value> {
         .find(|item| item["kind"] == json!("identification"))
 }
 
-/// The revision the identification switch expects: the card's, or that of
-/// a switch nobody has touched while there is no card.
-pub(super) fn control_revision(activity: &Value) -> u64 {
-    identification_card(activity).map_or(1, |card| {
-        card["control_revision"].as_u64().expect("control revision")
-    })
-}
-
 /// A library test's scratch folder, the MusicBrainz answers its library
 /// identifies with, and the outside sources Library Management plans with
 /// (none unless the test scripts them). Derefs to the folder.
@@ -835,16 +818,11 @@ pub(super) fn active_manifest(db: &rusqlite::Connection, album: &str) -> Option<
 }
 
 /// A two-file album in `music`, identified as the release its tags name.
-/// Returns the album, that release and the identification switch's
-/// revision.
-pub(super) async fn identified_album(
-    rig: &Rig,
-    music: &Path,
-    folder: &str,
-) -> (String, Release, u64) {
+/// Returns the album and that release.
+pub(super) async fn identified_album(rig: &Rig, music: &Path, folder: &str) -> (String, Release) {
     plant(music, &format!("{folder}/01.flac"), "flac_full_01.flac");
     plant(music, &format!("{folder}/02.flac"), "flac_full_02.flac");
-    let paused_at = rig.pause_identification().await;
+    rig.recall_tagged();
     rig.app.add_library_folder("music", music).await;
     let track_id = rig
         .scan_store
@@ -857,13 +835,8 @@ pub(super) async fn identified_album(
         .unwrap()
         .expect("album");
     let fit = tagged_release(&rig.identify_store, &album);
-    rig.identify.set_recall(RecallResult {
-        releases: vec![fit.clone()],
-        ..RecallResult::default()
-    });
-    let control = rig.resume_identification(paused_at).await;
     rig.identified(&album, 1).await;
-    (album, fit, control)
+    (album, fit)
 }
 
 pub(super) async fn edition_status(

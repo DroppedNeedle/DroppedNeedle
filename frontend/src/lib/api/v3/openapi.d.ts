@@ -12233,11 +12233,6 @@ export interface components {
         ActivityItem: {
             /** Format: int64 */
             attention_count: number;
-            /**
-             * Format: int64
-             * @description Pause switch revision to send back with pause or resume.
-             */
-            control_revision: number | null;
             /** Format: int64 */
             deferred_count: number;
             deferred_jobs: components["schemas"]["DeferredJobView"][];

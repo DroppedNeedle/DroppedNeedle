@@ -173,7 +173,7 @@ async fn two_partial_copies_align_on_sibling_edition_and_join_during_identificat
         Some(REC_2),
     );
 
-    let paused_at = rig.pause_identification().await;
+    rig.hold_identification().await;
     app.add_library_folder("music", &music).await;
     let track_a = rig
         .scan_store
@@ -237,7 +237,7 @@ async fn two_partial_copies_align_on_sibling_edition_and_join_during_identificat
         }
     });
 
-    rig.resume_identification(paused_at).await;
+    rig.release_identification();
     rig.identified(&album_a, 1).await;
 
     // Wait for the identify loop to finish album_a's post-attempt tick
@@ -382,7 +382,7 @@ async fn choosing_same_edition_immediately_joins_copies_and_keeps_undo_copy_join
         Some(REC_2),
     );
 
-    let paused_at = rig.pause_identification().await;
+    rig.hold_identification().await;
     app.add_library_folder("music", &music).await;
     let track_a = rig
         .scan_store
@@ -527,7 +527,6 @@ async fn choosing_same_edition_immediately_joins_copies_and_keeps_undo_copy_join
     assert_eq!(indexed_track_count(app, &album_a), 1);
     assert_eq!(indexed_track_count(app, &album_b), 1);
 
-    let _ = paused_at;
     rig.stop().await;
 }
 
@@ -611,7 +610,7 @@ async fn choosing_same_edition_reports_copy_join_blocked_reasons() {
         Some(REC_2),
     );
 
-    let paused_at = rig.pause_identification().await;
+    rig.hold_identification().await;
     app.add_library_folder("music", &music).await;
 
     let album_for = |rel: &str| {
@@ -705,7 +704,6 @@ async fn choosing_same_edition_reports_copy_join_blocked_reasons() {
     assert_eq!(body["copy_join_blocked"], json!("album_override"), "{body}");
     assert_eq!(retired_into(app, &ed_album_b), None);
 
-    let _ = paused_at;
     rig.stop().await;
 }
 
@@ -739,7 +737,7 @@ async fn confirming_guess_immediately_joins_copy_and_returns_survivor_status() {
         Some(REC_2),
     );
 
-    let paused_at = rig.pause_identification().await;
+    rig.hold_identification().await;
     app.add_library_folder("music", &music).await;
     let track_a = rig
         .scan_store
@@ -832,7 +830,6 @@ async fn confirming_guess_immediately_joins_copy_and_returns_survivor_status() {
     assert_eq!(retired_into(app, &album_b), Some(album_a.clone()));
     assert_eq!(indexed_track_count(app, &album_a), 2);
 
-    let _ = paused_at;
     rig.stop().await;
 }
 
@@ -867,7 +864,7 @@ async fn choosing_same_edition_when_requested_copy_survives_absorbs_automatic_co
         Some(REC_2),
     );
 
-    let paused_at = rig.pause_identification().await;
+    rig.hold_identification().await;
     app.add_library_folder("music", &music).await;
     let track_a = rig
         .scan_store
@@ -910,9 +907,9 @@ async fn choosing_same_edition_when_requested_copy_survives_absorbs_automatic_co
     });
 
     // Identify copy_a automatically on REL_US while copy_b stays held.
-    rig.resume_identification(paused_at).await;
+    rig.release_identification();
     rig.identified(&album_a, 1).await;
-    let _paused_again = rig.pause_identification().await;
+    rig.hold_identification().await;
 
     // Choose REL_US on newer copy_b: copy_b becomes a person's choice,
     // survives, and absorbs the older automatic copy_a.

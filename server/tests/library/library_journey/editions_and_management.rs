@@ -12,7 +12,7 @@ async fn check_albums_names_the_guess_and_settling_clears_looks_wrong() {
     let music = app.config.root_app_dir.join("music");
     plant(&music, "album-g/01.flac", "flac_full_01.flac");
     plant(&music, "album-g/02.flac", "flac_full_02.flac");
-    let paused_at = rig.pause_identification().await;
+    rig.recall_tagged();
     app.add_library_folder("music", &music).await;
     let track_id = rig
         .scan_store
@@ -21,11 +21,6 @@ async fn check_albums_names_the_guess_and_settling_clears_looks_wrong() {
         .expect("track indexed");
     let album = track_album(app, &headers, &track_id).await;
     let fit = tagged_release(&rig.identify_store, &album);
-    rig.identify.set_recall(RecallResult {
-        releases: vec![fit.clone()],
-        ..RecallResult::default()
-    });
-    rig.resume_identification(paused_at).await;
     rig.identified(&album, 1).await;
     let candidates = json!([{
         "candidate_key": format!("release:{}", fit.id),
@@ -217,9 +212,19 @@ async fn library_journey_choose_edition() {
     let music = app.config.root_app_dir.join("music");
     plant(&music, "album-e/01.flac", "flac_full_01.flac");
     plant(&music, "album-e/02.flac", "flac_full_02.flac");
-    // Identification waits until the journey has scripted MusicBrainz for
-    // the album the scan finds.
-    let paused_at = rig.pause_identification().await;
+    // MusicBrainz also has another edition of the group holding only the
+    // first song.
+    rig.identify.recall_from(|facts| {
+        let fit = tagged_from(facts);
+        let mut other = fit.clone();
+        other.id = OTHER.to_owned();
+        other.tracks.truncate(1);
+        other.tracks[0].id = "other-track-0".to_owned();
+        RecallResult {
+            releases: vec![fit, other],
+            ..RecallResult::default()
+        }
+    });
     app.add_library_folder("music", &music).await;
     let track_id = {
         rig.scan_store
@@ -229,16 +234,6 @@ async fn library_journey_choose_edition() {
     };
     let album = track_album(app, &headers, &track_id).await;
     let fit = tagged_release(&rig.identify_store, &album);
-    // Another edition of the group holding only the first song.
-    let mut other = fit.clone();
-    other.id = OTHER.to_owned();
-    other.tracks.truncate(1);
-    other.tracks[0].id = "other-track-0".to_owned();
-    rig.identify.set_recall(RecallResult {
-        releases: vec![fit.clone(), other.clone()],
-        ..RecallResult::default()
-    });
-    rig.resume_identification(paused_at).await;
     rig.identified(&album, 1).await;
     let edition = format!("/api/v3/library/albums/{album}/edition");
     let (_, body) = app.call("GET", &edition, &headers, None).await;
@@ -462,7 +457,7 @@ async fn custom_edition_is_sealed_on_the_album_and_undone() {
     let auth = app.login_admin().await;
     let headers = [("authorization", auth.as_str())];
     let music = app.config.root_app_dir.join("music");
-    let (album, fit, _) = identified_album(&rig, &music, "album-c").await;
+    let (album, fit) = identified_album(&rig, &music, "album-c").await;
     let edition = format!("/api/v3/library/albums/{album}/edition");
     let custom = format!("{edition}/custom");
     let db = app.db();
@@ -618,7 +613,7 @@ async fn leave_unmanaged_on_the_album_and_undo() {
     let auth = app.login_admin().await;
     let headers = [("authorization", auth.as_str())];
     let music = app.config.root_app_dir.join("music");
-    let (album, fit, _) = identified_album(&rig, &music, "album-l").await;
+    let (album, fit) = identified_album(&rig, &music, "album-l").await;
     let track = rig
         .scan_store
         .track_at("music", "album-l/01.flac")
@@ -813,7 +808,7 @@ async fn edition_status_says_what_happens_next() {
     let auth = app.login_admin().await;
     let headers = [("authorization", auth.as_str())];
     let music = app.config.root_app_dir.join("music");
-    let (album, fit, _control) = identified_album(&rig, &music, "album-s").await;
+    let (album, fit) = identified_album(&rig, &music, "album-s").await;
     let edition = format!("/api/v3/library/albums/{album}/edition");
     let status = || edition_status(app, &headers, &edition);
 
@@ -849,9 +844,9 @@ async fn edition_status_says_what_happens_next() {
     .await;
     assert_eq!(status().await["placing"], Value::Null);
 
-    // "Let DroppedNeedle choose" while identification is paused: the job
+    // "Let DroppedNeedle choose" while identification is held: the job
     // stays open and the status says so until it has run.
-    let paused_at = rig.pause_identification().await;
+    rig.hold_identification().await;
     let (code, body) = app
         .call(
             "DELETE",
@@ -866,7 +861,7 @@ async fn edition_status_says_what_happens_next() {
     assert_eq!(code, StatusCode::OK, "{body}");
     assert_eq!(body["identifying"], json!(true), "{body}");
     assert_eq!(status().await["identifying"], json!(true));
-    rig.resume_identification(paused_at).await;
+    rig.release_identification();
     rig.identified(&album, 1).await;
     assert_eq!(status().await["identifying"], json!(false));
 
@@ -1271,7 +1266,7 @@ async fn edition_plan_pairs_another_version() {
     let auth = app.login_admin().await;
     let headers = [("authorization", auth.as_str())];
     let music = app.config.root_app_dir.join("music");
-    let (album, fit, _control) = identified_album(&rig, &music, "album-p").await;
+    let (album, fit) = identified_album(&rig, &music, "album-p").await;
     let mut other = fit.clone();
     other.id = OTHER.to_owned();
     other.date = Some("2004-05-01".to_owned());
@@ -1398,7 +1393,7 @@ async fn edition_plan_pairs_another_version() {
     plant(&music, "album-v/01.flac", "flac_full_01.flac");
     plant(&music, "album-v/02.flac", "flac_full_02.flac");
     plant(&music, "album-v/03.flac", "flac_full_02.flac");
-    rig.pause_identification().await;
+    rig.hold_identification().await;
     app.scan_library().await;
     let tracks: Vec<String> = ["01", "02", "03"]
         .iter()
@@ -1477,9 +1472,9 @@ async fn library_journey_catalog_corrections() {
     plant(&music, "a/01.flac", "flac_full_01.flac");
     plant(&music, "a/02.flac", "flac_full_02.flac");
     plant(&music, "b/01.flac", "flac_full_01.flac");
-    // Nothing is scripted at MusicBrainz, so identification stays paused:
-    // the journey is about what a person does with the album.
-    rig.pause_identification().await;
+    // Nothing is scripted at MusicBrainz, so identification is held: the
+    // journey is about what a person does with the album.
+    rig.hold_identification().await;
     app.add_library_folder("music", &music).await;
     let scan = || async {
         app.scan_library().await;
@@ -3281,9 +3276,7 @@ async fn library_journey_identity_repair_and_preparation() {
     let music = app.config.root_app_dir.join("music");
     plant(&music, "album-r/01.flac", "flac_full_01.flac");
     plant(&music, "album-r/02.flac", "flac_full_02.flac");
-    // Identification waits until the journey has scripted MusicBrainz for
-    // the album the scan finds.
-    let paused_at = rig.pause_identification().await;
+    rig.recall_tagged();
     let run_id = app.add_library_folder("music", &music).await;
     let run_path = format!("/api/v3/library/scan/runs/{run_id}");
     let track_id = {
@@ -3295,11 +3288,6 @@ async fn library_journey_identity_repair_and_preparation() {
     let album = track_album(app, &headers, &track_id).await;
     let release = tagged_release(&rig.identify_store, &album);
     let scripted = &rig.identify;
-    scripted.set_recall(RecallResult {
-        releases: vec![release.clone()],
-        ..RecallResult::default()
-    });
-    rig.resume_identification(paused_at).await;
     rig.identified(&album, 1).await;
 
     // Scan diagnostics: a redacted download, never a full path.

@@ -2,26 +2,10 @@
 
 use droppedneedle_kernel::db::time::Millis;
 
-use super::store::QueueSwitch;
 use crate::identify::models::JobState;
 use crate::jobs::{ControlRequest, OperationKind, OperationState};
 
 droppedneedle_kernel::sql! {
-    pub(super) IDENTIFICATION_CONTROL = "SELECT state, row_revision FROM library_work_control \
-             WHERE queue_kind = 'identification'";
-    pub(super) ENSURE_IDENTIFICATION_CONTROL = "INSERT OR IGNORE INTO library_work_control (queue_kind, state) \
-         VALUES ('identification', 'running')";
-    pub(super) PAUSE_IDENTIFICATION = "UPDATE library_work_control SET state = 'paused', requested_at = ?1, \
-             requested_by_user_id = ?2, row_revision = row_revision + 1 \
-             WHERE queue_kind = 'identification' AND (?3 IS NULL OR row_revision = ?3) \
-             RETURNING row_revision";
-    pub(super) RESUME_IDENTIFICATION = "UPDATE library_work_control SET state = 'running', requested_at = NULL, \
-             requested_by_user_id = NULL, high_priority_claim_count = 0, \
-             row_revision = row_revision + 1 \
-             WHERE queue_kind = 'identification' AND (?1 IS NULL OR row_revision = ?1) \
-             RETURNING row_revision";
-    pub(super) BUMP_IDENTIFICATION_STREAM = "UPDATE library_event_stream_revisions SET value = value + 1 \
-         WHERE stream_kind = 'identification'";
     pub(super) JOB_COUNTS_BY_LIVE_STATE = "SELECT CASE WHEN j.state = 'running' AND NOT (j.lease_expires_at > ?1) \
              THEN 'queued' ELSE j.state END AS live_state, COUNT(*) AS total \
              FROM library_identify_jobs j \
@@ -83,10 +67,6 @@ droppedneedle_kernel::sql! {
     pub(super) STREAM_REVISION = "SELECT value FROM library_event_stream_revisions WHERE stream_kind = ?1";
     pub(super) CATALOG_REVISION = "SELECT COALESCE((SELECT value FROM library_catalog_revision \
              WHERE singleton = 1), 0)";
-    pub(super) row ControlRow for [IDENTIFICATION_CONTROL] {
-        state: QueueSwitch,
-        row_revision: i64,
-    }
     pub(super) row StateCount for [JOB_COUNTS_BY_LIVE_STATE] {
         live_state: JobState,
         total: i64,

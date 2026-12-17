@@ -349,7 +349,6 @@ library_track_hand_matches
 library_track_management_identity
 library_track_management_state
 library_track_recordings
-library_work_control
 local_album_aliases
 local_album_artists
 local_album_artwork

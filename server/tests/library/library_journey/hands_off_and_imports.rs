@@ -2582,7 +2582,7 @@ async fn a_merge_and_a_split_carry_the_step_back() {
     plant(&music, "a/01.flac", "flac_full_01.flac");
     plant(&music, "a/02.flac", "flac_full_02.flac");
     plant(&music, "b/01.flac", "flac_full_01.flac");
-    rig.pause_identification().await;
+    rig.hold_identification().await;
     app.add_library_folder("music", &music).await;
     app.scan_library().await;
     let store = &rig.scan_store;
@@ -2889,7 +2889,7 @@ async fn left_unmanaged_albums_read_back_and_hand_back() {
     let headers = [("authorization", auth.as_str())];
     let music = app.config.root_app_dir.join("music");
     plant(&music, "a/01.flac", "flac_full_01.flac");
-    rig.pause_identification().await;
+    rig.hold_identification().await;
     app.add_library_folder("music", &music).await;
     app.scan_library().await;
     let track = rig

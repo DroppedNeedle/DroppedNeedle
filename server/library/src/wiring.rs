@@ -980,7 +980,7 @@ pub struct LibrarySetup {
     pub core: LibraryCore,
     /// Scan requests, history and controls, and the scan loop's turns.
     pub scans: Scans,
-    /// The activity feed and the identification pause switch.
+    /// The activity feed.
     pub activity: Activity,
     /// Identification requests and reviews, and the identify loop's turns.
     pub identification: Identification,
@@ -1148,7 +1148,6 @@ impl LibrarySetup {
             coordinator: coordinator.clone(),
             scan_store: scan_store.clone(),
             clock: platform.clock.clone(),
-            wakeups: wakeups.clone(),
         };
         let identification = Identification {
             db: db.clone(),
@@ -1324,6 +1323,17 @@ impl LibraryServices {
         supervisor: &droppedneedle_kernel::jobs::Supervisor,
     ) -> Result<(), droppedneedle_kernel::jobs::AlreadyRunning> {
         super::loops::start_loops(self, supervisor)
+    }
+
+    /// Start the identify loop alone on `supervisor`, as [`start_loops`]
+    /// starts it. From inside the runtime.
+    ///
+    /// [`start_loops`]: Self::start_loops
+    pub fn start_identification(
+        &self,
+        supervisor: &droppedneedle_kernel::jobs::Supervisor,
+    ) -> Result<(), droppedneedle_kernel::jobs::AlreadyRunning> {
+        super::loops::start_identification(self, supervisor)
     }
 }
 
