@@ -230,7 +230,7 @@ pub fn identification_snapshot(
                 JobState::Queued => snapshot.queued = total,
                 JobState::Running => snapshot.running = total,
                 JobState::Deferred => snapshot.backing_off = total,
-                // Settled history: the card shows no all-time totals.
+                // Settled history is left out: the card shows no all-time totals.
                 JobState::Succeeded => {}
                 JobState::Failed => snapshot.failed = total,
                 JobState::Attention => snapshot.attention = total,
