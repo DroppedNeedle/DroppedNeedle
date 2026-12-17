@@ -822,11 +822,14 @@ droppedneedle_kernel::sql! {
     /// Per-album overview flags for albums having at least one indexed track
     /// under any root in `?2` (JSON array of root ids carrying subfolder policy
     /// rules), used to adjust root-level policy counts via `Root::policy_for`.
-    /// Never runs when no root has subfolder rules.
+    /// Never runs when no root has subfolder rules. The CROSS JOINs keep the
+    /// listed roots and then the ruled albums outer, so tracks are read by
+    /// root and by album, never walked across the whole library.
     pub(super) OVERVIEW_RULED_ALBUMS = "WITH ruled_albums AS ( \
             SELECT DISTINCT t.local_album_id AS album_id \
-            FROM local_tracks t \
-            WHERE t.root_id IN (SELECT value FROM json_each(?2)) \
+            FROM json_each(?2) r \
+            CROSS JOIN local_tracks t \
+            WHERE t.root_id = r.value \
               AND +t.availability = 'indexed' \
         ), \
         root_pins AS ( \
@@ -897,8 +900,8 @@ droppedneedle_kernel::sql! {
                    SUM(CASE WHEN rp.root_enabled = 0 THEN 1 ELSE 0 END) > 0 AS has_disabled_track, \
                    SUM(CASE WHEN rp.policy IN ('local_metadata', 'excluded') AND rp.has_rules = 0 THEN 1 ELSE 0 END) > 0 AS has_disallowed_root_track \
             FROM ruled_albums ra \
-            JOIN local_tracks t ON t.local_album_id = ra.album_id AND +t.availability = 'indexed' \
-            JOIN root_pins rp ON rp.root_id = t.root_id \
+            CROSS JOIN local_tracks t ON t.local_album_id = ra.album_id AND +t.availability = 'indexed' \
+            CROSS JOIN root_pins rp ON rp.root_id = t.root_id \
             JOIN local_albums a ON a.id = t.local_album_id AND " + (owned_album!("a")) + " \
             LEFT JOIN local_album_external_identities ae ON ae.local_album_id = a.id AND ae.provider = 'musicbrainz' \
             LEFT JOIN library_custom_edition_active c ON c.local_album_id = a.id \
@@ -939,19 +942,21 @@ droppedneedle_kernel::sql! {
                 AND COALESCE(ats.unmanaged_but_for_sources_tracks, 1) = 0 \
                 AND COALESCE(ats.managed_outcome_tracks, 0) > 0) AS is_managed_but_for_sources \
         FROM ruled_albums ra \
-        JOIN local_albums a ON a.id = ra.album_id AND " + (owned_album!("a")) + " \
+        CROSS JOIN local_albums a ON a.id = ra.album_id AND " + (owned_album!("a")) + " \
         LEFT JOIN root_pins rp ON rp.root_id = a.root_id \
         LEFT JOIN local_album_external_identities ae ON ae.local_album_id = a.id AND ae.provider = 'musicbrainz' \
         LEFT JOIN library_custom_edition_active c ON c.local_album_id = a.id \
         LEFT JOIN album_track_stats ats ON ats.album_id = a.id";
     /// Indexed track paths for every album touching any root in `?1` (JSON array
-    /// of root ids carrying subfolder policy rules).
+    /// of root ids carrying subfolder policy rules). The CROSS JOIN keeps the
+    /// roots outer so their tracks are read by root.
     pub(super) OVERVIEW_RULED_ALBUM_TRACKS = "SELECT t.local_album_id AS album_id, t.root_id, t.relative_path \
         FROM local_tracks t \
         WHERE t.local_album_id IN ( \
             SELECT DISTINCT t2.local_album_id \
-            FROM local_tracks t2 \
-            WHERE t2.root_id IN (SELECT value FROM json_each(?1)) \
+            FROM json_each(?1) r \
+            CROSS JOIN local_tracks t2 \
+            WHERE t2.root_id = r.value \
               AND +t2.availability = 'indexed' \
         ) \
           AND +t.availability = 'indexed' \
