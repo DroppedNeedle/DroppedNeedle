@@ -25,7 +25,8 @@ droppedneedle_kernel::sql! {
     pub(super) JOB_COUNTS_BY_LIVE_STATE = "SELECT CASE WHEN j.state = 'running' AND NOT (j.lease_expires_at > ?1) \
              THEN 'queued' ELSE j.state END AS live_state, COUNT(*) AS total \
              FROM library_identify_jobs j \
-             WHERE NOT (j.state = 'failed' \
+             WHERE j.state IN ('queued','running','deferred','failed','attention') \
+             AND NOT (j.state = 'failed' \
                  AND COALESCE(j.failure_code, '') IN ('INPUT_MOVED','ALBUM_GONE')) \
              AND NOT (j.state IN ('failed','attention') \
                  AND EXISTS (SELECT 1 FROM library_identify_jobs later \

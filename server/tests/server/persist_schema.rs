@@ -9141,17 +9141,87 @@ const TRACK_WALKS: &[&str] = &[
     "droppedneedle::admin::sql::BUNDLE_COUNTS",
 ];
 
-/// The seven large tables guarded against accidental full scans when the planner
-/// has no statistics. `local_tracks` also rejects `SEARCH ... USING INDEX
-/// idx_local_tracks_* (availability=?)`, which walks nearly every row.
-const GUARDED_SCAN_TABLES: &[(&str, &[&str])] = &[
-    ("local_tracks", TRACK_WALKS),
-    ("local_albums", ALBUM_WALKS),
-    ("library_play_history", PLAY_HISTORY_WALKS),
-    ("media_imported_listens", IMPORTED_LISTENS_WALKS),
-    ("download_tasks", DOWNLOAD_TASK_WALKS),
-    ("catalog_playlist_tracks", PLAYLIST_TRACK_WALKS),
-    ("library_identify_jobs", IDENTIFY_JOB_WALKS),
+/// Statements allowed to walk a guarded table, for one reason.
+type Allowlist = &'static [&'static str];
+
+/// The seven large tables guarded against walks when the planner has no
+/// statistics, each with its low-cardinality columns and its allowlists. An
+/// index range constrained only by low-cardinality columns (`state=?`,
+/// `root_id=?`) reads a large share of the table, so it counts as a walk.
+const GUARDED_SCAN_TABLES: &[(&str, &[&str], &[Allowlist])] = &[
+    (
+        "local_tracks",
+        &["availability", "root_id"],
+        &[
+            TRACK_WALKS,
+            TRACK_ROOT_LONG_READS,
+            TRACK_ROOT_ADMIN_READS,
+            TRACK_WRITE_BREAKS,
+        ],
+    ),
+    (
+        "local_albums",
+        &["root_id"],
+        &[ALBUM_WALKS, ALBUM_ROOT_ADMIN_READS],
+    ),
+    ("library_play_history", &[], &[PLAY_HISTORY_WALKS]),
+    ("media_imported_listens", &[], &[IMPORTED_LISTENS_WALKS]),
+    (
+        "download_tasks",
+        &["status"],
+        &[
+            DOWNLOAD_TASK_WALKS,
+            DOWNLOAD_LIVE_TASK_READS,
+            DOWNLOAD_SETTLED_TASK_READS,
+            DOWNLOAD_WRITE_BREAKS,
+        ],
+    ),
+    ("catalog_playlist_tracks", &[], &[PLAYLIST_TRACK_WALKS]),
+    (
+        "library_identify_jobs",
+        &["state", "priority"],
+        &[
+            IDENTIFY_JOB_WALKS,
+            IDENTIFY_LIVE_JOB_READS,
+            IDENTIFY_LIVE_JOB_WRITES,
+            IDENTIFY_FINISHED_JOB_READS,
+        ],
+    ),
+];
+
+/// Background reads of one root's tracks on `read_long`. The catalog map
+/// is the root's indexed rows by design. The scan's scope checks count or
+/// list one scope, but the root form (`?2 = '.' OR ...`) leaves the index
+/// no path range, so a sub-scope reads the whole root. The publisher's
+/// check before a folder rename looks for tracks outside the folder
+/// through `substr(lower(...))`, which no index ranges over.
+const TRACK_ROOT_LONG_READS: &[&str] = &[
+    "droppedneedle_library::scan::sql::LOAD_CATALOG_MAP",
+    "droppedneedle_library::scan::sql::INDEXED_COUNT_IN_SCOPE",
+    "droppedneedle_library::scan::sql::VANISH_COUNTS",
+    "droppedneedle_library::scan::sql::SUB_SCOPE_VANISH_COUNTS",
+    "droppedneedle_library::scan::sql::ROWS_FOUND_AT_TWINS",
+    "droppedneedle_library::scan::sql::MISSING_CATALOG_PATHS",
+    "droppedneedle_library::publish::sql::SUBTREE_OUTSIDE_TRACKS",
+];
+
+/// Admin reads over whole roots on the read pool: the held folders' track
+/// counts, and Library Management's overview and activation sample over
+/// the roots its rules cover. An admin opens these by hand.
+const TRACK_ROOT_ADMIN_READS: &[&str] = &[
+    "droppedneedle_library::scan::sql::LIST_HELD_SCOPES",
+    "droppedneedle_library::management::sql::OVERVIEW_RULED_ALBUMS",
+    "droppedneedle_library::management::sql::OVERVIEW_RULED_ALBUM_TRACKS",
+    "droppedneedle_library::management::sql::ACTIVATION_PREFLIGHT_ALBUMS",
+];
+
+/// Known contract break, logged to fix: the removed-root cleanup's
+/// Foreground write reads and sorts every track of the root for each
+/// chunk (`ORDER BY id LIMIT`), and its last chunk walks the root again
+/// for the rows it drops.
+const TRACK_WRITE_BREAKS: &[&str] = &[
+    "droppedneedle_library::sql::REMOVED_ROOT_INDEXED_TRACK_IDS",
+    "droppedneedle_library::sql::DROP_ROOT_UNJUDGED_NON_INDEXED",
 ];
 
 /// Intentional full scans of `local_albums`: catalog browse/count/letter/year
@@ -9198,6 +9268,11 @@ const ALBUM_WALKS: &[&str] = &[
     "droppedneedle_library::repairs::sql::TRACK_ID_BACKFILL_ALBUMS",
 ];
 
+/// Library Management's selection of every album in the roots an admin
+/// picked, a read on the pool.
+const ALBUM_ROOT_ADMIN_READS: &[&str] =
+    &["droppedneedle_library::management::sql::ALBUMS_OF_ROOTS"];
+
 /// Every registered statement on `library_play_history` reaches rows by key.
 const PLAY_HISTORY_WALKS: &[&str] = &[];
 
@@ -9212,12 +9287,79 @@ const DOWNLOAD_TASK_WALKS: &[&str] = &[
     "droppedneedle_acquire::downloads::sql::STORED_REASONS",
 ];
 
+/// Reads of live download tasks (queued, downloading, processing), a set
+/// bounded by open work: the worker's queue and live view with their
+/// attempts, startup recovery, and the one-download-per-album checks. The
+/// retry steps also ask for a live twin inside their writes.
+const DOWNLOAD_LIVE_TASK_READS: &[&str] = &[
+    "droppedneedle_acquire::downloads::sql::QUEUED_FOR_WORKER",
+    "droppedneedle_acquire::downloads::sql::TASKS_IN",
+    "droppedneedle_acquire::downloads::sql::ATTEMPTS_OF_TASKS_IN",
+    "droppedneedle_acquire::downloads::sql::LIVE_TWIN",
+    "droppedneedle_acquire::downloads::sql::LIVE_IN_GROUP",
+];
+
+/// Pooled reads over settled tasks by status, which grow with history
+/// (rows are never deleted): the settle pass's candidates, the bulk retry
+/// and stop actions' newest failed tasks, the Downloads summary's recently
+/// landed albums (every completed task ever, logged to fix) and the
+/// upgrade sweep's history, a background read.
+const DOWNLOAD_SETTLED_TASK_READS: &[&str] = &[
+    "droppedneedle_acquire::downloads::sql::SETTLEABLE",
+    "droppedneedle_acquire::downloads::sql::NEWEST_UNSETTLED",
+    "droppedneedle_acquire::downloads::sql::LANDED_ALBUMS",
+    "droppedneedle_acquire::flows::sql::UPGRADE_HISTORY",
+];
+
+/// Known contract break, logged to fix: writes that walk every failed or
+/// settled task ever. An album's removal (a Background write) cancels its
+/// failed tasks through a status range, and Clear history (a Foreground
+/// write) lists every settled task and every retry candidate, hidden ones
+/// included. The retry pass also reads the retry candidates on the pool.
+const DOWNLOAD_WRITE_BREAKS: &[&str] = &[
+    "droppedneedle_acquire::downloads::sql::PURGE_ALBUM_TASKS",
+    "droppedneedle_acquire::downloads::sql::SHOWN_SETTLED_TASK_IDS",
+    "droppedneedle_acquire::downloads::sql::RETRYABLE",
+];
+
 /// Intentional scans of `library_identify_jobs`, which holds every
-/// identification ever run: the Activity card's live, failed and attention
-/// counts, a pooled read that still groups every job, succeeded history
-/// included. No write runs it.
-const IDENTIFY_JOB_WALKS: &[&str] =
-    &["droppedneedle_library::activity::sql::JOB_COUNTS_BY_LIVE_STATE"];
+/// identification ever run: the scan diagnostics download's job counts by
+/// state, one read when an admin presses it.
+const IDENTIFY_JOB_WALKS: &[&str] = &["droppedneedle_library::repairs::sql::EXPORT_JOB_COUNTS"];
+
+/// The Activity card's pooled reads of live jobs and failures: live,
+/// failed and attention counts, totals, the next priority, the latest
+/// failure and the jobs waiting on one. A set bounded by open work, plus
+/// the failure rows (a small share of all jobs).
+const IDENTIFY_LIVE_JOB_READS: &[&str] = &[
+    "droppedneedle_library::activity::sql::JOB_COUNTS_BY_LIVE_STATE",
+    "droppedneedle_library::activity::sql::JOB_TOTALS",
+    "droppedneedle_library::activity::sql::NEXT_JOB_PRIORITY",
+    "droppedneedle_library::activity::sql::FAILED_JOBS",
+    "droppedneedle_library::activity::sql::WAITING_FAILURE_COUNTS",
+    "droppedneedle_library::activity::sql::WAITING_JOBS_WITH_FAILURE",
+];
+
+/// Writes bounded by open work. The claim takes the first due job of each
+/// live state (`LIMIT 1` per state, its plan pinned by
+/// `scan_lookups_reach_albums_and_moves_by_key`); recovery requeues
+/// running jobs at boot; the outage path reads jobs waiting in attention
+/// and checks the live ones; an album's removal checks for a running job.
+const IDENTIFY_LIVE_JOB_WRITES: &[&str] = &[
+    "droppedneedle_library::identify::sql::NEXT_CLAIMABLE_JOB",
+    "droppedneedle_library::identify::sql::RECOVER",
+    "droppedneedle_library::identify::sql::OUTAGE_PROBE",
+    "droppedneedle_library::identify::sql::REQUEUE_WAITED_OUT",
+    "droppedneedle_library::removal::sql::HAS_LIVE_WORK",
+];
+
+/// The hygiene follow-up's pooled reads of finished jobs after its
+/// watermark: with no `updated_at` index each page reads and sorts every
+/// finished job (logged to fix).
+const IDENTIFY_FINISHED_JOB_READS: &[&str] = &[
+    "droppedneedle_library::repairs::sql::NEWEST_IDENTIFIED",
+    "droppedneedle_library::repairs::sql::IDENTIFIED_AFTER",
+];
 
 /// Intentional scans of `catalog_playlist_tracks`: background playlist-to-local
 /// relinking and album-cover cleanup on removal.
@@ -9233,9 +9375,10 @@ const PLAYLIST_TRACK_WALKS: &[&str] = &[
 /// [`GUARDED_SCAN_TABLES`] reaches all seven large tables (`local_tracks`,
 /// `local_albums`, `library_play_history`, `media_imported_listens`,
 /// `download_tasks`, `catalog_playlist_tracks`, `library_identify_jobs`)
-/// by a key, never by a full `SCAN` (or, for `local_tracks`, an index led
-/// only by `availability`). The importer's statements are left out: they
-/// run offline on the bundle's rows.
+/// by a key: never a `SCAN`, whichever index it walks, and never an index
+/// range constrained only by the table's low-cardinality columns. The
+/// importer's statements are left out: they run offline on the bundle's
+/// rows.
 #[test]
 fn registered_statements_reach_tracks_by_key() {
     let dir = crate::common::ScratchDir::new("track-plans");
@@ -9250,29 +9393,43 @@ fn registered_statements_reach_tracks_by_key() {
         )
         .expect("schema reads");
     assert!(!has_stats, "the template holds no planner statistics");
+    let index_tables: BTreeMap<String, String> = app
+        .prepare(
+            "SELECT il.name, m.name FROM sqlite_schema AS m, pragma_index_list(m.name) AS il \
+             WHERE m.type = 'table'",
+        )
+        .expect("index list prepares")
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("index list reads")
+        .collect::<Result<_, _>>()
+        .expect("index rows read");
 
     let keyword = Regex::new(
         r"(?i)^(where|join|left|right|full|inner|outer|cross|on|set|indexed|group|order|limit|union|intersect|except|using|values|returning|natural|not|and|or|select|from|as)$",
     )
     .unwrap();
-    let scan_re = Regex::new(r"^SCAN (\S+)").unwrap();
-    let track_avail_re = Regex::new(
-        r"^SEARCH \S+ USING (?:COVERING )?INDEX idx_local_tracks_\w+ \(availability=\?\)$",
-    )
-    .unwrap();
-    let index_table_re =
-        Regex::new(r"USING (?:COVERING )?INDEX ((?:idx|sqlite_autoindex)_[a-z0-9_]+)").unwrap();
+    let scan_re = Regex::new(r"^SCAN (\S+)(?: USING (?:COVERING )?INDEX (\S+))?").unwrap();
+    let search_re = Regex::new(r"^SEARCH \S+ USING (?:COVERING )?INDEX (\S+) \((.*)\)$").unwrap();
+    let column_re = Regex::new(r"^\w+").unwrap();
 
-    let mut table_rules: Vec<(&str, Regex, &[&str], Vec<bool>)> = GUARDED_SCAN_TABLES
+    let mut table_rules: Vec<_> = GUARDED_SCAN_TABLES
         .iter()
-        .map(|(table, allowed)| {
+        .map(|(table, low_keys, lists)| {
             let alias_re = Regex::new(&format!(
                 r"(?i)(?:FROM|JOIN|UPDATE|INTO|,)\s+{table}(?:\s+AS)?\s+([a-z_][a-z0-9_]*)"
             ))
             .unwrap();
-            (*table, alias_re, *allowed, vec![false; allowed.len()])
+            let allowed = lists
+                .iter()
+                .flat_map(|list| list.iter().map(|entry| (*entry, false)));
+            (*table, *low_keys, alias_re, allowed.collect::<Vec<_>>())
         })
         .collect();
+    let table_of = |index: &str| -> &str {
+        index_tables
+            .get(index)
+            .unwrap_or_else(|| panic!("plan names index {index}, missing from the schema"))
+    };
 
     let mut checked = 0;
     let mut wrong = Vec::new();
@@ -9290,7 +9447,7 @@ fn registered_statements_reach_tracks_by_key() {
                 for text in texts {
                     let aliases_per_table: Vec<Vec<String>> = table_rules
                         .iter()
-                        .map(|(table, alias_re, _, _)| {
+                        .map(|(table, _, alias_re, _)| {
                             let mut names = vec![(*table).to_owned()];
                             names.extend(
                                 alias_re
@@ -9307,35 +9464,30 @@ fn registered_statements_reach_tracks_by_key() {
                     let mut rows = statement.raw_query();
                     while let Some(row) = rows.next().expect("plan row reads") {
                         let detail: String = row.get(3).expect("plan detail reads");
-                        let scan_target = scan_re.captures(&detail).map(|c| c[1].to_owned());
-                        let is_track_avail = track_avail_re.is_match(&detail);
-                        if scan_target.is_none() && !is_track_avail {
-                            continue;
-                        }
-                        let index_name = index_table_re.captures(&detail).map(|c| c[1].to_owned());
-                        for (idx, (table, _, allowed, used)) in table_rules.iter_mut().enumerate() {
-                            let walks_table = if *table == "local_tracks" && is_track_avail {
-                                true
-                            } else if let Some(ref target) = scan_target {
-                                let name_matches =
-                                    aliases_per_table[idx].iter().any(|one| one == target);
-                                if !name_matches {
-                                    false
-                                } else if let Some(ref idx_name) = index_name {
-                                    // If SQLite names the index, ensure it belongs to this table
-                                    // (disambiguates identical short aliases across subqueries).
-                                    idx_name.starts_with(&format!("idx_{table}_"))
-                                        || idx_name
-                                            .starts_with(&format!("sqlite_autoindex_{table}_"))
-                                } else {
-                                    true
+                        for (at, (table, low_keys, _, allowed)) in
+                            table_rules.iter_mut().enumerate()
+                        {
+                            // A plain scan names only an alias; an index names its table.
+                            let walks = if let Some(found) = scan_re.captures(&detail) {
+                                match found.get(2) {
+                                    Some(index) => table_of(index.as_str()) == *table,
+                                    None => {
+                                        aliases_per_table[at].iter().any(|one| *one == found[1])
+                                    }
                                 }
+                            } else if let Some(found) = search_re.captures(&detail) {
+                                table_of(&found[1]) == *table
+                                    && found[2].split(" AND ").all(|term| {
+                                        column_re.find(term).is_some_and(|column| {
+                                            low_keys.contains(&column.as_str())
+                                        })
+                                    })
                             } else {
                                 false
                             };
-                            if walks_table {
-                                match allowed.iter().position(|entry| *entry == name) {
-                                    Some(at) => used[at] = true,
+                            if walks {
+                                match allowed.iter_mut().find(|(entry, _)| *entry == name) {
+                                    Some((_, used)) => *used = true,
                                     None => wrong.push(format!("[{table}] {name}: {detail}")),
                                 }
                             }
@@ -9346,11 +9498,11 @@ fn registered_statements_reach_tracks_by_key() {
             }
         }
     }
-    for (table, _, allowed, used) in &table_rules {
-        for (entry, was_used) in allowed.iter().zip(used) {
-            if !was_used {
+    for (table, _, _, allowed) in &table_rules {
+        for (entry, used) in allowed {
+            if !used {
                 wrong.push(format!(
-                    "[{table}] {entry}: listed in allowlist, but no longer scans {table} (or no longer exists); remove the entry"
+                    "[{table}] {entry}: listed in allowlist, but no longer walks {table} (or no longer exists); remove the entry"
                 ));
             }
         }
@@ -9358,7 +9510,7 @@ fn registered_statements_reach_tracks_by_key() {
     assert!(checked > 0, "no statement checked");
     assert!(
         wrong.is_empty(),
-        "statements that scan guarded large tables with no statistics:\n{}",
+        "statements that walk guarded large tables with no statistics:\n{}",
         wrong.join("\n")
     );
 }
