@@ -958,13 +958,10 @@ async fn phase_opt_in_required(app: &TestApp, lb: &ListenBrainz) -> String {
         )
         .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    app.until("the opt-in export is asked for", || async {
-        lb.calls()
-            .contains(&"POST /1/export/".to_owned())
-            .then_some(())
+    app.until("the opt-in export is recorded", || async {
+        (state(app, &ada.user_id) == "exporting|listener0|123").then_some(())
     })
     .await;
-    assert_eq!(state(app, &ada.user_id), "exporting|listener0|123");
     assert_eq!(state(app, &other_id), "none");
     let exports = export_seen();
     assert!(!exports.is_empty(), "export calls happened");
@@ -1258,12 +1255,10 @@ async fn phase_discover_visit_keeps_in_flight_moving(app: &TestApp, lb: &ListenB
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    app.until("the in-flight export is asked for", || async {
-        lb.calls()
-            .contains(&"POST /1/export/".to_owned())
-            .then_some(())
+    app.until("the in-flight export is recorded", || async {
+        (state(app, &jo.user_id) == "exporting|jolene|123").then_some(())
     })
     .await;
-    assert_eq!(state(app, &jo.user_id), "exporting|jolene|123");
+    assert!(lb.calls().contains(&"POST /1/export/".to_owned()));
     jo.user_id
 }
