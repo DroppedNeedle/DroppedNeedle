@@ -28,6 +28,7 @@ const FOLLOWED: &str = "10000000-0000-4000-8000-000000000003";
 const NEAR: &str = "10000000-0000-4000-8000-000000000004";
 const NOBODY: &str = "10000000-0000-4000-8000-000000000005";
 const HERS: &str = "10000000-0000-4000-8000-000000000006";
+const VARIOUS: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
 const HOUR_MS: i64 = 3_600_000;
 
 fn group(n: u8) -> String {
@@ -145,6 +146,7 @@ async fn each_person_sees_their_own_artists_new_releases_from_one_read() {
             ),
             pool_of("user-2", &[(HERS, "Hers")], &[]),
             library_artist("o", "Owned", OWNED, "person"),
+            library_artist("va", "Various Artists", VARIOUS, "various_artists"),
             format!(
                 "INSERT INTO acquire_followed_artists (user_id, artist_mbid, artist_mbid_lower, \
                  artist_name, followed_at, updated_at) \
@@ -164,11 +166,11 @@ async fn each_person_sees_their_own_artists_new_releases_from_one_read() {
         .concat(),
     )
     .await;
-    own(&db, &[group(2)]).await;
+    own(&db, &[group(2), group(13)]).await;
     insert(
         &db,
         "INSERT INTO local_album_artists (local_album_id, position, local_artist_id, role) \
-         VALUES ('al0', 0, 'o', 'main');"
+         VALUES ('al0', 0, 'o', 'main'), ('al1', 0, 'va', 'main');"
             .to_owned(),
     )
     .await;
@@ -184,6 +186,8 @@ async fn each_person_sees_their_own_artists_new_releases_from_one_read() {
             kind(release(11, PLAYED, "2023-12-25", "EP"), "Live"),
             kind(release(12, PLAYED, "2023-12-24", "Album"), "Compilation"),
             release(7, HERS, "2023-12-24", "Album"),
+            // An owned compilation makes Various Artists owned; it is no one's artist.
+            release(14, VARIOUS, "2023-12-29", "Album"),
             release(6, NOBODY, "2023-12-25", "Album"),
             release(5, NEAR, "2023-12-26", "Album"),
             release(4, PLAYED, "2023-12-27", "Single"),

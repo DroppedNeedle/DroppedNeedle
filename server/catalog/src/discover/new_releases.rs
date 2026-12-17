@@ -18,6 +18,7 @@ use std::collections::{HashMap, HashSet};
 
 use droppedneedle_kernel::db::{Db, DbError};
 use droppedneedle_kernel::page::{Page, PageRequest};
+use droppedneedle_library::identify::artist_links::placeholder;
 use time::OffsetDateTime;
 
 use crate::discover::engine::reason;
@@ -99,7 +100,8 @@ fn window(now_ms: i64) -> (String, String) {
 }
 
 /// The person's artists, lowercased: one they play, own or follow over
-/// one that is only near theirs.
+/// one that is only near theirs. A special-purpose id (Various Artists,
+/// owned through any compilation) is no one's artist.
 async fn artists(db: &Db, user_id: &str) -> Result<HashMap<String, Artist>, DbError> {
     let rows = read_all(
         db,
@@ -110,7 +112,7 @@ async fn artists(db: &Db, user_id: &str) -> Result<HashMap<String, Artist>, DbEr
     )
     .await?;
     let mut artists: HashMap<String, Artist> = HashMap::new();
-    for row in rows {
+    for row in rows.into_iter().filter(|row| !placeholder(&row.mbid)) {
         let tie = match (row.tie.as_str(), row.near) {
             ("near", Some(near)) if !near.trim().is_empty() => Tie::Near(near.trim().to_owned()),
             ("near", _) => continue,
