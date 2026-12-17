@@ -299,7 +299,8 @@ describe('SingleAlbumOrganizeModal', () => {
 			expected_policy_revision: 'policy-1',
 			target_root_id: null,
 			overrides: rootOverrides,
-			include_organized: false
+			include_organized: false,
+			fetch_online: true
 		});
 		expect(readLibraryManagementPreviewToken('preview-1')).toBe('token-1');
 
@@ -324,7 +325,8 @@ describe('SingleAlbumOrganizeModal', () => {
 		>;
 		expect(secondBody).toMatchObject({
 			profile_id: profileId,
-			overrides: null
+			overrides: null,
+			fetch_online: true
 		});
 		expect(readLibraryManagementPreviewToken('preview-2')).toBe('token-2');
 	});
