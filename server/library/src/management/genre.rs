@@ -154,6 +154,14 @@ fn normalize(
         .find(|value| fold(value) == folded)
         .map(|value| value.nfc().collect::<String>().trim().to_owned())
         .or_else(|| vocab.display.get(&folded).cloned())
+        // A name the vocabulary lacks is spelled as the profile's alias has it.
+        .or_else(|| {
+            settings
+                .aliases
+                .iter()
+                .find(|alias| settings.canonicalize && fold(&alias.target) == folded)
+                .map(|alias| alias.target.nfc().collect::<String>().trim().to_owned())
+        })
         .unwrap_or_else(|| {
             name.nfc()
                 .collect::<String>()
@@ -369,6 +377,7 @@ pub fn project(
 mod tests {
     use super::*;
     use crate::matching::Genre;
+    use droppedneedle_kernel::runtime_config::sections::GenreAlias;
 
     fn release(genres: &[(&str, u32)]) -> Release {
         Release {
@@ -413,6 +422,20 @@ mod tests {
             denylist: vec!["Rock".to_owned()],
             ..replace()
         };
+        let alias = |source: &str, target: &str| GenreAlias {
+            source: source.to_owned(),
+            target: target.to_owned(),
+        };
+        // "Rap" is not in the vocabulary; "metal" is.
+        let collapsing = GenreManagementSettings {
+            aliases: vec![
+                alias("pop rap", "Rap"),
+                alias("trap", "Rap"),
+                alias("viking metal", "Metal"),
+            ],
+            allowlist: vec!["rap".to_owned(), "metal".to_owned()],
+            ..replace()
+        };
         // (label, settings, release genres, the file's genres, genres,
         // deferred sources, the file's genres kept); `None` is not checked.
         #[allow(clippy::type_complexity)]
@@ -424,7 +447,7 @@ mod tests {
             &[&str],
             Option<&[&str]>,
             Option<bool>,
-        ); 6] = [
+        ); 7] = [
             (
                 "canonicalized and capped",
                 &capped,
@@ -476,6 +499,20 @@ mod tests {
                 &[("rock", 3), ("jazz", 2)],
                 &[],
                 &["jazz"],
+                None,
+                None,
+            ),
+            (
+                "aliases collapse onto the target's own spelling",
+                &collapsing,
+                &[
+                    ("pop rap", 4),
+                    ("trap", 3),
+                    ("viking metal", 2),
+                    ("jazz", 1),
+                ],
+                &[],
+                &["Rap", "metal"],
                 None,
                 None,
             ),
@@ -582,8 +619,6 @@ mod tests {
     /// new provider genres up to `maximum_count`.
     #[test]
     fn merge_keeps_existing_verbatim_and_appends_normalized_provider_genres() {
-        use droppedneedle_kernel::runtime_config::sections::GenreAlias;
-
         let merge = settings(GenreMode::Merge, vec![GenreSource::Musicbrainz]);
         let overlap = project(
             &merge,
