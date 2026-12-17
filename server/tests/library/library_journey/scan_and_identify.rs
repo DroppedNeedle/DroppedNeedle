@@ -3979,8 +3979,7 @@ async fn library_journey_undo_automatic_edition() {
             .await;
         }
     }
-    let scripted = &rig.identify;
-    scripted.set_recall(RecallResult {
+    rig.identify.set_recall(RecallResult {
         releases: vec![release.clone()],
         ..RecallResult::default()
     });
@@ -4003,6 +4002,29 @@ async fn library_journey_undo_automatic_edition() {
             .1
             .as_deref(),
         Some(release.id.as_str())
+    );
+
+    // A restart's scan places files by their own ids at its end, but never
+    // over the curator's row on an album the app matched.
+    let rig = rig.restart().await;
+    let app = &rig.app;
+    let scripted = &rig.identify;
+    app.until("the restart's scan ends", || async {
+        let ended: i64 = app
+            .db()
+            .query_row(
+                "SELECT COUNT(*) FROM library_scan_runs WHERE trigger = 'startup_resume' \
+                 AND terminal_at IS NOT NULL AND next_end_pass IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .expect("runs read");
+        (ended > 0).then_some(())
+    })
+    .await;
+    assert_eq!(
+        track_row(&app.config.library_db_path, &manual_track),
+        manual_row
     );
 
     // Undo needs the revisions the acceptance left; stale ones are refused.

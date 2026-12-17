@@ -4,10 +4,10 @@
 //! An album A is looked at when its match names a release R (any decision
 //! source), it has no custom edition, no files queued to be placed, and no
 //! match state but `CHOSEN_EDITION_FITS_NO_FILE`. A candidate is an
-//! indexed row N of A whose identity names no release track. The edition's
-//! tracks are R's stored document, or else the release tracks the album's
-//! own identities name. The evidence is N's embedded ids only, never
-//! names:
+//! indexed row N of A whose identity names no release track, and is not a
+//! person's while A's match is the app's. The edition's tracks are R's
+//! stored document, or else the release tracks the album's own identities
+//! name. The evidence is N's embedded ids only, never names:
 //!
 //! - E0: N's release id, when set, answers to R, or nothing is placed;
 //! - E1: N's release-track id is a track X of R. N is placed on X when its
