@@ -133,6 +133,8 @@ pub struct ScriptedIdentify {
     /// What each release document lookup answers, and every id asked about.
     documents: Mutex<HashMap<String, ReleaseAnswer>>,
     documents_asked: Mutex<Vec<String>>,
+    /// False while document lookups wait to be answered.
+    documents_open: tokio::sync::watch::Sender<bool>,
 }
 
 impl ScriptedIdentify {
@@ -144,6 +146,7 @@ impl ScriptedIdentify {
             artists_asked: Mutex::new(Vec::new()),
             documents: Mutex::new(HashMap::new()),
             documents_asked: Mutex::new(Vec::new()),
+            documents_open: tokio::sync::watch::Sender::new(true),
         })
     }
 
@@ -168,6 +171,18 @@ impl ScriptedIdentify {
             .lock()
             .expect("document script")
             .insert(mbid.to_owned(), document);
+    }
+
+    /// Hold every release document lookup until
+    /// [`ScriptedIdentify::answer_documents`]: identification waits in it,
+    /// as on a slow MusicBrainz.
+    pub fn hold_documents(&self) {
+        self.documents_open.send_replace(false);
+    }
+
+    /// Answer the held document lookups, from what is scripted by then.
+    pub fn answer_documents(&self) {
+        self.documents_open.send_replace(true);
     }
 
     /// Every release document looked up so far, in order.
@@ -263,13 +278,18 @@ impl IdentifyProviders for ScriptedIdentify {
             .lock()
             .expect("document asks")
             .push(release_mbid.to_owned());
-        let answer = self
-            .documents
-            .lock()
-            .expect("document script")
-            .get(release_mbid)
-            .cloned();
-        Box::pin(async move { answer.ok_or_else(Unanswered::cannot_tell) })
+        let mut open = self.documents_open.subscribe();
+        let mbid = release_mbid.to_owned();
+        Box::pin(async move {
+            let _ = open.wait_for(|open| *open).await;
+            let answer = self
+                .documents
+                .lock()
+                .expect("document script")
+                .get(&mbid)
+                .cloned();
+            answer.ok_or_else(Unanswered::cannot_tell)
+        })
     }
 }
 

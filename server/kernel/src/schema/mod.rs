@@ -113,6 +113,7 @@ pub static MIGRATIONS: &[Migration<'static>] = &[
     migration!(225, "0225_identify_backlog_and_root_top_indexes.sql"),
     migration!(226, "0226_identify_claim_order_index.sql"),
     migration!(227, "0227_local_tracks_root_depth_index.sql"),
+    migration!(228, "0228_drop_identification_pause_switch.sql"),
 ];
 
 /// The stamp of a database made by the migration chain the baseline

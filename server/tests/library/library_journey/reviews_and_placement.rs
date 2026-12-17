@@ -12,9 +12,9 @@ async fn library_journey_review_exclude_restore_dismiss() {
     let music = app.config.root_app_dir.join("music");
     plant(&music, "album-v/01.flac", "flac_full_01.flac");
     plant(&music, "album-v/02.flac", "flac_full_02.flac");
-    // Nothing is scripted at MusicBrainz, so identification stays paused:
-    // the journey is about what a person does with the album.
-    rig.pause_identification().await;
+    // Nothing is scripted at MusicBrainz, so identification is held: the
+    // journey is about what a person does with the album.
+    rig.hold_identification().await;
     app.add_library_folder("music", &music).await;
     let track = rig
         .scan_store
@@ -254,7 +254,7 @@ async fn bulk_review_changes_and_folder_retries_run_as_one_pausable_job() {
     let music = app.config.root_app_dir.join("music");
     plant(&music, "inside/01.flac", "flac_full_01.flac");
     plant(&music, "outside/01.flac", "flac_cjk_01.flac");
-    rig.pause_identification().await;
+    rig.hold_identification().await;
     app.add_library_folder("music", &music).await;
     let album_at = |relative: &str| {
         let track = rig
@@ -486,7 +486,7 @@ async fn a_review_job_step_that_fails_to_record_does_the_review_again() {
     let headers = [("authorization", auth.as_str())];
     let music = app.config.root_app_dir.join("music");
     plant(&music, "album/01.flac", "flac_full_01.flac");
-    rig.pause_identification().await;
+    rig.hold_identification().await;
     app.add_library_folder("music", &music).await;
     let track = rig
         .scan_store
@@ -601,7 +601,7 @@ async fn a_review_job_left_running_by_a_restart_finishes_its_reviews() {
     let headers = [("authorization", auth.as_str())];
     let music = app.config.root_app_dir.join("music");
     plant(&music, "album/01.flac", "flac_full_01.flac");
-    rig.pause_identification().await;
+    rig.hold_identification().await;
     app.add_library_folder("music", &music).await;
     let track = rig
         .scan_store
@@ -734,7 +734,7 @@ async fn a_review_action_on_a_stale_revision_is_refused() {
     let admin = [("authorization", auth.as_str())];
     let music = app.config.root_app_dir.join("music");
     plant(&music, "album-s/01.flac", "flac_full_01.flac");
-    rig.pause_identification().await;
+    rig.hold_identification().await;
     app.add_library_folder("music", &music).await;
     let track = rig
         .scan_store
@@ -954,7 +954,7 @@ async fn a_merge_places_files_on_the_edition_the_album_has() {
         )
         .expect("third track tagged");
         rig.identify.recall_from(one_track_per_title);
-        rig.pause_identification().await;
+        rig.hold_identification().await;
         app.add_library_folder("music", &music).await;
         app.scan_library().await;
         let store = &rig.scan_store;
@@ -1099,7 +1099,7 @@ async fn a_file_that_joins_while_musicbrainz_is_asked_is_placed_next() {
         ],
     )
     .expect("third track tagged");
-    rig.pause_identification().await;
+    rig.hold_identification().await;
     app.add_library_folder("music", &music).await;
     app.scan_library().await;
     let store = &rig.scan_store;

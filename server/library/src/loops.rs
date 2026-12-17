@@ -374,16 +374,12 @@ impl Identification {
                 break;
             }
             // Artist links follow every change of a match, whoever made it,
-            // so they are swept before each claim, paused or not.
+            // so they are swept before each claim.
             if let Err(error) = self.identify_store.sweep_artist_links() {
                 tracing::warn!(%error, "artist link sweep stopped; the next one goes on");
                 drain.store_failed = true;
             }
-            // An administrator's pause stops new claims; a job already
-            // running finishes.
-            if super::activity::identification_paused(&self.db)
-                || !self.settings.identification_readable()
-            {
+            if !self.settings.identification_readable() {
                 break;
             }
             let claimed = self.identify_store.claim(
@@ -576,10 +572,10 @@ impl Identification {
     }
 
     /// Ask MusicBrainz about up to `limit` artist ids the passes found
-    /// disagreeing, unless identification is paused. Shutdown stops the
-    /// lookups; an id not answered stays pending.
+    /// disagreeing. Shutdown stops the lookups; an id not answered stays
+    /// pending.
     async fn resolve_merged_artist_ids(&self, limit: usize, stop: &CancellationToken) {
-        if stop.is_cancelled() || super::activity::identification_paused(&self.db) {
+        if stop.is_cancelled() {
             return;
         }
         tokio::select! {
@@ -596,7 +592,7 @@ impl Identification {
     /// Fetch release documents that albums with an accepted match wait for,
     /// so the artist link sweep can prove their artists.
     async fn fetch_waiting_documents(&self, stop: &CancellationToken) {
-        if stop.is_cancelled() || super::activity::identification_paused(&self.db) {
+        if stop.is_cancelled() {
             return;
         }
         tokio::select! {
@@ -812,6 +808,29 @@ impl Publishing {
 // Background loops on the supervisor, over the tick methods above.
 // ---------------------------------------------------------------------------
 
+/// Start the identify loop on `supervisor`. Its first turn runs at once,
+/// then each queued job wakes it. Called from inside the runtime.
+pub(crate) fn start_identification(
+    services: &LibraryServices,
+    supervisor: &Supervisor,
+) -> Result<(), AlreadyRunning> {
+    let wakeups = &services.setup.wakeups;
+    let mut identification = wakeups.subscribe("identification");
+    identification.mark_changed();
+    supervisor.on_wakeup_blocking(
+        IDENTIFY_JOB,
+        identification,
+        Schedule::new(IDENTIFY_POLL)
+            .with_jitter(IDENTIFY_JITTER)
+            .with_backoff(Duration::from_secs(1), IDENTIFY_BACKOFF_CAP),
+        identify_tick(
+            services.identification.clone(),
+            wakeups.clone(),
+            Handle::current(),
+        ),
+    )
+}
+
 /// Start the library's loops on `supervisor`, the always-on [`LOOPS`].
 /// Called from inside the runtime, after startup recovery.
 pub(crate) fn start_loops(
@@ -838,20 +857,7 @@ pub(crate) fn start_loops(
             handle: handle.clone(),
         },
     )?;
-    let mut identification = setup.wakeups.subscribe("identification");
-    identification.mark_changed();
-    supervisor.on_wakeup_blocking(
-        IDENTIFY_JOB,
-        identification,
-        Schedule::new(IDENTIFY_POLL)
-            .with_jitter(IDENTIFY_JITTER)
-            .with_backoff(Duration::from_secs(1), IDENTIFY_BACKOFF_CAP),
-        identify_tick(
-            services.identification.clone(),
-            setup.wakeups.clone(),
-            handle.clone(),
-        ),
-    )?;
+    start_identification(services, supervisor)?;
     super::contrib::worker::start_upkeep(supervisor, setup.contrib_worker.clone())?;
     crate::jobs::worker::start(setup, services.operations.clone(), supervisor)?;
     super::management::start(services.management.clone(), supervisor)?;
@@ -1137,7 +1143,7 @@ fn loudness_tick(
 }
 
 /// The identify loop's turn: drain every due job. A store error backs the
-/// loop off; a resume wakes it at once.
+/// loop off; a queued job wakes it at once.
 fn identify_tick(
     identification: Identification,
     wakeups: super::scan::watcher::WorkWakeups,

@@ -46358,7 +46358,6 @@
           "priority_band",
           "oldest_backlog_at",
           "provider_unavailable",
-          "control_revision",
           "failure_event_id",
           "failure_at",
           "foreground_operation_count"
@@ -46367,15 +46366,6 @@
           "attention_count": {
             "type": "integer",
             "format": "int64",
-            "minimum": 0
-          },
-          "control_revision": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "Pause switch revision to send back with pause or resume.",
             "minimum": 0
           },
           "deferred_count": {

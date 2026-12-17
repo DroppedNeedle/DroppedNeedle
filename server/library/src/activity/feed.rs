@@ -187,9 +187,6 @@ pub struct ActivityItem {
     pub oldest_backlog_at: Option<f64>,
     /// True while MusicBrainz is unreachable.
     pub provider_unavailable: bool,
-    /// Pause switch revision to send back with pause or resume.
-    #[schema(required = true)]
-    pub control_revision: Option<u64>,
     #[schema(required = true)]
     pub failure_event_id: Option<String>,
     #[schema(required = true)]
@@ -219,7 +216,6 @@ impl ActivityItem {
             priority_band: None,
             oldest_backlog_at: None,
             provider_unavailable: false,
-            control_revision: None,
             failure_event_id: None,
             failure_at: None,
             foreground_operation_count: 0,
@@ -401,11 +397,7 @@ fn failed_scan(run: &ScanRun, counters: &Counters) -> (ActivityItem, WorkItem) {
 
 /// Identification state as the cards spell it.
 fn identification_state(snapshot: &IdentificationSnapshot, failed_counts: bool) -> ActivityState {
-    if snapshot.paused && snapshot.running > 0 {
-        ActivityState::Pausing
-    } else if snapshot.paused {
-        ActivityState::Paused
-    } else if snapshot.running > 0 || snapshot.claimable > 0 {
+    if snapshot.running > 0 || snapshot.claimable > 0 {
         ActivityState::Running
     } else if failed_counts && snapshot.failure.is_some() {
         ActivityState::Failed
@@ -583,7 +575,6 @@ pub fn build(inputs: FeedInputs<'_>) -> LibraryActivity {
         item.priority_band = band.clone();
         item.oldest_backlog_at = ident.started_at;
         item.provider_unavailable = inputs.provider_unavailable;
-        item.control_revision = Some(ident.control_revision);
         item.failure_event_id = failure_id.clone();
         item.failure_at = failure_at;
         item.foreground_operation_count = ident.foreground_operations;

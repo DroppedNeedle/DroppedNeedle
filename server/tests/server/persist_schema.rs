@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 232);
+    assert_eq!(table_names(&connection).len(), 231);
     assert_eq!(
         scalar(
             &connection,
@@ -681,6 +681,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0227_local_tracks_root_depth_index.sql",
         "6ecffae7b9ec88dc0d117fecf81ba829a948cfeb5215d9edbd197f90a5d44aaf",
+    ),
+    (
+        "0228_drop_identification_pause_switch.sql",
+        "7cc65e9ccaad205c3bdd7c37fb138f49ff66e209087b8214b4d0fd7dafc106f7",
     ),
 ];
 
@@ -6022,44 +6026,92 @@ fn weekly_sets_upgrade_adds_three_empty_tables() {
     );
 }
 
-/// 0173 drops the loop liveness table, rows and all, and changes nothing
-/// else: the supervisor keeps that state in memory.
+/// Migrations that drop a table, rows and all, change nothing else. 0173
+/// drops the loop liveness table (the supervisor keeps that state in
+/// memory); 0228 drops the identification pause switch, and the claim
+/// finds a job on an upgraded database that was paused.
 #[test]
-fn durable_loops_upgrade_drops_the_table() {
-    let dir = ScratchDir::new("drop-durable-loops-upgrade");
-    let path = dir.join("app.db");
-    let at = MIGRATIONS
-        .iter()
-        .position(|migration| migration.version == 173)
-        .unwrap();
-    let connection = migrate(
-        Connection::open(&path).unwrap(),
-        &Chain::new(&MIGRATIONS[..at], None),
-    )
-    .unwrap();
-    assert_eq!(scalar(&connection, "PRAGMA user_version"), 172);
-    connection
-        .execute_batch(
+fn table_drop_upgrades_drop_only_their_table() {
+    type Case<'a> = (i64, &'a str, &'a str, fn(&Connection));
+    let cases: [Case; 2] = [
+        (
+            173,
+            "durable_loops",
             "INSERT INTO durable_loops (name, state, last_heartbeat_at, last_error, updated_at)
                  VALUES ('wal-checkpoint', 'running', 5, NULL, 5),
-                        ('precache', 'failed', 6, 'PANICKED', 6);
-             INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'One', 1);",
+                        ('precache', 'failed', 6, 'PANICKED', 6);",
+            |_| {},
+        ),
+        (
+            228,
+            "library_work_control",
+            "UPDATE library_work_control SET state = 'paused', requested_at = 5,
+                 requested_by_user_id = 'u1', row_revision = 2
+                 WHERE queue_kind = 'identification';
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                 album_artist_id, grouping_source, created_at, updated_at)
+                 VALUES ('album', 'r', 'album', 'Album', 'album',
+                     '00000000-0000-4000-8000-000000000002', 'automatic', 1, 1);
+             INSERT INTO library_identify_jobs (id, local_album_id, kind, priority, state,
+                 input_revision, idempotency_key, created_at, updated_at)
+                 VALUES ('job', 'album', 'automatic', 10, 'queued', 'rev', 'key', 1, 1);",
+            |connection| {
+                let claim = droppedneedle_library::test_support::statement_files()
+                    .into_iter()
+                    .flat_map(|file| file.declared)
+                    .find_map(|declared| match declared {
+                        Declared::Statement(one)
+                            if one.name()
+                                == "droppedneedle_library::identify::sql::NEXT_CLAIMABLE_JOB" =>
+                        {
+                            Some(one.text().to_owned())
+                        }
+                        _ => None,
+                    })
+                    .expect("NEXT_CLAIMABLE_JOB must be registered");
+                assert_eq!(
+                    texts(connection, &format!("SELECT id FROM ({claim})"), [10]),
+                    ["job"],
+                    "the claim finds the job on the upgraded database"
+                );
+            },
+        ),
+    ];
+    for (version, table, seed, after) in cases {
+        let dir = ScratchDir::new("drop-table-upgrade");
+        let path = dir.join("app.db");
+        let at = MIGRATIONS
+            .iter()
+            .position(|migration| migration.version == version)
+            .unwrap_or_else(|| panic!("migration {version} must be registered"));
+        let connection = migrate(
+            Connection::open(&path).unwrap(),
+            &Chain::new(&MIGRATIONS[..at], None),
         )
         .unwrap();
-    let mut before_schema = schema_rows(&connection);
-    let users = table_rows(&connection, "auth_users", "rowid, *");
-    drop(connection);
+        assert_eq!(scalar(&connection, "PRAGMA user_version"), version - 1);
+        connection
+            .execute_batch(
+                "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'One', 1);",
+            )
+            .unwrap();
+        connection.execute_batch(seed).unwrap();
+        let mut before_schema = schema_rows(&connection);
+        let users = table_rows(&connection, "auth_users", "rowid, *");
+        drop(connection);
 
-    migrate_file(&path, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
-    let connection = Connection::open(&path).unwrap();
-    assert_eq!(scalar(&connection, "PRAGMA user_version"), 173);
-    assert_eq!(table_rows(&connection, "auth_users", "rowid, *"), users);
-    before_schema.retain(|(_, _, table, _)| table != "durable_loops");
-    assert_eq!(
-        schema_rows(&connection),
-        before_schema,
-        "the table is gone and nothing else changes"
-    );
+        migrate_file(&path, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+        let connection = Connection::open(&path).unwrap();
+        assert_eq!(scalar(&connection, "PRAGMA user_version"), version);
+        assert_eq!(table_rows(&connection, "auth_users", "rowid, *"), users);
+        before_schema.retain(|(_, _, owner, _)| owner != table);
+        assert_eq!(
+            schema_rows(&connection),
+            before_schema,
+            "{version}: the table is gone and nothing else changes"
+        );
+        after(&connection);
+    }
 }
 
 /// 0174 fills `local_albums.primary_format` from each album's indexed
@@ -7890,7 +7942,6 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("library_track_management_state", "local_track_id", "local_tracks", "RESTRICT"),
     ("library_track_recordings", "local_track_id", "local_tracks", "CASCADE"),
     ("library_user_album_plays", "local_album_id", "local_albums", "CASCADE"),
-    ("library_work_control", "requested_by_user_id", "auth_users", "SET NULL"),
     ("local_album_aliases", "local_album_id", "local_albums", "RESTRICT"),
     ("local_album_artists", "local_album_id", "local_albums", "RESTRICT"),
     ("local_album_artists", "local_artist_id", "local_artists", "RESTRICT"),
@@ -8354,7 +8405,7 @@ fn state_columns() -> Vec<StateColumn> {
     use droppedneedle_kernel::jobs::queue::State as QueueState;
     use droppedneedle_kernel::layouts::PageKey;
     use droppedneedle_kernel::runtime_config::ingest::IngestOutcome;
-    use droppedneedle_library::activity::store::{EventStream, QueueSwitch};
+    use droppedneedle_library::activity::store::EventStream;
     use droppedneedle_library::catalog_actions::ActionKind;
     use droppedneedle_library::contrib::models::{
         AttemptState as IdentificationAttemptState, ContributionState, ResultSource,
@@ -8561,7 +8612,6 @@ fn state_columns() -> Vec<StateColumn> {
         state("library_scan_runs", "resume_phase", &ScanPhase::ALL, ScanPhase::as_str),
         state("library_scan_runs", "state", &ScanState::ALL, ScanState::as_str),
         state("library_scan_runs", "trigger", &ScanTrigger::ALL, ScanTrigger::as_str),
-        state("library_work_control", "state", &QueueSwitch::ALL, QueueSwitch::as_str),
         state("local_album_aliases", "kind", &AlbumAliasKind::ALL, AlbumAliasKind::as_str),
         state("local_album_artwork", "source", &ArtworkSource::ALL, ArtworkSource::as_str),
         state("local_album_external_identities", "decision_source", &DecisionSource::ALL, DecisionSource::as_str),
@@ -8617,7 +8667,6 @@ const NOT_STATE: &[(&str, &str, &str)] = &[
     ("library_management_baselines", "restore_status", "v2's, carried by the upgrade; nothing reads it"),
     ("library_management_blobs", "kind", "v2's, carried by the upgrade; nothing reads it"),
     ("library_management_metadata_snapshots", "entity_kind", "a provider's entity type"),
-    ("library_work_control", "queue_kind", "the row's key; its CHECK allows one value"),
     ("local_album_artists", "role", "credits carried from v2 keep v2's role names"),
     ("local_album_external_identities", "provider_source_mode", "v2's, carried by the upgrade; nothing reads it"),
     ("local_artist_external_identities", "provider_source_mode", "v2's, carried by the upgrade; nothing reads it"),

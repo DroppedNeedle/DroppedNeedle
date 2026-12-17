@@ -129,7 +129,6 @@ library_recycle_bin_empties kept: who did a library or admin task, for its histo
 library_scan_confirmed_scopes kept: who did a library or admin task, for its history
 library_scan_runs kept: who did a library or admin task, for its history
 library_track_hand_matches kept: who did a library or admin task, for its history
-library_work_control kept: who did a library or admin task, for its history
 local_album_external_identities kept: who did a library or admin task, for its history
 local_artist_external_identities kept: who did a library or admin task, for its history
 local_entity_source_links kept: who did a library or admin task, for its history

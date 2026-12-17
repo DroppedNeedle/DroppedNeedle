@@ -779,7 +779,7 @@ async fn an_artist_whose_files_carry_a_merged_id_is_linked_and_kept() {
     let app = &rig.app;
     let auth = app.login_admin().await;
     let headers = [("authorization", auth.as_str())];
-    let paused = rig.pause_identification().await;
+    rig.hold_identification().await;
     let music = app.config.root_app_dir.join("music");
     let one = |value: &str| vec![value.to_owned()];
     let tag = |file: &Path, number: usize, album: &str, id: &str, recording: &str| {
@@ -905,7 +905,7 @@ async fn an_artist_whose_files_carry_a_merged_id_is_linked_and_kept() {
             disambiguation: None,
         },
     );
-    rig.resume_identification(paused).await;
+    rig.release_identification();
     let link = format!(
         "SELECT provider_artist_id || ' ' || decision_source \
          FROM local_artist_external_identities WHERE local_artist_id = '{artist}'"
@@ -1547,7 +1547,7 @@ async fn hand_match_album(rig: &Rig, folder: &str) -> HandMatchAlbum {
         ],
     )
     .expect("third track tagged");
-    let paused_at = rig.pause_identification().await;
+    rig.recall_tagged();
     app.add_library_folder("music", &music).await;
     let tracks: Vec<String> = (1..=3)
         .map(|number| {
@@ -1570,11 +1570,6 @@ async fn hand_match_album(rig: &Rig, folder: &str) -> HandMatchAlbum {
     }
     let fit = tagged_release(&rig.identify_store, &album);
     assert_eq!(fit.tracks.len(), 3);
-    rig.identify.set_recall(RecallResult {
-        releases: vec![fit.clone()],
-        ..RecallResult::default()
-    });
-    rig.resume_identification(paused_at).await;
     rig.identified(&album, 1).await;
     let auth = app.login_admin().await;
     let headers = [("authorization", auth.as_str())];
@@ -2484,7 +2479,7 @@ async fn a_curator_uses_an_edition_no_junk_tagged_file_fits() {
         )
         .expect("junk tags saved");
     }
-    let paused_at = rig.pause_identification().await;
+    rig.hold_identification().await;
     app.add_library_folder("music", &music).await;
     let tracks: Vec<String> = (1..=3)
         .map(|number| {
@@ -2528,7 +2523,7 @@ async fn a_curator_uses_an_edition_no_junk_tagged_file_fits() {
             ..RecallResult::default()
         }
     });
-    rig.resume_identification(paused_at).await;
+    rig.release_identification();
     rig.identified(&album, 1).await;
     pasted.store(true, std::sync::atomic::Ordering::SeqCst);
 
@@ -3088,7 +3083,7 @@ async fn a_carried_library_fetches_its_release_documents_and_keeps_its_links() {
     const ARTIST: &str = "33333333-3333-4333-8333-333333333333";
     const GROUP: &str = "44444444-4444-4444-8444-444444444444";
     let rig = Rig::start("lib-carried-documents").await;
-    let paused = rig.pause_identification().await;
+    rig.hold_identification().await;
     let music = rig.app.config.root_app_dir.join("music");
     plant(&music, "a/01.flac", "flac_full_01.flac");
     plant(&music, "b/01.flac", "flac_full_01.flac");
@@ -3111,6 +3106,9 @@ async fn a_carried_library_fetches_its_release_documents_and_keeps_its_links() {
         .clone();
     drop(db);
 
+    // MusicBrainz is slow to send release documents, so the first sweep
+    // after the restart finds them missing.
+    rig.identify.hold_documents();
     // The rows as the upgrade leaves them: matches, track mappings and the
     // artist's link carried, no release document, proof or queued job, and
     // no file artist ids on the carried credits.
@@ -3211,7 +3209,7 @@ async fn a_carried_library_fetches_its_release_documents_and_keeps_its_links() {
         })),
     );
     rig.identify.set_document(REL_2, ReleaseAnswer::Missing);
-    rig.resume_identification(paused).await;
+    rig.identify.answer_documents();
     let proved = format!("{album_a} projected CREDITS_LINE_UP");
     let offered = format!(
         "SELECT local_album_id FROM library_identify_jobs WHERE local_album_id = '{album_b}'"

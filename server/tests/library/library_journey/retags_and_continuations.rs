@@ -2847,7 +2847,7 @@ async fn retag_pairs_list_join_and_dismiss() {
     for folder in folders {
         plant(&music, &format!("{folder}/01.flac"), "flac_full_01.flac");
     }
-    rig.pause_identification().await;
+    rig.hold_identification().await;
     app.add_library_folder("music", &music).await;
     app.scan_library().await;
     let track = |folder: &str| {
@@ -3493,7 +3493,7 @@ async fn a_retag_join_keeps_a_persons_decline() {
     for folder in ["a-old", "a-new", "b-old", "b-new"] {
         plant(&music, &format!("{folder}/01.flac"), "flac_full_01.flac");
     }
-    let paused = rig.pause_identification().await;
+    rig.hold_identification().await;
     app.add_library_folder("music", &music).await;
     app.scan_library().await;
     let track = |folder: &str| {
@@ -3641,7 +3641,7 @@ async fn a_retag_join_keeps_a_persons_decline() {
         "a person's match on the new row ends the decline"
     );
 
-    rig.resume_identification(paused).await;
+    rig.release_identification();
     rig.identification_idle(&a_new).await;
     assert_eq!(
         state(&a_new),
