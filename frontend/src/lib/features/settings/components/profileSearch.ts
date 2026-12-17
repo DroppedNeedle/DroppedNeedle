@@ -2,7 +2,15 @@
 // line and icon for the menu, and each block's row title and icon. Where each
 // block lives is in `state/settingsPages.ts`.
 import {
+	AudioLines,
 	AtSign,
+	Eye,
+	History,
+	Radio,
+	Share2,
+	Smartphone,
+	Star,
+	Ticket,
 	CalendarDays,
 	Code,
 	Compass,
@@ -21,6 +29,10 @@ import {
 	UserRound,
 	Waypoints
 } from 'lucide-svelte';
+import JellyfinIcon from '$lib/media/icons/JellyfinIcon.svelte';
+import NavidromeIcon from '$lib/media/icons/NavidromeIcon.svelte';
+import PlexIcon from '$lib/media/icons/PlexIcon.svelte';
+import SpotifyIcon from '$lib/media/icons/SpotifyIcon.svelte';
 import {
 	PROFILE_BLOCKS,
 	PROFILE_SECTIONS,
@@ -28,7 +40,7 @@ import {
 	type ProfileBlockId,
 	type ProfileSectionId
 } from '../state/settingsPages';
-import { findSettings, type RowIcon, type SearchArea, type SearchBlock } from './blockSearch';
+import type { RowIcon, SearchArea, SearchBlock } from './blockSearch';
 
 interface SectionCode {
 	/** What the section is for, under its title and in the menu on a phone. */
@@ -100,6 +112,85 @@ const SEARCH: Record<ProfileBlockId, SearchBlock> = {
 		label: 'Lists on rotation',
 		icon: ListRestart,
 		words: 'playlists monday rotation'
+	},
+	'my-listenbrainz': {
+		label: 'ListenBrainz',
+		icon: RadioTower,
+		words: 'scrobble scrobbling link token account recommendations',
+		settings: [['Scrobble to ListenBrainz'], ['User token'], ['Also import my listening history']]
+	},
+	'my-lastfm': {
+		label: 'Last.fm',
+		icon: Radio,
+		words: 'scrobble scrobbling link account now playing lastfm',
+		settings: [['Scrobble to Last.fm'], ['Last.fm API key', 'shared secret']]
+	},
+	'navidrome-scrobbles': {
+		label: 'Navidrome sends them',
+		icon: AudioLines,
+		words: 'navidrome scrobbles external twice handle'
+	},
+	'now-playing': {
+		label: 'Now Playing',
+		icon: Eye,
+		words: 'visibility activity listening others see hide privacy'
+	},
+	'listening-history': {
+		label: 'Listening history',
+		icon: History,
+		words: 'listens import export file listenbrainz forget',
+		settings: [
+			['Import from ListenBrainz'],
+			['Add a ListenBrainz export file', 'upload zip'],
+			['Forget my history', 'delete clear erase']
+		]
+	},
+	'my-navidrome': {
+		label: 'Navidrome',
+		icon: NavidromeIcon,
+		words: 'media server account link plays',
+		settings: [['Music folders', 'navidrome folders catalog']]
+	},
+	'my-jellyfin': {
+		label: 'Jellyfin',
+		icon: JellyfinIcon,
+		words: 'media server account link plays'
+	},
+	'my-plex': { label: 'Plex', icon: PlexIcon, words: 'media server account link plays' },
+	'my-spotify': {
+		label: 'Spotify',
+		icon: SpotifyIcon,
+		words: 'playlists liked songs import sync account link'
+	},
+	'my-app-passwords': {
+		label: 'App-passwords',
+		icon: Ticket,
+		words: 'connect apps password revoke device symfonium finamp'
+	},
+	'connect-app': {
+		label: 'Connect an app',
+		icon: Smartphone,
+		words: 'server address url opensubsonic subsonic jellyfin apps streaming'
+	},
+	'public-playlists': {
+		label: "Other people's playlists",
+		icon: ListMusic,
+		words: 'public playlists apps shared others'
+	},
+	'my-share-links': {
+		label: 'Share links',
+		icon: Share2,
+		words: 'share link guest expire delete'
+	},
+	libraries: {
+		label: 'Libraries',
+		icon: Library,
+		words: 'songs albums artists counts sources local files'
+	},
+	'shared-ratings': {
+		label: 'One rating for every copy',
+		icon: Star,
+		words: 'share ratings copies stars recording'
 	}
 };
 
@@ -119,12 +210,7 @@ export const PROFILE_AREA: SearchArea<ProfileBlockId> = {
 	opens: () => true,
 	place: (block) => {
 		const page = PROFILE_SECTIONS[PROFILE_BLOCKS[block]].label;
-		return { page, where: `Profile / ${page}` };
+		return { page, words: 'profile', where: `Profile / ${page}` };
 	},
 	href: profileHref
 };
-
-/** What "Search settings" finds on Profile. */
-export function searchProfile(query: string) {
-	return findSettings(query, [PROFILE_AREA]);
-}

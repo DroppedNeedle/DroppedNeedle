@@ -1,8 +1,8 @@
 <script lang="ts">
+	import { profileHref } from '$lib/features/settings/state/settingsPages';
 	import type { TopSong, ResolvedTrack } from '$lib/features/artist/queries/types';
 	import type { QueueItem, SourceType } from '$lib/features/player/playback/types';
 	import { getResolvedTracksQuery } from '$lib/features/library/queries/LibraryQueries.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 	import { getCoverUrl } from '$lib/utils/errorHandling';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
@@ -109,7 +109,7 @@
 		<Card padding="md" class="flex-1 text-center">
 			<div class="my-auto">
 				<p class="text-muted text-sm">Connect a music service to see popular songs</p>
-				<Button variant="primary" size="xs" href={withBasePath('/profile#scrobbling')} class="mt-2">
+				<Button variant="primary" size="xs" href={profileHref('my-listenbrainz')} class="mt-2">
 					Configure
 				</Button>
 			</div>

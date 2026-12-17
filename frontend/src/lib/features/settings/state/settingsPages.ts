@@ -242,7 +242,22 @@ const profileBlocks = {
 	'weekly-set': 'discover',
 	'weekly-mix': 'discover',
 	'app-playlists': 'discover',
-	rotation: 'discover'
+	rotation: 'discover',
+	'my-listenbrainz': 'scrobbling',
+	'my-lastfm': 'scrobbling',
+	'navidrome-scrobbles': 'scrobbling',
+	'now-playing': 'scrobbling',
+	'listening-history': 'scrobbling',
+	'my-navidrome': 'accounts',
+	'my-jellyfin': 'accounts',
+	'my-plex': 'accounts',
+	'my-spotify': 'accounts',
+	'my-app-passwords': 'apps',
+	'connect-app': 'apps',
+	'public-playlists': 'apps',
+	'my-share-links': 'apps',
+	libraries: 'music',
+	'shared-ratings': 'music'
 } satisfies Record<string, ProfileSectionId>;
 
 export type ProfileBlockId = keyof typeof profileBlocks;
@@ -263,12 +278,11 @@ export function isProfileBlock(id: string): id is ProfileBlockId {
 // each leads now.
 const PROFILE_MOVED: Record<string, ProfileSectionId | ProfileBlockId> = {
 	sessions: 'signed-in',
-	'connect-apps': 'apps',
+	'connect-apps': 'my-app-passwords',
 	'connected-services': 'accounts',
 	'media-accounts': 'accounts',
-	'navidrome-music-folders': 'accounts',
-	spotify: 'accounts',
-	libraries: 'music'
+	'navidrome-music-folders': 'my-navidrome',
+	spotify: 'my-spotify'
 };
 
 export interface ProfileTarget {
@@ -290,7 +304,8 @@ export function profileTarget(hash: string): ProfileTarget | null {
 
 /** The in-app path of a Profile section or block, before the base path. */
 export function profilePath(id: ProfileSectionId | ProfileBlockId): string {
-	return `/profile#${id}`;
+	// The one place the address is written; lint refuses it anywhere else.
+	return `/profile${'#'}${id}`;
 }
 
 /** A Profile section's or block's link, base path included, for an `href` or `goto`. */

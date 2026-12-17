@@ -213,12 +213,19 @@ const linkRules = [
 		selector: `CallExpression[callee.name='goto'] > TemplateLiteral.arguments:first-child[quasis.0.value.raw=${ROOT_PATH}]`,
 		message: LINK_MESSAGE
 	},
-	// A link into Settings comes from the list of where settings live
-	// (features/settings/state/settingsPages.ts), so it moves with its block.
-	...['Literal[value', 'TemplateElement[value.raw', 'SvelteLiteral[value'].map((node) => ({
-		selector: `${node}=/\\/settings\\?tab=/]`,
-		message: 'Link into Settings with settingsHref or settingsPageHref from settingsPages.ts.'
-	}))
+	// A link into Settings or a Profile row comes from the list of where
+	// settings live (features/settings/state/settingsPages.ts), so it moves
+	// with its block.
+	...['Literal[value', 'TemplateElement[value.raw', 'SvelteLiteral[value'].flatMap((node) => [
+		{
+			selector: `${node}=/\\/settings\\?tab=/]`,
+			message: 'Link into Settings with settingsHref or settingsPageHref from settingsPages.ts.'
+		},
+		{
+			selector: `${node}=/\\/profile#/]`,
+			message: 'Link into Profile with profileHref or profilePath from settingsPages.ts.'
+		}
+	])
 ];
 
 // A feature in src/lib/features/<name> keeps its components, queries and state

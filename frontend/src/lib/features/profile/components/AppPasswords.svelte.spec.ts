@@ -70,7 +70,7 @@ vi.mock('$lib/stores/authStore.svelte', () => ({
 
 vi.mock('$lib/stores/toast', () => ({ toastStore: { show: vi.fn() } }));
 
-import ProfileConnectApps from './ProfileConnectApps.svelte';
+import AppPasswords from './AppPasswords.svelte';
 
 beforeEach(() => {
 	h.isAdmin = false;
@@ -97,11 +97,9 @@ beforeEach(() => {
 	vi.clearAllMocks();
 });
 
-describe('ProfileConnectApps.svelte', () => {
+describe('AppPasswords.svelte', () => {
 	it('reveals the created secret exactly once', async () => {
-		await render(ProfileConnectApps);
-		// with app-passwords made, the list starts folded
-		await page.getByRole('button', { name: /App-passwords/ }).click();
+		await render(AppPasswords);
 		await page.getByLabelText('New app-password name').fill('Finamp (tablet)');
 		await page.getByRole('button', { name: 'Create' }).click();
 		await expect
@@ -114,8 +112,7 @@ describe('ProfileConnectApps.svelte', () => {
 	});
 
 	it('confirms before revoking, then revokes on confirm', async () => {
-		await render(ProfileConnectApps);
-		await page.getByRole('button', { name: /App-passwords/ }).click();
+		await render(AppPasswords);
 		// the row action only opens the dialog; nothing is revoked yet
 		await page.getByRole('button', { name: 'Revoke Symfonium (phone)' }).click();
 		await expect.element(page.getByText(/Revoke "Symfonium \(phone\)"\?/)).toBeInTheDocument();

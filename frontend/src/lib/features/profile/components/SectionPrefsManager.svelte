@@ -19,10 +19,13 @@
 	} from '$lib/features/settings/queries/section-prefs.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
-	import { withBasePath } from '$lib/utils/basePath';
 	import Button from '$lib/ui/Button.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
-	import { settingsHref, type SettingsBlockId } from '$lib/features/settings/state/settingsPages';
+	import {
+		profileHref,
+		type SettingsBlockId,
+		settingsHref
+	} from '$lib/features/settings/state/settingsPages';
 
 	let { page }: { page: SectionPage } = $props();
 
@@ -116,7 +119,7 @@
 	// an admin's settings tab, so a member is told to ask instead.
 	function connectLink(requires: string): { href: string; label: string } | null {
 		if (requires === 'listenbrainz') {
-			return { href: withBasePath('/profile#scrobbling'), label: 'Connect ListenBrainz' };
+			return { href: profileHref('my-listenbrainz'), label: 'Connect ListenBrainz' };
 		}
 		const href = authStore.isAdmin ? settingsFor(requires) : null;
 		return href ? { href, label: 'Open settings' } : null;

@@ -3,13 +3,13 @@
 	Services. People link their own account on their profile.
 -->
 <script lang="ts">
+	import { profileHref } from '$lib/features/settings/state/settingsPages';
 	import { SECRET_MASK } from '$lib/ui/secretMask';
 	import {
 		createSaveLastFmSettingsMutation,
 		createVerifyLastFmMutation,
 		getLastFmSettingsQuery
 	} from '$lib/features/settings/queries/SectionSettingsQueries.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 	import { ExternalLink } from 'lucide-svelte';
 	import { outsideLink } from '$lib/ui/outsideLink';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
@@ -44,7 +44,7 @@
 		<div class="flex flex-col gap-4">
 			<p class="text-sm text-muted">
 				One key for everyone, so people can link Last.fm on their
-				<a href={withBasePath('/profile')} class="link link-primary">profile</a>. Leave it empty and
+				<a href={profileHref('my-lastfm')} class="link link-primary">profile</a>. Leave it empty and
 				each person adds their own.
 			</p>
 			<div class="grid gap-4 md:grid-cols-2">

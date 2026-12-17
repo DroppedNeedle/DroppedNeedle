@@ -144,6 +144,9 @@ describe('the sync band', () => {
 
 		await expect
 			.poll(() => toast.mock.calls.at(-1)?.[0])
-			.toEqual({ message: "Spotify isn't connected. Connect it on your Profile.", type: 'error' });
+			.toEqual({
+				message: "Spotify isn't connected. Connect it in Profile > Linked accounts.",
+				type: 'error'
+			});
 	});
 });

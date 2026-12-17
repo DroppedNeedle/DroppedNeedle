@@ -4,6 +4,7 @@
 	own Spotify account on their profile.
 -->
 <script lang="ts">
+	import { profileHref } from '$lib/features/settings/state/settingsPages';
 	import { v3 } from '$lib/api/v3/endpoint';
 	import { SECRET_MASK } from '$lib/ui/secretMask';
 	import { getApiUrl } from '$lib/api/api-utils';
@@ -12,7 +13,6 @@
 		getSpotifySettingsQuery
 	} from '$lib/features/settings/queries/SectionSettingsQueries.svelte';
 	import { getSpotifyRedirectUriQuery } from '$lib/features/playlists/queries/spotify.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 	import { Copy, ExternalLink, TriangleAlert } from 'lucide-svelte';
 	import { outsideLink } from '$lib/ui/outsideLink';
 	import Button from '$lib/ui/Button.svelte';
@@ -72,7 +72,7 @@
 		<div class="flex flex-col gap-4">
 			<p class="text-sm text-muted">
 				One Spotify app for everyone. Each person links their own account on their
-				<a href={withBasePath('/profile')} class="link link-primary">profile</a> to import playlists.
+				<a href={profileHref('my-spotify')} class="link link-primary">profile</a> to import playlists.
 			</p>
 			<Card variant="note" tone="warning" padding="sm">
 				<p class="flex items-start gap-2 text-sm">

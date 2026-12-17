@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { profileHref } from '$lib/features/settings/state/settingsPages';
 	import { goto } from '$app/navigation';
 	import {
 		LoaderCircle,
@@ -176,7 +177,7 @@
 						<TriangleAlert class="sp-status__icon" aria-hidden="true" />
 						<p class="min-w-0 flex-1">
 							{notConnected
-								? 'Spotify is not connected. Go to your profile to link your account.'
+								? 'Spotify is not connected. Link it in Profile > Linked accounts.'
 								: (providerUnavailableMessage(playlistsQuery.error) ??
 									'Failed to load Spotify playlists.')}
 						</p>
@@ -187,7 +188,7 @@
 								variant="primary"
 								size="display"
 								icon={UserRound}
-								href={withBasePath('/profile')}
+								href={profileHref('my-spotify')}
 							>
 								Go to Profile
 							</Button>

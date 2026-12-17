@@ -26,9 +26,10 @@
 	import SettingsRail from '$lib/features/settings/components/SettingsRail.svelte';
 	import SettingsSearchResults from '$lib/features/settings/components/SettingsSearchResults.svelte';
 	import { landOn, stopLanding } from '$lib/features/settings/components/settingsLanding';
+	import { findSettings, type SearchArea } from '$lib/features/settings/components/blockSearch';
 	import {
-		PROFILE_SECTION_CODE,
-		searchProfile
+		PROFILE_AREA,
+		PROFILE_SECTION_CODE
 	} from '$lib/features/settings/components/profileSearch';
 	import {
 		PROFILE_BLOCKS,
@@ -73,7 +74,18 @@
 	);
 	let query = $state('');
 	const searching = $derived(query.trim().length > 0);
-	const matches = $derived(searchProfile(query));
+	// An admin finds Settings' rows too. Their words load the first time an
+	// admin searches; a member never loads them.
+	let settingsArea = $state.raw<SearchArea | null>(null);
+	$effect(() => {
+		if (!searching || !authStore.isAdmin || settingsArea) return;
+		void import('$lib/features/settings/components/settingsSearch').then(
+			(words) => (settingsArea = words.settingsArea(true))
+		);
+	});
+	const matches = $derived(
+		findSettings(query, settingsArea ? [PROFILE_AREA, settingsArea] : [PROFILE_AREA])
+	);
 	let pane = $state<HTMLElement | null>(null);
 
 	// A section picked lower down the page starts at its top.
@@ -148,7 +160,7 @@
 		} else {
 			toastStore.show({ message: 'Spotify connection failed. Please try again.', type: 'error' });
 		}
-		void goto(profileHref('accounts'), { replaceState: true, noScroll: true, keepFocus: true });
+		void goto(profileHref('my-spotify'), { replaceState: true, noScroll: true, keepFocus: true });
 	});
 </script>
 

@@ -63,6 +63,6 @@ describe('SectionStateLine', () => {
 		await show({ key: KEY, zone: ZONE, state: 'needs_link', source: 'listenbrainz' });
 		await expect
 			.element(page.getByRole('link', { name: 'Connect ListenBrainz' }))
-			.toHaveAttribute('href', expect.stringMatching(/\/profile#scrobbling$/));
+			.toHaveAttribute('href', expect.stringMatching(/\/profile#my-listenbrainz$/));
 	});
 });

@@ -44,7 +44,7 @@ const LEGACY_MOCK_SPECS = [
 	'lib/features/player/state/player.spec.ts',
 	'lib/features/player/state/scrobble.spec.ts',
 	'lib/features/player/state/scrobble.svelte.spec.ts',
-	'lib/features/profile/components/ProfileConnectApps.svelte.spec.ts',
+	'lib/features/profile/components/AppPasswords.svelte.spec.ts',
 	'lib/features/profile/queries/ScrobblePreferencesQuery.spec.ts',
 	'lib/features/profile/queries/SessionsQuery.spec.ts',
 	'lib/features/remote-library/queries/SourcePlaylistMutations.spec.ts',

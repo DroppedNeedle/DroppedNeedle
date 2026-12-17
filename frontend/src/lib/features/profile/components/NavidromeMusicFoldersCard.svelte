@@ -1,3 +1,7 @@
+<!--
+	Which of the shared Navidrome server's music folders appear in the
+	person's catalog, inside Profile's Navidrome row, with its own Save.
+-->
 <script lang="ts">
 	import { getRemoteFoldersQuery } from '$lib/features/remote-library/queries/RemoteQueries.svelte';
 	import { createSaveRemoteFoldersMutation } from '$lib/features/remote-library/queries/RemoteMutations.svelte';
@@ -64,9 +68,10 @@
 	}
 </script>
 
-<p class="mb-3 text-sm text-muted">
-	Choose which Navidrome folders appear in your DroppedNeedle catalog.
-</p>
+<div>
+	<h4 class="dn-set-kicker">Music folders</h4>
+	<p class="mt-1 text-sm text-muted">Which Navidrome folders appear in your catalog.</p>
+</div>
 
 <QueryBoundary query={section} what="your music folder choice">
 	{#snippet children(draft)}

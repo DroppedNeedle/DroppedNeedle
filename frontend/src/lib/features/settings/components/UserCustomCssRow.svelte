@@ -55,7 +55,7 @@
 			{#snippet children(css)}
 				<p class="text-sm text-muted">{described(css)}</p>
 				{#if css.has_css && !css.enabled}
-					<p class="text-xs text-muted">They can turn it back on in Profile.</p>
+					<p class="text-xs text-muted">They can turn it back on in Profile > Appearance.</p>
 				{/if}
 			{/snippet}
 		</QueryBoundary>

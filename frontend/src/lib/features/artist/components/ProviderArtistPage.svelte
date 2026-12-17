@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { profileHref } from '$lib/features/settings/state/settingsPages';
 	import { goto } from '$app/navigation';
 	import { ApiError } from '$lib/api/errors';
 	import { useDiscoverActivity } from '$lib/features/discover/queries/DiscoverDemand.svelte';
@@ -686,7 +687,7 @@
 							<span>
 								{sourceNoticeParts[0]}{#if sourceNoticeParts.length > 1}<a
 										class="link font-semibold"
-										href={withBasePath('/profile#scrobbling')}
+										href={profileHref('my-listenbrainz')}
 									>
 										{SCROBBLING_PLACE}
 									</a>{sourceNoticeParts[1]}{/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { profileHref } from '$lib/features/settings/state/settingsPages';
 	import type {
 		RemoteAccountMode,
 		RemotePlaylist
@@ -16,7 +17,6 @@
 	import { reveal } from '$lib/actions/reveal';
 	import FritEdge from '$lib/ui/FritEdge.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
 
@@ -43,6 +43,14 @@
 		errorCode = '',
 		onretry
 	}: Props = $props();
+
+	// This server's row in Profile > Linked accounts.
+	const ACCOUNT_BLOCKS: Record<string, 'my-navidrome' | 'my-jellyfin' | 'my-plex'> = {
+		Navidrome: 'my-navidrome',
+		Jellyfin: 'my-jellyfin',
+		Plex: 'my-plex'
+	};
+	const accountBlock = $derived(ACCOUNT_BLOCKS[sourceLabel] ?? 'accounts');
 
 	let totalCount = $derived(playlists.length);
 	let importedCount = $derived(playlists.filter((playlist) => playlist.is_imported).length);
@@ -170,12 +178,7 @@
 					</Button>
 				{/if}
 				{#if (!hasError && (accountMode === 'shared' || totalCount === 0)) || relinkRequired}
-					<Button
-						variant="outline"
-						size="display-sm"
-						icon={Link2}
-						href={withBasePath('/profile#media-accounts')}
-					>
+					<Button variant="outline" size="display-sm" icon={Link2} href={profileHref(accountBlock)}>
 						{relinkRequired
 							? `Reconnect ${sourceLabel}`
 							: accountMode === 'linked'

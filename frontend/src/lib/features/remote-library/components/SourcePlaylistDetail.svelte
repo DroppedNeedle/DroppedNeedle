@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { profileHref } from '$lib/features/settings/state/settingsPages';
 	import { ApiError } from '$lib/api/errors';
 	import BackButton from '$lib/ui/BackButton.svelte';
 	import { createSourcePlaylistImportMutation } from '$lib/features/remote-library/queries/source-playlists.svelte';
@@ -86,9 +87,7 @@
 						: "Couldn't load this playlist."}
 			</span>
 			{#if relinkRequired}
-				<Button variant="primary" size="sm" href={withBasePath('/profile#media-accounts')}>
-					Reconnect
-				</Button>
+				<Button variant="primary" size="sm" href={profileHref(`my-${source}`)}>Reconnect</Button>
 			{:else if notFound}
 				<Button variant="primary" size="sm" href={withBasePath(backFallback)}>
 					Back to playlists
@@ -141,7 +140,7 @@
 				{#if importRelinkRequired}
 					<p class="text-sm text-error">
 						Reconnect the linked account to continue.
-						<a class="link font-medium" href={withBasePath('/profile#media-accounts')}>Reconnect</a>
+						<a class="link font-medium" href={profileHref(`my-${source}`)}>Reconnect</a>
 					</p>
 				{/if}
 			</div>

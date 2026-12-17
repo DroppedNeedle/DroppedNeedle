@@ -1,5 +1,6 @@
 <!--
-	The person's switch for sharing ratings across copies, on Profile.
+	The person's switch for sharing ratings across copies, on its row in
+	Profile > Your music.
 	Turning it on first reads how many recordings have copies rated
 	differently and asks only when there are some; turning it off saves at
 	once and keeps every copy's stars.
@@ -71,8 +72,8 @@
 
 {#if sharingQuery.data}
 	<ToggleRow
-		label="Share ratings across copies"
-		description="Keep your track ratings synced across verified copies of the same recording."
+		bare
+		label="One rating for every copy"
 		disabled={checking || setSharing.isPending}
 		bind:checked={() => shown, (on) => void toggle(on)}
 	/>

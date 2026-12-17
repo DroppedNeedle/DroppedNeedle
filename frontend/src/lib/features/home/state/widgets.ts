@@ -3,7 +3,6 @@
 // a save against (`server/src/layouts/models.rs`). The gallery's words for
 // each widget live in `arrange/catalog.ts`, which only arranging loads.
 import { compactRows, placeGrid, type BoardItemMeta, type BoardWidth } from '$lib/ui/board/layout';
-import { withBasePath } from '$lib/utils/basePath';
 import type {
 	BoardItem,
 	BuiltinHomeWidget,
@@ -14,7 +13,7 @@ import type {
 	ResolvedPageLayoutDocument,
 	UnavailableReason
 } from '../queries/layouts.svelte';
-import { settingsHref } from '$lib/features/settings/state/settingsPages';
+import { profileHref, settingsHref } from '$lib/features/settings/state/settingsPages';
 
 const ALL_WIDTHS: readonly BoardWidth[] = ['quarter', 'half', 'three_quarter', 'full'];
 const NON_FULL_WIDTHS: readonly BoardWidth[] = ['quarter', 'half', 'three_quarter'];
@@ -160,7 +159,7 @@ export function unavailableText(
 					unavailableReason: 'Needs a ListenBrainz link',
 					unavailableFix: {
 						label: 'Connect ListenBrainz',
-						href: withBasePath('/profile#scrobbling')
+						href: profileHref('my-listenbrainz')
 					}
 				};
 			}

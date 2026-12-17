@@ -49,7 +49,6 @@ describe('ProfileShareLinks', () => {
 		await renderWithQuery(ProfileShareLinks, {}, { client: queryClient });
 
 		// The list folds away once it holds a link.
-		await page.getByRole('button', { name: /Share links/ }).click();
 		await expect.element(page.getByText('Glass Weather')).toBeVisible();
 		await expect.element(page.getByText(formatShareDate(SHARE.created_at))).toBeVisible();
 		await expect.element(page.getByText(formatShareDate(SHARE.expires_at))).toBeVisible();
@@ -64,7 +63,6 @@ describe('ProfileShareLinks', () => {
 			'GET /api/v3/me/shares': { can_share: true, max_days: 365, shares: [{ ...SHARE, title: '' }] }
 		});
 		await renderWithQuery(ProfileShareLinks, {});
-		await page.getByRole('button', { name: /Share links/ }).click();
 		await expect
 			.element(page.getByRole('button', { name: 'Copy the link to Shared songs' }))
 			.toBeVisible();
@@ -76,6 +74,8 @@ describe('ProfileShareLinks', () => {
 		});
 		await renderWithQuery(ProfileShareLinks, {});
 		await expect.poll(() => api.calls('GET /api/v3/me/shares').length).toBe(1);
-		await expect.element(page.getByText('Share links')).not.toBeInTheDocument();
+		await expect
+			.element(page.getByText('Anyone with a link can play and save its songs'))
+			.not.toBeInTheDocument();
 	});
 });

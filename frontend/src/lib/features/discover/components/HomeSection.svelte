@@ -7,7 +7,7 @@
 	in the narrow and medium looks.
 -->
 <script lang="ts">
-	import { settingsPath } from '$lib/features/settings/state/settingsPages';
+	import { profilePath, settingsPath } from '$lib/features/settings/state/settingsPages';
 	import type {
 		AlbumRef,
 		ChartSection,
@@ -114,7 +114,7 @@
 	const connect = $derived.by(() => {
 		switch (section.connect_service) {
 			case 'listenbrainz':
-				return { name: 'ListenBrainz', href: '/profile#scrobbling' };
+				return { name: 'ListenBrainz', href: profilePath('my-listenbrainz') };
 			case 'jellyfin':
 				return authStore.isAdmin ? { name: 'Jellyfin', href: settingsPath('jellyfin') } : null;
 			default:

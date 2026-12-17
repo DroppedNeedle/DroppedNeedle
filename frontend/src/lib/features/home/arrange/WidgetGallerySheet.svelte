@@ -10,7 +10,7 @@
 	only; a new widget lands at the first place in view.
 -->
 <script lang="ts">
-	import { settingsHref } from '$lib/features/settings/state/settingsPages';
+	import { profileHref, settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { Check, Code, LayoutPanelTop, Pencil, Plus, Trash2, Upload } from 'lucide-svelte';
 	import { ApiError } from '$lib/api/errors';
 	import { SheetBar } from '$lib/features/cards/state/sheetBar.svelte';
@@ -33,7 +33,6 @@
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import { fly } from '$lib/ui/motion';
 	import type { BoardWidth } from '$lib/ui/board/layout';
-	import { withBasePath } from '$lib/utils/basePath';
 	import type { BuiltinHomeWidget, CustomWidgetKind } from '../queries/layouts.svelte';
 	import {
 		BUILTIN_RULES,
@@ -345,7 +344,7 @@
 			return {
 				chip: 'Needs ListenBrainz',
 				line: 'Link ListenBrainz in',
-				fix: withBasePath('/profile#scrobbling')
+				fix: profileHref('my-listenbrainz')
 			};
 		}
 		return { chip: 'Needs a library', line: 'An admin adds the library in Settings.' };
