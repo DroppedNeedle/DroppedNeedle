@@ -52,6 +52,14 @@ impl UsenetError {
         }
     }
 
+    /// Whether the indexer no longer has the release.
+    pub fn is_gone(&self) -> bool {
+        matches!(
+            self,
+            UsenetError::Sabnzbd(SabnzbdError::NzbGone) | UsenetError::Nzbget(NzbgetError::NzbGone)
+        )
+    }
+
     /// Whether two jobs matched one handle.
     pub fn is_ambiguous(&self) -> bool {
         matches!(
