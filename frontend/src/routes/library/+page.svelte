@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { profileHref } from '$lib/features/settings/state/settingsPages';
 	import { page } from '$app/state';
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
 	import LibraryDashboard from '$lib/features/library/components/LibraryDashboard.svelte';
@@ -8,7 +9,7 @@
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import { Headphones, SlidersHorizontal, Waypoints, X } from 'lucide-svelte';
 
-	const CONNECT_APPS_HREF = withBasePath('/profile#connect-apps');
+	const CONNECT_APPS_HREF = profileHref('my-app-passwords');
 	const BANNER_KEY = 'droppedneedle_connect_apps_banner_dismissed';
 
 	let bannerDismissed = $state(true); // assume dismissed until we read storage (no SSR flash)

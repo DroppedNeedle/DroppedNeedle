@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { profileHref } from '$lib/features/settings/state/settingsPages';
 	import type { Snippet } from 'svelte';
 	import { ApiError } from '$lib/api/errors';
 	import BackButton from '$lib/ui/BackButton.svelte';
@@ -67,12 +68,7 @@
 			</p>
 			<div class="mt-4 flex flex-wrap justify-center gap-2">
 				{#if relinkRequired}
-					<Button
-						variant="primary"
-						size="sm"
-						icon={Link2}
-						href={withBasePath('/profile#media-accounts')}
-					>
+					<Button variant="primary" size="sm" icon={Link2} href={profileHref(`my-${source}`)}>
 						Reconnect account
 					</Button>
 				{/if}
@@ -97,12 +93,7 @@
 			</p>
 			<div class="mt-4 flex flex-wrap justify-center gap-2">
 				{#if collection}
-					<Button
-						variant="primary"
-						size="sm"
-						icon={Link2}
-						href={withBasePath('/profile#media-accounts')}
-					>
+					<Button variant="primary" size="sm" icon={Link2} href={profileHref(`my-${source}`)}>
 						{collection.account_mode === 'shared' ? 'Link your account' : 'Manage account'}
 					</Button>
 				{/if}

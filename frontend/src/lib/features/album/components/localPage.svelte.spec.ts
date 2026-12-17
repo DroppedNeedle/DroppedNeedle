@@ -24,6 +24,7 @@ import { toastStore } from '$lib/stores/toast';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { applyEffects, ratingSharingChanged, ratingsChanged } from '$lib/queries/effects';
 import { withBasePath } from '$lib/utils/basePath';
+import { profileHref } from '$lib/features/settings/state/settingsPages';
 
 const album: RouteData<'GET /api/v3/library/albums/{id}'> = {
 	id: 'local-album-1',
@@ -277,7 +278,7 @@ describe('local album page track menu', () => {
 			.toBeVisible();
 		await expect
 			.element(dialog.getByRole('link', { name: 'Profile' }))
-			.toHaveAttribute('href', withBasePath('/profile#scrobbling'));
+			.toHaveAttribute('href', profileHref('shared-ratings'));
 		expect(dialog.getByText('Rate all').elements()).toHaveLength(0);
 	});
 

@@ -6,11 +6,11 @@
 	playlists.
 -->
 <script lang="ts">
+	import { profileHref } from '$lib/features/settings/state/settingsPages';
 	import { CircleCheck, Clock, TriangleAlert } from 'lucide-svelte';
 	import { getPlaylistSyncQuery } from '$lib/features/playlists/queries/PlaylistV3Queries.svelte';
 	import { createSetPlaylistSyncMutation } from '$lib/features/playlists/queries/PlaylistV3Mutations.svelte';
 	import { toastStore } from '$lib/stores/toast';
-	import { withBasePath } from '$lib/utils/basePath';
 	import Card from '$lib/ui/Card.svelte';
 	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
@@ -85,7 +85,7 @@
 					<span>
 						{isOwner ? '' : 'Synced with Spotify. '}{line.text}
 						{#if line.profile}
-							<a href={withBasePath('/profile')} class="link">Open Profile</a>
+							<a href={profileHref('my-spotify')} class="link">Open Profile</a>
 						{/if}
 					</span>
 				</p>

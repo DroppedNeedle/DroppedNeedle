@@ -6,6 +6,7 @@
 	access and go back as last read. Revoking and creating keys act at once.
 -->
 <script lang="ts">
+	import { profileHref } from '$lib/features/settings/state/settingsPages';
 	import { Trash2 } from 'lucide-svelte';
 	import { getApiKeysQuery } from '$lib/features/settings/queries/apiKeys.svelte';
 	import {
@@ -22,7 +23,6 @@
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 	import SettingsApiKeys from './SettingsApiKeys.svelte';
 	import SettingsAppConnect from './SettingsAppConnect.svelte';
 	import SettingsPageBar from './SettingsPageBar.svelte';
@@ -90,7 +90,7 @@
 				{#snippet children(draft)}
 					<p class="text-sm text-muted">
 						For everyone on this server. Each person makes their own app-password in
-						<a href={withBasePath('/profile#connect-apps')} class="link link-primary">Profile</a>.
+						<a href={profileHref('my-app-passwords')} class="link link-primary">Profile</a>.
 					</p>
 					<ToggleRow
 						label="OpenSubsonic API"
@@ -242,7 +242,7 @@
 		}
 	}
 	title={`Revoke "${pendingRevoke?.name ?? ''}" for ${pendingRevoke?.owner_display_name ?? ''}?`}
-	message="This disconnects their app immediately; they can create a new one from their Profile."
+	message="This disconnects their app immediately; they can create a new one in Profile > Apps and sharing."
 	confirmLabel="Revoke"
 	tone="danger"
 	pending={adminRevoke.isPending}

@@ -27,8 +27,11 @@ export interface SearchArea<B extends BlockId = BlockId> {
 	// Methods, so an area of one kind of block passes where any area is taken.
 	/** False for a block this person may not open. */
 	opens(block: B): boolean;
-	/** The page that holds the block: its name, matched as words, and where it is, shown. */
-	place(block: B): { page: string; where: string };
+	/**
+	 * The page that holds the block: its name and other words for it, matched
+	 * as words, and where it is, shown.
+	 */
+	place(block: B): { page: string; words?: string; where: string };
 	href(block: B): string;
 }
 
@@ -62,8 +65,8 @@ export function findSettings(query: string, areas: readonly SearchArea[]): Setti
 	for (const area of areas) {
 		for (const [block, entry] of Object.entries(area.blocks) as [BlockId, SearchBlock][]) {
 			if (!area.opens(block)) continue;
-			const { page, where: place } = area.place(block);
-			const around = `${entry.label} ${entry.words ?? ''} ${page}`;
+			const { page, words, where: place } = area.place(block);
+			const around = `${entry.label} ${entry.words ?? ''} ${page} ${words ?? ''}`;
 			const href = area.href(block);
 			const rows: Setting[] = [[entry.label], ...(entry.settings ?? [])];
 			rows.forEach(([label, extra], index) => {

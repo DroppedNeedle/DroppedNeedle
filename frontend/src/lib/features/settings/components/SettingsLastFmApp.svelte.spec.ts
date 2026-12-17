@@ -28,7 +28,7 @@ describe('SettingsLastFmApp', () => {
 
 		await expect
 			.element(page.getByRole('link', { name: 'profile' }))
-			.toHaveAttribute('href', '/profile');
+			.toHaveAttribute('href', '/profile#my-lastfm');
 		await expect
 			.element(page.getByRole('link', { name: 'Create a Last.fm API key' }))
 			.toHaveAttribute('href', 'https://www.last.fm/api/account/create');

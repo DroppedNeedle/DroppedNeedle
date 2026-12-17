@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { profileHref } from '$lib/features/settings/state/settingsPages';
 	import { albumHref } from '$lib/utils/entityRoutes';
 	import { onMount } from 'svelte';
 	import { Download } from 'lucide-svelte';
@@ -6,7 +7,6 @@
 	import type { AlbumRef } from '$lib/features/discover/queries/types';
 	import { libraryStore } from '$lib/stores/library';
 	import { createRequestAlbumMutation } from '$lib/features/downloads/queries/DownloadMutations.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
@@ -96,7 +96,7 @@
 		<Card padding="md" class="flex-1 text-center">
 			<div class="my-auto">
 				<p class="text-muted text-sm">Connect a music service to see popular albums</p>
-				<Button variant="primary" size="xs" href={withBasePath('/profile#scrobbling')} class="mt-2">
+				<Button variant="primary" size="xs" href={profileHref('my-listenbrainz')} class="mt-2">
 					Configure
 				</Button>
 			</div>

@@ -15,7 +15,7 @@
 	import RotationSwitch from '$lib/features/playlists/components/RotationSwitch.svelte';
 	import { getConnectionsQuery } from '$lib/features/profile/queries/ConnectionsQuery.svelte';
 	import { createRefreshPersonalMixMutation } from '$lib/features/profile/queries/scrobble-preferences.svelte';
-	import { createScrobbleSwitch } from '$lib/features/profile/state/scrobbleSwitch.svelte';
+	import { createScrobblePref } from '$lib/features/profile/state/scrobblePref.svelte';
 	import { createProfileSection } from '$lib/features/settings/components/profileSection.svelte';
 	import SettingsRow from '$lib/features/settings/components/SettingsRow.svelte';
 	import SettingsValue from '$lib/features/settings/components/SettingsValue.svelte';
@@ -32,8 +32,9 @@
 	const discoverPrefs = getDiscoverPrefsQuery();
 	const saveDiscoverPrefs = createSaveDiscoverPrefsMutation();
 	const connections = getConnectionsQuery();
-	const mix = createScrobbleSwitch(
+	const mix = createScrobblePref(
 		'auto_request_personal_mix',
+		false,
 		"Couldn't change requests for Your Weekly Mix."
 	);
 	const refreshMix = createRefreshPersonalMixMutation();
@@ -97,7 +98,7 @@
 	);
 	const autoState = $derived(mix.prefs?.auto_request_state ?? 'none');
 	const mixChip = $derived(
-		!lbLinked || !mix.on
+		!lbLinked || !mix.value
 			? null
 			: autoState === 'pending'
 				? ({ label: 'Waiting', tone: 'info' } as const)
@@ -107,14 +108,14 @@
 	);
 	const mixNote = $derived.by(() => {
 		if (!lbLinked) return 'Link ListenBrainz first.';
-		if (mix.on && autoState === 'pending') return 'Waiting for an admin to approve requests.';
+		if (mix.value && autoState === 'pending') return 'Waiting for an admin to approve requests.';
 		if (autoState === 'rejected' || autoState === 'revoked')
 			return 'An admin declined requests for your mix.';
 		return 'For albums the mix wants that you do not have.';
 	});
 	// On the folded row: a warning's reason, else what the switch does.
 	const mixQuiet = $derived(
-		!mix.on
+		!mix.value
 			? undefined
 			: autoState === 'rejected' || autoState === 'revoked'
 				? 'an admin declined requests'
@@ -187,7 +188,7 @@
 			label="Request missing music"
 			description={mixNote}
 			disabled={!lbLinked || !mix.prefs}
-			bind:checked={() => mix.on, (on) => void mix.set(on)}
+			bind:checked={() => mix.value, (on) => void mix.set(on)}
 		/>
 		<div class="flex flex-wrap items-center gap-3">
 			<Button

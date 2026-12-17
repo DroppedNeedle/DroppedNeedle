@@ -8,6 +8,7 @@
 	open; `onclose` unmounts it.
 -->
 <script lang="ts">
+	import { profileHref } from '$lib/features/settings/state/settingsPages';
 	import { Layers } from 'lucide-svelte';
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
@@ -21,7 +22,6 @@
 	} from '$lib/features/library/queries/ratings.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import type { TrackView } from '$lib/features/library/queries/types';
-	import { withBasePath } from '$lib/utils/basePath';
 	import { albumCopyHref, localAlbumHref } from '$lib/utils/entityRoutes';
 	import { getTrackCopiesQuery } from '../queries/trackCopies.svelte';
 
@@ -195,7 +195,7 @@
 					{#if found.sharing}
 						<p class="py-1.5 text-sm text-muted">
 							Ratings share across copies automatically - <a
-								href={withBasePath('/profile#scrobbling')}
+								href={profileHref('shared-ratings')}
 								class="text-primary underline underline-offset-2"
 								onclick={() => (open = false)}
 							>

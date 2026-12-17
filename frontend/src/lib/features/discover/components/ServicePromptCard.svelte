@@ -12,7 +12,11 @@
 </script>
 
 <script lang="ts">
-	import { settingsHref, settingsPageHref } from '$lib/features/settings/state/settingsPages';
+	import {
+		profileHref,
+		settingsHref,
+		settingsPageHref
+	} from '$lib/features/settings/state/settingsPages';
 	import {
 		BarChart3,
 		Bell,
@@ -30,7 +34,6 @@
 		X
 	} from 'lucide-svelte';
 	import { dismiss } from '$lib/features/discover/state/dismissedPrompts';
-	import { withBasePath } from '$lib/utils/basePath';
 	import type { ComponentType } from 'svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
@@ -78,7 +81,7 @@
 
 	function getSettingsLink(service: string): string {
 		// Per-user scrobble/discovery connections live on /profile, not the admin /settings tabs.
-		if (service === 'listenbrainz') return withBasePath('/profile#scrobbling');
+		if (service === 'listenbrainz') return profileHref('my-listenbrainz');
 		return service === 'jellyfin' ? settingsHref('jellyfin') : settingsPageHref('sources');
 	}
 

@@ -9,7 +9,6 @@ import type {
 } from '$lib/features/profile/queries/scrobble-preferences.svelte';
 import type { IntegrationStatus } from '$lib/features/home/queries/home.svelte';
 import type { ListeningHistory } from '$lib/features/profile/queries/listening-history.svelte';
-import type { DiscoverPrefs } from '$lib/features/discover/queries/week.svelte';
 
 // The preferences read waits for a signed-in user.
 vi.mock('$lib/stores/authStore.svelte', () => ({
@@ -17,7 +16,7 @@ vi.mock('$lib/stores/authStore.svelte', () => ({
 	authStore: { user: { id: 'u1', providers: ['oidc'] }, isAuthenticated: true }
 }));
 
-import ScrobblingDiscoveryCard from './ScrobblingDiscoveryCard.svelte';
+import ProfileScrobbling from './ProfileScrobbling.svelte';
 
 const prefs: ScrobblePreferences = {
 	scrobble_to_lastfm: false,
@@ -39,10 +38,14 @@ const nothing: ListeningHistory = {
 	last_synced_at: null
 };
 
-const discoverPrefs: DiscoverPrefs = {
-	set_day: 'monday',
-	depth: 'far_out',
-	app_playlists: true
+// This server has no Navidrome, so its scrobble switch is not shown.
+const navidromeOff = {
+	'GET /api/v3/remotes/{source}/connection': {
+		source: 'navidrome' as const,
+		connected: false,
+		account_mode: 'shared' as const,
+		account_label: ''
+	}
 };
 
 // ListenBrainz linked as `username`.
@@ -68,6 +71,13 @@ const integrations = (lastfm: boolean, listenbrainz = true): IntegrationStatus =
 	youtube_api: false
 });
 
+// The history row's body is drawn when it opens; forgetting is folded in it.
+const openHistory = () => page.getByRole('button', { name: 'Listening history' }).click();
+async function openForget() {
+	await openHistory();
+	await page.getByText('Forget my history', { exact: true }).first().click();
+}
+
 afterEach(() => {
 	vi.restoreAllMocks();
 	// The switch is read through the app's own query client.
@@ -86,7 +96,7 @@ describe('Last.fm link on the profile', () => {
 			},
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(true),
-			'GET /api/v3/discover/prefs': discoverPrefs,
+			...navidromeOff,
 			'GET /api/v3/me/listening-history': nothing,
 			'POST /api/v3/me/connections/lastfm/token': {
 				token: 'lfm-token',
@@ -97,19 +107,19 @@ describe('Last.fm link on the profile', () => {
 				return { username: 'jane', linked: true };
 			}
 		});
-		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
+		await renderWithQuery(ProfileScrobbling, {});
 
-		// ListenBrainz comes first and is not linked either: Last.fm's Connect
-		// is the last one.
-		const connectLastFm = page.getByRole('button', { name: 'Connect' }).last();
-		await expect.element(connectLastFm).toBeVisible();
-
-		await connectLastFm.click();
+		// Closed, the row says it is not linked yet; open, Connect leaves for Last.fm.
+		await expect.element(page.getByText('Scrobbling and Now Playing')).toBeVisible();
+		await page.getByRole('button', { name: 'Last.fm' }).click();
+		await page.getByRole('button', { name: 'Connect Last.fm' }).click();
 		expect(open).toHaveBeenCalledWith(
 			'https://www.last.fm/api/auth/?api_key=k&token=lfm-token',
 			'_blank',
 			'popup=yes,noopener,noreferrer'
 		);
+		// While it waits for Finish, the row says so.
+		await expect.element(page.getByText('Waiting', { exact: true })).toBeVisible();
 		await page.getByRole('button', { name: 'Finish' }).click();
 
 		// The connections refresh runs through the app's own query client;
@@ -123,19 +133,19 @@ describe('Last.fm link on the profile', () => {
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(false),
-			'GET /api/v3/discover/prefs': discoverPrefs,
+			...navidromeOff,
 			'GET /api/v3/me/listening-history': nothing
 		});
-		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
+		await renderWithQuery(ProfileScrobbling, {});
 
+		// Closed, the row says why; open, it offers no Connect.
+		await expect.element(page.getByText('Off on this server', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('Off', { exact: true })).toBeVisible();
+		await page.getByRole('button', { name: 'Last.fm' }).click();
 		await expect.element(page.getByText('Last.fm is off on this server.')).toBeVisible();
-		await expect.element(page.getByText('Scrobbling and Now Playing')).toBeVisible();
-		// Only ListenBrainz's Connect is left.
-		await expect.element(page.getByRole('button', { name: 'Connect' })).toBeVisible();
-		expect(page.getByRole('button', { name: 'Connect' }).elements()).toHaveLength(1);
-
-		// Scrobbling is disabled while off, and there is no Primary source picker.
-		await expect.element(page.getByText('Off on this server.', { exact: true })).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Connect Last.fm' }))
+			.not.toBeInTheDocument();
 		await expect.element(page.getByText('Primary source')).not.toBeInTheDocument();
 	});
 
@@ -144,7 +154,7 @@ describe('Last.fm link on the profile', () => {
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(true),
-			'GET /api/v3/discover/prefs': discoverPrefs,
+			...navidromeOff,
 			'GET /api/v3/me/listening-history': nothing,
 			'POST /api/v3/me/connections/lastfm/token': apiError(
 				409,
@@ -153,11 +163,10 @@ describe('Last.fm link on the profile', () => {
 				{ provider: 'lastfm' }
 			)
 		});
-		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
+		await renderWithQuery(ProfileScrobbling, {});
 
-		const connectLastFm = page.getByRole('button', { name: 'Connect' }).last();
-		await expect.element(connectLastFm).toBeVisible();
-		await connectLastFm.click();
+		await page.getByRole('button', { name: 'Last.fm' }).click();
+		await page.getByRole('button', { name: 'Connect Last.fm' }).click();
 		await expect.element(page.getByLabelText('Last.fm API key')).toBeVisible();
 		await expect
 			.element(
@@ -176,12 +185,13 @@ describe('Your history on the profile', () => {
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(true),
-			'GET /api/v3/discover/prefs': discoverPrefs,
+			...navidromeOff,
 			'GET /api/v3/me/listening-history': nothing,
 			'DELETE /api/v3/discover/history': undefined
 		});
 		const forgotten = () => api.calls('DELETE /api/v3/discover/history').length;
-		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
+		await renderWithQuery(ProfileScrobbling, {});
+		await openForget();
 
 		await expect
 			.element(
@@ -216,11 +226,12 @@ describe('Your history on the profile', () => {
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(true),
-			'GET /api/v3/discover/prefs': discoverPrefs,
+			...navidromeOff,
 			'GET /api/v3/me/listening-history': nothing,
 			'DELETE /api/v3/discover/history': apiError(status, code)
 		});
-		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
+		await renderWithQuery(ProfileScrobbling, {});
+		await openForget();
 
 		await page.getByRole('button', { name: 'Forget my history' }).click();
 		await page.getByRole('button', { name: 'Forget', exact: true }).click();
@@ -235,7 +246,7 @@ describe('Listening history on the profile', () => {
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(true),
-			'GET /api/v3/discover/prefs': discoverPrefs,
+			...navidromeOff,
 			'GET /api/v3/me/listening-history': () =>
 				uploaded
 					? { ...nothing, state: 'importing', source: 'upload', imported_listens: 4512 }
@@ -247,13 +258,10 @@ describe('Listening history on the profile', () => {
 		});
 		const sent = () => api.calls('POST /api/v3/me/listening-history/upload').length;
 		// The upload's effect refreshes the status on the app's own client.
-		await renderWithQuery(
-			ScrobblingDiscoveryCard,
-			{ navidromeEnabled: false },
-			{ client: queryClient }
-		);
+		await renderWithQuery(ProfileScrobbling, {}, { client: queryClient });
 
 		await expect.element(page.getByText('4,512 listens from ListenBrainz')).toBeVisible();
+		await openHistory();
 		await expect
 			.element(page.getByRole('button', { name: 'Add a ListenBrainz export file' }))
 			.toBeVisible();
@@ -271,7 +279,7 @@ describe('Listening history on the profile', () => {
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(true),
-			'GET /api/v3/discover/prefs': discoverPrefs,
+			...navidromeOff,
 			'GET /api/v3/me/listening-history': nothing,
 			'POST /api/v3/me/listening-history/upload': apiError(
 				400,
@@ -280,9 +288,10 @@ describe('Listening history on the profile', () => {
 			),
 			'DELETE /api/v3/discover/history': undefined
 		});
-		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
+		await renderWithQuery(ProfileScrobbling, {});
 
 		await expect.element(page.getByText('Nothing imported yet.')).toBeVisible();
+		await openHistory();
 		await page
 			.getByLabelText('Choose a ListenBrainz export file')
 			.upload(new File(['not a zip'], 'notes.zip', { type: 'application/zip' }));
@@ -290,6 +299,7 @@ describe('Listening history on the profile', () => {
 		await expect.element(refused).toBeVisible();
 
 		// A forget clears the line.
+		await page.getByText('Forget my history', { exact: true }).first().click();
 		await page.getByRole('button', { name: 'Forget my history' }).click();
 		await page.getByRole('button', { name: 'Forget', exact: true }).click();
 		await expect.element(refused).not.toBeInTheDocument();
@@ -301,7 +311,7 @@ describe('Listening history on the profile', () => {
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/me/scrobble-status': emptyStatus,
 			'GET /api/v3/home/integration-status': integrations(true),
-			'GET /api/v3/discover/prefs': discoverPrefs,
+			...navidromeOff,
 			'GET /api/v3/me/listening-history': {
 				...nothing,
 				state: 'exporting',
@@ -309,7 +319,7 @@ describe('Listening history on the profile', () => {
 				account: 'ada'
 			}
 		});
-		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
+		await renderWithQuery(ProfileScrobbling, {});
 
 		await expect.element(page.getByText('Importing your ListenBrainz history')).toBeVisible();
 	});
@@ -320,7 +330,7 @@ describe('Listening history on the profile', () => {
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/me/scrobble-status': emptyStatus,
 			'GET /api/v3/home/integration-status': integrations(true),
-			'GET /api/v3/discover/prefs': discoverPrefs,
+			...navidromeOff,
 			'GET /api/v3/me/listening-history': {
 				...nothing,
 				state: 'current',
@@ -330,7 +340,7 @@ describe('Listening history on the profile', () => {
 				last_synced_at: Math.floor(Date.now() / 1000) - 2 * 3600 - 60
 			}
 		});
-		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
+		await renderWithQuery(ProfileScrobbling, {});
 
 		await expect
 			.element(page.getByText('4,512 listens from ListenBrainz, checked 2 hours ago'))
@@ -347,7 +357,7 @@ describe('Listening history on the profile', () => {
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/me/scrobble-status': emptyStatus,
 			'GET /api/v3/home/integration-status': integrations(true),
-			'GET /api/v3/discover/prefs': discoverPrefs,
+			...navidromeOff,
 			'GET /api/v3/me/listening-history': () =>
 				asked
 					? { ...nothing, state: 'pending', source: 'export', account: 'ada' }
@@ -357,15 +367,12 @@ describe('Listening history on the profile', () => {
 				return { ...nothing, state: 'pending', source: 'export', account: 'ada' };
 			}
 		});
-		await renderWithQuery(
-			ScrobblingDiscoveryCard,
-			{ navidromeEnabled: false },
-			{ client: queryClient }
-		);
+		await renderWithQuery(ProfileScrobbling, {}, { client: queryClient });
 
 		await expect
 			.element(page.getByText('Forgotten. Nothing is imported until you ask.'))
 			.toBeVisible();
+		await openHistory();
 		await page.getByRole('button', { name: 'Import again' }).click();
 		await expect.poll(() => api.calls('POST /api/v3/me/listening-history/import').length).toBe(1);
 		await expect.element(page.getByText('Importing your ListenBrainz history')).toBeVisible();
@@ -378,7 +385,7 @@ describe('Listening history on the profile', () => {
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/me/scrobble-status': emptyStatus,
 			'GET /api/v3/home/integration-status': integrations(true, true),
-			'GET /api/v3/discover/prefs': discoverPrefs,
+			...navidromeOff,
 			'GET /api/v3/me/listening-history': () =>
 				asked ? { ...nothing, state: 'pending', source: 'export', account: 'ada' } : nothing,
 			'POST /api/v3/me/listening-history/import': () => {
@@ -386,11 +393,8 @@ describe('Listening history on the profile', () => {
 				return { ...nothing, state: 'pending', source: 'export', account: 'ada' };
 			}
 		});
-		await renderWithQuery(
-			ScrobblingDiscoveryCard,
-			{ navidromeEnabled: false },
-			{ client: queryClient }
-		);
+		await renderWithQuery(ProfileScrobbling, {}, { client: queryClient });
+		await openHistory();
 
 		await expect
 			.element(
@@ -410,12 +414,16 @@ describe('Listening history on the profile', () => {
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/me/scrobble-status': emptyStatus,
 			'GET /api/v3/home/integration-status': integrations(true, false),
-			'GET /api/v3/discover/prefs': discoverPrefs,
+			...navidromeOff,
 			'GET /api/v3/me/listening-history': nothing
 		});
-		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
+		await renderWithQuery(ProfileScrobbling, {});
 
 		await expect.element(page.getByText('Nothing imported yet.')).toBeVisible();
+		await openHistory();
+		await expect
+			.element(page.getByRole('button', { name: 'Add a ListenBrainz export file' }))
+			.toBeVisible();
 		await expect
 			.element(page.getByRole('button', { name: 'Import from ListenBrainz' }))
 			.not.toBeInTheDocument();
@@ -427,27 +435,26 @@ describe('Listening history on the profile', () => {
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(true, true),
-			'GET /api/v3/discover/prefs': discoverPrefs,
+			...navidromeOff,
 			'GET /api/v3/me/listening-history': nothing,
 			'PUT /api/v3/me/connections/listenbrainz': (request: FakeRequest) => {
 				sent.push(request.body);
 				return { service: 'listenbrainz', enabled: true, username: 'ada' };
 			}
 		});
-		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
+		await renderWithQuery(ProfileScrobbling, {});
 
-		await page.getByRole('button', { name: 'Connect' }).first().click();
+		await page.getByRole('button', { name: 'ListenBrainz' }).click();
 		const checkbox = page.getByRole('checkbox', { name: /Also import my listening history/ });
 		await expect.element(checkbox).not.toBeChecked();
 		await checkbox.click();
 		await expect.element(checkbox).toBeChecked();
 
-		// Closing resets the checkbox to unchecked.
-		await page.getByRole('button', { name: 'Cancel' }).click();
-		await page.getByRole('button', { name: 'Connect' }).first().click();
+		// Discard resets the checkbox to unchecked.
+		await page.getByRole('button', { name: 'Discard' }).click();
 		await expect.element(checkbox).not.toBeChecked();
 
-		await page.getByLabelText('ListenBrainz user token').fill('tok');
+		await page.getByRole('textbox', { name: 'ListenBrainz user token' }).fill('tok');
 		await page.getByLabelText('ListenBrainz username').fill('ada');
 		await checkbox.click();
 		await page.getByRole('button', { name: 'Link account' }).click();
@@ -463,7 +470,7 @@ describe('Listening history on the profile', () => {
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(true, true),
-			'GET /api/v3/discover/prefs': discoverPrefs,
+			...navidromeOff,
 			'GET /api/v3/me/listening-history': {
 				...nothing,
 				state: 'current',
@@ -483,10 +490,10 @@ describe('Listening history on the profile', () => {
 					: { service: 'listenbrainz', enabled: true, username: 'bea' };
 			}
 		});
-		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
+		await renderWithQuery(ProfileScrobbling, {});
 
-		await page.getByRole('button', { name: 'Connect' }).first().click();
-		await page.getByLabelText('ListenBrainz user token').fill('token');
+		await page.getByRole('button', { name: 'ListenBrainz' }).click();
+		await page.getByRole('textbox', { name: 'ListenBrainz user token' }).fill('token');
 		await page.getByLabelText('ListenBrainz username').fill('bea');
 		await page.getByRole('button', { name: 'Link account' }).click();
 		await expect
@@ -505,11 +512,13 @@ describe('Listening history on the profile', () => {
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(true),
-			'GET /api/v3/discover/prefs': discoverPrefs,
+			...navidromeOff,
 			'GET /api/v3/me/listening-history': apiError(500, 'INTERNAL_ERROR')
 		});
-		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
+		await renderWithQuery(ProfileScrobbling, {});
 
+		await expect.element(page.getByText('Not loaded', { exact: true })).toBeVisible();
+		await openHistory();
 		await expect.element(page.getByText("Couldn't check your history.")).toBeVisible();
 		await expect.element(page.getByRole('button', { name: 'Try again' })).toBeVisible();
 	});
@@ -519,10 +528,11 @@ describe('Listening history on the profile', () => {
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(false, true),
-			'GET /api/v3/discover/prefs': discoverPrefs,
+			...navidromeOff,
 			'GET /api/v3/me/listening-history': nothing
 		});
-		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
+		await renderWithQuery(ProfileScrobbling, {});
+		await openHistory();
 
 		await expect.element(page.getByText('Coming from Last.fm?')).toBeVisible();
 		const importLink = page.getByRole('link', { name: 'Import it into ListenBrainz first' });
@@ -539,13 +549,14 @@ describe('Listening history on the profile', () => {
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(false, true),
-			'GET /api/v3/discover/prefs': discoverPrefs,
+			...navidromeOff,
 			'GET /api/v3/me/listening-history': {
 				...nothing,
 				state: 'forgotten'
 			}
 		});
-		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
+		await renderWithQuery(ProfileScrobbling, {});
+		await openHistory();
 
 		await expect.element(page.getByText('Coming from Last.fm?')).toBeVisible();
 		await expect
@@ -559,7 +570,7 @@ describe('Listening history on the profile', () => {
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/me/scrobble-status': emptyStatus,
 			'GET /api/v3/home/integration-status': integrations(false, true),
-			'GET /api/v3/discover/prefs': discoverPrefs,
+			...navidromeOff,
 			'GET /api/v3/me/listening-history': {
 				...nothing,
 				state: 'current',
@@ -568,9 +579,10 @@ describe('Listening history on the profile', () => {
 				imported_listens: 120
 			}
 		});
-		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
+		await renderWithQuery(ProfileScrobbling, {});
 
 		await expect.element(page.getByText('120 listens from ListenBrainz')).toBeVisible();
+		await openHistory();
 		await expect.element(page.getByText('Coming from Last.fm?')).not.toBeInTheDocument();
 		await expect
 			.element(page.getByRole('link', { name: 'Import it into ListenBrainz first' }))
@@ -603,16 +615,16 @@ describe('Scrobble health on the profile', () => {
 				}
 			},
 			'GET /api/v3/home/integration-status': integrations(true, true),
-			'GET /api/v3/discover/prefs': discoverPrefs,
+			...navidromeOff,
 			'GET /api/v3/me/listening-history': nothing
 		});
-		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
+		await renderWithQuery(ProfileScrobbling, {});
 
 		await expect.element(page.getByText('Last scrobbled 5 minutes ago')).toBeVisible();
 		await expect.element(page.getByText('3 scrobbles waiting · retrying')).toBeVisible();
 	});
 
-	it('warns with a warning dot when sessions or tokens are rejected', async () => {
+	it('warns with a chip on the closed row when sessions or tokens are rejected', async () => {
 		fakeApi({
 			'GET /api/v3/me/connections': bothLinked,
 			'GET /api/v3/me/scrobble-preferences': prefs,
@@ -629,18 +641,16 @@ describe('Scrobble health on the profile', () => {
 				}
 			},
 			'GET /api/v3/home/integration-status': integrations(true, true),
-			'GET /api/v3/discover/prefs': discoverPrefs,
+			...navidromeOff,
 			'GET /api/v3/me/listening-history': nothing
 		});
-		const { container } = await renderWithQuery(ScrobblingDiscoveryCard, {
-			navidromeEnabled: false
-		});
+		await renderWithQuery(ProfileScrobbling, {});
 
 		await expect
 			.element(page.getByText('Session disconnected · reconnect to scrobble'))
 			.toBeVisible();
 		await expect.element(page.getByText('Token rejected · reconnect to scrobble')).toBeVisible();
-		expect(container.querySelectorAll('.status-warning')).toHaveLength(2);
+		expect(page.getByText('Reconnect', { exact: true }).elements()).toHaveLength(2);
 	});
 
 	it('warns when Last.fm rejects the server API key with waiting scrobbles', async () => {
@@ -660,18 +670,16 @@ describe('Scrobble health on the profile', () => {
 				}
 			},
 			'GET /api/v3/home/integration-status': integrations(true, true),
-			'GET /api/v3/discover/prefs': discoverPrefs,
+			...navidromeOff,
 			'GET /api/v3/me/listening-history': nothing
 		});
-		const { container } = await renderWithQuery(ScrobblingDiscoveryCard, {
-			navidromeEnabled: false
-		});
+		await renderWithQuery(ProfileScrobbling, {});
 
 		await expect
 			.element(page.getByText('2 scrobbles waiting · server API key rejected'))
 			.toBeVisible();
-		expect(container.querySelectorAll('.status-warning')).toHaveLength(1);
-		expect(container.querySelectorAll('.status-success')).toHaveLength(1);
+		expect(page.getByText('Not sending', { exact: true }).elements()).toHaveLength(1);
+		expect(page.getByText('Linked', { exact: true }).elements()).toHaveLength(1);
 	});
 
 	it('stays quiet when newly linked with no scrobbles or issues yet', async () => {
@@ -680,17 +688,14 @@ describe('Scrobble health on the profile', () => {
 			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/me/scrobble-status': emptyStatus,
 			'GET /api/v3/home/integration-status': integrations(true, true),
-			'GET /api/v3/discover/prefs': discoverPrefs,
+			...navidromeOff,
 			'GET /api/v3/me/listening-history': nothing
 		});
-		const { container } = await renderWithQuery(ScrobblingDiscoveryCard, {
-			navidromeEnabled: false
-		});
+		await renderWithQuery(ProfileScrobbling, {});
 
-		await expect.element(page.getByText('@ada', { exact: true })).toBeVisible();
+		await expect.element(page.getByText(/^@ada not scrobbling$/)).toBeVisible();
 		await expect.element(page.getByText('Last scrobbled')).not.toBeInTheDocument();
 		await expect.element(page.getByText('waiting')).not.toBeInTheDocument();
-		expect(container.querySelectorAll('.status-warning')).toHaveLength(0);
-		expect(container.querySelectorAll('.status-success')).toHaveLength(2);
+		expect(page.getByText('Linked', { exact: true }).elements()).toHaveLength(2);
 	});
 });

@@ -29,7 +29,7 @@ function server(conflicts: () => number) {
 	});
 }
 
-const toggle = () => page.getByRole('checkbox', { name: 'Share ratings across copies' });
+const toggle = () => page.getByRole('checkbox', { name: 'One rating for every copy' });
 const tail =
 	'different ratings on different copies. Turning this on keeps the most recently rated score on every copy. Turning it off later keeps those ratings.';
 

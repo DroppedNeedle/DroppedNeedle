@@ -36,11 +36,11 @@ describe('Import from Spotify', () => {
 		await renderWithQuery(SpotifyImportPage, {});
 
 		await expect
-			.element(page.getByText('Spotify is not connected. Go to your profile to link your account.'))
+			.element(page.getByText('Spotify is not connected. Link it in Profile > Linked accounts.'))
 			.toBeVisible();
 		await expect
 			.element(page.getByRole('link', { name: 'Go to Profile' }))
-			.toHaveAttribute('href', '/profile');
+			.toHaveAttribute('href', '/profile#my-spotify');
 		await expect.element(page.getByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
 	});
 

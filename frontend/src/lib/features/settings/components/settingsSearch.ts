@@ -71,6 +71,7 @@ import {
 	type SettingsBlockId
 } from '../state/settingsPages';
 import { findSettings, type RowIcon, type SearchArea, type SearchBlock } from './blockSearch';
+import { PROFILE_AREA } from './profileSearch';
 
 const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	'library-folders': {
@@ -621,13 +622,17 @@ export function settingsArea(isAdmin: boolean): SearchArea<SettingsBlockId> {
 		opens: (block) => canOpenSettingsPage(SETTINGS_BLOCKS[block], isAdmin),
 		place: (block) => {
 			const page = SETTINGS_PAGES[SETTINGS_BLOCKS[block]];
-			return { page: page.label, where: `${SETTINGS_GROUPS[page.group]} / ${page.label}` };
+			return {
+				page: page.label,
+				words: `settings ${SETTINGS_GROUPS[page.group]}`,
+				where: `Settings / ${page.label}`
+			};
 		},
 		href: settingsHref
 	};
 }
 
-/** What "Search settings" finds on the Settings page. */
-export function searchSettings(query: string, isAdmin: boolean) {
-	return findSettings(query, [settingsArea(isAdmin)]);
+/** What "Search settings" finds on the Settings page: Settings' rows, then Profile's. */
+export function searchSettings(query: string) {
+	return findSettings(query, [settingsArea(true), PROFILE_AREA]);
 }

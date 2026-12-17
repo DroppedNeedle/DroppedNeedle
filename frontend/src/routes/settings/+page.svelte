@@ -60,7 +60,7 @@
 	);
 	let query = $state('');
 	const searching = $derived(query.trim().length > 0);
-	const matches = $derived(searchSettings(query, true));
+	const matches = $derived(searchSettings(query));
 
 	// From the phone's list a page is its own history entry, so Back returns to the list.
 	function openFromList(href: string) {

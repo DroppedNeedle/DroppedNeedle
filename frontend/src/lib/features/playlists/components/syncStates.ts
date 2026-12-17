@@ -16,8 +16,8 @@ export interface SyncLine {
 
 /** The fixed sentence for each reason a pass failed. */
 export const SYNC_FAILURES: Record<SyncFailureV3, string> = {
-	not_linked: "Spotify isn't connected. Connect it on your Profile.",
-	needs_reconnect: 'Reconnect Spotify on your Profile to sync Liked Songs.',
+	not_linked: "Spotify isn't connected. Connect it in Profile > Linked accounts.",
+	needs_reconnect: 'Reconnect Spotify in Profile > Linked accounts to sync Liked Songs.',
 	playlist_gone: 'This playlist is no longer on your Spotify account.',
 	unavailable: "Spotify couldn't be reached. Trying again later.",
 	rate_limited: 'Spotify asked to slow down. Trying again later.',
@@ -32,8 +32,8 @@ const EDITOR_FAILURES: Partial<Record<SyncFailureV3, string>> = {
 
 /** The fixed sentence for each refusal the switch or a kept album can meet. */
 const REFUSALS: Record<string, string> = {
-	SPOTIFY_NOT_LINKED: "Spotify isn't connected. Connect it on your Profile.",
-	SPOTIFY_RECONNECT_NEEDED: 'Reconnect Spotify on your Profile to sync Liked Songs.',
+	SPOTIFY_NOT_LINKED: "Spotify isn't connected. Connect it in Profile > Linked accounts.",
+	SPOTIFY_RECONNECT_NEEDED: 'Reconnect Spotify in Profile > Linked accounts to sync Liked Songs.',
 	SPOTIFY_OFF: 'Spotify is turned off on this server.',
 	PLAYLIST_NOT_SYNCABLE: "This playlist didn't come from Spotify.",
 	ALBUM_NOT_MOVED: "This song is already on Spotify's album.",

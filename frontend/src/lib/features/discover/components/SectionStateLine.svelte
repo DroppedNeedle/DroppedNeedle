@@ -5,6 +5,7 @@
 	a week with nothing set out yet.
 -->
 <script lang="ts">
+	import { profileHref } from '$lib/features/settings/state/settingsPages';
 	import Button from '$lib/ui/Button.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { PROVIDER_NAMES } from '$lib/utils/serviceError';
@@ -68,7 +69,7 @@
 	{#if status.state === 'empty' && followable}
 		<Button variant="caps" size="xs" href={withBasePath('/search')}>Follow artists</Button>
 	{:else if status.state === 'needs_link' && service}
-		<Button variant="caps" size="xs" href={withBasePath('/profile#scrobbling')}>
+		<Button variant="caps" size="xs" href={profileHref('my-listenbrainz')}>
 			Connect {service}
 		</Button>
 	{/if}
