@@ -46348,7 +46348,6 @@
           "updated_at",
           "started_at",
           "waiting_count",
-          "identified_count",
           "kept_local_count",
           "needs_review_count",
           "failed_count",
@@ -46420,11 +46419,6 @@
             ]
           },
           "foreground_operation_count": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "identified_count": {
             "type": "integer",
             "format": "int64",
             "minimum": 0

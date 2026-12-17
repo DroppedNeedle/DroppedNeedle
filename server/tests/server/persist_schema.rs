@@ -9205,7 +9205,9 @@ const DOWNLOAD_TASK_WALKS: &[&str] = &[
 ];
 
 /// Intentional scans of `library_identify_jobs`, which holds every
-/// identification ever run: the Activity card's job totals by state.
+/// identification ever run: the Activity card's live, failed and attention
+/// counts, a pooled read that still groups every job, succeeded history
+/// included. No write runs it.
 const IDENTIFY_JOB_WALKS: &[&str] =
     &["droppedneedle_library::activity::sql::JOB_COUNTS_BY_LIVE_STATE"];
 

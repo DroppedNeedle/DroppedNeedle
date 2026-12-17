@@ -12251,8 +12251,6 @@ export interface components {
             failure_event_id: string | null;
             /** Format: int64 */
             foreground_operation_count: number;
-            /** Format: int64 */
-            identified_count: number;
             /** @description True when the total is not known yet. */
             indeterminate: boolean;
             /** Format: int64 */
