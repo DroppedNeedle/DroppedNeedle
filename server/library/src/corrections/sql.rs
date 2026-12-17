@@ -8,6 +8,7 @@ use droppedneedle_kernel::db::time::Millis;
 
 use crate::identify::sql::CURRENT_PROOF;
 use crate::identity::sql::PERSONS;
+use crate::identity::sql::REVISABLE;
 use crate::identity::sql::accepted;
 use crate::jobs::sql::live_job;
 use crate::publish::sql::HAS_BYTES_RECORD;
@@ -482,7 +483,8 @@ droppedneedle_kernel::sql! {
     /// identity naming a release track, on albums whose match names a release
     /// and that have no custom edition, no queued placement and no match state
     /// but a choice that fitted no file. A row whose embedded release-track id
-    /// an indexed row of the album already holds (a second copy) is left out.
+    /// an indexed row of the album already holds (a second copy) is left out,
+    /// and so is a person's row while the album's match is revisable.
     /// Starts from the albums' identities and reads each album's indexed rows
     /// by album.
     pub(super) CANDIDATES = CANDIDATE_ROWS + " ORDER BY t.local_album_id, t.id";
@@ -501,7 +503,8 @@ droppedneedle_kernel::sql! {
       OR trim(COALESCE(t.embedded_recording_mbid, '')) <> '') \
     AND NOT EXISTS (SELECT 1 FROM local_track_external_identities i \
       WHERE i.local_track_id = t.id AND i.provider = 'musicbrainz' \
-      AND trim(COALESCE(i.release_track_mbid, '')) <> '') \
+      AND (trim(COALESCE(i.release_track_mbid, '')) <> '' \
+        OR (i.decision_source IN " + PERSONS + " AND ae.decision_source IN " + REVISABLE + "))) \
     AND NOT EXISTS (SELECT 1 FROM library_custom_edition_active c \
       WHERE c.local_album_id = ae.local_album_id) \
     AND NOT EXISTS (SELECT 1 FROM library_edition_remap_queue q \

@@ -416,6 +416,10 @@ droppedneedle_kernel::sql! {
     /// over from v2. Checked against
     /// [`DecisionSource::is_persons_choice`](super::DecisionSource::is_persons_choice).
     pub(crate) fragment PERSONS = (persons_choice!());
+    /// The guard of a track row write: an automatic or embedded write never
+    /// replaces a person's row; a person's write replaces any.
+    pub(super) fragment KEEPS_PERSONS_TRACK = "WHERE excluded.decision_source NOT IN " + REVISABLE + " \
+             OR local_track_external_identities.decision_source IN " + REVISABLE;
     /// The track table, read through its album index. With no planner
     /// statistics (before the first ANALYZE) the list-order index led by
     /// `availability` looks as good, and would walk every indexed track.
@@ -550,9 +554,8 @@ droppedneedle_kernel::sql! {
              recording_mbid = excluded.recording_mbid, release_mbid = excluded.release_mbid, \
              release_track_mbid = excluded.release_track_mbid, \
              decision_source = excluded.decision_source, \
-             selected_at = excluded.selected_at, row_revision = excluded.row_revision \
-             WHERE excluded.decision_source NOT IN " + REVISABLE + " \
-             OR local_track_external_identities.decision_source IN " + REVISABLE;
+             selected_at = excluded.selected_at, \
+             row_revision = excluded.row_revision " + KEEPS_PERSONS_TRACK;
     /// The album a track (`?1`) is on.
     pub(super) TRACK_ALBUM = "SELECT local_album_id FROM local_tracks WHERE id = ?1";
 
@@ -1096,7 +1099,7 @@ droppedneedle_kernel::sql! {
              WHERE t.local_album_id = ?1 AND t.availability = 'indexed' \
              ORDER BY h.local_track_id";
     /// Write one track row (`?1` .. `?9`); an existing row takes the next
-    /// revision.
+    /// revision, never an automatic or embedded row over a person's.
     pub(super) UPSERT_TRACK = "INSERT INTO local_track_external_identities (local_track_id, \
              provider, recording_mbid, release_mbid, release_track_mbid, medium_position, \
              release_track_position, decision_source, selected_at, row_revision) \
@@ -1107,7 +1110,7 @@ droppedneedle_kernel::sql! {
              medium_position = excluded.medium_position, \
              release_track_position = excluded.release_track_position, \
              decision_source = excluded.decision_source, selected_at = excluded.selected_at, \
-             row_revision = row_revision + 1";
+             row_revision = row_revision + 1 " + KEEPS_PERSONS_TRACK;
 
     // -----------------------------------------------------------------
     // Custom editions.

@@ -860,13 +860,15 @@ pub(crate) struct TrackRow<'a> {
 }
 
 /// Write one track identity; an existing row takes the next revision and
-/// the file's match by hand ends.
+/// the file's match by hand ends. An automatic or embedded row never
+/// replaces a person's: then nothing is written and the hand match stays.
 pub(crate) fn upsert_track_identity(
     tx: &Transaction<'_>,
     row: &TrackRow<'_>,
     now: f64,
 ) -> rusqlite::Result<()> {
-    tx.prepare_cached(sql::UPSERT_TRACK.text())?
+    let written = tx
+        .prepare_cached(sql::UPSERT_TRACK.text())?
         .execute(params![
             row.local_track_id,
             PROVIDER,
@@ -878,5 +880,8 @@ pub(crate) fn upsert_track_identity(
             row.decision_source,
             crate::clock::ms(now),
         ])?;
-    forget_hand_match(tx, row.local_track_id)
+    if written > 0 {
+        forget_hand_match(tx, row.local_track_id)?;
+    }
+    Ok(())
 }

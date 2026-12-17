@@ -6,11 +6,11 @@
 //! Each runs in the caller's transaction, which moves the catalog revision
 //! as its own work requires; the rules of when to call them stay with the
 //! callers. A file whose row one of them replaces or clears loses its
-//! match by hand.
+//! match by hand. None of them writes an automatic row over a person's.
 
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
-use super::person::forget_hand_match;
+use super::person::{TrackRow, forget_hand_match, upsert_track_identity};
 use super::reads::identity_revision;
 use super::sql;
 use super::{DecisionSource, PROVIDER, Rows, delete_album_row};
@@ -92,8 +92,9 @@ pub(crate) fn place_scanned(
 
 /// Place files a repair mapped onto `release`, keeping the album's
 /// decision source on each row: an automatic album stays automatic and a
-/// chosen one stays chosen. `false`, writing nothing, when the album's
-/// match no longer names `release`.
+/// chosen one stays chosen, and a person's row on an automatic album stays
+/// the person's. `false`, writing nothing, when the album's match no longer
+/// names `release`.
 pub(crate) fn place_mapping(
     tx: &Transaction<'_>,
     album_id: &str,
@@ -121,19 +122,19 @@ fn write_track(
     source: DecisionSource,
     now: f64,
 ) -> rusqlite::Result<()> {
-    tx.prepare_cached(sql::UPSERT_TRACK.text())?
-        .execute(params![
-            spot.local_track_id,
-            PROVIDER,
-            spot.recording_mbid,
-            release,
-            spot.release_track_mbid,
-            spot.disc,
-            spot.position,
-            source,
-            crate::clock::ms(now),
-        ])?;
-    forget_hand_match(tx, spot.local_track_id)
+    upsert_track_identity(
+        tx,
+        &TrackRow {
+            local_track_id: spot.local_track_id,
+            recording_mbid: spot.recording_mbid,
+            release_mbid: Some(release),
+            release_track_mbid: Some(spot.release_track_mbid),
+            medium_position: spot.disc,
+            release_track_position: spot.position,
+            decision_source: source.as_str(),
+        },
+        now,
+    )
 }
 
 /// Clear the flag a chosen edition's placement left (`CHOSEN_EDITION_*`)
