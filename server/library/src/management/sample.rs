@@ -14,7 +14,7 @@ use droppedneedle_kernel::runtime_config::sections::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::enrich::{PlanEnrichmentMode, credits_wanted, names_wanted};
+use super::enrich::{LiveSources, credits_wanted, names_wanted};
 use super::models::{ManagementError, PinnedProfile, PlannedItem, album_will_fetch_on_apply};
 use super::planner::{self, PlanContext};
 use super::profile::{self, CompiledScripts, NamingFacts, fold_script_names};
@@ -244,9 +244,10 @@ impl Management {
             tag_edit: None,
             job_id: "sample-preview",
             analysis_until: std::time::Instant::now() + planner::RUN_ANALYSIS_BUDGET,
+            analysis_spent: std::sync::Mutex::default(),
             wide: false,
             activation_dry_run: false,
-            enrichment_mode: PlanEnrichmentMode::LocalCacheOnly,
+            live: LiveSources::NONE,
             persist_side_effects: false,
             hash_source_files: false,
             defer_unmanaged_hash: false,

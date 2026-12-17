@@ -97,11 +97,19 @@ first.
   except empty Vorbis comments (`NAME=`), which read as absent and are dropped
   on write.
 - **Previews & Undo**: manual Apply uses the exact sealed preview and rejects
-  stale state; unapplied previews drop plan items 1 day after expiry (keeping
-  job, snapshot, History). Never treat Undo as a rollback of later external
-  edits. Automatic work requires an enabled root, matching trigger, an accepted
-  exact MB release (or allowed custom edition), and a track mapping for every
-  affected file.
+  stale state. Sole exception (`management/fill_in.rs`): applying a person's
+  cache-only preview may add the `listenbrainz`, `lrclib`, `cover` and
+  `replaygain` answers it deferred, stored before any file is touched, when
+  each value goes into an empty field (or makes a change the preview showed),
+  a cover only into a file that embeds no picture, and every file keeps its
+  sealed pins, paths, sidecars, warnings and other fields. A file with
+  nothing planned is checked by its scanned size and mtime and a ctime no
+  newer than the album's pinned files. Otherwise the sealed items publish
+  unchanged; the result names whatever was not added. Unapplied previews drop
+  plan items 1 day after expiry (keeping job, snapshot, History). Never treat
+  Undo as a rollback of later external edits. Automatic work requires an
+  enabled root, matching trigger, an accepted exact MB release (or allowed
+  custom edition), and a track mapping for every affected file.
 - **Publish checks & `catalog_revision`**: check track root, path,
   availability, stat revision, album, and identity (revision + ids) before
   staging and again inside commit. `catalog_revision` is a monotonic change

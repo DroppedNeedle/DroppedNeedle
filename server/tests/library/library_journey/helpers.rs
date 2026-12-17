@@ -1560,36 +1560,51 @@ impl ManagedLibrary {
         droppedneedle_library::management::models::PreviewHandle,
         Vec<droppedneedle_library::management::models::PlannedItem>,
     ) {
+        self.preview_as(kind, ids, key, |request| {
+            request.include_organized = include_organized;
+        })
+        .await
+    }
+
+    /// [`Self::preview`], with the request changed by `change` first.
+    pub(super) async fn preview_as(
+        &self,
+        kind: droppedneedle_library::management::models::SelectionKind,
+        ids: &[&str],
+        key: &str,
+        change: impl FnOnce(&mut droppedneedle_library::management::service::PreviewRequest),
+    ) -> (
+        droppedneedle_library::management::models::PreviewHandle,
+        Vec<droppedneedle_library::management::models::PlannedItem>,
+    ) {
         use droppedneedle_library::management::models::Selection;
         use droppedneedle_library::management::service::PreviewRequest;
         let management = self.management();
+        let mut request = PreviewRequest {
+            selection: Selection {
+                kind,
+                ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+                catalog_filter: None,
+            },
+            profile_id: Some(
+                droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+            ),
+            expected_settings_revision: self.settings_revision(),
+            expected_policy_revision: self
+                .library
+                .core
+                .policy_revision()
+                .expect("policy revision"),
+            idempotency_key: Some(key.to_owned()),
+            target_root_id: None,
+            overrides: None,
+            include_organized: false,
+            fetch_online: true,
+            stale_rules_only: false,
+        };
+        change(&mut request);
         let handle = management
-            .create_preview(
-                PreviewRequest {
-                    selection: Selection {
-                        kind,
-                        ids: ids.iter().map(|id| (*id).to_owned()).collect(),
-                        catalog_filter: None,
-                    },
-                    profile_id: Some(
-                        droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID
-                            .to_owned(),
-                    ),
-                    expected_settings_revision: self.settings_revision(),
-                    expected_policy_revision: self
-                        .library
-                        .core
-                        .policy_revision()
-                        .expect("policy revision"),
-                    idempotency_key: Some(key.to_owned()),
-                    target_root_id: None,
-                    overrides: None,
-                    include_organized,
-                    fetch_online: true,
-                    stale_rules_only: false,
-                },
-                "admin",
-            )
+            .create_preview(request, "admin")
             .expect("preview queued");
         assert!(management_step(&self.library).await, "planning runs");
         let items = management

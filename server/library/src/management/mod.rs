@@ -13,6 +13,7 @@
 //! `reasons` the per-file reasons, `script_preview` a script shown on
 //! example albums while it is written, and `service` the entry points the
 //! handlers and the worker call. The other kinds of job sit next to it:
+//! `fill_in` (what applying a cache-only preview looks up first),
 //! `tag_edit` (the tag editor), `edition_tags` (an edition's tags written
 //! from the edition sheet), `restore` (back to the originals, and
 //! purging them), `duplicates` (a file whose place is taken), `activation`
@@ -31,6 +32,7 @@ pub mod custom;
 pub mod duplicates;
 pub mod edition_tags;
 pub mod enrich;
+mod fill_in;
 pub mod genre;
 pub mod models;
 pub mod organized;

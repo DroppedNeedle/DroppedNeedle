@@ -782,6 +782,32 @@ pub fn other_writable_bundle_items(
     Ok(groups)
 }
 
+/// Hand `each` the items of every bundle `job_id` applies, one bundle at
+/// a time, so a large job is never held in memory at once.
+pub fn each_applied_bundle(
+    conn: &Connection,
+    job_id: &str,
+    mut each: impl FnMut(&[PlannedItem]),
+) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare_cached(sql::APPLIED_BUNDLE_ITEMS.text())?;
+    let mut bundle: Vec<PlannedItem> = Vec::new();
+    for item in stmt.query_map(params![job_id], map_item)? {
+        let item = item?;
+        if bundle
+            .first()
+            .is_some_and(|first| first.bundle_ordinal != item.bundle_ordinal)
+        {
+            each(&bundle);
+            bundle.clear();
+        }
+        bundle.push(item);
+    }
+    if !bundle.is_empty() {
+        each(&bundle);
+    }
+    Ok(())
+}
+
 /// Highest plan item ordinal currently present in `job_id` (or -1 if none).
 pub fn max_plan_ordinal(conn: &Connection, job_id: &str) -> rusqlite::Result<i64> {
     conn.prepare_cached(sql::MAX_PLAN_ORDINAL.text())?

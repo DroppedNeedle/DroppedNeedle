@@ -11,7 +11,8 @@ use std::sync::Arc;
 
 use droppedneedle_kernel::db::Lane;
 
-use super::enrich::PlanEnrichmentMode;
+use super::enrich::LiveSources;
+use super::fill_in::Filled;
 use super::models::{
     AlbumBucket, AlbumFilter, AlbumPage, ApplySelection, Eligibility, HistoryFilter, HistoryItem,
     ItemFilter, ItemPage, ItemScope, JobDetail, JobIntent, JobMode, MAX_SELECTION_IDS,
@@ -3649,10 +3650,10 @@ impl Management {
                 Ok::<_, ManagementError>(())
             })?;
         let person = snapshot.origin == Origin::Manual.as_str();
-        let enrichment_mode = if !person || intent.fetch_online || intent.direct_apply {
-            PlanEnrichmentMode::LiveFetch
+        let live = if !person || intent.fetch_online || intent.direct_apply {
+            LiveSources::ALL
         } else {
-            PlanEnrichmentMode::LocalCacheOnly
+            LiveSources::NONE
         };
         let mut ctx = PlanContext {
             parts: &self.parts,
@@ -3665,6 +3666,7 @@ impl Management {
             tag_edit: intent.tag_edit.as_ref(),
             job_id: &snapshot.job.id,
             analysis_until: std::time::Instant::now() + planner::RUN_ANALYSIS_BUDGET,
+            analysis_spent: std::sync::Mutex::default(),
             // A folder, an artist or a filter is wide whatever it holds
             // today; albums or tracks are wide once they span two albums.
             // Direct organize always enforces wide safety gates even for one album.
@@ -3680,7 +3682,7 @@ impl Management {
                     SelectionKind::Roots | SelectionKind::Artists | SelectionKind::Filter
                 ),
             activation_dry_run: is_activation_dry_run,
-            enrichment_mode,
+            live,
             persist_side_effects: true,
             hash_source_files: true,
             defer_unmanaged_hash: true,
@@ -3871,6 +3873,7 @@ impl Management {
                 &album_pinned.profile.artwork.local_file_patterns,
                 &mut items,
             );
+            claimed.seed_bundle(&album_pinned.profile.artwork.local_file_patterns, &items);
             // An album this plan leaves exactly as it is counts as organized
             // from now on, so files already right (organized before, by v2
             // or by another tool) are read once, not by every wide preview.
@@ -4266,29 +4269,13 @@ impl Management {
         let snapshot = self.snapshot(job_id)?;
         let undo = snapshot.job_mode().is_some_and(JobMode::restores);
         let whole_profile = profile_run(&snapshot);
+        let mut fill_in = self.fill_in_run(&snapshot)?;
         let mut min_ordinal: i64 = 0;
         let mut deferred_any = false;
         let mut worked_any = false;
         loop {
-            if self.checkpoint(job_id, worker)? {
-                self.clear_recovery_defers(job_id);
-                self.scan_unsettled_written_roots(job_id);
-                return Ok(worked_any);
-            }
-            if self.library_off() {
-                self.parts.db.write_blocking(
-                    Lane::Background,
-                    "management.apply_work_release",
-                    |tx| {
-                        Ok::<_, ManagementError>(jobs::release(
-                            tx,
-                            job_id,
-                            worker,
-                            self.parts.clock.now_secs(),
-                        )?)
-                    },
-                )?;
-                return Ok(false);
+            if let Some(progress) = self.apply_halted(job_id, worker, worked_any)? {
+                return Ok(progress);
             }
             let now = self.parts.clock.now_secs();
             let Some(ordinal) =
@@ -4339,61 +4326,35 @@ impl Management {
                 self.scan_unsettled_written_roots(job_id);
                 return Ok(true);
             };
-            // Per-root scan check: only yield if a scan is currently active or
-            // queued on one of this album's own source/destination roots.
-            let album_roots = self
-                .parts
-                .db
-                .read_blocking("management.album_roots", |conn| {
-                    let mut roots = Vec::new();
-                    for item in store::bundle_items(conn, job_id, ordinal)? {
-                        if !item.source_root.is_empty() {
-                            roots.push(item.source_root);
-                        }
-                        if let Some(dest) = item.dest_root
-                            && !dest.is_empty()
-                        {
-                            roots.push(dest);
-                        }
-                    }
-                    if let Some(target) = &snapshot.target_root_id
-                        && !target.is_empty()
-                    {
-                        roots.push(target.clone());
-                    }
-                    roots.sort();
-                    roots.dedup();
-                    Ok::<_, ManagementError>(roots)
-                })?;
-            let root_scanning = !album_roots.is_empty()
-                && (self.parts.core.root_activity.is_scanning_any(&album_roots)
-                    || match self.parts.coordinator.current_scan_roots() {
-                        Ok(roots) => roots
-                            .iter()
-                            .any(|root| album_roots.iter().any(|album_root| album_root == root)),
-                        Err(error) => {
-                            tracing::warn!(
-                                %error,
-                                job_id,
-                                "active scan roots unreadable; yielding management job"
-                            );
-                            true
-                        }
-                    });
-            if root_scanning {
-                self.parts.db.write_blocking(
-                    Lane::Background,
-                    "management.apply_work_release",
-                    |tx| {
-                        Ok::<_, ManagementError>(jobs::release(
-                            tx,
-                            job_id,
-                            worker,
-                            self.parts.clock.now_secs(),
-                        )?)
-                    },
-                )?;
+            if self.yield_to_scan(&snapshot, ordinal, worker)? {
                 return Ok(false);
+            }
+            // The lookups can take minutes: what stops a run is seen again
+            // before the album is written.
+            let mut left_out = None;
+            if let Some(run) = fill_in.as_mut() {
+                match self.fill_in(run, &snapshot, ordinal, worker)? {
+                    // The checkpoint sees the job is no longer held.
+                    Filled::LeaseLost => {
+                        return Ok(self
+                            .apply_halted(job_id, worker, worked_any)?
+                            .unwrap_or(worked_any));
+                    }
+                    Filled::Done {
+                        looked,
+                        left_out: note,
+                    } => {
+                        if looked {
+                            if let Some(progress) = self.apply_halted(job_id, worker, worked_any)? {
+                                return Ok(progress);
+                            }
+                            if self.yield_to_scan(&snapshot, ordinal, worker)? {
+                                return Ok(false);
+                            }
+                        }
+                        left_out = note;
+                    }
+                }
             }
             let Some((failure, bundle_id, mut result)) =
                 self.apply_album(&snapshot, ordinal, undo)?
@@ -4415,6 +4376,22 @@ impl Management {
             };
             worked_any = true;
             self.clear_recovery_defers(job_id);
+            if failure.is_none()
+                && let Some(note) = left_out
+                && let Some(result) = result.as_object_mut()
+            {
+                let warnings = result
+                    .entry("warnings")
+                    .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+                if let Some(warnings) = warnings.as_array_mut() {
+                    warnings.push(note.into());
+                }
+                let count = result
+                    .get("warning_count")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0);
+                result.insert("warning_count".to_owned(), (count + 1).into());
+            }
             if failure.is_none()
                 && let Some(extra) = self.after_album(&snapshot, ordinal)
                 && let (Some(result), serde_json::Value::Object(extra)) =
@@ -4447,6 +4424,103 @@ impl Management {
                     Ok::<_, ManagementError>(())
                 })?;
         }
+    }
+
+    /// Whether an applying run stops before its next album: `Some` with
+    /// what it returns after a pause, a stop, a lost lease or the library
+    /// being switched off.
+    fn apply_halted(
+        &self,
+        job_id: &str,
+        worker: &str,
+        worked_any: bool,
+    ) -> Result<Option<bool>, ManagementError> {
+        if self.checkpoint(job_id, worker)? {
+            self.clear_recovery_defers(job_id);
+            self.scan_unsettled_written_roots(job_id);
+            return Ok(Some(worked_any));
+        }
+        if self.library_off() {
+            self.parts.db.write_blocking(
+                Lane::Background,
+                "management.apply_work_release",
+                |tx| {
+                    Ok::<_, ManagementError>(jobs::release(
+                        tx,
+                        job_id,
+                        worker,
+                        self.parts.clock.now_secs(),
+                    )?)
+                },
+            )?;
+            return Ok(Some(false));
+        }
+        Ok(None)
+    }
+
+    /// Hand the job back while a scan is active or queued on one of album
+    /// `ordinal`'s own source or destination folders. True when it did.
+    fn yield_to_scan(
+        &self,
+        snapshot: &Snapshot,
+        ordinal: i64,
+        worker: &str,
+    ) -> Result<bool, ManagementError> {
+        let job_id = snapshot.job.id.as_str();
+        let album_roots = self
+            .parts
+            .db
+            .read_blocking("management.album_roots", |conn| {
+                let mut roots = Vec::new();
+                for item in store::bundle_items(conn, job_id, ordinal)? {
+                    if !item.source_root.is_empty() {
+                        roots.push(item.source_root);
+                    }
+                    if let Some(dest) = item.dest_root
+                        && !dest.is_empty()
+                    {
+                        roots.push(dest);
+                    }
+                }
+                if let Some(target) = &snapshot.target_root_id
+                    && !target.is_empty()
+                {
+                    roots.push(target.clone());
+                }
+                roots.sort();
+                roots.dedup();
+                Ok::<_, ManagementError>(roots)
+            })?;
+        let root_scanning = !album_roots.is_empty()
+            && (self.parts.core.root_activity.is_scanning_any(&album_roots)
+                || match self.parts.coordinator.current_scan_roots() {
+                    Ok(roots) => roots
+                        .iter()
+                        .any(|root| album_roots.iter().any(|album_root| album_root == root)),
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            job_id,
+                            "active scan roots unreadable; yielding management job"
+                        );
+                        true
+                    }
+                });
+        if root_scanning {
+            self.parts.db.write_blocking(
+                Lane::Background,
+                "management.apply_work_release",
+                |tx| {
+                    Ok::<_, ManagementError>(jobs::release(
+                        tx,
+                        job_id,
+                        worker,
+                        self.parts.clock.now_secs(),
+                    )?)
+                },
+            )?;
+        }
+        Ok(root_scanning)
     }
 
     fn next_recovery_backoff(&self, job_id: &str, reset: bool) -> f64 {

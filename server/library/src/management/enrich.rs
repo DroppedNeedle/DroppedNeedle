@@ -56,6 +56,62 @@ pub enum PlanEnrichmentMode {
     LiveFetch,
 }
 
+/// An outside source planning reads, by the name a deferred file lists it
+/// under (`ItemDiff::deferred_sources`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Musicbrainz,
+    Acoustid,
+    Listenbrainz,
+    Lrclib,
+    Cover,
+    Replaygain,
+}
+
+droppedneedle_kernel::spelled!(Source {
+    Musicbrainz => "musicbrainz",
+    Acoustid => "acoustid",
+    Listenbrainz => "listenbrainz",
+    Lrclib => "lrclib",
+    Cover => "cover",
+    Replaygain => "replaygain",
+});
+
+/// The sources one plan may ask live. It reads every other source from
+/// local caches only and lists one it finds uncached as deferred.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveSources(u8);
+
+impl LiveSources {
+    pub const ALL: Self = Self(u8::MAX);
+    pub const NONE: Self = Self(0);
+
+    pub fn of(sources: impl IntoIterator<Item = Source>) -> Self {
+        Self(
+            sources
+                .into_iter()
+                .fold(0, |bits, source| bits | 1 << source as u8),
+        )
+    }
+
+    pub fn contains(self, source: Source) -> bool {
+        self.0 & 1 << source as u8 != 0
+    }
+
+    pub fn without(self, source: Source) -> Self {
+        Self(self.0 & !(1 << source as u8))
+    }
+
+    /// How a plan reads `source`.
+    pub fn mode(self, source: Source) -> PlanEnrichmentMode {
+        if self.contains(source) {
+            PlanEnrichmentMode::LiveFetch
+        } else {
+            PlanEnrichmentMode::LocalCacheOnly
+        }
+    }
+}
+
 /// Answer from a cache-only peek (never performs live HTTP).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CachePeek<T> {
@@ -592,8 +648,8 @@ pub struct ReplayGainValues {
 /// says the album's match is an accepted exact release nobody marked as
 /// looking wrong: only then is the archive asked for that edition's cover.
 ///
-/// Under [`PlanEnrichmentMode::LocalCacheOnly`], only local caches are read and
-/// any uncached enabled source is marked deferred without making network calls.
+/// A source `live` leaves out is read from local caches only and marked
+/// deferred when uncached, without a network call.
 #[allow(clippy::too_many_arguments)]
 pub fn gather(
     port: &dyn EnrichmentPort,
@@ -602,7 +658,7 @@ pub fn gather(
     release: &mut Release,
     automatic: bool,
     exact_edition: bool,
-    mode: PlanEnrichmentMode,
+    live: LiveSources,
     persist_side_effects: bool,
 ) -> AlbumExtras {
     use droppedneedle_kernel::runtime_config::sections::GenreSource;
@@ -613,7 +669,7 @@ pub fn gather(
         pinned,
         release,
         automatic,
-        mode,
+        live.mode(Source::Musicbrainz),
         persist_side_effects,
     );
     let mut extras = AlbumExtras {
@@ -632,7 +688,7 @@ pub fn gather(
         };
         let wants_edition =
             super::planner::uses_edition_cover(profile) && exact_edition && !release_id.is_empty();
-        match mode {
+        match live.mode(Source::Cover) {
             PlanEnrichmentMode::LiveFetch => {
                 // The edition's own cover when the profile uses it.
                 let edition = if wants_edition {
@@ -681,7 +737,7 @@ pub fn gather(
         && profile.genres.sources.contains(&GenreSource::Listenbrainz)
         && !release.release_group_id.is_empty()
     {
-        extras.genres.listenbrainz = match mode {
+        extras.genres.listenbrainz = match live.mode(Source::Listenbrainz) {
             PlanEnrichmentMode::LiveFetch => source_genres(wait(
                 port.listenbrainz_genres(&release.release_group_id, automatic),
             )),
