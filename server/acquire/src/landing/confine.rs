@@ -234,11 +234,14 @@ pub fn remove_beneath(folders: &[PathBuf], path: &Path) -> io::Result<()> {
 pub struct Hashed {
     /// Lower-case hex SHA-256 of its bytes.
     pub sha256: String,
-    identity: Identity,
+    /// What says it is still the file that was hashed.
+    pub identity: Identity,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Identity {
+/// What says a file is still the one first seen: device, inode, size,
+/// change and modification times.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Identity {
     dev: u64,
     ino: u64,
     size: u64,
@@ -271,15 +274,21 @@ pub fn hash_beneath(folders: &[PathBuf], path: &Path) -> io::Result<Hashed> {
     Ok(Hashed { sha256, identity })
 }
 
+/// The identity of the regular file at `path`, opened as [`open_beneath`]
+/// opens it. Blocking.
+pub fn identity_beneath(folders: &[PathBuf], path: &Path) -> io::Result<Identity> {
+    Ok(Identity::of(&open_beneath(folders, path)?.metadata()?))
+}
+
 /// Remove the file at `path`, beneath whichever of `folders` holds it, only
-/// while it is still the file `hashed` read: its folder is opened as
+/// while it is still the file `identity` names: its folder is opened as
 /// [`open_beneath`] opens it, the name is looked at there without following
 /// a link, and it is unlinked from that same folder. True when it was
 /// removed, false when it is another file now (left as it is). Blocking.
 pub fn remove_beneath_if_unchanged(
     folders: &[PathBuf],
     path: &Path,
-    hashed: &Hashed,
+    identity: &Identity,
 ) -> io::Result<bool> {
     let (dir, name) = beneath::parent_beneath(holder(folders, path)?, path, RootLinks::Refuse)?;
     // SAFETY: `dir` is an open descriptor and `name` a NUL-terminated
@@ -297,7 +306,7 @@ pub fn remove_beneath_if_unchanged(
     // SAFETY: `found` is a descriptor this call just opened and nothing
     // else owns.
     let found = std::fs::File::from(unsafe { std::os::fd::OwnedFd::from_raw_fd(found) });
-    if Identity::of(&found.metadata()?) != hashed.identity {
+    if Identity::of(&found.metadata()?) != *identity {
         return Ok(false);
     }
     // SAFETY: as above.

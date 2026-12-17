@@ -1003,7 +1003,7 @@ const PROBLEM_CHECKS: &str = "the problems list's folder checks, one at a time a
 const FOLDER_LISTING: &str = "a folder listing its asker waits on up to a deadline; one that hangs is left to end, and at most four run at once";
 
 const SPAWN_SITES: &[(&str, usize, &str)] = &[
-    ("acquire/src/deemix/source.rs", 2, AWAITED),
+    ("acquire/src/deemix/source.rs", 4, AWAITED),
     ("acquire/src/drop_import/http.rs", 1, UPLOAD_CLEANUP),
     ("acquire/src/drop_import/http.rs", 1, ROOM_CHECK),
     ("acquire/src/drop_import/mod.rs", 12, DROP_IMPORT_STEP),

@@ -2015,7 +2015,8 @@ fn deezer_attempt(
 // whatever bitrate each asked for, and never another item's: `album_1_`
 // does not find `album_12_`. An attempt holds the item against a caller
 // when it belongs to another task and is still fetching or in use, or its
-// task is landing; a settled task's attempt does not hold it.
+// task is landing and the attempt's own cleanup is not done; a settled
+// task's attempt does not hold it.
 #[test]
 fn a_deezer_item_is_held_by_other_tasks_live_attempts() {
     use downloads::source_tag::SourceTag;
@@ -2072,6 +2073,20 @@ fn a_deezer_item_is_held_by_other_tasks_live_attempts() {
         "landing",
         "album_1_1:landing:0",
         AttemptState::Preserved,
+    );
+    deezer_attempt(
+        &store,
+        "a6c",
+        "landing",
+        "album_1_9:landing:1",
+        AttemptState::Complete,
+    );
+    deezer_attempt(
+        &store,
+        "a6w",
+        "landing",
+        "album_1_9:landing:2",
+        AttemptState::WorkspaceRemoved,
     );
     deezer_attempt(
         &store,

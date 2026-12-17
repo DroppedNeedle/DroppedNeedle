@@ -404,11 +404,15 @@ impl ItemHolder {
 
     /// Whether this attempt holds its item against `caller_task_id`: it
     /// belongs to another task, and it is still fetching or in use, or its
-    /// task is landing.
+    /// task is landing and its own cleanup is not done.
     fn holds_against(&self, caller_task_id: &str) -> bool {
         self.task_id != caller_task_id
             && (matches!(self.state, AttemptState::Acquiring | AttemptState::InUse)
-                || self.task_status == Some(TaskStatus::Processing))
+                || (self.task_status == Some(TaskStatus::Processing)
+                    && !matches!(
+                        self.state,
+                        AttemptState::Complete | AttemptState::WorkspaceRemoved
+                    )))
     }
 }
 
