@@ -23,16 +23,17 @@ use droppedneedle_kernel::mount::{Routes, routes};
 
 use super::error::RemotesError;
 use super::jellyfin::MixSeed;
+use super::linking::AccountLogin;
 use super::models::{
     AlbumBrowseQuery, AlbumPage, AlbumView, AnalyticsView, ArtistBrowseQuery, ArtistIndex,
-    ArtistPage, ConnectionSave, ConnectionStatus, DiscoveryQuery, DiscoveryView, FavoritesQuery,
-    FavoritesView, FilterFacetsView, FolderResolutionView, FolderSave, GenreSongsQuery,
-    HistoryPage, HistoryQuery, HubView, ImageQuery, ImportResult, InfoView, LinkedAccount,
-    LinkedAccounts, LyricsQuery, LyricsView, MatchQuery, MatchView, MixQuery, PageQuery,
-    PlaylistCollection, PlaylistDetail, RandomQuery, SearchQuery, SearchResults, SourceName,
-    StatsView, TrackBrowseQuery, TrackPage,
+    ArtistPage, ConnectionQuery, ConnectionSave, ConnectionStatus, DiscoveryQuery, DiscoveryView,
+    FavoritesQuery, FavoritesView, FilterFacetsView, FolderResolutionView, FolderSave,
+    GenreSongsQuery, HistoryPage, HistoryQuery, HubView, ImageQuery, ImportResult, InfoView,
+    LinkedAccount, LinkedAccounts, LyricsQuery, LyricsView, MatchQuery, MatchView, MixQuery,
+    PageQuery, PlaylistCollection, PlaylistDetail, RandomQuery, SearchQuery, SearchResults,
+    SourceName, StatsView, TrackBrowseQuery, TrackPage,
 };
-use super::service::{AccountLogin, RemotesFailure, RemotesService};
+use super::service::{RemotesFailure, RemotesService};
 use super::source::{AlbumBrowse, ArtistBrowse, TrackBrowse};
 
 /// Every dependency the remotes routes need, injected by constructor.
@@ -764,17 +765,23 @@ pub async fn match_album(
 }
 
 /// Connection status for one source. Never carries credential material.
+/// `check=true` also tries the caller's own link on the server.
 #[utoipa::path(get, tag = "remotes", path = "/api/v3/remotes/{source}/connection",
     operation_id = "remotes_get_connection",
-    params(("source" = SourceName, Path, description = "Remote source")),
+    params(("source" = SourceName, Path, description = "Remote source"), ConnectionQuery),
     responses((status = 200, description = "Connection status", body = ConnectionStatus)))]
 pub async fn get_connection(
     State(deps): State<RemotesDeps>,
     User(user): User,
     Path(source): Path<String>,
+    ValidQuery(query): ValidQuery<ConnectionQuery>,
 ) -> Result<Json<ConnectionStatus>, ApiError> {
     let source = parse_source(&source)?;
-    reply(deps.service.connection(user.user_id(), source).await)
+    reply(
+        deps.service
+            .connection(user.user_id(), source, query.check)
+            .await,
+    )
 }
 
 /// Link the caller's own Navidrome or Jellyfin account. The password is

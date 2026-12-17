@@ -12,12 +12,13 @@
 //! Subsonic/Jellyfin/Plex envelope and pagination rules.
 //!
 //! Layout: `handlers` parse and render; `service` resolves the caller's
-//! connection and runs the call; `connections` holds the admin servers
-//! (read from settings per call) and the per-user links (sealed rows in
-//! `user_connections`); `folders` holds the Navidrome folder preferences;
-//! `source` holds the unified surface plus the import sink; `transport`
-//! holds the HTTP side the source clients share (capped reads, status
-//! mapping, decoding, the per-source bound);
+//! connection and runs the call; `linking` answers the connection status
+//! and links or unlinks the caller's own account; `connections` holds the
+//! admin servers (read from settings per call) and the per-user links
+//! (sealed rows in `user_connections`); `folders` holds the Navidrome
+//! folder preferences; `source` holds the unified surface plus the import
+//! sink; `transport` holds the HTTP side the source clients share (capped
+//! reads, status mapping, decoding, the per-source bound);
 //! `jellyfin`/`navidrome`/`plex` hold the source clients; `analytics`
 //! summarizes listening history; `reader` serves the stream gateway;
 //! `presence_feed` feeds the jobs presence loop from the live registry and
@@ -36,6 +37,7 @@ pub mod folders;
 pub mod handlers;
 pub mod jellyfin;
 pub mod jellyfin_models;
+pub mod linking;
 pub mod models;
 pub mod navidrome;
 pub mod navidrome_models;

@@ -475,14 +475,17 @@ pub struct MatchView {
     pub tracks: Vec<TrackView>,
 }
 
-/// Whose account a source is reached through.
+/// The caller's own link to one server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum AccountMode {
-    /// The caller's own linked account.
+pub enum LinkState {
+    /// No link of their own.
+    None,
+    /// A link that opens, and that the server took when it was checked.
     Linked,
-    /// The admin's shared account.
-    Shared,
+    /// A link that no longer opens or that the server refused: sign in
+    /// again or disconnect.
+    Reconnect,
 }
 
 /// Connection status for one source. Never carries credential material.
@@ -490,15 +493,30 @@ pub enum AccountMode {
 pub struct ConnectionStatus {
     /// Owning source.
     pub source: SourceName,
-    /// True when a credential is stored and the source is enabled.
+    /// True when the admin set the server up (enabled, with an address).
+    pub configured: bool,
+    /// True when the caller can browse the server now, through their own
+    /// link or the shared account.
     pub connected: bool,
-    /// Whose account the source is reached through.
-    pub account_mode: AccountMode,
-    /// Display label, e.g. the login name.
+    /// The caller's own link. Named even when the server is no longer set
+    /// up, so it can still be removed.
+    pub link: LinkState,
+    /// The account browsing goes through: the link's login name, or the
+    /// shared account. Empty when not connected.
     pub account_label: String,
     /// The configured server address. Set only when the caller's own account
     /// is linked to that server, so nobody else learns it.
     pub server_url: Option<String>,
+}
+
+/// Connection status query.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ConnectionQuery {
+    /// Try the caller's own link on the server. Only a refusal turns it
+    /// into `reconnect`; a server that does not answer leaves it `linked`.
+    #[serde(default)]
+    pub check: bool,
 }
 
 /// Link the caller's own Navidrome or Jellyfin account on the server the

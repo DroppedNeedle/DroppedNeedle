@@ -37,7 +37,7 @@
 			<h1 class="text-2xl font-bold">{sourceLabel} Playlists</h1>
 			{#if collection}
 				<p class="text-xs text-muted">
-					{collection.account_mode === 'linked'
+					{collection.own_account
 						? `Available to ${collection.account_label}`
 						: `Using the shared ${sourceLabel} account`}
 				</p>
@@ -87,14 +87,14 @@
 			<ListMusic class="mx-auto h-10 w-10 text-base-content/25" />
 			<h2 class="mt-3 text-lg font-semibold">No playlists found</h2>
 			<p class="mx-auto mt-1 max-w-lg text-sm text-muted">
-				{collection?.account_mode === 'linked'
+				{collection?.own_account
 					? `${collection.account_label} has no playlists available to import.`
 					: `The shared ${sourceLabel} account has no playlists. Link your account to see yours.`}
 			</p>
 			<div class="mt-4 flex flex-wrap justify-center gap-2">
 				{#if collection}
 					<Button variant="primary" size="sm" icon={Link2} href={profileHref(`my-${source}`)}>
-						{collection.account_mode === 'shared' ? 'Link your account' : 'Manage account'}
+						{collection.own_account ? 'Manage account' : 'Link your account'}
 					</Button>
 				{/if}
 				<Button

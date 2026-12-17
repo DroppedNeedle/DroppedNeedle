@@ -1,8 +1,8 @@
 <!--
 	Profile > Linked accounts as folded rows: the person's own login on each
 	media server, so plays count as them, then Spotify. A person who is not an
-	admin, on a server with no media server set up, gets one line in place of
-	three rows they could do nothing with.
+	admin, on a server with no media server set up and no link left over,
+	gets one line in place of three rows they could do nothing with.
 -->
 <script lang="ts">
 	import { getRemoteConnectionQuery } from '$lib/features/remote-library/queries/RemoteQueries.svelte';
@@ -19,7 +19,10 @@
 		getRemoteConnectionQuery(() => 'plex')
 	];
 	const noneSetUp = $derived(
-		servers.every((server) => server.data !== undefined && !server.data.connected)
+		servers.every(
+			(server) =>
+				server.data !== undefined && !server.data.configured && server.data.link === 'none'
+		)
 	);
 </script>
 

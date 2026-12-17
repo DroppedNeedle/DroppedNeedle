@@ -10,20 +10,17 @@ use std::sync::Arc;
 
 use droppedneedle_kernel::clock::Clock;
 
-use super::connections::{
-    ConnectionResolver, LinkSummary, Reads, ResolveError, ResolvedConnection, SaveError, UserLink,
-};
+use super::connections::{ConnectionResolver, Reads, ResolveError};
 use super::folders::{
     FolderListCache, FolderMode, FolderSaveError, SqliteFolderStore, checked_preference,
     resolve_scope,
 };
-use super::jellyfin::{JellyfinAdapter, MixSeed};
+use super::jellyfin::MixSeed;
 use super::models::{
-    AccountMode, AlbumPage, AlbumView, AnalyticsView, ArtistIndexEntry, ArtistPage,
-    ConnectionStatus, DiscoveryView, FavoritesView, FilterFacetsView, FolderResolutionView,
-    HistoryPage, HubView, ImportResult, InfoView, LyricsView, MatchQuery, MatchView,
-    MusicFolderView, PlaylistCollection, PlaylistDetail, SearchResults, SourceName, StatsView,
-    TrackPage, TrackView,
+    AlbumPage, AlbumView, AnalyticsView, ArtistIndexEntry, ArtistPage, DiscoveryView,
+    FavoritesView, FilterFacetsView, FolderResolutionView, HistoryPage, HubView, ImportResult,
+    InfoView, LyricsView, MatchQuery, MatchView, MusicFolderView, PlaylistCollection,
+    PlaylistDetail, SearchResults, SourceName, StatsView, TrackPage, TrackView,
 };
 use super::navidrome::NavidromeStatsCache;
 use super::plex::PlexSectionCache;
@@ -37,7 +34,7 @@ use droppedneedle_providers::RequestPriority;
 
 /// Every call here answers a person's request, images included, so a
 /// plex.tv token lookup it leads to is asked at user priority.
-const PERSON_WAITING: RequestPriority = RequestPriority::UserInitiated;
+pub(super) const PERSON_WAITING: RequestPriority = RequestPriority::UserInitiated;
 
 /// Every way a remotes call can fail. Detail strings are log-only unless
 /// the variant says otherwise.
@@ -110,26 +107,12 @@ pub fn adapter_failure(source: SourceName, error: AdapterError) -> RemotesFailur
     }
 }
 
-fn resolve_failure(source: SourceName, error: ResolveError) -> RemotesFailure {
+pub(super) fn resolve_failure(source: SourceName, error: ResolveError) -> RemotesFailure {
     match error {
         ResolveError::NotConfigured => RemotesFailure::NotConfigured(source),
         ResolveError::Stale => RemotesFailure::AuthFailed(source),
         ResolveError::Store(cause) => RemotesFailure::Internal(cause),
     }
-}
-
-fn save_failure(error: SaveError) -> RemotesFailure {
-    RemotesFailure::Internal(error.to_string())
-}
-
-/// What a user sends to link their own Navidrome or Jellyfin account.
-#[derive(Clone)]
-pub struct AccountLogin {
-    /// Login name on the server.
-    pub username: String,
-    /// Password. Navidrome keeps it sealed; Jellyfin trades it for a token
-    /// and drops it.
-    pub password: String,
 }
 
 /// Albums one name search reads.
@@ -161,8 +144,8 @@ const MAX_GENRES: usize = 10;
 /// The remotes service. Cheap to clone.
 #[derive(Clone)]
 pub struct RemotesService {
-    http: reqwest::Client,
-    resolver: Arc<ConnectionResolver>,
+    pub(super) http: reqwest::Client,
+    pub(super) resolver: Arc<ConnectionResolver>,
     folders: Arc<SqliteFolderStore>,
     folder_lists: Arc<FolderListCache>,
     navidrome_stats: Arc<NavidromeStatsCache>,
@@ -928,163 +911,6 @@ impl RemotesService {
         }
     }
 
-    // -- connections -------------------------------------------------------
-
-    /// Connection status for one source. Never carries credential material.
-    pub async fn connection(
-        &self,
-        user_id: &str,
-        source: SourceName,
-    ) -> RemotesResult<ConnectionStatus> {
-        // Browsing falls back to the shared account past a stale link, but
-        // the status still asks the user to relink their own.
-        let mut resolved = self.resolver.resolve(user_id, source, PERSON_WAITING).await;
-        if let Ok(shared) = &resolved
-            && shared.account_mode == Some(AccountMode::Shared)
-            && let Ok(Some(server)) = self.resolver.server(source)
-            && matches!(
-                self.resolver
-                    .usable_link(user_id, &server, source, PERSON_WAITING)
-                    .await,
-                Err(ResolveError::Stale)
-            )
-        {
-            resolved = Err(ResolveError::Stale);
-        }
-        Ok(match resolved {
-            Ok(resolved) => {
-                let linked = resolved.account_mode == Some(AccountMode::Linked);
-                ConnectionStatus {
-                    source,
-                    connected: true,
-                    server_url: linked.then(|| resolved.base_url.clone()),
-                    account_mode: if linked {
-                        AccountMode::Linked
-                    } else {
-                        AccountMode::Shared
-                    },
-                    account_label: resolved.account_label,
-                }
-            }
-            Err(ResolveError::Stale) => ConnectionStatus {
-                source,
-                connected: false,
-                account_mode: AccountMode::Linked,
-                account_label: "Reconnect required".to_owned(),
-                server_url: None,
-            },
-            Err(ResolveError::NotConfigured) => ConnectionStatus {
-                source,
-                connected: false,
-                account_mode: AccountMode::Linked,
-                account_label: String::new(),
-                server_url: None,
-            },
-            Err(ResolveError::Store(cause)) => return Err(RemotesFailure::Internal(cause)),
-        })
-    }
-
-    /// Link the caller's own Navidrome or Jellyfin account on the admin's
-    /// server. The credentials are checked live first; Navidrome keeps the
-    /// password sealed, Jellyfin trades it for a user token. Plex links
-    /// through its sign-in flow instead.
-    pub async fn connect(
-        &self,
-        user_id: &str,
-        source: SourceName,
-        login: AccountLogin,
-    ) -> RemotesResult<ConnectionStatus> {
-        let server = self
-            .resolver
-            .server(source)
-            .map_err(|error| resolve_failure(source, error))?
-            .ok_or_else(|| {
-                RemotesFailure::InvalidInput(format!(
-                    "{} is not configured by the administrator",
-                    source.display()
-                ))
-            })?;
-        if login.username.trim().is_empty() || login.password.is_empty() {
-            return Err(RemotesFailure::InvalidInput(format!(
-                "A {} username and password are required",
-                source.display()
-            )));
-        }
-        let link = match source {
-            SourceName::Navidrome => {
-                let handle = self.resolver.client(
-                    &self.http,
-                    ResolvedConnection {
-                        username: login.username.clone(),
-                        ..ResolvedConnection::unsaved(
-                            SourceName::Navidrome,
-                            server.base_url.clone(),
-                            login.password.clone(),
-                        )
-                    },
-                    Reads::User,
-                );
-                handle.validate_connection().await.map_err(|error| {
-                    rejected_login(SourceName::Navidrome, error, "username or password")
-                })?;
-                UserLink::Navidrome {
-                    username: login.username,
-                    password: login.password,
-                }
-            }
-            SourceName::Jellyfin => {
-                let session = JellyfinAdapter::authenticate_by_name(
-                    &self.http,
-                    &server.base_url,
-                    &server.client_id,
-                    &login.username,
-                    &login.password,
-                )
-                .await
-                .map_err(|error| {
-                    rejected_login(SourceName::Jellyfin, error, "username or password")
-                })?;
-                UserLink::Jellyfin {
-                    access_token: session.access_token,
-                    jellyfin_user_id: session.user_id,
-                    username: session.user_name,
-                }
-            }
-            SourceName::Plex => {
-                return Err(RemotesFailure::Unsupported(
-                    "Plex accounts link through the Plex sign-in flow".to_owned(),
-                ));
-            }
-        };
-        self.resolver
-            .save_link(user_id, &link)
-            .await
-            .map_err(save_failure)?;
-        self.connection(user_id, source).await
-    }
-
-    /// Remove the caller's own link. The shared admin account, when there
-    /// is one, keeps the server usable.
-    pub async fn disconnect(
-        &self,
-        user_id: &str,
-        source: SourceName,
-    ) -> RemotesResult<ConnectionStatus> {
-        self.resolver
-            .delete_link(user_id, source.as_str())
-            .await
-            .map_err(save_failure)?;
-        self.connection(user_id, source).await
-    }
-
-    /// Every account the caller linked, across services.
-    pub async fn links(&self, user_id: &str) -> RemotesResult<Vec<LinkSummary>> {
-        self.resolver
-            .list_links(user_id)
-            .await
-            .map_err(|error| RemotesFailure::Internal(error.to_string()))
-    }
-
     // -- navidrome folders -------------------------------------------------
 
     /// The caller's Navidrome folder preference, resolved against the
@@ -1154,17 +980,6 @@ impl RemotesService {
             .map_err(RemotesFailure::Internal)?;
         self.folder_lists.forget(user_id);
         self.folders(user_id).await
-    }
-}
-
-/// A live credential check that failed: a rejection is the user's input,
-/// anything else is the server.
-fn rejected_login(source: SourceName, error: AdapterError, what: &str) -> RemotesFailure {
-    match error {
-        AdapterError::Auth => {
-            RemotesFailure::InvalidInput(format!("Invalid {} {what}", source.display()))
-        }
-        other => adapter_failure(source, other),
     }
 }
 

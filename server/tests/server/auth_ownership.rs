@@ -2875,8 +2875,8 @@ async fn caller_keyed_state_stays_with_its_caller() {
     let (status, body) = call(&app, &bob, "GET", connection, None).await;
     ok(status, &body, "B reads the shared account");
     assert_eq!(
-        body["account_mode"],
-        json!("shared"),
+        (body["link"].clone(), body["account_label"].clone()),
+        (json!("none"), json!("Shared Navidrome account")),
         "B is not on the shared account: {body}"
     );
     assert!(

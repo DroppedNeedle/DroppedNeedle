@@ -11,7 +11,7 @@ vi.mock('$lib/stores/authStore.svelte', () => ({
 import ProfileRowTestHarness from './ProfileRowTestHarness.svelte';
 import SpotifyRow from './SpotifyRow.svelte';
 
-const linked = { connections: [{ service: 'spotify', enabled: true, username: 'harvey' }] };
+const linked = { connections: [{ service: 'spotify', enabled: true, username: 'robin' }] };
 
 describe('the Spotify row on Profile', () => {
 	it('asks a link made before Liked Songs to sign in again', async () => {
@@ -19,7 +19,7 @@ describe('the Spotify row on Profile', () => {
 			'GET /api/v3/me/connections': linked,
 			'GET /api/v3/acquire/spotify/link': {
 				linked: true,
-				username: 'harvey',
+				username: 'robin',
 				liked_songs: 'needs_reconnect'
 			}
 		});
@@ -36,7 +36,7 @@ describe('the Spotify row on Profile', () => {
 	it('asks nothing of a link that can read Liked Songs', async () => {
 		fakeApi({
 			'GET /api/v3/me/connections': linked,
-			'GET /api/v3/acquire/spotify/link': { linked: true, username: 'harvey', liked_songs: 'ready' }
+			'GET /api/v3/acquire/spotify/link': { linked: true, username: 'robin', liked_songs: 'ready' }
 		});
 		await renderWithQuery(ProfileRowTestHarness, { section: 'accounts', row: SpotifyRow });
 

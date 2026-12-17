@@ -1,9 +1,5 @@
 import { SourcePlaylistQueryKeyFactory } from '$lib/queries/featureKeys';
-import type {
-	RemoteAccountMode,
-	RemotePlaylist,
-	RemoteSource
-} from '$lib/features/remote-library/queries/types';
+import type { RemotePlaylist, RemoteSource } from '$lib/features/remote-library/queries/types';
 
 import { v3 } from '$lib/api/v3/endpoint';
 import { createQuery } from '@tanstack/svelte-query';
@@ -23,7 +19,8 @@ type Getter<T> = () => T;
 
 /** A source's playlists with the account they are read as. */
 export type SourcePlaylistCollection = {
-	account_mode: RemoteAccountMode;
+	/** Read as the person's own linked account, not the shared one. */
+	own_account: boolean;
 	account_label: string;
 	playlists: RemotePlaylist[];
 };
@@ -38,7 +35,7 @@ async function fetchCollection(
 		api.v3.GET(v3('/api/v3/remotes/{source}/connection', { path: { source } }), { signal })
 	]);
 	return {
-		account_mode: connection.account_mode,
+		own_account: connection.link === 'linked',
 		account_label: connection.account_label,
 		playlists: playlists.items
 	};

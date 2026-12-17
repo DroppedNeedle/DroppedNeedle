@@ -110,8 +110,9 @@ function remoteRoutes(): FakeRoutes {
 		'GET /api/v3/remotes/{source}/artists/index': { index: [] },
 		'GET /api/v3/remotes/{source}/connection': ({ params }) => ({
 			source: src(params),
+			configured: true,
 			connected: true,
-			account_mode: 'shared',
+			link: 'none',
 			account_label: 'admin'
 		}),
 		'GET /api/v3/remotes/{source}/playlists': ({ params }) => ({

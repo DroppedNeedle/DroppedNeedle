@@ -126,8 +126,9 @@ it('keeps two quick scrobble changes from two sections, and one made in another 
 		},
 		'GET /api/v3/remotes/{source}/connection': {
 			source: 'navidrome',
+			configured: false,
 			connected: false,
-			account_mode: 'shared',
+			link: 'none',
 			account_label: ''
 		},
 		'GET /api/v3/discover/prefs': { set_day: 'friday', depth: 'next_door', app_playlists: true },

@@ -21,6 +21,9 @@ export const RemoteQueryKeyFactory = {
 		[...RemoteQueryKeyFactory.source(userId, source), 'hub'] as const,
 	connection: (userId: UserId, source: RemoteSource) =>
 		[...RemoteQueryKeyFactory.source(userId, source), 'connection'] as const,
+	// Under the plain status, so whatever refreshes one refreshes both.
+	checkedConnection: (userId: UserId, source: RemoteSource) =>
+		[...RemoteQueryKeyFactory.connection(userId, source), 'checked'] as const,
 	artistIndex: (userId: UserId, source: RemoteSource) =>
 		[...RemoteQueryKeyFactory.source(userId, source), 'artists', 'index'] as const,
 	favorites: (userId: UserId, source: RemoteSource) =>
