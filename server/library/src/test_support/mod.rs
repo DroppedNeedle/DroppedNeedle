@@ -63,6 +63,7 @@ pub fn statement_files() -> Vec<StatementFile> {
         crate::management::sql::registered(),
         crate::loudness::sql::registered(),
         crate::sound::sql::registered(),
+        crate::holdings::sql::registered(),
     ]
 }
 

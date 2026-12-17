@@ -15,6 +15,7 @@ use droppedneedle_testkit::imports::{
 use droppedneedle_testkit::musicbrainz::{MockMusicBrainz, sync_group, sync_recording};
 use serde_json::{Value, json};
 
+use crate::common::library::libraries_holding;
 use crate::common::{Login, TestApp, closed_outbound};
 
 /// The app with the Spotify mocks as Spotify, its app turned on, and the
@@ -903,8 +904,11 @@ async fn spotify_sync_grants_budgets_and_requests() {
 /// A plain user's synced playlist asks an admin once, and requests nothing
 /// and asks MusicBrainz nothing until a yes. After the yes its songs are
 /// requested by themselves, as songs that wait for no approval, 25 a pass
-/// until it has caught up, from the ISRC reads the import made. Once the
-/// yes is taken back new songs are still added and nothing is requested.
+/// until it has caught up, from the ISRC reads the import made. The yes also
+/// approves the library albums its songs are on, for a person whose adds
+/// wait, and no album of a song they put in the list themselves. Once the
+/// yes is taken back new songs are still added, nothing is requested and
+/// their albums wait.
 async fn a_plain_users_sync_requests_only_under_its_grant(rig: &Rig, admin: &Login) {
     let ada = rig.app.login_user("ada").await;
     rig.link(&ada, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
@@ -962,19 +966,98 @@ async fn a_plain_users_sync_requests_only_under_its_grant(rig: &Rig, admin: &Log
         "caught_up"
     );
 
+    // The library holds songs 90 and 91, and one nobody synced. Ada's adds
+    // wait for an admin now.
+    let mut held = format!(
+        "UPDATE auth_users SET library_mode = 'own', adds_need_approval = 1 WHERE id = '{}';",
+        ada.user_id
+    );
+    for (n, group) in [
+        (90, Some(sync_group(90))),
+        (91, Some(sync_group(91))),
+        (92, None),
+    ] {
+        held.push_str(&format!(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_id, grouping_source, created_at, updated_at) VALUES ('alb-{n}', 'r', \
+             'g-{n}', 'Album {n}', 'album {n}', '00000000-0000-4000-8000-000000000002', \
+             'automatic', 1, 1); \
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+             album_title, album_title_folded, file_format, ingest_source, imported_at, \
+             membership_source) VALUES ('trk-{n}', 'alb-{n}', 'r', '/m/{n}', '{n}', 'h-{n}', 1, \
+             1, '1:1', 'Song {n}', 'song {n}', 'Album {n}', 'album {n}', 'flac', 'scan', 1, \
+             'automatic');"
+        ));
+        if let Some(group) = group {
+            held.push_str(&format!(
+                "INSERT INTO local_album_external_identities (local_album_id, provider, \
+                 release_group_mbid, decision_source, selected_at) VALUES ('alb-{n}', \
+                 'musicbrainz', '{group}', 'manual', 1);"
+            ));
+        }
+    }
+    rig.app.seed(held).await;
+    let (status, body) = rig
+        .call(
+            &ada,
+            "POST",
+            &format!("/api/v3/playlists/{playlist_id}/tracks"),
+            Some(
+                json!({"tracks": [{"track_name": "Song 92", "artist_name": "Aurora Current",
+                "album_name": "Album 92", "source_type": "local", "track_source_id": "trk-92"}]}),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let place_of = |n: u32| {
+        libraries_holding(&rig.app.db(), &format!("alb-{n}"))
+            .first()
+            .and_then(|row| row.rsplit(' ').next().map(str::to_owned))
+    };
+    assert_eq!(
+        place_of(92).as_deref(),
+        Some("asked"),
+        "the grant is the sync's, not the list's"
+    );
+    let bring = |version: &'static str, n: u32| {
+        let songs = (1..=30).chain(90..=n).map(song).collect();
+        rig.spotify.set_playlist("sp-grant", version, songs);
+        let (ada, playlist_id) = (&ada, &playlist_id);
+        async move {
+            rig.pass(ada, "sp-grant", playlist_id).await;
+            // Opening the list links a song whose album the pass found.
+            let (status, body) = rig
+                .call(
+                    ada,
+                    "POST",
+                    &format!("/api/v3/playlists/{playlist_id}/resolve-sources"),
+                    None,
+                )
+                .await;
+            assert!(status.is_success(), "{status} {body}");
+        }
+    };
+    bring("v2", 90).await;
+    assert_eq!(
+        place_of(90).as_deref(),
+        Some("added"),
+        "a song the approved sync took"
+    );
+
+    let under_grant = requests_of(&rig.app, &ada).0.len();
     decide(rig, admin, &playlist_id, "revoke").await;
-    rig.spotify
-        .set_playlist("sp-grant", "v2", (1..=31).map(song).collect());
-    rig.pass(&ada, "sp-grant", &playlist_id).await;
+    bring("v3", 91).await;
     assert_eq!(
         titles(&rig.app, &playlist_id).len(),
-        31,
+        33,
         "new songs still come"
     );
+    assert_eq!(place_of(91).as_deref(), Some("asked"), "under no grant");
     assert_eq!(
         requests_of(&rig.app, &ada).0.len(),
-        30,
-        "nothing is requested"
+        under_grant,
+        "nothing more is requested"
     );
     assert_eq!(sync_of(rig, &ada, &playlist_id).await["grant"], "revoked");
 }

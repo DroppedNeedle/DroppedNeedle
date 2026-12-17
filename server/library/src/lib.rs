@@ -39,6 +39,7 @@ pub mod corrections;
 pub mod duplicates;
 pub mod edition;
 pub mod edition_prefs;
+pub mod holdings;
 pub mod http;
 pub mod identify;
 pub mod identity;

@@ -27,6 +27,7 @@ pub(crate) mod sql;
 pub mod sqlite;
 pub mod state;
 pub mod views;
+pub(crate) mod waits;
 
 use droppedneedle_kernel::mount::{Routes, routes};
 

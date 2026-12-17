@@ -34,6 +34,8 @@
 //! [`downloads::sources::DownloadSource`] in the worker's list, and so on)
 //! and assemble the [`wiring::AcquireSetup`] bundle the app mounts.
 
+// The requests area's one `sql!` block expands one level per statement.
+#![recursion_limit = "256"]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 

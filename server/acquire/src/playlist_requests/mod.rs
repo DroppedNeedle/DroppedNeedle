@@ -243,7 +243,7 @@ impl PlaylistRequests {
             .owner(owner)
             .await
             .map_err(failed)?
-            .is_some_and(|(role, _)| role.is_curator());
+            .is_some_and(|owner| owner.role().is_curator());
         let granted = curator || sync.grant == Some(ApprovalState::Approved);
         if !sync.enabled || !granted {
             return Ok(HashSet::new());

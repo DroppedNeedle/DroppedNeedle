@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use droppedneedle_kernel::db::{Db, DbError, Lane};
 use rusqlite::Transaction;
 
-use crate::corrections::continuation::{TrackRetargeter, continue_replaced};
+use crate::corrections::continuation::{TrackRetargeter, continue_moved_chunk, continue_replaced};
 use crate::corrections::membership;
 use crate::corrections::models::{IdentityChoice, MembershipKind, MembershipRequest};
 use crate::removal::forget::forget_album_in_tx;
@@ -153,6 +153,50 @@ fn playlist_album_id_integrity_and_track_retargeter_hooks() {
         *retargeter.retargeted.lock().unwrap(),
         vec![("track-only-events".to_owned(), "track-new".to_owned())]
     );
+
+    // 3b) A file moved into another album's folder continues there: whoever
+    // added the old album gains the new one; an ask stays behind, and a
+    // removal of the new album stands.
+    db.write_blocking(Lane::Foreground, "test.continue_moved", |tx| {
+        tx.execute_batch(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_id, grouping_source, created_at, updated_at) VALUES \
+             ('album-c', 'music', 'kc', 'Album C', 'album c', \
+              '00000000-0000-4000-8000-000000000002', 'automatic', 0, 0); \
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+             album_title, album_title_folded, file_format, ingest_source, imported_at, \
+             membership_source, availability) VALUES \
+             ('track-gone', 'album-b', 'music', 'b/9.flac', 'b/9.flac', 'h-gone', 0, 0, \
+              '0:0', 'Nine', 'nine', 'Album B', 'album b', 'flac', 'scan', 0, 'automatic', 'missing'), \
+             ('track-here', 'album-c', 'music', 'c/9.flac', 'c/9.flac', 'h-here', 0, 0, \
+              '0:0', 'Nine', 'nine', 'Album C', 'album c', 'flac', 'scan', 0, 'automatic', 'indexed'); \
+             INSERT INTO auth_users (id, display_name, created_at) VALUES \
+             ('h', 'H', 0), ('q', 'Q', 0), ('r', 'R', 0); \
+             INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) VALUES \
+             ('h', 'album-b', 'added', 1), ('q', 'album-b', 'asked', 1), \
+             ('r', 'album-b', 'added', 1), ('r', 'album-c', 'removed', 1);",
+        )?;
+        continue_moved_chunk(
+            tx,
+            &[("track-gone".to_owned(), "track-here".to_owned())],
+            350.0,
+            &retargeter,
+        )?;
+        Ok::<_, DbError>(())
+    })
+    .unwrap();
+    let holding_c: Vec<String> = db
+        .read_blocking("test.holding_c", |conn| {
+            let mut statement = conn.prepare(
+                "SELECT user_id || ' ' || state FROM library_user_albums \
+                 WHERE local_album_id = 'album-c' ORDER BY user_id",
+            )?;
+            let rows = statement.query_map([], |row| row.get(0))?;
+            Ok::<_, DbError>(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .unwrap();
+    assert_eq!(holding_c, ["h added", "r removed"]);
 
     // 4) forget_album_in_tx invokes TrackRetargeter::detach_tracks_in_tx.
     db.write_blocking(Lane::Foreground, "test.forget_album", |tx| {

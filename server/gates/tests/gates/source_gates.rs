@@ -502,6 +502,98 @@ fn only_reviewed_code_writes_ratings() {
     );
 }
 
+/// Every file allowed to call the writers of each person's library
+/// (`library/src/holdings/`), each with the write it makes. The holdings
+/// module decides whether an album lands as a person's own or waits
+/// (`state_for`) and never brings back a removal on its own, so a new
+/// caller is reviewed against those rules first.
+const HOLDINGS_CALLERS: &[Place] = &[
+    place(
+        "library/src/identify/sqlite.rs",
+        "retarget_marks: an album gives way to another, and its holders follow (follow_album)",
+    ),
+    place(
+        "library/src/corrections/continuation.rs",
+        "a missing track continues into a new one, and its album's holders follow (follow_continuation)",
+    ),
+    place(
+        "library/src/publish/publisher.rs",
+        "the adopt step lands an upload's or a held import's holders on the albums the bundle's files joined (land_tracks)",
+    ),
+    place(
+        "acquire/src/requests/settle.rs",
+        "a download settles, or an asked-for album reaches the library, for the people it was for (land)",
+    ),
+    place(
+        "catalog/src/collections/store/listed.rs",
+        "songs go into a person's own playlist, and their albums join the owner's library (from_playlist)",
+    ),
+];
+
+/// Only the holdings module writes `library_user_albums` (the migration's
+/// trigger aside), and only the files in [`HOLDINGS_CALLERS`] call its
+/// writers, by path or by import. Unit test files seed rows as they need,
+/// as `raw_sql.rs` lets them. A new caller fails until it is listed, and an
+/// entry nothing matches any more fails until it is removed. A glob import,
+/// a module alias or a re-export of the writers would slip past it.
+#[test]
+fn only_listed_code_writes_libraries() {
+    let table = writes_to("library_user_albums");
+    let call = Regex::new(
+        r"holdings::(?:\{[^}]*\b)?(?:land|land_tracks|from_playlist|follow_album|follow_continuation)\b",
+    )
+    .unwrap();
+    let mut used = vec![false; HOLDINGS_CALLERS.len()];
+    let mut wrong = Vec::new();
+    for source in workspace_sources() {
+        if source.is_unit_test_file() {
+            continue;
+        }
+        let code = source.shipping_code();
+        let line_of = |at: usize| code[..at].matches('\n').count() + 1;
+        if source.path != "library/src/holdings/sql.rs" {
+            for found in table.find_iter(&code) {
+                wrong.push(format!(
+                    "{}:{}: writes library_user_albums outside holdings/sql.rs",
+                    source.path,
+                    line_of(found.start())
+                ));
+            }
+        }
+        if source.path.starts_with("library/src/holdings/") {
+            continue;
+        }
+        for found in call.find_iter(&code) {
+            match HOLDINGS_CALLERS
+                .iter()
+                .position(|place| source.path == place.path)
+            {
+                Some(at) => used[at] = true,
+                None => wrong.push(format!(
+                    "{}:{}: {}",
+                    source.path,
+                    line_of(found.start()),
+                    found.as_str()
+                )),
+            }
+        }
+    }
+    for (place, used) in HOLDINGS_CALLERS.iter().zip(used) {
+        if !used {
+            wrong.push(format!(
+                "{}: allowed to call the holdings writers, but nothing there does; remove the entry ({})",
+                place.path, place.why
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "each person's library is written only through library/src/holdings/; \
+         review the caller and list it in HOLDINGS_CALLERS:\n{}",
+        wrong.join("\n")
+    );
+}
+
 /// What the identity module may use from the rest of the library crate,
 /// each with its reason. Anything else it needs moves into the module, so
 /// the commands never reach back into the areas that call them.

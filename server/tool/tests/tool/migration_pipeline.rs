@@ -1341,6 +1341,9 @@ async fn unfinished_v2_requests_carry_waiting_or_starting_again() {
     const OWNED: &str = "aaaaaaaa-0000-4000-8000-000000000005";
     const OWNER_DELETED: &str = "aaaaaaaa-0000-4000-8000-000000000006";
     const NO_OWNER: &str = "aaaaaaaa-0000-4000-8000-000000000007";
+    const FAILED: &str = "aaaaaaaa-0000-4000-8000-000000000008";
+    const WATCHED: &str = "aaaaaaaa-0000-4000-8000-000000000009";
+    const UNWATCHED: &str = "aaaaaaaa-0000-4000-8000-00000000000a";
     let root = scratch_dir("unfinished");
     let fixture = build_v2_fixture(&root.join("v2")).expect("fixture builds");
     let v2_db = root.join("v2").join("cache").join("library.db");
@@ -1360,11 +1363,22 @@ async fn unfinished_v2_requests_carry_waiting_or_starting_again() {
                 ('{OWNER_DELETED}', '{OWNER_DELETED}', 'Artist', 'Orphaned', '1700005000',
                  'downloading', '{UNKNOWN_USER_ID}', NULL, 1, 1),
                 ('{NO_OWNER}', '{NO_OWNER}', 'Artist', 'Nobody', '1700006000',
-                 'queued', NULL, NULL, 1, 1);
+                 'queued', NULL, NULL, 1, 1),
+                ('{FAILED}', '{FAILED}', 'Artist', 'Missed', '1700007000',
+                 'failed', '{bob}', NULL, 1, 1);
+         INSERT INTO wanted_watches (release_group_mbid_lower, release_group_mbid, user_id,
+             artist_name, album_title, kind, state, created_at, next_check_at)
+         VALUES ('{WATCHED}', '{WATCHED}', '{bob}', 'Artist', 'Rare', 'missing', 'watching',
+                 1700008000.0, 1900000000.0),
+                ('{UNWATCHED}', '{UNWATCHED}', '{bob}', 'Artist', 'Left', 'missing', 'stopped',
+                 1700008000.0, 1900000000.0);
          INSERT INTO request_history_requesters (user_id, musicbrainz_id_lower, requested_at)
          VALUES ('{alice}', '{DOWNLOADING}', '1700002000'),
+                ('{alice}', '{CANCELLING}', '1700003000'),
+                ('{alice}', '{OWNED}', '1700004000'),
                 ('{UNKNOWN_USER_ID}', '{OWNER_DELETED}', '1700005000'),
-                ('{alice}', '{OWNER_DELETED}', '1700005100');
+                ('{alice}', '{OWNER_DELETED}', '1700005100'),
+                ('{bob}', '{FAILED}', '1700007000');
          INSERT INTO download_tasks (id, user_id, release_group_mbid, artist_name,
              album_title, status, created_at, completed_at, updated_at)
          VALUES ('download-tried', '{alice}', '{DOWNLOADING}', 'Artist', 'Getting', 'failed',
@@ -1438,6 +1452,32 @@ async fn unfinished_v2_requests_carry_waiting_or_starting_again() {
                 1_700_001_000_000
             ),
             (DOWNLOADING.to_owned(), alice.clone(), 1_700_002_000_000),
+        ]
+    );
+    // Whoever asked for one still to come waits for it as of their own ask,
+    // and so does whoever still watches for an album.
+    let waiting: Vec<(String, i64, i64)> = target_db.rows(
+        "SELECT user_id, approved, asked_at FROM acquire_album_waits \
+         WHERE request_key IN (?, ?, ?, ?, ?, ?, ?, ?) ORDER BY asked_at",
+        rusqlite::params![
+            PENDING_REQUEST_MBID,
+            DOWNLOADING,
+            CANCELLING,
+            OWNED,
+            OWNER_DELETED,
+            FAILED,
+            WATCHED,
+            UNWATCHED
+        ],
+    );
+    assert_eq!(
+        waiting,
+        [
+            (bob.clone(), 0, 1_700_001_000_000),
+            (alice.clone(), 0, 1_700_002_000_000),
+            (alice.clone(), 0, 1_700_005_100_000),
+            (bob.clone(), 0, 1_700_007_000_000),
+            (bob.clone(), 0, 1_700_008_000_000),
         ]
     );
     // The failed try is kept, but recovery follows a download only when its

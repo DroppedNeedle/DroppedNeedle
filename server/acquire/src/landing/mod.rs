@@ -876,6 +876,7 @@ impl LandingService {
             },
             gate: intake::Gate::Automatic,
             owner: Some(task.user_id.clone()),
+            holders: Vec::new(),
             sidecars: Vec::new(),
         };
         let placed = match intake::place(library.as_ref(), &batch, pairing, heard).await {

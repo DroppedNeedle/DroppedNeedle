@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Params, Transaction, params};
 use super::super::error::RequestsError;
 use super::super::ledger::{WantedWatch, WatchOutcome, WatchState};
 use super::super::sql;
+use super::super::waits;
 use super::{lane_error, ms_from_secs, ms_from_secs_f64, read, secs_from_ms};
 use crate::db::AcquireDb;
 use crate::held::store::HeldRows;
@@ -311,7 +312,8 @@ impl WantedStore {
         .await
     }
 
-    /// Stop one watch: watching becomes stopped. Owners
+    /// Stop one watch: watching becomes stopped, and its owner no longer
+    /// waits for the album unless their request for it is under way. Owners
     /// and admins only.
     pub async fn stop(
         &self,
@@ -319,26 +321,21 @@ impl WantedStore {
         user_id: &str,
         is_admin: bool,
     ) -> Result<WatchChange, RequestsError> {
-        self.change(
-            key,
-            user_id,
-            is_admin,
-            "wanted.stop",
-            false,
-            |tx, key, _| {
-                tx.execute(
-                    sql::MOVE_WATCH.text(),
-                    params![key, WatchState::Stopped, WatchState::Watching],
-                )?;
-                Ok(())
-            },
-        )
+        self.change(key, user_id, is_admin, "wanted.stop", false, |tx, watch| {
+            tx.execute(
+                sql::MOVE_WATCH.text(),
+                params![watch.key, WatchState::Stopped, WatchState::Watching],
+            )?;
+            waits::end_unrequested(tx, &watch.key, &watch.user_id)
+        })
         .await
     }
 
     /// Resume one watch: stopped becomes watching and
     /// due now with a fresh window; a watching row is simply due now; a
-    /// fulfilled row refuses. Owners and admins only.
+    /// fulfilled row refuses. Its owner waits for the album again, from now
+    /// when they resumed it themselves, and so does whoever is on its
+    /// cancelled request. Owners and admins only.
     pub async fn resume(
         &self,
         key: &str,
@@ -346,30 +343,66 @@ impl WantedStore {
         is_admin: bool,
         now: u64,
     ) -> Result<WatchChange, RequestsError> {
+        let presser = user_id.to_owned();
         self.change(
             key,
             user_id,
             is_admin,
             "wanted.resume",
             false,
-            move |tx, key, state| {
-                if state == WatchState::Watching {
-                    tx.execute(sql::WATCH_DUE_AT.text(), params![key, ms_from_secs(now)])?;
+            move |tx, watch| {
+                if watch.state == WatchState::Watching {
+                    tx.execute(
+                        sql::WATCH_DUE_AT.text(),
+                        params![watch.key, ms_from_secs(now)],
+                    )?;
                 } else {
                     tx.execute(
                         sql::RESUME_WATCH.text(),
                         params![
-                            key,
+                            watch.key,
                             WatchState::Watching,
                             ms_from_secs(now),
                             WatchState::Stopped
                         ],
                     )?;
                 }
-                Ok(())
+                let (key, owner) = (&watch.key, &watch.user_id);
+                let (at, since) = (ms_from_secs(now), ms_from_secs(watch.created_at));
+                waits::ask_for_cancelled(tx, key)?;
+                waits::ask_by(tx, key, owner, &presser, false, at, since)
             },
         )
         .await
+    }
+
+    /// `presser` asked at `now` to keep watching for album `key` after user
+    /// `user_id`'s search, made at `searched_at`: a stopped watch on it
+    /// wakes, whoever's it is, and `user_id` and whoever is on its cancelled
+    /// request wait for it. The watch's own owner did not ask.
+    pub async fn keep_watching(
+        &self,
+        key: &str,
+        user_id: &str,
+        presser: &str,
+        searched_at: u64,
+        now: u64,
+    ) -> Result<(), RequestsError> {
+        let key = key.to_lowercase();
+        let (user_id, presser) = (user_id.to_owned(), presser.to_owned());
+        let (now, since) = (ms_from_secs(now), ms_from_secs(searched_at));
+        self.db
+            .write("wanted.keep_watching", move |tx| {
+                tx.execute(
+                    sql::RESUME_WATCH.text(),
+                    params![key, WatchState::Watching, now, WatchState::Stopped],
+                )?;
+                waits::ask_for_cancelled(tx, &key)?;
+                waits::ask_by(tx, &key, &user_id, &presser, false, now, since)?;
+                Ok(())
+            })
+            .await
+            .map_err(|error| lane_error("wanted.keep_watching", error))
     }
 
     /// Remember candidates a person turned down for this album, so the
@@ -403,16 +436,17 @@ impl WantedStore {
         user_id: &str,
         is_admin: bool,
     ) -> Result<WatchChange, RequestsError> {
-        self.change(key, user_id, is_admin, "wanted.seen", true, |tx, key, _| {
-            tx.execute(sql::CLEAR_UNSEEN.text(), params![key])?;
+        self.change(key, user_id, is_admin, "wanted.seen", true, |tx, watch| {
+            tx.execute(sql::CLEAR_UNSEEN.text(), params![watch.key])?;
             Ok(())
         })
         .await
     }
 
-    /// Remove one watch in any state and its seen candidates. The sweep will
-    /// not enrol the album again until its request is next written. Owners
-    /// and admins only; answers whether a watch went.
+    /// Remove one watch in any state and its seen candidates; its owner no
+    /// longer waits for the album, as with a stop. The sweep will not enrol
+    /// the album again until its request is next written. Owners and admins
+    /// only; answers whether a watch went.
     pub async fn remove(
         &self,
         key: &str,
@@ -431,6 +465,7 @@ impl WantedStore {
                 }
                 tx.execute(sql::NOTE_WATCH_REMOVED.text(), params![key])?;
                 tx.execute(sql::DELETE_WATCH.text(), params![key])?;
+                waits::end_unrequested(tx, &key, &watch.user_id)?;
                 Ok(true)
             })
             .await
@@ -438,7 +473,8 @@ impl WantedStore {
     }
 
     /// Remove every stopped and fulfilled watch one caller can see: their
-    /// own, or everyone's for an admin. Answers how many went.
+    /// own, or everyone's for an admin. The owner of a stopped one no longer
+    /// waits for its album, as when they remove it. Answers how many went.
     pub async fn clear_finished(
         &self,
         user_id: &str,
@@ -449,6 +485,10 @@ impl WantedStore {
             .write("wanted.clear_finished", move |tx| {
                 tx.execute(
                     sql::NOTE_FINISHED_WATCHES_REMOVED.text(),
+                    params![is_admin, user_id],
+                )?;
+                tx.execute(
+                    sql::END_STOPPED_WATCH_WAITS.text(),
                     params![is_admin, user_id],
                 )?;
                 let removed = tx.execute(
@@ -473,7 +513,7 @@ impl WantedStore {
         apply: F,
     ) -> Result<WatchChange, RequestsError>
     where
-        F: FnOnce(&Transaction, &str, WatchState) -> rusqlite::Result<()> + Send + 'static,
+        F: FnOnce(&Transaction, &WantedWatch) -> rusqlite::Result<()> + Send + 'static,
     {
         let key = key.to_lowercase();
         let user_id = user_id.to_owned();
@@ -488,7 +528,7 @@ impl WantedStore {
                 if watch.state == WatchState::Fulfilled && !allow_fulfilled {
                     return Ok(WatchChange::Fulfilled);
                 }
-                apply(tx, &key, watch.state)?;
+                apply(tx, &watch)?;
                 Ok(match load_watch_tx(tx, &key)? {
                     Some(watch) => WatchChange::Done(Box::new(watch)),
                     None => WatchChange::NotFound,
@@ -529,8 +569,8 @@ pub(crate) fn stop_after_removal(
 
 /// After an admin removed the album at `removed_at` but wants a
 /// replacement: a watch fulfilled before then goes back to watching, due
-/// `now`, with fresh counters.
-/// Stopped watches keep the user's choice, and a watch armed
+/// `now`, with fresh counters, and its owner waits for the album as of
+/// their own ask. Stopped watches keep the user's choice, and a watch armed
 /// since the removal is left alone; rearming stamps `created_at`, so a
 /// second run never rearms its own rearm.
 pub(crate) fn rearm_after_removal(
@@ -539,15 +579,23 @@ pub(crate) fn rearm_after_removal(
     removed_at: f64,
     now: f64,
 ) -> rusqlite::Result<bool> {
+    let key = key.to_lowercase();
+    let Some(watch) = load_watch_tx(tx, &key)? else {
+        return Ok(false);
+    };
     let changed = tx.execute(
         sql::REARM_AFTER_REMOVAL.text(),
         params![
-            key.to_lowercase(),
+            key,
             WatchState::Watching,
             ms_from_secs_f64(now),
             WatchState::Fulfilled,
             armed_before(removed_at)
         ],
     )?;
+    if changed > 0 {
+        let asked_at = ms_from_secs(watch.created_at);
+        waits::ask_for(tx, &key, &watch.user_id, false, asked_at)?;
+    }
     Ok(changed > 0)
 }

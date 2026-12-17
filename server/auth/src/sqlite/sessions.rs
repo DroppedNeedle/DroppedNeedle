@@ -17,7 +17,7 @@ use crate::session::store::{
 };
 use crate::session::tokens::{expires_at, secret_eq};
 use crate::times::{ms_to_secs, secs_to_ms};
-use crate::users::models::{ManagedSession, SessionOwner};
+use crate::users::models::{LibrarySetting, ManagedSession, SessionOwner};
 use crate::users::roles::Role;
 use crate::users::stores::StoreError;
 use droppedneedle_kernel::db::{DbError, Lane};
@@ -265,6 +265,7 @@ impl Sessions {
             username: row.username,
             username_display: row.username_display,
             role: Role::from_stored(&row.role),
+            library: LibrarySetting::from_stored(row.library_mode, row.adds_need_approval),
         }))
     }
 

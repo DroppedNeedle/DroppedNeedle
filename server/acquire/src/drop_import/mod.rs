@@ -1274,6 +1274,7 @@ impl DropImports {
                 intake::Gate::Automatic
             },
             owner: job.user_id.clone(),
+            holders: job.uploader(),
             sidecars,
         };
         let pairing_of = |file: usize, track: Option<usize>| {
@@ -1529,6 +1530,7 @@ impl DropImports {
             origin,
             gate: intake::Gate::Automatic,
             owner: job.user_id.clone(),
+            holders: job.uploader(),
             sidecars,
         };
         let placed = match intake::place_local(library, &batch, &local).await {

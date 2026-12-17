@@ -474,7 +474,7 @@ impl Operations {
                     return Ok(Begun::Idle);
                 }
                 let requester = match job.requested_by_user_id.as_deref() {
-                    Some(user_id) => reviews::requester(tx, user_id)?,
+                    Some(user_id) => crate::holdings::account(tx, user_id)?,
                     None => None,
                 };
                 let Some(requester) = requester else {

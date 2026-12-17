@@ -19,7 +19,7 @@ use droppedneedle_auth::session::middleware::SessionAuth;
 use droppedneedle_auth::session::store::{SessionKind, SessionRecord};
 use droppedneedle_auth::session::tokens;
 use droppedneedle_auth::users::UsersDeps;
-use droppedneedle_auth::users::models::{LocalCredential, UserRecord};
+use droppedneedle_auth::users::models::{LibrarySetting, LocalCredential, UserRecord};
 use droppedneedle_auth::users::roles::{Admin, Principal, Role};
 use droppedneedle_auth::wiring::AuthSetup;
 use droppedneedle_kernel::clock::Clock;
@@ -168,6 +168,7 @@ impl AuthRig {
             role,
             created_at: self.platform.clock.now_unix(),
             last_login_at: None,
+            library: LibrarySetting::WHOLE,
         };
         self.auth
             .users

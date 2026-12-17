@@ -1746,6 +1746,11 @@ async fn queued_past_the_wait(
                 username: peer,
                 candidate_index: 0,
                 quality_waived: false,
+                picker: droppedneedle_acquire::downloads::queue_rows::Viewer {
+                    user_id: "u1".to_owned(),
+                    admin: false,
+                },
+                searched_at: 1_000.0,
             };
             let linked = jobs.pick("job-1", picked).await.unwrap().unwrap();
             assert_eq!(linked, "t-slow", "the parked download takes the pick");

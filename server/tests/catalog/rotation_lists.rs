@@ -191,6 +191,13 @@ async fn phase_five_lists_nobody_can_edit(app: &TestApp) {
 
     let written = refresh(app, &ada.user_id, WEDNESDAY).await;
     assert_eq!(written.created, 6, "{written:?}");
+    let held: i64 = app
+        .db()
+        .query_row("SELECT COUNT(*) FROM library_user_albums", [], |row| {
+            row.get(0)
+        })
+        .expect("library rows count");
+    assert_eq!(held, 0, "a list the app made puts nothing in her library");
     let lists = rotation_lists(app, auth).await;
     assert_eq!(
         lists.len(),

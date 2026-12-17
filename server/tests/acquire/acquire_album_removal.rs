@@ -505,6 +505,15 @@ async fn album_cleanup_settles_watches_by_removal_time() {
     let first = rearm(&conn);
     assert!(first.0 > before_ms, "the rearm stamps the watch");
     assert_eq!(first.1, 0, "the rearm resets the counters");
+    let asked: i64 = conn
+        .query_row(
+            "SELECT asked_at FROM acquire_album_waits \
+             WHERE request_key = 'rg-done' AND user_id = 'fan'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the watch's owner waits for the replacement");
+    assert_eq!(asked, before_ms / 1000 * 1000, "as of their own ask");
     conn.execute(
         "UPDATE wanted_watches SET state = 'fulfilled', check_count = 2 \
          WHERE release_group_mbid_lower = 'rg-done'",

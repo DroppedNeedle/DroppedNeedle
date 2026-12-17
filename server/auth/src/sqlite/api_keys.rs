@@ -9,7 +9,7 @@ use super::{AuthDb, WriteError, is_write_conflict, op_error, sql, store_error};
 use crate::session::store::SessionStoreError;
 use crate::session::tokens::secret_eq;
 use crate::times::{ms_to_secs, secs_to_ms};
-use crate::users::models::{ApiKeyScope, ApiKeySummary};
+use crate::users::models::{ApiKeyScope, ApiKeySummary, LibraryMode};
 use crate::users::roles::Role;
 use crate::users::stores::StoreError;
 use droppedneedle_kernel::db::{DbError, Lane};
@@ -54,6 +54,8 @@ pub struct ValidApiKey {
     pub username_display: Option<String>,
     /// Enforced scope.
     pub scope: ApiKeyScope,
+    /// Owning user's library mode; an admin's adds never wait.
+    pub library_mode: LibraryMode,
 }
 
 /// Admin-managed API keys over `auth_api_keys`.
@@ -187,6 +189,7 @@ impl ApiKeys {
             username: row.username,
             username_display: row.username_display,
             scope,
+            library_mode: row.library_mode,
         }))
     }
 

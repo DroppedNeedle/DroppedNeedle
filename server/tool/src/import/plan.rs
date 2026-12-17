@@ -21,10 +21,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use droppedneedle_auth::Role;
 use droppedneedle_auth::federated::password_import::HashScheme;
 use droppedneedle_auth::times::{ms_to_secs, parse_iso};
 use droppedneedle_auth::users::models::UserRecord as NewUser;
+use droppedneedle_auth::{LibrarySetting, Role};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -356,6 +356,8 @@ impl Plan {
             role: Role::from_stored(&user.role),
             created_at,
             last_login_at,
+            // A v2 account keeps the whole library, as every account had.
+            library: LibrarySetting::WHOLE,
         }));
     }
 

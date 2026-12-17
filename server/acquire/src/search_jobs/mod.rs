@@ -35,6 +35,7 @@ use self::candidates::{Candidate, CandidateNoteCode, CandidateRefusal, Pin};
 use self::store::{JobPayload, JobRow, JobStatus, JobStore, NewJob, PickRefusal, PickedTask};
 use super::dispatch::DispatchOrigin;
 use super::downloads::journal::Journal;
+use super::downloads::queue_rows::Viewer;
 use super::downloads::source_tag::SourceTag;
 use super::downloads::sources::{DownloadSource, SourceError};
 use super::downloads::store::{NewTask, TaskDetails, TaskRow};
@@ -557,6 +558,11 @@ impl SearchJobs {
             source,
             candidate_index: i64::try_from(candidate_index).unwrap_or(i64::MAX),
             quality_waived: candidate.waives_quality(),
+            picker: Viewer {
+                user_id: principal.user_id().to_owned(),
+                admin: principal.is_admin(),
+            },
+            searched_at: row.created_at,
         };
         match self
             .store
@@ -674,15 +680,18 @@ impl SearchJobs {
                     .await
                     .map_err(refused)?;
             }
-            Some(WatchState::Stopped) => {
-                // The person just asked: wake it whoever's watch it is.
-                self.wanted
-                    .resume(&group, &row.user_id, true, now)
-                    .await
-                    .map_err(refused)?;
-            }
-            Some(WatchState::Watching) => {}
+            Some(WatchState::Stopped | WatchState::Watching) => {}
         }
+        self.wanted
+            .keep_watching(
+                &group,
+                &row.user_id,
+                principal.user_id(),
+                row.created_at as u64,
+                now,
+            )
+            .await
+            .map_err(refused)?;
         // The watch exists now: its seen candidates hang off it.
         if !seen.is_empty() {
             self.wanted

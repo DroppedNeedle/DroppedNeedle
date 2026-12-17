@@ -87,6 +87,14 @@ fn relative(server: &Path, path: &Path) -> String {
 }
 
 impl Source {
+    /// A unit test file or folder: compiled only for tests, so it may hold
+    /// raw SQL and seed rows directly.
+    pub fn is_unit_test_file(&self) -> bool {
+        self.path.ends_with("/tests.rs")
+            || self.path.ends_with("_tests.rs")
+            || self.path.contains("/tests/")
+    }
+
     /// The file with comment lines blanked, so docs may name the rules a
     /// gate looks for. Line numbers still point at the source.
     pub fn code(&self) -> String {

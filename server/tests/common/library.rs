@@ -554,3 +554,17 @@ impl EnrichmentPort for NoEnrichment {
         Box::pin(async { droppedneedle_library::management::enrich::AcoustIdAnswer::NoKey })
     }
 }
+
+/// Each person's place for one album in their library, as `user state`,
+/// by user.
+pub fn libraries_holding(db: &rusqlite::Connection, album: &str) -> Vec<String> {
+    db.prepare(
+        "SELECT user_id || ' ' || state FROM library_user_albums \
+         WHERE local_album_id = ?1 ORDER BY user_id",
+    )
+    .expect("library rows prepare")
+    .query_map([album], |row| row.get(0))
+    .expect("library rows read")
+    .collect::<Result<_, _>>()
+    .expect("library rows decode")
+}

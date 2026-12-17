@@ -48,6 +48,7 @@ use crate::landing::probe::{self, LandedFile, Landing};
 use crate::landing::specs;
 use crate::landing::{canonical_dirs, confine};
 use crate::reason::{Reason, ReasonKind};
+use crate::requests::settle::held_import_holders;
 use droppedneedle_library::matching::Release;
 
 /// Job name of the loop that removes expired entries' copies, finishes
@@ -418,7 +419,10 @@ impl HeldService {
         file_ids: Option<Vec<i64>>,
         actor: &str,
     ) -> Result<Acted, HeldError> {
-        self.import_for(viewer, entry_id, file_ids, Some(actor), Asker::Person)
+        let asker = Asker::Person {
+            admin: viewer.admin,
+        };
+        self.import_for(viewer, entry_id, file_ids, Some(actor), asker)
             .await
     }
 
@@ -475,7 +479,7 @@ impl HeldService {
                     })
                     .map_err(HeldError::from),
                 EntryOrigin::Download => {
-                    self.match_download(&entry, files, &group, Some(actor))
+                    self.match_download(&entry, files, &group, actor, viewer.admin)
                         .await
                 }
             },
@@ -506,7 +510,8 @@ impl HeldService {
                             .to_owned(),
                     ))
                 } else {
-                    self.recheck_files(&entry, files, Some(actor)).await
+                    self.recheck_files(&entry, files, Some(actor), viewer.admin)
+                        .await
                 }
             }
             Err(error) => Err(error),
@@ -563,7 +568,9 @@ impl HeldService {
                         .filter(|file| ids.contains(&file.id))
                         .collect();
                     let done = self.recheck_each(&entry, mine).await;
-                    let done = self.import_confirmed(&entry, done, Some(actor)).await;
+                    let done = self
+                        .import_confirmed(&entry, done, Some(actor), viewer.admin)
+                        .await;
                     self.release(entry.id).await;
                     done
                 }
@@ -642,9 +649,10 @@ impl HeldService {
         entry: &Entry,
         files: Vec<HeldFile>,
         actor: Option<&str>,
+        admin: bool,
     ) -> Result<Acted, HeldError> {
         let checked = self.recheck_each(entry, files).await;
-        let results = self.import_confirmed(entry, checked, actor).await;
+        let results = self.import_confirmed(entry, checked, actor, admin).await;
         let mut acted = Acted::default();
         for (_, outcome) in results {
             match outcome {
@@ -725,6 +733,7 @@ impl HeldService {
         entry: &Entry,
         checked: Vec<(HeldFile, Result<Checked, String>)>,
         actor: Option<&str>,
+        admin: bool,
     ) -> Vec<(i64, Result<bool, String>)> {
         let mut confirmed = Vec::new();
         let mut automatic = Vec::new();
@@ -737,7 +746,8 @@ impl HeldService {
                 Err(message) => results.push((file.id, Err(message))),
             }
         }
-        for (files, asker) in [(confirmed, Asker::Person), (automatic, Asker::Loop)] {
+        let person = Asker::Person { admin };
+        for (files, asker) in [(confirmed, person), (automatic, Asker::Loop)] {
             if !files.is_empty() {
                 results.extend(self.place_checked(entry, files, actor, asker).await);
             }
@@ -1226,6 +1236,18 @@ impl HeldService {
             EntryOrigin::Upload | EntryOrigin::Download => None,
         };
         let origin = self.origin_of(entry, first, task.as_ref(), folder);
+        let presser = match asker {
+            Asker::Person { admin } => actor.map(|actor| (actor, admin)),
+            Asker::Loop => None,
+        };
+        let holders = held_import_holders(
+            &self.journal,
+            presser,
+            asking_owner(entry),
+            task.as_ref(),
+            self.now(),
+        )
+        .await?;
         let batch = IntakeBatch {
             files: batch_files,
             target: intake::Target {
@@ -1238,6 +1260,7 @@ impl HeldService {
             origin,
             gate: asker.gate(),
             owner: actor.map(str::to_owned),
+            holders,
             sidecars: Vec::new(),
         };
         let placement = match intake::place(library.as_ref(), &batch, pairing, None).await {
@@ -1477,8 +1500,10 @@ impl HeldService {
         entry: &Entry,
         files: Vec<HeldFile>,
         group: &str,
-        actor: Option<&str>,
+        actor: &str,
+        admin: bool,
     ) -> Result<Acted, HeldError> {
+        let actor = Some(actor);
         let library = self.library();
         let mut groups: Vec<Vec<HeldFile>> = Vec::new();
         for file in files {
@@ -1542,6 +1567,14 @@ impl HeldService {
             let release = found.release.clone();
             let first = &files[0];
             let (task, _) = self.task_target(first).await?;
+            let holders = held_import_holders(
+                &self.journal,
+                actor.map(|actor| (actor, admin)),
+                asking_owner(entry),
+                task.as_ref(),
+                self.now(),
+            )
+            .await?;
             let batch = IntakeBatch {
                 files: landing
                     .audio
@@ -1562,6 +1595,7 @@ impl HeldService {
                 origin: self.origin_of(entry, first, task.as_ref(), None),
                 gate: Gate::PersonChoseAlbum,
                 owner: actor.map(str::to_owned),
+                holders,
                 sidecars: Vec::new(),
             };
             let placement = intake::place(library.as_ref(), &batch, pairing, None)
@@ -2200,6 +2234,16 @@ fn job_source(entry: &Entry) -> DropJobSource {
     }
 }
 
+/// Who asked for `entry`'s files by handing them over, and when (ms). A
+/// download's owner is not asked: whoever asked for the album waits for it.
+fn asking_owner(entry: &Entry) -> Option<(&str, i64)> {
+    if entry.origin == EntryOrigin::Download {
+        return None;
+    }
+    let owner = entry.user_id.as_deref()?;
+    Some((owner, entry.created_at))
+}
+
 /// Whether `viewer` may see and act on an entry of `owner`: work of no
 /// user (the import folder's) is an admin's.
 fn touches(viewer: &Viewer, owner: Option<&str>) -> bool {
@@ -2213,7 +2257,11 @@ fn touches(viewer: &Viewer, owner: Option<&str>) -> bool {
 /// retrying by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Asker {
-    Person,
+    /// `admin` when the person pressing is an admin, whose press approves
+    /// the album for everyone it lands for.
+    Person {
+        admin: bool,
+    },
     Loop,
 }
 
@@ -2221,7 +2269,7 @@ impl Asker {
     /// A person waits on the answer; the loop is background work.
     fn priority(self) -> RequestPriority {
         match self {
-            Self::Person => RequestPriority::UserInitiated,
+            Self::Person { .. } => RequestPriority::UserInitiated,
             Self::Loop => RequestPriority::BackgroundSync,
         }
     }
@@ -2230,7 +2278,7 @@ impl Asker {
     /// the library already holds.
     fn gate(self) -> Gate {
         match self {
-            Self::Person => Gate::PersonChoseFile,
+            Self::Person { .. } => Gate::PersonChoseFile,
             Self::Loop => Gate::HeldRetry,
         }
     }

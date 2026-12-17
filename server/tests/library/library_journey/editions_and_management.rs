@@ -1487,6 +1487,14 @@ async fn library_journey_catalog_corrections() {
     let album_a = store.album_for_track(&a1).unwrap().expect("album a");
     let album_b = store.album_for_track(&b1).unwrap().expect("album b");
     assert_ne!(album_a, album_b, "copies in two folders are two albums");
+    // One person added album A, another asked for it.
+    app.seed(&format!(
+        "{} INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+         VALUES ('h', '{album_a}', 'added', 10), ('q', '{album_a}', 'asked', 10);",
+        people(&["h", "q", "q2", "r", "m", "r2", "r3", "p"])
+    ))
+    .await;
+    let db = app.db();
 
     // Split track 2 off album A.
     let selection = json!({"track_ids": [a2], "title": "Bonus"});
@@ -1528,6 +1536,11 @@ async fn library_journey_catalog_corrections() {
         store.album_for_track(&a2).unwrap().as_deref(),
         Some(album_new.as_str())
     );
+    assert_eq!(
+        libraries_holding(&db, &album_new),
+        ["h added"],
+        "the song takes its album to whoever added it; an ask stays behind"
+    );
     let (status, replay) = app.call("POST", &split, &headers, Some(apply)).await;
     assert_eq!(status, StatusCode::OK, "{replay}");
     assert_eq!(replay["target_album_id"], json!(album_new));
@@ -1541,6 +1554,11 @@ async fn library_journey_catalog_corrections() {
 
     // Reset grouping sends the track back to album A; the split album is
     // retired into it.
+    app.seed(&format!(
+        "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+         VALUES ('q2', '{album_new}', 'asked', 10), ('r', '{album_new}', 'removed', 10);"
+    ))
+    .await;
     let selection = json!({"track_ids": [a2]});
     let (status, preview) = app
         .call(
@@ -1570,7 +1588,6 @@ async fn library_journey_catalog_corrections() {
         store.album_for_track(&a2).unwrap().as_deref(),
         Some(album_a.as_str())
     );
-    let db = app.db();
     let retired_into = |album: &str| -> Option<String> {
         db.query_row(
             "SELECT retired_into_album_id FROM local_albums WHERE id = ?1",
@@ -1580,6 +1597,16 @@ async fn library_journey_catalog_corrections() {
         .expect("album row")
     };
     assert_eq!(retired_into(&album_new).as_deref(), Some(album_a.as_str()));
+    assert_eq!(
+        libraries_holding(&db, &album_a),
+        ["h added", "q asked", "q2 asked"],
+        "an ask moves with the retired album; a removal does not"
+    );
+    assert_eq!(
+        libraries_holding(&db, &album_new),
+        ["h added", "r removed"],
+        "the retired album keeps what it had but the ask"
+    );
 
     // Album B carries a chosen edition, album A none: merging B into A
     // moves the edition onto A.
@@ -1601,7 +1628,12 @@ async fn library_journey_catalog_corrections() {
          VALUES ('listener', 'album', '{album_b}', 'Album B'); \
          INSERT INTO library_play_history (id, user_id, local_album_id, track_name, \
          artist_name, played_at) VALUES ('play-1', 'listener', '{album_b}', 'Song', \
-         'Artist', 1767225600000);"
+         'Artist', 1767225600000); \
+         INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+         VALUES ('m', '{album_b}', 'added', 10), ('r2', '{album_a}', 'removed', 5), \
+         ('r2', '{album_b}', 'added', 10), ('r3', '{album_a}', 'removed', 20), \
+         ('r3', '{album_b}', 'added', 10), ('p', '{album_a}', 'asked', 10), \
+         ('p', '{album_b}', 'added', 10);"
     ))
     .await;
     let selection = json!({"track_ids": [b1], "target_album_id": album_a});
@@ -1658,6 +1690,20 @@ async fn library_journey_catalog_corrections() {
         Some(album_a.as_str())
     );
     assert_eq!(retired_into(&album_b).as_deref(), Some(album_a.as_str()));
+    assert_eq!(
+        libraries_holding(&db, &album_a),
+        [
+            "h added",
+            "m added",
+            "p added",
+            "q asked",
+            "q2 asked",
+            "r2 added",
+            "r3 removed"
+        ],
+        "the merged album joins its holders' libraries over a removal older than it \
+         and over an ask, never over a newer removal"
+    );
     let pinned: String = db
         .query_row(
             "SELECT release_mbid FROM local_album_external_identities WHERE local_album_id = ?1",
@@ -2945,6 +2991,7 @@ async fn the_scan_loop_sweeps_album_art_when_a_publish_asks() {
                 }],
                 extras: Vec::new(),
                 actor: None,
+                holders: Vec::new(),
                 require_tag_write: false,
             })
             .expect("imported")

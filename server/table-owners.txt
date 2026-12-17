@@ -120,6 +120,13 @@
 # both tables too; the rating-writer gate in source_gates.rs lists every
 # file allowed to.
 #
+# Each person's library (library_user_albums) is kept by library code
+# (holdings/) and one trigger. trg_library_user_albums_follow_tracks gives
+# a song's new album to everyone who added the album it left, inside the
+# transaction of every track album move on local_tracks, whichever area
+# makes it. The holdings-writer gate in source_gates.rs lists every file
+# allowed to call the writers.
+#
 # Add a table here in the commit that creates it and remove it in the
 # commit that drops it: the schema tests fail when this list and the
 # migrated schema disagree.
@@ -179,6 +186,7 @@ import_progress
 import_runs
 
 [acquire]
+acquire_album_waits
 acquire_discovery_batch_items
 acquire_discovery_batches
 acquire_edition_acquires
@@ -349,6 +357,7 @@ library_track_hand_matches
 library_track_management_identity
 library_track_management_state
 library_track_recordings
+library_user_albums
 local_album_aliases
 local_album_artists
 local_album_artwork

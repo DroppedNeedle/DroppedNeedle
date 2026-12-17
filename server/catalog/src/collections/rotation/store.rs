@@ -319,8 +319,10 @@ pub(crate) async fn write(
                     }
                     let id = uuid::Uuid::new_v4().to_string();
                     insert_playlist(tx, &id, &name, now_ms, None, &user_id)?;
-                    insert_entries(tx, &id, None, &entries, now_ms)?;
+                    // A list on rotation first, so its songs read as the
+                    // app's and put nothing in the person's library.
                     tx.execute(sql::GO_LIVE.text(), params![user_id, idea, id, now_ms])?;
+                    insert_entries(tx, &id, None, &entries, now_ms)?;
                     written.created += 1;
                 }
                 Change::Replace {

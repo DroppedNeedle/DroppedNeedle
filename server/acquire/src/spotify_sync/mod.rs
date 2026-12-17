@@ -269,7 +269,7 @@ impl SpotifySync {
             .store
             .owner(&owner)
             .await?
-            .is_some_and(|(role, _)| role.is_curator());
+            .is_some_and(|owner| owner.role().is_curator());
         let grant = if curator {
             SyncGrant::NotNeeded
         } else {

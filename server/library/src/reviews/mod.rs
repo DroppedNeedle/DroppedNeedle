@@ -27,7 +27,6 @@ use crate::identify::sqlite::{bump_identification_stream, review_item};
 use crate::jobs::models::OperationError;
 use crate::reasons;
 use crate::reviews::sql::ReopenGuard;
-use crate::reviews::sql::RequesterRow;
 use crate::reviews::sql::ReviewById;
 use crate::reviews::sql::ReviewCount;
 use crate::reviews::sql::ReviewGuard;
@@ -1004,27 +1003,6 @@ pub fn retry(
     }
     crate::identify::queue::queue_retry(tx, &album_id, Some(actor), crate::clock::ms(now))?;
     Ok(())
-}
-
-/// The person who asked for a review job, as their stored row has them
-/// now; `None` when the account is gone.
-pub fn requester(
-    conn: &Connection,
-    user_id: &str,
-) -> rusqlite::Result<Option<droppedneedle_auth::Principal>> {
-    conn.query_row(
-        crate::reviews::sql::REQUESTER.text(),
-        [user_id],
-        RequesterRow::read,
-    )
-    .optional()
-    .map(|found| {
-        found.map(|row| {
-            let role = droppedneedle_auth::Role::parse(&row.role)
-                .unwrap_or(droppedneedle_auth::Role::User);
-            droppedneedle_auth::Principal::acting_for(user_id, role, row.username_display)
-        })
-    })
 }
 
 /// The action of a review job, from its first work item.

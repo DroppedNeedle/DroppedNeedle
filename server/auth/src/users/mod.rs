@@ -37,6 +37,7 @@ use axum::extract::FromRef;
 use droppedneedle_kernel::mount::{Routes, routes};
 
 pub use error::UsersError;
+pub use models::{LibraryMode, LibrarySetting};
 pub use roles::{Admin, Curator, Principal, Role, RoleRequired, SessionKind, User};
 
 use crate::avatars::Avatars;

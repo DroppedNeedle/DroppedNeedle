@@ -458,6 +458,14 @@ async fn choosing_same_edition_immediately_joins_copies_and_keeps_undo_copy_join
         params![album_b],
     )
     .await;
+    // One person added copy_a; another added copy_b and a third removed it.
+    app.seed(&format!(
+        "{} INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+         VALUES ('w', '{album_a}', 'added', 10), ('k', '{album_b}', 'added', 10), \
+         ('z', '{album_b}', 'removed', 10);",
+        people(&["k", "w", "z"])
+    ))
+    .await;
 
     // Now choose REL_US on copy_b: it must immediately join into copy_a!
     let (status, body) = app
@@ -481,6 +489,15 @@ async fn choosing_same_edition_immediately_joins_copies_and_keeps_undo_copy_join
 
     assert_eq!(retired_into(app, &album_b), Some(album_a.clone()));
     assert_eq!(indexed_track_count(app, &album_a), 2);
+    assert_eq!(
+        libraries_holding(&app.db(), &album_a),
+        ["k added", "w added"]
+    );
+    assert_eq!(
+        libraries_holding(&app.db(), &album_b),
+        ["k added", "z removed"],
+        "the joined copy keeps its rows for the undo"
+    );
 
     // Pending review on copy_b was settled as approved before retiring.
     let review_state: String = app
@@ -526,6 +543,11 @@ async fn choosing_same_edition_immediately_joins_copies_and_keeps_undo_copy_join
     assert_eq!(retired_into(app, &album_b), None, "copy_b restored by undo");
     assert_eq!(indexed_track_count(app, &album_a), 1);
     assert_eq!(indexed_track_count(app, &album_b), 1);
+    assert_eq!(
+        libraries_holding(&app.db(), &album_b),
+        ["k added", "w added", "z removed"],
+        "copy_b comes back with its rows; its song carries copy_a's holders"
+    );
 
     rig.stop().await;
 }

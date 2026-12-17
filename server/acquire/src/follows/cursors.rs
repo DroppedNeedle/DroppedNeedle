@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::{Follows, PLACEHOLDER_ARTIST, auto_download_live, sql};
 use crate::flows::stores::{StoreFailure, lane_failure, read};
 use crate::requests::ledger::ApprovalState;
-use droppedneedle_auth::Role;
+use droppedneedle_auth::{LibrarySetting, Role};
 
 /// A follower whose auto-download is live, with the role on their account.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +21,8 @@ pub struct Follower {
     pub user_id: String,
     /// Account role, for the quota check.
     pub role: Role,
+    /// Account library setting.
+    pub library: LibrarySetting,
     /// Display name, shown on the request a new release starts.
     pub name: Option<String>,
 }
@@ -129,22 +131,30 @@ impl Follows {
     /// approves itself or an approved grant.
     pub async fn auto_followers(&self, artist_mbid: &str) -> Result<Vec<Follower>, StoreFailure> {
         let artist = artist_mbid.to_lowercase();
-        let rows: Vec<(String, String, Option<ApprovalState>, Option<String>)> =
-            read(self.db.db(), "follows.auto_followers", move |conn| {
-                let mut statement = conn.prepare_cached(sql::AUTO_FOLLOWERS.text())?;
-                let rows = statement.query_map(params![artist], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                })?;
-                rows.collect()
-            })
-            .await?;
+        type FollowerRow = (
+            String,
+            String,
+            Option<ApprovalState>,
+            Option<String>,
+            LibrarySetting,
+        );
+        let rows: Vec<FollowerRow> = read(self.db.db(), "follows.auto_followers", move |conn| {
+            let mut statement = conn.prepare_cached(sql::AUTO_FOLLOWERS.text())?;
+            let rows = statement.query_map(params![artist], |row| {
+                let library = LibrarySetting::from_stored(row.get(4)?, row.get(5)?);
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, library))
+            })?;
+            rows.collect()
+        })
+        .await?;
         Ok(rows
             .into_iter()
-            .filter_map(|(user_id, role, verdict, name)| {
+            .filter_map(|(user_id, role, verdict, name, library)| {
                 let role = Role::from_stored(&role);
                 auto_download_live(role, verdict).then_some(Follower {
                     user_id,
                     role,
+                    library,
                     name,
                 })
             })

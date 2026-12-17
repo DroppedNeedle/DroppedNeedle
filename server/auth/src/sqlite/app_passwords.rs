@@ -9,7 +9,7 @@ use rusqlite::Transaction;
 use super::sql;
 use super::{AuthDb, WriteError, is_write_conflict, op_error, store_error};
 use crate::times::{ms_to_secs, secs_to_ms};
-use crate::users::models::{AppPasswordRecord, UserRecord};
+use crate::users::models::{AppPasswordRecord, LibrarySetting, UserRecord};
 use crate::users::roles::Role;
 use crate::users::stores::StoreError;
 use droppedneedle_kernel::db::Lane;
@@ -214,6 +214,10 @@ impl AppPasswords {
                                     last_login_at: row.get::<_, Option<i64>>(15)?.map(ms_to_secs),
                                     username: row.get(16)?,
                                     username_display: row.get(17)?,
+                                    library: LibrarySetting::from_stored(
+                                        row.get(18)?,
+                                        row.get(19)?,
+                                    ),
                                 })
                             })
                             .transpose()?;

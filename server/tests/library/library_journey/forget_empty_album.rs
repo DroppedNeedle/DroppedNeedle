@@ -324,7 +324,12 @@ async fn manual_forget_refusals_and_mark_transfer() {
          INSERT INTO catalog_user_favorites (user_id, item_kind, item_id, created_at)
              VALUES ('{admin_id}', 'album', 'al-empty', 1000);
          INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, rated_at)
-             VALUES ('{admin_id}', 'album', 'al-empty', 5, 1000);",
+             VALUES ('{admin_id}', 'album', 'al-empty', 5, 1000);
+         {people}
+         INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at)
+             VALUES ('h', 'al-empty', 'added', 1000), ('q', 'al-empty', 'asked', 1000),
+                    ('r', 'al-empty', 'removed', 1000);",
+        people = people(&["h", "q", "r"]),
     ))
         .expect("seed");
 
@@ -642,6 +647,15 @@ async fn manual_forget_refusals_and_mark_transfer() {
     assert_eq!(fav_on_live, 1);
     assert_eq!(rating_on_live, 5);
     assert_eq!(audit_rows, 1);
+    assert_eq!(
+        libraries_holding(&db, "al-live"),
+        ["h added", "q asked"],
+        "the copy joins the libraries that held the forgotten album; a removal stays behind"
+    );
+    assert!(
+        libraries_holding(&db, "al-empty").is_empty(),
+        "rows go with the album"
+    );
 
     drop(db);
     rig.stop().await;

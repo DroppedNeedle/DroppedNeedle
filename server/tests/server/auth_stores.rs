@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use axum::http::StatusCode;
+use droppedneedle_auth::LibrarySetting;
 use droppedneedle_auth::compat_auth::subsonic::md5_hex;
 use droppedneedle_auth::federated::FederatedError;
 use droppedneedle_auth::federated::users::{FederatedProfile, find_or_create_federated_user};
@@ -64,6 +65,7 @@ fn user_row(id: &str, username: &str, role: Role) -> UserRecord {
         role,
         created_at: TEST_NOW,
         last_login_at: None,
+        library: LibrarySetting::WHOLE,
     }
 }
 

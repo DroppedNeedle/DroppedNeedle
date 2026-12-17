@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use super::retry::successor_row;
 use super::{DownloadWorker, Pass, handled_count, live_attempt};
+use crate::db::ms_from_secs_f64 as ms;
 use crate::dispatch::DispatchOrigin;
-use crate::downloads::queue_rows::{ProgressColumns, RetryStop};
+use crate::downloads::queue_rows::{ProgressColumns, RetryStop, Viewer};
 use crate::downloads::reasons::NEXT_SOURCE_NOTE;
 use crate::downloads::source_tag::SourceTag;
 use crate::downloads::sources::TransferProgress;
@@ -16,6 +17,7 @@ use crate::downloads::state::TaskStatus;
 use crate::downloads::store::TaskOutcome;
 use crate::downloads::store::TaskRow;
 use crate::reason::Reason;
+use crate::requests::waits;
 use droppedneedle_kernel::events::{DownloadProgress, UserNotice};
 
 /// Why the next-source action was refused. The sentences are shown to
@@ -127,11 +129,14 @@ impl DownloadWorker {
     /// now come from, and auto-retry never clears it). Answers
     /// the successor's id, or, when another download already fetches the
     /// album, that download's: the task's retries stop and its requests
-    /// follow that one, as a new ask for the album would.
+    /// follow that one, as a new ask for the album would. The press is
+    /// also an ask for the task's owner ([`waits::ask_again`]), approved
+    /// when `presser` is an admin.
     pub async fn retry_now(
         &self,
         task: &TaskRow,
         drop_edition_pin: bool,
+        presser: &Viewer,
     ) -> Result<String, RetryError> {
         if !matches!(
             task.status,
@@ -157,7 +162,7 @@ impl DownloadWorker {
                 "Only failed, cancelled or partial downloads can be retried.",
             ));
         };
-        let source = task.clone();
+        let (source, presser) = (task.clone(), presser.clone());
         let now = self.now_unix_f64();
         enum ManualRetry {
             Ready(String),
@@ -182,6 +187,7 @@ impl DownloadWorker {
                         return Ok(ManualRetry::PinNotDroppable);
                     }
                 }
+                waits::ask_again(store, &source, &presser, ms(now))?;
                 if let Some(live) = store.live_twin(&source.id)? {
                     store.stop_retries(&source, &RetryStop::Downloading(live.clone()), now)?;
                     return Ok(ManualRetry::Ready(live));

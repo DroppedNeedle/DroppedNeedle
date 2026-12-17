@@ -724,6 +724,7 @@ async fn import(
             .map(|file| extra_file(&batch.files[*file].file))
             .collect(),
         actor: batch.owner.clone(),
+        holders: batch.holders.clone(),
         sidecars: batch.sidecars.clone(),
         require_tag_write: batch.target.require_tag_write,
     };

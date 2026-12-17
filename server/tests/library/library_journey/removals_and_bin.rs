@@ -680,6 +680,7 @@ async fn an_upgrade_held_for_one_file_keeps_that_files_old_copy() {
                 files,
                 extras: Vec::new(),
                 actor: None,
+                holders: Vec::new(),
                 require_tag_write: false,
             })
             .expect("imported")
@@ -818,6 +819,7 @@ async fn an_upgrade_plans_again_when_a_replaced_track_comes_back() {
             }],
             extras: Vec::new(),
             actor: None,
+            holders: Vec::new(),
             require_tag_write: false,
         }
     };
@@ -1611,6 +1613,7 @@ async fn a_switched_off_library_takes_no_file_changes() {
             }],
             extras: Vec::new(),
             actor: None,
+            holders: Vec::new(),
             require_tag_write: false,
         })
     };

@@ -29,6 +29,7 @@ use super::super::identify_job::{IDENTIFY, IdentifyJob, identify_key};
 use super::super::models::{AlbumPick, FiledKind, PlaylistMember, PlaylistTrack, SourceAlbumKind};
 use super::super::rotation::RotationIdea;
 use super::super::sql::{self, PlaylistExportRow};
+use super::listed::hold_listed_albums;
 use droppedneedle_auth::users::roles::Admin;
 use droppedneedle_kernel::db::{DbError, fold_text};
 use droppedneedle_kernel::entry_cover::entry_cover;
@@ -828,9 +829,43 @@ fn write_order(tx: &Transaction, order: &[String]) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Insert `entries` at `position` (clamped; None appends) and renumber.
-/// The caller has checked the playlist is the user's.
+/// Insert `entries` at `position` (clamped; None appends), renumber, and
+/// put the albums of their library files in the owner's library. The
+/// caller has checked the playlist is the user's.
 pub(in crate::collections) fn insert_entries(
+    tx: &Transaction,
+    playlist_id: &str,
+    position: Option<usize>,
+    entries: &[NewEntry],
+    now: i64,
+) -> rusqlite::Result<Vec<String>> {
+    let added = place_entries(tx, playlist_id, position, entries, now)?;
+    hold_listed_albums(tx, playlist_id, &added, now)?;
+    Ok(added)
+}
+
+/// [`insert_entries`] for songs the playlist takes from its source, keeping
+/// which source song each entry is before their albums are held: that is
+/// what a sync's approval covers.
+fn insert_source_entries(
+    tx: &Transaction,
+    playlist_id: &str,
+    position: Option<usize>,
+    songs: &[&SourceEntry],
+    now: i64,
+) -> rusqlite::Result<Vec<String>> {
+    let entries: Vec<NewEntry> = songs.iter().map(|song| song.entry.clone()).collect();
+    let added = place_entries(tx, playlist_id, position, &entries, now)?;
+    for (song, entry_id) in songs.iter().zip(&added) {
+        insert_source_song(tx, playlist_id, song, entry_id, now)?;
+    }
+    hold_listed_albums(tx, playlist_id, &added, now)?;
+    Ok(added)
+}
+
+/// Insert `entries` at `position` (clamped; None appends) and renumber.
+/// The caller holds their albums once it has written all it knows of them.
+fn place_entries(
     tx: &Transaction,
     playlist_id: &str,
     position: Option<usize>,
@@ -846,7 +881,8 @@ pub(in crate::collections) fn insert_entries(
 }
 
 /// Insert `entries` parked past the `tail` dense positions, without
-/// renumbering; the caller writes the order. Returns the new ids.
+/// renumbering; the caller writes the order and holds their albums.
+/// Returns the new ids.
 fn insert_parked(
     tx: &Transaction,
     playlist_id: &str,
@@ -987,7 +1023,9 @@ fn rewrite_entries(
             Place::Kept(_) => None,
         })
         .collect();
-    let mut added = insert_parked(tx, playlist_id, current.len(), &fresh, now)?.into_iter();
+    let added = insert_parked(tx, playlist_id, current.len(), &fresh, now)?;
+    hold_listed_albums(tx, playlist_id, &added, now)?;
+    let mut added = added.into_iter();
     {
         let mut stmt = tx.prepare_cached(sql::REMOVE_ENTRY.text())?;
         for id in &deleted {
@@ -2238,11 +2276,8 @@ impl OwnedPlaylists<'_> {
                 }
                 tx.execute(sql::CLEAR_SOURCE_SONGS.text(), params![playlist_id])?;
                 tx.execute(sql::CLEAR_ENTRIES.text(), params![playlist_id])?;
-                let entries: Vec<NewEntry> = songs.iter().map(|song| song.entry.clone()).collect();
-                let added = insert_entries(tx, &playlist_id, None, &entries, now)?;
-                for (song, entry_id) in songs.iter().zip(&added) {
-                    insert_source_song(tx, &playlist_id, song, entry_id, now)?;
-                }
+                let songs: Vec<&SourceEntry> = songs.iter().collect();
+                insert_source_entries(tx, &playlist_id, None, &songs, now)?;
                 Ok(Written::Done(()))
             })
             .await
@@ -2308,15 +2343,11 @@ impl OwnedPlaylists<'_> {
                         seeded,
                     }));
                 }
-                let entries: Vec<NewEntry> = new.iter().map(|song| song.entry.clone()).collect();
                 let position = match place {
                     SourcePlace::End => None,
                     SourcePlace::Top => Some(0),
                 };
-                let added = insert_entries(tx, &playlist_id, position, &entries, now)?;
-                for (song, entry_id) in new.iter().zip(&added) {
-                    insert_source_song(tx, &playlist_id, song, entry_id, now)?;
-                }
+                let added = insert_source_entries(tx, &playlist_id, position, &new, now)?;
                 touch(tx, &playlist_id, &user_id, now)?;
                 Ok(Written::Done(SourceTaken { added, seeded }))
             })
@@ -2369,17 +2400,21 @@ impl OwnedPlaylists<'_> {
         self.store
             .db
             .write("playlists.link_library_copies", move |tx| {
-                let mut linked = 0;
-                for (entry_id, track_id) in &links {
-                    linked += tx.execute(
+                let mut linked = Vec::new();
+                for (entry_id, track_id) in links {
+                    if tx.execute(
                         sql::LINK_LIBRARY_COPY.text(),
                         params![user_id, playlist_id, entry_id, track_id],
-                    )?;
+                    )? > 0
+                    {
+                        linked.push(entry_id);
+                    }
                 }
-                if linked > 0 {
+                if !linked.is_empty() {
                     touch(tx, &playlist_id, &user_id, now)?;
+                    hold_listed_albums(tx, &playlist_id, &linked, now)?;
                 }
-                Ok(linked)
+                Ok(linked.len())
             })
             .await
     }

@@ -691,7 +691,7 @@ impl RequestsService {
                 principal.user_id(),
                 target,
                 can_dispatch,
-                !principal.is_admin(),
+                principal.is_admin(),
                 now,
                 record.generation,
             )

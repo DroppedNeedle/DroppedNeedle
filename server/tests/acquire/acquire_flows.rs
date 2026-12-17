@@ -49,7 +49,7 @@ use droppedneedle_acquire::requests::{
 use droppedneedle_acquire::search_jobs::store::JobStore;
 use droppedneedle_acquire::target::Targets;
 use droppedneedle_acquire::wiring::ClientLives;
-use droppedneedle_auth::{Principal, Role};
+use droppedneedle_auth::{LibrarySetting, Principal, Role};
 use droppedneedle_kernel::events::EventHub;
 use droppedneedle_kernel::events::model::names;
 use droppedneedle_kernel::ids::UuidGenerator;
@@ -491,6 +491,14 @@ async fn wanted_watch_lifecycle() {
     );
     assert_eq!(queued[0].release_group_mbid, "rg-blue");
     let queued_id = queued[0].id.clone();
+    let waits: Vec<(String, String)> = db
+        .db()
+        .rows("SELECT user_id, request_key FROM acquire_album_waits", []);
+    assert_eq!(
+        waits,
+        [("user-1".to_owned(), "rg-blue".to_owned())],
+        "whoever asked still waits, once"
+    );
     let details = Journal::new(db.clone(), quiet_ticks())
         .read("test.wanted_edition", move |store| {
             store.task_details(&queued_id)
@@ -972,7 +980,10 @@ async fn follow_poll_baselines_then_emits() {
     assert_eq!(row.user_id.as_deref(), Some("user-1"));
     assert_eq!(row.task_id.as_deref(), Some(queued[0].id.as_str()));
     let active = requests
-        .active(&Principal::acting_for("user-1", Role::Admin, None), false)
+        .active(
+            &Principal::acting_for("user-1", Role::Admin, LibrarySetting::WHOLE, None),
+            false,
+        )
         .await
         .unwrap();
     assert_eq!(active.items.len(), 1, "the Requests page lists it");
@@ -1397,7 +1408,7 @@ async fn follow_downloads_wait_and_start_by_themselves() {
         let polled = follow_tick(now + 86_400, &deps).await;
         assert_eq!(polled.enqueued, 0);
         assert!(tasks(&db).await.is_empty(), "nothing is downloaded");
-        let follower = Principal::acting_for("user-2", Role::User, None);
+        let follower = Principal::acting_for("user-2", Role::User, LibrarySetting::WHOLE, None);
         let active = requests.active(&follower, false).await.unwrap();
         let waiting = active
             .items
@@ -1540,10 +1551,35 @@ async fn cancelling_a_wanted_download_stops_its_watch() {
     let rig = wanted(&db).await;
     seed_last_download(&db, RG_WANTED, None).await;
     seed_request(&rig.deps.ledger, RG_WANTED, "failed", Some(LAST_DOWNLOAD)).await;
+    for (id, name) in [("user-2", "Two"), ("user-3", "Three")] {
+        db.add_user(id, name, "user").await.unwrap();
+        db.write("test.joins", move |tx| {
+            tx.execute(
+                "INSERT INTO request_history_requesters (user_id, musicbrainz_id_lower, \
+                 requested_at) VALUES (?1, ?2, 1)",
+                [id, RG_WANTED],
+            )?;
+            tx.execute(
+                "INSERT INTO acquire_album_waits (request_key, user_id, approved, asked_at) \
+                 VALUES (?2, ?1, 0, 1)",
+                [id, RG_WANTED],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+    let waiting = || -> Vec<String> {
+        db.db().column(
+            "SELECT user_id FROM acquire_album_waits ORDER BY user_id",
+            [],
+        )
+    };
     wanted_tick(NOW, &rig.deps).await;
     let watch = rig.deps.watches.get(RG_WANTED).await.unwrap().unwrap();
     let checked = wanted_tick(watch.next_check_at as i64, &rig.deps).await;
     assert_eq!(checked.dispatched, 1);
+    assert_eq!(waiting(), ["user-1", "user-2", "user-3"]);
     keep_tracklist(&db, &tasks(&db).await[0].id, None).await;
 
     let requests = RequestsService::new(&RequestsState {
@@ -1551,7 +1587,13 @@ async fn cancelling_a_wanted_download_stops_its_watch() {
         dispatch: rig.deps.downloads.clone(),
         ..requests_over(&db).await
     });
-    let owner = Principal::acting_for("user-1", Role::User, None);
+    let owner = Principal::acting_for("user-1", Role::User, LibrarySetting::WHOLE, None);
+    let leaves = Principal::acting_for("user-3", Role::User, LibrarySetting::WHOLE, None);
+    requests
+        .cancel_one(&leaves, RG_WANTED, RequestKind::Album)
+        .await
+        .unwrap();
+    assert_eq!(waiting(), ["user-1", "user-2"], "who left waits no more");
     let watch = rig.deps.watches.get(RG_WANTED).await.unwrap().unwrap();
     rig.slskd.reset();
     rig.slskd.set_handler_delay_ms(1_000);
@@ -1576,6 +1618,22 @@ async fn cancelling_a_wanted_download_stops_its_watch() {
     let watch = rig.deps.watches.get(RG_WANTED).await.unwrap().unwrap();
     assert_eq!(watch.state, WatchState::Stopped);
     assert_eq!(tasks(&db).await.len(), 1, "no second download");
+    assert!(waiting().is_empty(), "nobody on the request waits");
+
+    // Resuming the watch starts the cancelled request again, so everyone
+    // still on it waits; stopping or removing it ends its owner's.
+    let watches = &rig.deps.watches;
+    for remove in [false, true] {
+        let resumed = watches.resume(RG_WANTED, "user-1", false, NOW as u64).await;
+        resumed.unwrap();
+        assert_eq!(waiting(), ["user-1", "user-2"]);
+        if remove {
+            assert!(watches.remove(RG_WANTED, "user-1", false).await.unwrap());
+        } else {
+            watches.stop(RG_WANTED, "user-1", false).await.unwrap();
+        }
+        assert_eq!(waiting(), ["user-2"], "removed: {remove}");
+    }
 }
 
 // A re-ask an admin rejects stops its album's watch the way a cancel does:
@@ -1593,7 +1651,7 @@ async fn a_rejected_re_ask_stops_its_watch() {
         dispatch: rig.deps.downloads.clone(),
         ..requests_over(&db).await
     });
-    let owner = Principal::acting_for("user-1", Role::User, None);
+    let owner = Principal::acting_for("user-1", Role::User, LibrarySetting::WHOLE, None);
     let ask = AlbumIntake {
         musicbrainz_id: RG_WANTED.to_owned(),
         artist: Some("Massive Attack".to_owned()),
@@ -1624,7 +1682,7 @@ async fn a_rejected_re_ask_stops_its_watch() {
     assert_eq!(watch.state, WatchState::Stopped);
 
     db.add_user("user-2", "Other", "user").await.unwrap();
-    let other = Principal::acting_for("user-2", Role::User, None);
+    let other = Principal::acting_for("user-2", Role::User, LibrarySetting::WHOLE, None);
     requests.request_album(&other, &ask).await.unwrap();
     let watch = rig.deps.watches.get(RG_WANTED).await.unwrap().unwrap();
     assert_eq!(watch.state, WatchState::Watching, "a new ask watches again");

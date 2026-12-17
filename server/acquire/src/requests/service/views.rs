@@ -460,13 +460,11 @@ impl RequestsService {
         if let Some(reason) = reasons.get(owner) {
             return *reason;
         }
-        let reason = match self.store.role_of(owner).await {
-            Ok(Some(role)) => {
-                let principal = Principal::acting_for(owner, role, None);
-                self.waiting_reason_for(&principal, self.now_epoch())
-                    .await
-                    .map(|reason| reason.or(Some(WaitingReason::WaitingToStart)))
-            }
+        let reason = match self.store.account_of(owner).await {
+            Ok(Some(principal)) => self
+                .waiting_reason_for(&principal, self.now_epoch())
+                .await
+                .map(|reason| reason.or(Some(WaitingReason::WaitingToStart))),
             Ok(None) => Ok(None),
             Err(error) => Err(error),
         };

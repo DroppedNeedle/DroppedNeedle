@@ -187,6 +187,9 @@ pub struct DownloadImport {
     pub extras: Vec<ExtraSource>,
     /// The user the removal of replaced tracks is recorded for.
     pub actor: Option<String>,
+    /// The people whose libraries the album joins once the files land (see
+    /// [`super::publish::planner::Adoption::holders`]).
+    pub holders: Vec<crate::holdings::Holder>,
     /// Require the import to rewrite tags on disk (refusing with
     /// [`ImportError::ReadOnlyTags`] if tag writing is off, the format is not
     /// writable, or the final destination policy is
@@ -1482,6 +1485,7 @@ impl Imports {
             join: join.clone(),
             track: None,
             set_aside: false,
+            holders: ctx.import.holders.clone(),
             copy_seal: None,
         };
         let mut items = Vec::with_capacity(placements.len());
