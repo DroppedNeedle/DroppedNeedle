@@ -9381,6 +9381,18 @@ fn scan_lookups_reach_albums_and_moves_by_key() {
             Regex::new(r"^SEARCH m USING (?:COVERING )?INDEX \w+ \(run_id=\?\)$").unwrap(),
         ),
         (
+            "droppedneedle_library::scan::sql::REGROUPED_COUNTS",
+            Regex::new(r"^SEARCH m USING (?:COVERING )?INDEX \w+ \(run_id=\?\)$").unwrap(),
+        ),
+        (
+            "droppedneedle_library::scan::sql::STAMP_DEPARTURE_ARRIVAL",
+            Regex::new(r"^SCAN|\(run_id=\?\)$").unwrap(),
+        ),
+        (
+            "droppedneedle_library::scan::sql::DROP_RETURNED_DEPARTURE",
+            Regex::new(r"^SCAN|\(run_id=\?\)$").unwrap(),
+        ),
+        (
             "droppedneedle_library::identify::sql::INPUT_ALREADY_HANDLED",
             Regex::new(r"idx_identify_jobs_claim \(state=\?\)|^SCAN library_identify_jobs")
                 .unwrap(),

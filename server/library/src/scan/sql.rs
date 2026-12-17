@@ -555,7 +555,7 @@ droppedneedle_kernel::sql! {
     pub(super) ALBUMS_TRACKS_MOVED_TO = "SELECT DISTINCT t.local_album_id FROM library_scan_album_moves m \
              JOIN local_tracks t ON t.id = m.local_track_id \
              WHERE m.run_id = ?1 AND m.previous_album_id = ?2";
-    pub(super) REGROUPED_COUNTS = "SELECT (SELECT COUNT(DISTINCT m.local_track_id) FROM library_scan_album_moves m \
+    pub(super) REGROUPED_COUNTS = "SELECT (SELECT COUNT(DISTINCT t.id) FROM library_scan_album_moves m \
                JOIN local_tracks t ON t.id = m.local_track_id \
                WHERE m.run_id = ?1 AND m.previous_album_id = ?2 AND t.local_album_id = ?3) AS moved, \
              (SELECT COUNT(*) FROM local_tracks WHERE local_album_id = ?2) AS stayed";
@@ -684,18 +684,30 @@ droppedneedle_kernel::sql! {
                  COALESCE(started_at, ?4), \
                  COALESCE(started_at, ?4) \
                  FROM library_scan_runs WHERE id = ?1";
-    pub(super) STAMP_DEPARTURE_ARRIVALS = "UPDATE library_album_departures SET arrived_at = ( \
+    pub(super) DEPARTURES_TO_TIDY = "SELECT d.local_track_id, d.previous_album_id \
+         FROM library_album_departures d \
+         WHERE EXISTS (SELECT 1 FROM library_scan_album_moves m \
+           JOIN local_tracks t ON t.id = m.local_track_id \
+           WHERE m.run_id = ?1 AND m.local_track_id = d.local_track_id \
+           AND t.local_album_id <> m.previous_album_id) \
+         OR EXISTS (SELECT 1 FROM local_tracks t \
+           WHERE t.id = d.local_track_id AND t.local_album_id = d.previous_album_id) \
+         OR EXISTS (SELECT 1 FROM local_albums a \
+           WHERE a.id = d.previous_album_id AND a.retired_into_album_id IS NOT NULL)";
+    pub(super) STAMP_DEPARTURE_ARRIVAL = "UPDATE library_album_departures SET arrived_at = ( \
            SELECT COALESCE(started_at, ?2) FROM library_scan_runs \
            WHERE id = ?1) \
-         WHERE local_track_id IN (SELECT m.local_track_id FROM library_scan_album_moves m \
+         WHERE local_track_id = ?3 AND previous_album_id = ?4 \
+         AND EXISTS (SELECT 1 FROM library_scan_album_moves m \
            JOIN local_tracks t ON t.id = m.local_track_id \
-           WHERE m.run_id = ?1 AND t.local_album_id <> m.previous_album_id)";
-    pub(super) DROP_RETURNED_DEPARTURES = "DELETE FROM library_album_departures WHERE EXISTS (SELECT 1 FROM local_tracks t \
-           WHERE t.id = library_album_departures.local_track_id \
-           AND t.local_album_id = library_album_departures.previous_album_id) \
+           WHERE m.run_id = ?1 AND m.local_track_id = ?3 \
+           AND t.local_album_id <> m.previous_album_id)";
+    pub(super) DROP_RETURNED_DEPARTURE = "DELETE FROM library_album_departures \
+         WHERE local_track_id = ?1 AND previous_album_id = ?2 \
+         AND (EXISTS (SELECT 1 FROM local_tracks t \
+           WHERE t.id = ?1 AND t.local_album_id = ?2) \
          OR EXISTS (SELECT 1 FROM local_albums a \
-           WHERE a.id = library_album_departures.previous_album_id \
-           AND a.retired_into_album_id IS NOT NULL)";
+           WHERE a.id = ?2 AND a.retired_into_album_id IS NOT NULL))";
     pub(super) OFFER_HELD_BACK = "SELECT DISTINCT t.local_album_id FROM library_scan_album_moves m \
              JOIN local_tracks t ON t.id = m.local_track_id \
              JOIN library_scan_inventory i ON i.run_id = m.run_id AND i.root_id = m.root_id \
@@ -1538,6 +1550,10 @@ droppedneedle_kernel::sql! {
         id: String,
         local_album_id: String,
         relative_path: String,
+    }
+    pub(super) row DepartureToTidy for [DEPARTURES_TO_TIDY] {
+        local_track_id: String,
+        previous_album_id: String,
     }
     pub(super) row FencedPath for [FENCED_PATHS] {
         root_id: String,

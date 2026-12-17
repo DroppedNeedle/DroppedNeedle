@@ -605,20 +605,16 @@ impl SqliteScanStore {
                         })
                     });
                 match kept {
-                    Ok(_) => self.write(stop, Lane::Background, name, |tx| {
-                        super::commit::tidy_departures(tx, run_id, now)?;
-                        advance(tx, run_id, at + 1)
-                    }),
+                    Ok(_) => self
+                        .tidy_departures(stop, name, run_id, now)
+                        .and_then(|()| finish(self)),
                     Err(
                         error @ (ScanStoreError::Stopped
                         | ScanStoreError::ReadCancelled { .. }
                         | ScanStoreError::LaneClosed),
                     ) => Err(error),
                     Err(error) => {
-                        let tidied = self.write(stop, Lane::Background, name, |tx| {
-                            Ok(super::commit::tidy_departures(tx, run_id, now)?)
-                        });
-                        match tidied {
+                        match self.tidy_departures(stop, name, run_id, now) {
                             Ok(()) => Err(error),
                             // A stop, or a tidy that is worth another try,
                             // says more than the albums' failure.
