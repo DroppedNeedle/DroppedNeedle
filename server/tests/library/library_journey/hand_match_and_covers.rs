@@ -4159,6 +4159,9 @@ async fn already_organized_rechecks_on_folder_cover_change_only_when_embedding_l
     )
     .await;
     let (album, tracks) = managed.add_album("tracked", 1).await;
+    // Credits answer, so the run is not left waiting on MusicBrainz.
+    *dynamic.relations.lock().expect("relations") =
+        Some(managed.scripted_credits(&tracks, |_| concerto_credits()));
     let cover_path = managed.music.join("tracked/cover.png");
     std::fs::write(&cover_path, &cover_v1).unwrap();
     managed
@@ -4168,6 +4171,7 @@ async fn already_organized_rechecks_on_folder_cover_change_only_when_embedding_l
         .unwrap();
 
     managed.run_album(&album, "initial").await;
+    assert_eq!(managed.outcome(&tracks[0]).as_deref(), Some("succeeded"));
     let recorded_hash: Option<String> = managed
         .db()
         .query_row(
@@ -4247,6 +4251,7 @@ async fn already_organized_rechecks_on_folder_cover_change_only_when_embedding_l
     );
 
     // 3. use_edition_cover = true never invalidates on folder cover change.
+    let edition_scripted = edition_sources(Ok(Some(cover_v1.clone())));
     let edition_only = ManagedLibrary::scripted(
         "lm-folder-art-edition-only",
         |profile| {
@@ -4256,10 +4261,12 @@ async fn already_organized_rechecks_on_folder_cover_change_only_when_embedding_l
             profile.artwork.external_enabled = false;
             profile.artwork.use_edition_cover = true;
         },
-        edition_sources(Ok(Some(cover_v1.clone()))),
+        edition_scripted.clone(),
     )
     .await;
-    let (album_ed, _) = edition_only.add_album("edition-only", 1).await;
+    let (album_ed, tracks_ed) = edition_only.add_album("edition-only", 1).await;
+    *edition_scripted.relations.lock().expect("script") =
+        Some(edition_only.scripted_credits(&tracks_ed, |_| concerto_credits()));
     std::fs::write(edition_only.music.join("edition-only/cover.png"), &cover_v1).unwrap();
     edition_only
         .library
@@ -4267,6 +4274,10 @@ async fn already_organized_rechecks_on_folder_cover_change_only_when_embedding_l
         .refresh_album_sweeps(&|| false)
         .unwrap();
     edition_only.run_album(&album_ed, "initial-ed").await;
+    assert_eq!(
+        edition_only.outcome(&tracks_ed[0]).as_deref(),
+        Some("succeeded")
+    );
     assert!(!edition_only.folder_plans(&album_ed, "steady-ed").await);
     std::fs::write(edition_only.music.join("edition-only/cover.png"), &cover_v2).unwrap();
     edition_only
