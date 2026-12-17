@@ -6,13 +6,16 @@
 use std::{
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
 
 use super::{
-    AnalyzeService, BACKGROUND_QUEUE_CAPACITY, CancelFlag, ChunkedError, DbConfig, DbError,
+    AnalyzeService, BACKGROUND_QUEUE_CAPACITY, CancelFlag, ChunkedError, Db, DbConfig, DbError,
     DbRuntime, DurableLane, Lane, LaneLimits, block_on, open_runtime,
     writer::{Budget, WriteLane},
 };
@@ -1396,58 +1399,144 @@ async fn cancelled_chunked_write_does_not_wait_out_the_hold() {
 
 /// Count `tracks` streamable tracks in the catalog's per-format totals,
 /// which the planner statistics measure the catalog by.
-async fn seed_streamable_tracks(runtime: &DbRuntime, tracks: i64) {
-    runtime
-        .db()
-        .write(Lane::Foreground, "brief-tracks", move |tx| {
-            tx.execute(
-                "INSERT INTO catalog_track_format_stats (file_format, indexed_tracks, indexed_bytes) \
-                 VALUES ('flac', ?1, 0)",
-                [tracks],
-            )?;
-            Ok::<_, DbError>(())
-        })
-        .await
-        .unwrap();
+async fn seed_streamable_tracks(db: &Db, tracks: i64) {
+    db.write(Lane::Foreground, "brief-tracks", move |tx| {
+        tx.execute(
+            "INSERT INTO catalog_track_format_stats (file_format, indexed_tracks, indexed_bytes) \
+             VALUES ('flac', ?1, 0)",
+            [tracks],
+        )?;
+        Ok::<_, DbError>(())
+    })
+    .await
+    .unwrap();
 }
 
 /// No planner statistics are taken from a nearly empty catalog, so a first
 /// scan is not planned for empty tables. Once the catalog holds a hundred
-/// tracks, the next check takes them.
+/// tracks the next check takes them, and a step that runs out of time,
+/// twice, is skipped rather than failing the pass: the run is recorded, so
+/// the next check is not due and the step costs one try a day, not one
+/// every ten minutes. With a zero background budget any step past the
+/// progress handler's 10k VM ops aborts. The schema is four tables, which
+/// keeps every other step and the record's schema re-parse (some 14k ops on
+/// the full schema) under that.
 #[tokio::test]
 async fn planner_statistics_wait_for_a_real_catalog() {
-    let (runtime, _dir) = open_scratch("analyze-min-tracks").await;
-    let empty = AnalyzeService::new(runtime.db().clone(), Arc::new(crate::clock::SystemClock));
+    let dir = scratch_dir("analyze-min-tracks");
+    let path = dir.join("small.db");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE db_planner_stats (singleton INTEGER PRIMARY KEY, \
+                 analyzed_at INTEGER NOT NULL, indexed_tracks INTEGER NOT NULL);
+             CREATE TABLE catalog_track_format_stats (file_format TEXT PRIMARY KEY, \
+                 indexed_tracks INTEGER NOT NULL, indexed_bytes INTEGER NOT NULL);
+             CREATE TABLE scratch_small (k INTEGER);
+             INSERT INTO scratch_small VALUES (1), (2), (3);
+             CREATE TABLE scratch_wide (a INTEGER, b INTEGER, c INTEGER, d INTEGER);
+             CREATE INDEX scratch_wide_abcd ON scratch_wide (a, b, c, d);",
+        )
+        .unwrap();
+    let db = Db::open_for_tests_with(
+        &path,
+        LaneLimits {
+            background: Budget {
+                warn: Duration::from_secs(1),
+                abort: Duration::ZERO,
+            },
+            ..LaneLimits::default()
+        },
+    )
+    .unwrap();
+    let analyze = AnalyzeService::new(db.clone(), Arc::new(SystemClock));
     assert!(
-        !empty.run_if_due().await.unwrap(),
+        !analyze.run_if_due(&|| true).await.unwrap(),
         "no tracks, no statistics"
     );
 
-    seed_streamable_tracks(&runtime, 100).await;
-    let next_check = AnalyzeService::new(runtime.db().clone(), Arc::new(crate::clock::SystemClock));
+    seed_streamable_tracks(&db, 100).await;
+    db.write(Lane::Foreground, "brief-wide", |tx| {
+        let mut insert = tx.prepare("INSERT INTO scratch_wide VALUES (?1, ?2, ?3, ?4)")?;
+        for row in 0..3_000_i64 {
+            insert.execute([row % 7, row % 11, row % 13, row])?;
+        }
+        Ok::<_, DbError>(())
+    })
+    .await
+    .unwrap();
     assert!(
-        next_check.run_if_due().await.unwrap(),
-        "a real catalog is analyzed"
+        analyze.run_if_due(&|| true).await.unwrap(),
+        "a real catalog is analyzed, past the step that ran out of time"
     );
-    runtime.shutdown().await;
+    let (recorded, measured) = db
+        .read("brief-stats", |connection| {
+            let recorded: i64 =
+                connection.query_row("SELECT indexed_tracks FROM db_planner_stats", [], |row| {
+                    row.get(0)
+                })?;
+            let mut statement = connection.prepare("SELECT tbl FROM sqlite_stat1 ORDER BY tbl")?;
+            let measured = statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok::<_, DbError>((recorded, measured))
+        })
+        .await
+        .unwrap();
+    assert_eq!(recorded, 100);
+    assert_eq!(
+        measured,
+        ["catalog_track_format_stats", "scratch_small"],
+        "every step but the skipped one landed"
+    );
+    assert!(
+        !analyze.run_if_due(&|| true).await.unwrap(),
+        "the pass is recorded, so the next is a day away"
+    );
 }
 
-/// Planner statistics do not run while the WAL hold is on, and the skipped
-/// run does not use up the ten-minute check interval.
+/// Planner statistics do not run while the WAL hold is on. A pass stopped
+/// between steps goes on from the same step at the next check: it takes
+/// two steps fewer than a whole pass, not a whole pass again.
 #[tokio::test]
 async fn planner_statistics_wait_out_the_wal_hold() {
     let (runtime, _dir) = open_scratch("analyze-held").await;
-    let analyze = runtime.checkpoint().analyze().unwrap().clone();
+    let analyze = AnalyzeService::new(runtime.db().clone(), Arc::new(SystemClock));
     let hold = runtime.db().lane().wal_hold();
-    seed_streamable_tracks(&runtime, 1000).await;
+    seed_streamable_tracks(runtime.db(), 1000).await;
 
     hold.force(true);
-    assert!(!analyze.run_if_due().await.unwrap());
+    assert!(!analyze.run_if_due(&|| true).await.unwrap());
     hold.force(false);
+    let asked = AtomicUsize::new(0);
     assert!(
-        analyze.run_if_due().await.unwrap(),
-        "the first check after the hold runs the refresh"
+        !analyze
+            .run_if_due(&|| asked.fetch_add(1, Ordering::Relaxed) < 2)
+            .await
+            .unwrap(),
+        "a stop before the third step pauses the pass"
     );
+    let count = |steps: &AtomicUsize| {
+        steps.fetch_add(1, Ordering::Relaxed);
+        true
+    };
+    let resumed = AtomicUsize::new(0);
+    assert!(
+        analyze.run_if_due(&|| count(&resumed)).await.unwrap(),
+        "the next check finishes the paused pass"
+    );
+    runtime
+        .db()
+        .write(Lane::Foreground, "brief-forget", |tx| {
+            tx.execute("DELETE FROM db_planner_stats", [])?;
+            Ok::<_, DbError>(())
+        })
+        .await
+        .unwrap();
+    let whole = AtomicUsize::new(0);
+    assert!(analyze.run_if_due(&|| count(&whole)).await.unwrap());
+    assert_eq!(resumed.into_inner() + 2, whole.into_inner());
     runtime.shutdown().await;
 }
 

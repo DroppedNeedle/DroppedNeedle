@@ -272,16 +272,6 @@ const LATE_ALLOWED: &[(&str, &str, &str)] = &[
         "the same report, passed on to the page copy",
     ),
     (
-        "kernel/src/db/checkpoint.rs",
-        "with_analyze",
-        "added in the one build after the relief thread's copy is taken, so that thread holds no Db",
-    ),
-    (
-        "kernel/src/db/checkpoint.rs",
-        "analyze",
-        "the field with_analyze fills; the relief thread's copy has none",
-    ),
-    (
         "kernel/src/db/writer.rs",
         "connection",
         "the write connection while no turn holds it, taken by each turn and closed at shutdown",
