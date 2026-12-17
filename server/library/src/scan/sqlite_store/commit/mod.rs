@@ -30,7 +30,7 @@
 //! length more than a second off) makes the app forget its record of the
 //! old file, so the copy is managed as a file the app never wrote.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::artists::{self, Credit, Own, upsert_artist};
 use super::retag_pairs::{self, RetagPairReason, RetagPairState};
@@ -60,8 +60,8 @@ use crate::scan::models::{
 };
 use crate::scan::naming::{
     VARIOUS_ARTISTS, album_folder, album_grouping_key, album_name_key, artist_name_key,
-    disc_number_from_path, grouping_directory, parse_names_for_row, untagged_album_artist,
-    without_featured,
+    disc_number_from_path, grouping_directory, is_disc_directory, parse_names_for_row,
+    untagged_album_artist, without_featured,
 };
 use crate::scan::store::{EditionFill, IndexWindow, LengthFill, WindowOutcome};
 use crate::tags::{AudioArtistCredit, AudioTag};

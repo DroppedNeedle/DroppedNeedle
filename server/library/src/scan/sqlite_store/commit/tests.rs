@@ -101,6 +101,18 @@ fn compilation_prepass_rule_and_folder_disc_and_split_window() {
     );
     assert!(!super::directory_is_compilation(&sentinel, &unknown));
 
+    // The pre-pass stops reading a folder once its entries rule a
+    // compilation out: an album artist, a placeholder album or a conflict.
+    // Too few entries or one dominant artist never stop it.
+    assert!(super::rules_out(&with_aa));
+    assert!(super::rules_out(&conflict));
+    assert!(super::rules_out(&sentinel));
+    assert!(!super::rules_out(&entries));
+    assert!(!super::rules_out(&dominated));
+    let mut two = entries.clone();
+    two.remove("03.flac");
+    assert!(!super::rules_out(&two));
+
     // Folder disc_number extraction works even when all text tags are present.
     let tag = crate::tags::AudioTag {
         title: "Song".to_owned(),
